@@ -1437,7 +1437,7 @@ async fn selector_capacity_failure_occurs_before_visible_upstream_send() {
         Ok(_) => panic!("capacity must fail"),
         Err(error) => error,
     };
-    assert_eq!(error.kind(), ProviderErrorKind::Unavailable);
+    assert_eq!(error.kind(), ProviderErrorKind::AccountCapacityUnavailable);
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
     assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
 }
@@ -1482,13 +1482,18 @@ async fn selection_failures_carry_a_distinguishable_client_error_code() {
         let detail = error
             .client_visible_upstream_error()
             .expect("client visible detail");
-        assert_eq!(error.kind(), ProviderErrorKind::Unavailable);
+        let expected_kind = match expected_code {
+            "account_capacity_busy" => ProviderErrorKind::AccountCapacityUnavailable,
+            "account_selector_unavailable" => ProviderErrorKind::ProviderInfrastructureUnavailable,
+            _ => ProviderErrorKind::NoEligibleAccount,
+        };
+        assert_eq!(error.kind(), expected_kind);
         assert_eq!(detail.code(), Some(expected_code));
         assert_eq!(detail.error_type(), Some("account_unavailable_error"));
         assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
         if expected_code == "account_cooling_down" {
             assert!(
-                detail.message().contains("retry in 13 seconds."),
+                detail.message().contains("Retry in 13 seconds."),
                 "{}",
                 detail.message()
             );

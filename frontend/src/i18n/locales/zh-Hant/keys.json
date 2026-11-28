@@ -2,7 +2,7 @@
   "keys": {
     "configuration": {
       "description": "保存或合併下方配置後重啓 Codex",
-      "platform": "配置平臺",
+      "platform": "平台",
       "toggleWebSocket": "切換 WebSocket 配置",
       "importTo": "導入到",
       "selectImportTool": "選擇要導入的工具",
@@ -10,7 +10,8 @@
       "viewOnGitHub": "在 GitHub 查看 {name}",
       "copiedToClipboard": "已複製到剪貼板",
       "fullApiKeyNotAvailable": "完整 API密鑰不可用",
-      "title": "使用密鑰"
+      "title": "使用密鑰",
+      "os": "作業系統"
     },
     "actions": {
       "editKey": "編輯密鑰",
@@ -34,7 +35,7 @@
       "dailyQuota": "日額度",
       "weeklyQuota": "周額度",
       "keyQuotaReset": "已重置密鑰額度",
-      "description": "清零所選週期的已用金額，下次使用時重新確定重置日期",
+      "description": "所選週期的已用金額歸零，新週期從現在開始",
       "targetKey": "目標密鑰",
       "resetScope": "重置範圍",
       "currentlyUsed": "當前已用",
@@ -83,7 +84,9 @@
       "peerSharing": "CPR 互聯",
       "sharePlans": "共享方案組成",
       "sharePool": "共享帳號池概覽",
-      "shareQuota": "共享帳號額度"
+      "shareQuota": "共享帳號額度",
+      "label": "標籤",
+      "customKey": "自定義 API 密鑰"
     },
     "fields": {
       "copyFullKey": "複製完整密鑰",
@@ -156,6 +159,20 @@
       "partiallyEnabled": "部分密鑰已啟用",
       "mixed": "多個值",
       "clearLimit": "設為不限"
+    },
+    "validity": {
+      "noExpiry": "長期有效",
+      "timeLimited": "限時有效",
+      "label": "密鑰有效期",
+      "startsAt": "生效時間",
+      "expiresAt": "到期時間",
+      "startDate": "開始日期",
+      "endDate": "結束日期",
+      "week": "7 天",
+      "month": "30 天",
+      "invalidRange": "到期時間須晚於生效時間",
+      "scheduled": "待生效",
+      "expired": "已到期"
     }
   }
 }

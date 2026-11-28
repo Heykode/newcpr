@@ -70,6 +70,8 @@ const forecastAccount = ref<AccountRow | null>(null)
 const forecastOpen = ref(false)
 
 function openQuotaForecast(account: AccountRow) {
+  if (account.provider === 'antigravity')
+    return
   forecastAccount.value = account
   forecastOpen.value = true
 }

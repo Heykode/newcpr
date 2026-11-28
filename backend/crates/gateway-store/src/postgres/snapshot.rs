@@ -216,6 +216,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                     )
                     .with_request_profiles(key.request_profiles)
                     .with_peer_sharing(key.peer_sharing)
+                    .with_validity(key.validity)
                 })
                 .collect();
             let account_groups = data
@@ -447,12 +448,14 @@ async fn load_client_keys(
                 std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
             >,
             sqlx::types::Json<gateway_core::policy::ClientPeerSharing>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<chrono::DateTime<chrono::Utc>>,
         ),
     >(
         "select k.id, k.key,
                 coalesce(array_agg(kg.account_group_id order by kg.account_group_id)
                   filter (where kg.account_group_id is not null), '{}') as group_ids,
-                k.max_concurrency, k.requests_per_minute, k.provider_request_profiles_json, k.peer_sharing_json
+                k.max_concurrency, k.requests_per_minute, k.provider_request_profiles_json, k.peer_sharing_json, k.starts_at, k.expires_at
          from client_api_keys k
          left join client_api_key_groups kg on kg.client_api_key_id = k.id
          where k.enabled
@@ -466,6 +469,10 @@ async fn load_client_keys(
         .map(|row| {
             let mut key = ClientApiKeySnapshot::from_persisted(row.0, row.1, row.2, row.3, row.4)?;
             key.peer_sharing = row.6.0;
+            key.validity = gateway_core::policy::ClientKeyValidity {
+                starts_at: row.7,
+                expires_at: row.8,
+            };
             key.request_profiles = super::client_keys::decode_request_profiles(row.5.0)?;
             Ok(key)
         })

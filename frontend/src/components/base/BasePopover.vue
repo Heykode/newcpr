@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
 import type { PopoverPlacement } from './BasePopover/types'
-import { onClickOutside, useEventListener, useThrottleFn, whenever } from '@vueuse/core'
+import { onClickOutside, useEventListener, whenever } from '@vueuse/core'
 import { clamp } from 'es-toolkit'
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useAttrs, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useAttrs, useId, watch } from 'vue'
+import { fitFloatingPanel, supportsAnchorPosition, useFloatingPositionUpdates } from './controls/floating-position'
 
 type PopoverTrigger = 'click' | 'hover' | 'hover-click'
 type PopoverSide = 'top' | 'right' | 'bottom' | 'left'
@@ -57,6 +58,9 @@ const props = withDefaults(
   },
 )
 
+const emit = defineEmits<{ closed: [] }>()
+const panelId = `cp-popover-${useId()}`
+let previouslyFocused: HTMLElement | null = null
 const open = defineModel<boolean>({ default: false })
 const attrs = useAttrs()
 
@@ -68,6 +72,20 @@ const popoverArrowStyle = ref<CSSProperties>({})
 const popoverPlacement = shallowRef<PopoverPlacement>(props.placement)
 const hoverCloseTimer = shallowRef<number>()
 const hoverOpenTimer = shallowRef<number>()
+const referenceElement = computed(() => props.anchorElement ?? rootRef.value)
+const anchorName = `--cp-popover-${useId()}`
+watch(referenceElement, (element, _, onCleanup) => {
+  if (!supportsAnchorPosition || !element)
+    return
+  const previous = element.style.getPropertyValue('anchor-name')
+  element.style.setProperty('anchor-name', previous && previous !== 'none' ? `${previous}, ${anchorName}` : anchorName)
+  onCleanup(() => {
+    const names = element.style.getPropertyValue('anchor-name').split(',').map(name => name.trim()).filter(name => name !== anchorName)
+    if (names.length)
+      element.style.setProperty('anchor-name', names.join(', '))
+    else element.style.removeProperty('anchor-name')
+  })
+})
 const viewportTarget = computed(() => (open.value && typeof window !== 'undefined' ? window : null))
 
 const popoverClasses = computed(() => [
@@ -93,8 +111,6 @@ function updatePopoverPosition() {
   const panelRect = popoverRef.value?.getBoundingClientRect()
   const panelWidth = panelRect?.width ?? 0
   const panelHeight = panelRect?.height ?? 0
-  const maxLeft = Math.max(viewportPadding, window.innerWidth - panelWidth - viewportPadding)
-  const maxTop = Math.max(viewportPadding, window.innerHeight - panelHeight - viewportPadding)
   const position = choosePopoverPosition({
     placement: props.placement,
     triggerRect,
@@ -104,14 +120,8 @@ function updatePopoverPosition() {
     viewportPadding,
   })
   popoverPlacement.value = position.placement
-  const left = clamp(position.point.left, viewportPadding, maxLeft)
-  const top = clamp(position.point.top, viewportPadding, maxTop)
-
-  popoverStyle.value = {
-    left: `${left}px`,
-    top: `${top}px`,
-    maxWidth: `calc(100vw - ${viewportPadding * 2}px)`,
-  }
+  const { left, top, style } = fitFloatingPanel(triggerRect, anchorName, { ...position.point, width: panelWidth, height: panelHeight })
+  popoverStyle.value = style
   popoverArrowStyle.value = popoverArrowPosition({
     placement: position.placement,
     triggerRect,
@@ -267,8 +277,6 @@ function popoverArrowPosition(options: {
   }
 }
 
-const updatePopoverPositionThrottled = useThrottleFn(updatePopoverPosition, 32, true)
-
 defineExpose({
   focus: () => (props.anchorElement ?? rootRef.value?.querySelector<HTMLElement>('button, [tabindex]'))?.focus(),
   updatePosition: updatePopoverPosition,
@@ -289,6 +297,11 @@ function closePopover() {
   clearHoverOpenTimer()
   clearHoverCloseTimer()
   open.value = false
+}
+
+function afterLeave() {
+  if (!open.value)
+    emit('closed')
 }
 
 function togglePopover() {
@@ -336,6 +349,8 @@ function handleHoverEnter() {
   }
 
   clearHoverCloseTimer()
+  if (open.value)
+    return
   // 延迟打开：鼠标稳定悬停一小段时间再展示，避免扫过表格时弹窗频繁闪烁。
   if (hoverOpenTimer.value === undefined) {
     hoverOpenTimer.value = window.setTimeout(() => {
@@ -370,14 +385,28 @@ watch(
 )
 
 const externalHover = computed(() => props.hoverElement)
-onClickOutside(rootRef, closePopover, { ignore: [popoverRef, externalHover] })
+function isPanelEvent(event: Event) {
+  return event.composedPath().some(target => target instanceof HTMLElement && target.id === panelId)
+}
+onClickOutside(rootRef, (event) => {
+  if (!isPanelEvent(event))
+    closePopover()
+}, { ignore: [popoverRef, externalHover] })
 useEventListener(externalHover, ['mouseenter', 'focusin'], clearHoverCloseTimer)
 useEventListener(externalHover, ['mouseleave', 'focusout'], handleHoverLeave)
 useEventListener(rootRef, 'click', (event) => {
+  if (isPanelEvent(event))
+    return
   event.stopPropagation()
   togglePopover()
 })
-useEventListener(rootRef, ['mouseenter', 'focusin'], handleHoverEnter)
+useEventListener(rootRef, 'mouseenter', handleHoverEnter)
+useEventListener(rootRef, 'focusin', (event) => {
+  if (!open.value && event.target === previouslyFocused)
+    return
+  if (event.target instanceof Element && event.target.matches(':focus-visible'))
+    handleHoverEnter()
+})
 useEventListener(rootRef, ['mouseleave', 'focusout'], handleHoverLeave)
 useEventListener(popoverRef, ['mouseenter', 'focusin'], (event) => {
   if (props.enterable || event.type === 'focusin')
@@ -387,12 +416,25 @@ useEventListener(popoverRef, ['mouseenter', 'focusin'], (event) => {
 })
 useEventListener(popoverRef, ['mouseleave', 'focusout'], handleHoverLeave)
 useEventListener(viewportTarget, 'keydown', (event) => {
-  if (event instanceof KeyboardEvent && event.key === 'Escape') {
+  if (event instanceof KeyboardEvent && event.key === 'Escape' && open.value) {
+    event.preventDefault()
+    event.stopPropagation()
     closePopover()
   }
 })
-useEventListener(viewportTarget, 'resize', updatePopoverPositionThrottled)
-useEventListener(viewportTarget, 'scroll', updatePopoverPositionThrottled, { capture: true })
+useFloatingPositionUpdates(open, referenceElement, popoverRef, updatePopoverPosition)
+watch(open, (visible, previous) => {
+  if (visible && typeof document !== 'undefined')
+    previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  else if (previous)
+    restoreFocus()
+}, { immediate: true })
+function restoreFocus() {
+  if (popoverRef.value?.contains(document.activeElement) && previouslyFocused?.isConnected)
+    previouslyFocused.focus({ preventScroll: true })
+  previouslyFocused = null
+}
+
 function freezeLeavePosition(element: Element) {
   if (!(element instanceof HTMLElement))
     return
@@ -420,6 +462,7 @@ function restorePosition(element: Element) {
 }
 
 onBeforeUnmount(() => {
+  restoreFocus()
   clearHoverOpenTimer()
   clearHoverCloseTimer()
 })
@@ -434,10 +477,12 @@ onBeforeUnmount(() => {
         :name="transition"
         @before-enter="restorePosition"
         @before-leave="freezeLeavePosition"
+        @after-leave="afterLeave"
         @leave-cancelled="restorePosition"
       >
         <div
           v-if="open"
+          :id="panelId"
           ref="popoverRef"
           :role="role"
           :data-cp-placement="popoverPlacement"

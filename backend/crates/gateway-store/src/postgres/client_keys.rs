@@ -54,6 +54,7 @@ const CLIENT_API_KEY_LAST_USED_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientApiKeySnapshot {
+    pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub request_profiles: BTreeMap<ProviderKind, OpaqueProviderData>,
     pub id: ClientApiKeyId,
@@ -71,6 +72,7 @@ impl ClientApiKeySnapshot {
         requests_per_minute: i64,
     ) -> StoreResult<Self> {
         Ok(Self {
+            validity: gateway_core::policy::ClientKeyValidity::default(),
             peer_sharing: ClientPeerSharing::default(),
             request_profiles: BTreeMap::new(),
             id: ClientApiKeyId::new(id).map_err(|_| invalid("persisted key ID is invalid"))?,
@@ -112,6 +114,7 @@ impl fmt::Debug for ClientApiKeySecret {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientApiKeyRecord {
+    pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub request_profile_overrides: BTreeMap<ProviderKind, OpaqueProviderData>,
     pub id: String,
@@ -274,6 +277,7 @@ pub struct ClientApiKeyPage {
 
 #[derive(Clone)]
 pub struct NewClientApiKey {
+    pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub request_profile_overrides: BTreeMap<ProviderKind, OpaqueProviderData>,
     pub id: String,
@@ -299,6 +303,9 @@ impl fmt::Debug for NewClientApiKey {
 
 impl NewClientApiKey {
     pub fn validate(&self) -> StoreResult<()> {
+        if !self.validity.is_valid() {
+            return Err(invalid("invalid key validity period"));
+        }
         require_nonempty(ENTITY, "id", &self.id)?;
         require_nonempty(ENTITY, "name", &self.name)?;
         validate_group_ids(&self.group_ids)?;
@@ -312,6 +319,7 @@ impl NewClientApiKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateClientApiKeyDetails {
+    pub validity: Option<gateway_core::policy::ClientKeyValidity>,
     pub peer_sharing: Option<ClientPeerSharing>,
     pub request_profile_override_updates: BTreeMap<ProviderKind, Option<OpaqueProviderData>>,
     pub id: String,
@@ -326,6 +334,9 @@ pub struct UpdateClientApiKeyDetails {
 
 impl UpdateClientApiKeyDetails {
     pub fn validate(&self) -> StoreResult<()> {
+        if self.validity.is_some_and(|range| !range.is_valid()) {
+            return Err(invalid("invalid key validity period"));
+        }
         validate_request_profiles(
             self.request_profile_override_updates
                 .values()
@@ -375,7 +386,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
         query.validate()?;
         let total = count_client_api_keys(&self.pool, query.search.as_deref()).await?;
         let mut statement = QueryBuilder::<Postgres>::new(
-            "select k.id, k.name, k.label, k.peer_sharing_json, k.provider_request_profiles_json, left(k.key, 10) as prefix, k.enabled,
+            "select k.id, k.name, k.label, k.starts_at, k.expires_at, k.peer_sharing_json, k.provider_request_profiles_json, left(k.key, 10) as prefix, k.enabled,
                     k.max_concurrency, k.requests_per_minute, k.last_used_at, k.created_at,
                     k.updated_at, '[]'::jsonb as groups, '{}'::text[] as provider_kinds
              from client_api_keys k
@@ -434,7 +445,7 @@ impl ClientApiKeyRepository for PgClientApiKeyRepository {
     async fn get_client_api_key(&self, id: &str) -> StoreResult<Option<ClientApiKeyRecord>> {
         require_nonempty(ENTITY, "id", id)?;
         let record = sqlx::query(
-            "select k.id, k.name, k.label, k.peer_sharing_json, k.provider_request_profiles_json, left(k.key, 10) as prefix, k.enabled,
+            "select k.id, k.name, k.label, k.starts_at, k.expires_at, k.peer_sharing_json, k.provider_request_profiles_json, left(k.key, 10) as prefix, k.enabled,
                     k.max_concurrency, k.requests_per_minute, k.last_used_at, k.created_at,
                     k.updated_at, coalesce(groups.groups, '[]'::jsonb) as groups,
                     case
@@ -847,6 +858,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             .control_plane
             .create_client_api_key(
                 NewClientApiKey {
+                    validity: command.validity,
                     peer_sharing: command.peer_sharing,
                     request_profile_overrides: command.request_profile_overrides,
                     id: id.as_str().to_owned(),
@@ -877,6 +889,8 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "requests_per_minute",
                         "daily_limit_usd",
                         "weekly_limit_usd",
+                        "starts_at",
+                        "expires_at",
                         "peer_sharing_json",
                         "provider_request_profiles",
                     ]
@@ -900,6 +914,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             .control_plane
             .update_client_api_key(
                 UpdateClientApiKeyDetails {
+                    validity: command.validity,
                     peer_sharing: command.peer_sharing,
                     request_profile_override_updates: command.request_profile_override_updates,
                     id: id.as_str().to_owned(),
@@ -930,6 +945,8 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "requests_per_minute",
                         "daily_limit_usd",
                         "weekly_limit_usd",
+                        "starts_at",
+                        "expires_at",
                     ]
                     .into_iter()
                     .map(str::to_owned)
@@ -1110,6 +1127,7 @@ fn admin_client_key_cursor(cursor: ClientApiKeyCursor) -> AdminStoreResult<Admin
 
 fn admin_client_key_record(record: ClientApiKeyRecord) -> AdminStoreResult<AdminClientKeyRecord> {
     Ok(AdminClientKeyRecord {
+        validity: record.validity,
         peer_sharing: record.peer_sharing,
         request_profile_overrides: record.request_profile_overrides,
         id: ClientApiKeyId::new(record.id)
@@ -1161,8 +1179,8 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     sqlx::query(
         "insert into client_api_keys (
            id, name, label, key, enabled, max_concurrency, requests_per_minute,
-           last_used_at, created_at, updated_at, daily_limit_usd, weekly_limit_usd, provider_request_profiles_json, peer_sharing_json
-         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::jsonb, $10::jsonb)",
+           last_used_at, created_at, updated_at, daily_limit_usd, weekly_limit_usd, provider_request_profiles_json, peer_sharing_json, starts_at, expires_at
+         ) values ($1, $2, $3, $4, true, $5, $6, null, now(), now(), $7::text::numeric, $8::text::numeric, $9::jsonb, $10::jsonb, $11, $12)",
     )
     .bind(&key.id)
     .bind(&key.name)
@@ -1174,6 +1192,8 @@ pub(crate) async fn insert_client_api_key_in_transaction(
     .bind(key.budget.weekly_usd.canonical())
     .bind(sqlx::types::Json(encode_request_profiles(&key.request_profile_overrides)))
     .bind(sqlx::types::Json(key.peer_sharing))
+    .bind(key.validity.starts_at)
+    .bind(key.validity.expires_at)
     .execute(&mut **transaction)
     .await
     .map_err(|error| postgres_unavailable("insert client API key in transaction").with_source(error))?;
@@ -1231,7 +1251,9 @@ pub(crate) async fn update_client_api_key_in_transaction(
              daily_limit_usd = coalesce($6::text::numeric, daily_limit_usd),
              weekly_limit_usd = coalesce($7::text::numeric, weekly_limit_usd),
              provider_request_profiles_json = (provider_request_profiles_json - $8::text[]) || $9::jsonb,
-             peer_sharing_json = coalesce($10::jsonb, peer_sharing_json)
+             peer_sharing_json = coalesce($10::jsonb, peer_sharing_json),
+             starts_at = case when $11 then $12 else starts_at end,
+             expires_at = case when $11 then $13 else expires_at end
          where id = $1",
     )
     .bind(&key.id)
@@ -1244,6 +1266,9 @@ pub(crate) async fn update_client_api_key_in_transaction(
     .bind(removed_profiles)
     .bind(sqlx::types::Json(replacement_profiles))
     .bind(key.peer_sharing.map(sqlx::types::Json))
+    .bind(key.validity.is_some())
+    .bind(key.validity.and_then(|range| range.starts_at))
+    .bind(key.validity.and_then(|range| range.expires_at))
     .execute(&mut **transaction)
     .await
     .map_err(|error| {
@@ -1533,6 +1558,14 @@ fn client_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<ClientApiK
         .map_err(|_| invalid("invalid groups"))?;
     Ok(
         ClientApiKeyRecord {
+            validity: gateway_core::policy::ClientKeyValidity {
+                starts_at: row
+                    .try_get("starts_at")
+                    .map_err(|_| invalid("invalid key validity"))?,
+                expires_at: row
+                    .try_get("expires_at")
+                    .map_err(|_| invalid("invalid key validity"))?,
+            },
             peer_sharing: row
                 .try_get::<sqlx::types::Json<ClientPeerSharing>, _>("peer_sharing_json")
                 .map_err(|_| invalid("invalid peer sharing"))?

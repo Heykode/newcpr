@@ -38,6 +38,7 @@ type ConnectionTestStatus = 'idle' | 'running' | 'success' | 'error'
 type ConnectionTestLogTone = 'normal' | 'info' | 'success' | 'danger'
 
 interface ConnectionTestModelOption {
+  description?: string
   label: string
   value: string
 }
@@ -473,7 +474,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
           labels.set(id, id)
       }
     }
-    connectionTestModelOptions.value = Array.from(labels, ([value, label]) => ({ value, label }))
+    connectionTestModelOptions.value = Array.from(labels, ([value, label]) => ({ value, label, description: value === label ? undefined : value }))
     connectionTestSelectedModel.value = labels.has(previousSelection)
       ? previousSelection
       : connectionTestModelOptions.value.find(model => model.value === 'gpt-6-astra')?.value

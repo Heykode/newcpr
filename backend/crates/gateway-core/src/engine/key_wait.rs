@@ -42,7 +42,7 @@ impl KeyWaitQueue {
         if state.total >= 1024 || state.queues.get(key).map_or(0, VecDeque::len) >= limit as usize {
             return Err(GatewayError::new(
                 GatewayErrorKind::ConcurrencyQueueFull,
-                "Request queue is full.",
+                "The gateway request queue is full.",
             ));
         }
         let marker = Arc::new(AtomicWaker::new());
@@ -126,7 +126,7 @@ impl Drop for KeyWaitTicket {
 pub(super) fn timeout() -> GatewayError {
     GatewayError::new(
         GatewayErrorKind::ConcurrencyQueueTimeout,
-        "Request queue wait timed out.",
+        "The request timed out in the gateway queue.",
     )
 }
 

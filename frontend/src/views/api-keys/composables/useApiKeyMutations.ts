@@ -18,10 +18,13 @@ import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useCopyText } from '@/composables/useCopyText'
 import { useIdSet } from '@/composables/useIdSet'
 import { apiKeyFormErrors } from '../utils/formValidation'
+import { localDateTime, toValidity } from '../utils/validity'
 
 type ApiKeyRow = Awaited<ReturnType<typeof getApiKeys>>['items'][number]
 
 export interface ApiKeyFormValue {
+  startsAt: string
+  expiresAt: string
   peerSharing: ApiKeyPeerSharing
   installationSeed: string
   providerRequestProfileOverrides: Record<string, Record<string, unknown>>
@@ -110,6 +113,8 @@ export function useApiKeyMutations(options: {
     else if (openai)
       delete openai.installationSeed
     form.value = {
+      startsAt: localDateTime(key.validity?.startsAt),
+      expiresAt: localDateTime(key.validity?.expiresAt),
       peerSharing: { ...(key.peerSharing ?? defaultApiKeyPeerSharing()) },
       installationSeed,
       providerRequestProfileOverrides: profiles,
@@ -146,6 +151,7 @@ export function useApiKeyMutations(options: {
     await savingKeyAction.run(
       async () => {
         const payload = {
+          validity: toValidity(form.value),
           peerSharing: { ...form.value.peerSharing },
           name: form.value.name.trim(),
           label: form.value.label.trim() || null,
@@ -343,6 +349,8 @@ export function useApiKeyMutations(options: {
 
 function emptyForm(): ApiKeyFormValue {
   return {
+    startsAt: '',
+    expiresAt: '',
     peerSharing: defaultApiKeyPeerSharing(),
     installationSeed: '',
     providerRequestProfileOverrides: {},

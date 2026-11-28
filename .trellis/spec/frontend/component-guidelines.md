@@ -99,6 +99,14 @@ Questions to answer:
   single-root wrappers may forward undeclared listeners to their `BaseModal` root.
 - Verify non-reduced-motion exit frames, rapid reopen and sensitive-content
   removal in desktop/mobile browsers, plus composable cleanup regressions.
+- `BasePopover.closed` fires after the panel's leave transition completes, only
+  while still closed. Consumers restore focus after that event, without taking
+  focus away from another control selected by the user. A disabled cleanup trigger
+  returns focus to its caller's available fallback. Cover normal/reduced motion,
+  cancellation, outside clicks and rapid reopen in browser regressions.
+- Hover/click help tests must verify the panel is open at the moment Escape is
+  sent. Viewport changes can dismiss hover content; avoid mixing delayed focus
+  opening with a click that toggles it closed.
 
 ### 界面文案与校验时机
 
@@ -186,3 +194,14 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Local BaseTable uses sticky th backgrounds, not the upstream thead pseudo-element.
   Do not replace the local library merely to copy a submodule bump. Check actual
   WebKit and Chromium scrolling, fixed columns and expanded rows before parity claims.
+
+
+### v3.58.0 公共组件与客户端配置
+
+- BaseModal 的 open=false 立即触发已有消费者取消，但内容、body lock 和退出画面保留到真实 afterLeave；快速重开不能被旧回调清空。离场完成才销毁子组件，归还焦点并清理明文。不要机械改名为官方 closed 而遗漏本地调用方。
+- Popover/Select 共用有界浮层定位，resize/scroll 仅打开时监听；Popover 支持键盘 focus-visible、Escape 和跨 Teleport 的 composedPath 检查。表格普通文本只有溢出才显示全文浮层。
+- Segmented 显示确认后的受控值，异步更新不提前移动指示条；无选中值时首个可用项可以键盘进入，disabled 项不可进入。
+- Toast 使用现有字符串 ID 服务；鼠标悬停和焦点进入分别暂停计时，两者都离开才继续。长文可换行和滚动。
+- Key 有效期用 datetime-local 秒精度，保存转为有时区的 RFC3339。两个边界同时清空才恢复长期，省略更新则保留；7/30 天从本地零点按日历日计算。批量编辑仍只更新用户勾选的字段，不以默认 false 覆盖混合值。
+- 三平台配置共用 clientConfig 与 CC Switch helper；Codex 保留 auth.json 兼容载荷，Grok Build 为 Responses，Antigravity 为 GenAI。无独立用量服务时 usageEnabled 必须保持 false。
+- 代理目标批测最多并发 2，取消必须中止排队且忽略迟到结果；409 要求重新读目标版本。保存与结果不能更新常规出口诊断。

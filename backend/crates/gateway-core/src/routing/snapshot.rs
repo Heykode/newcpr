@@ -240,6 +240,7 @@ impl SnapshotSettingsFacts {
 /// Store 读取到的一个启用 Client API Key 策略事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotClientPolicyFacts {
+    validity: crate::policy::ClientKeyValidity,
     peer_sharing: crate::policy::ClientPeerSharing,
     request_profiles: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
     key_id: ClientApiKeyId,
@@ -249,6 +250,12 @@ pub struct SnapshotClientPolicyFacts {
 }
 
 impl SnapshotClientPolicyFacts {
+    #[must_use]
+    pub const fn with_validity(mut self, validity: crate::policy::ClientKeyValidity) -> Self {
+        self.validity = validity;
+        self
+    }
+
     #[must_use]
     pub const fn with_peer_sharing(mut self, sharing: crate::policy::ClientPeerSharing) -> Self {
         self.peer_sharing = sharing;
@@ -272,6 +279,7 @@ impl SnapshotClientPolicyFacts {
         limits: RateLimits,
     ) -> Self {
         Self {
+            validity: crate::policy::ClientKeyValidity::default(),
             peer_sharing: crate::policy::ClientPeerSharing::default(),
             key_id,
             request_profiles: BTreeMap::new(),
@@ -869,7 +877,8 @@ async fn compile_runtime_snapshot(
                 true,
                 policy.limits,
             )
-            .with_peer_sharing(policy.peer_sharing),
+            .with_peer_sharing(policy.peer_sharing)
+            .with_validity(policy.validity),
         );
     }
 
@@ -1721,19 +1730,19 @@ impl RuntimeSnapshot {
                 .values()
                 .any(|variant| self.variant_allowed(provider, variant, scope));
         }
+        let eligible = |account: &ProviderAccountId| {
+            scope.directory().account(account).is_some_and(|entry| {
+                entry.provider_kind() == provider
+                    && (provider.as_str() != "openai" || entry.uses_native_upstream(&upstream))
+            }) && scope.allows_model(account, &upstream)
+        };
         match self
             .model_catalog_accounts
             .get(provider)
             .and_then(|models| models.get(&upstream))
         {
-            Some(accounts) => accounts.iter().any(|account| {
-                scope
-                    .directory()
-                    .account(account)
-                    .is_some_and(|entry| entry.provider_kind() == provider)
-                    && scope.allows_model(account, &upstream)
-            }),
-            None => scope.allows_provider_model(provider, &upstream),
+            Some(accounts) => accounts.iter().any(eligible),
+            None => scope.allowed_account_ids().any(eligible),
         }
     }
 
@@ -1871,6 +1880,20 @@ impl RuntimeSnapshot {
             UpstreamModelId::from_client_wire(mapped_model)
         }
         .map_err(|_| RoutingError::InvalidIdentifier)?;
+        if !self.model_mappings.contains_key(requested_model)
+            && enforce_account_model_policy
+            && direct_model.is_none()
+            && operation.is_native_web_search()
+            && let Some(search) = self.native_web_search_candidates(
+                &upstream_model,
+                operation.protocol(),
+                &account_scope,
+                context,
+                requirements.requested_output_tokens(),
+            )
+        {
+            return Ok(self.model_plan(operation, account_scope, search?));
+        }
         let grouped = self.providers.iter().any(|provider| {
             self.model_group(provider, upstream_model.as_str())
                 .is_some()
@@ -2037,17 +2060,12 @@ impl RuntimeSnapshot {
                                 candidate_scope.groups_deny_model(Some(target.as_str()));
                             continue;
                         }
-                        let limit = self
-                            .provider_models
-                            .get(provider)
-                            .and_then(|models| models.get(target))
-                            .and_then(|model| model.account_metadata.get(account))
-                            .and_then(|meta| meta.max_output_tokens);
-                        if requirements
-                            .requested_output_tokens()
-                            .zip(limit)
-                            .is_some_and(|(requested, limit)| requested > limit)
-                        {
+                        if !self.search_target_fits(
+                            provider,
+                            account,
+                            target,
+                            requirements.requested_output_tokens(),
+                        ) {
                             continue;
                         }
                         targets
@@ -2122,7 +2140,122 @@ impl RuntimeSnapshot {
             });
         }
 
-        Ok(RoutingPlan {
+        Ok(self.model_plan(operation, account_scope, candidates))
+    }
+
+    fn search_target_fits(
+        &self,
+        provider: &ProviderKind,
+        account: &ProviderAccountId,
+        target: &UpstreamModelId,
+        requested_tokens: Option<u64>,
+    ) -> bool {
+        let limit = self
+            .provider_models
+            .get(provider)
+            .and_then(|models| models.get(target))
+            .and_then(|model| model.account_metadata.get(account))
+            .and_then(|meta| meta.max_output_tokens);
+        requested_tokens
+            .zip(limit)
+            .is_none_or(|(requested, limit)| requested <= limit)
+    }
+
+    /// 辅助型号只标识搜索操作，账号与分组的模型权限按实际搜索目标判断
+    fn native_web_search_candidates(
+        &self,
+        requested_model: &UpstreamModelId,
+        protocol: &str,
+        scope: &FrozenAccountScope,
+        context: &RoutingContext,
+        requested_tokens: Option<u64>,
+    ) -> Option<Result<Vec<ProviderCandidate>, RoutingError>> {
+        let mut candidates = None;
+        let mut group_denied = false;
+        for provider in scope.provider_kinds() {
+            if !self.providers.contains(provider)
+                || context
+                    .required_provider
+                    .as_ref()
+                    .is_some_and(|required| required != provider)
+                || context.blocked_providers.contains(provider)
+            {
+                continue;
+            }
+            let Some(models) = self.provider_models.get(provider) else {
+                continue;
+            };
+            // 当前范围已有原生型号时仍走普通路由，其他协议的同名模型不能接管 GenAI
+            if models
+                .get(requested_model)
+                .is_some_and(|model| model.generation_protocol == Some(protocol))
+            {
+                return None;
+            }
+            let Some(targets) = models.values().find_map(|model| {
+                model
+                    .dedicated_web_search
+                    .as_deref()
+                    .filter(|_| model.native_web_search_helper == Some(requested_model.as_str()))
+            }) else {
+                continue;
+            };
+            let candidates = candidates.get_or_insert_with(Vec::new);
+            let mut accounts_by_target = BTreeMap::<_, BTreeSet<_>>::new();
+            for (account, target) in targets {
+                if scope
+                    .directory()
+                    .account(account)
+                    .is_none_or(|entry| entry.provider_kind() != provider)
+                    || !scope.allows(account)
+                {
+                    continue;
+                }
+                if !scope.allows_model(account, target.as_str()) {
+                    group_denied |= scope.groups_deny_model(Some(target.as_str()));
+                    continue;
+                }
+                if self.search_target_fits(provider, account, target, requested_tokens) {
+                    accounts_by_target
+                        .entry(target)
+                        .or_default()
+                        .insert(account.clone());
+                }
+            }
+            for (target, accounts) in accounts_by_target {
+                candidates.push(ProviderCandidate {
+                    dedicated_web_search: true,
+                    requires_direct_authentication: false,
+                    provider: provider.clone(),
+                    upstream_model: Some(target.clone()),
+                    model_presentation: self
+                        .provider_model_presentations
+                        .get(provider)
+                        .and_then(|models| models.get(target))
+                        .cloned(),
+                    emulated_features: BTreeSet::new(),
+                    account_scope: Arc::new(scope.restricted_to_accounts(&accounts)),
+                });
+            }
+        }
+        candidates.map(|candidates| {
+            if !candidates.is_empty() {
+                Ok(candidates)
+            } else if group_denied {
+                Err(RoutingError::GroupModelDenied)
+            } else {
+                Err(RoutingError::WebSearchUnavailable)
+            }
+        })
+    }
+
+    fn model_plan(
+        &self,
+        operation: &Operation,
+        account_scope: Arc<FrozenAccountScope>,
+        candidates: Vec<ProviderCandidate>,
+    ) -> RoutingPlan {
+        RoutingPlan {
             pricing: Arc::clone(&self.pricing),
             privacy: self.privacy.clone(),
             account_error_protection: Arc::clone(&self.account_error_protection),
@@ -2137,7 +2270,7 @@ impl RuntimeSnapshot {
             openai_request_settings: self.openai_request_settings.clone(),
             account_scope,
             candidates: Arc::from(candidates),
-        })
+        }
     }
 
     /// 为 Provider 自有、且不属于文本模型目录的端点冻结请求计划。

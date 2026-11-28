@@ -1,9 +1,10 @@
 import type { Ref, ShallowRef } from 'vue'
 import type { getApiKeys } from '@/api'
+import type { BuiltinProvider } from '@/providers/catalog'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 
 import { API_BASE_URL } from '@/api/constants'
-import { buildCodexCcSwitchImportDeeplink } from '../utils/ccswitchImport'
+import { buildCcSwitchImportDeeplink } from '../utils/ccswitchImport'
 
 // “使用密钥”弹窗展示明文时，在列表行上补挂 reveal 得到的完整 key。
 type ApiKeyRow = Awaited<ReturnType<typeof getApiKeys>>['items'][number] & { key?: string }
@@ -78,9 +79,9 @@ export function useApiKeyUse(options: {
     showImportModal.value = true
   }
 
-  function confirmImport() {
+  function confirmImport(provider: BuiltinProvider = 'openai') {
     if (!disposed && pendingImport)
-      window.location.href = buildCodexCcSwitchImportDeeplink(pendingImport)
+      window.location.href = buildCcSwitchImportDeeplink({ ...pendingImport, provider })
     pendingImport = undefined
   }
 

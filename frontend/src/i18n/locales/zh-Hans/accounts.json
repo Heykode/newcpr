@@ -387,7 +387,8 @@
       "accountName": "{provider} 账号",
       "failedToStartAuthorization": "启动授权失败",
       "fullCallbackHelp": "完成浏览器授权后，将地址栏中的完整回调地址粘贴到这里",
-      "fullCallbackPlaceholder": "粘贴包含 code 和 state 的完整回调地址"
+      "fullCallbackPlaceholder": "粘贴包含 code 和 state 的完整回调地址",
+      "notesPlaceholder": "最多 500 字"
     },
     "importTasks": {
       "needProcessing": "需处理",
@@ -669,6 +670,11 @@
       "modelPlaceholder": "选择模型",
       "invalidModel": "请输入有效的预热模型 ID",
       "subtitle": "设置额度上限与重置预热"
-    }
+    },
+    "identity": {
+      "notes": "账号备注",
+      "email": "账号邮箱"
+    },
+    "upstream": {}
   }
 }

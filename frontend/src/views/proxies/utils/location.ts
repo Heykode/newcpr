@@ -1,4 +1,5 @@
 import type { OutboundProxyRecord, OutboundProxyTest, ProxyLocationDetection } from '@/api/modules/proxies'
+import { i18n } from '@/i18n'
 
 export function locationDetectionMessage(result?: ProxyLocationDetection | null): string {
   if (result?.status === 'failed')
@@ -38,4 +39,12 @@ export function proxyTestFeedback(result: OutboundProxyTest): { tone: 'success' 
       ? `连接成功；${locationDetectionMessage(result.location)}`
       : `连接成功，耗时 ${result.latencyMs} ms`,
   }
+}
+
+export function countryName(code: string): string {
+  return /^[A-Z]{2}$/u.test(code)
+    ? new Intl.DisplayNames([
+      i18n.global.locale.value,
+    ], { type: 'region', fallback: 'code' }).of(code) ?? code
+    : code
 }

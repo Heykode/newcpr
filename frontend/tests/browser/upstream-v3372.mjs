@@ -16,10 +16,10 @@ import Health from '/src/views/dashboard/components/RequestHealthTimelineCard.vu
 import Markdown from '/src/components/base/BaseMarkdown/index.vue'
 import {resolveTheme,applyResolvedTheme} from '/src/theme/index.ts'
 import '/src/styles/index.css'
-import {setLocale} from '/src/i18n/index.ts'
+import {i18n,setLocale} from '/src/i18n/index.ts'
 await setLocale('zh-Hans')
 const form=ref(), draft=reactive({name:'',count:1,async:'',pair:''})
-const group=reactive({name:'',color:'#112233',description:'',enabled:true,fastMode:'default',allowImageGeneration:true})
+const group=reactive({name:'',color:'#112233',description:'',enabled:true,fastMode:'default',allowImageGeneration:true,allowSubagents:true,modelAccess:{mode:'all',models:[]}})
 const open=ref(false),proxyOpen=ref(false), proxy=reactive({name:'',proxyUrl:'',maxWebsocketConnections:0,autoLocation:false,locationEnabled:false,location:{country:'',region:'',city:'',timezone:''}})
 window.qa={draft,open,proxyOpen,group,proxy,saves:0,valid:false}
 window.theme=scheme=>applyResolvedTheme(document.documentElement,resolveTheme(scheme,'relay-blue','#1677ff'))
@@ -39,7 +39,7 @@ createApp({render:()=>h('main',{style:'padding:16px;max-width:900px;margin:auto'
  h(Proxy,{modelValue:proxyOpen.value,'onUpdate:modelValue':v=>proxyOpen.value=v,proxy:null,saving:false,testing:false,...proxy,...Object.fromEntries(Object.keys(proxy).map(k=>['onUpdate:'+k,v=>proxy[k]=v])),onSave:()=>window.qa.saves++}),
  h(Health,{timeline:{title:'请求健康度',description:'',points:[],reliabilityDisplay:'--',successRequests:0,failedRequests:0,incompleteRequests:0}}),
  h(Markdown,{class:'release-notes',source:('> [!WARNING]\\n> 发布提示\\n\\n<script>alert(1)</script>')})
-])}).mount('#app')
+])}).use(i18n).mount('#app')
 await nextTick()
 window.qa.form=form.value
 `
@@ -65,7 +65,10 @@ async function main() {
     for (const width of [1440, 390, 320]) {
       const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' })
       const errors = []
-      page.on('pageerror', error => errors.push(error.message))
+      page.on('pageerror', (error) => {
+        errors.push(error.message)
+        console.error('Synthetic page error:', error.message)
+      })
       await page.route('**/*', async (route) => {
         const url = new URL(route.request().url())
         assert.equal(url.origin, base, 'test must not access production')
@@ -116,6 +119,15 @@ async function main() {
       assert.deepEqual(errors, [])
       await page.close()
     }
+  }
+  catch (error) {
+    for (const context of browser.contexts()) {
+      for (const page of context.pages()) {
+        console.error('Synthetic browser failure:', (await page.locator('body').textContent()).slice(0, 6500))
+        await page.screenshot({ path: `${output}/failure-upstream-v3372.png` })
+      }
+    }
+    throw error
   }
   finally {
     await browser.close()

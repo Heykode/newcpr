@@ -294,6 +294,150 @@ fn discovered_models_require_an_authorized_discovering_account() {
 }
 
 #[test]
+fn retired_excel_models_are_hidden_from_public_catalogs_and_details() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode};
+
+    struct Catalog {
+        provider: &'static str,
+        scoped_sources: bool,
+    }
+    impl ProviderCatalogPort for Catalog {
+        fn catalog_generations(&self) -> BTreeMap<ProviderKind, ProviderCatalogGeneration> {
+            [(
+                ProviderKind::new(self.provider).unwrap(),
+                ProviderCatalogGeneration::new(1),
+            )]
+            .into()
+        }
+
+        fn query_model_capabilities(
+            &self,
+            _: &ProviderKind,
+        ) -> BoxFuture<'_, Result<Vec<ProviderModelCapabilities>, ProviderCatalogUnavailable>>
+        {
+            Box::pin(async move {
+                Ok(["retired-model", "native-model"]
+                    .into_iter()
+                    .map(|model| {
+                        let capability = ProviderModelCapabilities::new(
+                            UpstreamModelId::new(model).unwrap(),
+                            super::capabilities(),
+                        )
+                        .with_presentation(ModelPresentation::new(Some(model.into()), None));
+                        if self.scoped_sources {
+                            capability.with_catalog_accounts(
+                                ["acct_retired", "acct_native", "acct_denied"]
+                                    .map(|id| ProviderAccountId::new(id).unwrap())
+                                    .into(),
+                            )
+                        } else {
+                            capability
+                        }
+                    })
+                    .collect())
+            })
+        }
+    }
+
+    for provider in ["openai", "xai", "antigravity"] {
+        for scoped_sources in [false, true] {
+            let accounts = [
+                "acct_retired",
+                "acct_native",
+                "acct_denied",
+                "acct_unpublished",
+            ]
+            .map(|id| {
+                let account = SnapshotProviderAccountFacts::new(
+                    ProviderAccountId::new(id).unwrap(),
+                    provider,
+                );
+                match id {
+                    "acct_retired" => account.with_excel_models(["retired-model".into()].into()),
+                    "acct_denied" => account.with_model_access(
+                        AccountModelAccess::new(
+                            AccountModelAccessMode::Denylist,
+                            vec!["retired-model".into()],
+                        )
+                        .unwrap(),
+                    ),
+                    _ => account,
+                }
+            });
+            let facts = SnapshotFacts::new(
+                revision(1),
+                revision(1),
+                SnapshotSettingsFacts::new(
+                    3,
+                    0,
+                    "smart",
+                    [("retired-alias".into(), "retired-model".into())].into(),
+                    None,
+                    None,
+                ),
+                vec![],
+                vec![],
+                accounts.into(),
+                vec![],
+            );
+            let snapshot = block_on(
+                RuntimeSnapshotCompiler::new(
+                    Arc::new(TestSnapshotStore::new(Ok(facts))),
+                    Arc::new(Catalog {
+                        provider,
+                        scoped_sources,
+                    }),
+                )
+                .compile(),
+            )
+            .unwrap();
+            for (ids, visible) in [
+                (vec!["acct_retired"], provider != "openai"),
+                (vec!["acct_native"], true),
+                (vec!["acct_denied"], false),
+                (vec!["acct_unpublished"], !scoped_sources),
+                (vec!["acct_retired", "acct_native"], true),
+                (vec!["acct_retired", "acct_denied"], provider != "openai"),
+            ] {
+                let ids = ids
+                    .into_iter()
+                    .map(|id| ProviderAccountId::new(id).unwrap())
+                    .collect();
+                let scope = snapshot.all_account_scope().restricted_to_accounts(&ids);
+                let listed = snapshot.public_models_for_scope(&scope);
+                let profiles = snapshot.public_model_profiles_for_scope(&scope);
+                for name in ["retired-model", "retired-alias"] {
+                    let model = PublicModelId::new(name).unwrap();
+                    assert_eq!(
+                        listed.contains(&model),
+                        visible,
+                        "list: {provider}, sources={scoped_sources}, {ids:?}, {name}"
+                    );
+                    assert_eq!(
+                        snapshot.contains_public_model_for_scope(&model, &scope),
+                        visible,
+                        "detail: {provider}, sources={scoped_sources}, {ids:?}, {name}"
+                    );
+                    assert_eq!(
+                        profiles.iter().any(|profile| profile.model() == &model),
+                        visible,
+                        "profile: {provider}, sources={scoped_sources}, {ids:?}, {name}"
+                    );
+                }
+                let native = PublicModelId::new("native-model").unwrap();
+                let native_visible = !scoped_sources
+                    || !ids.contains(&ProviderAccountId::new("acct_unpublished").unwrap());
+                assert_eq!(listed.contains(&native), native_visible);
+                assert_eq!(
+                    snapshot.contains_public_model_for_scope(&native, &scope),
+                    native_visible
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn state_probe_concurrency_defaults_and_snapshot_bounds_are_enforced() {
     assert_eq!(
         gateway_core::routing::OpenAiTurnStatePolicy::default().probe_concurrency(),
@@ -2270,4 +2414,145 @@ fn dedicated_search_requires_both_models_in_the_same_account_and_group() {
             );
         }
     }
+}
+
+#[test]
+fn native_search_helper_routes_only_to_each_authorized_accounts_own_target() {
+    use gateway_core::{
+        account::{AccountModelAccess, AccountModelAccessMode, ProviderAccountId},
+        operation::{GenerateRequest, Operation, ProtocolPayload},
+        routing::{
+            AccountGroupId, ClientRoutingScope, FrozenAccountScope, ProviderModel, RoutingContext,
+            RoutingGroupSnapshot, RuntimeAccount, RuntimeAccountDirectory, RuntimeSnapshot,
+        },
+        validation::RoutingError,
+    };
+    let provider = ProviderKind::new("alpha").unwrap();
+    let helper = PublicModelId::new("search-helper").unwrap();
+    let group = AccountGroupId::new(format!("grp_{:032x}", 1)).unwrap();
+    let allow = |ids: &[&str]| {
+        AccountModelAccess::new(
+            AccountModelAccessMode::Allowlist,
+            ids.iter().map(|id| (*id).to_owned()).collect(),
+        )
+        .unwrap()
+    };
+    let mut accounts = BTreeMap::new();
+    let mut targets = BTreeMap::new();
+    for (id, declared, allowed) in [
+        ("acct_first", "search-a", "search-a"),
+        ("acct_second", "search-b", "search-b"),
+        ("acct_filtered", "search-a", "search-b"),
+        ("acct_unlisted", "search-c", "search-c"),
+    ] {
+        let id = ProviderAccountId::new(id).unwrap();
+        accounts.insert(
+            id.clone(),
+            RuntimeAccount::new(provider.clone(), [group.clone()].into())
+                .with_model_access(allow(&[allowed])),
+        );
+        targets.insert(id, UpstreamModelId::new(declared).unwrap());
+    }
+    let scope = Arc::new(FrozenAccountScope::new(
+        Arc::new(
+            RuntimeAccountDirectory::new(accounts).with_group_model_access(
+                [(group.clone(), allow(&["search-a", "search-b"]))].into(),
+            ),
+        ),
+        ClientRoutingScope::restricted(
+            vec![RoutingGroupSnapshot::new(group.clone(), "Group".into())],
+            [group].into(),
+            [provider.clone()].into(),
+        )
+        .unwrap(),
+    ));
+    let operation = Operation::Generate(
+        GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "genai",
+                serde_json::json!({"tools":[{"googleSearch":{}}]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap()
+            .with_context(
+                serde_json::json!({"stream":false})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .requiring_native_protocol(),
+    );
+    let route = |same_name_protocol, targets, scope| {
+        let caps = || {
+            ModelCapabilities::new([OperationKind::Generate].into(), None)
+                .with_upstream_feature_validation()
+        };
+        let snapshot = RuntimeSnapshot::new(
+            revision(1),
+            gateway_core::account::AccountSelectionPolicy::new(
+                gateway_core::account::RotationStrategy::Smart,
+                NonZeroU32::new(2).unwrap(),
+                std::time::Duration::ZERO,
+            ),
+            vec![provider.clone()],
+            vec![
+                ProviderModel::new(
+                    provider.clone(),
+                    UpstreamModelId::new("main").unwrap(),
+                    caps()
+                        .with_generation_protocol("genai")
+                        .with_native_web_search_helper("search-helper", targets),
+                ),
+                ProviderModel::new(
+                    provider.clone(),
+                    UpstreamModelId::new("search-helper").unwrap(),
+                    caps().with_generation_protocol(same_name_protocol),
+                ),
+            ],
+            vec![],
+        )
+        .unwrap();
+        snapshot.plan(&helper, &operation, scope, &RoutingContext::default())
+    };
+    let plan = route("openai", targets.clone(), scope.clone()).unwrap();
+    let assignments: Vec<_> = plan
+        .candidates()
+        .iter()
+        .map(|candidate| {
+            assert!(candidate.uses_dedicated_web_search());
+            (
+                candidate.upstream_model().unwrap().as_str(),
+                candidate
+                    .account_scope()
+                    .allowed_account_ids()
+                    .map(ProviderAccountId::as_str)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        assignments,
+        [
+            ("search-a", vec!["acct_first"]),
+            ("search-b", vec!["acct_second"])
+        ]
+    );
+    let denied = Arc::new(
+        scope.restricted_to_accounts(&[ProviderAccountId::new("acct_unlisted").unwrap()].into()),
+    );
+    assert!(matches!(
+        route("openai", targets.clone(), denied),
+        Err(RoutingError::GroupModelDenied)
+    ));
+    assert!(matches!(
+        route("openai", BTreeMap::new(), scope.clone()),
+        Err(RoutingError::WebSearchUnavailable)
+    ));
+    assert!(matches!(
+        route("genai", targets, scope),
+        Err(RoutingError::GroupModelDenied)
+    ));
 }

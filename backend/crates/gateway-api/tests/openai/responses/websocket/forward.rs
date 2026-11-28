@@ -908,3 +908,15 @@ async fn native_queue_timeout_projects_the_same_recovery_on_http_and_websocket()
         assert_eq!(ws["error"], body["error"]);
     }
 }
+
+#[tokio::test]
+async fn locally_exhausted_account_pool_sends_one_official_usage_limit_error() {
+    let provider = ProviderError::new(
+        ProviderErrorKind::AccountPoolQuotaExhausted,
+        UpstreamSendState::NotSent,
+    );
+    let error = initial_error(EngineError::Provider(provider), Vec::new()).await;
+    assert_eq!(error["status"], 429);
+    assert_eq!(error["error"]["type"], "usage_limit_reached");
+    assert_eq!(error["error"]["code"], "usage_limit_reached");
+}

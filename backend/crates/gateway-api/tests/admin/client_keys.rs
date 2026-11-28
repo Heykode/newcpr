@@ -311,6 +311,7 @@ fn client_key_responses_should_keep_shape_and_redact_creation_debug() {
         .single()
         .expect("valid time");
     let view = ClientKeyView::from(gateway_admin::model::client_keys::ClientKeyRecord {
+        validity: Default::default(),
         peer_sharing: Default::default(),
         request_profile_overrides: Default::default(),
         budget: Default::default(),
@@ -629,4 +630,81 @@ fn profile_override_commands_preserve_valid_provider_identifiers() {
             .request_profile_override_updates
             .contains_key(&ProviderKind::new("provider.example").unwrap())
     );
+}
+
+#[test]
+fn validity_wire_distinguishes_preservation_clear_and_invalid_dates() {
+    let create =
+        json!({"name":"validity", "groupIds":[], "maxConcurrency":0, "requestsPerMinute":0});
+    assert_eq!(
+        serde_json::from_value::<CreateClientKeyRequest>(create.clone())
+            .unwrap()
+            .into_command()
+            .unwrap()
+            .validity,
+        Default::default()
+    );
+    let mut update = create.clone();
+    update["id"] = json!("key_validity");
+    assert_eq!(
+        serde_json::from_value::<UpdateClientKeyRequest>(update.clone())
+            .unwrap()
+            .into_command()
+            .unwrap()
+            .validity,
+        None
+    );
+    update["validity"] = json!({"startsAt":null,"expiresAt":null});
+    assert_eq!(
+        serde_json::from_value::<UpdateClientKeyRequest>(update)
+            .unwrap()
+            .into_command()
+            .unwrap()
+            .validity,
+        Some(Default::default())
+    );
+    for invalid in [
+        json!("tomorrow"),
+        json!({"startsAt":"invalid","expiresAt":null}),
+        json!({"startsAt":null,"expiresAt":null,"other":true}),
+    ] {
+        let mut payload = create.clone();
+        payload["validity"] = invalid;
+        assert!(serde_json::from_value::<CreateClientKeyRequest>(payload).is_err());
+    }
+}
+
+#[tokio::test]
+async fn key_validity_invalid_pairs_are_rejected_by_the_admin_entrypoint() {
+    use axum::{
+        body::Body,
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt as _;
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("validity-session");
+    let app = client_keys::router::<AdminTestState>().with_state(AdminTestState(fixture.services));
+    for validity in [
+        json!({"startsAt":"2026-01-01T00:00:00Z","expiresAt":null}),
+        json!({"startsAt":null,"expiresAt":"2026-01-01T00:00:00Z"}),
+        json!({"startsAt":"2026-01-01T00:00:00Z","expiresAt":"2026-01-01T00:00:00Z"}),
+        json!({"startsAt":"2026-01-02T00:00:00Z","expiresAt":"2026-01-01T00:00:00Z"}),
+    ] {
+        let payload = json!({"name":"validity", "groupIds":[], "maxConcurrency":0, "requestsPerMinute":0, "validity":validity});
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/client-keys/create")
+                    .header("content-type", "application/json")
+                    .header("x-request-id", "validity-test")
+                    .header("cookie", "cpr_admin_session=validity-session")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 }

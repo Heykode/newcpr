@@ -22,7 +22,7 @@ const errorType = computed(() => props.record.errorKind || props.record.errorCod
 const origin = computed(() => usageErrorOrigin(props.record))
 const outcome = computed(() => usageErrorTitle({ logicalOutcome: props.record.outcome ?? 'failed', errorCode: props.record.errorCode, errorKind: props.record.errorKind }))
 const summary = computed(() => {
-  const reason = usageErrorSummary(props.record) || usageErrorReason(code.value) || props.record.errorMessage || code.value
+  const reason = props.record.errorMessage || usageErrorSummary(props.record) || usageErrorReason(code.value) || code.value
   if (reason)
     return reason
   return props.record.websocketCloseCode != null

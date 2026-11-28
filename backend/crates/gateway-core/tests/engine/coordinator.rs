@@ -2952,6 +2952,7 @@ fn local_prepare_recovery_is_independent_of_queue_clock_and_stream_disposition()
         for kind in [
             ProviderErrorKind::AccountCapacityUnavailable,
             ProviderErrorKind::NoEligibleAccount,
+            ProviderErrorKind::AccountPoolQuotaExhausted,
             ProviderErrorKind::QuotaExhausted,
         ] {
             for expired in [false, true] {
@@ -6076,6 +6077,7 @@ fn final_account_exhaustion_discards_retryable_unauthorized_atomic_events() {
     for local_kind in [
         ProviderErrorKind::AccountCapacityUnavailable,
         ProviderErrorKind::NoEligibleAccount,
+        ProviderErrorKind::AccountPoolQuotaExhausted,
         ProviderErrorKind::QuotaExhausted,
     ] {
         let operation = generate_operation();

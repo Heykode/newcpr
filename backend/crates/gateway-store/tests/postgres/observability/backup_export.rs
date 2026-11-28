@@ -29,6 +29,9 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
     .unwrap();
     sqlx::query("insert into client_key_budget_windows(client_api_key_id,daily_start,daily_end,weekly_start,weekly_end,daily_used_usd,weekly_used_usd) values('backup_key',$1,$1+interval '1 day',$1,$1+interval '7 days',2.5,9.5)")
         .bind(hour).execute(&db.pool).await.unwrap();
+    sqlx::query("update client_api_keys set starts_at=$1,expires_at=$1+interval '7 days' where id='backup_key'").bind(hour).execute(&db.pool).await.unwrap();
+    let targets = serde_json::json!([{"name":"Example", "url":"https://example.com/health"}]);
+    sqlx::query("update runtime_settings set proxy_test_targets=$1,proxy_test_targets_revision=9 where id=1").bind(&targets).execute(&db.pool).await.unwrap();
     let alignment = serde_json::json!({"period":"weekly","starts_at":hour,"ends_at":hour+TimeDelta::days(7),"resume_calendar":true});
     sqlx::query("update client_key_budget_windows set revision=7,last_operation_request=$1 where client_api_key_id='backup_key'")
         .bind(&alignment).execute(&db.pool).await.unwrap();
@@ -120,6 +123,16 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
         .await
         .unwrap();
         assert_eq!(restored_profile, key_profile);
+        let validity: (chrono::DateTime<Utc>, chrono::DateTime<Utc>) = sqlx::query_as(
+            "select starts_at,expires_at from client_api_keys where id='backup_key'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(validity, (hour, hour + TimeDelta::days(7)));
+        let restored_targets: (serde_json::Value, i64) = sqlx::query_as("select proxy_test_targets,proxy_test_targets_revision from runtime_settings where id=1").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(restored_targets, (targets.clone(), 9));
+
         let restored_sharing: serde_json::Value = sqlx::query_scalar(
             "select peer_sharing_json from client_api_keys where id='backup_key'",
         )

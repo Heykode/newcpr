@@ -941,7 +941,7 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
         )
         .with_retry_prohibited()
         .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "No account is available for this session after an upstream cyber policy rejection.",
+            "The gateway found no eligible account for this session after an upstream cyber policy rejection.",
             Some("cyber_policy".to_owned()),
             Some("invalid_request_error".to_owned()),
         )),
@@ -950,14 +950,10 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
             UpstreamSendState::NotSent,
         ),
         CredentialSelectionError::QuotaExhausted => provider_error(
-            ProviderErrorKind::QuotaExhausted,
+            ProviderErrorKind::AccountPoolQuotaExhausted,
             UpstreamSendState::NotSent,
         )
-        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
-            "All eligible accounts have exhausted their quota.",
-            Some("usage_limit_reached".to_owned()),
-            Some("usage_limit_reached".to_owned()),
-        )),
+        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
         CredentialSelectionError::InvalidCredential(_)
         | CredentialSelectionError::AccountSnapshotChanged
         | CredentialSelectionError::AccountAdmissionChanged

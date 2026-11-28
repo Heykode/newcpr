@@ -29,6 +29,7 @@ export function usePrivacyPreview() {
     error: state.error,
     result,
     run,
+    cancel: () => state.invalidate({ resetLoading: false }),
     invalidate,
   }
 }

@@ -98,9 +98,10 @@ defineExpose({ focus: () => textareaRef.value?.focus(), blur: () => textareaRef.
 <template>
   <div v-bind="rootAttrs" class="cp-textarea min-w-0">
     <textarea
-      v-bind="controlAttrs"
       :id="controlId"
       ref="textarea"
+      autocomplete="off"
+      v-bind="controlAttrs"
       :value="model"
       class="cp-scrollbar w-full font-emphasis leading-(--field-row) placeholder:font-normal placeholder:text-cp-text-quaternary"
       :class="getInputClasses(componentSize, disabled, invalid)"

@@ -95,7 +95,7 @@ async function requestSave() {
 
 const backupSection = ref<InstanceType<typeof SettingsBackupSection> | null>(null)
 const hasUnsavedChanges = computed(() => (section.value === 'runtime' && hasChanges.value) || !!backupSection.value?.hasChanges)
-const { showLeaveConfirm, confirmLeave } = useSettingsLeaveGuard(hasUnsavedChanges)
+const { showLeaveConfirm, confirmLeave, finishLeave } = useSettingsLeaveGuard(hasUnsavedChanges)
 
 const {
   loading: adminKeyLoading,
@@ -131,7 +131,8 @@ watch(
       :description="t('settings.page.unsavedChanges.description')"
       :confirm-text="t('settings.page.unsavedChanges.leave')"
       :cancel-text="t('settings.page.unsavedChanges.stay')"
-      @confirm="confirmLeave()"
+      @confirm="confirmLeave"
+      @after-leave="finishLeave"
     />
     <BasePageHeader :title="t('navigation.settings')" description="管理运行参数、管理员凭据与备份配置" />
 

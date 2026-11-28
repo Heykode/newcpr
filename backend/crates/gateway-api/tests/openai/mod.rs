@@ -227,6 +227,22 @@ fn snapshot_with_accounts(
     key_id: &str,
     accounts: &[&str],
 ) -> RuntimeSnapshot {
+    snapshot_with_accounts_and_validity(
+        plaintext,
+        provider_name,
+        key_id,
+        accounts,
+        Default::default(),
+    )
+}
+
+fn snapshot_with_accounts_and_validity(
+    plaintext: &str,
+    provider_name: &str,
+    key_id: &str,
+    accounts: &[&str],
+    validity: gateway_core::policy::ClientKeyValidity,
+) -> RuntimeSnapshot {
     let provider = ProviderKind::new(provider_name).expect("provider");
     let account_directory = Arc::new(RuntimeAccountDirectory::new(
         accounts
@@ -261,16 +277,19 @@ fn snapshot_with_accounts(
                 )
             })
             .collect(),
-        vec![ClientPolicy::new(
-            ClientApiKeyId::new(key_id).expect("key ID"),
-            PlaintextClientApiKey::new(plaintext).expect("plaintext key"),
-            Arc::new(FrozenAccountScope::new(
-                Arc::clone(&account_directory),
-                ClientRoutingScope::all_accounts(),
-            )),
-            true,
-            RateLimits::unlimited(),
-        )],
+        vec![
+            ClientPolicy::new(
+                ClientApiKeyId::new(key_id).expect("key ID"),
+                PlaintextClientApiKey::new(plaintext).expect("plaintext key"),
+                Arc::new(FrozenAccountScope::new(
+                    Arc::clone(&account_directory),
+                    ClientRoutingScope::all_accounts(),
+                )),
+                true,
+                RateLimits::unlimited(),
+            )
+            .with_validity(validity),
+        ],
     )
     .expect("runtime snapshot")
     .with_account_directory(account_directory)

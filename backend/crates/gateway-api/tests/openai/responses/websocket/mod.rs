@@ -1319,3 +1319,110 @@ async fn websocket_upgrade_should_reject_malformed_handshakes() {
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
+
+#[tokio::test]
+async fn existing_websocket_rechecks_key_expiry_without_a_snapshot_update() {
+    let expires = chrono::Utc::now() + chrono::Duration::seconds(5);
+    let snapshot = crate::openai::snapshot_with_accounts_and_validity(
+        "sk_ws_settlement",
+        "openai",
+        "key_api_test",
+        &["acct_api_test"],
+        gateway_core::policy::ClientKeyValidity {
+            starts_at: Some(expires - chrono::Duration::minutes(1)),
+            expires_at: Some(expires),
+        },
+    );
+    let (release, gate) = tokio::sync::oneshot::channel();
+    release.send(()).unwrap();
+    let ports = Arc::new(SettlementPorts {
+        settlement_gate: Mutex::new(Some(gate)),
+        ..Default::default()
+    });
+    let execution = Arc::new(
+        DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(snapshot),
+            ports.clone(),
+            ProviderRegistry::new([Arc::new(ChargedWebSocketProvider) as Arc<dyn Provider>])
+                .unwrap(),
+            ports.clone(),
+            ports.clone(),
+            Arc::new(UnusedContinuation),
+            Arc::new(IgnoredClientApiKeyUsage),
+        )
+        .with_budget(ports.clone()),
+    );
+    let app = api_router(execution).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let http = app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = format!("ws://{address}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    request.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk_ws_settlement"),
+    );
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    let create =
+        json!({"type":"response.create","model":"model-a","input":"synthetic"}).to_string();
+    socket
+        .send(ClientMessage::Text(create.clone().into()))
+        .await
+        .unwrap();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let ClientMessage::Text(text) = message {
+            let event: Value = serde_json::from_str(&text).unwrap();
+            assert_ne!(
+                event["type"], "error",
+                "first request is inside the validity range"
+            );
+            if event["type"] == "response.completed" {
+                break;
+            }
+        }
+    }
+    let wait =
+        (expires - chrono::Utc::now()).to_std().unwrap_or_default() + Duration::from_millis(50);
+    tokio::time::sleep(wait).await;
+    socket
+        .send(ClientMessage::Text(create.into()))
+        .await
+        .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let ClientMessage::Text(text) = message else {
+        panic!("expected expiry error")
+    };
+    let event: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(event["type"], "error");
+    assert_eq!(event["status"], 401);
+    assert_eq!(
+        ports.finalizations.lock().unwrap().len(),
+        1,
+        "expired request never reaches execution"
+    );
+    assert_eq!(ports.releases.load(Ordering::SeqCst), 1);
+    let response = http
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .header(AUTHORIZATION, "Bearer sk_ws_settlement")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    socket.close(None).await.unwrap();
+    server.abort();
+}

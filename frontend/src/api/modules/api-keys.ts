@@ -16,7 +16,15 @@ export function defaultApiKeyPeerSharing(): ApiKeyPeerSharing {
   return { enabled: false, sharePool: false, shareQuota: false, sharePlans: false }
 }
 
+export interface ApiKeyValidity {
+  startsAt: string | null
+  expiresAt: string | null
+}
+
 export interface ApiKey {
+  validity: ApiKeyValidity
+  validityStatus: 'scheduled' | 'active' | 'expired'
+
   peerSharing: ApiKeyPeerSharing
   providerRequestProfileOverrides: Record<string, Record<string, unknown>>
   id: string
@@ -73,6 +81,7 @@ interface ApiKeyListParams {
 }
 
 export interface ApiKeyWriteParam {
+  validity?: ApiKeyValidity
   peerSharing?: ApiKeyPeerSharing
   providerRequestProfileOverrides?: Record<string, Record<string, unknown> | null>
   name: string
@@ -255,7 +264,7 @@ export function alignKeyBudget(data: { id: string, accountId: string, revision: 
   return request<number>({ url: '/api/admin/client-keys/budget-alignment', method: 'POST', data })
 }
 
-export interface ApiKeyBatchChanges extends Partial<Omit<ApiKeyWriteParam, 'name' | 'label' | 'peerSharing'>> {
+export interface ApiKeyBatchChanges extends Partial<Omit<ApiKeyWriteParam, 'name' | 'label' | 'peerSharing' | 'validity'>> {
   peerSharing?: Partial<ApiKeyPeerSharing>
   enabled?: boolean
   installationSeed?: string

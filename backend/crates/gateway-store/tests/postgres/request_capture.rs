@@ -84,6 +84,83 @@ async fn capture_terminal_evidence_survives_fragment_limit_and_redacts_untrusted
 }
 
 #[tokio::test]
+async fn capture_preserves_local_pool_and_key_limit_error_classes_without_messages() {
+    let Some(db) = TestDatabase::create("capture_local_limits").await else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let (manager, cancel, worker) = setup(&db, directory.path()).await;
+    manager
+        .configure(
+            RequestCaptureConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            &context(),
+        )
+        .await
+        .unwrap();
+    sqlx::query("insert into client_api_keys(id,name,key,created_at,updated_at) values('capture-key','Capture',$1,now(),now())")
+        .bind(format!("sk_{}", "x".repeat(43))).execute(&db.pool).await.unwrap();
+    manager
+        .create(
+            CreateCaptureTask {
+                scope: CaptureScope::Key,
+                target_id: "capture-key".into(),
+                minutes: 15,
+                include_media: false,
+            },
+            &context(),
+        )
+        .await
+        .unwrap();
+    for (index, kind) in [
+        "account_pool_quota_exhausted",
+        "key_rate_limited",
+        "key_concurrency_limited",
+        "budget_exhausted",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request_id = format!("local-limit-{index}");
+        let observer = manager.start(&request_id, "capture-key", &[]).unwrap();
+        observer.fact(
+            "attempt.failed",
+            1,
+            &json!({"kind":kind,"sendState":"NotSent","message":"PRIVATE_FIXTURE"}),
+        );
+        observer.fact(
+            "request.finished",
+            0,
+            &json!({"outcome":"Failed","errorKind":kind,"message":"PRIVATE_FIXTURE"}),
+        );
+        drop(observer);
+        let record = wait_request(&manager, &request_id).await;
+        let text = tokio::fs::read_to_string(directory.path().join(format!("{}.jsonl", record.id)))
+            .await
+            .unwrap();
+        let evidence = text
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let safe = evidence
+            .iter()
+            .filter(|row| row["stage"] == "diagnostic.evidence")
+            .map(serde_json::Value::to_string)
+            .collect::<String>();
+        assert!(
+            safe.contains(kind),
+            "classification {kind} must survive diagnostic sanitization"
+        );
+        assert!(!safe.contains("PRIVATE_FIXTURE"));
+    }
+    cancel.cancel();
+    worker.await.unwrap();
+    db.close().await;
+}
+
+#[tokio::test]
 async fn capture_clear_background_job_resumes_without_changing_settings_or_new_material() {
     use gateway_admin::{model::log_cleanup::*, ports::log_cleanup::LogCleanupStore};
     use gateway_store::postgres::PgLogCleanupStore;

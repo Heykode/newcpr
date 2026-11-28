@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import * as vueuse from '@vueuse/core'
 import ts from 'typescript'
 import { createSSRApp, defineComponent, h, ref } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
@@ -38,7 +39,7 @@ function loadSource(filename) {
       if (name === '@lucide/vue' || name === '@boxicons/vue')
         return icons
       if (name === '@vueuse/core')
-        return { createSharedComposable: fn => fn, useNow: () => ref(new Date()) }
+        return { ...vueuse, createSharedComposable: fn => fn, useNow: () => ref(new Date()) }
       if (name.startsWith('@/') || name.startsWith('.')) {
         const path = name.endsWith('.vue') ? name : `${name}.ts`
         return loadSource(name.startsWith('@/')

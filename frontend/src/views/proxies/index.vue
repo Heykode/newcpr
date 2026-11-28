@@ -27,6 +27,7 @@ import ProxyAccountsModal from './components/ProxyAccountsModal.vue'
 import ProxyBatchCreateModal from './components/ProxyBatchCreateModal.vue'
 import ProxyBatchResults from './components/ProxyBatchResults.vue'
 import ProxyFormModal from './components/ProxyFormModal.vue'
+import ProxyTargetDialog from './components/ProxyTargetDialog.vue'
 import { useProxyBatchTesting } from './composables/useProxyBatchTesting'
 import { proxyLocationMessage, proxyTestFeedback } from './utils/location'
 
@@ -50,6 +51,8 @@ const columns = defineTableColumns<OutboundProxyRecord>([
   { key: 'testedAt', label: '测试时间', kind: 'datetime' },
   { key: 'actions', label: '操作', kind: 'actions' },
 ])
+const targetProxy = shallowRef<OutboundProxyRecord | null>(null)
+const targetSelection = shallowRef<OutboundProxyRecord[]>([])
 const showForm = shallowRef(false)
 const editing = shallowRef<OutboundProxyRecord | null>(null)
 const form = reactive({ name: '', proxyUrl: '', maxWebsocketConnections: 0, autoLocation: false, locationEnabled: false, location: defaultRequestLocation() })
@@ -70,6 +73,11 @@ const showAccounts = shallowRef(false)
 const inspected = shallowRef<OutboundProxyRecord | null>(null)
 const showBatchCreate = ref(false)
 const selected = ref(new Map<string, OutboundProxyRecord>())
+function openTargetTest(proxy: OutboundProxyRecord) {
+  targetProxy.value = proxy
+  targetSelection.value = [...selected.value.values()]
+}
+
 const batch = useProxyBatchTesting({
   test: (proxies, options, detectLocation) => testProxyBatch(proxies.map(({ id, revision }) => ({ id, revision, detectLocation })), options),
   reload: () => query.execute({ silent: true }),
@@ -399,6 +407,9 @@ onMounted(() => void query.execute())
                   <Pencil class="size-3.5 text-cp-link" />
                 </BaseIconButton>
                 <RowActionMenu label="更多代理操作" menu-class="w-36 p-1.5" :loading="updatingIds.has(row.id)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)">
+                  <BaseMenuItem :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openTargetTest(row)">
+                    自定义目标测试
+                  </BaseMenuItem>
                   <BaseMenuItem :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="toggleEnabled(row)">
                     <template #icon>
                       <Power class="size-3.5" :class="row.enabled ? 'text-cp-warning' : 'text-cp-success'" />
@@ -420,6 +431,7 @@ onMounted(() => void query.execute())
       </template>
     </BaseCard>
 
+    <ProxyTargetDialog v-if="targetProxy" :proxy="targetProxy" :selected-proxies="targetSelection" @closed="targetProxy = null; targetSelection = []" />
     <ProxyFormModal
       v-model="showForm"
       v-model:name="form.name"

@@ -340,7 +340,7 @@ fn local_provider_capacity_exhaustion_should_map_to_service_unavailable() {
         gateway_error_from_engine(&error),
         GatewayError::new(
             GatewayErrorKind::AccountCapacityUnavailable,
-            "All eligible upstream accounts are temporarily busy.",
+            "The gateway account pool is busy.",
         ),
     );
 }
@@ -373,7 +373,7 @@ fn no_eligible_provider_account_should_preserve_safe_provider_detail() {
     );
     assert_eq!(
         gateway.safe_message(),
-        "No upstream provider is currently available for this request."
+        "The gateway found no eligible account for this request."
     );
 }
 
@@ -388,7 +388,7 @@ fn provider_infrastructure_failure_should_have_a_distinct_client_contract() {
         gateway_error_from_engine(&error),
         GatewayError::new(
             GatewayErrorKind::ProviderInfrastructureUnavailable,
-            "Upstream accounts are temporarily inaccessible.",
+            "Gateway account selection is temporarily unavailable.",
         ),
     );
 }
@@ -404,7 +404,7 @@ fn no_eligible_provider_account_should_map_to_service_unavailable() {
         gateway_error_from_engine(&error),
         GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
-            "No upstream provider is currently available for this request.",
+            "The gateway found no eligible account for this request.",
         ),
     );
 }
@@ -476,7 +476,7 @@ fn engine_provider_quota_exhaustion_should_use_the_retryable_capacity_contract()
 
     assert_eq!(
         gateway_error_from_engine(&error).kind(),
-        GatewayErrorKind::RateLimited
+        GatewayErrorKind::QuotaExhausted
     );
 }
 
@@ -938,4 +938,42 @@ async fn capacity_client_replay_preserves_recovery_status_and_failure_correlatio
     assert_eq!(response.headers()["x-request-id"], "req_original_capacity");
     assert!(!response.headers().contains_key("retry-after"));
     assert!(!response.headers().contains_key("retry-after-ms"));
+}
+
+#[tokio::test]
+async fn local_pool_exhaustion_is_distinct_from_upstream_quota_and_key_limits() {
+    for (kind, gateway_kind, code) in [
+        (
+            ProviderErrorKind::AccountPoolQuotaExhausted,
+            GatewayErrorKind::AccountPoolQuotaExhausted,
+            "usage_limit_reached",
+        ),
+        (
+            ProviderErrorKind::QuotaExhausted,
+            GatewayErrorKind::QuotaExhausted,
+            "rate_limit_exceeded",
+        ),
+    ] {
+        let error = EngineError::Provider(ProviderError::new(kind, UpstreamSendState::NotSent));
+        assert_eq!(gateway_error_from_engine(&error).kind(), gateway_kind);
+        let response = engine_error_response(&error);
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["error"]["code"], code);
+    }
+    for kind in [
+        GatewayErrorKind::KeyRateLimited,
+        GatewayErrorKind::KeyConcurrencyLimited,
+        GatewayErrorKind::BudgetExhausted,
+    ] {
+        assert_eq!(
+            gateway_error_contract(kind).0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
 }

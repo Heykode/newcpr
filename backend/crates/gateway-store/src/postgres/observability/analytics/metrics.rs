@@ -184,8 +184,17 @@ impl MetricState {
                 let status: Option<i32> =
                     get::<Option<i32>>(row, "upstream_status_code")?.or(client_status);
                 let kind: Option<String> = get(row, "error_kind")?;
-                if matches!(kind.as_deref(), Some("rate_limited" | "quota_exhausted"))
-                    || status == Some(429)
+                if matches!(
+                    kind.as_deref(),
+                    Some(
+                        "rate_limited"
+                            | "quota_exhausted"
+                            | "account_pool_quota_exhausted"
+                            | "key_rate_limited"
+                            | "key_concurrency_limited"
+                            | "budget_exhausted"
+                    )
+                ) || status == Some(429)
                 {
                     self.increment("rate_limited_count", 1)?;
                 }

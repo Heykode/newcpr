@@ -37,7 +37,7 @@ const variantClasses: Record<ButtonVariant, string> = {
   soft:
     'bg-cp-primary-container text-cp-primary-on-container shadow-none hover:bg-cp-primary-container-hover active:bg-cp-primary-container-hover',
   ghost:
-    'bg-transparent text-cp-text-secondary shadow-none hover:bg-cp-fill-quaternary hover:text-cp-text active:bg-cp-fill-tertiary',
+    'bg-transparent text-cp-text-secondary shadow-none hover:bg-(--cp-button-secondary-hover-bg) hover:text-cp-text active:bg-(--cp-button-secondary-active-bg)',
   link:
     'bg-transparent text-cp-text-secondary shadow-none hover:bg-transparent hover:text-cp-text active:bg-transparent active:text-cp-text',
   destructive: 'bg-cp-error-container text-cp-error-on-container shadow-none hover:bg-cp-error-container-hover active:bg-cp-error-container-active',

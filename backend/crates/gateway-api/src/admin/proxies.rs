@@ -9,8 +9,8 @@ use gateway_admin::model::{
     PageSize, Revision,
     proxies::{
         DetectedProxyLocation, NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery,
-        ProxyLocationDetection, ProxyMutation, ProxyRecord, ProxyTestResult, TestProxy,
-        UpdateProxy,
+        ProxyLocationDetection, ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets,
+        TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -217,6 +217,11 @@ where
 {
     Router::new()
         .route("/api/admin/proxies", get(list::<S>))
+        .route(
+            "/api/admin/proxies/targets",
+            get(test_targets::<S>).post(replace_test_targets::<S>),
+        )
+        .route("/api/admin/proxies/targets/test", post(test_target::<S>))
         .route("/api/admin/proxies/accounts", get(list_accounts::<S>))
         .route(
             "/api/admin/proxies/accounts/remove",
@@ -628,6 +633,75 @@ where
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(ProxyView::from(result)),
+    ))
+}
+
+async fn test_targets<S>(
+    _: AdminAuth,
+    State(state): State<S>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let targets = state
+        .admin_services()
+        .proxies()
+        .test_targets()
+        .await
+        .map_err(map_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(targets),
+    ))
+}
+
+async fn replace_test_targets<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(settings): AdminJson<ProxyTestTargets>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let targets = state
+        .admin_services()
+        .proxies()
+        .replace_test_targets(settings, &auth.context().mutation_context())
+        .await
+        .map_err(map_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(targets),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TargetTestRequest {
+    proxy_id: String,
+    target_name: String,
+    revision: Revision,
+}
+
+async fn test_target<S>(
+    _: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TargetTestRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let (proxy_name, result) = state
+        .admin_services()
+        .proxies()
+        .test_target(&request.proxy_id, &request.target_name, request.revision)
+        .await
+        .map_err(map_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(serde_json::json!({
+            "proxyName": proxy_name, "result": result,
+        })),
     ))
 }
 

@@ -59,3 +59,12 @@ test('never attributes stale modal diagnostics to a different request', () => {
   assert.equal(bundle.request.source, 'request_id_only')
   assert.equal(bundle.request.requestId, 'req_new')
 })
+
+test('preserves locally exhausted account-pool classification without copying error text', () => {
+  const bundle = requestDiagnosticsBundle('req_test', detail([
+    { stage: 'attempt.failed', data: { kind: 'account_pool_quota_exhausted', sendState: 'NotSent', message: 'body-secret' } },
+  ]))
+  assert.equal(bundle.trace.events[0].failure.kind, 'account_pool_quota_exhausted')
+  assert.equal(bundle.trace.events[0].failure.sendState, 'NotSent')
+  assert.doesNotMatch(JSON.stringify(bundle), /body-secret/)
+})

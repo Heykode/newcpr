@@ -2,6 +2,16 @@ import type { ApiKeyFormValue } from '../composables/useApiKeyMutations'
 
 export function apiKeyFormErrors(form: ApiKeyFormValue) {
   const errors: Partial<Record<keyof ApiKeyFormValue, string>> = {}
+  if (form.startsAt || form.expiresAt) {
+    const start = Date.parse(form.startsAt)
+    const end = Date.parse(form.expiresAt)
+    if (!Number.isFinite(start))
+      errors.startsAt = '请选择生效时间'
+    if (!Number.isFinite(end))
+      errors.expiresAt = '请选择到期时间'
+    else if (Number.isFinite(start) && start >= end)
+      errors.expiresAt = '到期时间必须晚于生效时间'
+  }
   if (form.peerSharing?.enabled && !form.groupIds.length)
     errors.groupIds = '启用账号池共享时必须选择至少一个分组'
   if (form.peerSharing?.sharePlans && !form.peerSharing.sharePool)

@@ -850,13 +850,22 @@ impl DefaultExecutionService {
                 }
                 ClientAdmissionDecision::Rejected(reason) => {
                     lease.armed = false;
-                    if reason == ClientAdmissionRejection::RateLimited
-                        || tuning.max_waiting_per_key == 0
-                    {
-                        return Err(GatewayError::new(
-                            GatewayErrorKind::RateLimited,
-                            "Request exceeds client API key limits.",
-                        ));
+                    match reason {
+                        ClientAdmissionRejection::RateLimited => {
+                            return Err(GatewayError::new(
+                                GatewayErrorKind::KeyRateLimited,
+                                "The API key's request rate limit was reached.",
+                            ));
+                        }
+                        ClientAdmissionRejection::ConcurrencyLimited
+                            if tuning.max_waiting_per_key == 0 =>
+                        {
+                            return Err(GatewayError::new(
+                                GatewayErrorKind::KeyConcurrencyLimited,
+                                "The API key's concurrency limit was reached.",
+                            ));
+                        }
+                        ClientAdmissionRejection::ConcurrencyLimited => {}
                     }
                     if ticket.is_none() {
                         if let Some(budget) = &self.budget {
@@ -2003,7 +2012,7 @@ fn map_routing_error(error: crate::validation::RoutingError) -> GatewayError {
         | crate::validation::RoutingError::NoCapableProviderEndpoint { .. }
         | crate::validation::RoutingError::EmptyAccountScope => GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
-            "No provider can execute this request.",
+            "The gateway has no eligible provider for this request.",
         ),
         _ => GatewayError::new(
             GatewayErrorKind::Internal,
@@ -2047,7 +2056,7 @@ pub fn gateway_error_from_engine(error: &EngineError) -> GatewayError {
         EngineError::EmptyRoutingPlan | EngineError::ProviderNotRegistered { .. } => {
             GatewayError::new(
                 GatewayErrorKind::NoAvailableProvider,
-                "No provider is available.",
+                "The gateway has no available provider for this request.",
             )
         }
         _ => GatewayError::new(GatewayErrorKind::Internal, "Request execution failed."),

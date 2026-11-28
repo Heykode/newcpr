@@ -35,11 +35,11 @@ const variantClasses: Record<IconButtonVariant, string> = {
   primary:
     'bg-(--cp-button-primary-bg) text-(--cp-button-primary-color) shadow-cp-tertiary hover:bg-(--cp-button-primary-hover-bg) active:bg-(--cp-button-primary-active-bg)',
   secondary:
-    'bg-cp-bg-container text-cp-text-secondary shadow-cp-tertiary hover:bg-cp-bg-text-hover hover:text-cp-text active:bg-cp-bg-text-active',
+    'bg-(--cp-icon-button-secondary-bg) text-cp-text-secondary shadow-cp-tertiary hover:bg-(--cp-icon-button-secondary-hover-bg) hover:text-cp-text active:bg-(--cp-icon-button-secondary-active-bg)',
   success:
     'bg-cp-success-container text-cp-success-on-container shadow-none hover:bg-cp-success-container-hover active:bg-cp-success-container-active',
   ghost:
-    'bg-transparent text-cp-text-secondary shadow-none hover:bg-cp-fill-quaternary hover:text-cp-text active:bg-cp-fill-tertiary',
+    'bg-transparent text-cp-text-secondary shadow-none hover:bg-(--cp-icon-button-secondary-hover-bg) hover:text-cp-text active:bg-(--cp-icon-button-secondary-active-bg)',
   link:
     'bg-transparent text-cp-text-secondary shadow-none hover:bg-transparent hover:text-cp-text active:bg-transparent active:text-cp-text',
   destructive: 'bg-transparent text-cp-error-text shadow-none hover:bg-cp-error-container-hover hover:text-cp-error-on-container active:bg-cp-error-container-active active:text-cp-error-on-container',
