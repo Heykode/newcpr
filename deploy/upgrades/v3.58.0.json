@@ -1,0 +1,12 @@
+{
+  "from_version": "3.57.1",
+  "to_version": "3.58.0",
+  "from_migrations_tree": "0719d33a1d5063807fc418898e620852e53115d8",
+  "to_migrations_tree": "17700431bd7747257c7ef45bd8c2aa8e479cd0b6",
+  "added": [
+    "0105_retire_excel_configuration.sql",
+    "0106_client_key_validity_and_proxy_test_targets.sql"
+  ],
+  "modified_documentation": ["README.md"],
+  "recovery": "manual"
+}
