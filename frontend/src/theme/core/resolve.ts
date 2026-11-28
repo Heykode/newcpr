@@ -179,6 +179,8 @@ function deriveThemeMap(
     ), ...(colorId === 'qianxing'
       ? {
           inputBg: surfaces.colorBgContainer,
+          // 此主题以 inset shadow 绘制边框，避免同色内描边覆盖它。
+          inputEdgeColor: 'transparent',
           inputHoverBg: surfaces.colorBgContainer,
           inputActiveBg: surfaces.colorBgContainer,
           inputShadow: `inset 0 0 0 1px ${surfaces.colorBorder}`,
