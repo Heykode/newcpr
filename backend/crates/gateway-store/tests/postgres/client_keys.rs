@@ -24,6 +24,7 @@ use super::TestDatabase;
 #[test]
 fn client_key_requires_the_frozen_plaintext_format() {
     let key = NewClientApiKey {
+        validity: Default::default(),
         peer_sharing: Default::default(),
         request_profile_overrides: Default::default(),
         budget: Default::default(),
@@ -385,6 +386,7 @@ async fn dedicated_reveal_returns_plaintext_without_debug_exposure() {
 fn client_key_debug_redacts_plaintext() {
     let secret = format!("sk_{}", "s".repeat(43));
     let key = NewClientApiKey {
+        validity: Default::default(),
         peer_sharing: Default::default(),
         request_profile_overrides: Default::default(),
         budget: Default::default(),
@@ -427,6 +429,7 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
     let (_, record) = store
         .create_client_key(
             NewClientKey {
+                validity: Default::default(),
                 peer_sharing: Default::default(),
                 id: id.clone(),
                 name: "profile".to_owned(),
@@ -450,6 +453,7 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
     );
     assert_eq!(record.request_profile_overrides.get(&xai), Some(&profile));
     let update = |override_value: Option<Option<OpaqueProviderData>>| UpdateClientKey {
+        validity: Default::default(),
         peer_sharing: None,
         id: id.clone(),
         name: "profile".to_owned(),
@@ -767,6 +771,7 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
     store
         .create_client_key(
             NewClientKey {
+                validity: Default::default(),
                 peer_sharing: sharing,
                 request_profile_overrides: Default::default(),
                 id: id.clone(),
@@ -796,6 +801,7 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
         .unwrap();
     assert_eq!(snapshot.client_api_keys[0].peer_sharing, sharing);
     let mut update = UpdateClientKey {
+        validity: Default::default(),
         peer_sharing: None,
         request_profile_override_updates: Default::default(),
         id: id.clone(),
@@ -848,4 +854,216 @@ async fn peer_sharing_persists_across_reads_and_cannot_lose_its_group_scope() {
     assert!(!updated.peer_sharing.enabled);
     assert!(updated.groups.is_empty());
     database.close().await;
+}
+
+#[tokio::test]
+async fn client_key_validity_roundtrips_snapshot_admission_and_explicit_clear() {
+    use gateway_admin::model::{
+        MutationActor, MutationContext,
+        client_keys::{NewClientKey, UpdateClientKey},
+    };
+    use gateway_core::{
+        engine::budget::ClientBudgetPort as _,
+        policy::{ClientKeyValidity, RateLimits},
+    };
+    use gateway_store::postgres::{
+        PgClientBudgetStore, PgRuntimeSnapshotRepository, RuntimeSnapshotRepository,
+    };
+    let Some(database) = TestDatabase::create("key_validity").await else {
+        return;
+    };
+    let store = PgAdminClientKeyStore::new(database.pool.clone());
+    let context = MutationContext {
+        actor: MutationActor::System,
+        request_id: "validity-test".into(),
+    };
+    let now = Utc::now();
+    let validity = ClientKeyValidity {
+        starts_at: Some(now + chrono::Duration::hours(1)),
+        expires_at: Some(now + chrono::Duration::hours(2)),
+    };
+    let id = ClientApiKeyId::new("key_validity").unwrap();
+    let (_, record) = store
+        .create_client_key(
+            NewClientKey {
+                validity,
+                peer_sharing: Default::default(),
+                request_profile_overrides: Default::default(),
+                budget: Default::default(),
+                id: id.clone(),
+                name: "Validity".into(),
+                label: None,
+                group_ids: vec![],
+                limits: RateLimits::unlimited(),
+                plaintext: format!("sk_{}", "v".repeat(43)),
+            },
+            &context,
+        )
+        .await
+        .unwrap();
+    // PostgreSQL preserves microseconds; the public timestamp must agree with its stored snapshot.
+    assert_eq!(
+        record.validity.starts_at.unwrap().timestamp_micros(),
+        validity.starts_at.unwrap().timestamp_micros()
+    );
+    let saved = record.validity;
+    let update = |validity| UpdateClientKey {
+        validity,
+        peer_sharing: None,
+        id: id.clone(),
+        name: "Renamed".into(),
+        label: None,
+        group_ids: vec![],
+        limits: RateLimits::unlimited(),
+        daily_limit_usd: None,
+        weekly_limit_usd: None,
+        request_profile_override_updates: Default::default(),
+    };
+    let (rename_revision, unchanged) = store
+        .update_client_key(update(None), &context)
+        .await
+        .unwrap();
+    assert_eq!(unchanged.validity, saved);
+    let repository = PgRuntimeSnapshotRepository::new(database.pool.clone());
+    let facts = repository.load_runtime_snapshot().await.unwrap();
+    assert_eq!(facts.client_api_keys[0].validity, saved);
+    let budgets = PgClientBudgetStore::new(database.pool.clone());
+    assert!(
+        budgets.admit(id.clone()).await.is_err(),
+        "scheduled key must fail the real store admission"
+    );
+    let active = ClientKeyValidity {
+        starts_at: Some(now - chrono::Duration::hours(1)),
+        expires_at: Some(now + chrono::Duration::hours(1)),
+    };
+    let (active_revision, _) = store
+        .update_client_key(update(Some(active)), &context)
+        .await
+        .unwrap();
+    assert!(budgets.admit(id.clone()).await.is_ok());
+    let expired = ClientKeyValidity {
+        starts_at: Some(now - chrono::Duration::hours(2)),
+        expires_at: Some(now - chrono::Duration::hours(1)),
+    };
+    store
+        .update_client_key(update(Some(expired)), &context)
+        .await
+        .unwrap();
+    assert!(budgets.admit(id.clone()).await.is_err());
+    let (clear_revision, cleared) = store
+        .update_client_key(update(Some(ClientKeyValidity::default())), &context)
+        .await
+        .unwrap();
+    assert_eq!(cleared.validity, ClientKeyValidity::default());
+    assert!(budgets.admit(id.clone()).await.is_ok());
+    assert_eq!(
+        repository
+            .load_runtime_snapshot()
+            .await
+            .unwrap()
+            .client_api_keys[0]
+            .validity,
+        ClientKeyValidity::default()
+    );
+    for (start, end) in [
+        (Some(now), None),
+        (None, Some(now)),
+        (Some(now), Some(now)),
+        (Some(now), Some(now - chrono::Duration::seconds(1))),
+    ] {
+        assert!(
+            sqlx::query("update client_api_keys set starts_at=$1,expires_at=$2 where id=$3")
+                .bind(start)
+                .bind(end)
+                .bind(id.as_str())
+                .execute(&database.pool)
+                .await
+                .is_err(),
+            "database constraint rejects invalid pairs"
+        );
+    }
+    let mut audit_fields = Vec::new();
+    for revision in [rename_revision, active_revision, clear_revision] {
+        let fields: Vec<String> = sqlx::query_scalar(
+            "select changed_fields from admin_audit_events
+             where action='update' and entity_kind='client_api_key' and entity_ref=$1 and config_revision=$2",
+        )
+        .bind(id.as_str())
+        .bind(i64::try_from(revision.get()).unwrap())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        audit_fields.push(fields);
+    }
+    database.close().await;
+    for (fields, range_written) in audit_fields.iter().zip([false, true, true]) {
+        for field in ["starts_at", "expires_at"] {
+            assert_eq!(fields.iter().any(|f| f == field), range_written, "{field}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn validity_upgrade_preserves_existing_keys_settings_and_retired_route_facts() {
+    use serde_json::{Value, json};
+    let old = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 105)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let upgrade = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 106)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDatabase::create_with_migrator("validity_upgrade", &old).await else {
+        return;
+    };
+    sqlx::query("insert into client_api_keys(id,name,key,enabled,max_concurrency,requests_per_minute,created_at,updated_at) values('key_upgrade','Upgrade',$1,true,3,17,now(),now())")
+        .bind(format!("sk_{}", "u".repeat(43))).execute(&db.pool).await.unwrap();
+    let settings: Value =
+        sqlx::query_scalar("select to_jsonb(t) from runtime_settings t where id=1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let key: Value =
+        sqlx::query_scalar("select to_jsonb(t) from client_api_keys t where id='key_upgrade'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    for _ in 0..2 {
+        upgrade.run(&db.pool).await.unwrap();
+        let mut upgraded: Value =
+            sqlx::query_scalar("select to_jsonb(t) from runtime_settings t where id=1")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let fields = upgraded.as_object_mut().unwrap();
+        assert_eq!(fields.remove("proxy_test_targets"), Some(json!([])));
+        assert_eq!(fields.remove("proxy_test_targets_revision"), Some(json!(1)));
+        assert_eq!(upgraded, settings);
+        let mut upgraded: Value =
+            sqlx::query_scalar("select to_jsonb(t) from client_api_keys t where id='key_upgrade'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        let fields = upgraded.as_object_mut().unwrap();
+        assert_eq!(fields.remove("starts_at"), Some(Value::Null));
+        assert_eq!(fields.remove("expires_at"), Some(Value::Null));
+        assert_eq!(upgraded, key);
+        let triggers: i64 = sqlx::query_scalar("select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname=current_schema() and not t.tgisinternal and t.tgname like '%excel%'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(
+            triggers, 0,
+            "upgrade cannot restore retired routing triggers"
+        );
+    }
+    db.close().await;
 }

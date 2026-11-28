@@ -2,16 +2,16 @@
 import type { BaseTableProps, BaseTableSort, ResolvedTableColumn } from './columns'
 
 import { Triangle } from '@lucide/vue'
-import { useResizeObserver } from '@vueuse/core'
-import { computed, nextTick, onMounted, shallowRef, useSlots, useTemplateRef, watch } from 'vue'
+import { useEventListener, useResizeObserver, useTimeoutFn } from '@vueuse/core'
+import { computed, nextTick, onMounted, onUpdated, shallowRef, useSlots, useTemplateRef, watch } from 'vue'
 import BaseEmpty from '../BaseEmpty.vue'
+import BasePopover from '../BasePopover.vue'
 import BaseScrollbar from '../BaseScrollbar.vue'
 import { useComponentSize } from '../controls/size'
 import {
   alignClass,
   cellContentClass,
   cellDisplayValue,
-  cellTitle,
   cellValue,
   columnSortKey,
   columnStyle,
@@ -59,6 +59,38 @@ const tableRef = useTemplateRef<HTMLTableElement>('table')
 const horizontalScrolled = shallowRef(false)
 const horizontalCanScrollRight = shallowRef(false)
 
+const overflowCell = shallowRef<HTMLElement>()
+const overflowText = shallowRef('')
+const { start: scheduleHide, stop: cancelHide } = useTimeoutFn(() => {
+  overflowCell.value = undefined
+}, 200, { immediate: false })
+
+function refreshTooltip() {
+  const cell = overflowCell.value
+  if (cell?.isConnected && cell.hasAttribute('data-overflow-tooltip') && !props.loading && cell.scrollWidth > cell.clientWidth)
+    overflowText.value = cell.textContent?.trim() ?? ''
+  else
+    overflowCell.value = undefined
+}
+function hoverCell(event: Event) {
+  const cell = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-overflow-tooltip]') : null
+  if (!cell || cell.closest('table') !== tableRef.value || cell.scrollWidth <= cell.clientWidth) {
+    if (overflowCell.value)
+      scheduleHide()
+    return
+  }
+  cancelHide()
+  overflowCell.value = cell
+  refreshTooltip()
+}
+const tooltipContent = useTemplateRef<HTMLElement>('tooltipContent')
+useEventListener(tableRef, ['mouseover', 'focusin'], hoverCell)
+useEventListener(tableRef, ['mouseleave', 'focusout'], scheduleHide)
+useEventListener(tooltipContent, ['mouseenter', 'focusin'], cancelHide)
+useEventListener(tooltipContent, ['mouseleave', 'focusout'], scheduleHide)
+onUpdated(refreshTooltip)
+useResizeObserver(overflowCell, refreshTooltip)
+
 function measureHorizontalScroll() {
   const wrap = scrollbarRef.value?.wrapRef
   if (!wrap) {
@@ -72,6 +104,7 @@ function measureHorizontalScroll() {
 }
 
 function handleTableScroll(payload: { scrollTop: number, scrollLeft: number }) {
+  overflowCell.value = undefined
   const wrap = scrollbarRef.value?.wrapRef
   if (!wrap)
     return
@@ -151,10 +184,6 @@ function stickyClass(column: ResolvedTableColumn<Row>, header = false) {
         : 'shadow-[-8px_0_14px_-14px_var(--cp-color-shadow)]'
       : undefined,
   ]
-}
-
-function bodyCellTitle(column: ResolvedTableColumn<Row>, row: Row) {
-  return slots[column.key] ? undefined : cellTitle(column, row)
 }
 
 function columnSortDirection(column: ResolvedTableColumn<Row>) {
@@ -288,7 +317,7 @@ defineExpose({
                   :style="stickyStyle(column)"
                 >
                   <div class="grid min-h-[calc(var(--table-row-height)-var(--table-row-gap))] content-center">
-                    <div :class="cellContentClass(column)" :title="bodyCellTitle(column, row)">
+                    <div :class="cellContentClass(column)" :data-overflow-tooltip="column.truncate && !slots[column.key] ? '' : undefined">
                       <slot
                         :name="column.key"
                         :row="row"
@@ -319,6 +348,20 @@ defineExpose({
           </tbody>
         </table>
       </BaseScrollbar>
+      <BasePopover
+        v-if="overflowCell"
+        :model-value="true"
+        :anchor-element="overflowCell"
+        placement="top"
+        role="tooltip"
+        class="absolute"
+        @update:model-value="!$event && (overflowCell = undefined)"
+      >
+        <template #trigger />
+        <div ref="tooltipContent" class="max-w-[min(24rem,calc(100vw-2rem))] px-3 py-2 text-cp-sm wrap-anywhere">
+          {{ overflowText }}
+        </div>
+      </BasePopover>
       <div v-if="!hasRows" class="grid min-h-0 flex-1 place-items-center overflow-hidden px-4" :class="showHeaderWhenEmpty ? 'absolute inset-x-0 top-(--table-header-height) bottom-0' : undefined">
         <BaseEmpty v-if="!loading" :title="emptyText" surface="none" class="w-full max-w-80" />
       </div>

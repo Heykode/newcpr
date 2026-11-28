@@ -259,7 +259,9 @@ fn key_queue_disabled_and_rpm_rejections_do_not_wait() {
         let result = futures::executor::block_on(
             service.start(request(&service, ClientTransport::HttpJson)),
         );
-        assert!(matches!(result, Err(error) if error.kind() == GatewayErrorKind::RateLimited));
+        assert!(
+            matches!(result, Err(error) if error.kind() == if rpm { GatewayErrorKind::KeyRateLimited } else { GatewayErrorKind::KeyConcurrencyLimited })
+        );
         assert_eq!(admissions.attempts.load(Ordering::SeqCst), 1);
         assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
     }

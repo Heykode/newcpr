@@ -3558,5 +3558,85 @@
     "file_sha256": "4dd861525f933d19ccc8827ad9e2c32cae67ce01d8101b3151cf33644d647746",
     "line_sha256": "df037a1268a2fe553e47104c6feee56ef05f531030847103b46d3a4582695472",
     "reason": "Independently re-reviewed byte-identical synthetic proxy authentication fixture after retired-route catalog regressions shifted its line. The complete proxy test is unchanged and its destination remains an ephemeral loopback listener; no production endpoint or credential."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 35,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "67a2d50bb2845a354154b03afae3748669dd1152f0c944342ec3c3bef3ce984f",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 432,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "0daf5322378ec1f4089cffe5f7839bf43e667f3177f1d4ac94651b4fcd8a7d43",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 498,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "68c0f9074b2a4b0317d8586a6524a6153303a423e298086c96185772796837d3",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 697,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 738,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 857,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "6ca8102fb3d417f5b9c43b2b86187c41e05688ea3a984cfa48578f057c3e4d93",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 975,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "c36a0dbdd71274dfb45379085d8b6535806e84789a7edb39c1c60e508b0a311b",
+    "reason": "Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 999,
+    "file_sha256": "7d5074d27cc5e9381d350d889bedbd0e29d46391a9441e05fbacfa2dc7bc3ad8",
+    "line_sha256": "63d4577a64fca62c832587c61c7d4b25339f51b479a1dfa6d91fdda45a8f5964",
+    "reason": "Reviewed invalid custom-target input: reserved example.org host and literal user/pass verify credential-bearing HTTPS URLs are rejected before any probe."
+  },
+  {
+    "path": "backend/crates/gateway-host/tests/proxy_probe.rs",
+    "rule": "authenticated-url",
+    "line": 93,
+    "file_sha256": "1acc63156c7cd50b6b744ef40cfa872a5eb220b4e6c36fab09d4571680908549",
+    "line_sha256": "3f38fe650b6ee1a2a780c28e6a85fc7f3944ed5a6d440efba94da0db6a8757b5",
+    "reason": "Re-reviewed loopback-only wiremock proxy authorization fixtures after custom-target probe tests: literal user/password and the dynamically bound synthetic server address, never a real credential."
+  },
+  {
+    "path": "backend/crates/gateway-host/tests/proxy_probe.rs",
+    "rule": "authenticated-url",
+    "line": 270,
+    "file_sha256": "1acc63156c7cd50b6b744ef40cfa872a5eb220b4e6c36fab09d4571680908549",
+    "line_sha256": "3f38fe650b6ee1a2a780c28e6a85fc7f3944ed5a6d440efba94da0db6a8757b5",
+    "reason": "Re-reviewed loopback-only wiremock proxy authorization fixtures after custom-target probe tests: literal user/password and the dynamically bound synthetic server address, never a real credential."
   }
 ]

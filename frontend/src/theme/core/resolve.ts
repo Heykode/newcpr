@@ -24,6 +24,7 @@ import {
   deriveThemePrimaryMap,
   deriveThemeSemanticMap,
   deriveThemeSurfaceMap,
+  deriveThemeTextBackgrounds,
   ensureThemeSurfaceContrast,
 } from '../derive/colors'
 import {
@@ -31,6 +32,7 @@ import {
   deriveThemeDimensionMap,
   deriveThemeShadowMap,
 } from '../derive/components'
+import { withAlpha } from './color'
 import {
   DEFAULT_CUSTOM_THEME_COLOR,
   DEFAULT_SEED_DIMENSIONS,
@@ -145,10 +147,16 @@ function deriveThemeMap(
       : {}),
   }
   const primary = deriveThemePrimaryMap(seed, name, baseSurfaces.colorBgContainer)
-  const surfaces = ensureThemeSurfaceContrast(baseSurfaces, fills, primary)
+  const controlFills = fills ?? {
+    controlBg: withAlpha(baseSurfaces.colorFillSecondary, 0.375),
+    controlHoverBg: withAlpha(baseSurfaces.colorFillSecondary, 0.69),
+    controlActiveBg: withAlpha(baseSurfaces.colorFillSecondary, 0.90),
+  }
+  const textBackgrounds = deriveThemeTextBackgrounds(baseSurfaces, fills, primary, controlFills)
+  const surfaces = ensureThemeSurfaceContrast(baseSurfaces, textBackgrounds)
   const aliases = deriveThemeAliasMap(surfaces)
   const link = deriveThemeLinkMap(seedTokens.colorLink, name, surfaces.colorBgContainer)
-  const semantics = deriveThemeSemanticMap(name, surfaces, seedTokens, fills, primary)
+  const semantics = deriveThemeSemanticMap(name, surfaces, seedTokens, textBackgrounds)
 
   return {
     surfaces,
@@ -166,6 +174,7 @@ function deriveThemeMap(
       semantics.error,
       seedTokens.shadowStrength,
       preset,
+      controlFills,
       customization.tokenOverrides?.['--cp-input-bg'] ?? (colorId === 'qianxing' ? surfaces.colorBgContainer : undefined),
     ), ...(colorId === 'qianxing'
       ? {

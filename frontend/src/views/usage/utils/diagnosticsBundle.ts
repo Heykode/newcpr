@@ -11,6 +11,7 @@ const failureKinds = new Set([
   'permission_denied',
   'rate_limited',
   'quota_exhausted',
+  'account_pool_quota_exhausted',
   'account_capacity_unavailable',
   'no_eligible_account',
   'provider_infrastructure_unavailable',

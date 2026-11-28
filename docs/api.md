@@ -95,6 +95,7 @@ body 不进入这个通用信封。稳定业务码如下：
 | 404 | `40401` | 资源或管理接口不存在 |
 | 409 | `40901` | 资源状态冲突 |
 | 429 | `42901` | 登录尝试过多 |
+| 429 | `42902` | 管理操作限流，提示具体原因，例如代理测试已达并发上限 |
 | 500 | `50001` | 服务内部错误 |
 | 502 | `50201` | 上游服务请求失败 |
 | 502 | `50202` | 不可逆上游操作的执行结果未知；刷新状态后再决定是否重试 |
@@ -1087,9 +1088,9 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 不受 `usageRetentionDays` 影响。
 
 手动重置预算与准入、结算共用 Key 行锁，并在同一个事务内写审计。不更改限额、Key 到期时间、
-启停状态或历史费用记录。所选周期的 start/end 同置为重置时刻、已用金额清零；从未使用的 Key
-同样留下重置边界，之后首次使用再开启正常窗口。重置前完成但延迟结算的请求不回扣新窗口，
-未选择的周期保持不变。未开始或已过期的原生窗口不显示有效到期时间。
+启停状态或历史费用记录。所选周期的 start 为重置时刻，日 end 为其后 24 小时、周 end 为其后 168 小时，
+已用金额清零；从未使用或窗口已过期的 Key 同样立即开启所选窗口。后续新请求保留这些边界。
+重置前完成但延迟结算的请求不回扣新窗口，未选择的周期保持不变。手动窗口结束后恢复正常日历窗口规则。
 前端不自动重试重置操作；响应不明确时先刷新列表确认已用金额，再决定是否重新操作。
 
 批改拒绝空变更、重复 ID、不存在的 Key 和非法分组；失败整批回滚。修改限额或画像不重置用量、预算窗口与未选择字段。画像使用 `providerRequestProfileOverrides`，旧 `openaiClientProfileOverride` / `xaiClientProfileOverride` 已拒绝。
@@ -1654,3 +1655,37 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 - 停用的 OAuth 账号继续初始/周期额度维护，刷新成功保持停用。账号仍待恢复时显示最新实际比例，缺失为 null，不把所有窗口强制显示为 100%。
 - `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时按有效未来拒绝边界复查，必须明确放行并覆盖所有已知通用窗口且比例已知、未触顶。明确放行下，同窗口两次新鲜、已知未满观测可解除限制，即使 reset 继续向后移动。旧时钟、缺比例、再次拒绝和触顶均不能凑恢复证据。
 - 共享错误处理识别结构化 `api_key_spend_limit_exceeded`、`project_spend_limit_exceeded`、`organization_spend_limit_exceeded`：HTTP/握手需 429，流内可无状态或 429。保留客户端错误码、标记选中账号额度拒绝并终止本次请求；不因 Retry-After 重试。这不增加上游 API Key 导入能力。
+
+
+## 7.8 下游 Key 有效期与自定义代理目标（v3.58.0）
+
+创建、更新和列表的 `validity` 为 `{ startsAt, expiresAt }`，时间使用 RFC3339 带时区格式。
+两项为空表示长期有效；否则必须成对提供且起点早于终点，包含起点、不包含终点。
+创建省略时为长期；更新省略或 `null` 时保留，显式传入两个空字段才清除。列表的 `validityStatus`
+为 `scheduled`、`active` 或 `expired`，与 `enabled` 独立。授权按每次请求时钟校验，无需等快照刷新；
+预算准入也校验持久化范围，既有请求可完成，后续 HTTP/WS 请求重新准入。
+
+| 方法 | 路径 | 请求 / 响应 |
+| --- | --- | --- |
+| GET | `/api/admin/proxies/targets` | 返回 `{ revision, targets: [{ name, url }] }` |
+| POST | `/api/admin/proxies/targets` | 携带当前 `revision` 替换全部目标，成功返回递增 revision；旧版本返回 409 |
+| POST | `/api/admin/proxies/targets/test` | `{ proxyId, targetName, revision }`，返回 `{ proxyName, result }` |
+
+所有接口使用既有管理鉴权。目标最多 32 个，名称去空白后唯一、1–100 字符，URL 最多 2048 字节，
+必须为 HTTPS 且不得含凭据或 fragment。测试只使用已保存目标；未知目标 404，版本冲突 409。
+结果为 `http`（`status`、`latencyMs`、`exitIp`）或 `failed`（`message`、`latencyMs`）。HTTP 403/429
+仍表示收到目标响应，不等于代理连接失败。只统计首个响应头，不跟随重定向；仅有限长度的 trace 响应可解析 IP。
+与既有探测共享并发名额，不写回 `lastTest`、位置或账号配置。客户端批测并发为 2，关闭即取消，旧响应不回填。
+
+
+### v3.58.0 原生搜索与错误分类
+
+AGY 原生独立搜索可使用 `gemini-3.1-flash-lite-preview` 辅助型号，按账号目录选取真实搜索目标。
+此别名仅用于独立搜索，不增加普通生成型号；实际目标仍受 Key 分组、账号模型权限、Provider 限制和输出上限约束。
+显式模型映射和同名原生型号优先，诊断直达仍使用指定目标。
+
+请求日志新增 `account_pool_quota_exhausted`、`quota_exhausted`、`key_rate_limited`、
+`key_concurrency_limited`、`budget_exhausted`，区分本地号池、上游额度与下游 Key 拒绝。
+HTTP 与 WS 错误使用同一分类，日志历史不改写。Key 预算仍保留本地公开错误码
+`key_daily_budget_exceeded`／`key_weekly_budget_exceeded` 和重试时间。
+错误提示对齐不意味着增加账号额度或更改排队、严格模式、换号权限。

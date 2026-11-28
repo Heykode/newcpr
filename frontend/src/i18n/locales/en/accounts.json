@@ -387,7 +387,9 @@
       "accountName": "{provider} account",
       "failedToStartAuthorization": "Failed to start authorization",
       "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar.",
-      "fullCallbackPlaceholder": "Paste the full callback URL containing code and state"
+      "fullCallbackPlaceholder": "Paste the full callback URL containing code and state",
+      "notesPlaceholder": "Up to 500 characters",
+      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports."
     },
     "importTasks": {
       "needProcessing": "Need processing",
@@ -669,6 +671,11 @@
       "modelPlaceholder": "Select model",
       "invalidModel": "Enter a valid warmup model ID",
       "subtitle": "Configure quota limits and warmup on reset"
-    }
+    },
+    "identity": {
+      "notes": "Account notes",
+      "email": "Account email"
+    },
+    "upstream": {}
   }
 }

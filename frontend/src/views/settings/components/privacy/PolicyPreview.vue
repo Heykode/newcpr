@@ -22,13 +22,23 @@ const { loading, result, error } = preview
 const output = computed(() => result.value
   ? JSON.stringify({ body: result.value.body, headers: result.value.headers, turnMetadata: result.value.turnMetadata }, null, 2)
   : '')
-watch(open, (value) => {
-  preview.invalidate()
-  sample.value = value
-    ? JSON.stringify(exampleRequest(), null, 2)
-    : ''
+function clearPreview() {
+  if (open.value)
+    return
+  sample.value = ''
   localError.value = ''
-})
+  preview.invalidate()
+}
+watch(open, (value) => {
+  if (value) {
+    preview.invalidate()
+    sample.value = JSON.stringify(exampleRequest(), null, 2)
+    localError.value = ''
+  }
+  else {
+    preview.cancel()
+  }
+}, { flush: 'sync' })
 watch([
   sample,
   () => props.policy,
@@ -44,7 +54,7 @@ async function test() {
 </script>
 
 <template>
-  <BaseModal v-model="open" :title="t('settings.privacy.preview.testRules')" :description="t('settings.privacy.preview.description')" size="lg">
+  <BaseModal v-model="open" :title="t('settings.privacy.preview.testRules')" :description="t('settings.privacy.preview.description')" size="lg" @after-leave="clearPreview">
     <div class="grid gap-3">
       <div class="grid min-w-0 gap-3 sm:grid-cols-2">
         <BaseFormItem :label="t('settings.privacy.preview.requestSample')">

@@ -12,6 +12,66 @@ pub(super) async fn seed(pool: &sqlx::PgPool, id: &str, start: DateTime<Utc>, gr
 }
 
 #[tokio::test]
+async fn analytics_preserves_local_limit_counts_without_http_status_on_incremental_and_rebuilt_reads()
+ {
+    let Some(database) = TestDatabase::create("analytics_local_limits").await else {
+        return;
+    };
+    let start = DateTime::parse_from_rfc3339("2026-09-01T10:01:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let kinds = [
+        "quota_exhausted",
+        "account_pool_quota_exhausted",
+        "key_rate_limited",
+        "key_concurrency_limited",
+        "budget_exhausted",
+    ];
+    for (index, kind) in kinds.into_iter().enumerate() {
+        let id = format!("limit_{index}");
+        seed(&database.pool, &id, start, &[]).await;
+        sqlx::query("update model_requests set outcome='failed',error_kind=$2,attempt_count=case when $2 in ('quota_exhausted','account_pool_quota_exhausted') then 1 else 0 end,provider_kind='openai',provider_account_ref='analytics_prior_account',upstream_transport='websocket',client_transport='websocket',client_status_code=101,upstream_status_code=null where id=$1")
+            .bind(&id).bind(kind).execute(&database.pool).await.unwrap();
+    }
+    let repo = observability_repository(&database.pool);
+    let range = ObservabilityRange::new(start - TimeDelta::minutes(1), start + TimeDelta::hours(1))
+        .unwrap();
+    drain_analytics(&database.pool).await;
+    assert_eq!(
+        repo.usage_summary(range, Default::default())
+            .await
+            .unwrap()
+            .attempts
+            .rate_limited_count,
+        2
+    );
+    // 选号阶段的错误没有上游 HTTP 状态，迟到的 ops 也必须保留相同统计口径。
+    sqlx::query("insert into ops_events(id,model_request_id,attempt_index,level,component,operation,failure_kind,status_code,message,created_at) values('local_pool_late','limit_0',1,'warning','routing','responses','account_pool_quota_exhausted',null,'synthetic local pool observation',$1)")
+        .bind(start+TimeDelta::seconds(10)).execute(&database.pool).await.unwrap();
+    drain_analytics(&database.pool).await;
+    assert_eq!(
+        repo.usage_summary(range, Default::default())
+            .await
+            .unwrap()
+            .attempts
+            .rate_limited_count,
+        3
+    );
+    sqlx::query("insert into request_analytics_pending_buckets(bucket_start,oldest_pending_at) select distinct date_bin(interval '15 minutes',started_at,timestamptz '2000-01-01 UTC'),now() from request_analytics_facts")
+        .execute(&database.pool).await.unwrap();
+    drain_analytics(&database.pool).await;
+    assert_eq!(
+        repo.usage_summary(range, Default::default())
+            .await
+            .unwrap()
+            .attempts
+            .rate_limited_count,
+        3
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn projection_replay_late_ops_and_deletion_preserve_exact_contributions() {
     let Some(database) = TestDatabase::create("analytics_lifecycle").await else {
         return;

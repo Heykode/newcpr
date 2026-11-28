@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { BuiltinProvider } from '@/providers/catalog'
 import { Apple, Copy, Monitor } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -9,8 +10,8 @@ import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import { t } from '@/i18n'
+import { buildClientConfig, clientPresets } from '../utils/clientConfig'
 import {
-  buildCodexConfigFiles,
   CODEX_WEBSOCKET_ENABLED_BY_DEFAULT,
 } from '../utils/codexConfig'
 
@@ -29,6 +30,12 @@ const emit = defineEmits<{
 const open = defineModel<boolean>({ default: false })
 
 const activePlatform = shallowRef('unix')
+const provider = shallowRef<BuiltinProvider>('openai')
+const clientOptions = Object.entries(clientPresets).map(([value, preset]) => ({ value, label: preset.label }))
+function chooseClient(value: string) {
+  if (value === 'openai' || value === 'xai' || value === 'antigravity')
+    provider.value = value
+}
 const websocketEnabled = shallowRef(CODEX_WEBSOCKET_ENABLED_BY_DEFAULT)
 
 const platformOptions = [
@@ -37,37 +44,28 @@ const platformOptions = [
 ]
 
 const keyValue = computed(() => props.apiKey?.key ?? '')
-const configPath = computed(() =>
-  activePlatform.value === 'windows'
-    ? '%userprofile%\\.codex\\config.toml'
-    : '~/.codex/config.toml',
-)
-const authPath = computed(() =>
-  activePlatform.value === 'windows' ? '%userprofile%\\.codex\\auth.json' : '~/.codex/auth.json',
-)
-const codexConfigFiles = computed(() => buildCodexConfigFiles({
+const visibleFiles = computed(() => buildClientConfig({
+  provider: provider.value,
+  root: props.apiBaseUrl.replace(/\/v1\/?$/, ''),
   apiKey: keyValue.value,
-  baseUrl: props.apiBaseUrl,
+  windows: activePlatform.value === 'windows',
   websocketEnabled: websocketEnabled.value,
 }))
-
-const visibleFiles = computed(() => [
-  { path: configPath.value, content: codexConfigFiles.value.configToml, scrollbarHeight: '360px' },
-  { path: authPath.value, content: codexConfigFiles.value.authJson, scrollbarHeight: undefined },
-])
 </script>
 
 <template>
   <BaseModal
     v-model="open"
     :title="t('keys.configuration.title')"
-    description="将下方内容保存或合并到对应文件，保存后重新启动 Codex"
+    :description="`将下方内容保存或合并到对应文件，保存后重新启动 ${clientPresets[provider].label}`"
     size="lg"
   >
     <div class="flex flex-col gap-5">
+      <BaseSegmented :model-value="provider" label="客户端" :options="clientOptions" @update:model-value="chooseClient" />
       <div class="flex flex-wrap items-center justify-between gap-3">
         <BaseSegmented v-model="activePlatform" :label="t('keys.configuration.platform')" :options="platformOptions" />
         <BaseSwitch
+          v-if="provider === 'openai'"
           v-model="websocketEnabled"
           :label="t('keys.configuration.toggleWebSocket')"
           active-text="WS"
@@ -103,7 +101,7 @@ const visibleFiles = computed(() => [
             </BaseIconButton>
           </div>
           <BaseScrollbar
-            :height="file.scrollbarHeight"
+
             max-height="360px"
           >
             <div class="mx-3 mb-3 rounded-cp bg-cp-bg-container px-3.5 py-3 shadow-cp-tertiary">

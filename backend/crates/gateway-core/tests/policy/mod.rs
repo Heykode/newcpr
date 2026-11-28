@@ -120,3 +120,56 @@ fn min_client_versions_should_follow_semver_precedence() {
         }
     }
 }
+
+#[test]
+fn client_key_validity_includes_the_start_and_excludes_the_end() {
+    use gateway_core::policy::{ClientKeyValidity, ClientKeyValidityStatus};
+    let start = chrono::Utc::now();
+    let end = start + chrono::TimeDelta::days(7);
+    let range = ClientKeyValidity {
+        starts_at: Some(start),
+        expires_at: Some(end),
+    };
+    assert!(range.is_valid());
+    assert_eq!(
+        range.status_at(start - chrono::TimeDelta::milliseconds(1)),
+        ClientKeyValidityStatus::Scheduled
+    );
+    assert_eq!(range.status_at(start), ClientKeyValidityStatus::Active);
+    assert_eq!(range.status_at(end), ClientKeyValidityStatus::Expired);
+    assert!(
+        !ClientKeyValidity {
+            expires_at: Some(start),
+            ..range
+        }
+        .is_valid()
+    );
+    assert!(
+        !ClientKeyValidity {
+            starts_at: None,
+            ..range
+        }
+        .is_valid()
+    );
+    assert!(ClientKeyValidity::default().is_valid());
+}
+
+#[test]
+fn validity_is_checked_again_on_an_existing_client_policy() {
+    use gateway_core::policy::ClientKeyValidity;
+    let now = chrono::Utc::now();
+    let policy = ClientPolicy::new(
+        ClientApiKeyId::new("key_validity").unwrap(),
+        plaintext("sk_synthetic"),
+        account_scope(),
+        true,
+        RateLimits::unlimited(),
+    );
+    for (start, end, allowed) in [(-2, -1, false), (1, 2, false), (-1, 1, true)] {
+        let current = policy.clone().with_validity(ClientKeyValidity {
+            starts_at: Some(now + chrono::Duration::hours(start)),
+            expires_at: Some(now + chrono::Duration::hours(end)),
+        });
+        assert_eq!(current.authorize().is_ok(), allowed);
+    }
+}

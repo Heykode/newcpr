@@ -1,4 +1,4 @@
-export const CODEX_DEFAULT_MODEL = 'gpt-5.6-terra'
+export const CODEX_DEFAULT_MODEL = 'gpt-6-luna'
 export const CODEX_WEBSOCKET_ENABLED_BY_DEFAULT = false
 
 export interface CodexConfigInput {

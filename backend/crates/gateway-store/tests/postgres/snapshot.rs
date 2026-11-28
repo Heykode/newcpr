@@ -20,6 +20,7 @@ use super::TestDatabase;
 #[test]
 fn snapshot_client_policy_contains_only_common_limits() {
     let policy = ClientApiKeySnapshot {
+        validity: Default::default(),
         peer_sharing: Default::default(),
         request_profiles: Default::default(),
         id: ClientApiKeyId::new("key-1").expect("client key ID"),

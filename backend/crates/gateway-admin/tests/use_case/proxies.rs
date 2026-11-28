@@ -18,6 +18,10 @@ struct ControlledProbe {
 
 #[async_trait]
 impl ProxyProbe for ControlledProbe {
+    async fn test_target(&self, _: &OutboundProxy, _: &str) -> TargetProbeResult {
+        unreachable!("this fixture only probes exit information")
+    }
+
     async fn test(&self, proxy: ProbeRoute<'_>, _: bool) -> ProxyTestResult {
         let ProbeRoute::Proxy(proxy) = proxy else {
             panic!("expected explicit proxy")
@@ -169,6 +173,21 @@ impl Drop for ImportGuard {
 
 #[async_trait]
 impl ProxyStore for TestProxies {
+    async fn test_targets(
+        &self,
+    ) -> gateway_admin::ports::store::AdminStoreResult<
+        gateway_admin::model::proxies::ProxyTestTargets,
+    > {
+        unreachable!()
+    }
+    async fn replace_test_targets(
+        &self,
+        _: &gateway_admin::model::proxies::ProxyTestTargets,
+        _: &gateway_admin::model::MutationContext,
+    ) -> gateway_admin::ports::store::AdminStoreResult<gateway_admin::model::Revision> {
+        unreachable!()
+    }
+
     async fn remove_account(
         &self,
         _: &str,
@@ -269,6 +288,10 @@ impl ProxyStore for TestProxies {
 
 #[async_trait]
 impl ProxyProbe for TestProxies {
+    async fn test_target(&self, _: &OutboundProxy, _: &str) -> TargetProbeResult {
+        unreachable!("this fixture only probes exit information")
+    }
+
     async fn test(&self, _: ProbeRoute<'_>, _: bool) -> ProxyTestResult {
         panic!("unexpected proxy probe")
     }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { rotationOptions } from '../constants'
 import type { ResetWindowWeights, SmartSchedulingConfig } from '@/api/modules/settings'
+import type { FormRule } from '@/components/base/BaseForm/types'
 import { RotateCcw } from '@lucide/vue'
+import { computed } from 'vue'
 import { defaultSmartScheduling } from '@/api/modules/settings'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
@@ -24,6 +26,7 @@ defineProps<{
 const model = defineModel<RotationStrategy | ''>({ required: true })
 const smart = defineModel<SmartSchedulingConfig>('smartScheduling', { required: true })
 const quota = defineModel<ResetWindowWeights>('quotaResetWindowWeights', { required: true })
+const weightRule = computed<FormRule>(() => ({ validator: (_rule, value: number) => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value, message: t('settings.scheduling.enterValueFromToUpToOne') }))
 const weights = [
   { key: 'loadWeight', label: '负载权重', help: 'loadHelp' },
   { key: 'quotaWeight', label: '剩余额度权重', help: 'quotaHelp' },
@@ -86,7 +89,7 @@ function setWeight(key: typeof weights[number]['key'], value: string) {
         </BaseButton>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        <BaseFormItem v-for="weight in weights" :key="weight.key" :label="weight.label">
+        <BaseFormItem v-for="weight in weights" :key="weight.key" :label="weight.label" :prop="`requestTuning.smartScheduling.${weight.key}`" :rules="weightRule">
           <template #label-extra>
             <HelpPopover :label="t('settings.scheduling.about', { label: weight.label })" :content="t(`settings.scheduling.weights.${weight.help}`)" />
           </template>
@@ -102,7 +105,7 @@ function setWeight(key: typeof weights[number]['key'], value: string) {
           />
         </BaseFormItem>
       </div>
-      <ResetWindowWeightsFields v-model="smart.resetWindowWeights" class="mt-4" :disabled="disabled" :help="t('settings.scheduling.windowHelp')" />
+      <ResetWindowWeightsFields v-model="smart.resetWindowWeights" prop-prefix="requestTuning.smartScheduling.resetWindowWeights" class="mt-4" :disabled="disabled" :help="t('settings.scheduling.windowHelp')" />
       <BaseSwitch v-model="smart.preferHigherWeight" class="mt-4" :disabled="disabled" label="主动回切高权重账号" show-label />
     </section>
     <section v-if="model === 'quota_reset_priority'" aria-label="额度调度参数" class="mt-5 border-t border-cp-border pt-4">
@@ -117,7 +120,7 @@ function setWeight(key: typeof weights[number]['key'], value: string) {
           {{ t('appearance.settings.restoreDefault') }}
         </BaseButton>
       </div>
-      <ResetWindowWeightsFields v-model="quota" :disabled="disabled" :help="t('settings.resetPriority.windowHelp')" />
+      <ResetWindowWeightsFields v-model="quota" prop-prefix="quotaResetWindowWeights" :disabled="disabled" :help="t('settings.resetPriority.windowHelp')" />
     </section>
   </BaseCard>
 </template>

@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import ts from 'typescript'
 
 const source = readFileSync(new URL('../src/views/proxies/utils/location.ts', import.meta.url), 'utf8')
+  .replace('import { i18n } from \'@/i18n\'', 'const i18n = { global: { locale: { value: \'zh-CN\' } } }')
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText
 const { locationDetectionMessage, proxyLocationMessage, proxyTestFeedback } = await import(`data:text/javascript,${encodeURIComponent(compiled)}`)
 const location = { country: 'JP', region: 'Tokyo', city: 'Tokyo', timezone: 'Asia/Tokyo' }

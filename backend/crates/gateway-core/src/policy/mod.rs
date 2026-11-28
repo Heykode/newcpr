@@ -75,6 +75,49 @@ impl fmt::Debug for PlaintextClientApiKey {
     }
 }
 
+/// 密钥可用的绝对时间范围，包含起点、不包含终点
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientKeyValidity {
+    pub starts_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClientKeyValidityStatus {
+    Scheduled,
+    Active,
+    Expired,
+}
+
+impl ClientKeyValidity {
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        match (self.starts_at, self.expires_at) {
+            (None, None) => true,
+            (Some(start), Some(end)) => start < end,
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub fn status_at(self, now: chrono::DateTime<chrono::Utc>) -> ClientKeyValidityStatus {
+        if self.expires_at.is_some_and(|end| now >= end) {
+            ClientKeyValidityStatus::Expired
+        } else if self.starts_at.is_some_and(|start| now < start) {
+            ClientKeyValidityStatus::Scheduled
+        } else {
+            ClientKeyValidityStatus::Active
+        }
+    }
+
+    #[must_use]
+    pub fn is_active(self) -> bool {
+        self.status_at(chrono::Utc::now()) == ClientKeyValidityStatus::Active
+    }
+}
+
 /// 零表示对应维度不额外限制。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RateLimits {
@@ -95,6 +138,7 @@ impl RateLimits {
 /// 从 `client_api_keys` 冻结的公开准入事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientPolicy {
+    validity: ClientKeyValidity,
     peer_sharing: ClientPeerSharing,
     key_id: ClientApiKeyId,
     plaintext_key: PlaintextClientApiKey,
@@ -104,6 +148,12 @@ pub struct ClientPolicy {
 }
 
 impl ClientPolicy {
+    #[must_use]
+    pub const fn with_validity(mut self, validity: ClientKeyValidity) -> Self {
+        self.validity = validity;
+        self
+    }
+
     #[must_use]
     pub const fn with_peer_sharing(mut self, sharing: ClientPeerSharing) -> Self {
         self.peer_sharing = sharing;
@@ -124,6 +174,10 @@ impl ClientPolicy {
         limits: RateLimits,
     ) -> Self {
         Self {
+            validity: ClientKeyValidity {
+                starts_at: None,
+                expires_at: None,
+            },
             peer_sharing: ClientPeerSharing {
                 enabled: false,
                 share_pool: false,
@@ -169,11 +223,15 @@ impl ClientPolicy {
     ///
     /// Key 已禁用时返回稳定拒绝原因。
     pub fn authorize(&self) -> Result<(), PolicyError> {
-        if self.enabled {
+        if !self.enabled {
+            Err(PolicyError::Denied {
+                reason: "Client API key is disabled.",
+            })
+        } else if self.validity.is_active() {
             Ok(())
         } else {
             Err(PolicyError::Denied {
-                reason: "Client API key is disabled.",
+                reason: "Client API key is outside its validity period.",
             })
         }
     }

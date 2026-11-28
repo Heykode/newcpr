@@ -146,6 +146,7 @@ fn test_tree_should_match_frozen_rust_mirror() {
         "tests/admin/observability/response.rs",
         "tests/admin/outbound_user_agent.rs",
         "tests/admin/proxies.rs",
+        "tests/admin/proxy_capacity.rs",
         "tests/admin/quality_ops.rs",
         "tests/admin/relogin.rs",
         "tests/admin/request_capture.rs",

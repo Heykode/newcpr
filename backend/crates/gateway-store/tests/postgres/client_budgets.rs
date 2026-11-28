@@ -93,7 +93,7 @@ async fn budgets_settle_exactly_once_and_enforce_each_threshold_across_store_ins
     assert_eq!(day.daily_used_usd.canonical(), "0.3");
     assert_eq!(day.weekly_used_usd.canonical(), "0.3");
     let day_error = second.admit(key_id("day")).await.unwrap_err();
-    assert_eq!(day_error.kind(), GatewayErrorKind::RateLimited);
+    assert_eq!(day_error.kind(), GatewayErrorKind::BudgetExhausted);
     assert_eq!(
         day_error.client_error_code(),
         Some("key_daily_budget_exceeded")
@@ -339,6 +339,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
         .await
         .unwrap();
     let update = UpdateClientKey {
+        validity: Default::default(),
         peer_sharing: None,
         request_profile_override_updates: Default::default(),
         id: ClientApiKeyId::new("key").unwrap(),
@@ -359,6 +360,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
     admin
         .update_client_key(
             UpdateClientKey {
+                validity: Default::default(),
                 daily_limit_usd: None,
                 weekly_limit_usd: None,
                 ..update.clone()
@@ -382,6 +384,7 @@ async fn budget_updates_preserve_omitted_limits_and_do_not_clear_usage() {
     admin
         .update_client_key(
             UpdateClientKey {
+                validity: Default::default(),
                 daily_limit_usd: Some("0".parse().unwrap()),
                 weekly_limit_usd: None,
                 ..update
@@ -503,7 +506,7 @@ async fn manual_budget_reset_preserves_history_limits_and_fences_late_charges() 
     assert_eq!(after.daily_used_usd.canonical(), "0");
     assert_eq!(after.weekly_used_usd.canonical(), "1");
     assert_eq!(after.limits, before.limits);
-    assert_eq!(after.daily_resets_at(), None);
+    assert!(after.daily_resets_at().is_some());
     assert_eq!(after.weekly_resets_at(), before.weekly_resets_at());
     store.admit(key_id("key")).await.unwrap();
     store.settle(original).await.unwrap();
@@ -553,7 +556,7 @@ async fn manual_budget_reset_preserves_history_limits_and_fences_late_charges() 
         status(&database, "unused")
             .await
             .daily_resets_at()
-            .is_none()
+            .is_some()
     );
     let events: i64 = sqlx::query_scalar("select count(*) from client_key_charge_events")
         .fetch_one(&database.pool)
@@ -622,7 +625,7 @@ async fn manual_budget_reset_rolls_back_when_audit_fails() {
 }
 
 #[tokio::test]
-async fn manual_reset_restarts_selected_windows_only_after_new_usage() {
+async fn late_charges_and_new_usage_preserve_manual_reset_windows() {
     let Some(database) = TestDatabase::create("budget_reset_restart").await else {
         return;
     };
@@ -652,7 +655,7 @@ async fn manual_reset_restarts_selected_windows_only_after_new_usage() {
             .await
             .unwrap();
         let reset = status(&database, key).await;
-        // 重置前完成的迟到费用保留历史，但不能开启窗口或重新扣入所选周期
+        // 重置前完成的迟到费用保留历史，但不能重新扣入所选周期
         store.settle(delayed).await.unwrap();
         let delayed = status(&database, key).await;
         assert_eq!(delayed.daily_resets_at(), reset.daily_resets_at());
@@ -676,17 +679,14 @@ async fn manual_reset_restarts_selected_windows_only_after_new_usage() {
 
         store.admit(key_id(key)).await.unwrap();
         let restarted = status(&database, key).await;
-        assert_eq!(restarted.daily_resets_at(), before.daily_resets_at());
-        if period == ClientKeyBudgetPeriod::Daily {
-            assert_eq!(restarted.weekly_resets_at(), before.weekly_resets_at());
-        } else {
-            assert_eq!(
-                restarted.weekly_resets_at().unwrap(),
-                restarted.daily_resets_at().unwrap() + std::time::Duration::from_secs(6 * 86400)
-            );
-            assert_ne!(restarted.weekly_resets_at(), before.weekly_resets_at());
+        assert_eq!(restarted, delayed);
+        if period == ClientKeyBudgetPeriod::Weekly {
+            assert_eq!(reset.daily_resets_at(), before.daily_resets_at());
         }
-        // 开启窗口后仍保留重置边界，另一笔重置前的迟到费用也不能重新扣额
+        if period == ClientKeyBudgetPeriod::Daily {
+            assert_eq!(reset.weekly_resets_at(), before.weekly_resets_at());
+        }
+        // 新请求不改变手动重置窗口，重置前完成的迟到费用仍不进入所选周期。
         store.settle(old).await.unwrap();
         let after_old = status(&database, key).await;
         assert_eq!(after_old.daily_resets_at(), restarted.daily_resets_at());
@@ -774,7 +774,8 @@ async fn manual_reset_excludes_old_completions_but_counts_inflight_requests_afte
 }
 
 #[tokio::test]
-async fn manual_reset_leaves_unused_and_expired_windows_inactive_and_reports_missing_keys() {
+async fn manual_reset_opens_selected_windows_for_unused_and_expired_keys_and_reports_missing_keys()
+{
     let Some(database) = TestDatabase::create("budget_reset_inactive").await else {
         return;
     };
@@ -787,28 +788,35 @@ async fn manual_reset_leaves_unused_and_expired_windows_inactive_and_reports_mis
     store.settle(charge("expired", "old", "2")).await.unwrap();
     sqlx::query("update client_key_budget_windows set daily_end = now() - interval '1 second', weekly_end = now() - interval '1 second'")
         .execute(&database.pool).await.unwrap();
-    for key in ["unused", "expired"] {
+    for (key, period) in [
+        ("unused", ClientKeyBudgetPeriod::Weekly),
+        ("expired", ClientKeyBudgetPeriod::All),
+    ] {
         admin
             .reset_client_key_budget(
                 ResetClientKeyBudget {
                     id: key_id(key),
-                    period: ClientKeyBudgetPeriod::All,
+                    period,
                 },
                 &context(),
             )
             .await
             .unwrap();
         let after = status(&database, key).await;
-        assert!(after.daily_resets_at().is_none());
-        assert!(after.weekly_resets_at().is_none());
+        assert_eq!(
+            after.daily_resets_at().is_some(),
+            period == ClientKeyBudgetPeriod::All
+        );
+        assert!(after.weekly_resets_at().is_some());
         assert_eq!(after.daily_used_usd.canonical(), "0");
     }
     for key in ["unused", "expired"] {
         let (start, end): (DateTime<Utc>,DateTime<Utc>) = sqlx::query_as("select weekly_start,weekly_end from client_key_budget_windows where client_api_key_id=$1").bind(key).fetch_one(&database.pool).await.unwrap();
-        assert_eq!(
-            start, end,
-            "reset persists an inactive fence even for an unused key"
-        );
+        assert_eq!(end - start, chrono::Duration::hours(168));
+        if key == "expired" {
+            let (start, end): (DateTime<Utc>, DateTime<Utc>) = sqlx::query_as("select daily_start,daily_end from client_key_budget_windows where client_api_key_id=$1").bind(key).fetch_one(&database.pool).await.unwrap();
+            assert_eq!(end - start, chrono::Duration::hours(24));
+        }
     }
     let error = admin
         .reset_client_key_budget(

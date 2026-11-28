@@ -3,7 +3,7 @@ import type { ApiKeyPeerSharing } from '@/api'
 import { computed } from 'vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
-import BaseSwitch from '@/components/base/BaseSwitch.vue'
+import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
 
@@ -21,7 +21,13 @@ function update(field: keyof ApiKeyPeerSharing, value: boolean) {
       <HelpPopover :label="t('keys.editor.peerSharing')" :content="t('keys.editor.peerSharingHelp')" />
     </template>
     <div class="flex flex-wrap items-center gap-x-5 gap-y-3">
-      <BaseSwitch :model-value="sharing.enabled" :aria-label="t('keys.editor.peerSharing')" :disabled="disabled" @update:model-value="update('enabled', $event)" />
+      <BaseSegmented
+        :options="[{ label: t('common.values.off'), value: 'off' }, { label: t('common.values.on'), value: 'on' }]"
+        :model-value="sharing.enabled ? 'on' : 'off'"
+        :label="t('keys.editor.peerSharing')"
+        :disabled="disabled"
+        @update:model-value="update('enabled', $event === 'on')"
+      />
       <template v-if="sharing.enabled">
         <BaseCheckbox v-for="(label, field) in permissions" :key="field" :model-value="sharing[field]" :label="label" show-label :disabled="disabled || (field === 'sharePlans' && !sharing.sharePool)" @update:model-value="update(field, $event)" />
       </template>

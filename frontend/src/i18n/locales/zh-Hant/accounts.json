@@ -387,7 +387,8 @@
       "accountName": "{provider} 賬號",
       "failedToStartAuthorization": "啓動授權失敗",
       "fullCallbackHelp": "完成瀏覽器授權後，將網址列中的完整回調網址貼到這裡",
-      "fullCallbackPlaceholder": "貼上含有 code 和 state 的完整回調網址"
+      "fullCallbackPlaceholder": "貼上含有 code 和 state 的完整回調網址",
+      "notesPlaceholder": "最多 500 字"
     },
     "importTasks": {
       "needProcessing": "需處理",
@@ -669,6 +670,11 @@
       "modelPlaceholder": "選擇模型",
       "invalidModel": "請輸入有效的預熱模型 ID",
       "subtitle": "設定額度上限與重置預熱"
-    }
+    },
+    "identity": {
+      "notes": "賬號備註",
+      "email": "賬號信箱"
+    },
+    "upstream": {}
   }
 }

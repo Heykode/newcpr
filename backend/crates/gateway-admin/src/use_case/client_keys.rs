@@ -294,6 +294,11 @@ impl ClientKeyService for DefaultClientKeyService {
         context: &MutationContext,
         command: CreateClientKey,
     ) -> Result<CreatedClientKey, AdminError> {
+        if !command.validity.is_valid() {
+            return Err(AdminError::invalid(
+                "请填写完整有效期，到期时间须晚于生效时间",
+            ));
+        }
         validate_peer_sharing(command.peer_sharing, &command.group_ids)?;
         for (provider, profile) in &command.request_profile_overrides {
             self.providers
@@ -310,6 +315,7 @@ impl ClientKeyService for DefaultClientKeyService {
             .store
             .create_client_key(
                 NewClientKey {
+                    validity: command.validity,
                     peer_sharing: command.peer_sharing,
                     request_profile_overrides: command.request_profile_overrides,
                     id,
@@ -336,6 +342,11 @@ impl ClientKeyService for DefaultClientKeyService {
         context: &MutationContext,
         command: UpdateClientKey,
     ) -> Result<ClientKeyMutation, AdminError> {
+        if command.validity.is_some_and(|range| !range.is_valid()) {
+            return Err(AdminError::invalid(
+                "请填写完整有效期，到期时间须晚于生效时间",
+            ));
+        }
         if let Some(sharing) = command.peer_sharing {
             validate_peer_sharing(sharing, &command.group_ids)?;
         }

@@ -99,8 +99,11 @@ async function main() {
     // Viewport changes can dismiss hover content. Reopen with keyboard focus,
     // without a click toggling the panel closed after its delayed focus open.
     await page.mouse.move(0, 0)
-    await dialog.getByRole('textbox', { name: '搜索或添加模型', exact: true }).focus()
     await help.focus()
+    // The shared popover opens on keyboard-visible focus. Walk out and back
+    // with real Tab input so a preceding mouse click cannot suppress it.
+    await help.press('Shift+Tab')
+    await page.keyboard.press('Tab')
     await page.waitForFunction(() => {
       const trigger = document.querySelector('button[aria-label="模型目录说明"]')
       return trigger === document.activeElement && trigger?.getAttribute('aria-expanded') === 'true'

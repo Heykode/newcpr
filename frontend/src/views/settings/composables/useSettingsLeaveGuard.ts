@@ -1,11 +1,12 @@
 import type { Ref } from 'vue'
 import { useConfirmDialog, useEventListener } from '@vueuse/core'
-import { onScopeDispose, shallowRef, watch } from 'vue'
+import { onScopeDispose, shallowRef } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 
 export function useSettingsLeaveGuard(hasChanges: Readonly<Ref<boolean>>) {
   const showLeaveConfirm = shallowRef(false)
-  const { reveal, confirm: confirmLeave, cancel } = useConfirmDialog(showLeaveConfirm)
+  const { reveal, confirm, cancel } = useConfirmDialog(showLeaveConfirm)
+  let discardChanges = false
   let pending: Promise<boolean> | undefined
   function mayLeave() {
     if (!hasChanges.value)
@@ -18,10 +19,19 @@ export function useSettingsLeaveGuard(hasChanges: Readonly<Ref<boolean>>) {
   onBeforeRouteLeave(mayLeave)
   // 本地设置分区复用路由组件；切分区也可能卸载尚未保存的备份表单。
   onBeforeRouteUpdate((to, from) => to.path === from.path ? true : mayLeave())
-  watch(showLeaveConfirm, (open) => {
-    if (!open)
+  function confirmLeave() {
+    discardChanges = true
+    showLeaveConfirm.value = false
+  }
+  function finishLeave() {
+    if (showLeaveConfirm.value)
+      return
+    if (discardChanges)
+      confirm()
+    else
       cancel()
-  })
+    discardChanges = false
+  }
   useEventListener(window, 'beforeunload', (event: BeforeUnloadEvent) => {
     if (hasChanges.value) {
       event.preventDefault()
@@ -29,5 +39,5 @@ export function useSettingsLeaveGuard(hasChanges: Readonly<Ref<boolean>>) {
     }
   })
   onScopeDispose(cancel)
-  return { showLeaveConfirm, confirmLeave }
+  return { showLeaveConfirm, confirmLeave, finishLeave }
 }

@@ -16,7 +16,7 @@ function harness(reveal = async () => 'synthetic-key') {
   const dependencies = {
     vue,
     '@/api/constants': { API_BASE_URL: '' },
-    '../utils/ccswitchImport': { buildCodexCcSwitchImportDeeplink: (input) => {
+    '../utils/ccswitchImport': { buildCcSwitchImportDeeplink: (input) => {
       links.push({ ...input })
       return 'ccswitch://synthetic'
     } },
@@ -44,7 +44,7 @@ test('client import waits for confirmation and close/disposal clears the plainte
     await app.state.importToCcs({ id: 'key-a', name: 'Synthetic existing' })
     app.state.confirmImport()
     app.state.confirmImport()
-    assert.deepEqual(app.links, [{ apiKey: 'synthetic-key', baseUrl: 'https://fixture.invalid/v1', providerName: 'Synthetic existing' }])
+    assert.deepEqual(app.links, [{ apiKey: 'synthetic-key', baseUrl: 'https://fixture.invalid/v1', providerName: 'Synthetic existing', provider: 'openai' }])
     app.state.importCreatedKeyToCcs()
     app.scope.stop()
     app.state.confirmImport()

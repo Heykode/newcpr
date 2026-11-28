@@ -1,3 +1,5 @@
+import type { BuiltinProvider } from '@/providers/catalog'
+import { clientPresets } from './clientConfig.ts'
 import {
   buildCodexConfigFiles,
   CODEX_DEFAULT_MODEL,
@@ -43,4 +45,21 @@ function encodeBase64(value: string) {
   for (const byte of bytes)
     binary += String.fromCharCode(byte)
   return btoa(binary)
+}
+
+export function buildCcSwitchImportDeeplink(input: CodexCcSwitchImportInput & { provider: BuiltinProvider }): string {
+  if (input.provider === 'openai')
+    return buildCodexCcSwitchImportDeeplink(input)
+  const baseUrl = input.baseUrl.replace(/\/+$/, '')
+  const root = baseUrl.replace(/\/v1$/, '')
+  return `ccswitch://v1/import?${new URLSearchParams({
+    resource: 'provider',
+    app: clientPresets[input.provider].app,
+    model: clientPresets[input.provider].model,
+    name: input.providerName,
+    homepage: root,
+    endpoint: input.provider === 'antigravity' ? root : baseUrl,
+    apiKey: input.apiKey,
+    usageEnabled: 'false',
+  }).toString()}`
 }

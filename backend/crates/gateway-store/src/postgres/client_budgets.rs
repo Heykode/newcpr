@@ -52,19 +52,19 @@ pub(super) async fn reset_client_key_budget(
         ClientKeyBudgetPeriod::Weekly | ClientKeyBudgetPeriod::All
     );
     let reset_at = Utc::now();
-    // 官方重置边界同时收拢起止；首次重置也保存 fence，迟到费用不能重新开启旧窗口。
+    // 从锁内重置时刻立即开启所选窗口；保留边界以排除重置前完成的迟到费用。
     sqlx::query(
         "insert into client_key_budget_windows
         (client_api_key_id,daily_start,daily_end,weekly_start,weekly_end,revision)
-        values ($1,$4,$4,$4,$4,1)
+        values ($1,$4,case when $2 then $4::timestamptz + interval '24 hours' else $4 end,$4,case when $3 then $4::timestamptz + interval '168 hours' else $4 end,1)
         on conflict (client_api_key_id) do update set
         revision = client_key_budget_windows.revision + 1, last_operation_request = null,
         daily_used_usd = case when $2 then 0 else client_key_budget_windows.daily_used_usd end,
         daily_start = case when $2 then $4 else client_key_budget_windows.daily_start end,
-        daily_end = case when $2 then $4 else client_key_budget_windows.daily_end end,
+        daily_end = case when $2 then $4::timestamptz + interval '24 hours' else client_key_budget_windows.daily_end end,
         weekly_used_usd = case when $3 then 0 else client_key_budget_windows.weekly_used_usd end,
         weekly_start = case when $3 then $4 else client_key_budget_windows.weekly_start end,
-        weekly_end = case when $3 then $4 else client_key_budget_windows.weekly_end end",
+        weekly_end = case when $3 then $4::timestamptz + interval '168 hours' else client_key_budget_windows.weekly_end end",
     )
     .bind(command.id.as_str())
     .bind(daily)
@@ -128,7 +128,7 @@ impl PgClientBudgetStore {
             .map(|charge| charge.request_id.as_str())
             .collect::<Vec<_>>();
         let row = sqlx::query(
-            "select date_trunc('day', $3::timestamptz at time zone 'Asia/Shanghai') at time zone 'Asia/Shanghai' as budget_day, k.enabled, k.daily_limit_usd::text, k.weekly_limit_usd::text,
+            "select date_trunc('day', $3::timestamptz at time zone 'Asia/Shanghai') at time zone 'Asia/Shanghai' as budget_day, k.enabled, k.starts_at, k.expires_at, k.daily_limit_usd::text, k.weekly_limit_usd::text,
                 w.daily_start, w.daily_end, w.weekly_start, w.weekly_end,
                 coalesce(w.daily_used_usd, 0)::text as daily_used,
                 coalesce(w.weekly_used_usd, 0)::text as weekly_used,
@@ -145,6 +145,16 @@ impl PgClientBudgetStore {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
                 "Client API key is disabled.",
+            ));
+        }
+        let validity = gateway_core::policy::ClientKeyValidity {
+            starts_at: row.get("starts_at"),
+            expires_at: row.get("expires_at"),
+        };
+        if !validity.is_active() {
+            return Err(GatewayError::new(
+                GatewayErrorKind::PolicyDenied,
+                "Client API key is outside its validity period.",
             ));
         }
         let parse = |field: &str| -> Result<Decimal, GatewayError> {
@@ -219,9 +229,11 @@ impl PgClientBudgetStore {
                         "Daily spending limit reached.",
                     )
                 };
-                return Err(GatewayError::new(GatewayErrorKind::RateLimited, message)
-                    .with_client_code(code)
-                    .with_retry_after((reset - now).to_std().unwrap_or(Duration::from_secs(1))));
+                return Err(
+                    GatewayError::new(GatewayErrorKind::BudgetExhausted, message)
+                        .with_client_code(code)
+                        .with_retry_after((reset - now).to_std().unwrap_or(Duration::from_secs(1))),
+                );
             }
         }
         // 首次使用或窗口到期才写入；与重置、结算保持相同锁序

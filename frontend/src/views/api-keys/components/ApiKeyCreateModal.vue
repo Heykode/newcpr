@@ -15,6 +15,7 @@ import HelpPopover from '@/components/HelpPopover.vue'
 import ProviderRequestProfilesEditor from '@/components/request-profile/index.vue'
 import { t } from '@/i18n'
 import { apiKeyFormErrors } from '../utils/formValidation'
+import { nextDays } from '../utils/validity'
 import ApiKeyPeerSharingField from './ApiKeyPeerSharingField.vue'
 
 const props = defineProps<{
@@ -52,7 +53,9 @@ function generateInstallationSeed() {
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
   form.value.installationSeed = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
-watch(open, () => {
+watch(open, (visible) => {
+  if (!visible)
+    return
   submitted.value = false
   for (const key of Object.keys(touched) as Array<keyof ApiKeyFormValue>)
     delete touched[key]
@@ -119,6 +122,32 @@ watch(open, () => {
           :disabled="saving"
         />
       </BaseFormItem>
+
+      <div class="grid gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-cp-sm font-medium">{{ t('keys.validity.label') }}</span>
+          <BaseButton size="sm" :disabled="saving" @click="Object.assign(form, { startsAt: '', expiresAt: '' })">
+            {{ t('keys.validity.noExpiry') }}
+          </BaseButton>
+          <BaseButton size="sm" :disabled="saving" @click="Object.assign(form, nextDays(7))">
+            {{ t('keys.validity.week') }}
+          </BaseButton>
+          <BaseButton size="sm" :disabled="saving" @click="Object.assign(form, nextDays(30))">
+            {{ t('keys.validity.month') }}
+          </BaseButton>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <BaseFormItem :label="t('keys.validity.startsAt')" :error="fieldError('startsAt')">
+            <BaseInput v-model="form.startsAt" type="datetime-local" step="1" :aria-label="t('keys.validity.startsAt')" :disabled="saving" @blur="touched.startsAt = true" />
+          </BaseFormItem>
+          <BaseFormItem :label="t('keys.validity.expiresAt')" :error="fieldError('expiresAt')">
+            <BaseInput v-model="form.expiresAt" type="datetime-local" step="1" :aria-label="t('keys.validity.expiresAt')" :disabled="saving" @blur="touched.expiresAt = true" />
+          </BaseFormItem>
+        </div>
+        <p class="m-0 text-cp-xs text-cp-text-secondary">
+          {{ t('keys.validity.timezoneHelp') }}
+        </p>
+      </div>
 
       <ApiKeyPeerSharingField v-model="form.peerSharing" :disabled="saving" />
       <ProviderRequestProfilesEditor v-model="form.providerRequestProfileOverrides" allow-inherit :active="open" :disabled="saving" />

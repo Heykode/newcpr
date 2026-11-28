@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from '@lucide/vue'
 import { useResizeObserver } from '@vueuse/core'
-import { nextTick, onBeforeUnmount, useId, useTemplateRef, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { t } from '@/i18n'
 
 import BaseIconButton from '../BaseIconButton.vue'
@@ -34,6 +34,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{ afterLeave: [] }>()
 const open = defineModel<boolean>({ default: false })
+const rendered = shallowRef(false)
+let entered = false
 const panel = useTemplateRef<HTMLElement>('panel')
 const titleId = useId()
 const descriptionId = useId()
@@ -104,7 +106,13 @@ function closeModal() {
 }
 
 function afterLeave() {
+  if (open.value || !ownsScrollLock)
+    return
+  entered = false
+  rendered.value = false
   resetPosition()
+  releaseScrollLock()
+  restorePreviousFocus()
   emit('afterLeave')
 }
 
@@ -167,27 +175,28 @@ function restorePreviousFocus() {
   previouslyFocused = null
 }
 
-watch(
-  open,
-  async (isOpen) => {
+onMounted(() => {
+  watch(open, async (isOpen) => {
     if (isOpen) {
-      previouslyFocused
-        = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      if (!ownsScrollLock)
+        previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      rendered.value = true
       acquireScrollLock()
       await nextTick()
+      if (!open.value)
+        return
       const first = focusableElements()[0]
       if (first)
         first.focus()
       else panel.value?.focus()
       return
     }
-
     cancelDrag()
-    releaseScrollLock()
-    restorePreviousFocus()
-  },
-  { immediate: true },
-)
+    // No transition runs when opening and closing before the first rendered frame.
+    if (!entered)
+      afterLeave()
+  }, { immediate: true })
+})
 
 onBeforeUnmount(() => {
   releaseScrollLock()
@@ -197,9 +206,11 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <Transition name="cp-modal" @after-leave="afterLeave">
+    <Transition name="cp-modal" persisted @before-enter="entered = true" @after-leave="afterLeave">
       <div
-        v-if="open"
+        v-if="rendered"
+        v-show="open"
+        :inert="!open"
         class="fixed inset-0 z-50 grid place-items-center overflow-hidden p-3 sm:p-6"
         role="presentation"
         @keydown="handleKeydown"

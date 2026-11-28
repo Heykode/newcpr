@@ -7,6 +7,8 @@ const sizeClasses: Record<ComponentSize, string> = {
   lg: '[--field-inline:1rem] [--field-row:1.5rem] [--field-height:var(--cp-control-height-lg)] text-cp-lg',
 }
 
+export const inputSurfaceClass = 'bg-(--cp-input-bg) inset-ring inset-ring-(--cp-input-edge-color)'
+
 export function getInputClasses(size: ComponentSize, disabled: boolean, invalid: boolean, { open = false, inset = 'text', trailing = false }: { open?: boolean, inset?: 'text' | 'item', trailing?: boolean } = {}) {
   return [
     sizeClasses[size],
@@ -26,7 +28,7 @@ export function getInputClasses(size: ComponentSize, disabled: boolean, invalid:
           ]
         : open
           ? 'bg-(--cp-input-active-bg) text-cp-text shadow-cp-input-active'
-          : 'bg-(--cp-input-bg) text-cp-text shadow-cp-input hover:not-focus-within:bg-(--cp-input-hover-bg) hover:not-focus-within:shadow-cp-input-hover focus-within:bg-(--cp-input-active-bg) focus-within:shadow-cp-input-active',
+          : [inputSurfaceClass, 'text-cp-text shadow-cp-input hover:inset-ring-0 focus-within:inset-ring-0 hover:not-focus-within:bg-(--cp-input-hover-bg) hover:not-focus-within:shadow-cp-input-hover focus-within:bg-(--cp-input-active-bg) focus-within:shadow-cp-input-active'],
   ]
 }
 

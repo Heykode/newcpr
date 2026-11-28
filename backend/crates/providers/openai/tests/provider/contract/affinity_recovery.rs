@@ -391,9 +391,9 @@ async fn strict_wait_timeout_and_queue_full_cannot_escape_to_provider_fallback()
         assert_eq!(
             gateway_core::error::GatewayError::from_provider(&error).client_message(),
             if full {
-                "Request queue is full."
+                "The gateway request queue is full."
             } else {
-                "Request queue wait timed out."
+                "The request timed out in the gateway queue."
             }
         );
         assert!(error.retry_is_prohibited());

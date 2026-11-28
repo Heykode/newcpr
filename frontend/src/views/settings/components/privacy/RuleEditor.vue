@@ -45,18 +45,25 @@ const processed = computed(() => result.value
 const outcome = computed(() => result.value?.outcomes[0])
 
 watch(open, (value) => {
-  preview.invalidate()
-  localError.value = ''
   if (value) {
+    preview.invalidate()
+    localError.value = ''
     selectedIndex.value = 0
     draft.value = cloneDeep(props.rule ?? newRule())
     fixedValues.value = draft.value.steps.map(step => JSON.stringify(step.value))
     sample.value = JSON.stringify(exampleRequest(), null, 2)
   }
   else {
-    sample.value = ''
+    preview.cancel()
   }
-})
+}, { flush: 'sync' })
+function clearPreview() {
+  if (open.value)
+    return
+  sample.value = ''
+  localError.value = ''
+  preview.invalidate()
+}
 watch([draft, sample, fixedValues], () => {
   preview.invalidate()
   localError.value = ''
@@ -145,7 +152,7 @@ async function apply() {
 </script>
 
 <template>
-  <BaseModal v-model="open" :title="isNew ? t('settings.privacy.addRule') : t('settings.privacy.rules.editRule')" :description="t('settings.privacy.rules.description')" size="xl">
+  <BaseModal v-model="open" :title="isNew ? t('settings.privacy.addRule') : t('settings.privacy.rules.editRule')" :description="t('settings.privacy.rules.description')" size="xl" @after-leave="clearPreview">
     <div class="grid gap-4">
       <BaseFormItem :label="t('settings.privacy.rules.ruleName')" required>
         <BaseInput v-model="draft.name" :placeholder="t('settings.privacy.rules.namePlaceholder')" :aria-label="t('settings.privacy.rules.ruleName')" maxlength="64" />

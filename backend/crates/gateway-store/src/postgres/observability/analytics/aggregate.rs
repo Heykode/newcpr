@@ -175,7 +175,7 @@ fn counter_expressions() -> Vec<(String, String)> {
     for (name, predicate, source) in [
         (
             "rate_limited_count",
-            "(error_kind in ('rate_limited','quota_exhausted') or coalesce(upstream_status_code,client_status_code)=429)",
+            "(error_kind in ('rate_limited','quota_exhausted','account_pool_quota_exhausted','key_rate_limited','key_concurrency_limited','budget_exhausted') or coalesce(upstream_status_code,client_status_code)=429)",
             "ops_rate_limited_count",
         ),
         (

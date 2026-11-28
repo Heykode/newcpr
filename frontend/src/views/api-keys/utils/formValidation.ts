@@ -1,7 +1,18 @@
 import type { ApiKeyFormValue } from '../composables/useApiKeyMutations'
+import { t } from '@/i18n'
+import { isOrderedRange, toValidity } from './validity'
 
 export function apiKeyFormErrors(form: ApiKeyFormValue) {
   const errors: Partial<Record<keyof ApiKeyFormValue, string>> = {}
+  if (form.startsAt || form.expiresAt) {
+    const { startsAt, expiresAt } = toValidity(form)
+    if (!startsAt)
+      errors.startsAt = t('keys.validity.selectStart')
+    if (!expiresAt)
+      errors.expiresAt = t('keys.validity.selectEnd')
+    else if (startsAt && !isOrderedRange(startsAt, expiresAt))
+      errors.expiresAt = t('keys.validity.invalidRange')
+  }
   if (form.peerSharing?.enabled && !form.groupIds.length)
     errors.groupIds = '启用账号池共享时必须选择至少一个分组'
   if (form.peerSharing?.sharePlans && !form.peerSharing.sharePool)

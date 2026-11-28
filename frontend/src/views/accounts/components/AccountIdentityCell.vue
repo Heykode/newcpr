@@ -7,6 +7,7 @@ import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import AccountQualityMonitorBadge from '@/components/quality-ops/AccountQualityMonitorBadge.vue'
 import { stablePresetVisualToneClass } from '../utils/visualTone'
 import AccountPlanBadge from './AccountPlanBadge.vue'
+import AccountSecondaryText from './AccountSecondaryText.vue'
 
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 type AccountIdentity = Pick<AccountRow, 'id' | 'email' | 'planType' | 'planTypeDisplay'>
@@ -130,7 +131,8 @@ const avatarToneClass = computed(() => {
         <AccountPlanBadge v-if="showPlan" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
       </div>
       <div v-if="secondaryText && (customName || metaPosition !== 'secondary' || (!showPlan && !$slots.meta))" :class="mobile ? 'col-span-3 col-start-1 row-start-2 min-w-0 break-all text-xs leading-4 text-cp-text-secondary' : ['truncate font-emphasis', secondaryClass]" :title="secondaryText">
-        {{ secondaryText }}
+        <span v-if="mobile">{{ secondaryText }}</span>
+        <AccountSecondaryText v-else :text="secondaryText" label="邮箱" />
       </div>
       <div v-if="mobile" data-account-mobile-meta class="col-span-2 col-start-2 row-start-3 flex min-h-7 min-w-0 items-center gap-1.5">
         <slot name="status">

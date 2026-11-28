@@ -113,6 +113,14 @@ to static public messages; never echo raw upstream bodies. Quota endpoint auth
 rejection remains separate from OAuth terminal credential evidence. Existing
 authoritative quota-exhaustion classification and observation clocks remain.
 
+Local pool exhaustion uses `account_pool_quota_exhausted`; real upstream quota
+exhaustion remains `quota_exhausted`. Keep both in Core recovery, HTTP/WS delivery
+and the local diagnostic export/capture allowlists. Key RPM, concurrency and budget
+limits have their own Gateway classifications. Analytics must preserve the former
+limit counts after this split, including WebSocket failures without an upstream
+HTTP status, late ops projections and bucket rebuilds. Adding stable enum labels
+does not permit exporting free-form error text or payloads.
+
 ## Verification And Rollback
 
 Cover inherited/default/null, zero, custom values, invalid numbers, API and real

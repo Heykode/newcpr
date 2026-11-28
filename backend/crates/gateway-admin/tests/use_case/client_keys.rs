@@ -245,6 +245,7 @@ fn budget_alignment_accepts_only_current_account_wide_day_and_week_windows() {
 async fn clearing_an_unregistered_provider_profile_is_rejected_before_writing() {
     let services = super::AdminHarness::new().build().await;
     let command = UpdateClientKey {
+        validity: Default::default(),
         id: ClientApiKeyId::new("key_existing").unwrap(),
         name: "test".to_owned(),
         label: None,
