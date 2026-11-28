@@ -36,6 +36,7 @@ mod error {
             AdminErrorCode::NOT_FOUND,
             AdminErrorCode::CONFLICT,
             AdminErrorCode::TOO_MANY_LOGIN_ATTEMPTS,
+            AdminErrorCode::RATE_LIMITED,
             AdminErrorCode::SETTINGS_PERSIST,
             AdminErrorCode::INTERNAL,
             AdminErrorCode::USAGE_RECORD_ACCOUNTS,
@@ -48,8 +49,8 @@ mod error {
         assert_eq!(
             actual,
             [
-                40000, 40001, 40002, 40003, 40101, 40102, 40103, 40401, 40901, 42901, 50000, 50001,
-                50002, 50201, 50202, 50301,
+                40000, 40001, 40002, 40003, 40101, 40102, 40103, 40401, 40901, 42901, 42902, 50000,
+                50001, 50002, 50201, 50202, 50301,
             ]
         );
     }
@@ -188,6 +189,11 @@ mod response {
                 AdminError::too_many_login_attempts(),
                 StatusCode::TOO_MANY_REQUESTS,
                 42901,
+            ),
+            (
+                AdminError::rate_limited(),
+                StatusCode::TOO_MANY_REQUESTS,
+                42902,
             ),
             (
                 AdminError::conflict("conflict"),

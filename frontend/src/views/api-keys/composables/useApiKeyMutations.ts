@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { ApiKeyBudgetPeriod, ApiKeyPeerSharing, getApiKeys } from '@/api'
+import type { ApiKeyBudgetPeriod, ApiKeyPeerSharing, ApiKeyValidity, getApiKeys } from '@/api'
 import { cloneDeep } from 'es-toolkit'
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
@@ -18,11 +18,12 @@ import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useCopyText } from '@/composables/useCopyText'
 import { useIdSet } from '@/composables/useIdSet'
 import { apiKeyFormErrors } from '../utils/formValidation'
-import { localDateTime, toValidity } from '../utils/validity'
+import { localDateTime, validityPatch } from '../utils/validity'
 
 type ApiKeyRow = Awaited<ReturnType<typeof getApiKeys>>['items'][number]
 
 export interface ApiKeyFormValue {
+  originalValidity?: ApiKeyValidity
   startsAt: string
   expiresAt: string
   peerSharing: ApiKeyPeerSharing
@@ -113,6 +114,7 @@ export function useApiKeyMutations(options: {
     else if (openai)
       delete openai.installationSeed
     form.value = {
+      originalValidity: key.validity ?? { startsAt: null, expiresAt: null },
       startsAt: localDateTime(key.validity?.startsAt),
       expiresAt: localDateTime(key.validity?.expiresAt),
       peerSharing: { ...(key.peerSharing ?? defaultApiKeyPeerSharing()) },
@@ -151,7 +153,7 @@ export function useApiKeyMutations(options: {
     await savingKeyAction.run(
       async () => {
         const payload = {
-          validity: toValidity(form.value),
+          ...validityPatch(form.value),
           peerSharing: { ...form.value.peerSharing },
           name: form.value.name.trim(),
           label: form.value.label.trim() || null,

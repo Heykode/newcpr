@@ -202,6 +202,6 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Popover/Select 共用有界浮层定位，resize/scroll 仅打开时监听；Popover 支持键盘 focus-visible、Escape 和跨 Teleport 的 composedPath 检查。表格普通文本只有溢出才显示全文浮层。
 - Segmented 显示确认后的受控值，异步更新不提前移动指示条；无选中值时首个可用项可以键盘进入，disabled 项不可进入。
 - Toast 使用现有字符串 ID 服务；鼠标悬停和焦点进入分别暂停计时，两者都离开才继续。长文可换行和滚动。
-- Key 有效期用 datetime-local 秒精度，保存转为有时区的 RFC3339。两个边界同时清空才恢复长期，省略更新则保留；7/30 天从本地零点按日历日计算。批量编辑仍只更新用户勾选的字段，不以默认 false 覆盖混合值。
+- Key 有效期用浏览器时区的 datetime-local 编辑到秒。未改有效期的更新省略 `validity`；只改一端时，另一端原样保留服务端的 RFC3339 值，避免丢失回拨小时或亚秒精度。按实际时间校验；两个边界同时清空才恢复长期，7/30 天从本地零点按日历日计算。状态、详情、表单及有效期错误提示使用当前语言。批量编辑仍只更新用户勾选的字段，不以默认 false 覆盖混合值。
 - 三平台配置共用 clientConfig 与 CC Switch helper；Codex 保留 auth.json 兼容载荷，Grok Build 为 Responses，Antigravity 为 GenAI。无独立用量服务时 usageEnabled 必须保持 false。
-- 代理目标批测最多并发 2，取消必须中止排队且忽略迟到结果；409 要求重新读目标版本。保存与结果不能更新常规出口诊断。
+- 代理目标默认只测试打开菜单的行，仅当该行属于多个勾选项时才显示可选的批测及数量。批测最多并发 2，取消必须中止排队且忽略迟到结果；409 要求重新读目标版本。保存与结果不能更新常规出口诊断。

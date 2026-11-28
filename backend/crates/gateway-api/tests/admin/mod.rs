@@ -90,6 +90,7 @@ mod notifications;
 mod observability;
 mod outbound_user_agent;
 mod proxies;
+mod proxy_capacity;
 mod quality_ops;
 mod relogin;
 mod request_capture;
@@ -127,16 +128,22 @@ impl AdminTestFixture {
     }
 
     pub async fn with_system(system: Arc<dyn SystemOperations>) -> Self {
-        Self::with_system_and_egress(system, None).await
+        Self::with_ports(system, None, Arc::new(proxies::SuccessfulProbe)).await
     }
 
     pub async fn with_egress(egress: Arc<dyn ProviderEgressStore>) -> Self {
-        Self::with_system_and_egress(Arc::new(UnusedSystem), Some(egress)).await
+        Self::with_ports(
+            Arc::new(UnusedSystem),
+            Some(egress),
+            Arc::new(proxies::SuccessfulProbe),
+        )
+        .await
     }
 
-    async fn with_system_and_egress(
+    async fn with_ports(
         system: Arc<dyn SystemOperations>,
         egress: Option<Arc<dyn ProviderEgressStore>>,
+        proxy_probe: Arc<dyn gateway_admin::ports::proxy::ProxyProbe>,
     ) -> Self {
         let api_key = Arc::new(Mutex::new(None));
         let auth = Arc::new(MemoryAuthStore::new(api_key.clone()));
@@ -216,7 +223,7 @@ impl AdminTestFixture {
             providers,
             Arc::new(NoopSnapshot),
             gateway_core::runtime::RuntimeSnapshotHandle::default(),
-            (Arc::new(NoopProbe), Arc::new(proxies::SuccessfulProbe)),
+            (Arc::new(NoopProbe), proxy_probe),
             Arc::new(StaticClientDistribution),
             Arc::new(OfflinePricing),
             (

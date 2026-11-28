@@ -75,7 +75,7 @@ const showBatchCreate = ref(false)
 const selected = ref(new Map<string, OutboundProxyRecord>())
 function openTargetTest(proxy: OutboundProxyRecord) {
   targetProxy.value = proxy
-  targetSelection.value = [...selected.value.values()]
+  targetSelection.value = selected.value.has(proxy.id) && selected.value.size > 1 ? [...selected.value.values()] : []
 }
 
 const batch = useProxyBatchTesting({
@@ -408,7 +408,7 @@ onMounted(() => void query.execute())
                 </BaseIconButton>
                 <RowActionMenu label="更多代理操作" menu-class="w-36 p-1.5" :loading="updatingIds.has(row.id)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)">
                   <BaseMenuItem :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openTargetTest(row)">
-                    自定义目标测试
+                    {{ t('proxies.targets.custom') }}
                   </BaseMenuItem>
                   <BaseMenuItem :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="toggleEnabled(row)">
                     <template #icon>

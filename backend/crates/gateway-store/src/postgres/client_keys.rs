@@ -945,10 +945,14 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                         "requests_per_minute",
                         "daily_limit_usd",
                         "weekly_limit_usd",
-                        "starts_at",
-                        "expires_at",
                     ]
                     .into_iter()
+                    .chain(
+                        command
+                            .validity
+                            .into_iter()
+                            .flat_map(|_| ["starts_at", "expires_at"]),
+                    )
                     .map(str::to_owned)
                     .collect(),
                 ),

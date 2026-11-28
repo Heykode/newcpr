@@ -172,7 +172,11 @@
       "month": "30 天",
       "invalidRange": "到期时间须晚于生效时间",
       "scheduled": "待生效",
-      "expired": "已到期"
+      "expired": "已到期",
+      "timezoneHelp": "按浏览器所在时区填写，两个时间均留空表示长期有效",
+      "selectStart": "请选择有效的生效时间",
+      "selectEnd": "请选择有效的到期时间",
+      "viewPeriod": "{status}，查看有效期"
     }
   }
 }

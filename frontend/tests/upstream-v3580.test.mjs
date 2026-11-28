@@ -55,6 +55,32 @@ test('validity preserves seconds and clears both boundaries together', () => {
   assert.deepEqual(plain(dates.nextDays(7, input)), { startsAt: '2026-11-28T00:00:00', expiresAt: '2026-12-05T00:00:00' })
 })
 
+test('validity validation and update use the same original instants, including sub-millisecond intervals', () => {
+  const dates = load('views/api-keys/utils/validity.ts')
+  const { apiKeyFormErrors } = load('views/api-keys/utils/formValidation.ts', { './validity': dates })
+  const originalValidity = { startsAt: '2026-11-01T01:30:00.000001-08:00', expiresAt: '2026-11-01T09:30:00.000002Z' }
+  const start = dates.localDateTime(originalValidity.startsAt)
+  const form = {
+    name: 'Example',
+    dailyLimitUsd: '',
+    weeklyLimitUsd: '',
+    maxConcurrency: '',
+    requestsPerMinute: '',
+    originalValidity,
+    startsAt: start.slice(0, -3),
+    expiresAt: start,
+  }
+  assert.deepEqual(plain(apiKeyFormErrors(form)), {})
+  assert.deepEqual(plain(dates.validityPatch(form)), {})
+  const earlierStart = dates.localDateTime(new Date(Date.parse(originalValidity.startsAt) - 86400000))
+  assert.equal(dates.validityPatch({ ...form, startsAt: earlierStart }).validity.expiresAt, originalValidity.expiresAt)
+  assert.deepEqual(plain(dates.validityPatch({ ...form, startsAt: '', expiresAt: '' })), { validity: { startsAt: null, expiresAt: null } })
+  assert.ok(apiKeyFormErrors({ ...form, startsAt: 'not-a-date' }).startsAt)
+  assert.ok(apiKeyFormErrors({ ...form, expiresAt: '' }).expiresAt)
+  assert.ok(!dates.isOrderedRange(originalValidity.startsAt, '2026-11-01T09:30:00Z'))
+  assert.ok(dates.isOrderedRange('2026-11-01T09:30:00Z', originalValidity.startsAt))
+})
+
 function proxyHarness() {
   const pending = []
   let stale = 0

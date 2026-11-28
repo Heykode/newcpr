@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import * as vue from 'vue'
+import { t } from './helpers/i18n.mjs'
 
 function load(path, dependencies = {}) {
   const exports = {}
@@ -69,7 +70,10 @@ test('saving one backup form preserves unsaved values in the other form', async 
 })
 
 test('inline API key validation keeps existing optional and numeric limits', () => {
-  const { apiKeyFormErrors } = load('../src/views/api-keys/utils/formValidation.ts')
+  const { apiKeyFormErrors } = load('../src/views/api-keys/utils/formValidation.ts', {
+    '@/i18n': { t },
+    './validity': load('../src/views/api-keys/utils/validity.ts'),
+  })
   const form = { name: 'synthetic', dailyLimitUsd: '', weeklyLimitUsd: '', maxConcurrency: '', requestsPerMinute: '' }
   assert.deepEqual(Object.keys(apiKeyFormErrors(form)), [])
   assert.ok(apiKeyFormErrors({ ...form, dailyLimitUsd: '-1' }).dailyLimitUsd)

@@ -919,7 +919,7 @@ async fn client_key_validity_roundtrips_snapshot_admission_and_explicit_clear() 
         weekly_limit_usd: None,
         request_profile_override_updates: Default::default(),
     };
-    let (_, unchanged) = store
+    let (rename_revision, unchanged) = store
         .update_client_key(update(None), &context)
         .await
         .unwrap();
@@ -936,7 +936,7 @@ async fn client_key_validity_roundtrips_snapshot_admission_and_explicit_clear() 
         starts_at: Some(now - chrono::Duration::hours(1)),
         expires_at: Some(now + chrono::Duration::hours(1)),
     };
-    store
+    let (active_revision, _) = store
         .update_client_key(update(Some(active)), &context)
         .await
         .unwrap();
@@ -950,7 +950,7 @@ async fn client_key_validity_roundtrips_snapshot_admission_and_explicit_clear() 
         .await
         .unwrap();
     assert!(budgets.admit(id.clone()).await.is_err());
-    let (_, cleared) = store
+    let (clear_revision, cleared) = store
         .update_client_key(update(Some(ClientKeyValidity::default())), &context)
         .await
         .unwrap();
@@ -982,7 +982,25 @@ async fn client_key_validity_roundtrips_snapshot_admission_and_explicit_clear() 
             "database constraint rejects invalid pairs"
         );
     }
+    let mut audit_fields = Vec::new();
+    for revision in [rename_revision, active_revision, clear_revision] {
+        let fields: Vec<String> = sqlx::query_scalar(
+            "select changed_fields from admin_audit_events
+             where action='update' and entity_kind='client_api_key' and entity_ref=$1 and config_revision=$2",
+        )
+        .bind(id.as_str())
+        .bind(i64::try_from(revision.get()).unwrap())
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        audit_fields.push(fields);
+    }
     database.close().await;
+    for (fields, range_written) in audit_fields.iter().zip([false, true, true]) {
+        for field in ["starts_at", "expires_at"] {
+            assert_eq!(fields.iter().any(|f| f == field), range_written, "{field}");
+        }
+    }
 }
 
 #[tokio::test]

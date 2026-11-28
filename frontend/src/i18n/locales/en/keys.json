@@ -172,7 +172,11 @@
       "month": "30 days",
       "invalidRange": "Expiry must be after the start time",
       "scheduled": "Scheduled",
-      "expired": "Expired"
+      "expired": "Expired",
+      "timezoneHelp": "Use your browser’s time zone. Leave both fields empty for no expiry.",
+      "selectStart": "Choose a valid start time",
+      "selectEnd": "Choose a valid expiry time",
+      "viewPeriod": "{status}, view validity period"
     }
   }
 }

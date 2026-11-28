@@ -125,27 +125,27 @@ watch(open, (visible) => {
 
       <div class="grid gap-3">
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-cp-sm font-medium">有效期</span>
+          <span class="text-cp-sm font-medium">{{ t('keys.validity.label') }}</span>
           <BaseButton size="sm" :disabled="saving" @click="Object.assign(form, { startsAt: '', expiresAt: '' })">
-            长期有效
+            {{ t('keys.validity.noExpiry') }}
           </BaseButton>
           <BaseButton size="sm" :disabled="saving" @click="Object.assign(form, nextDays(7))">
-            7 天
+            {{ t('keys.validity.week') }}
           </BaseButton>
           <BaseButton size="sm" :disabled="saving" @click="Object.assign(form, nextDays(30))">
-            30 天
+            {{ t('keys.validity.month') }}
           </BaseButton>
         </div>
         <div class="grid gap-3 sm:grid-cols-2">
-          <BaseFormItem label="生效时间" :error="fieldError('startsAt')">
-            <BaseInput v-model="form.startsAt" type="datetime-local" step="1" aria-label="生效时间" :disabled="saving" @blur="touched.startsAt = true" />
+          <BaseFormItem :label="t('keys.validity.startsAt')" :error="fieldError('startsAt')">
+            <BaseInput v-model="form.startsAt" type="datetime-local" step="1" :aria-label="t('keys.validity.startsAt')" :disabled="saving" @blur="touched.startsAt = true" />
           </BaseFormItem>
-          <BaseFormItem label="到期时间" :error="fieldError('expiresAt')">
-            <BaseInput v-model="form.expiresAt" type="datetime-local" step="1" aria-label="到期时间" :disabled="saving" @blur="touched.expiresAt = true" />
+          <BaseFormItem :label="t('keys.validity.expiresAt')" :error="fieldError('expiresAt')">
+            <BaseInput v-model="form.expiresAt" type="datetime-local" step="1" :aria-label="t('keys.validity.expiresAt')" :disabled="saving" @blur="touched.expiresAt = true" />
           </BaseFormItem>
         </div>
         <p class="m-0 text-cp-xs text-cp-text-secondary">
-          按浏览器所在时区填写，两个时间均留空表示长期有效
+          {{ t('keys.validity.timezoneHelp') }}
         </p>
       </div>
 

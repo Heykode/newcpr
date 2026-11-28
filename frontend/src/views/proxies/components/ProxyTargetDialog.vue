@@ -117,7 +117,7 @@ onMounted(() => void load())
       <p v-else class="m-0 text-cp-sm text-cp-text-secondary">
         {{ t('proxies.targets.empty') }}
       </p>
-      <BaseCheckbox v-if="props.selectedProxies.length && selected" v-model="includeSelection" class="mt-3" :disabled="running || loading" :label="t('proxies.targets.includeSelected', { count: props.selectedProxies.length })" @update:model-value="clearResults" />
+      <BaseCheckbox v-if="props.selectedProxies.length && selected" v-model="includeSelection" show-label class="mt-3" :disabled="running || loading" :label="t('proxies.targets.includeSelected', { count: props.selectedProxies.length })" @update:model-value="clearResults" />
     </template>
     <p v-else-if="loading" class="m-0 text-cp-sm text-cp-text-secondary" role="status">
       {{ t('common.status.loading') }}
