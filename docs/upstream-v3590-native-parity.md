@@ -24,12 +24,12 @@ UI 子模块增量 2 个提交、62 个文件。两套文件清单在下文分�
 | 行为及官方来源 | 本地实际调用链、差异理由 | 验证入口 |
 | --- | --- | --- |
 | 提示词规则（`71cfdcb33e2b`、`e6def7b634cf`、`ddd33da737d4`） | 设置页 → settings API → SettingsService → AdminAdapter → PostgreSQL → SnapshotFacts → RuntimeSnapshotCompiler → RoutingPlan → AttemptCoordinator → AttemptContext → 原生 Provider；按平台筛选、首命中停止、正则捕获组、空替换、名称、服务端预览 | Core settings / runtime / coordinator，API admin::settings，Store runtime_settings / native_settings，浏览器 native-platform-settings |
-| Codex 生成 | 选号后处理：原生 Responses 在身份/缓存亲和生成后仅编辑系统字段，HTTP/WS 共用出站请求；Chat 在选号后、Chat → Responses 转换前改写。每个 attempt 从原 operation 开始，不累计改写 | provider-openai contract/prompt_rewrite：OAuth HTTP、原生 WS 实际帧、Chat、重复执行及用户内容保留；Core coordinator 实际重试注入 |
-| xAI 生成 | 同样在选号后改写；原生 Responses 在捕获 instructions 和 transcript 之前编辑，续接比较沿用改写后的已发送指令。Chat 在转换前处理 | provider-xai contract：原生/Chat、两次执行、原请求保留、捕获状态指令断言；现有续接回归 |
+| Codex 生成 | 原生 Responses 在身份/缓存亲和生成后改写。Chat 的 `messages` 在选号后、转换前改写，顶层 `instructions` 直接透传到转换结果，在派生本地会话身份后改写。每次尝试从原请求开始 | provider-openai contract/prompt_rewrite：OAuth HTTP 对照关闭、开启和重复执行的出站会话头与正文，以及原生 WS 实际帧；Core coordinator 实际重试注入 |
+| xAI 生成 | 选号后改写，原生 Responses 在捕获 instructions 和 transcript 之前编辑，续接比较沿用已发送指令。Chat 沿用官方转换前改写顺序，无显式缓存键时改写可能影响出站 `prompt_cache_key`，按用户选择保留 | provider-xai contract：原生/Chat、两次执行、原请求保留、捕获状态指令断言；现有续接回归 |
 | AGY 生成与计数 | 选号后改写；原生 GenAI / token-count 先解开 generateContentRequest 封套，再改写系统文本；Chat 转换前改写。普通 Chat 不再前置画像系统词，原生生成/计数仍前置，独立搜索仍使用专用指令 | provider-antigravity execution / transport count；Protocol genai/request/prompt_rewrite |
 | 配置保留与快照 | 本地保存命令使用可选 rules：省略/null 保留、`[]` 清空；旧客户端保存其他设置不会清空规则。官方 Vec 在此按本地部分更新合同适配。相同规则复用编译 Arc，更新不改变在途计划 | API 省略/null、Store 保存/清空/拒绝无效规则、AdminAdapter 审计、Core 快照复用与冻结 |
 | 数据库升级 | 官方 0050 改为本地追加 0107，只新增默认空 JSON 数组和类型约束；历史迁移字节不变。业务备份沿现有整表导出，加入规则两轮恢复断言 | 0106 → 0107 完整旧字段比较、重复迁移、冻结清单、实际 pg_dump/gzip/psql |
-| 使用记录（`c74c570228ca`、`98954aefb6b4`） | API 返回事实不改；列表先显示 errorCode，摘要按语言显示常见原因，原始错误保留在详情。保留本地 WS close code、续接到期、进程中断解释 | 三语言 upstream-v3590 测试、UsageErrorCell 浏览器验证；原有 usage 回归 |
+| 使用记录（`c74c570228ca`、`98954aefb6b4`） | 列表先显示 errorCode，摘要按语言显示原因，原始错误保留在详情。Codex 已识别的具体错误码优先于通用类别，保留本地 WS close code、续接到期和进程中断解释 | 三语言 upstream-v3590 测试覆盖具体码与通用类别同时出现的记录；UsageErrorCell 浏览器验证及原有 usage 回归 |
 | 参考账号（`30487dfbf1fe`） | 下游客户端 Key 的额度对齐选择器按名称/邮箱/ID 回退，邮箱不重复；保留页面失活与异步请求取消。该功能不是上游 API Key 凭据功能 | 浏览器 upstream-controls：命名、邮箱相同、空名称、ID 回退、实际选择 |
 | UI 公共修复（`30487dfbf1fe`、`f5d3c55d75ab`） | 本地 BaseModal 共享独立 effect scope；Textarea 缩小；可搜索 Select 对齐/字重/加载文字；Segmented 独立背景；标签透明底色及文字对比度。保留 cp 命名空间、QX、qianxing 边框修复 | Chromium/WebKit、深浅主题、手机宽度；旧滚动锁实现失败/新版通过；theme-interactions |
 | 费用测试（`1d875def09bd`） | 当天累计费用夹具使用 now()，避免跨午夜误判；不改生产计费 | Store account_groups |
@@ -57,6 +57,7 @@ UI 子模块增量 2 个提交、62 个文件。两套文件清单在下文分�
 静态复查与隐私检查，未访问生产数据。测试使用合成账号、模拟上游及真实隔离
 PostgreSQL/Redis；没有调用真实上游付费生成，也没有执行生产流量压测。
 
+- 合并后复查用相同请求切换规则，在修复前复现了 Codex Chat 的顶层指令导致出站 `session-id` 变化，以及日志摘要被通用类别覆盖。修复后 22 项 OpenAI 与 37 项前端定向回归通过，包括原生 Responses、Chat 两种指令位置、原生 WS 改写及三语言摘要。前后端实现和测试文件与验证副本哈希一致。
 - 第一轮前端 782 项 Node 回归通过，新增三语言错误摘要 3 项通过；类型、Lint、构建通过。
 - Chromium 和 WebKit 在 1440/390/320 宽度验证新增规则、服务端预览接线、确认、
   取消草稿、保存重读、单平台切换及已存多平台组合保留、AGY 旧画像保留及已有隐私/价格/WS 设置。

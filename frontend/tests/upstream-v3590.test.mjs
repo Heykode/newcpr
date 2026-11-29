@@ -20,6 +20,10 @@ for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
     const { usageErrorSummary } = exports
     const { t } = i18n.global
     for (const [record, key] of [
+      [{ provider: 'openai', errorKind: 'invalid_request', errorCode: 'context_length_exceeded' }, 'usage.error.contextTooLong'],
+      [{ provider: 'openai', errorKind: 'rate_limited', errorCode: 'websocket_connection_limit_reached' }, 'usage.error.connectionLimit'],
+      [{ provider: 'xai', errorKind: 'invalid_request', errorCode: 'context_length_exceeded' }, 'common.errors.invalidParameters'],
+      [{ provider: 'openai', errorCode: 'previous_response_not_found', errorKind: 'continuation_recovery_required', continuationUnavailableReason: 'reused_connection_lost', upstreamConnectionExitReason: 'max_age_expired' }, 'usage.error.continuationExpired'],
       [{ errorKind: 'rate_limited', errorCode: 'upstream_capacity_unavailable' }, 'usage.error.upstreamCapacityUnavailable'],
       [{ errorKind: 'rate_limited' }, 'usage.error.requestLimited'],
       [{ errorKind: 'continuation_recovery_required', continuationUnavailableReason: 'reused_connection_lost', upstreamConnectionExitReason: 'max_age_expired' }, 'usage.error.continuationExpired'],

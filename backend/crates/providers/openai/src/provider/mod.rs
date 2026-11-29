@@ -604,6 +604,14 @@ impl Provider for CodexProvider {
         let upstream_model = candidate.upstream_model().ok_or_else(chat::request_error)?;
         let is_chat = generate.protocol_payload().protocol()
             == gateway_protocol::chat_completions::CHAT_PROTOCOL;
+        // Chat messages change shape during conversion. Top-level instructions pass
+        // through unchanged and must stay original until the session ID is derived.
+        let rewrite_chat_message = is_chat
+            && generate
+                .protocol_payload()
+                .body()
+                .get("instructions")
+                .is_none_or(Value::is_null);
         let chat_affinity = crate::credential::derive_chat_session_affinity(
             generate.protocol_payload(),
             context.client_api_key_ref(),
@@ -643,7 +651,9 @@ impl Provider for CodexProvider {
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             ));
             let mut operation = Operation::Generate(generate.clone());
-            context.rewrite_generation_prompt(&mut operation);
+            if rewrite_chat_message {
+                context.rewrite_generation_prompt(&mut operation);
+            }
             let Operation::Generate(rewritten) = &operation else {
                 unreachable!()
             };
@@ -928,8 +938,7 @@ impl Provider for CodexProvider {
         }
         let lease = Arc::new(lease);
         let payload = generate.protocol_payload();
-        // Chat 已在选号后、转换前改写；Responses 的身份和缓存亲和仍按原请求选择。
-        if !is_chat
+        if !rewrite_chat_message
             && let Some(edit) = context.prompt_rewrite_edit(payload.protocol(), payload.body())
         {
             edit.apply(upstream_request.body_mut());

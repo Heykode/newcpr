@@ -1,13 +1,26 @@
 import type { UsageListRecord } from '@/api'
 import { t } from '@/i18n'
 
+function codexErrorReason(code: string | null | undefined): string | undefined {
+  switch (code) {
+    case 'previous_response_not_found': return t('usage.error.continuationUnavailable')
+    case 'websocket_connection_limit_reached': return t('usage.error.connectionLimit')
+    case 'context_length_exceeded': return t('usage.error.contextTooLong')
+    case 'insufficient_quota': return t('accounts.fields.quotaExhausted')
+    case 'server_is_overloaded': return t('usage.error.upstreamCapacityUnavailable')
+  }
+}
+
 // 只解释已记录的事实，不根据错误文案推测关闭原因。
 export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMessage' | 'provider' | 'errorCode' | 'errorKind' | 'websocketCloseCode' | 'continuationUnavailableReason' | 'upstreamConnectionExitReason'>>): string | null {
-  const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
-  if (reason)
-    return reason
-  if (record.errorKind === 'rate_limited' || record.errorCode === 'rate_limited')
-    return t('usage.error.requestLimited')
+  const codexReason = record.provider === 'openai' ? codexErrorReason(record.errorCode) : undefined
+  if (!codexReason) {
+    const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
+    if (reason)
+      return reason
+    if (record.errorKind === 'rate_limited' || record.errorCode === 'rate_limited')
+      return t('usage.error.requestLimited')
+  }
   if (record.errorKind === 'process_interrupted')
     return t('usage.error.processInterrupted')
   if (record.errorKind === 'continuation_recovery_required') {
@@ -17,19 +30,10 @@ export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMe
   }
   if (record.websocketCloseCode != null) {
     const reasons: Record<number, string> = { 1012: t('usage.error.upstreamRestarted'), 1013: t('usage.error.upstreamBusy'), 1009: t('common.errors.payloadTooLarge') }
-    return reasons[record.websocketCloseCode] ?? t('usage.error.upstreamConnectionClosed')
+    return reasons[record.websocketCloseCode] ?? codexReason ?? t('usage.error.upstreamConnectionClosed')
   }
-  if (record.provider === 'openai') {
-    const reasons: Record<string, string> = {
-      previous_response_not_found: t('usage.error.continuationUnavailable'),
-      websocket_connection_limit_reached: t('usage.error.connectionLimit'),
-      context_length_exceeded: t('usage.error.contextTooLong'),
-      insufficient_quota: t('accounts.fields.quotaExhausted'),
-      server_is_overloaded: t('usage.error.upstreamCapacityUnavailable'),
-    }
-    if (record.errorCode && reasons[record.errorCode])
-      return reasons[record.errorCode]!
-  }
+  if (codexReason)
+    return codexReason
   if (record.upstreamConnectionExitReason === 'upstream_close' || record.upstreamConnectionExitReason === 'normal_close')
     return t('usage.error.upstreamConnectionClosed')
   return record.errorMessage || record.errorCode || record.errorKind || null
