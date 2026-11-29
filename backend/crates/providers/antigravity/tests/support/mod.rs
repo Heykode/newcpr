@@ -72,9 +72,14 @@ pub(crate) struct MemoryAccount {
     active_leases: Arc<AtomicUsize>,
     pub(crate) quota: Mutex<Option<gateway_core::account::QuotaObservation>>,
     pub(crate) last_generation: Mutex<Option<SystemTime>>,
+    pub(crate) last_started_at: Mutex<Option<SystemTime>>,
 }
 
 impl MemoryPorts {
+    pub(crate) fn set_last_started_at(&self, id: &ProviderAccountId, at: Option<SystemTime>) {
+        *self.accounts[id].last_started_at.lock().unwrap() = at;
+    }
+
     pub(crate) fn primary(&self) -> &MemoryAccount {
         &self.accounts[&ProviderAccountId::new(PRIMARY_ACCOUNT).unwrap()]
     }
@@ -183,6 +188,7 @@ impl Fixture {
                         active_leases: Arc::new(AtomicUsize::new(0)),
                         quota: Mutex::new(None),
                         last_generation: Mutex::new(None),
+                        last_started_at: Mutex::new(None),
                     },
                 )
             })

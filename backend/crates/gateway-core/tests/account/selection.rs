@@ -11,6 +11,109 @@ use super::{candidate, candidate_with_concurrency, context};
 const FAILURE_RATE_HALF_LIFE: Duration = Duration::from_secs(15 * 60);
 
 #[test]
+fn native_wait_candidates_admit_interval_without_bypassing_eligibility() {
+    use gateway_core::account::{AccountSelectionPolicy, CredentialState, QuotaState};
+    let mut ctx = context(RotationStrategy::Sticky);
+    ctx.policy = AccountSelectionPolicy::new(
+        RotationStrategy::Sticky,
+        std::num::NonZeroU32::new(3).unwrap(),
+        Duration::from_millis(50),
+    );
+    for in_flight in [0, 3] {
+        let mut account = candidate("acct_interval", in_flight, None);
+        account.signals.last_started_at = Some(ctx.now);
+        assert!(
+            AccountSelector
+                .select(std::slice::from_ref(&account), &ctx)
+                .is_none()
+        );
+        assert_eq!(
+            AccountSelector.wait_candidates(std::slice::from_ref(&account), &ctx),
+            vec![account.account.id().clone()]
+        );
+        ctx.excluded_accounts.insert(account.account.id().clone());
+        assert!(
+            AccountSelector
+                .wait_candidates(std::slice::from_ref(&account), &ctx)
+                .is_empty()
+        );
+        ctx.excluded_accounts.clear();
+        account.signals.rate_limited_until = Some(ctx.now + Duration::from_secs(30));
+        assert!(
+            AccountSelector
+                .wait_candidates(std::slice::from_ref(&account), &ctx)
+                .is_empty()
+        );
+        account.signals.rate_limited_until = None;
+        account.account = account.account.with_account_facts(
+            false,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        );
+        assert!(AccountSelector.wait_candidates(&[account], &ctx).is_empty());
+    }
+}
+
+#[test]
+fn native_interval_wait_uses_the_queued_accounts_delay_and_keeps_fifo() {
+    use futures::{FutureExt, executor::block_on};
+    use gateway_core::{
+        account::AccountSelectionPolicy,
+        concurrency::{
+            CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, ConcurrencyWaitQueue,
+        },
+    };
+    // A 10 ms interval fits inside this budget; the former fixed 100 ms sleep cannot.
+    for strategy in [RotationStrategy::Sticky, RotationStrategy::Smart] {
+        for periodic in [false, true] {
+            let mut ctx = context(strategy);
+            ctx.policy = AccountSelectionPolicy::new(
+                strategy,
+                std::num::NonZeroU32::new(3).unwrap(),
+                Duration::from_millis(10),
+            );
+            let mut account = candidate("acct_interval", 0, None);
+            account.signals.last_started_at = Some(ctx.now);
+            let keys = vec![account.account.id().clone()];
+            let candidates = [account];
+            let queue = ConcurrencyWaitQueue::default();
+            let budget = ConcurrencyWaitBudget::default();
+            let mut waiting = CapacityWait::new(
+                &queue,
+                ConcurrencyQueuePolicy {
+                    max_waiting: 2,
+                    timeout: Duration::from_millis(80),
+                },
+                None,
+                &budget,
+            )
+            .with_periodic_recheck(periodic);
+            block_on(AccountSelector.wait_for_capacity(&mut waiting, &keys, &candidates, &ctx))
+                .unwrap();
+            assert!(waiting.can_try(&keys[0]));
+            let other_budget = ConcurrencyWaitBudget::default();
+            let mut other = CapacityWait::new(
+                &queue,
+                ConcurrencyQueuePolicy {
+                    max_waiting: 2,
+                    timeout: Duration::from_secs(2),
+                },
+                None,
+                &other_budget,
+            )
+            .with_periodic_recheck(periodic);
+            let pending = AccountSelector.wait_for_capacity(&mut other, &keys, &candidates, &ctx);
+            futures::pin_mut!(pending);
+            assert!(pending.as_mut().now_or_never().is_none());
+            drop(waiting);
+            assert_eq!(pending.as_mut().now_or_never(), Some(Ok(())));
+        }
+    }
+}
+
+#[test]
 fn guardian_reservation_keeps_frozen_and_live_capacity_consistent() {
     for (limit, reserved, normal_limit) in
         [(4, 0, 4), (4, 1, 1), (4, 4, 4), (1, u32::MAX, u32::MAX)]

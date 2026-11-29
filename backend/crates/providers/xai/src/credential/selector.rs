@@ -490,21 +490,29 @@ impl GrokAccountSessionSelector {
                 wait_candidates.retain(|account| account == bound);
             }
             if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
-                AccountSelector
-                    .wait_for_capacity(&mut waiting, &wait_candidates, &queue_candidates, &context)
-                    .await
-                    .map_err(|error| {
-                        tracing::info!(
-                            queue_layer = "account",
-                            queue_wait_ms = waiting.elapsed().as_millis() as u64,
-                            reason = %error,
-                            "xAI 账号排队请求被拒绝"
-                        );
-                        GrokSessionSelectorError::QueueRejected(error)
-                    })?;
+                let wait = AccountSelector.wait_for_capacity(
+                    &mut waiting,
+                    &wait_candidates,
+                    &queue_candidates,
+                    &context,
+                );
+                let result = tokio::select! {
+                    biased;
+                    () = request.cancellation().cancelled() => return Err(GrokSessionSelectorError::Cancelled),
+                    result = wait => result,
+                };
+                result.map_err(|error| {
+                    tracing::info!(
+                        queue_layer = "account",
+                        queue_wait_ms = waiting.elapsed().as_millis() as u64,
+                        reason = %error,
+                        "xAI 账号排队请求被拒绝"
+                    );
+                    GrokSessionSelectorError::QueueRejected(error)
+                })?;
                 continue 'refresh;
             }
-            if capacity_denied {
+            if capacity_denied || !wait_candidates.is_empty() {
                 return Err(GrokSessionSelectorError::CapacityUnavailable { retry_after });
             }
             // 钉死账号时只看该账号，否则取最早退出 cooldown 的候选。

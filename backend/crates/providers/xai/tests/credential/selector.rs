@@ -45,6 +45,7 @@ struct SchedulingCoordinator {
     signals: Mutex<BTreeMap<ProviderAccountId, AccountRuntimeSignals>>,
     denied: Mutex<BTreeSet<ProviderAccountId>>,
     requests: Mutex<Vec<ProviderSchedulingLeaseRequest>>,
+    enforce_interval: std::sync::atomic::AtomicBool,
 }
 
 struct UnavailableBillingTransport;
@@ -131,11 +132,26 @@ impl ProviderLeasePort for SchedulingCoordinator {
             let ProviderLeaseRequest::Scheduling(request) = request else {
                 panic!("expected scheduling lease request");
             };
-            let denied = self
+            let mut denied = self
                 .denied
                 .lock()
                 .expect("denied")
                 .contains(request.account_id());
+            if !denied
+                && self
+                    .enforce_interval
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                let mut signals = self.signals.lock().unwrap();
+                let signal = signals.get_mut(request.account_id()).unwrap();
+                let now = SystemTime::now();
+                denied = signal.last_started_at.is_some_and(|last| {
+                    now.duration_since(last).unwrap_or_default() < request.request_interval()
+                });
+                if !denied {
+                    signal.last_started_at = Some(now);
+                }
+            }
             self.requests.lock().expect("requests").push(request);
             Ok(if denied {
                 ProviderLeaseAcquisition::Busy {
@@ -207,6 +223,7 @@ impl SelectorFixture {
             signals: Mutex::new(signals),
             denied: Mutex::new(BTreeSet::new()),
             requests: Mutex::new(Vec::new()),
+            enforce_interval: std::sync::atomic::AtomicBool::new(false),
         });
         let cooldowns = Arc::new(MemoryCooldownPort::default());
         let catalog_cache: Arc<dyn GrokCredentialCatalogCache> = cache.clone();
@@ -1690,6 +1707,267 @@ async fn saturated_account_snapshot_queues_and_rechecks_live_capacity() {
         .in_flight = 0;
     let selected = first.await.unwrap();
     assert_eq!(selected.account_id(), &id);
+}
+
+fn interval_request(
+    fixture: &SelectorFixture,
+    max_waiting: u32,
+    timeout: Duration,
+) -> GrokSessionSelection {
+    let base = fixture.request(BTreeSet::new());
+    GrokSessionSelection::new(
+        base.upstream_model().clone(),
+        BTreeSet::new(),
+        None,
+        AccountSelectionPolicy::new(
+            RotationStrategy::Sticky,
+            std::num::NonZeroU32::new(30).unwrap(),
+            Duration::from_millis(50),
+        )
+        .with_queue(gateway_core::concurrency::ConcurrencyQueuePolicy {
+            max_waiting,
+            timeout,
+        }),
+        base.deadline(),
+        base.account_scope().clone(),
+        base.client_api_key_id().clone(),
+    )
+}
+
+#[tokio::test]
+async fn request_interval_waits_with_spare_capacity_before_acquiring_a_lease() {
+    let fixture = SelectorFixture::new(&["interval"]).await;
+    let id = account_id("interval");
+    let started = SystemTime::now();
+    {
+        let mut signals = fixture.coordinator.signals.lock().unwrap();
+        let signal = signals.get_mut(&id).unwrap();
+        signal.in_flight = 1;
+        signal.last_started_at = Some(started);
+    }
+    let mut pending =
+        fixture
+            .selector
+            .select(interval_request(&fixture, 10, Duration::from_secs(2)));
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert!(fixture.coordinator.requests.lock().unwrap().is_empty());
+    assert_eq!(pending.await.unwrap().account_id(), &id);
+    assert!(started.elapsed().unwrap() >= Duration::from_millis(50));
+    assert_eq!(fixture.coordinator.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn request_interval_respects_opt_out_queue_full_cancel_timeout_and_releases_position() {
+    let fixture = SelectorFixture::new(&["interval"]).await;
+    let id = account_id("interval");
+    fixture
+        .coordinator
+        .signals
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .unwrap()
+        .last_started_at = Some(SystemTime::now() + Duration::from_secs(10));
+    assert!(matches!(
+        fixture
+            .selector
+            .select(interval_request(&fixture, 0, Duration::from_secs(2)))
+            .await,
+        Err(GrokSessionSelectorError::CapacityUnavailable { .. })
+    ));
+    let cancelled = CancellationToken::new();
+    let mut pending = fixture.selector.select(
+        interval_request(&fixture, 1, Duration::from_secs(2)).with_cancellation(cancelled.clone()),
+    );
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert!(matches!(
+        fixture
+            .selector
+            .select(interval_request(&fixture, 1, Duration::from_secs(2)))
+            .await,
+        Err(GrokSessionSelectorError::QueueRejected(
+            gateway_core::concurrency::QueueRejection::Full
+        ))
+    ));
+    cancelled.cancel();
+    assert!(matches!(
+        futures::poll!(&mut pending),
+        std::task::Poll::Ready(Err(GrokSessionSelectorError::Cancelled))
+    ));
+    assert!(matches!(
+        fixture
+            .selector
+            .select(interval_request(&fixture, 1, Duration::from_millis(20)))
+            .await,
+        Err(GrokSessionSelectorError::QueueRejected(
+            gateway_core::concurrency::QueueRejection::Timeout
+        ))
+    ));
+    fixture
+        .coordinator
+        .signals
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .unwrap()
+        .last_started_at = None;
+    assert_eq!(
+        fixture
+            .selector
+            .select(interval_request(&fixture, 1, Duration::from_secs(2)))
+            .await
+            .unwrap()
+            .account_id(),
+        &id
+    );
+}
+
+#[tokio::test]
+async fn request_interval_serializes_a_burst_and_respects_atomic_lease_races() {
+    let fixture = SelectorFixture::new(&["interval"]).await;
+    let id = account_id("interval");
+    fixture
+        .coordinator
+        .enforce_interval
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let runs = (0..5).map(|_| async {
+        let session = fixture
+            .selector
+            .select(interval_request(&fixture, 10, Duration::from_secs(3)))
+            .await
+            .unwrap();
+        let started = fixture.coordinator.signals.lock().unwrap()[&id]
+            .last_started_at
+            .unwrap();
+        (session, started)
+    });
+    let mut held = futures::future::join_all(runs).await;
+    held.sort_by_key(|(_, started)| *started);
+    for pair in held.windows(2) {
+        assert!(pair[1].1.duration_since(pair[0].1).unwrap() >= Duration::from_millis(50));
+    }
+    drop(held);
+    fixture
+        .coordinator
+        .signals
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .unwrap()
+        .last_started_at = None;
+    fixture
+        .coordinator
+        .denied
+        .lock()
+        .unwrap()
+        .insert(id.clone());
+    let mut pending =
+        fixture
+            .selector
+            .select(interval_request(&fixture, 10, Duration::from_secs(2)));
+    assert!(futures::poll!(&mut pending).is_pending());
+    fixture.coordinator.denied.lock().unwrap().clear();
+    fixture
+        .coordinator
+        .signals
+        .lock()
+        .unwrap()
+        .get_mut(&id)
+        .unwrap()
+        .last_started_at = Some(SystemTime::now());
+    assert_eq!(pending.await.unwrap().account_id(), &id);
+}
+
+#[tokio::test]
+async fn request_interval_queue_failure_switch_preserves_fixed_owner() {
+    let fixture = SelectorFixture::new(&["first", "spare"]).await;
+    let first = account_id("first");
+    let spare = account_id("spare");
+    for (enabled, pinned) in [(true, false), (true, true), (false, false)] {
+        let base = interval_request(&fixture, 1, Duration::from_millis(20));
+        let req = GrokSessionSelection::new(
+            base.upstream_model().clone(),
+            BTreeSet::new(),
+            pinned.then_some(first.clone()),
+            base.account_selection_policy()
+                .with_switch_account_on_queue_failure(enabled),
+            base.deadline(),
+            base.account_scope().clone(),
+            base.client_api_key_id().clone(),
+        );
+        for signal in fixture.coordinator.signals.lock().unwrap().values_mut() {
+            signal.last_started_at = Some(SystemTime::now() + Duration::from_secs(10));
+        }
+        let mut pending = fixture.selector.select(req);
+        assert!(futures::poll!(&mut pending).is_pending());
+        fixture
+            .coordinator
+            .signals
+            .lock()
+            .unwrap()
+            .get_mut(&spare)
+            .unwrap()
+            .last_started_at = None;
+        if enabled && !pinned {
+            assert_eq!(pending.await.unwrap().account_id(), &spare);
+        } else {
+            assert!(matches!(
+                pending.await,
+                Err(GrokSessionSelectorError::QueueRejected(
+                    gateway_core::concurrency::QueueRejection::Timeout
+                ))
+            ));
+        }
+    }
+}
+
+#[tokio::test]
+async fn request_interval_spillover_keeps_only_the_preferred_primary_binding() {
+    use gateway_core::account::AccountAffinity;
+    for mode in [
+        AccountAffinity::Strict,
+        AccountAffinity::Preferred,
+        AccountAffinity::Relaxed,
+    ] {
+        let fixture = SelectorFixture::new(&["first", "spare"]).await;
+        let primary = fixture
+            .selector
+            .select(affinity_request(&fixture, mode, false))
+            .await
+            .unwrap();
+        let primary_id = primary.account_id().clone();
+        fixture
+            .coordinator
+            .signals
+            .lock()
+            .unwrap()
+            .get_mut(&primary_id)
+            .unwrap()
+            .last_started_at = Some(SystemTime::now() + Duration::from_secs(10));
+        let affinity = affinity_request(&fixture, mode, true);
+        let base = interval_request(&fixture, 10, Duration::from_secs(2));
+        let request = GrokSessionSelection::new(
+            base.upstream_model().clone(),
+            BTreeSet::new(),
+            None,
+            base.account_selection_policy().with_account_affinity(mode),
+            base.deadline(),
+            base.account_scope().clone(),
+            base.client_api_key_id().clone(),
+        )
+        .with_affinity(affinity.affinity().cloned());
+        let spillover = fixture.selector.select(request).await.unwrap();
+        assert_ne!(spillover.account_id(), &primary_id);
+        let binding = fixture.affinity.bindings.lock().unwrap();
+        assert_eq!(
+            binding.values().next().unwrap().0.account_id(),
+            if mode == AccountAffinity::Preferred {
+                &primary_id
+            } else {
+                spillover.account_id()
+            }
+        );
+    }
 }
 
 #[tokio::test]

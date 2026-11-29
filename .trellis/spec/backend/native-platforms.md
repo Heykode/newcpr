@@ -16,6 +16,8 @@
 
 - 三平台后台操作读取全局画像，同轮冻结；下游Key覆盖仅用于对应模型请求。OpenAI解析器与前端选项共享recognizedUserAgentPrefixes；未知UA需配套originator/Core version。
 - 保留持久设备、安装种子、账号出口和精确WS owner。OpenAI使用Redis等待；xAI/Antigravity使用进程内等待加Store原子准入。
+- xAI/Antigravity 的普通请求在仅请求间隔未到时也进入既有账号队列；开关、人数和共享超时预算不变。每次唤醒重查账号资格，实际发送仍须通过 Store 原子并发与间隔准入。队首按剩余间隔和 100ms 的较小值重查（最小 1ms），并发满保持 100ms；非队首保持晋升通知及既有 500ms 重查。取消立即归还等待位置。
+- 短间隔不使 Preferred 主绑定失格；Strict 普通根请求仅间隔阻塞时仍可选择其他 Ready 账号，并发满时按既有严格等待规则处理。required/native 固定归属不通过队列失败换号绕过；cooldown、失效、停用、模型及权限限制不进入普通容量等待。差异和验证见 `docs/native-request-interval-wait.md`。
 - 三平台共享strict/preferred/relaxed及TTL；临时分流不抢占主绑定，原生续接优先。只有从未绑定的WS不发失效提示；已绑定owner释放须通知空闲下游。
 - 原生隐私四步骤为project/user/git remote/commit metadata。编译结果冻结到请求快照，在原生HTTP、WS最终出站执行；禁用不执行。按账号/Key/会话隔离，换号/会话轮换别名，不保留已删除组合动作。
 

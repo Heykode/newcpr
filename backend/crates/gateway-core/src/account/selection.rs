@@ -982,7 +982,7 @@ impl AccountSelector {
         })
     }
 
-    /// 只有本地并发可等待；账号权限、失效、额度与上游冷却仍立即排除
+    /// 本地并发和请求间隔可等待；账号权限、失效、额度与上游冷却仍立即排除
     #[must_use]
     pub fn wait_candidates(
         &self,
@@ -994,7 +994,10 @@ impl AccountSelector {
             .filter(|candidate| {
                 matches!(
                     self.scheduling_blocker(candidate, context),
-                    None | Some(AccountSchedulingBlocker::ConcurrencyLimit)
+                    None | Some(
+                        AccountSchedulingBlocker::ConcurrencyLimit
+                            | AccountSchedulingBlocker::RequestInterval
+                    )
                 )
             })
             .collect::<Vec<_>>();
@@ -1021,8 +1024,26 @@ impl AccountSelector {
     ) -> Result<(), QueueRejection> {
         let config = context.policy.smart_scheduling();
         let queue_weight = config.weights()[5];
+        let retry_after = |key: &ProviderAccountId| {
+            candidates
+                .iter()
+                .find(|candidate| candidate.account.id() == key)
+                .filter(|candidate| {
+                    self.scheduling_blocker(candidate, context)
+                        == Some(AccountSchedulingBlocker::RequestInterval)
+                })
+                .and_then(|candidate| candidate.signals.last_started_at)
+                .map(|last| {
+                    context
+                        .policy
+                        .request_interval()
+                        .saturating_sub(SystemTime::now().duration_since(last).unwrap_or_default())
+                })
+        };
         if context.policy.strategy() != RotationStrategy::Smart || queue_weight == 0.0 {
-            return waiting.wait(keys).await;
+            return waiting
+                .wait_with_priority_and_retry_after(keys, |_, count| -(count as f64), retry_after)
+                .await;
         }
         // 账号信号在队列锁外评分，锁内只读取实时队长并查表，避免扫描候选阻塞其他等待者
         let scores = candidates
@@ -1030,9 +1051,11 @@ impl AccountSelector {
             .map(|candidate| (candidate.account.id(), smart_score(candidate, context)))
             .collect::<HashMap<_, _>>();
         waiting
-            .wait_with_priority(keys, |key, count| {
-                scores[key] + queue_weight / (1.0 + count as f64)
-            })
+            .wait_with_priority_and_retry_after(
+                keys,
+                |key, count| scores[key] + queue_weight / (1.0 + count as f64),
+                retry_after,
+            )
             .await
     }
 

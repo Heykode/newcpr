@@ -45,7 +45,7 @@ impl<'a> ProviderSessionAffinityState<'a> {
         }
     }
 
-    /// Provider 先投影凭据、额度和模型资格，通用层只区分容量不足与资格失效
+    /// Provider 先投影凭据、额度和模型资格；并发及间隔阻塞不使主绑定失格
     #[must_use]
     pub fn binding_eligible(
         &self,
@@ -58,12 +58,13 @@ impl<'a> ProviderSessionAffinityState<'a> {
                     && matches!(
                         AccountSelector.scheduling_blocker(candidate, context),
                         None | Some(crate::account::AccountSchedulingBlocker::ConcurrencyLimit)
+                            | Some(crate::account::AccountSchedulingBlocker::RequestInterval)
                     )
             })
         })
     }
 
-    /// 严格模式允许有界排队；队列关闭或绑定已失去资格时按普通策略重选
+    /// 严格模式并发不足时等待主绑定；仅间隔阻塞仍可按普通策略选择其他账号
     #[must_use]
     pub fn wait_account(
         &self,
@@ -73,7 +74,15 @@ impl<'a> ProviderSessionAffinityState<'a> {
     ) -> Option<&ProviderAccountId> {
         (queue_enabled
             && self.policy.account_affinity() == AccountAffinity::Strict
-            && self.binding_eligible(candidates, context))
+            && self.bound_account().is_some_and(|bound| {
+                candidates.iter().any(|candidate| {
+                    candidate.account.id() == bound
+                        && matches!(
+                            AccountSelector.scheduling_blocker(candidate, context),
+                            None | Some(crate::account::AccountSchedulingBlocker::ConcurrencyLimit)
+                        )
+                })
+            }))
         .then(|| self.bound_account())
         .flatten()
     }

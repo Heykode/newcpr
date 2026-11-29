@@ -32,7 +32,7 @@ impl ProviderLeasePort for MemoryPorts {
                             AccountRuntimeSignals {
                                 in_flight: self.accounts[id].active_leases.load(Ordering::SeqCst)
                                     as u32,
-                                last_started_at: None,
+                                last_started_at: *self.accounts[id].last_started_at.lock().unwrap(),
                                 quota_reset_at: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
@@ -52,11 +52,24 @@ impl ProviderLeasePort for MemoryPorts {
         request: ProviderLeaseRequest,
     ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
         Box::pin(async move {
+            let mut started = None;
             let (leases, limit) = match request {
-                ProviderLeaseRequest::Scheduling(request) => (
-                    &self.accounts[request.account_id()].active_leases,
-                    Some(request.max_concurrent()),
-                ),
+                ProviderLeaseRequest::Scheduling(request) => {
+                    let account = &self.accounts[request.account_id()];
+                    let previous = account.last_started_at.lock().unwrap();
+                    if let Some(last) = *previous {
+                        let remaining = request.request_interval().saturating_sub(
+                            SystemTime::now().duration_since(last).unwrap_or_default(),
+                        );
+                        if !remaining.is_zero() {
+                            return Ok(ProviderLeaseAcquisition::Busy {
+                                retry_after: Some(remaining),
+                            });
+                        }
+                    }
+                    started = Some(previous);
+                    (&account.active_leases, Some(request.max_concurrent()))
+                }
                 ProviderLeaseRequest::Refresh(_) | ProviderLeaseRequest::RefreshCapacity(_) => {
                     (&self.refresh_leases, None)
                 }
@@ -70,6 +83,9 @@ impl ProviderLeasePort for MemoryPorts {
                 .is_err()
             {
                 return Ok(ProviderLeaseAcquisition::Busy { retry_after: None });
+            }
+            if let Some(mut started) = started {
+                *started = Some(SystemTime::now());
             }
             Ok(ProviderLeaseAcquisition::Acquired(Box::new(Lease(
                 leases.clone(),
