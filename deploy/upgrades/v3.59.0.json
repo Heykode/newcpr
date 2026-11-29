@@ -1,0 +1,12 @@
+{
+  "from_version": "3.58.0",
+  "to_version": "3.59.0",
+  "from_migrations_tree": "17700431bd7747257c7ef45bd8c2aa8e479cd0b6",
+  "to_migrations_tree": "3e63d1bcf8bf6a80f686fac6343d0b5502170be8",
+  "added": [
+    "0107_prompt_rewrite_rules.sql",
+    "0108_antigravity_purchase_identity.sql",
+    "0109_provider_authorization_receipts.sql"
+  ],
+  "recovery": "manual"
+}
