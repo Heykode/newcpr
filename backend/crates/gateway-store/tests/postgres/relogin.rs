@@ -694,6 +694,7 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
         id: "template-one".into(),
         revision: 1,
         config: ReloginTemplateConfig {
+            platform_icon: None,
             credential_proxy_id: None,
             excel_recovery: None,
             model_access: Some(

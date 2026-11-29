@@ -3,13 +3,14 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { toc } from '@lobehub/icons-vue/es/toc'
 import { createServer } from 'vite'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const entry = `
 import { createApp, h, ref } from 'vue'
 import { createPinia } from 'pinia'
-import { setLocale } from '/src/i18n'
+import { i18n, setLocale } from '/src/i18n'
 import UsageTable from '/src/views/usage/components/UsageRecordsTable.vue'
 import ForecastCapacity from '/src/views/accounts/components/AccountQuotaForecastModal/ForecastCapacity.vue'
 import UpdateModal from '/src/layout/components/SystemUpdateModal/index.vue'
@@ -59,7 +60,7 @@ const app = createApp({
     ])
   }
 })
-app.use(pinia)
+app.use(pinia).use(i18n)
 await setLocale('zh-Hans')
 useThemeStore(pinia).initializeTheme()
 app.mount('#app')
@@ -70,6 +71,8 @@ async function main() {
     ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href
     : 'playwright')
   const server = await createServer({
+    // Preload the virtual catalog's lazy dependencies before assertions start.
+    optimizeDeps: { include: toc.map(({ id }) => `@lobehub/icons-vue/es/${id}/components/Mono`) },
     root,
     server: { host: '127.0.0.1', port: 0 },
     plugins: [{

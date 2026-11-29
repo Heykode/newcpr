@@ -374,6 +374,7 @@ pub struct ProviderAccountRequestBucket {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderAccountUsageObservation {
+    pub platform_icon: Option<String>,
     pub account_id: String,
     pub provider_kind: String,
     pub authentication_kind: String,
@@ -501,6 +502,7 @@ pub struct DashboardObservation {
 /// 使用记录列表所需的窄投影；完整执行、路由和客户端详情按 ID 单独读取。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageListRecord {
+    pub platform_icon: Option<String>,
     pub has_upstream_error: bool,
     pub client_status_code: Option<u16>,
     pub upstream_status_code: Option<u16>,
@@ -723,7 +725,8 @@ pub struct UsageOverview {
 pub struct DiagnosticObservation {
     pub key: String,
     pub name: String,
-    pub account_provider_kind: Option<String>,
+    pub providers: Vec<String>,
+    pub platform_icon: Option<String>,
     pub account_authentication_kind: Option<String>,
     pub account_plan_type: Option<String>,
     pub account_plan_type_display: Option<String>,

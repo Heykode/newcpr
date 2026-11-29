@@ -320,6 +320,7 @@ pub(crate) fn usage_list_record_view_with_timezone(
         authentication_kind: record.provider_account_authentication_kind,
         account_id: record.provider_account_ref,
         account_email: record.provider_account_email,
+        platform_icon: record.platform_icon,
         account_name: record.provider_account_name,
         account_custom_name: record.provider_account_custom_name,
         account_plan_type: record.provider_account_plan_type,
@@ -999,6 +1000,7 @@ pub(crate) fn dashboard_view_with_timezone(
             .and_then(|window| window.local_usage.as_ref())
             .map(|usage| usage.request_count);
         account_usage_views.push(DashboardAccountUsageView {
+            platform_icon: credential.platform_icon,
             id: credential.account_id.clone(),
             provider: credential.provider_kind.clone(),
             authentication_kind: credential.authentication_kind.clone(),
@@ -1257,6 +1259,8 @@ pub(crate) fn diagnostics_view(
             .items
             .into_iter()
             .map(|item| DiagnosticItemView {
+                providers: item.providers,
+                platform_icon: item.platform_icon,
                 key: item.key,
                 authentication_kind: item.account_authentication_kind,
                 name: if item.name == "__none__" {

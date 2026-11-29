@@ -14,6 +14,7 @@
   套餐未知但账号自身成功目录存在时，同样以它作为资格证据。
 - PostgreSQL `provider_account_model_catalogs` 保存原始文档、模型 ID、hash、观察时间和 ETag；
   保存和恢复检查当前账号 revision/套餐，晚到旧写入不能复活旧身份。
+  同 document_hash 的写入复用原 document，但合格的 observed_at、ETag、revision/套餐仍更新；不能为了减少写入跳过观测更新。
 - 启动先恢复成功落库目录，不等待整个账号池联网。相同正文只解码/共享一份；
   单 Provider 错误不伪造目录，成功空目录仍撤回旧能力。
 - 后台刷新并发 32，启动间隔 10ms；首个成功即可发布，后续每 128 条批量发布。
@@ -124,3 +125,6 @@ Correct：直接使用所选 `ProviderAccount` 和冻结 client 的既有辅助 
 - AGY 菜单按 agentModelSorts、imageGenerationModelIds 顺序去重，辅助型号只允许权限内的详情和调用；分页与详情从本地目录读取。
 - 旧 agentModelOrder 快照可解析但不作为新声明；刷新前按具体型号发现，未知扩展不能恢复。已有每小时目录刷新、配额成功更新目录以及显式刷新可补齐，不清空旧成功目录或身份。
 - 回归覆盖元数据持久化、授权来源、别名/分页/详情、图像追加去重、非法协议对象、旧缓存刷新、非法已知配额及目录/凭据冲突保护。
+
+
+`/v1/models` 与详情只由 `anthropic-version` 选择 Messages 格式，`Authorization`/`x-api-key` 仅鉴权；无协议头时非空 client_version 选择 Codex，否则 OpenAI。必须覆盖 Bearer、x-api-key、双认证头和显式协议头，不能按鉴权头猜协议。

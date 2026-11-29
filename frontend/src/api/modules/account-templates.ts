@@ -3,6 +3,7 @@ import type { AccountModelAccess } from './accounts'
 import request from '../request'
 
 export interface AccountTemplateConfig {
+  platformIcon?: string
   credentialProxyId?: string | null
   modelAccess?: AccountModelAccess | null
   preserveOutboundProxy?: boolean

@@ -36,6 +36,9 @@ function harness(kind) {
           return { toast: { success: message => notifications.push(message), error: message => notifications.push(message) } }
         if (name.startsWith('@/composables/') || name === '@/providers/catalog' || name === '@/utils/providers')
           return load(`${name.slice(2)}.ts`)
+        // Icon rendering is outside the pricing request lifecycle.
+        if (name === './platformIcons')
+          return { platformIcon: () => undefined }
         if (name === './model')
           return load('views/settings/components/pricing/model.ts')
         return require(name)

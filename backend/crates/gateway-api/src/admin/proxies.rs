@@ -126,6 +126,7 @@ impl From<ProxyTestResult> for ProxyTestView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyAccountView {
+    platform_icon: Option<String>,
     id: String,
     name: String,
     email: Option<String>,
@@ -459,6 +460,7 @@ where
                 .items
                 .into_iter()
                 .map(|account| ProxyAccountView {
+                    platform_icon: account.platform_icon,
                     id: account.id,
                     name: account.name,
                     email: account.email,

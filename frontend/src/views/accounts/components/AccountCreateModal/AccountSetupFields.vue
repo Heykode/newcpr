@@ -44,6 +44,7 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
     </div>
     <AccountSettingsFields
       ref="settingsFields"
+      v-model:platform-icon="form.platformIcon"
       v-model:custom-name="form.customName"
       v-model:enabled="form.enabled"
       v-model:request-proxy-source="form.requestProxySource"
@@ -55,6 +56,7 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       v-model:proxy-id="form.proxyId"
       v-model:credential-proxy-id="form.credentialProxyId"
       v-model:egress-mode="form.egressMode"
+      show-platform-icon
       :provider="form.provider"
       :credential-egress="form.provider === 'openai'"
       :request-proxy-available="form.provider === 'openai' || form.provider === 'batch'"

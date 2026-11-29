@@ -10,8 +10,7 @@
       "viewOnGitHub": "在 GitHub 查看 {name}",
       "copiedToClipboard": "已複製到剪貼板",
       "fullApiKeyNotAvailable": "完整 API密鑰不可用",
-      "title": "使用密鑰",
-      "os": "作業系統"
+      "title": "使用密鑰"
     },
     "actions": {
       "editKey": "編輯密鑰",

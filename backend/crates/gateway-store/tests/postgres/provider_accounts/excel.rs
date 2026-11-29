@@ -30,6 +30,7 @@ async fn request_proxy_source_roundtrip_preserves_native_egress_and_identity() {
         request_id: "excel-exit-regression".into(),
     };
     let patch = BatchUpdateAccounts {
+        platform_icon: None,
         credential_proxy_id: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: None,
@@ -62,6 +63,7 @@ async fn request_proxy_source_roundtrip_preserves_native_egress_and_identity() {
     store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 auto_use_quota_credits: None,
                 purchase_cost: None,
                 request_proxy_source: None,
@@ -94,6 +96,7 @@ async fn request_proxy_source_roundtrip_preserves_native_egress_and_identity() {
     store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 auto_use_quota_credits: None,
                 purchase_cost: None,
                 request_proxy_source: None,
@@ -113,6 +116,7 @@ async fn request_proxy_source_roundtrip_preserves_native_egress_and_identity() {
     store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 auto_use_quota_credits: None,
                 purchase_cost: None,
                 request_proxy_source: Some(RequestProxySource::ProxyPool),
@@ -153,6 +157,7 @@ async fn request_proxy_source_roundtrip_preserves_native_egress_and_identity() {
     store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 account_ids: vec![id.as_str().into()],
                 enabled: Some(true),
                 credential_proxy_id: None,

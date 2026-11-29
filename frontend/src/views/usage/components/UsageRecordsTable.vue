@@ -65,7 +65,7 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
     </template>
     <template #provider="{ row }">
       <ProviderIconGroup
-        :provider="String(row.provider || '')"
+        :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="usageAuthenticationKind(row)"
       />
     </template>

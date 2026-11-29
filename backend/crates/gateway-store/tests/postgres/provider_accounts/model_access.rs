@@ -48,6 +48,7 @@ async fn model_policy_patch_preserves_identity_state_groups_and_egress() {
         AccountModelAccess::new(AccountModelAccessMode::Denylist, vec!["model-a".into()]).unwrap();
     let store = admin_account_store(&database.pool);
     let command = BatchUpdateAccounts {
+        platform_icon: None,
         credential_proxy_id: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: None,
@@ -123,6 +124,7 @@ async fn model_policy_patch_preserves_identity_state_groups_and_egress() {
         store
             .batch_update_accounts(
                 BatchUpdateAccounts {
+                    platform_icon: None,
                     auto_use_quota_credits: None,
                     purchase_cost: None,
                     model_access: Some(AccountModelAccess::all()),
@@ -150,6 +152,7 @@ async fn model_policy_patch_preserves_identity_state_groups_and_egress() {
     store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 auto_use_quota_credits: None,
                 purchase_cost: None,
                 model_access: Some(AccountModelAccess::all()),

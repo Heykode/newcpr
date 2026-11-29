@@ -11,6 +11,7 @@ mod excel;
 mod model_access;
 mod peer_sharing;
 mod plan_filters;
+mod platform_icons;
 mod quota_forecast;
 mod quota_reauthorization;
 mod state_retention;
@@ -130,6 +131,7 @@ async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names
     .await
     .unwrap();
     let settings = AccountImportSettings {
+        platform_icon: None,
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: None,
@@ -223,6 +225,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
     .unwrap();
     let store = admin_account_store(&database.pool);
     let command = BatchUpdateAccounts {
+        platform_icon: None,
         credential_proxy_id: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: None,
@@ -287,6 +290,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
         store
             .batch_update_accounts(
                 BatchUpdateAccounts {
+                    platform_icon: None,
                     auto_use_quota_credits: None,
                     purchase_cost: None,
                     model_access: Default::default(),
@@ -324,6 +328,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
         store
             .batch_update_accounts(
                 BatchUpdateAccounts {
+                    platform_icon: None,
                     auto_use_quota_credits: None,
                     purchase_cost: None,
                     model_access: Default::default(),
@@ -493,6 +498,7 @@ async fn custom_names_and_retired_storage_survive_reimport_rotation_and_credenti
         repository
             .import_provider_accounts(ImportProviderAccounts {
                 settings: Some(AccountImportSettings {
+                    platform_icon: None,
                     credential_proxy_id: None,
                     template_proxy_mode: None,
                     purchase_cost: None,
@@ -1560,6 +1566,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
             store
                 .update_account(
                     UpdateAccount {
+                        platform_icon: None,
                         credential_proxy_id: None,
                         purchase_cost: None,
                         egress_mode: None,
@@ -2382,6 +2389,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     let result = store
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
                 egress_mode: None,
@@ -2473,6 +2481,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         request_id: "proxy-edit".to_owned(),
     };
     let command = UpdateAccount {
+        platform_icon: None,
         credential_proxy_id: None,
         purchase_cost: None,
         egress_mode: None,
@@ -2504,6 +2513,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     store
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 purchase_cost: None,
                 model_access: Default::default(),
                 outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Url(
@@ -2522,6 +2532,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     store
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 purchase_cost: None,
                 model_access: Default::default(),
                 outbound_proxy: Some(gateway_admin::model::proxies::AccountProxySelection::Direct),
@@ -2629,6 +2640,7 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
     let enabled = store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 credential_proxy_id: None,
                 quota_settings: Default::default(),
                 auto_use_quota_credits: None,
@@ -2767,6 +2779,7 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
     let result = store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 credential_proxy_id: None,
                 quota_settings: Default::default(),
                 auto_use_quota_credits: None,
@@ -2816,6 +2829,7 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
     store
         .batch_update_accounts(
             BatchUpdateAccounts {
+                platform_icon: None,
                 credential_proxy_id: None,
                 quota_settings: Default::default(),
                 auto_use_quota_credits: None,
@@ -3047,6 +3061,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
         key: AuthorizationReceiptKey::new(provider_kind.clone(), "flow-saved-proxy", &context)
             .unwrap(),
         settings: Some(gateway_admin::model::accounts::AccountImportSettings {
+            platform_icon: Some("Gemini".into()),
             credential_proxy_id: None,
             template_proxy_mode: None,
             purchase_cost: None,
@@ -3139,6 +3154,13 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
     );
     let settings: (bool, Option<i64>, i16, bool) = sqlx::query_as("select enabled, concurrency_limit, weight, turn_state_injection_enabled from provider_accounts where id = 'acct_authorization_existing'").fetch_one(&database.pool).await.expect("OAuth settings");
     assert_eq!(settings, (false, None, 9, true));
+    let icon: Option<String> = sqlx::query_scalar(
+        "select platform_icon from provider_accounts where id='acct_authorization_existing'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(icon.as_deref(), Some("Gemini"));
     let changed_fields: Vec<String> = sqlx::query_scalar(
         "select changed_fields from admin_audit_events where action = 'authorize'",
     )
@@ -3621,6 +3643,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
 
     let revision = repository
         .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
+            platform_icon: None,
             credential_proxy_id: None,
             pauses: Default::default(),
             quota_settings: Default::default(),
@@ -4213,6 +4236,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
     admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
                 egress_mode: None,
@@ -4282,6 +4306,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
     )
     .unwrap();
     let settings = AccountImportSettings {
+        platform_icon: Some("DeepSeek".to_owned()),
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: None,
@@ -4314,14 +4339,14 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         .expect("import with settings");
     assert_eq!(result.config_revision.get(), initial_revision + 1);
     for id in ["acct_new_settings", "acct_existing_settings"] {
-        let row: (bool, Option<i64>, i16, bool) = sqlx::query_as(
-            "select enabled, concurrency_limit, weight, turn_state_injection_enabled from provider_accounts where id = $1",
+        let row: (bool, Option<i64>, i16, bool, Option<String>) = sqlx::query_as(
+            "select enabled, concurrency_limit, weight, turn_state_injection_enabled, platform_icon from provider_accounts where id = $1",
         )
         .bind(id)
         .fetch_one(&database.pool)
         .await
         .expect("saved settings");
-        assert_eq!(row, (false, Some(3), 7, true));
+        assert_eq!(row, (false, Some(3), 7, true, Some("DeepSeek".to_owned())));
         assert_eq!(account_group_ids(&database.pool, id).await, [GROUP_ID]);
         assert_eq!(
             repository
@@ -4342,6 +4367,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         .import_provider_accounts(ImportProviderAccounts {
             outbound_proxy: None,
             settings: Some(AccountImportSettings {
+                platform_icon: Some("Gemini".to_owned()),
                 purchase_cost: None,
                 turn_state_injection_enabled: Some(false),
                 request_proxy_source: Default::default(),
@@ -4382,6 +4408,16 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         account_group_ids(&database.pool, "acct_existing_settings").await,
         [GROUP_ID]
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>(
+            "select platform_icon from provider_accounts where id='acct_existing_settings'"
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
+        .as_deref(),
+        Some("DeepSeek")
+    );
     database.close().await;
 }
 
@@ -4403,6 +4439,7 @@ async fn account_import_state_setting_preserves_omission_and_applies_explicit_va
     .enumerate()
     {
         let settings = AccountImportSettings {
+            platform_icon: None,
             credential_proxy_id: None,
             template_proxy_mode: None,
             purchase_cost: None,
@@ -4469,6 +4506,7 @@ async fn disabling_quota_credits_revokes_credit_only_access_even_with_a_late_obs
     };
     let set_policy = async |enabled| {
         let command = BatchUpdateAccounts {
+            platform_icon: None,
             credential_proxy_id: None,
             quota_settings: Default::default(),
             auto_use_quota_credits: Some(enabled),

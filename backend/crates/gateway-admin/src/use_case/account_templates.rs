@@ -194,6 +194,7 @@ impl AccountTemplatesService for DefaultAccountTemplatesService {
         });
         // Names and purchase records are import inputs, never template settings.
         if let Some(input) = command.settings {
+            settings.platform_icon = input.platform_icon.or(settings.platform_icon);
             settings.custom_name = input.custom_name;
             settings.purchase_cost = input.purchase_cost;
         }
@@ -227,6 +228,7 @@ impl AccountTemplatesService for DefaultAccountTemplatesService {
             .batch_update(
                 context,
                 BatchUpdateAccounts {
+                    platform_icon: settings.platform_icon,
                     credential_proxy_id: settings.credential_proxy_id,
                     quota_settings: None,
                     auto_use_quota_credits: None,

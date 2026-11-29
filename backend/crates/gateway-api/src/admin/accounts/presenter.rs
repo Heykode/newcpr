@@ -78,6 +78,7 @@ pub(super) fn account_view(
     timezone: DeploymentTimeZone,
 ) -> AccountView {
     let AccountDirectoryItem {
+        platform_icon,
         capabilities,
         error_protection,
         turn_state,
@@ -109,6 +110,7 @@ pub(super) fn account_view(
     quota.overdraft =
         codex_quota_overdraft.map(|state| codex_quota_overdraft_view(state, timezone));
     AccountView {
+        platform_icon,
         capabilities: AccountCapabilitiesView::for_account(capabilities, &account),
         quota_settings: account.quota_settings,
         quota_settings_supported: capabilities.quota_settings_supported,

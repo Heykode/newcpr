@@ -1,7 +1,6 @@
 /* eslint-disable test/no-import-node-test -- these regressions use Node's built-in runner. */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import * as vueuse from '@vueuse/core'
@@ -9,6 +8,7 @@ import ts from 'typescript'
 import { createSSRApp, defineComponent, h, ref } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { renderToString } from 'vue/server-renderer'
+import { createTestRequire as createRequire } from './helpers/i18n.mjs'
 
 const require = createRequire(import.meta.url)
 const modules = new Map()
@@ -36,6 +36,11 @@ function loadSource(filename) {
   runInNewContext(outputText, {
     exports,
     require(name) {
+      if (name === '@/i18n' || name === '@/utils/number')
+        return require(name)
+      // Vite resolves the real lazy icons in the browser regression.
+      if (name === 'virtual:platform-icons')
+        return Object.fromEntries(['OpenAI', 'XAI', 'Antigravity'].map(label => [label, { label, load: async () => icons.Openai }]))
       if (name === '@lucide/vue' || name === '@boxicons/vue')
         return icons
       if (name === '@vueuse/core')

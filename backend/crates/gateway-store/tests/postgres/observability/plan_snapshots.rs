@@ -9,9 +9,15 @@ async fn diagnostics_and_logs_keep_historical_plan_after_account_deletion() {
     seed_observability_facts(&database.pool, now).await.unwrap();
     let repository = observability_repository(&database.pool);
     let range = ObservabilityRange::new(now - TimeDelta::hours(1), now).unwrap();
-    for mutation in [
-        "update provider_accounts set plan_type='free', name='Changed', email='changed@example.invalid' where id='acct_observe'",
-        "delete from provider_accounts where id='acct_observe'",
+    for (mutation, icon) in [
+        (
+            "update provider_accounts set platform_icon='Adobe', plan_type='free', name='Changed', email='changed@example.invalid' where id='acct_observe'",
+            Some("Adobe"),
+        ),
+        (
+            "delete from provider_accounts where id='acct_observe'",
+            None,
+        ),
     ] {
         sqlx::query(mutation).execute(&database.pool).await.unwrap();
         let items = repository
@@ -25,7 +31,22 @@ async fn diagnostics_and_logs_keep_historical_plan_after_account_deletion() {
             .unwrap()
             .items;
         assert_eq!(items[0].name, "account@example.invalid");
-        assert_eq!(items[0].account_provider_kind.as_deref(), Some("openai"));
+        assert_eq!(items[0].providers, ["openai"]);
+        assert_eq!(items[0].platform_icon.as_deref(), icon);
+        let page = repository
+            .list_usage_records(UsageRecordQuery {
+                record_status: admin_observability::UsageRecordStatus::All,
+                range,
+                filter: UsageRecordFilter::default(),
+                current_page: 1,
+                page_size: ObservabilityPageSize::new(10).unwrap(),
+            })
+            .await
+            .unwrap();
+        assert!(!page.items.is_empty());
+        for record in &page.items {
+            assert_eq!(record.platform_icon.as_deref(), icon);
+        }
         assert_eq!(
             items[0].account_authentication_kind.as_deref(),
             Some("oauth")

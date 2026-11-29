@@ -34,7 +34,7 @@ pub(crate) async fn models(
     Query(query): Query<ModelsQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let anthropic = headers.contains_key("anthropic-version") || headers.contains_key("x-api-key");
+    let anthropic = headers.contains_key("anthropic-version");
     let service = state.openai();
     let client = match authenticate_messages_client(service, &headers) {
         Ok(client) => client,
@@ -144,7 +144,7 @@ pub(crate) async fn model_detail(
     headers: HeaderMap,
     Path(model_id): Path<String>,
 ) -> Response {
-    let anthropic = headers.contains_key("anthropic-version") || headers.contains_key("x-api-key");
+    let anthropic = headers.contains_key("anthropic-version");
     let service = state.openai();
     let client = match authenticate_messages_client(service, &headers) {
         Ok(client) => client,

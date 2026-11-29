@@ -10,8 +10,7 @@
       "viewOnGitHub": "View {name} on GitHub",
       "copiedToClipboard": "Copied to clipboard",
       "fullApiKeyNotAvailable": "Full API key not available",
-      "title": "Use API key",
-      "os": "Operating system"
+      "title": "Use API key"
     },
     "actions": {
       "editKey": "Edit key",

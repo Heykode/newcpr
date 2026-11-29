@@ -10,14 +10,21 @@ import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
 import { useAccountQuotaForecast } from '../../composables/useAccountQuotaForecast'
-import AccountIdentityCell from '../AccountIdentityCell.vue'
+import { accountIdentityLabel } from '../../utils/accountIdentity'
+import AccountPlanBadge from '../AccountPlanBadge.vue'
 import ForecastCapacity from './ForecastCapacity.vue'
 import ForecastSkeleton from './Skeleton.vue'
 
 const props = defineProps<{ account: AccountRow, cache?: AccountForecastCache }>()
 const emit = defineEmits<{ accountUpdated: [account: Account] }>()
+const accountLabel = computed(() => accountIdentityLabel(props.account))
+const accountTitle = computed(() => {
+  const email = props.account.email?.trim()
+  return email && email !== accountLabel.value ? `${accountLabel.value}\n${email}` : accountLabel.value
+})
 const open = defineModel<boolean>({ default: false })
 const period = ref('weekly')
 const explanationOpen = ref(false)
@@ -80,14 +87,14 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <ChartNoAxesCombined class="size-5 text-cp-primary-text" :stroke-width="1.75" />
     </template>
 
-    <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4">
-      <div class="flex min-w-0 flex-wrap items-center justify-between gap-4">
-        <AccountIdentityCell :account="account" title-mode="email" meta-position="secondary" class="w-full sm:w-auto">
-          <template #meta>
-            <span class="min-w-0 text-cp-xs wrap-anywhere text-cp-text-secondary">{{ account.planTypeDisplay }}</span>
-          </template>
-        </AccountIdentityCell>
-        <BaseSegmented v-model="period" :label="t('accounts.quotaForecast.forecastPeriod')" :options="options" class="w-48" />
+    <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 rounded-cp-card bg-cp-fill-tertiary/70 p-4 [html[data-theme=light]_&]:bg-cp-fill-quaternary/70">
+      <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5">
+        <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
+          <ProviderIconGroup :provider="account.provider" :platform-icon="account.platformIcon" size="sm" />
+          <strong class="min-w-0 flex-1 truncate" :title="accountTitle">{{ accountLabel }}</strong>
+          <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="max-w-1/2 shrink-0" />
+        </div>
+        <BaseSegmented v-model="period" :label="t('accounts.quotaForecast.forecastPeriod')" :options="options" class="basis-36 grow sm:grow-0" />
       </div>
 
       <div class="min-w-0" aria-live="polite" :aria-busy="loading || refreshing">

@@ -39,6 +39,7 @@ fn success() -> ProxyTestResult {
 
 fn update(account_id: &str, selection: AccountProxySelection) -> UpdateAccount {
     UpdateAccount {
+        platform_icon: None,
         credential_proxy_id: None,
         purchase_cost: None,
         egress_mode: None,
@@ -532,6 +533,7 @@ async fn partial_batch_proxy_updates_preserve_credentials_groups_and_unselected_
         .await
         .unwrap();
     let mut command = BatchUpdateAccounts {
+        platform_icon: None,
         credential_proxy_id: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: None,
@@ -1500,6 +1502,7 @@ async fn legacy_urls_join_one_catalog_entry_and_invalid_batch_rolls_back() {
         admin
             .batch_update_accounts(
                 BatchUpdateAccounts {
+                    platform_icon: None,
                     credential_proxy_id: None,
                     quota_settings: Default::default(),
                     auto_use_quota_credits: None,

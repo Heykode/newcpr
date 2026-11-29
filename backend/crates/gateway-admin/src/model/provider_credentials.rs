@@ -1326,6 +1326,7 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    pub platform_icon: Option<String>,
     pub capabilities: super::accounts::ProviderAccountCapabilities,
     pub error_protection: Option<super::accounts::AccountProtectionView>,
     pub turn_state: Option<super::accounts::AccountTurnStateStatus>,

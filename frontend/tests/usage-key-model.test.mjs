@@ -49,7 +49,7 @@ test('effective Excel reasoning is distinct from requested effort and old record
   assert.equal(usageReasoningEffort({ reasoningEffort: 'max', effectiveReasoningEffort: 'xhigh' }), 'max → xhigh')
   assert.equal(usageReasoningEffort({ reasoningEffort: 'high', effectiveReasoningEffort: 'high' }), 'high')
   assert.equal(usageReasoningEffort({ reasoningEffort: 'high', reasoningPreset: 'preset' }), 'preset')
-  assert.equal(usageReasoningEffort({ reasoningEffort: null }), '—')
+  assert.equal(usageReasoningEffort({ reasoningEffort: null }), '')
 })
 function loadSource(filename) {
   if (modules.has(filename.href))
@@ -86,6 +86,10 @@ function loadSource(filename) {
         return { withMinimumDuration: action => action(), errorMessage: error => error.message }
       if (name === '@/utils/providers')
         return { formatProviderLabel: value => value }
+      if (name === '@/components/ProviderIconGroup.vue')
+        return icon
+      if (name === '@/views/accounts/components/AccountPlanBadge.vue')
+        return vue.defineComponent({ props: ['planTypeDisplay'], setup: props => () => vue.h('span', props.planTypeDisplay) })
       if (name === '@/components/base/BaseCard.vue')
         return card
       if (name === '@/components/base/BaseTable/index.vue')

@@ -765,3 +765,56 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
 
     database.close().await;
 }
+
+#[tokio::test]
+async fn model_diagnostics_collect_native_providers_across_facts_rollups_and_filters() {
+    let Some(db) = TestDatabase::create("diagnostic_providers").await else {
+        return;
+    };
+    let start = DateTime::parse_from_rfc3339("2026-09-01T10:01:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    for (id, provider) in [
+        ("provider_a", "openai"),
+        ("provider_b", "xai"),
+        ("provider_c", "antigravity"),
+    ] {
+        seed(&db.pool, id, start, &["group_providers"]).await;
+        sqlx::query("update model_requests set provider_kind=$2,provider_account_ref='acct_provider',upstream_model_id='shared_model' where id=$1")
+            .bind(id).bind(provider).execute(&db.pool).await.unwrap();
+    }
+    drain_analytics(&db.pool).await;
+    let repo = observability_repository(&db.pool);
+    for (from, to) in [
+        (
+            start - TimeDelta::minutes(1),
+            start + TimeDelta::minutes(59),
+        ),
+        (
+            start - TimeDelta::seconds(10),
+            start + TimeDelta::seconds(10),
+        ),
+    ] {
+        let range = ObservabilityRange::new(from, to).unwrap();
+        for filter in [
+            UsageRecordFilter::default(),
+            UsageRecordFilter {
+                client_api_key_ref: Some("key_analytics".into()),
+                ..Default::default()
+            },
+            UsageRecordFilter {
+                provider_account_ref: Some("acct_provider".into()),
+                ..Default::default()
+            },
+        ] {
+            let rows = repo
+                .usage_diagnostics(range, filter, DiagnosticDimension::Model, None)
+                .await
+                .unwrap();
+            assert_eq!(rows.items.len(), 1);
+            assert_eq!(rows.items[0].providers, ["antigravity", "openai", "xai"]);
+            assert_eq!(rows.items[0].request_count, 3);
+        }
+    }
+    db.close().await;
+}

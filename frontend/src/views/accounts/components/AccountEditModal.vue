@@ -27,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const open = defineModel<boolean>({ required: true })
+const platformIcon = defineModel<string>('platformIcon')
 const customName = defineModel<string>('customName', { required: true })
 const purchaseAmount = defineModel<string>('purchaseAmount', { default: '' })
 const purchaseCycleStart = defineModel<string>('purchaseCycleStart', { default: '' })
@@ -67,7 +68,7 @@ async function requestSave() {
         <div class="flex shrink-0 items-center gap-3">
           <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
           <ProviderIconGroup
-            :provider="account.provider"
+            :platform-icon="account.platformIcon" :provider="account.provider"
             :authentication-kind="account.authenticationKind"
           />
         </div>
@@ -75,6 +76,7 @@ async function requestSave() {
 
       <AccountSettingsFields
         ref="settingsFields"
+        v-model:platform-icon="platformIcon"
         v-model:custom-name="customName"
         v-model:enabled="enabled"
         v-model:request-proxy-source="requestProxySource"
@@ -86,6 +88,7 @@ async function requestSave() {
         v-model:proxy-id="proxyId"
         v-model:credential-proxy-id="credentialProxyId"
         v-model:egress-mode="egressMode"
+        show-platform-icon
         :provider="account.provider"
         :credential-egress="account.provider === 'openai'"
         name-available

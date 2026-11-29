@@ -343,6 +343,7 @@ async fn google_authorization_cost_and_receipt_commit_together() {
     prepared.provider_kind = ProviderKind::new("antigravity").unwrap();
     let (mut command, context) = command(prepared);
     command.settings = Some(AccountImportSettings {
+        platform_icon: None,
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: Some(AccountPurchaseUpdate {

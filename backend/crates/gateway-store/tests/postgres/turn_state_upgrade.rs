@@ -54,8 +54,18 @@ async fn model_access_and_excel_upgrade_default_without_touching_identity_or_inh
             .fetch_one(&database.pool)
             .await
             .unwrap();
-    super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
-    super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+    // Freeze this historical whole-row assertion before account icon schema changes.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 109)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    target.run(&database.pool).await.unwrap();
+    target.run(&database.pool).await.unwrap();
     let mut after: serde_json::Value =
         sqlx::query_scalar("select to_jsonb(a) from provider_accounts a")
             .fetch_one(&database.pool)
@@ -193,7 +203,17 @@ async fn excel_policy_upgrade_preserves_existing_choices_and_pause_diagnostics()
             .fetch_one(&database.pool)
             .await
             .unwrap();
-    super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+    // Freeze this historical whole-row assertion before account icon schema changes.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 109)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    target.run(&database.pool).await.unwrap();
     let mut after: serde_json::Value =
         sqlx::query_scalar("select to_jsonb(a) from provider_accounts a")
             .fetch_one(&database.pool)
@@ -567,8 +587,19 @@ async fn quota_settings_upgrade_preserves_limits_and_identity_with_warmup_disabl
             .await
             .unwrap();
     before.as_object_mut().unwrap().remove("quota_limits");
-    super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
-    super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+    // Keep this historical whole-row contract at its reviewed schema boundary;
+    // platform_icons covers the upgrade from 0109 to the current migrations.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 109)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    target.run(&database.pool).await.unwrap();
+    target.run(&database.pool).await.unwrap();
     let mut after: serde_json::Value =
         sqlx::query_scalar("select to_jsonb(a) from provider_accounts a")
             .fetch_one(&database.pool)

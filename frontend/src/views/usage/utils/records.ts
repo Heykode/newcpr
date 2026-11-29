@@ -212,9 +212,9 @@ export function usageUserAgent(record: { userAgent?: string | null }) {
 }
 
 export function usageReasoningEffort(record: UsageCommonRecord) {
-  const reasoningEffort = record.reasoningEffort || '—'
+  const reasoningEffort = record.reasoningEffort || ''
   if (record.effectiveReasoningEffort && record.effectiveReasoningEffort !== record.reasoningEffort)
-    return `${reasoningEffort} → ${record.effectiveReasoningEffort}`
+    return reasoningEffort ? `${reasoningEffort} → ${record.effectiveReasoningEffort}` : record.effectiveReasoningEffort
   if (usageIsSubagent(record))
     return reasoningEffort
   return record.reasoningPreset || reasoningEffort

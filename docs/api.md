@@ -148,7 +148,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 ### Messages 请求
 
 Messages 入口保留鉴权、协议校验、错误信封和 CORS，但当前 Codex/xAI/AGY OAuth 账号均不执行该原生协议，也不执行 Messages count_tokens。不会再转为 Responses 或 GenAI。
-`/v1/models` 携带 `anthropic-version` 或 `x-api-key` 时，列表及详情仅返回 Messages 可执行模型；当前 OAuth-only 组合可返回空列表。分页默认 20，范围 1..1000，支持 after_id/before_id。普通 OpenAI 目录独立。
+`/v1/models` 携带 `anthropic-version` 时，列表及详情仅返回 Messages 可执行模型；当前 OAuth-only 组合可返回空列表。分页默认 20，范围 1..1000，支持 after_id/before_id。普通 OpenAI 目录独立。
 Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩盖。
 
 ### Live 请求
@@ -272,9 +272,11 @@ Responses WebSocket 仅接受文本 `response.create`，同一连接串行执行
 客户端配置的 `supports_websockets` 只控制第一段连接，不是服务端传输策略开关。
 上游在响应终态前发送 Close 1000 仍属于失败，不能按“正常关闭”计为成功。
 
-携带 `anthropic-version` 或 `x-api-key` 时，模型列表返回 Messages 格式
+携带 `anthropic-version` 时，模型列表返回 Messages 格式
 `{ data, first_id, last_id, has_more }`。支持 `after_id`、`before_id` 和 `limit`，默认 20、
 范围 1–1000；未知游标/无效数量返回 400。详情使用相同的显式头选择格式，不根据 User-Agent 猜测。
+
+`Authorization` 和 `x-api-key` 仅用于鉴权，不选择模型目录的响应协议。
 
 `GET /v1/models` 默认返回 OpenAI 兼容列表 `{"object": "list", "data": [...]}`；请求携带非空
 `client_version` query 参数（Codex 客户端）时改为返回 Codex 专用目录合同 `{"models": [...]}`。
@@ -1709,3 +1711,15 @@ HTTP 与 WS 错误使用同一分类，日志历史不改写。Key 预算仍保�
 `instructions`，否则取首条 system/developer 消息；GenAI 取首个系统文本 part。
 AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex 不增加上游 API Key
 或 Messages 计数产品入口。生成改写在账号选择之后执行，重试始终从原请求开始。
+
+
+### 账号平台图标
+
+账号导入、首次 OAuth complete 的 `settings.platformIcon`、单账号/批量编辑的 `platformIcon` 可选择内置单色品牌图标，例如 `DeepSeek`。
+省略或 null 保留已有覆盖，新账号默认跟随 Provider；空字符串清空覆盖。非空值必须在同次构建的 `platform-icons.json` 中，未知值返回 400；目录读取/解析失败返回 503。省略、null、清空不依赖目录可读。
+图标与凭据及账号设置在原有事务内提交；刷新、同身份重导入（未指定图标）和重登保留原值。模板保存、应用、重登新账号配置与后台导入任务同样传递该字段；后台任务解析模板后统一校验，未指定字段不改变旧请求指纹结构。
+图标仅为展示元数据，不改变 provider、身份、套餐、模型权限、计费或并发。
+账号列表/详情、用量列表、Dashboard、代理关联账号和预算参考账号返回当前 `platformIcon`（默认 null），按内部账号 ID 关联；删除账号后历史用量仍保留，图标回到默认。
+
+默认热点诊断中，同名模型合并成一行，`providers` 返回当前筛选范围实际出现的平台集合；账号项附当前 `platformIcon`，历史名称、套餐与认证不由当前图标回填。
+本地 Key × 模型分页继续使用原始记录路径，不展示平台列；其他维度不接受分页参数，模型/账号诊断使用维护聚合。

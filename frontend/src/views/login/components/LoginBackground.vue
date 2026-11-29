@@ -1,5 +1,5 @@
 <template>
-  <div class="pointer-events-none absolute inset-0 -z-1 overflow-hidden bg-cp-bg-layout" aria-hidden="true">
+  <div aria-hidden="true" class="pointer-events-none absolute inset-0 -z-1 overflow-hidden bg-cp-bg-layout">
     <div class="absolute inset-y-0 left-0 hidden w-[47%] border-r border-cp-border-secondary bg-(--cp-layout-sider-bg) min-[980px]:block">
       <div class="absolute top-[28%] left-[13%] right-[12%]">
         <span class="text-xs tracking-[0.22em] text-cp-primary-text">NEW CPR / CONSOLE</span>

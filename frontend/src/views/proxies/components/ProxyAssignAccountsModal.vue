@@ -129,7 +129,7 @@ async function confirmAssignment() {
           </div>
         </template>
         <template #provider="{ row }">
-          <ProviderIconGroup :provider="row.provider" :authentication-kind="row.authenticationKind" />
+          <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
         </template>
         <template #plan="{ row }">
           <AccountPlanBadge :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || '—'" />

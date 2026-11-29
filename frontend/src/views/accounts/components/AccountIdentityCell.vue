@@ -12,7 +12,7 @@ import AccountSecondaryText from './AccountSecondaryText.vue'
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 type AccountIdentity = Pick<AccountRow, 'id' | 'email' | 'planType' | 'planTypeDisplay'>
   & Partial<Pick<AccountRow, 'customName'>>
-  & Partial<Pick<AccountRow, 'provider' | 'authenticationKind'>>
+  & Partial<Pick<AccountRow, 'provider' | 'authenticationKind' | 'platformIcon'>>
   & Partial<Pick<AccountRow, 'accountId'>>
   & Partial<Pick<AccountRow, 'qualityMonitoring'>>
   & Partial<Pick<AccountRow, 'enabled' | 'status' | 'errorReason'>>
@@ -88,7 +88,7 @@ const avatarToneClass = computed(() => {
       >
         <ProviderIconGroup
           v-if="account.provider"
-          :provider="account.provider"
+          :provider="account.provider" :platform-icon="account.platformIcon"
           size="md"
         />
         <span v-else class="font-extrabold">{{ displayTitle.slice(0, 1).toUpperCase() }}</span>

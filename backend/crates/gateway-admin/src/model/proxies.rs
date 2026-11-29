@@ -28,6 +28,7 @@ pub struct ProxyListQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyAccountRef {
+    pub platform_icon: Option<String>,
     pub id: String,
     pub name: String,
     pub email: Option<String>,

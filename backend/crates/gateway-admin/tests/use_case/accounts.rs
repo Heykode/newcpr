@@ -923,6 +923,7 @@ impl FakeAccountStore {
             last_error_message: account.last_error_message.clone(),
         };
         AccountPageItem {
+            platform_icon: None,
             account,
             projection: resolve_account_status(&facts, std::time::SystemTime::now()),
             in_flight: None,
@@ -2226,6 +2227,7 @@ async fn accounts_update_should_commit_then_release_disabled_account_and_publish
         .update(
             &context("update-request"),
             UpdateAccount {
+                platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
                 egress_mode: None,
@@ -2270,6 +2272,7 @@ async fn accounts_update_should_not_notify_provider_when_store_commit_fails() {
         .update(
             &context("update-failure"),
             UpdateAccount {
+                platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
                 egress_mode: None,
@@ -2319,6 +2322,7 @@ async fn accounts_batch_update_should_commit_once_and_notify_each_provider() {
         .batch_update(
             &context("batch-update-request"),
             BatchUpdateAccounts {
+                platform_icon: None,
                 credential_proxy_id: None,
                 quota_settings: Default::default(),
                 auto_use_quota_credits: None,
@@ -4890,6 +4894,7 @@ fn unsupported() -> ProviderAdminError {
 
 pub(super) fn import_settings() -> gateway_admin::model::accounts::AccountImportSettings {
     gateway_admin::model::accounts::AccountImportSettings {
+        platform_icon: None,
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: None,
