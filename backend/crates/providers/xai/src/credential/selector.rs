@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use gateway_core::account::{
@@ -332,6 +332,7 @@ impl GrokAccountSessionSelector {
             candidates.retain(|candidate| waiting.can_try(candidate.account.id()));
             let mut capacity_denied = false;
             let mut retry_after = None;
+            let mut lease_rechecks = std::collections::BTreeMap::new();
             loop {
                 let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let Some(selection) = AccountSelector.select(&candidates, &context) else {
@@ -384,6 +385,12 @@ impl GrokAccountSessionSelector {
                     } => {
                         capacity_denied = true;
                         retry_after = minimum_retry_after(retry_after, candidate_retry);
+                        if queue_policy.max_waiting > 0
+                            && let Some(at) =
+                                candidate_retry.and_then(|delay| Instant::now().checked_add(delay))
+                        {
+                            lease_rechecks.insert(selected_id.clone(), at);
+                        }
                         candidates.retain(|candidate| candidate.account.id() != &selected_id);
                         continue;
                     }
@@ -495,6 +502,7 @@ impl GrokAccountSessionSelector {
                     &wait_candidates,
                     &queue_candidates,
                     &context,
+                    &lease_rechecks,
                 );
                 let result = tokio::select! {
                     biased;

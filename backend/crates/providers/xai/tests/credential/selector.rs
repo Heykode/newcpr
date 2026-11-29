@@ -1861,10 +1861,11 @@ async fn request_interval_serializes_a_burst_and_respects_atomic_lease_races() {
         .lock()
         .unwrap()
         .insert(id.clone());
+    // 原子准入竞争后，只剩比轮询周期短的等待预算。
     let mut pending =
         fixture
             .selector
-            .select(interval_request(&fixture, 10, Duration::from_secs(2)));
+            .select(interval_request(&fixture, 10, Duration::from_millis(80)));
     assert!(futures::poll!(&mut pending).is_pending());
     fixture.coordinator.denied.lock().unwrap().clear();
     fixture

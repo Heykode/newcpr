@@ -56,7 +56,10 @@ impl ProviderLeasePort for MemoryPorts {
             let (leases, limit) = match request {
                 ProviderLeaseRequest::Scheduling(request) => {
                     let account = &self.accounts[request.account_id()];
-                    let previous = account.last_started_at.lock().unwrap();
+                    let mut previous = account.last_started_at.lock().unwrap();
+                    if account.contend_on_next_lease.swap(false, Ordering::SeqCst) {
+                        *previous = Some(SystemTime::now());
+                    }
                     if let Some(last) = *previous {
                         let remaining = request.request_interval().saturating_sub(
                             SystemTime::now().duration_since(last).unwrap_or_default(),

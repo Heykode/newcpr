@@ -80,6 +80,7 @@ fn native_interval_wait_uses_the_queued_accounts_delay_and_keeps_fifo() {
             let candidates = [account];
             let queue = ConcurrencyWaitQueue::default();
             let budget = ConcurrencyWaitBudget::default();
+            let lease_rechecks = Default::default();
             let mut waiting = CapacityWait::new(
                 &queue,
                 ConcurrencyQueuePolicy {
@@ -90,8 +91,14 @@ fn native_interval_wait_uses_the_queued_accounts_delay_and_keeps_fifo() {
                 &budget,
             )
             .with_periodic_recheck(periodic);
-            block_on(AccountSelector.wait_for_capacity(&mut waiting, &keys, &candidates, &ctx))
-                .unwrap();
+            block_on(AccountSelector.wait_for_capacity(
+                &mut waiting,
+                &keys,
+                &candidates,
+                &ctx,
+                &lease_rechecks,
+            ))
+            .unwrap();
             assert!(waiting.can_try(&keys[0]));
             let other_budget = ConcurrencyWaitBudget::default();
             let mut other = CapacityWait::new(
@@ -104,13 +111,62 @@ fn native_interval_wait_uses_the_queued_accounts_delay_and_keeps_fifo() {
                 &other_budget,
             )
             .with_periodic_recheck(periodic);
-            let pending = AccountSelector.wait_for_capacity(&mut other, &keys, &candidates, &ctx);
+            let pending = AccountSelector.wait_for_capacity(
+                &mut other,
+                &keys,
+                &candidates,
+                &ctx,
+                &lease_rechecks,
+            );
             futures::pin_mut!(pending);
             assert!(pending.as_mut().now_or_never().is_none());
             drop(waiting);
             assert_eq!(pending.as_mut().now_or_never(), Some(Ok(())));
         }
     }
+}
+
+#[test]
+fn native_wait_ignores_another_accounts_lease_hint_and_honors_future_start_time() {
+    use gateway_core::{
+        account::AccountSelectionPolicy,
+        concurrency::{
+            CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, ConcurrencyWaitQueue,
+            QueueRejection,
+        },
+    };
+    let mut ctx = context(RotationStrategy::Sticky);
+    ctx.policy = AccountSelectionPolicy::new(
+        RotationStrategy::Sticky,
+        std::num::NonZeroU32::MIN,
+        Duration::ZERO,
+    );
+    let mut account = candidate("acct_wait", 0, None);
+    account.signals.last_started_at = Some(ctx.now + Duration::from_secs(2));
+    let keys = [account.account.id().clone()];
+    let other = ProviderAccountId::new("acct_other").unwrap();
+    let hints = [(other, Instant::now())].into();
+    let queue = ConcurrencyWaitQueue::default();
+    let budget = ConcurrencyWaitBudget::default();
+    let mut wait = CapacityWait::new(
+        &queue,
+        ConcurrencyQueuePolicy {
+            max_waiting: 1,
+            timeout: Duration::from_millis(20),
+        },
+        None,
+        &budget,
+    );
+    assert_eq!(
+        futures::executor::block_on(AccountSelector.wait_for_capacity(
+            &mut wait,
+            &keys,
+            &[account],
+            &ctx,
+            &hints
+        )),
+        Err(QueueRejection::Timeout)
+    );
 }
 
 #[test]

@@ -73,6 +73,7 @@ pub(crate) struct MemoryAccount {
     pub(crate) quota: Mutex<Option<gateway_core::account::QuotaObservation>>,
     pub(crate) last_generation: Mutex<Option<SystemTime>>,
     pub(crate) last_started_at: Mutex<Option<SystemTime>>,
+    pub(crate) contend_on_next_lease: std::sync::atomic::AtomicBool,
 }
 
 impl MemoryPorts {
@@ -189,6 +190,7 @@ impl Fixture {
                         quota: Mutex::new(None),
                         last_generation: Mutex::new(None),
                         last_started_at: Mutex::new(None),
+                        contend_on_next_lease: Default::default(),
                     },
                 )
             })

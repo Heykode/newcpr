@@ -20,7 +20,10 @@ use gateway_core::{
     },
     routing::UpstreamModelId,
 };
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 pub(super) struct SelectedAccount {
     pub(super) account: ProviderAccount,
@@ -136,6 +139,7 @@ impl AntigravityProvider {
             let mut available = accounts.clone();
             available.retain(|candidate| waiting.can_try(candidate.account.id()));
             let mut retry_after: Option<Duration> = None;
+            let mut lease_rechecks = BTreeMap::new();
             while let Some(choice) = AccountSelector.select(&available, &selection) {
                 if ctx.required_account().is_none()
                     && affinity
@@ -230,6 +234,11 @@ impl AntigravityProvider {
                         if let Some(delay) = delay {
                             retry_after =
                                 Some(retry_after.map_or(delay, |current| current.min(delay)));
+                            if queue.max_waiting > 0
+                                && let Some(at) = Instant::now().checked_add(delay)
+                            {
+                                lease_rechecks.insert(account.id().clone(), at);
+                            }
                         }
                         let busy_id = account.id().clone();
                         available.retain(|candidate| candidate.account.id() != &busy_id);
@@ -257,7 +266,7 @@ impl AntigravityProvider {
             tokio::select! {
                 biased;
                 () = ctx.cancellation().cancelled() => return Err(unsent(Kind::Cancelled).into()),
-                result = AccountSelector.wait_for_capacity(&mut waiting, &keys, &accounts, &selection) => result?,
+                result = AccountSelector.wait_for_capacity(&mut waiting, &keys, &accounts, &selection, &lease_rechecks) => result?,
             }
         }
     }

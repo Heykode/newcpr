@@ -1021,10 +1021,15 @@ impl AccountSelector {
         keys: &[ProviderAccountId],
         candidates: &[AccountCandidate],
         context: &AccountSelectionContext,
+        lease_rechecks: &BTreeMap<ProviderAccountId, Instant>,
     ) -> Result<(), QueueRejection> {
         let config = context.policy.smart_scheduling();
         let queue_weight = config.weights()[5];
         let retry_after = |key: &ProviderAccountId| {
+            // 原子准入比选号快照更新，只使用本轮排队账号自己的重试时间。
+            if let Some(at) = lease_rechecks.get(key) {
+                return Some(at.saturating_duration_since(Instant::now()));
+            }
             candidates
                 .iter()
                 .find(|candidate| candidate.account.id() == key)
@@ -1033,12 +1038,8 @@ impl AccountSelector {
                         == Some(AccountSchedulingBlocker::RequestInterval)
                 })
                 .and_then(|candidate| candidate.signals.last_started_at)
-                .map(|last| {
-                    context
-                        .policy
-                        .request_interval()
-                        .saturating_sub(SystemTime::now().duration_since(last).unwrap_or_default())
-                })
+                .and_then(|last| last.checked_add(context.policy.request_interval()))
+                .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default())
         };
         if context.policy.strategy() != RotationStrategy::Smart || queue_weight == 0.0 {
             return waiting

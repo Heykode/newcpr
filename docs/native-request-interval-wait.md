@@ -18,12 +18,12 @@
 | 层/入口 | 本次处理 | 保留的边界 |
 | --- | --- | --- |
 | Core `AccountSelector::wait_candidates` | 将 RequestInterval 纳入候选 | 普通选择仍拒绝提前发送；停用、额度、冷却、权限、模型限制照常排除 |
-| Core `wait_for_capacity` / `CapacityWait` | 按选中队列账号的剩余间隔缩短队首重查 | 1ms 下限、100ms 上限；并发满仍 100ms；非队首晋升和 500ms 重查、排序、人数、共享截止不变 |
+| Core `wait_for_capacity` / `CapacityWait` | 队首优先采用本轮原子准入对该账号返回的重试时间，否则按该账号快照的间隔到期时间重查 | 1ms 下限、100ms 上限；其他账号的提示不会改变本队列。并发满且无提示时按 100ms 重查 |
 | Core `ProviderSessionAffinityState` | Preferred 临时分流保留主绑定 | Strict 仅间隔阻塞时仍可选其他 Ready 账号；并发满按既有严格等待；固定归属不放宽 |
 | AGY `provider/selection.rs` | 既有 GenAI/Chat 生成与 CountTokens 入口直接使用修复后的公共等待 | 取消、凭据终检、共享预算、队列失败换号复用原实现；未新增生产分支 |
 | xAI `credential/selector.rs` | 使用公共等待；取消即时打断等待；关闭队列时将合格但受阻账号归为容量不足 | 上游冷却仍独立分类，不等待、不伪造额度或健康状态 |
 | Store 调度租约 | 不改生产实现，测试真实 Redis 原子间隔和执行计数 | 等待不占执行并发；同账号跨竞争者仍由原子租约决定准入 |
-| Core Key 准入、OpenAI/Codex | 不改准入入口或 Provider 代码 | Key 的原等待方法仍使用默认 100ms；Codex 保留自己的 Redis 等待实现 |
+| Core Key 准入、OpenAI/Codex | 不改准入入口或 Provider 代码 | Key 使用独立的 100ms 等待逻辑；Codex 保留自己的 Redis 等待实现 |
 
 队满/超时继续映射为 429 `concurrency_queue_full` / `concurrency_queue_timeout`；关闭等待时
 容量不足仍为 503，保留各平台的容量错误提示。取消仍是 NotSent，不记录为上游失败。
@@ -51,3 +51,9 @@ Responses 到 AGY 的协议边界、Google 返回的真实 429 及上游账户�
 
 受影响四个 crate 的 `cargo clippy --all-targets -- -D warnings` 通过；格式化、差异空白检查
 及最终内容的隐私扫描通过。验证源码逐文件 SHA-256 与本地候选内容一致。
+
+复查时在远程验证主机复现了短预算下的误超时。选号快照看到账号空闲，另一个请求先取得
+租约，返回的 50ms 重试提示未传到队首，剩余 80ms 的请求等不到默认的 100ms 轮询。
+补正后，AGY 和 xAI 的竞争用例均通过。Core 用例核对了其他账号的提示不会影响本队，
+以及应用时钟落后时不会每毫秒重查。此次验证通过 Core 595 项、AGY 122 项、xAI 343 项、
+真实 Redis 租约 11 项，以及 Codex 凭据和严格亲和回归 103 项和 13 项。

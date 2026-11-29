@@ -654,6 +654,7 @@ async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
                     account_scope: None,
                     reserved_concurrency: 0,
                 };
+                let mut lease_rechecks = std::collections::BTreeMap::new();
                 if waiting.can_try(account.id())
                     && AccountSelector.select(&candidates, &ctx).is_some()
                 {
@@ -666,17 +667,26 @@ async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
                         ))
                         .await
                         .unwrap();
-                    if let CredentialBoundedLeaseAcquisition::Acquired(guard) = acquisition {
-                        // Redis grant timestamps are authoritative, not local completion timing.
-                        let started =
-                            guard.grant().unwrap().expires_at - chrono::Duration::seconds(60);
-                        return (guard, started);
+                    match acquisition {
+                        CredentialBoundedLeaseAcquisition::Acquired(guard) => {
+                            // Redis grant timestamps are authoritative, not local completion timing.
+                            let started =
+                                guard.grant().unwrap().expires_at - chrono::Duration::seconds(60);
+                            return (guard, started);
+                        }
+                        CredentialBoundedLeaseAcquisition::Busy {
+                            retry_after: Some(delay),
+                        } => {
+                            lease_rechecks
+                                .insert(account.id().clone(), std::time::Instant::now() + delay);
+                        }
+                        CredentialBoundedLeaseAcquisition::Busy { retry_after: None } => {}
                     }
                 }
                 let keys = AccountSelector.wait_candidates(&candidates, &ctx);
                 assert_eq!(keys, vec![account.id().clone()]);
                 AccountSelector
-                    .wait_for_capacity(&mut waiting, &keys, &candidates, &ctx)
+                    .wait_for_capacity(&mut waiting, &keys, &candidates, &ctx, &lease_rechecks)
                     .await
                     .unwrap();
             }

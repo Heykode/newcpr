@@ -226,6 +226,26 @@ async fn request_interval_waits_with_spare_capacity_and_serializes_five_requests
 }
 
 #[tokio::test]
+async fn request_interval_uses_the_lease_hint_after_a_stale_ready_snapshot() {
+    let fixture = Fixture::new("http://127.0.0.1:1");
+    let account = fixture.store.primary();
+    account
+        .contend_on_next_lease
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let stream = acquire_interval(
+        &fixture,
+        interval_policy(1, Duration::from_millis(80)),
+        CancellationToken::new(),
+        false,
+    )
+    .await
+    .expect("the 50 ms lease interval fits in the remaining wait budget");
+    assert_eq!(fixture.store.active_leases(), 1);
+    drop(stream);
+    assert_eq!(fixture.store.active_leases(), 0);
+}
+
+#[tokio::test]
 async fn request_interval_respects_opt_out_queue_full_cancel_timeout_and_releases_position() {
     let fixture = Fixture::new("http://127.0.0.1:1");
     let policy = interval_policy(1, Duration::from_secs(2));
