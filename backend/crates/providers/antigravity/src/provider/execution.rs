@@ -82,10 +82,11 @@ impl AntigravityProvider {
                 .get(self.kind.as_str())
                 .and_then(|models| models.get(model.as_str())),
         );
-        let operation = request.operation().clone();
+        let mut operation = request.operation().clone();
+        ctx.rewrite_generation_prompt(&mut operation);
         let (operation, translator, count_translator) =
             if matches!(operation, Operation::CountTokens(_)) {
-                let (operation, translator) = super::count::prepare(operation)?;
+                let (operation, translator) = super::count::prepare(operation, &ctx)?;
                 (operation, None, translator)
             } else {
                 let (operation, translator) =
@@ -116,6 +117,7 @@ impl AntigravityProvider {
         let body = operation
             .middleware_body()
             .map_err(|_| unsent(Kind::InvalidRequest))?;
+        let translated_chat = translator.is_some();
         let events = async_stream::try_stream! {
             if cancellation.is_cancelled() {
                 Err(unsent(Kind::Cancelled))?;
@@ -140,7 +142,7 @@ impl AntigravityProvider {
                         // 固定探测使用该账号实际授权的项目，包括尚无公开目录的停用账号
                         Project::Discover => resource.account_info(token).await?.project,
                     };
-                    resource.generate(&project, model.as_str(), token, &body, if search { crate::transport::GenerateMode::WebSearch } else { stream.into() }, &headers).await
+                    resource.generate(&project, model.as_str(), token, &body, if search { crate::transport::GenerateMode::WebSearch } else if translated_chat { crate::transport::GenerateMode::Chat { stream } } else { stream.into() }, &headers).await
                 } => response,
             };
             let response = match response {

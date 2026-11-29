@@ -147,10 +147,13 @@ function deriveThemeMap(
       : {}),
   }
   const primary = deriveThemePrimaryMap(seed, name, baseSurfaces.colorBgContainer)
-  const controlFills = fills ?? {
-    controlBg: withAlpha(baseSurfaces.colorFillSecondary, 0.375),
-    controlHoverBg: withAlpha(baseSurfaces.colorFillSecondary, 0.69),
-    controlActiveBg: withAlpha(baseSurfaces.colorFillSecondary, 0.90),
+  const controlFills = {
+    ...(fills ?? {
+      controlBg: withAlpha(baseSurfaces.colorFillSecondary, 0.375),
+      controlHoverBg: withAlpha(baseSurfaces.colorFillSecondary, 0.69),
+      controlActiveBg: withAlpha(baseSurfaces.colorFillSecondary, 0.90),
+    }),
+    controlItemBg: withAlpha(seedTokens.colorTextBase, 0.06),
   }
   const textBackgrounds = deriveThemeTextBackgrounds(baseSurfaces, fills, primary, controlFills)
   const surfaces = ensureThemeSurfaceContrast(baseSurfaces, textBackgrounds)
@@ -179,6 +182,8 @@ function deriveThemeMap(
     ), ...(colorId === 'qianxing'
       ? {
           inputBg: surfaces.colorBgContainer,
+          // 此主题以 inset shadow 绘制边框，避免同色内描边覆盖它。
+          inputEdgeColor: 'transparent',
           inputHoverBg: surfaces.colorBgContainer,
           inputActiveBg: surfaces.colorBgContainer,
           inputShadow: `inset 0 0 0 1px ${surfaces.colorBorder}`,

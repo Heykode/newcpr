@@ -21,6 +21,7 @@ use super::ClientApiKeySnapshot;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotRuntimeSettings {
+    pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
     pub pricing: gateway_core::metering::PricingOverrides,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
@@ -175,6 +176,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
             .with_request_profiles(data.settings.request_profiles)
             .with_pricing(data.settings.pricing)
             .with_codex_privacy_policy(data.settings.codex_privacy_policy)
+            .with_prompt_rewrite_rules(data.settings.prompt_rewrite_rules)
             .with_quota_reset_window_weights(data.settings.quota_reset_window_weights)
             .with_responses_max_decompressed_body_bytes(
                 data.settings.responses_max_decompressed_body_bytes,
@@ -351,6 +353,8 @@ async fn load_settings(
 ) -> StoreResult<(Revision, SnapshotRuntimeSettings)> {
     #[derive(sqlx::FromRow)]
     struct SettingsRow {
+        prompt_rewrite_rules_json:
+            sqlx::types::Json<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
         codex_privacy_policy_json:
             sqlx::types::Json<gateway_core::settings::privacy::CodexPrivacyPolicy>,
         pricing_overrides_json: sqlx::types::Json<gateway_core::metering::PricingOverrides>,
@@ -380,7 +384,7 @@ async fn load_settings(
         codex_quota_overdraft_probe_model: String,
     }
     let row = sqlx::query_as::<_, SettingsRow>(
-        "select codex_privacy_policy_json, pricing_overrides_json, pricing_synced_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles,
+        "select prompt_rewrite_rules_json, codex_privacy_policy_json, pricing_overrides_json, pricing_synced_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles,
                 openai_request_settings_json as openai_request_settings, openai_websocket_pool_json as openai_websocket_pool, config_revision, refresh_margin_seconds, refresh_concurrency,
                 max_concurrent_per_account, request_interval_ms, rotation_strategy, quota_reset_window_weights_json,
                 model_mappings_json, min_codex_desktop_version,
@@ -400,6 +404,7 @@ async fn load_settings(
     Ok((
         revision_from_i64(row.config_revision)?,
         SnapshotRuntimeSettings {
+            prompt_rewrite_rules: row.prompt_rewrite_rules_json.0,
             codex_privacy_policy: row.codex_privacy_policy_json.0,
             pricing: gateway_core::metering::merge_pricing(
                 row.pricing_synced_json.0,

@@ -176,16 +176,18 @@ export interface ThemeShadowMap {
 }
 
 /** 中性填充的派生中间值，不直接暴露为全局 CSS Token。 */
-export interface ThemeControlFills {
+export interface ThemeFillMap {
   controlBg: string
   controlHoverBg: string
   controlActiveBg: string
-}
-
-export interface ThemeFillMap extends ThemeControlFills {
   contentBg: string
   contentStripeBg: string
   contentHoverBg: string
+}
+
+/** 控件及其内部条目的透明填充，在实际宿主上合成后校验文字。 */
+export interface ThemeControlFills extends Pick<ThemeFillMap, 'controlBg' | 'controlHoverBg' | 'controlActiveBg'> {
+  controlItemBg: string
 }
 
 export interface ThemeComponentMap {
@@ -198,6 +200,7 @@ export interface ThemeComponentMap {
   inputHoverBg: string
   inputActiveBg: string
   inputErrorActiveBg: string
+  segmentedTrackBg: string
   buttonPrimaryColor: string
   buttonPrimaryBg: string
   buttonPrimaryHoverBg: string

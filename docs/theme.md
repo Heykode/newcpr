@@ -196,7 +196,8 @@ Token 直接覆盖时不会自动重算同组件的其他状态；需要保持�
 | 组件 | 代表 Token |
 | --- | --- |
 | Button | `--cp-button-primary-color / bg / hover-bg / active-bg` |
-| Input | `--cp-input-bg / hover-bg / active-bg / error-active-bg` 与对应 Shadow |
+| Input | `--cp-input-bg / hover-bg / active-bg / error-active-bg` 与对应 Shadow；`--cp-input-tag-bg` 用于内部标签 |
+| Segmented | `--cp-segmented-track-bg` 与选中块分别派生 |
 | Menu | `--cp-menu-item-selected-bg` |
 | Popover | `--cp-popover-header-bg`、`--cp-popover-shadow` |
 | Table | `--cp-table-row-bg / stripe-bg / hover-bg / selected-bg / height` |
@@ -440,3 +441,6 @@ git diff --check
 - [Colorful Tag 样式](https://github.com/ant-design/ant-design/blob/621b63dff5641cd96afa5bec26ca18a389961db3/components/tag/style/presetCmp.ts)
 - [Map 到 Alias](https://github.com/ant-design/ant-design/blob/621b63dff5641cd96afa5bec26ca18a389961db3/components/theme/util/alias.ts)
 - [`@ant-design/colors` 生成器](https://github.com/ant-design/ant-design-colors/blob/89b4a5b7e989b792610087abe855bf4a2fb1d322/src/generate.ts)
+
+输入标签使用文字基色 6% 透明度填充，在实际控件和面板宿主上合成后校验对比度。
+千行主题继续以 inset shadow 绘制输入边框，内描边为透明，避免覆盖边框。

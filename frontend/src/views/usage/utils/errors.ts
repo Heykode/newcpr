@@ -1,32 +1,42 @@
 import type { UsageListRecord } from '@/api'
 import { t } from '@/i18n'
 
+function codexErrorReason(code: string | null | undefined): string | undefined {
+  switch (code) {
+    case 'previous_response_not_found': return t('usage.error.continuationUnavailable')
+    case 'websocket_connection_limit_reached': return t('usage.error.connectionLimit')
+    case 'context_length_exceeded': return t('usage.error.contextTooLong')
+    case 'insufficient_quota': return t('accounts.fields.quotaExhausted')
+    case 'server_is_overloaded': return t('usage.error.upstreamCapacityUnavailable')
+  }
+}
+
 // 只解释已记录的事实，不根据错误文案推测关闭原因。
-export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'provider' | 'errorCode' | 'errorKind' | 'websocketCloseCode' | 'continuationUnavailableReason' | 'upstreamConnectionExitReason'>>): string | null {
-  if (record.websocketCloseCode != null) {
-    const reasons: Record<number, string> = { 1012: '上游服务重启', 1013: '上游繁忙', 1009: '消息体过大' }
-    return reasons[record.websocketCloseCode] ?? '上游关闭连接'
+export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMessage' | 'provider' | 'errorCode' | 'errorKind' | 'websocketCloseCode' | 'continuationUnavailableReason' | 'upstreamConnectionExitReason'>>): string | null {
+  const codexReason = record.provider === 'openai' ? codexErrorReason(record.errorCode) : undefined
+  if (!codexReason) {
+    const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)
+    if (reason)
+      return reason
+    if (record.errorKind === 'rate_limited' || record.errorCode === 'rate_limited')
+      return t('usage.error.requestLimited')
   }
   if (record.errorKind === 'process_interrupted')
-    return '服务进程中断'
+    return t('usage.error.processInterrupted')
   if (record.errorKind === 'continuation_recovery_required') {
     return record.continuationUnavailableReason === 'reused_connection_lost' && record.upstreamConnectionExitReason === 'max_age_expired'
-      ? '续接连接已到期，需要恢复上下文'
-      : '续接上下文不可用'
+      ? t('usage.error.continuationExpired')
+      : t('usage.error.continuationUnavailable')
   }
-  if (record.provider === 'openai') {
-    const reasons: Record<string, string> = {
-      previous_response_not_found: '续接上下文不可用',
-      websocket_connection_limit_reached: '连接达到上游使用上限',
-      context_length_exceeded: '上下文过长',
-      insufficient_quota: '上游额度不足',
-      rate_limit_exceeded: '上游限流',
-      server_is_overloaded: '上游服务过载',
-    }
-    if (record.errorCode && reasons[record.errorCode])
-      return reasons[record.errorCode]!
+  if (record.websocketCloseCode != null) {
+    const reasons: Record<number, string> = { 1012: t('usage.error.upstreamRestarted'), 1013: t('usage.error.upstreamBusy'), 1009: t('common.errors.payloadTooLarge') }
+    return reasons[record.websocketCloseCode] ?? codexReason ?? t('usage.error.upstreamConnectionClosed')
   }
-  return record.upstreamConnectionExitReason === 'upstream_close' ? '上游关闭连接' : null
+  if (codexReason)
+    return codexReason
+  if (record.upstreamConnectionExitReason === 'upstream_close' || record.upstreamConnectionExitReason === 'normal_close')
+    return t('usage.error.upstreamConnectionClosed')
+  return record.errorMessage || record.errorCode || record.errorKind || null
 }
 
 export function usageDisplayOutcome(outcome: string, errorCode: string | null | undefined, errorKind: string | null | undefined): string {
@@ -84,7 +94,7 @@ export function usageErrorReason(code: string | null | undefined): string | unde
     case 'no_available_provider': return t('usage.error.noAvailableProvider')
     case 'account_pool_quota_exhausted':
     case 'quota_exhausted': return t('accounts.fields.quotaExhausted')
-    case 'rate_limited':
+    case 'upstream_capacity_unavailable': return t('usage.error.upstreamCapacityUnavailable')
     case 'rate_limit_exceeded': return t('common.errors.rateLimited')
     case 'invalid_request': return t('common.errors.invalidParameters')
     case 'upstream_connection_closed': return t('usage.error.upstreamConnectionClosed')

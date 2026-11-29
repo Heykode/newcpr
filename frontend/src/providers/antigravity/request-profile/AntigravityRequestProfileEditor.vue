@@ -3,12 +3,9 @@ import type { ProfileOptions, ProfilePreview, ProfileSelection } from './profile
 import type { ProfileEditorProps } from '@/components/request-profile/useProfileEditor'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import BaseButton from '@/components/base/BaseButton.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
-import BaseTextarea from '@/components/base/BaseTextarea.vue'
-import HelpPopover from '@/components/HelpPopover.vue'
 import ProfileEditorFrame from '@/components/request-profile/ProfileEditorFrame.vue'
 import { useProfileEditor } from '@/components/request-profile/useProfileEditor'
 
@@ -66,15 +63,6 @@ function updateVersion(value: string) {
   if (effective.value)
     model.value = { ...effective.value, clientVersion: value.trim() || null }
 }
-
-const systemPrompt = computed({
-  get: () => effective.value?.systemPrompt ?? options.value?.defaultSystemPrompt ?? '',
-  set: (value: string) => updateSystemPrompt(value),
-})
-function updateSystemPrompt(value: string | null) {
-  if (effective.value)
-    model.value = { ...effective.value, systemPrompt: value }
-}
 </script>
 
 <template>
@@ -111,25 +99,5 @@ function updateSystemPrompt(value: string | null) {
         />
       </BaseFormItem>
     </div>
-    <BaseFormItem :label="t('settings.clientProfile.systemPrompt')">
-      <template #label-extra>
-        <HelpPopover
-          :label="t('settings.clientProfile.systemPrompt')"
-          :content="t('settings.clientProfile.systemPromptHint', { source: options?.systemPromptSource ?? '' })"
-        />
-      </template>
-      <div class="grid gap-2">
-        <BaseTextarea
-          v-model="systemPrompt"
-          :aria-label="t('settings.clientProfile.systemPrompt')"
-          :disabled="disabled || loading"
-          :rows="5"
-          resize="vertical"
-        />
-        <BaseButton variant="link" size="sm" class="justify-self-end" :disabled="disabled || loading || effective?.systemPrompt == null" @click="updateSystemPrompt(null)">
-          {{ t('settings.clientProfile.restoreSystemPrompt') }}
-        </BaseButton>
-      </div>
-    </BaseFormItem>
   </ProfileEditorFrame>
 </template>

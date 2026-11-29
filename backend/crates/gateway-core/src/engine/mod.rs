@@ -361,6 +361,7 @@ impl ContinuationAttempt {
 /// Provider 每次执行可见的 request-local context。
 #[derive(Debug, Clone)]
 pub struct RequestAttemptContext {
+    prompt_rewrite_rules: Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     pricing: Arc<crate::metering::PricingOverrides>,
     endpoint: String,
@@ -382,6 +383,15 @@ pub struct RequestAttemptContext {
 }
 
 impl RequestAttemptContext {
+    #[must_use]
+    pub fn with_prompt_rewrite_rules(
+        mut self,
+        rules: Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>>,
+    ) -> Self {
+        self.prompt_rewrite_rules = rules;
+        self
+    }
+
     #[must_use]
     pub fn with_privacy(
         mut self,
@@ -482,6 +492,7 @@ impl RequestAttemptContext {
     #[must_use]
     pub fn new(request_id: ModelRequestId, client_api_key_ref: ClientApiKeyId) -> Self {
         Self {
+            prompt_rewrite_rules: None,
             privacy: None,
             pricing: Arc::default(),
             endpoint: String::new(),
@@ -553,6 +564,47 @@ pub struct AttemptContext {
 }
 
 impl AttemptContext {
+    /// 在选号后定位原始正文；原生适配器仅把目标字段写入已编码正文，保留身份与亲和事实。
+    pub fn prompt_rewrite_edit(
+        &self,
+        protocol: &str,
+        body: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<gateway_protocol::prompt_rewrite::PromptEdit> {
+        let rules = self.request.prompt_rewrite_rules.as_ref()?;
+        gateway_protocol::prompt_rewrite::plan(protocol, body, |text| rules.replace_prefix(text))
+    }
+
+    /// 每次尝试从原请求独立改写；平台、模型与账号范围仍来自冻结路由计划。
+    pub fn rewrite_generation_prompt(&self, operation: &mut crate::operation::Operation) {
+        if let (crate::operation::Operation::Generate(request), Some(rules)) =
+            (operation, &self.request.prompt_rewrite_rules)
+        {
+            let payload = request.protocol_payload();
+            if let Some(edit) =
+                gateway_protocol::prompt_rewrite::plan(payload.protocol(), payload.body(), |text| {
+                    rules.replace_prefix(text)
+                })
+            {
+                request.apply_prompt_edit(edit);
+            }
+        }
+    }
+
+    /// 计数先解开原生封套，再在生成正文上应用同一份冻结规则。
+    pub fn rewrite_count_prompt(
+        &self,
+        protocol: &str,
+        body: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        if let Some(rules) = &self.request.prompt_rewrite_rules
+            && let Some(edit) = gateway_protocol::prompt_rewrite::plan(protocol, body, |text| {
+                rules.replace_prefix(text)
+            })
+        {
+            edit.apply(body);
+        }
+    }
+
     #[must_use]
     pub fn privacy(&self) -> Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>> {
         self.request.privacy.clone()

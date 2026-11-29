@@ -19,6 +19,10 @@ pub struct GrokResponsesRequest {
 }
 
 impl GrokResponsesRequest {
+    pub(crate) fn apply_prompt_edit(&mut self, edit: gateway_protocol::prompt_rewrite::PromptEdit) {
+        edit.apply(&mut self.body);
+    }
+
     #[must_use]
     pub const fn body(&self) -> &Map<String, Value> {
         &self.body

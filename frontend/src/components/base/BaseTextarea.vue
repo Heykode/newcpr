@@ -73,7 +73,8 @@ function resizeToContent() {
   const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom)
   const minHeight = (options.minRows ?? props.rows) * lineHeight + padding
   const maxHeight = (options.maxRows ?? Infinity) * lineHeight + padding
-  element.style.height = 'auto'
+  // 先折叠测量高度，避免原生 rows 的固有高度被计入内容高度。
+  element.style.height = '0px'
   element.style.height = `${Math.max(minHeight, Math.min(maxHeight, element.scrollHeight))}px`
 }
 watch([model, () => props.autosize, () => props.rows, componentSize], () => {

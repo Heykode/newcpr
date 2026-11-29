@@ -12,7 +12,6 @@ import type {
   ThemeShadowMap,
   ThemeSurfaceMap,
 } from '../types'
-import { FastColor } from '@ant-design/fast-color'
 import {
   compositeOnBackground,
   ensureContrast,
@@ -27,7 +26,7 @@ import {
   WHITE,
 } from '../core/constants'
 
-type SurfaceComponentMap = Omit<ThemeComponentMap, `button${string}` | `iconButton${string}` | `switchUnchecked${string}` | 'tableRowSelectedHoverBg' | 'inputBg' | 'inputEdgeColor' | 'inputTagBg' | 'inputHoverBg' | 'inputActiveBg'>
+type SurfaceComponentMap = Omit<ThemeComponentMap, `button${string}` | `iconButton${string}` | `switchUnchecked${string}` | 'tableRowSelectedHoverBg' | 'segmentedTrackBg' | 'inputBg' | 'inputEdgeColor' | 'inputTagBg' | 'inputHoverBg' | 'inputActiveBg'>
 
 const SHADOW_MAP_DERIVERS = {
   light: deriveLightShadowMap,
@@ -109,16 +108,14 @@ export function deriveThemeComponentMap(
   shadowStrength: number,
   preset: ThemePresetId,
   controlFills: ThemeControlFills,
-  inputBg = controlFills.controlBg,
+  inputBgOverride?: string,
 ): ThemeComponentMap {
   // 明暗模式共用组件合同，各自保留适合宿主表面的填充配方。
   const components = fills
     ? deriveLightComponentMap(surfaces, fills, primary, error, shadowStrength)
     : deriveDarkComponentMap(surfaces, primary, error, shadowStrength)
-  // 先把输入框的透明填充合成为实色，再仅降低明度，浮层中的标签不会因底层表面不同而变色。
+  const inputBg = inputBgOverride ?? controlFills.controlBg
   const inputOnContainer = compositeOnBackground(inputBg, surfaces.colorBgContainer)
-  const inputTone = new FastColor(inputOnContainer).toHsl()
-  const inputTagBg = new FastColor({ ...inputTone, l: Math.max(0, inputTone.l - (fills ? 0.04 : 0.02)) }).toHexString().toUpperCase()
   const buttonPrimaryBg = ensureContrast(primary.colorPrimary, primary.colorTextLightSolid, 4.5)
   const inputInteractionBg = fills ? surfaces.colorBgContainer : controlFills.controlHoverBg
   // 关闭态复用主题的中性轮廓色，与卡片区分但不额外加深。
@@ -136,7 +133,9 @@ export function deriveThemeComponentMap(
     inputEdgeColor: fills ? 'transparent' : inputOnContainer,
     inputHoverBg: inputInteractionBg,
     inputActiveBg: inputInteractionBg,
-    inputTagBg,
+    inputTagBg: controlFills.controlItemBg,
+    // 深色轨道与选中块以同一容器色为基底，放在页面上也能区分
+    segmentedTrackBg: inputBgOverride ?? fills?.controlBg ?? inputOnContainer,
     ...(preset === 'soft' ? deriveSoftSurfaceMap(surfaces, shadowStrength, fills === null) : {}),
     switchUncheckedBg,
     switchUncheckedColor: ensureContrast(surfaces.colorTextSecondary, switchUncheckedBg, 4.5),

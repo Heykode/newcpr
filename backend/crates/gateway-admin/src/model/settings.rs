@@ -248,6 +248,7 @@ pub type ProviderRequestProfileUpdates = std::collections::BTreeMap<
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
+    pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub request_profiles: ProviderRequestProfiles,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
     pub account_affinity: gateway_core::account::AccountAffinity,
@@ -297,6 +298,8 @@ impl RuntimeSettings {
 /// 原子替换运行设置的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaceRuntimeSettings {
+    pub prompt_rewrite_rules:
+        Option<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
     pub request_profile_updates: ProviderRequestProfileUpdates,
     pub codex_privacy_policy: Option<gateway_core::settings::privacy::CodexPrivacyPolicy>,
     pub expected_revision: Revision,

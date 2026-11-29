@@ -340,7 +340,18 @@
       "upstreamConnectionClosed": "Upstream connection closed",
       "queueTimeout": "Request queue wait timed out",
       "queueFull": "Request queue is full",
-      "websocketCloseCode": "WebSocket close code"
+      "websocketCloseCode": "WebSocket close code",
+      "requestLimited": "Request limited",
+      "upstreamCapacityUnavailable": "Upstream model is at capacity",
+      "lastEventType": "Last event",
+      "retryAfter": "Retry after",
+      "processInterrupted": "Service process interrupted",
+      "continuationExpired": "Continuation connection expired; context recovery required",
+      "continuationUnavailable": "Continuation context unavailable",
+      "upstreamRestarted": "Upstream service restarted",
+      "upstreamBusy": "Upstream busy",
+      "connectionLimit": "Upstream connection limit reached",
+      "contextTooLong": "Context too long"
     },
     "insights": {
       "useStatisticalObservations": "Use statistical observations"

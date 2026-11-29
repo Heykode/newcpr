@@ -749,7 +749,12 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
             ModelRequestId::new("req_chat").unwrap(),
             ClientApiKeyId::new("key_fixture").unwrap(),
         )
-        .with_request_profile(Some(profile.frozen().into()));
+         .with_request_profile(Some(profile.frozen().into()))
+        .with_prompt_rewrite_rules(if streaming {
+            gateway_core::settings::prompt_rewrite::CompiledPromptRewrite::new(
+                serde_json::from_value::<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>(json!([{"name":"Client rule","matchMode":"regex","pattern":"(?i)Preserve","replacement":"Apply"}])).unwrap().into(),
+            ).unwrap().for_provider(&gateway_core::routing::ProviderKind::new("antigravity").unwrap())
+        } else { None });
         let mut stream = fixture
             .provider
             .clone()
@@ -806,12 +811,8 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
         let body: serde_json::Value = serde_json::from_slice(&sent.last().unwrap().body).unwrap();
         assert!(body["request"].get("input").is_none());
         assert_eq!(
-            body["request"]["systemInstruction"]["parts"][0]["text"],
-            "Frozen AGY prompt"
-        );
-        assert_eq!(
-            body["request"]["systemInstruction"]["parts"][1]["text"],
-            "Preserve the caller's project rules."
+            body["request"]["systemInstruction"]["parts"],
+            json!([{"text": if streaming { "Apply the caller's project rules." } else { "Preserve the caller's project rules." }}])
         );
         assert_eq!(body["request"]["generationConfig"]["maxOutputTokens"], 100);
         assert_eq!(

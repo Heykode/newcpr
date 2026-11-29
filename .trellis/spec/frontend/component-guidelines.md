@@ -134,8 +134,7 @@ Questions to answer:
   材质不提供 customization，不改变配色、圆角、字号和尺寸；显式 customization 独立生效。
   无自定义时常规配置控件圆角为 8px、卡片 18px；QX 为 6px 控件和 10px 卡片，侧栏为 0。明暗模式一致，显式尺寸覆盖优先。
   持久化键 `codex-proxy-rs-theme` 不变，无 `themePreset` 的旧配置补 `default`。
-- 预设底色仅参与表面派生，不写回 seed；显式 `colorBgBase` 优先。输入标签底色从
-  输入背景合成为实色后派生，包含用户的 `--cp-input-bg` 覆盖。
+- 预设底色仅参与表面派生，不写回 seed；显式 `colorBgBase` 优先。输入标签使用文字基色 6% 透明度的 `controlItemBg`；在控件、容器及条纹宿主上合成后校验文字对比度。Segmented 使用独立 `segmentedTrackBg`，显式输入背景覆盖同步作用于轨道。
 - 本地 CSS Token 与直接覆盖键仍为 `--cp-*`。移植官方无前缀 Token 消费者时，
   同步调整过滤、预览和显示；派生变量列表不得因错误前缀变成空白。
 - `BaseSidebar` 是公共布局；`AppSidebar` 承担本地菜单与路由。

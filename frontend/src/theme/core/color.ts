@@ -150,7 +150,7 @@ export function scaleShadowAlpha(shadow: string, strength: number): string {
   })
 }
 
-function contrastRatio(first: string, second: string): number {
+export function contrastRatio(first: string, second: string): number {
   const firstLuminance = relativeLuminance(hexToRgb(first))
   const secondLuminance = relativeLuminance(hexToRgb(second))
   const lightest = Math.max(firstLuminance, secondLuminance)

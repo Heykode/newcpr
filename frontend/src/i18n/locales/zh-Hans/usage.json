@@ -340,7 +340,18 @@
       "upstreamConnectionClosed": "上游连接已关闭",
       "queueTimeout": "请求排队超时",
       "queueFull": "请求队列已满",
-      "websocketCloseCode": "WebSocket 关闭码"
+      "websocketCloseCode": "WebSocket 关闭码",
+      "requestLimited": "请求受限",
+      "upstreamCapacityUnavailable": "上游模型容量不足",
+      "lastEventType": "最后事件",
+      "retryAfter": "重试等待",
+      "processInterrupted": "服务进程中断",
+      "continuationExpired": "续接连接已到期，需要恢复上下文",
+      "continuationUnavailable": "续接上下文不可用",
+      "upstreamRestarted": "上游服务重启",
+      "upstreamBusy": "上游繁忙",
+      "connectionLimit": "连接达到上游使用上限",
+      "contextTooLong": "上下文过长"
     },
     "insights": {
       "useStatisticalObservations": "使用统计观测"

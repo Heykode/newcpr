@@ -45,8 +45,9 @@ test('preset surface colors do not rewrite seeds and explicit background still w
     const ordinary = createTheme({ name })
     const custom = createTheme({ name, customization: { tokenOverrides: { '--cp-input-bg': '#BADA5580' } } })
     assert.equal(custom.tokens['--cp-input-bg'], '#BADA5580')
-    assert.match(custom.tokens['--cp-input-tag-bg'], /^#[\dA-F]{6}$/u)
-    assert.notEqual(custom.tokens['--cp-input-tag-bg'], ordinary.tokens['--cp-input-tag-bg'])
+    assert.match(custom.tokens['--cp-input-tag-bg'], /^#[\dA-F]{8}$/u)
+    assert.equal(custom.tokens['--cp-input-tag-bg'], ordinary.tokens['--cp-input-tag-bg'])
+    assert.equal(custom.tokens['--cp-segmented-track-bg'], '#BADA5580')
   }
 })
 

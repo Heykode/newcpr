@@ -72,6 +72,7 @@ async fn settings_should_reject_invalid_margin_or_probe_concurrency_before_store
                     request_id: "request-settings".to_owned(),
                 },
                 ReplaceRuntimeSettings {
+                    prompt_rewrite_rules: None,
                     request_profile_updates: Default::default(),
                     openai_request_settings: Default::default(),
                     openai_websocket_pool: Default::default(),
@@ -157,6 +158,7 @@ async fn settings_should_reject_invalid_account_busy_wait_before_store_call() {
                         request_id: "request-account-busy-wait-settings".to_owned(),
                     },
                     ReplaceRuntimeSettings {
+                        prompt_rewrite_rules: None,
                         request_profile_updates: Default::default(),
                         openai_request_settings: Default::default(),
                         openai_websocket_pool: Default::default(),

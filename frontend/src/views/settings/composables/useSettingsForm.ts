@@ -1,6 +1,6 @@
 import type { ProtectionDraft } from '../components/error-protection/form'
 import type { rotationOptions } from '../constants'
-import type { CodexPrivacyPolicy, ProviderRequestProfiles } from '@/api'
+import type { CodexPrivacyPolicy, PromptRewriteRule, ProviderRequestProfiles } from '@/api'
 import type { AccountAffinity, RequestTuning } from '@/api/modules/settings'
 import { cloneDeep } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
@@ -63,6 +63,7 @@ export function useSettingsForm() {
   const mappings = ref<Array<{ requestedModel: string, upstreamModel: string }>>([])
   const savedProfiles = shallowRef<ProviderRequestProfiles>({})
   const form = reactive({
+    promptRewriteRules: [] as PromptRewriteRule[],
     codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] } as CodexPrivacyPolicy,
     providerRequestProfiles: {} as ProviderRequestProfiles,
     openaiRequestSettings: defaultOpenAiRequestSettings(),
@@ -141,6 +142,7 @@ export function useSettingsForm() {
   }
 
   function applySettings(data: Awaited<ReturnType<typeof getSettings>>) {
+    form.promptRewriteRules = cloneDeep(data.promptRewriteRules ?? [])
     configRevision.value = data.configRevision
     form.codexPrivacyPolicy = cloneDeep(data.codexPrivacyPolicy ?? { enabled: false, onError: 'skip_rule', rules: [] })
     form.providerRequestProfiles = cloneDeep(data.providerRequestProfiles ?? {})
@@ -356,6 +358,7 @@ export function useSettingsForm() {
     await saveAction.run(async () => {
       const result = await updateSettings({
         configRevision: configRevision.value,
+        promptRewriteRules: cloneDeep(form.promptRewriteRules),
         codexPrivacyPolicy: cloneDeep(form.codexPrivacyPolicy),
         providerRequestProfiles: requestProfileChanges(savedProfiles.value, form.providerRequestProfiles),
         responsesMaxDecompressedBodyBytes: form.responsesMaxDecompressedBodyBytes,

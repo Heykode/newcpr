@@ -9,6 +9,10 @@ pub mod openai;
 pub mod anthropic;
 /// Direct Chat conversion for each supported upstream protocol.
 pub mod chat_completions;
+
+/// 原生协议与 Chat 的系统指令定位及局部替换
+pub mod prompt_rewrite;
+
 /// Protocol-specific request facts.
 pub mod request;
 

@@ -141,9 +141,11 @@ impl SettingsStore for AdminSettingsStoreAdapter {
         let current = postgres::ControlPlaneRepository::load_control_plane(&self.control_plane)
             .await
             .map_err(|error| admin_store_error("runtime settings", error))?;
+        let has_prompt_rewrite_rules = command.prompt_rewrite_rules.is_some();
         let replacement = postgres::ControlPlaneReplacement {
             expected_revision: store_revision(command.expected_revision)?,
             settings: postgres::RuntimeSettingsUpdate {
+                prompt_rewrite_rules: command.prompt_rewrite_rules,
                 request_profile_updates: command.request_profile_updates,
                 codex_privacy_policy: command.codex_privacy_policy,
                 account_affinity: command.account_affinity,
@@ -222,7 +224,10 @@ impl SettingsStore for AdminSettingsStoreAdapter {
                     "min_codex_desktop_version".to_owned(),
                     "min_codex_cli_version".to_owned(),
                     "retention".to_owned(),
-                ],
+                ]
+                .into_iter()
+                .chain(has_prompt_rewrite_rules.then(|| "prompt_rewrite_rules_json".to_owned()))
+                .collect(),
             ),
         };
         let snapshot = postgres::ControlPlaneRepository::replace_control_plane(
@@ -315,6 +320,7 @@ pub(crate) fn admin_runtime_settings(
         })
         .collect::<AdminStoreResult<ModelMappings>>()?;
     Ok(AdminRuntimeSettings {
+        prompt_rewrite_rules: settings.prompt_rewrite_rules,
         request_profiles: settings.request_profiles,
         codex_privacy_policy: settings.codex_privacy_policy,
         openai_request_settings: settings.openai_request_settings,

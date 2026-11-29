@@ -1457,6 +1457,7 @@ pub(super) struct StaticSettingsStore;
 impl SettingsStore for StaticSettingsStore {
     async fn load_runtime_settings(&self) -> AdminStoreResult<RuntimeSettings> {
         Ok(RuntimeSettings {
+            prompt_rewrite_rules: Vec::new(),
             request_profiles: Default::default(),
             openai_request_settings: Default::default(),
             openai_websocket_pool: Default::default(),
