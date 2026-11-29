@@ -388,6 +388,7 @@ fn credential() -> ReloginCredential {
 
 pub(super) fn template_config() -> ReloginTemplateConfig {
     ReloginTemplateConfig {
+        platform_icon: None,
         credential_proxy_id: None,
         excel_recovery: None,
         model_access: None,
@@ -577,6 +578,7 @@ async fn relogin_template_mixed_batch_only_configures_new_accounts() {
     existing.enabled = false;
     let h = Harness::new(vec![existing]).await;
     let mut config = template_config();
+    config.platform_icon = Some("DeepSeek".into());
     config.model_access = Some(
         serde_json::from_value(serde_json::json!({
             "mode": "allowlist", "models": ["model-template"]

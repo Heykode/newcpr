@@ -66,6 +66,10 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
         .execute(&db.pool)
         .await
         .unwrap();
+    sqlx::query("update provider_accounts set platform_icon='Adobe' where id='acct_observe'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let identity: String = sqlx::query_scalar(
         "select to_jsonb(a)::text from provider_accounts a where id='acct_observe'",
     )

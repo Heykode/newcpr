@@ -202,7 +202,8 @@ export function resolveColumns<Row extends TableRow>(
   }
 
   let rightOffset = 0
-  for (const column of [...resolved].reverse()) {
+  for (let index = resolved.length - 1; index >= 0; index--) {
+    const column = resolved[index]
     if (column.sticky !== 'right')
       continue
     column.stickyOffset = rightOffset

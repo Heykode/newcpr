@@ -130,7 +130,7 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
     <p class="sr-only" role="status" aria-live="polite">
       {{ announcement }}
     </p>
-    <BaseTable :columns="columns" :rows="rules" size="sm" class="[&_tbody>tr>td:last-child]:pr-2!" :empty-text="t('settings.privacy.rules.noRulesYetAddOneOrStart')">
+    <BaseTable :columns="columns" :rows="rules" size="sm" :empty-text="t('settings.privacy.rules.noRulesYetAddOneOrStart')">
       <template #enabled="{ row }">
         <div class="flex items-center justify-center">
           <BaseSwitch :disabled="disabled" :model-value="row.enabled" :aria-label="t('settings.privacy.rules.enableRule', { name: row.name })" @update:model-value="emit('toggle', row, $event)" />

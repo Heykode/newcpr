@@ -89,6 +89,7 @@ pub struct UsageTurnStateSummaryView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListRecordView {
+    pub platform_icon: Option<String>,
     pub error_origin: &'static str,
     pub client_status_code: Option<u16>,
     pub upstream_status_code: Option<u16>,
@@ -413,6 +414,7 @@ pub struct DashboardCacheCardView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardAccountUsageView {
+    pub platform_icon: Option<String>,
     pub id: String,
     pub provider: String,
     pub authentication_kind: String,
@@ -790,6 +792,8 @@ pub struct UsageInsightsOverviewView {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticItemView {
+    pub providers: Vec<String>,
+    pub platform_icon: Option<String>,
     pub key: String,
     pub name: String,
     pub authentication_kind: Option<String>,

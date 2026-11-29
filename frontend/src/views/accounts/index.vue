@@ -314,6 +314,7 @@ const {
 
 const {
   showEditModal,
+  platformIcon: editingPlatformIcon,
   customName: editingCustomName,
   purchaseAmount: editingPurchaseAmount,
   purchaseCycleStart: editingPurchaseCycleStart,
@@ -744,6 +745,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
     <AccountEditModal
       v-model:purchase-amount="editingPurchaseAmount"
       v-model:purchase-cycle-start="editingPurchaseCycleStart"
+      v-model:platform-icon="editingPlatformIcon"
       v-model:custom-name="editingCustomName"
       v-model="showEditModal"
       v-model:enabled="schedulingEnabled"

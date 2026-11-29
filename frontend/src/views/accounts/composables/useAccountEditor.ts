@@ -23,6 +23,8 @@ export function useAccountEditor(options: {
 }) {
   const showEditModal = shallowRef(false)
   const editingAccountId = shallowRef<string | null>(null)
+  const platformIcon = shallowRef<string>()
+  let initialPlatformIcon: string | undefined
   const customName = shallowRef('')
   const purchaseAmount = shallowRef('')
   const purchaseCycleStart = shallowRef('')
@@ -89,6 +91,8 @@ export function useAccountEditor(options: {
     editingAccountId.value = account.id
     editingAccount.value = { ...account }
     credentialProxyId.value = account.credentialProxyId ?? null
+    platformIcon.value = account.platformIcon ?? undefined
+    initialPlatformIcon = platformIcon.value
     customName.value = account.customName ?? ''
     initialCustomName = customName.value
     schedulingEnabled.value = account.enabled
@@ -134,6 +138,8 @@ export function useAccountEditor(options: {
         weight: scheduling.values.weight,
         groupIds: [...new Set(selectedGroupIds.value)],
       }
+      if (platformIcon.value !== initialPlatformIcon)
+        payload.platformIcon = platformIcon.value ?? ''
       const name = normalizeAccountName(customName.value)
       if (JSON.stringify([purchaseAmount.value, purchaseCycleStart.value]) !== initialPurchase)
         payload.purchaseCost = purchaseCostPatch(purchaseAmount.value, purchaseCycleStart.value)
@@ -156,6 +162,8 @@ export function useAccountEditor(options: {
     purchaseAmount.value = ''
     purchaseCycleStart.value = ''
     initialPurchase = ''
+    platformIcon.value = undefined
+    initialPlatformIcon = undefined
     customName.value = ''
     initialCustomName = ''
     applyInitialEgress(undefined)
@@ -172,6 +180,7 @@ export function useAccountEditor(options: {
   return {
     purchaseAmount,
     purchaseCycleStart,
+    platformIcon,
     customName,
     showEditModal,
     editingAccount,

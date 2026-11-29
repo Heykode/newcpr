@@ -68,7 +68,7 @@ export function deriveThemeDimensionMap(
     controlHeightLg: `${controlHeight + controlHeightStep}px`,
     tableRowHeight: `${tableRowHeight}px`,
     tableRowHeightLg: `${tableRowHeight + seedTokens.sizeStep * 2}px`,
-    tableRowHeightSm: `${Math.max(32, tableRowHeight - 20)}px`,
+    tableRowHeightSm: `${Math.max(40, tableRowHeight - 20)}px`,
     borderRadiusSm: `${Math.max(0, borderRadius - radiusStep)}px`,
     borderRadius: `${borderRadius}px`,
     borderRadiusLg: `${borderRadius + seedTokens.sizeStep}px`,

@@ -700,6 +700,7 @@ impl DefaultReloginService {
             {
                 let settings =
                     settings.get_or_insert_with(|| crate::model::accounts::AccountImportSettings {
+                        platform_icon: None,
                         credential_proxy_id: None,
                         template_proxy_mode: None,
                         purchase_cost: None,

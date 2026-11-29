@@ -17,6 +17,8 @@ export function prefillAccountTemplate(form: AccountCreateForm, selected: Accoun
   const next = { ...form, importTemplate: template }
   if (config.credentialProxyId !== undefined)
     next.credentialProxyId = config.credentialProxyId
+  if (config.platformIcon !== undefined)
+    next.platformIcon = config.platformIcon
   next.enabled = config.enabled
   next.concurrencyLimit = config.concurrencyLimit == null ? '' : String(config.concurrencyLimit)
   next.weight = String(config.weight)

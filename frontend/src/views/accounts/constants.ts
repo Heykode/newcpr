@@ -183,10 +183,8 @@ export function derivedAccountStatus(row: AccountRow): AccountStatus {
 }
 
 export function visibleSummaryQuotaWindows(windows: AccountQuotaWindow[]) {
-  const known = [...windows]
-    .filter(window => window.group !== 'other')
-    .sort(compareQuotaWindows)
-  return known.length > 0 ? known : [...windows].sort(compareQuotaWindows)
+  const known = windows.filter(window => window.group !== 'other')
+  return known.length > 0 ? known.sort(compareQuotaWindows) : orderedPanelQuotaWindows(windows)
 }
 
 export function panelQuotaWindows(windows: AccountQuotaWindow[]) {

@@ -17,6 +17,7 @@ fn month_start() -> NaiveDate {
 
 fn patch(ids: &[&str], amount: Option<&str>, date: Option<NaiveDate>) -> BatchUpdateAccounts {
     BatchUpdateAccounts {
+        platform_icon: None,
         credential_proxy_id: None,
         quota_settings: Default::default(),
         auto_use_quota_credits: None,
@@ -53,6 +54,7 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
     };
     let repo = PgProviderAccountRepository::new(db.pool.clone());
     let mut settings = AccountImportSettings {
+        platform_icon: None,
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: Some(AccountPurchaseUpdate {
@@ -867,6 +869,7 @@ async fn google_purchase_import_uses_verified_subject_without_codex_workspace() 
     };
     let repo = PgProviderAccountRepository::new(db.pool.clone());
     let settings = AccountImportSettings {
+        platform_icon: None,
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: Some(AccountPurchaseUpdate {
@@ -1035,7 +1038,17 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
             .await
             .unwrap();
     let identity_before: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(p) from account_purchase_identities p where provider_kind='openai' order by id").fetch_all(&db.pool).await.unwrap();
-    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    // Verify the historical migration without applying unrelated later schemas.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 108)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    target.run(&db.pool).await.unwrap();
     assert_eq!(view(&db.pool, "acct_codex_existing").await, codex_before);
     let accounts_after: Vec<serde_json::Value> =
         sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")

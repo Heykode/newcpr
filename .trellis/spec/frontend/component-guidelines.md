@@ -204,3 +204,10 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Key 有效期用浏览器时区的 datetime-local 编辑到秒。未改有效期的更新省略 `validity`；只改一端时，另一端原样保留服务端的 RFC3339 值，避免丢失回拨小时或亚秒精度。按实际时间校验；两个边界同时清空才恢复长期，7/30 天从本地零点按日历日计算。状态、详情、表单及有效期错误提示使用当前语言。批量编辑仍只更新用户勾选的字段，不以默认 false 覆盖混合值。
 - 三平台配置共用 clientConfig 与 CC Switch helper；Codex 保留 auth.json 兼容载荷，Grok Build 为 Responses，Antigravity 为 GenAI。无独立用量服务时 usageEnabled 必须保持 false。
 - 代理目标默认只测试打开菜单的行，仅当该行属于多个勾选项时才显示可选的批测及数量。批测最多并发 2，取消必须中止排队且忽略迟到结果；409 要求重新读目标版本。保存与结果不能更新常规出口诊断。
+
+
+### Shared controls from UI v0.14.0
+
+`BaseModal.bodyScrollable` defaults to true; false gives the body a min-height-constrained flex column so inner scrollbars can retain fixed copy controls. Preserve modal focus, drag, exit cleanup and scroll-lock behavior. The icon picker uses the local Popover `trigger` slot, including its panel ID; upstream `reference` is not a local slot.
+
+Ignore composition Enter (including legacy keyCode 229) in Select, InputTag, ColorPicker and IconPicker. Color errors use per-instance IDs and only reference existing messages. Tooltip ancestor scroll closes both an open tooltip and a pending delayed open; unrelated panel scrolling must not close it. Keep table minimum rows at 40px, symmetric edge padding, correctly accumulated right sticky offsets and centered sort indicators.

@@ -364,3 +364,41 @@ async fn imported_plan_modes_and_time_are_explicit_and_typed() {
         );
     }
 }
+
+#[tokio::test]
+async fn relogin_icon_validation_covers_templates_enrollment_plans_and_push() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let settings = json!({"enabled":true,"weight":1,"concurrencyLimit":null,"groupIds":[],"platformIcon":"NotInCatalog"});
+    let form = json!({"settings":settings});
+    for (path, body) in [
+        ("enroll", json!({"text":"fixture","settings":settings})),
+        (
+            "enrollment-plan",
+            json!({"id":"entry","revision":1,"mode":"draft","newAccount":form}),
+        ),
+        (
+            "import/plans",
+            json!({"revisions":{"entry":1},"mode":"draft","newAccount":form}),
+        ),
+        (
+            "push",
+            json!({"ids":["entry"],"revisions":{"entry":1},"newAccount":form}),
+        ),
+        (
+            "templates/save",
+            json!({"config":{"name":"Fixture","enabled":true,"weight":1,"groupIds":[],"platformIcon":"NotInCatalog"}}),
+        ),
+    ] {
+        let (status, body) = request(
+            &fixture,
+            &format!("/api/admin/relogin/{path}"),
+            Some(body),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["message"], "platformIcon 字段不合法");
+    }
+}

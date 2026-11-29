@@ -140,6 +140,7 @@ export interface DashboardAccountRequestBucket {
 }
 
 export interface DashboardAccountUsage {
+  platformIcon?: string | null
   id: string
   provider: string
   authenticationKind: string

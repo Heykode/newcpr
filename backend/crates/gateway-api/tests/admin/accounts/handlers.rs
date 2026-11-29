@@ -163,6 +163,67 @@ async fn native_catalog_requires_admin_and_only_a_selected_account_query() {
 }
 
 #[tokio::test]
+async fn account_icon_requires_a_known_preset_before_mutation() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for (name, expected) in [
+        ("DeepSeek", StatusCode::SERVICE_UNAVAILABLE),
+        ("", StatusCode::SERVICE_UNAVAILABLE),
+        ("Unlisted", StatusCode::BAD_REQUEST),
+        ("https://example.invalid/logo.svg", StatusCode::BAD_REQUEST),
+    ] {
+        let settings = serde_json::json!({
+            "platformIcon": name, "enabled": true,
+            "concurrencyLimit": null, "weight": 1, "groupIds": []
+        });
+        for (route, payload) in [
+            (
+                "update",
+                serde_json::json!({
+                    "accountId": "acct_api", "platformIcon": name, "enabled": true,
+                    "concurrencyLimit": null, "weight": 1, "groupIds": []
+                }),
+            ),
+            (
+                "import",
+                serde_json::json!({"provider": "openai", "data": {}, "settings": settings}),
+            ),
+            (
+                "oauth/complete",
+                serde_json::json!({
+                    "provider": "xai", "flowId": "flow-test", "callbackUrl": "code", "settings": settings
+                }),
+            ),
+        ] {
+            let request = Request::post(format!("/api/admin/accounts/{route}"))
+                .header("x-request-id", "req_account_icon")
+                .header(header::COOKIE, "cpr_admin_session=valid-session")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap();
+            let response = admin::router::<AdminTestState>()
+                .with_state(fixture.state())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if expected == StatusCode::BAD_REQUEST {
+                assert_eq!(status, expected, "{route}: {name}");
+                assert_eq!(body["message"], "platformIcon 字段不合法");
+            } else if route == "update" {
+                assert_eq!(status, expected, "{route}: {name}");
+            } else {
+                // 夹具 Provider 未实现导入和授权，合法图标应通过校验并到达 Provider
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{route}: {name}: {body}");
+                assert_eq!(body["message"], "该服务商不支持此操作");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn personal_info_requires_admin_and_a_valid_account_query() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -241,5 +302,62 @@ async fn quota_forecast_requires_admin_and_valid_account_query() {
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(value["data"].is_null());
         assert!(value["message"].is_string());
+    }
+}
+
+#[derive(Clone)]
+struct MissingIconCatalogState(gateway_admin::AdminServices);
+
+impl super::super::AdminSessionState for MissingIconCatalogState {
+    fn admin_services(&self) -> &gateway_admin::AdminServices {
+        &self.0
+    }
+}
+
+#[tokio::test]
+async fn unavailable_icon_catalog_rejects_overrides_but_allows_default_imports() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for icon in [
+        None,
+        Some(serde_json::Value::Null),
+        Some(serde_json::json!("")),
+        Some(serde_json::json!("DeepSeek")),
+    ] {
+        let mut settings =
+            serde_json::json!({"enabled":true,"concurrencyLimit":null,"weight":1,"groupIds":[]});
+        if let Some(icon) = &icon {
+            settings["platformIcon"] = icon.clone();
+        }
+        let request = Request::post("/api/admin/accounts/import")
+            .header("x-request-id", "icon-catalog-unavailable")
+            .header(header::COOKIE, "cpr_admin_session=valid-session")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({"provider":"openai","data":{},"settings":settings}).to_string(),
+            ))
+            .unwrap();
+        let response = admin::router::<MissingIconCatalogState>()
+            .with_state(MissingIconCatalogState(fixture.services.clone()))
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        if icon
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body["message"], "该服务商不支持此操作",
+                "default imports still reach the provider"
+            );
+        }
     }
 }

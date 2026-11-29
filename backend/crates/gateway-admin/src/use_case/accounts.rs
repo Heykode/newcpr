@@ -703,6 +703,7 @@ impl DefaultAccountsService {
         }
         let default_concurrency = self.default_concurrency_limit().await?;
         Ok(AccountDirectoryItem {
+            platform_icon: stored.platform_icon,
             capabilities: provider
                 .account_capabilities(account_id, &stored.account.authentication_kind),
             error_protection: protections.remove(account_id.as_str()).map(Into::into),
@@ -913,6 +914,7 @@ impl AccountsService for DefaultAccountsService {
                     })
                     .unwrap_or_default();
                 AccountDirectoryItem {
+                    platform_icon: item.platform_icon,
                     capabilities,
                     error_protection: protections.remove(&item.account.id).map(Into::into),
                     codex_quota_overdraft: overdraft,
@@ -1104,6 +1106,7 @@ impl AccountsService for DefaultAccountsService {
             self.accounts
                 .batch_update_accounts(
                     BatchUpdateAccounts {
+                        platform_icon: None,
                         credential_proxy_id: None,
                         quota_settings: None,
                         auto_use_quota_credits: None,

@@ -264,6 +264,7 @@ test('first-step template prefill copies present settings and later edits win', 
     revision: 3,
     config: {
       name: 'Not an account name',
+      platformIcon: 'DeepSeek',
       enabled: false,
       concurrencyLimit: 4,
       weight: 8,
@@ -284,6 +285,7 @@ test('first-step template prefill copies present settings and later edits win', 
   assert.equal(form.step, 'settings')
   assert.equal(form.customName, 'Keep name')
   assert.equal(form.purchaseAmount, '12')
+  assert.equal(form.platformIcon, 'DeepSeek')
   assert.equal(form.enabled, false)
   assert.equal(form.concurrencyLimit, '4')
   assert.equal(form.weight, '8')
@@ -299,6 +301,9 @@ test('first-step template prefill copies present settings and later edits win', 
   assert.equal(settings.weight, 17)
   assert.equal(settings.concurrencyLimit, 6)
   assert.equal(accountCreateEgress(form, true).outboundProxyId, 'manual-proxy')
+  assert.equal(settings.platformIcon, 'DeepSeek')
+  form.platformIcon = undefined
+  assert.equal('platformIcon' in accountImportSettings(form), false)
   const cleared = prefillAccountTemplate(form, null)
   assert.equal(cleared.importTemplate, null)
   assert.equal(cleared.weight, '17')

@@ -18,7 +18,8 @@ const props = defineProps<{
 }>()
 
 const now = useUiClock()
-const showLabel = computed(() => props.label !== t('accounts.quota.general'))
+const showLabel = computed(() => props.label !== t('accounts.quota.general')
+  && props.label !== t('accounts.quota.groups.geminiModels'))
 const windowItems = computed(() => props.windows.map(window => ({
   key: window.key,
   code: quotaWindowCode(window.windowSeconds, window.role),

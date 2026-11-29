@@ -43,6 +43,7 @@ fn read_owned_settings<'de, D: serde::Deserializer<'de>>(
 pub(super) async fn snapshot(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account: &str,
+    owns_icon: bool,
 ) -> AdminStoreResult<Value> {
     // Explicit allowlist: never retain provider tokens, quota observations or leases.
     sqlx::query_scalar(
@@ -51,7 +52,8 @@ pub(super) async fn snapshot(
             'turn_state_injection_enabled',a.turn_state_injection_enabled,
             'request_proxy_source',a.request_proxy_source,
             'model_access_json',a.model_access_json,
-            'outbound_proxy_id',a.outbound_proxy_id,'outbound_proxy_url',a.outbound_proxy_url),
+            'outbound_proxy_id',a.outbound_proxy_id,'outbound_proxy_url',a.outbound_proxy_url)
+            || case when $2 then jsonb_build_object('platform_icon',a.platform_icon) else '{}'::jsonb end,
          'groups',(select coalesce(jsonb_agg(jsonb_build_object('id',g.account_group_id,
             'created_at',g.created_at) order by g.account_group_id),'[]')
             from account_group_accounts g where g.provider_account_id=a.id),
@@ -59,9 +61,15 @@ pub(super) async fn snapshot(
          from provider_accounts a where a.id=$1",
     )
     .bind(account)
+    .bind(owns_icon)
     .fetch_one(&mut **tx)
     .await
     .map_err(unavailable)
+}
+
+// Omitted fields (including pre-icon snapshots) are outside this owner's restore scope.
+fn owns_icon(snapshot: &Value) -> bool {
+    snapshot["account"].get("platform_icon").is_some()
 }
 
 pub(super) async fn record(
@@ -70,8 +78,8 @@ pub(super) async fn record(
     before: Value,
 ) -> AdminStoreResult<()> {
     let owner = Ownership {
+        after: snapshot(tx, &claim.rule.config.account_id, owns_icon(&before)).await?,
         before,
-        after: snapshot(tx, &claim.rule.config.account_id).await?,
         scope: action_scope(tx, &claim.rule.config.account_id).await?,
         identity: claim.account_identity.clone(),
         model: claim.rule.config.model.clone(),
@@ -110,7 +118,8 @@ pub(super) async fn apply(
     if owner.scope != claim.action_scope
         || owner.identity != claim.account_identity
         || owner.model != claim.rule.config.model
-        || owner.after != snapshot(tx, &claim.rule.config.account_id).await?
+        || owner.after
+            != snapshot(tx, &claim.rule.config.account_id, owns_icon(&owner.after)).await?
     {
         release(tx, &claim.rule.id).await?;
         return Ok(Some("template_recovery_released"));
@@ -207,6 +216,7 @@ async fn restore(
         "update provider_accounts a set enabled=b.enabled,concurrency_limit=b.concurrency_limit,
          weight=b.weight,turn_state_injection_enabled=b.turn_state_injection_enabled,
          request_proxy_source=b.request_proxy_source,model_access_json=b.model_access_json,
+         platform_icon=case when ($2->'account') ? 'platform_icon' then b.platform_icon else a.platform_icon end,
          outbound_proxy_id=b.outbound_proxy_id,outbound_proxy_url=b.outbound_proxy_url,
          updated_at=greatest(now(),a.updated_at)
          from jsonb_populate_record(null::provider_accounts,$2->'account') b where a.id=$1",
@@ -270,7 +280,7 @@ pub(crate) async fn capture_edit_owners(
         let value: Value = row.try_get("owner").map_err(unavailable)?;
         let owner: Ownership = serde_json::from_value(value).map_err(unavailable)?;
         if owner.scope == action_scope(tx, &account).await?
-            && owner.after == snapshot(tx, &account).await?
+            && owner.after == snapshot(tx, &account, owns_icon(&owner.after)).await?
         {
             owners.push((
                 row.try_get("id").map_err(unavailable)?,
@@ -289,7 +299,7 @@ pub(crate) async fn preserve_edit_owners(
     owners: Vec<(String, String, Value)>,
 ) -> AdminStoreResult<()> {
     for (rule, account, before) in owners {
-        if before == snapshot(tx, &account).await? {
+        if before == snapshot(tx, &account, owns_icon(&before)).await? {
             let scope = action_scope(tx, &account).await?;
             sqlx::query(
                 "update quality_rules set recovery=jsonb_set(recovery,

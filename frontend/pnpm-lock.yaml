@@ -26,6 +26,9 @@ importers:
       '@fontsource-variable/jetbrains-mono':
         specifier: ^5.3.0
         version: 5.3.0
+      '@lobehub/icons-vue':
+        specifier: 1.2.0
+        version: 1.2.0(vue@3.5.46(typescript@6.0.3))
       '@lucide/vue':
         specifier: ^1.77.0
         version: 1.78.0(vue@3.5.46(typescript@6.0.3))
@@ -437,6 +440,11 @@ packages:
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
+
+  '@lobehub/icons-vue@1.2.0':
+    resolution: {integrity: sha512-ke6VQK3awjrPlQlf6Ko5SHRjCWYBv70pycwrbV/iNAUg3kfK6NyvmooulDY0PkItbg6W7iqiRjGCwwb0vMfdXQ==}
+    peerDependencies:
+      vue: ^3.5.0
 
   '@lucide/vue@1.78.0':
     resolution: {integrity: sha512-yIh9Fv8cuPRuUmo6fTBlhWfUdl8v9IEnV9Fge29d79WEpbWOMu5XfcwAveLfjFe47HfAfNcJF10sXAzwaZfWRg==}
@@ -2922,6 +2930,11 @@ snapshots:
       keyv: 5.6.0
 
   '@keyv/serialize@1.1.1': {}
+
+  '@lobehub/icons-vue@1.2.0(vue@3.5.46(typescript@6.0.3))':
+    dependencies:
+      es-toolkit: 1.53.2
+      vue: 3.5.46(typescript@6.0.3)
 
   '@lucide/vue@1.78.0(vue@3.5.46(typescript@6.0.3))':
     dependencies:

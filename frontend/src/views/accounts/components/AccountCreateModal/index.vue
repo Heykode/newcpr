@@ -140,7 +140,7 @@ async function importExample() {
             size="sm"
           />
           <ProviderIconGroup
-            :provider="account.provider"
+            :platform-icon="account.platformIcon" :provider="account.provider"
             :authentication-kind="account.authenticationKind"
           />
           <BaseIconButton

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
-import { Apple, Copy, Monitor } from '@lucide/vue'
+import { Copy } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
@@ -29,7 +29,6 @@ const emit = defineEmits<{
 
 const open = defineModel<boolean>({ default: false })
 
-const activePlatform = shallowRef('unix')
 const provider = shallowRef<BuiltinProvider>('openai')
 const clientOptions = Object.entries(clientPresets).map(([value, preset]) => ({ value, label: preset.label }))
 function chooseClient(value: string) {
@@ -38,17 +37,11 @@ function chooseClient(value: string) {
 }
 const websocketEnabled = shallowRef(CODEX_WEBSOCKET_ENABLED_BY_DEFAULT)
 
-const platformOptions = [
-  { label: 'macOS / Linux', value: 'unix', icon: Apple },
-  { label: 'Windows', value: 'windows', icon: Monitor },
-]
-
 const keyValue = computed(() => props.apiKey?.key ?? '')
 const visibleFiles = computed(() => buildClientConfig({
   provider: provider.value,
   root: props.apiBaseUrl.replace(/\/v1\/?$/, ''),
   apiKey: keyValue.value,
-  windows: activePlatform.value === 'windows',
   websocketEnabled: websocketEnabled.value,
 }))
 </script>
@@ -59,11 +52,11 @@ const visibleFiles = computed(() => buildClientConfig({
     :title="t('keys.configuration.title')"
     :description="`将下方内容保存或合并到对应文件，保存后重新启动 ${clientPresets[provider].label}`"
     size="lg"
+    :body-scrollable="false"
   >
-    <div class="flex flex-col gap-5">
+    <div class="flex min-h-0 flex-col gap-3">
       <BaseSegmented :model-value="provider" label="客户端" :options="clientOptions" @update:model-value="chooseClient" />
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <BaseSegmented v-model="activePlatform" :label="t('keys.configuration.platform')" :options="platformOptions" />
         <BaseSwitch
           v-if="provider === 'openai'"
           v-model="websocketEnabled"
@@ -79,13 +72,13 @@ const visibleFiles = computed(() => buildClientConfig({
         配置含密钥，请勿分享，覆盖前请备份。
       </p>
 
-      <div class="flex flex-col gap-3">
+      <div class="flex min-h-0 flex-col gap-3">
         <section
           v-for="file in visibleFiles"
           :key="file.path"
-          class="overflow-hidden rounded-cp-card bg-cp-fill-quaternary shadow-cp-tertiary"
+          class="flex min-h-0 flex-col overflow-hidden rounded-cp-card bg-cp-fill-quaternary shadow-cp-tertiary"
         >
-          <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div class="flex shrink-0 items-center justify-between gap-3 px-4 py-2.5">
             <span
               class="min-w-0 truncate font-mono text-cp-sm font-emphasis text-cp-text-secondary"
             >
@@ -102,7 +95,7 @@ const visibleFiles = computed(() => buildClientConfig({
           </div>
           <BaseScrollbar
 
-            max-height="360px"
+            max-height="min(45dvh, 24rem)" class="flex min-h-0 flex-col"
           >
             <div class="mx-3 mb-3 rounded-cp bg-cp-bg-container px-3.5 py-3 shadow-cp-tertiary">
               <pre

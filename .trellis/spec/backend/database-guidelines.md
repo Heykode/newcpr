@@ -254,3 +254,12 @@ Wrong: All count = delivered successes + failed/running outcomes; this loses oth
 successful records intentionally visible in NewCPR's All page.
 Correct: delivered-success analytics counts plus the exact source predicate complement
 in one snapshot. Keep detailed source filtering identical for count and record queries.
+
+
+### Storage efficiency and account icon ownership
+
+`request_analytics_facts.source_version` is removed by migration 0111. The durable pending queue still owns `change_version`; acknowledge only the version projected from the source snapshot. Backfill must not consume a sequence for a discarded fact field. Keep late-update, deletion, rebuild and backup regressions.
+
+`provider_accounts.platform_icon` is optional display metadata. Omission/null preserves it, an empty string clears it, and credential refresh/rotation cannot overwrite it. Write it inside the existing account transaction. Join it by account ID for management reads; never use email as identity or add inference-path reads. Historical plan/auth snapshots remain historical.
+
+Diagnostic `MetricState.providers` is a temporary sorted set skipped by serialization. Collect it consistently from facts, hourly aggregate dimensions, and account/key contributions without changing persisted metric JSON.

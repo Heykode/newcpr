@@ -16,7 +16,6 @@ export function fitFloatingPanel(
   // 将翻转和边界修正保留为锚点偏移；锚点卸载时沿用最后一次测量的位置。
   const style: CSSProperties = {
     positionAnchor: supportsAnchorPosition ? anchorName : undefined,
-    positionVisibility: supportsAnchorPosition ? 'anchors-visible' : undefined,
     left: supportsAnchorPosition ? `calc(anchor(left, ${anchor.left}px) + ${left - anchor.left}px)` : `${left}px`,
     top: supportsAnchorPosition ? `calc(anchor(top, ${anchor.top}px) + ${top - anchor.top}px)` : `${top}px`,
     maxWidth: `calc(100vw - ${viewportPadding * 2}px)`,

@@ -18,6 +18,7 @@ const props = withDefaults(
     description?: string
     size?: ModalSize
     tone?: ModalTone
+    bodyScrollable?: boolean
     dismissible?: boolean
     draggable?: boolean
     role?: 'dialog' | 'alertdialog'
@@ -26,6 +27,7 @@ const props = withDefaults(
     description: undefined,
     size: 'md',
     tone: 'neutral',
+    bodyScrollable: true,
     dismissible: true,
     draggable: true,
     role: 'dialog',
@@ -278,14 +280,18 @@ onBeforeUnmount(() => {
               <X :size="16" />
             </BaseIconButton>
           </header>
-          <div v-if="$slots.default" class="min-h-0 overflow-hidden px-3.25 py-3.25 sm:px-5.25 sm:py-5.25">
+          <div v-if="$slots.default" class="min-h-0 overflow-hidden px-3.25 py-3.25 sm:px-5.25 sm:py-5.25" :class="!bodyScrollable && 'flex flex-col'">
             <BaseScrollbar
+              v-if="bodyScrollable"
               class="h-full -mr-2 pr-2 sm:-mr-3 sm:pr-3"
             >
               <div class="p-0.75">
                 <slot />
               </div>
             </BaseScrollbar>
+            <div v-else class="flex min-h-0 flex-col p-0.75">
+              <slot />
+            </div>
           </div>
           <footer
             v-if="$slots.footer"

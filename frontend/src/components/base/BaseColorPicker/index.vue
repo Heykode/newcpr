@@ -6,10 +6,11 @@ import { computed, shallowRef, useAttrs, useTemplateRef, watch } from 'vue'
 import { t } from '@/i18n'
 import { normalizeHexColor } from '@/utils/color'
 import BaseButton from '../BaseButton.vue'
-
 import { useFormField } from '../BaseForm/composables/useFormField'
+
 import BaseInput from '../BaseInput.vue'
 import BasePopover from '../BasePopover.vue'
+import { isComposingKey } from '../controls/keyboard'
 import { useComponentSize } from '../controls/size'
 import { formatRgbaColor, hexToHsva, hsvaToHex, normalizePickerHexColor, parseRgbaColor, rgbaToHexColor } from './color'
 
@@ -35,6 +36,7 @@ const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<string>({ required: true })
 const { controlId, invalid, describedBy, ariaRequired, validate } = useFormField(useAttrs(), () => props.validateEvent)
+const inputErrorId = computed(() => `${controlId.value}-input-error`)
 watch(model, () => void validate('change'))
 const open = shallowRef(false)
 const hue = shallowRef(0)
@@ -258,6 +260,13 @@ function presetCheckClass(value: string) {
   return brightness > 160 ? 'text-[#0f172a]' : 'text-white'
 }
 
+function onInputEnter(event: KeyboardEvent) {
+  if (isComposingKey(event))
+    return
+  event.preventDefault()
+  confirm()
+}
+
 function confirm() {
   updateFromInput()
   const normalized = normalizedInputColor()
@@ -404,13 +413,13 @@ function normalizedInputColor() {
             autocomplete="off"
             :disabled="props.disabled"
             :aria-invalid="Boolean(inputError) || undefined"
-            aria-describedby="color-input-error"
+            :aria-describedby="inputError ? inputErrorId : undefined"
             @change="updateFromInput"
-            @keydown.enter="confirm"
+            @keydown.enter="onInputEnter"
           />
           <p
             v-if="inputError"
-            id="color-input-error"
+            :id="inputErrorId"
             class="mt-1.5 mb-0 text-xs font-emphasis text-cp-error-text"
             aria-live="polite"
           >

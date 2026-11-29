@@ -165,6 +165,7 @@ pub fn initialize_with_timezone(
     let request_id_header = HeaderName::from_str(&config.request_id_header)
         .map_err(|_| ApiError::Config(ApiConfigError::InvalidRequestIdHeader))?;
     let state = ApiState {
+        platform_icon_catalog: Arc::new(config.asset_directory.join("platform-icons.json")),
         admin,
         openai: OpenAiService::new(execution.clone(), lifecycle),
         health: HealthStatus::new(probes, worker_health),
@@ -262,6 +263,7 @@ pub enum ApiError {
 
 #[derive(Clone)]
 pub(crate) struct ApiState {
+    platform_icon_catalog: Arc<PathBuf>,
     admin: AdminServices,
     openai: OpenAiService,
     health: HealthStatus,
@@ -281,6 +283,11 @@ impl ApiState {
 }
 
 impl admin::AdminSessionState for ApiState {
+    async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
+        let bytes = tokio::fs::read(self.platform_icon_catalog.as_ref()).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
     fn admin_services(&self) -> &AdminServices {
         &self.admin
     }

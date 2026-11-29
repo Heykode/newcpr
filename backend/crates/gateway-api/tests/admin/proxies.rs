@@ -173,6 +173,7 @@ impl ProxyStore for MemoryProxies {
         }
         Ok(ProxyAccountPage {
             items: vec![ProxyAccountRef {
+                platform_icon: None,
                 id: "acct_linked".to_owned(),
                 name: "工作账号".to_owned(),
                 email: Some("work@example.invalid".to_owned()),
@@ -527,7 +528,7 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
         linked["data"]["items"],
         json!([{
             "id":"acct_linked", "name":"工作账号", "email":"work@example.invalid",
-            "provider":"openai", "enabled":true, "authenticationKind":"oauth",
+            "provider":"openai", "platformIcon":null, "enabled":true, "authenticationKind":"oauth",
             "planType":"plus", "planTypeDisplay":"Plus", "groups":[]
         }])
     );

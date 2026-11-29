@@ -9,6 +9,12 @@ export default {
     empty: 'No data',
     value: 'Value',
   },
+  iconPicker: {
+    label: 'Icon',
+    placeholder: 'Select an icon',
+    search: 'Search icons',
+    clear: 'Clear icon',
+  },
   select: {
     placeholder: 'Select',
     empty: 'No options',

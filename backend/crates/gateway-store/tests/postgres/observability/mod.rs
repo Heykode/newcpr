@@ -2523,10 +2523,7 @@ async fn observability_queries_preserve_request_account_cost_and_diagnostic_fact
     assert_eq!(diagnostics[0].failure_count, 1);
     assert_eq!(diagnostics[0].retry_count, 1);
     assert_eq!(diagnostics[0].retried_request_count, 1);
-    assert_eq!(
-        diagnostics[0].account_provider_kind.as_deref(),
-        Some("openai")
-    );
+    assert_eq!(diagnostics[0].providers, ["openai"]);
     assert_eq!(diagnostics[0].account_plan_type.as_deref(), Some("pro"));
     assert_eq!(diagnostics[0].costs[0].amount.as_str(), "1.25");
 

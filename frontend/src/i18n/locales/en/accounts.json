@@ -676,6 +676,11 @@
       "notes": "Account notes",
       "email": "Account email"
     },
-    "upstream": {}
+    "upstream": {},
+    "platformIcon": {
+      "label": "Account icon",
+      "default": "Default icon",
+      "clear": "Reset to default"
+    }
   }
 }

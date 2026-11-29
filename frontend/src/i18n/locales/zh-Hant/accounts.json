@@ -675,6 +675,11 @@
       "notes": "賬號備註",
       "email": "賬號信箱"
     },
-    "upstream": {}
+    "upstream": {},
+    "platformIcon": {
+      "label": "帳號圖示",
+      "default": "預設圖示",
+      "clear": "恢復預設"
+    }
   }
 }

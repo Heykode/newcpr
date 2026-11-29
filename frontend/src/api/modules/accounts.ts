@@ -240,6 +240,7 @@ export interface AccountCapabilities {
 }
 
 export interface Account {
+  platformIcon?: string | null
   capabilities?: AccountCapabilities
   credentialProxyId?: string | null
   quotaSettings: Record<string, AccountQuotaBucketSettings>
@@ -544,6 +545,7 @@ interface AccountResetCreditConsumeParam extends AccountIdParam {
 }
 
 interface AccountUpdateParam {
+  platformIcon?: string
   credentialProxyId?: string | null
   purchaseCost?: AccountPurchaseUpdate
   egressMode?: string | null
@@ -560,6 +562,7 @@ interface AccountUpdateParam {
 }
 
 interface AccountBatchUpdateParam {
+  platformIcon?: string
   quotaSettings?: Record<string, AccountQuotaBucketSettings>
   autoUseQuotaCredits?: boolean
   purchaseCost?: AccountPurchaseUpdate
@@ -583,6 +586,7 @@ interface AccountDeleteParams {
 }
 
 export interface AccountImportSettings {
+  platformIcon?: string
   credentialProxyId?: string | null
   purchaseCost?: AccountPurchaseUpdate
   clearOutboundProxy?: boolean

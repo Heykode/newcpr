@@ -5,14 +5,17 @@ import { useI18n } from 'vue-i18n'
 import { getBudgetReferenceAccounts } from '@/api'
 import ZButton from '@/components/base/BaseButton.vue'
 import ZSelect from '@/components/base/BaseSelect.vue'
+import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useRequestState } from '@/composables/useRequestState'
 import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
+
+interface ReferenceAccountOption extends SelectOption { provider: string, platformIcon?: string | null }
 
 const props = defineProps<{ keyId: string, disabled: boolean, active: boolean }>()
 const accountId = defineModel<string>()
 const { t } = useI18n({ useScope: 'global' })
-const items = shallowRef<SelectOption[]>([])
-const selected = shallowRef<SelectOption>()
+const items = shallowRef<ReferenceAccountOption[]>([])
+const selected = shallowRef<ReferenceAccountOption>()
 const open = shallowRef(false)
 const search = shallowRef('')
 const cursor = shallowRef<string>()
@@ -37,7 +40,7 @@ async function load() {
       items.value = items.value.concat(page.items.map((account) => {
         const label = accountIdentityLabel(account)
         const email = account.email?.trim()
-        return { value: account.id, label, description: email && email !== label ? email : account.provider }
+        return { value: account.id, label, provider: account.provider, platformIcon: account.platformIcon, description: email && email !== label ? email : undefined }
       }))
       cursor.value = page.nextCursor ?? undefined
     }
@@ -108,6 +111,11 @@ function loadMore(direction: string) {
     :empty-text="t('keys.alignment.noAccounts')" :no-match-text="t('keys.alignment.noAccounts')"
     @update:model-value="choose" @visible-change="visibility" @query-change="filter" @end-reached="loadMore"
   >
+    <template #option="{ option }">
+      <ProviderIconGroup :platform-icon="(option as ReferenceAccountOption).platformIcon" :provider="(option as ReferenceAccountOption).provider" size="sm" class="shrink-0" />
+      <span class="min-w-0 truncate" :class="{ 'max-w-1/2 shrink-0': option.description }" :title="option.label">{{ option.label }}</span>
+      <span v-if="option.description" class="min-w-0 flex-1 truncate font-normal text-cp-text-tertiary" :title="option.description">{{ option.description }}</span>
+    </template>
     <template v-if="error" #empty>
       <div role="status" class="flex items-center justify-between gap-2 p-2 text-cp-sm text-cp-text-secondary">
         {{ error }}

@@ -252,6 +252,15 @@ async fn enrollment_plan<S>(
 where
     S: AdminSessionState + Send + Sync,
 {
+    super::accounts::validate_platform_icons(
+        &state,
+        request
+            .new_account
+            .as_ref()
+            .and_then(|form| form.settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
     let context = auth.context().mutation_context();
     let enrollment = request
         .new_account
@@ -302,6 +311,16 @@ async fn import_plans<S>(
 where
     S: AdminSessionState + Send + Sync,
 {
+    super::accounts::validate_platform_icons(
+        &state,
+        request
+            .new_account
+            .settings
+            .platform_icon
+            .as_deref()
+            .as_slice(),
+    )
+    .await?;
     let context = auth.context().mutation_context();
     let result = state
         .admin_services()
@@ -332,6 +351,11 @@ async fn enroll<S>(
 where
     S: AdminSessionState + Send + Sync,
 {
+    super::accounts::validate_platform_icons(
+        &state,
+        request.settings.platform_icon.as_deref().as_slice(),
+    )
+    .await?;
     let settings = request
         .settings
         .into_settings()
@@ -493,6 +517,15 @@ async fn push<S>(
 where
     S: AdminSessionState + Send + Sync,
 {
+    super::accounts::validate_platform_icons(
+        &state,
+        request
+            .new_account
+            .as_ref()
+            .and_then(|form| form.settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
     let result = state
         .admin_services()
         .relogin()
@@ -555,6 +588,11 @@ async fn save_template<S>(
 where
     S: AdminSessionState + Send + Sync,
 {
+    super::accounts::validate_platform_icons(
+        &state,
+        request.config.platform_icon.as_deref().as_slice(),
+    )
+    .await?;
     let result = state
         .admin_services()
         .account_templates()

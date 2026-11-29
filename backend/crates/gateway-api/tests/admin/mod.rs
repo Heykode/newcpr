@@ -288,6 +288,11 @@ impl ClientDistributionResolver for StaticClientDistribution {
 pub(super) struct AdminTestState(AdminServices);
 
 impl AdminSessionState for AdminTestState {
+    async fn platform_icon_names(&self) -> std::io::Result<std::collections::HashSet<String>> {
+        Ok(["DeepSeek", "Claude", "Adobe", "Gemini"]
+            .map(str::to_owned)
+            .into())
+    }
     fn admin_services(&self) -> &AdminServices {
         &self.0
     }
@@ -1123,6 +1128,7 @@ impl AccountStore for UnusedStore {
         Ok(AccountPage {
             config_revision: Revision::new(1).expect("revision"),
             items: vec![AccountPageItem {
+                platform_icon: None,
                 account: account.account,
                 projection: account.projection,
                 in_flight: account.in_flight,
@@ -1153,6 +1159,7 @@ impl AccountStore for UnusedStore {
             .ok_or_else(|| unavailable("account"))?;
         Ok(
             (account.account.id == account_id).then_some(AccountPageItem {
+                platform_icon: None,
                 account: account.account,
                 projection: account.projection,
                 in_flight: account.in_flight,

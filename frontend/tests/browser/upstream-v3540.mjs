@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { toc } from '@lobehub/icons-vue/es/toc'
 import { createServer } from 'vite'
 
 async function main() {
@@ -9,6 +10,8 @@ async function main() {
   const output = process.env.QA_OUTPUT_DIR || '/tmp/newcpr-v3540-browser'
   await mkdir(output, { recursive: true })
   const server = await createServer({
+    // Preload the virtual catalog's lazy dependencies before assertions start.
+    optimizeDeps: { include: toc.map(({ id }) => `@lobehub/icons-vue/es/${id}/components/Mono`) },
     root: fileURLToPath(new URL('../..', import.meta.url)),
     server: { host: '127.0.0.1', port: 43156, strictPort: true },
     plugins: [{ name: 'isolated-v3540', configResolved(config) { config.server.proxy = {} } }],

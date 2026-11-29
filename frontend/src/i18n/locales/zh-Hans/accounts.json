@@ -675,6 +675,11 @@
       "notes": "账号备注",
       "email": "账号邮箱"
     },
-    "upstream": {}
+    "upstream": {},
+    "platformIcon": {
+      "label": "账号图标",
+      "default": "默认图标",
+      "clear": "恢复默认"
+    }
   }
 }

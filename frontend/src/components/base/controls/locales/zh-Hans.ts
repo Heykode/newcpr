@@ -9,6 +9,12 @@ export default {
     empty: '暂无数据',
     value: '数值',
   },
+  iconPicker: {
+    label: '图标',
+    placeholder: '选择图标',
+    search: '搜索图标',
+    clear: '清空图标',
+  },
   select: {
     placeholder: '请选择',
     empty: '暂无选项',

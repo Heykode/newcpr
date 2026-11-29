@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
-import { Github } from '@boxicons/vue'
 import { AppWindow } from '@lucide/vue'
 import { shallowRef } from 'vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { t } from '@/i18n'
+import { platformIcon } from '@/providers/platformIcons'
 
 const emit = defineEmits<{ select: [provider: BuiltinProvider], afterLeave: [] }>()
 const open = defineModel<boolean>({ default: false })
@@ -33,7 +33,7 @@ function select() {
         </span>
       </button>
       <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer" :aria-label="t('keys.configuration.viewOnGitHub', { name: 'CC Switch' })" class="shrink-0 p-2">
-        <Github class="size-5" />
+        <component :is="platformIcon('Github')" class="size-5" />
       </a>
     </div>
   </BaseModal>

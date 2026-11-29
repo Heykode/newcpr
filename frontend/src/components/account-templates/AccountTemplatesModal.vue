@@ -131,6 +131,7 @@ onScopeDispose(() => {
         <BaseInput v-model="form.name" aria-label="模板名称" :disabled="busy" />
       </BaseFormItem>
       <AccountSettingsFields
+        v-model:platform-icon="form.platformIcon"
         v-model:credential-proxy-id="form.credentialProxyId"
         v-model:enabled="form.enabled"
         v-model:model-access="form.modelAccess"
@@ -141,6 +142,7 @@ onScopeDispose(() => {
         v-model:proxy-mode="form.proxyMode"
         v-model:proxy-id="form.proxyId"
         v-model:egress-mode="form.egressMode"
+        show-platform-icon
         credential-egress
         template-egress
         request-proxy-available

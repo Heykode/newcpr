@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub(crate) struct AdminAccountPageRows {
     pub(crate) config_revision: AdminRevision,
-    pub(crate) accounts: Vec<ProviderAccountSummary>,
+    pub(crate) accounts: Vec<(ProviderAccountSummary, Option<String>)>,
     pub(crate) total: u64,
     pub(crate) summary: AccountSummary,
 }
@@ -151,7 +151,7 @@ pub(crate) async fn load_admin_account_page(
          select coalesce((select enabled from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id), true) as outbound_proxy_enabled,
             coalesce((select max_websocket_connections from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id), 0) as max_websocket_connections,
             (select case when auto_location then detected_location_json -> 'location' else request_location_json end from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id and enabled) as request_location_json,
-                a.credential_proxy_id, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.custom_name, a.email, a.upstream_user_id,
+                a.credential_proxy_id, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.custom_name, a.platform_icon, a.email, a.upstream_user_id,
                 a.upstream_account_id, a.plan_type, a.authentication_kind,
                 a.credential_revision, a.turn_state_binding_revision, a.relogin_count, a.last_relogin_at,
                 a.has_refresh_token, a.access_token_expires_at,
@@ -257,7 +257,10 @@ pub(crate) async fn load_admin_account_page(
                 .flatten()
                 .map(|_| row)
         })
-        .map(account_summary_from_row)
+        .map(|row| {
+            let icon = get(&row, "platform_icon")?;
+            Ok((account_summary_from_row(row)?, icon))
+        })
         .collect::<StoreResult<Vec<_>>>()
         .map_err(|error| admin_store_error(ENTITY, error))?;
     Ok(AdminAccountPageRows {

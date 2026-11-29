@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type { getUsageRecordInsightsDiagnostics } from '@/api'
-import type { TableColumnSize } from '@/components/base/BaseTable/columns'
 import { ChevronLeft, ChevronRight, CornerDownRight } from '@lucide/vue'
 import { computed } from 'vue'
 
@@ -10,6 +9,7 @@ import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
+import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
 import { formatLocalizedCompactNumber as formatCompactNumber } from '@/utils/number'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
@@ -38,36 +38,36 @@ const dimensionOptions = [
   { label: 'Key × 模型', value: 'keyModel' },
   { label: '账号', value: 'account' },
   { label: '密钥', value: 'apiKey' },
-  { label: '上游', value: 'provider' },
+  { label: '平台', value: 'provider' },
   { label: '传输', value: 'transport' },
   { label: '错误', value: 'failureClass' },
 ]
 
 const resultDimension = computed(() => props.diagnostics.dimension || dimension.value)
 
-const dimensionNameSizes: Record<string, TableColumnSize> = {
-  model: 'xl',
-  keyModel: 'xl',
-  account: '2xl',
-  apiKey: 'md',
-  provider: 'lg',
-  transport: 'sm',
-  failureClass: 'xl',
-}
-
 const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayItem>([
   {
     key: 'nameDisplay',
     label: '维度',
     kind: 'custom',
-    size: dimensionNameSizes[resultDimension.value] ?? 'xl',
+    size: 'xl',
     grow: 1,
   },
+  ...(['model', 'account'].includes(resultDimension.value)
+    ? defineTableColumns<DiagnosticDisplayItem>([
+        { key: 'providers', label: '平台', kind: 'custom', align: 'center', minWidth: resultDimension.value === 'model' ? 72 : 48 },
+      ])
+    : []),
+  ...(resultDimension.value === 'account'
+    ? defineTableColumns<DiagnosticDisplayItem>([
+        { key: 'accountPlanType', label: '套餐', kind: 'status', minWidth: 80 },
+      ])
+    : []),
   {
     key: 'requestCount',
     label: '请求',
     kind: 'numeric',
-    size: 'sm',
+    minWidth: 72,
   },
   ...(resultDimension.value === 'keyModel'
     ? []
@@ -81,14 +81,14 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     key: 'errorCount',
     label: t('usage.health.errors'),
     kind: 'numeric',
-    size: 'sm',
+    minWidth: 56,
   },
-  { key: 'firstTokenP95Ms', label: '性能', kind: 'numeric', size: 'lg' },
+  { key: 'firstTokenP95Ms', label: '性能', kind: 'numeric', minWidth: 132 },
   {
     key: 'estimatedCost',
     label: '费用',
     kind: 'numeric',
-    size: 'xl',
+    minWidth: 80,
   },
   ...(resultDimension.value === 'keyModel'
     ? [{ key: 'totalTokens' as const, label: 'Token', kind: 'numeric' as const, size: 'sm' as const }]
@@ -191,19 +191,18 @@ function diagnosticNameDisplay(name: string, key: string) {
         </template>
 
         <template #nameDisplay="{ row }">
-          <div class="inline-grid max-w-full min-w-0 gap-1" :title="row.nameDisplay.full">
+          <ProviderIconGroup
+            v-if="resultDimension === 'provider'"
+            :provider="row.key === 'unrouted' ? null : row.key"
+            show-platform-label
+            size="sm"
+          />
+          <div v-else class="inline-grid max-w-full min-w-0 gap-1" :title="row.nameDisplay.full">
             <code
               class="block max-w-full whitespace-normal font-mono text-cp-sm leading-snug font-heavy text-cp-text [overflow-wrap:anywhere]"
             >
               {{ row.nameDisplay.primary }}
             </code>
-            <AccountPlanBadge
-              v-if="resultDimension === 'account' && row.accountPlanTypeDisplay"
-              class="justify-self-start"
-              :plan-type="row.accountPlanType"
-              :plan-type-display="row.accountPlanTypeDisplay"
-              size="xs"
-            />
             <span
               v-if="row.nameDisplay.secondary"
               class="flex min-w-0 items-center gap-1.25 text-cp-text-secondary"
@@ -220,6 +219,17 @@ function diagnosticNameDisplay(name: string, key: string) {
           </div>
         </template>
 
+        <template #providers="{ row }">
+          <ProviderIconGroup v-if="resultDimension === 'account'" :provider="row.providers?.[0]" :platform-icon="row.platformIcon" size="sm" />
+          <div v-else-if="row.providers?.length" class="flex flex-wrap items-center justify-center gap-1">
+            <ProviderIconGroup v-for="provider in row.providers" :key="provider" :provider="provider" size="sm" />
+          </div>
+          <span v-else>—</span>
+        </template>
+        <template #accountPlanType="{ row }">
+          <AccountPlanBadge v-if="row.accountPlanTypeDisplay" :plan-type="row.accountPlanType" :plan-type-display="row.accountPlanTypeDisplay" size="sm" />
+          <span v-else class="text-cp-text-quaternary">—</span>
+        </template>
         <template #requestCount="{ row }">
           <span
             class="grid justify-items-end gap-1 font-mono leading-none tabular-nums"
@@ -257,7 +267,7 @@ function diagnosticNameDisplay(name: string, key: string) {
 
         <template #firstTokenP95Ms="{ row }">
           <div
-            class="grid justify-items-end gap-1 font-mono leading-none tabular-nums"
+            class="grid justify-items-end gap-1 font-mono leading-none whitespace-nowrap tabular-nums"
             :title="t('usage.diagnostics.retryRate', { rate: formatPercent(row.retryRate) })"
           >
             <span class="inline-flex items-baseline gap-1.5">
@@ -277,7 +287,7 @@ function diagnosticNameDisplay(name: string, key: string) {
 
         <template #estimatedCost="{ row }">
           <span class="grid justify-items-end gap-1 font-mono font-bold tabular-nums text-cp-green-text" :title="row.costIncomplete ? '部分请求费用未知' : undefined">
-            <span class="whitespace-nowrap">{{ formatUsd(row.estimatedCost) }}</span>
+            <span class="block max-w-full truncate" :title="formatUsd(row.estimatedCost)">{{ formatUsd(row.estimatedCost) }}</span>
             <small v-if="row.costIncomplete" class="text-cp-warning-text">部分</small>
           </span>
         </template>

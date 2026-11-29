@@ -25,6 +25,8 @@ pub struct ReloginNewAccountForm {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReloginTemplateConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_icon: Option<String>,
     #[serde(
         default,
         deserialize_with = "deserialize_credential_proxy",
@@ -131,6 +133,7 @@ impl ReloginTemplateConfig {
             validate_template_id(id)?;
         }
         Ok(AccountImportSettings {
+            platform_icon: self.platform_icon.clone(),
             credential_proxy_id: self.credential_proxy_id.clone(),
             template_proxy_mode: None,
             purchase_cost: None,

@@ -286,6 +286,7 @@ impl fmt::Debug for RotateProviderAccount {
 
 #[derive(Debug, Clone)]
 pub struct BatchUpdateProviderAccountsAdmin {
+    pub platform_icon: Option<String>,
     pub credential_proxy_id: Option<Option<String>>,
     pub pauses: gateway_admin::model::accounts::PreparedQuotaPauses,
     pub quota_settings: Option<gateway_core::account::AccountQuotaSettings>,
