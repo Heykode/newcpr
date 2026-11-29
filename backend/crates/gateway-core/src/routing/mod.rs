@@ -864,6 +864,7 @@ impl ProviderCandidate {
 /// 一次请求冻结的 Provider 尝试顺序。
 #[derive(Debug, Clone)]
 pub struct RoutingPlan {
+    prompt_rewrite: Arc<crate::settings::prompt_rewrite::CompiledPromptRewrite>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     pricing: Arc<crate::metering::PricingOverrides>,
     account_error_protection: Arc<crate::account::CompiledAccountErrorProtection>,
@@ -881,6 +882,14 @@ pub struct RoutingPlan {
 }
 
 impl RoutingPlan {
+    #[must_use]
+    pub fn prompt_rewrite_rules(
+        &self,
+        provider: &ProviderKind,
+    ) -> Option<Arc<crate::settings::prompt_rewrite::ProviderPromptRules>> {
+        self.prompt_rewrite.for_provider(provider)
+    }
+
     #[must_use]
     pub fn privacy(&self) -> Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>> {
         self.privacy.clone()

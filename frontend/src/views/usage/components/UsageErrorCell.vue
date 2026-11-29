@@ -18,11 +18,11 @@ const originIcons = {
 
 const { t } = useI18n({ useScope: 'global' })
 const code = computed(() => props.record.errorCode || props.record.errorKind)
-const errorType = computed(() => props.record.errorKind || props.record.errorCode)
+const errorType = computed(() => props.record.errorCode || props.record.errorKind)
 const origin = computed(() => usageErrorOrigin(props.record))
 const outcome = computed(() => usageErrorTitle({ logicalOutcome: props.record.outcome ?? 'failed', errorCode: props.record.errorCode, errorKind: props.record.errorKind }))
 const summary = computed(() => {
-  const reason = props.record.errorMessage || usageErrorSummary(props.record) || usageErrorReason(code.value) || code.value
+  const reason = usageErrorSummary(props.record) || usageErrorReason(code.value) || code.value
   if (reason)
     return reason
   return props.record.websocketCloseCode != null

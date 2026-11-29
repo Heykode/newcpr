@@ -244,7 +244,7 @@ Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 ca
 - 请求画像以配置为启动基线；三平台的后台OAuth、刷新、目录、额度及资料操作读取全局画像，生成请求可由下游Key覆盖。同一轮操作冻结身份，版本检查只更新对应平台的运行时发布资料，不回写 `config.yaml`。
 - Antigravity 原生 GenAI 保留 wire，不插入网关 SSE 心跳；Chat 在选号后直转 GenAI。Responses/Messages 转换已退役，当前内置 OAuth 账号没有 Messages 执行目标。
 - Core 根据授权成员裁剪基础模型目录，再按实际型号/账号检查输出上限；强制搜索将候选限定在同时允许原型号和搜索目标的同账号、同分组。基础模型组的非流式单一搜索工具请求可用任一获准具体成员证明资格，由 Core 合并同账号搜索候选并标记 `dedicated_web_search`；AGY 执行器消费该标记，显式完整型号保留普通生成。完整 JSON 经 grounding 转成来源和引用事件，计费仍按实际型号。
-- AGY 生成和计数都前置平台系统提示词，并保留客户端系统指令和元数据。内部转换错误保留 source，公开提示不泄露原始内容。
+- AGY 原生 GenAI 生成和计数前置平台系统提示词；普通 Chat 转换不前置画像提示词。客户端系统指令及改写结果、工具说明和元数据继续保留。内部转换错误保留 source，公开提示不泄露原始内容。
 - AGY quota worker 先读取轻量版本，再按成功生成完成时间查询活动；额度文档保存同次目录确认的模型组成员，Admin/PG 用明确型号集聚合窗口 Token，整号预测与恢复继续只接受 AccountWide。
 
 ### 账号出站代理
@@ -708,3 +708,11 @@ Core 将本请求确认不可达的代理入口传入 Provider 直接及等待�
 - 三平台客户端配置复用现有密钥 reveal 和关闭后清理流程，按 Codex Responses、Grok Build Responses、Antigravity GenAI 输出。CC Switch 不开启本仓库尚未提供的独立用量入口。
 
 本轮来源、适配与验证边界见 [v3.58.0 接入账](upstream-v3580-native-parity.md)。
+
+## 提示词规则的原生接入
+
+规则由管理 API 校验并保存在 runtime_settings，快照按平台索引和复用编译结果。
+Coordinator 把冻结规则传给每次 Provider 尝试；Codex、xAI、AGY 在选号后应用，
+保持原有账号身份、缓存亲和、出口、预算和独立请求/建连准入。Chat 在转换前改写，
+原生 Responses 在已编码正文只替换定位文本，AGY 计数先移出封套再改写。
+本地没有插件执行层；不为提示词功能恢复插件中间件或上游 API Key 凭据产品。

@@ -28,6 +28,7 @@ const MAXIMUM_SNAPSHOT_STABILITY_ATTEMPTS: usize = 4;
 /// Store 在一个一致性读取中提供的调度设置事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotSettingsFacts {
+    prompt_rewrite_rules: Arc<[crate::settings::prompt_rewrite::PromptRewriteRule]>,
     codex_privacy_policy: crate::settings::privacy::CodexPrivacyPolicy,
     pricing: crate::metering::PricingOverrides,
     request_profiles: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
@@ -56,6 +57,15 @@ pub struct SnapshotSettingsFacts {
 }
 
 impl SnapshotSettingsFacts {
+    #[must_use]
+    pub fn with_prompt_rewrite_rules(
+        mut self,
+        rules: Vec<crate::settings::prompt_rewrite::PromptRewriteRule>,
+    ) -> Self {
+        self.prompt_rewrite_rules = rules.into();
+        self
+    }
+
     #[must_use]
     pub fn with_codex_privacy_policy(
         mut self,
@@ -152,6 +162,7 @@ impl SnapshotSettingsFacts {
         Self {
             pricing: Default::default(),
             codex_privacy_policy: Default::default(),
+            prompt_rewrite_rules: Arc::default(),
             request_profiles: BTreeMap::new(),
             account_error_protection: Default::default(),
             responses_max_decompressed_body_bytes:
@@ -882,6 +893,19 @@ async fn compile_runtime_snapshot(
         );
     }
 
+    let prompt_rewrite_rules = facts.settings.prompt_rewrite_rules;
+    let prompt_rewrite = if let Some(previous) =
+        previous.filter(|prior| prior.prompt_rewrite_rules == prompt_rewrite_rules)
+    {
+        Arc::clone(&previous.prompt_rewrite)
+    } else {
+        Arc::new(
+            crate::settings::prompt_rewrite::CompiledPromptRewrite::new(Arc::clone(
+                &prompt_rewrite_rules,
+            ))
+            .map_err(|_| RuntimeSnapshotCompileError::InvalidData)?,
+        )
+    };
     let privacy_policy = facts.settings.codex_privacy_policy;
     let privacy = if let Some(previous) =
         previous.filter(|previous| previous.privacy_policy.as_deref() == Some(&privacy_policy))
@@ -919,6 +943,7 @@ async fn compile_runtime_snapshot(
             .with_min_codex_client_versions(min_client_versions)
             .with_pricing(facts.settings.pricing)
             .with_compiled_privacy(privacy_policy, privacy)
+            .with_compiled_prompt_rewrite(prompt_rewrite_rules, prompt_rewrite)
             .with_account_error_protection(facts.settings.account_error_protection)
             .with_request_profiles(facts.settings.request_profiles)
             .with_request_tuning(request_tuning)
@@ -941,6 +966,8 @@ type ModelCatalogAccounts = BTreeMap<ProviderKind, BTreeMap<String, BTreeSet<Pro
 /// 数据面使用的不可变配置快照。
 #[derive(Debug, Clone)]
 pub struct RuntimeSnapshot {
+    prompt_rewrite_rules: Arc<[crate::settings::prompt_rewrite::PromptRewriteRule]>,
+    prompt_rewrite: Arc<crate::settings::prompt_rewrite::CompiledPromptRewrite>,
     privacy_policy: Option<Arc<crate::settings::privacy::CodexPrivacyPolicy>>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     pricing: Arc<crate::metering::PricingOverrides>,
@@ -971,6 +998,16 @@ pub struct RuntimeSnapshot {
 }
 
 impl RuntimeSnapshot {
+    fn with_compiled_prompt_rewrite(
+        mut self,
+        rules: Arc<[crate::settings::prompt_rewrite::PromptRewriteRule]>,
+        compiled: Arc<crate::settings::prompt_rewrite::CompiledPromptRewrite>,
+    ) -> Self {
+        self.prompt_rewrite_rules = rules;
+        self.prompt_rewrite = compiled;
+        self
+    }
+
     #[must_use]
     pub fn with_privacy(
         mut self,
@@ -1168,6 +1205,8 @@ impl RuntimeSnapshot {
 
         Ok(Self {
             privacy_policy: None,
+            prompt_rewrite_rules: Arc::default(),
+            prompt_rewrite: Arc::default(),
             privacy: None,
             pricing: Arc::default(),
             request_profiles: BTreeMap::new(),
@@ -2258,6 +2297,7 @@ impl RuntimeSnapshot {
         RoutingPlan {
             pricing: Arc::clone(&self.pricing),
             privacy: self.privacy.clone(),
+            prompt_rewrite: Arc::clone(&self.prompt_rewrite),
             account_error_protection: Arc::clone(&self.account_error_protection),
             codex_quota_overdraft_enabled: self.codex_quota_overdraft_enabled,
             codex_quota_overdraft_probe_model: self.codex_quota_overdraft_probe_model.clone(),
@@ -2313,6 +2353,7 @@ impl RuntimeSnapshot {
         Ok(RoutingPlan {
             pricing: Arc::clone(&self.pricing),
             privacy: self.privacy.clone(),
+            prompt_rewrite: Arc::clone(&self.prompt_rewrite),
             account_error_protection: Arc::clone(&self.account_error_protection),
             codex_quota_overdraft_enabled: self.codex_quota_overdraft_enabled,
             codex_quota_overdraft_probe_model: self.codex_quota_overdraft_probe_model.clone(),

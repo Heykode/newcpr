@@ -2556,3 +2556,93 @@ fn native_search_helper_routes_only_to_each_authorized_accounts_own_target() {
         Err(RoutingError::GroupModelDenied)
     ));
 }
+
+fn prompt_rule_snapshot(
+    rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
+) -> Result<gateway_core::routing::RuntimeSnapshot, RuntimeSnapshotCompileError> {
+    let facts = SnapshotFacts::new(
+        revision(1),
+        revision(1),
+        SnapshotSettingsFacts::new(3, 0, "smart", BTreeMap::new(), None, None)
+            .with_prompt_rewrite_rules(rules),
+        vec![],
+        vec![],
+        vec![SnapshotProviderAccountFacts::new(
+            ProviderAccountId::new("acct_openai").unwrap(),
+            "openai",
+        )],
+        vec![],
+    );
+    block_on(
+        RuntimeSnapshotCompiler::new(
+            Arc::new(TestSnapshotStore::new(Ok(facts))),
+            Arc::new(MixedCatalog::Available),
+        )
+        .compile(),
+    )
+}
+#[test]
+fn prompt_rules_are_selected_once_by_upstream_and_keep_global_order() {
+    let plan_for = |rules| {
+        let configured = prompt_rule_snapshot(rules).unwrap();
+        configured
+            .plan(
+                &PublicModelId::new("gpt-5.5").unwrap(),
+                &super::operation(),
+                configured.all_account_scope(),
+                &Default::default(),
+            )
+            .unwrap()
+    };
+    let openai = ProviderKind::new("openai").unwrap();
+    let agy = ProviderKind::new("antigravity").unwrap();
+    let xai = ProviderKind::new("xai").unwrap();
+    let scoped = |targets, prefix| {
+        serde_json::from_value(
+            serde_json::json!({"name": "客户端身份", "providers": targets, "matchMode":"prefix", "pattern": prefix, "replacement": ""}),
+        )
+        .unwrap()
+    };
+    let only_agy = plan_for(vec![scoped(vec!["antigravity"], "example"); 20]);
+    assert!(only_agy.prompt_rewrite_rules(&openai).is_none());
+    let selected = only_agy.prompt_rewrite_rules(&agy).unwrap();
+    assert_eq!(
+        selected.replace_prefix("example suffix").as_deref(),
+        Some(" suffix")
+    );
+    assert!(Arc::ptr_eq(
+        &selected,
+        &only_agy.prompt_rewrite_rules(&agy).unwrap()
+    ));
+
+    let mixed = plan_for(vec![
+        scoped(vec![], "shared first"),
+        scoped(vec!["xai", "antigravity"], "shared"),
+        scoped(vec![], "sh"),
+    ]);
+    for provider in [&agy, &xai] {
+        let rules = mixed.prompt_rewrite_rules(provider).unwrap();
+        assert_eq!(rules.replace_prefix("shared first!").as_deref(), Some("!"));
+        assert_eq!(
+            rules.replace_prefix("shared second").as_deref(),
+            Some(" second")
+        );
+    }
+    let global = mixed.prompt_rewrite_rules(&openai).unwrap();
+    assert_eq!(
+        global.replace_prefix("shared second").as_deref(),
+        Some("ared second")
+    );
+}
+
+#[test]
+fn prompt_rewrite_invalid_regex_cannot_replace_a_working_snapshot() {
+    let rules = serde_json::from_value(
+        serde_json::json!([{"name":"Invalid","matchMode":"regex","pattern":"[","replacement":""}]),
+    )
+    .unwrap();
+    assert_eq!(
+        prompt_rule_snapshot(rules).unwrap_err(),
+        RuntimeSnapshotCompileError::InvalidData
+    );
+}

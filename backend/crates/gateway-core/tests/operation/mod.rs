@@ -269,3 +269,30 @@ fn raw_generate_body_tracks_the_document_used_for_permissions_after_middleware()
     );
     assert_eq!(request.middleware_body().unwrap(), replaced);
 }
+
+#[test]
+fn unmatched_prompt_prefixes_do_not_allocate_for_large_histories() {
+    use gateway_core::{identity::ProviderKind, settings::prompt_rewrite::CompiledPromptRewrite};
+    use gateway_protocol::prompt_rewrite::plan;
+    let body = serde_json::json!({"instructions": "Custom instructions", "input": "x".repeat(1024 * 1024)});
+    let body = body.as_object().unwrap();
+    let rules = CompiledPromptRewrite::new(
+        serde_json::from_value::<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>(json!([{
+            "name":"客户端身份", "matchMode":"prefix", "pattern":"Unknown", "replacement":"Changed"
+        }]))
+        .unwrap().into(),
+    )
+    .unwrap()
+    .for_provider(&ProviderKind::new("openai").unwrap())
+    .unwrap();
+    let stats = allocation_counter::measure(|| {
+        for _ in 0..1000 {
+            assert!(
+                plan("openai", std::hint::black_box(body), |text| rules
+                    .replace_prefix(text))
+                .is_none()
+            );
+        }
+    });
+    assert_eq!(stats.count_total, 0);
+}

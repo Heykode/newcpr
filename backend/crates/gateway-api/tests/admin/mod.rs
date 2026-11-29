@@ -506,6 +506,9 @@ impl SettingsStore for MemorySettingsStore {
             }
         }
         let updated = RuntimeSettings {
+            prompt_rewrite_rules: command
+                .prompt_rewrite_rules
+                .unwrap_or_else(|| settings.prompt_rewrite_rules.clone()),
             request_profiles,
             codex_privacy_policy: command
                 .codex_privacy_policy
@@ -1874,6 +1877,7 @@ fn test_runtime_settings() -> RuntimeSettings {
         ),
     ]);
     RuntimeSettings {
+        prompt_rewrite_rules: Vec::new(),
         request_profiles: Default::default(),
         codex_privacy_policy: Default::default(),
         openai_request_settings: Default::default(),

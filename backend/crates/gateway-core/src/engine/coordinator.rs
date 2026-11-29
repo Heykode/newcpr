@@ -1104,6 +1104,7 @@ where
         let context = AttemptContext::new(
             RequestAttemptContext::new(self.request_id.clone(), self.client_api_key_ref.clone())
                 .with_pricing(self.plan.pricing())
+                .with_prompt_rewrite_rules(self.plan.prompt_rewrite_rules(candidate.provider()))
                 .with_privacy(self.plan.privacy())
                 .with_client_request(self.endpoint.clone(), self.client_transport)
                 .with_client_ip(self.client_ip)

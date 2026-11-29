@@ -13,7 +13,7 @@ Google OAuth 与账号文件导入均通过 Provider 验证 Google subject；Ant
 Codex 工作区 ID。0057 的采购成本绑定同时要求 user/workspace 非空，导致填写金额后
 账号、设置与成本的保存事务失败。错误发生在 Store，不能归因于 Google 回调格式。
 
-0107 仅为 Antigravity 使用 provider + Google subject 建立成本绑定；账本的空 workspace
+0108 仅为 Antigravity 使用 provider + Google subject 建立成本绑定；账本的空 workspace
 表示此平台不存在工作区，账号自身的身份字段保持原样。Codex 继续使用非空 user +
 workspace，金额与消费账本不改动。迁移回填已有 Google 账号的绑定，不追认无身份快照的
 历史请求；已有累计消费但无绑定时标记历史覆盖不完整。邮箱不作为成本身份。
@@ -24,8 +24,8 @@ workspace，金额与消费账本不改动。迁移回填已有 Google 账号的
 | --- | --- | --- | --- |
 | Google 回调解析、state 校验、令牌兑换 | providers/antigravity/credential 的 oauth.rs、authorization.rs | 固定源码相同，不重写解析器；经过 native OAuth 路由 | Provider 既有正反例 |
 | Google 账号文件解析 | 同目录 documents.rs | 固定源码相同，仍使用官方 accounts/credential 文档；不猜测第三方平铺格式 | Provider 文档测试 |
-| 采购成本 | 官方无此本地扩展 | 0107、purchase_costs；导入、OAuth、编辑共用绑定规则 | 真实 PostgreSQL 失败前/修复后、历史升级与 Codex 隔离 |
-| 完成回执 | Admin model、credential_mutation、credentials/flow；Store provider_accounts/authorization | 0108、AccountStore、原生与 OpenAI complete 入口；Provider/flow/owner 摘要绑定 | 并发、owner、回滚、持久化、过期测试 |
+| 采购成本 | 官方无此本地扩展 | 0108、purchase_costs；导入、OAuth、编辑共用绑定规则 | 真实 PostgreSQL 失败前/修复后、历史升级与 Codex 隔离 |
+| 完成回执 | Admin model、credential_mutation、credentials/flow；Store provider_accounts/authorization | 0109、AccountStore、原生与 OpenAI complete 入口；Provider/flow/owner 摘要绑定 | 并发、owner、回滚、持久化、过期测试 |
 | 账号与回执同事务 | 官方 Store authorization.rs | 复用本地 import_in_transaction/rotate_in_transaction，保留设备身份、出口、State 保留、成本、重登与审计 | 既有账号 Store 回归及回执写入失败整体回滚 |
 | 提交后的 OAuth claim 清理 | 官方 credential_mutation | 已提交且有回执时，Redis 清理失败只记录警告；数据库失败仍 abort claim | Admin cleanup failure 与成功重放 |
 | 首次额度查询 | 官方 publish_credentials_and_observe_quota | native 导入/OAuth 发布后异步查额度；OpenAI 保留既有首查，回执重放不重复查 | 慢查询不阻塞、失败不回滚、只查一次 |
@@ -72,5 +72,5 @@ Redis 和模拟上游；本地只做源码编辑、比较与结果整理。
 - 未对生产应用部署本次代码，未使用真实上游推理请求验证；不将模拟 OAuth 兑换和
   浏览器接口测试描述为真实 Google 网页登录。
 
-本次包含 0107、0108 两项数据库迁移，后续发布应按仓库的版本迁移部署流程处理，
+本次包含 0108、0109 两项数据库迁移，后续发布应按仓库的版本迁移部署流程处理，
 不能作为无 schema 变化的普通快速切换。

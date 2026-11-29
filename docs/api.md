@@ -1129,7 +1129,7 @@ GenAI 列表和详情经 `ExecutionService::client_model_catalog` 读取当前 K
 分页默认 50 条，上限 1000；`pageSize=0` 使用默认值，`pageToken` 要求保持相同分页大小。列表和详情均重新鉴权并读取本地目录，不触发上游查询。目录读取失败或原生协议对象无效时，返回 HTTP `503`、Google RPC 状态 `UNAVAILABLE` 和消息 `Model catalog is unavailable.`。目录读取成功但找不到所请求的模型时，详情返回 `404 NOT_FOUND`。
 旧版持久目录仍可读取；刷新成功前无法补回曾被旧解析器丢弃的扩展字段和生图声明。旧 `agentModelOrder` 不替代新上游声明，刷新前按具体型号发现，刷新后按新目录排序。
 基础模型组的非流式独立搜索可以不指定思考档位：仅限 `generateContent`、唯一工具为 `googleSearch` 或 `google_search` 对象，且未提供 `thinkingConfig`。目录须声明搜索目标，同一账号及分组必须同时允许至少一个具体成员型号和搜索目标；不能拼接不同账号的权限。显式完整型号仍按该型号普通生成，混合工具、流式或显式无效档位不适用此例外。
-AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。生成和计数先放平台系统提示词，再保留客户端系统指令、全局/项目规则、工具说明和元数据。
+AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。原生 GenAI 生成和计数仍前置画像系统提示词；普通 Chat 转换只发送调用方系统指令及其改写结果，独立搜索保留专用提示词。客户端全局/项目规则、工具说明和元数据继续保留。
 原生 GenAI SSE 不插入网关心跳，首帧前失败保留 HTTP 错误。搜索按目标原生工具和目录权限执行，不再提供旧 Responses web_search 独立转换入口。
 账号页展示 Google AI 点数及自动使用开关；默认不开启。套餐显示优先 Google 订阅描述，原始套餐 ID 继续用于策略；新用量/错误历史保存当时显示名，旧记录静态回退。
 
@@ -1156,7 +1156,8 @@ AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。�
 | 方法 | 路由 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/admin/settings` | 读取运行设置 |
-| `POST` | `/api/admin/settings/update` | 原子替换全部运行设置 |
+| `POST` | `/api/admin/settings/update` | 按版本原子更新运行设置；可选字段省略时保留 |
+| `POST` | `/api/admin/settings/prompt-rewrite/preview` | 管理鉴权下预览单条提示词改写规则，不保存配置 |
 | `GET` | `/api/admin/settings/client-downloads/codex-desktop/windows` | 提取 Codex Desktop Windows 离线安装直链；`refresh=true` 强制刷新进程内短缓存 |
 | `GET` | `/api/admin/settings/admin-api-key` | 只返回管理 API Key 是否存在 |
 | `POST` | `/api/admin/settings/admin-api-key/delete` | 删除管理 API Key |
@@ -1175,6 +1176,7 @@ sessionAffinityTtlHours
 accountAffinity
 providerRequestProfiles
 codexPrivacyPolicy
+promptRewriteRules
 openaiRequestSettings
 openaiWebsocketPool
 requestIntervalMs
@@ -1689,3 +1691,21 @@ AGY 原生独立搜索可使用 `gemini-3.1-flash-lite-preview` 辅助型号，�
 HTTP 与 WS 错误使用同一分类，日志历史不改写。Key 预算仍保留本地公开错误码
 `key_daily_budget_exceeded`／`key_weekly_budget_exceeded` 和重试时间。
 错误提示对齐不意味着增加账号额度或更改排队、严格模式、换号权限。
+
+## 7.9 提示词改写（官方 v3.59.0）
+
+`GET /api/admin/settings` 返回有序 `promptRewriteRules`。通过已有
+`POST /api/admin/settings/update` 与 `configRevision` 一起保存；省略或 null 保留旧规则，
+显式 `[]` 清空。规则包含 `name`、`providers`、`matchMode`（`prefix` / `regex`）、
+`pattern`、`replacement`；平台范围为空表示全部。名称去空白后不得为空，匹配内容不得为空。
+正则使用 Rust regex 语义，支持捕获组替换，不支持前后查找和反向引用；无效或过大的表达式拒绝保存。
+
+`POST /api/admin/settings/prompt-rewrite/preview` 使用既有管理鉴权，正文为
+`{ "rule": { "name": "示例", "providers": [], "matchMode": "prefix", "pattern": "Old", "replacement": "New" }, "text": "Old instruction" }`，
+返回 `{ "matched": true, "output": "New instruction" }`。预览不保存设置，只验证当前规则。
+
+按配置顺序取首个命中，命中后即使结果不变也停止。只匹配首条系统指令的开头，
+不遍历用户消息、工具结果或全部历史；空替换文本删除匹配内容。Responses/Chat 优先
+`instructions`，否则取首条 system/developer 消息；GenAI 取首个系统文本 part。
+AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex 不增加上游 API Key
+或 Messages 计数产品入口。生成改写在账号选择之后执行，重试始终从原请求开始。

@@ -60,6 +60,12 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
             .fetch_one(&db.pool)
             .await
             .unwrap();
+    let prompt_rules = serde_json::json!([{"name":"Backup fixture","providers":["openai"],"matchMode":"prefix","pattern":"Original","replacement":"Rewritten"}]);
+    sqlx::query("update runtime_settings set prompt_rewrite_rules_json=$1 where id=1")
+        .bind(&prompt_rules)
+        .execute(&db.pool)
+        .await
+        .unwrap();
     let identity: String = sqlx::query_scalar(
         "select to_jsonb(a)::text from provider_accounts a where id='acct_observe'",
     )
@@ -174,6 +180,12 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
         let (restored_request, restored_pool, imported): (serde_json::Value, serde_json::Value, bool) =
             sqlx::query_as("select openai_request_settings_json, openai_websocket_pool_json, openai_runtime_settings_imported from runtime_settings where id=1")
                 .fetch_one(&db.pool).await.unwrap();
+        let restored_rules: serde_json::Value =
+            sqlx::query_scalar("select prompt_rewrite_rules_json from runtime_settings where id=1")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(restored_rules, prompt_rules);
         assert_eq!(restored_request, openai_request);
         assert_eq!(restored_pool, openai_pool);
         assert!(

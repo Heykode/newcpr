@@ -977,7 +977,7 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
     let old = sqlx::migrate::Migrator {
         migrations: super::super::TEST_MIGRATOR
             .iter()
-            .filter(|m| m.version < 107)
+            .filter(|m| m.version < 108)
             .cloned()
             .collect::<Vec<_>>()
             .into(),

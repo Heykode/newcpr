@@ -68,6 +68,7 @@ type ReadGate<T> = Arc<Mutex<Option<oneshot::Receiver<Result<T, SnapshotStoreErr
 mod account_concurrency;
 mod catalog_fallback;
 mod privacy;
+mod prompt_rewrite;
 mod publication;
 
 #[derive(Clone)]

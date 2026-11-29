@@ -1,31 +1,33 @@
+import type { EffectScope } from 'vue'
 import { useScrollLock } from '@vueuse/core'
+import { effectScope } from 'vue'
 
-let bodyScrollLocked: ReturnType<typeof useScrollLock> | undefined
+let scrollLockScope: EffectScope | undefined
 let lockCount = 0
 
-function getBodyScrollLock() {
-  if (typeof document === 'undefined')
-    return undefined
-
-  bodyScrollLocked ??= useScrollLock(document.body)
-  return bodyScrollLocked
-}
-
 export function lockBodyScroll() {
-  const scrollLock = getBodyScrollLock()
-  if (!scrollLock)
+  if (typeof document === 'undefined')
     return
 
   lockCount += 1
-  if (lockCount === 1)
-    scrollLock.value = true
+  if (lockCount !== 1)
+    return
+
+  // 锁由所有打开的弹窗共同持有，不能随第一个弹窗的组件作用域销毁。
+  scrollLockScope = effectScope(true)
+  scrollLockScope.run(() => {
+    const locked = useScrollLock(document.body)
+    locked.value = true
+  })
 }
 
 export function unlockBodyScroll() {
-  if (!bodyScrollLocked)
+  if (lockCount === 0)
     return
 
-  lockCount = Math.max(0, lockCount - 1)
-  if (lockCount === 0)
-    bodyScrollLocked.value = false
+  lockCount -= 1
+  if (lockCount === 0) {
+    scrollLockScope?.stop()
+    scrollLockScope = undefined
+  }
 }
