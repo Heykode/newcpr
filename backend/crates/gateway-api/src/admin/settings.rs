@@ -33,6 +33,7 @@ pub type ModelMappings = BTreeMap<String, String>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSettingsView {
+    pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub provider_request_profiles: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub quota_reset_window_weights_defaults: gateway_core::account::ResetWindowWeights,
     pub config_revision: u64,
@@ -72,6 +73,8 @@ pub struct RuntimeSettingsView {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateRuntimeSettingsRequest {
+    pub prompt_rewrite_rules:
+        Option<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
     #[serde(default)]
     pub provider_request_profiles:
         BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>,
@@ -145,6 +148,10 @@ where
 impl UpdateRuntimeSettingsRequest {
     /// 校验公共运行参数。
     pub fn validate(&self) -> Result<(), WireValidationError> {
+        for rule in self.prompt_rewrite_rules.iter().flatten() {
+            rule.validate()
+                .map_err(|_| WireValidationError::new("promptRewriteRules"))?;
+        }
         gateway_admin::model::Revision::new(self.config_revision)
             .map_err(|_| WireValidationError::new("configRevision"))?;
         if self.turn_state_probe_concurrency.is_some_and(|value| {
@@ -255,6 +262,7 @@ impl UpdateRuntimeSettingsRequest {
     fn into_command(self) -> Result<ReplaceRuntimeSettings, WireValidationError> {
         self.validate()?;
         Ok(ReplaceRuntimeSettings {
+            prompt_rewrite_rules: self.prompt_rewrite_rules,
             request_profile_updates: self
                 .provider_request_profiles
                 .into_iter()
@@ -343,6 +351,7 @@ impl From<RuntimeSettings> for RuntimeSettingsView {
                 .into_iter()
                 .map(|(kind, profile)| (kind.as_str().to_owned(), profile.into_inner()))
                 .collect(),
+            prompt_rewrite_rules: settings.prompt_rewrite_rules,
             codex_privacy_policy: settings.codex_privacy_policy,
             account_affinity: settings.account_affinity,
             session_affinity_ttl_hours: settings.session_affinity_ttl_hours,
@@ -517,6 +526,10 @@ where
             post(preview_client_profile::<S>),
         )
         .route("/api/admin/settings/update", post(update_settings::<S>))
+        .route(
+            "/api/admin/settings/prompt-rewrite/preview",
+            post(preview_prompt_rewrite::<S>),
+        )
         .route(
             "/api/admin/settings/client-downloads/codex-desktop/windows",
             get(codex_desktop_windows_downloads::<S>),
@@ -713,6 +726,7 @@ fn validate_optional_client_version(
 
 fn map_wire_error(error: WireValidationError) -> AdminError {
     let message = match error.field() {
+        "promptRewriteRules" => "正则表达式无效或超出编译大小限制".to_owned(),
         "settingsRefreshConcurrencyOverflow" => "刷新并发数不合法".to_owned(),
         "settingsMaxConcurrencyOverflow" => "单账号并发上限不合法".to_owned(),
         "settingsUsageRetentionOverflow" => "用量记录保留天数不合法".to_owned(),
@@ -937,6 +951,28 @@ where
             });
         result.insert(display.to_owned(), serde_json::json!(value));
     }
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result),
+    ))
+}
+
+async fn preview_prompt_rewrite<S>(
+    State(state): State<S>,
+    _auth: AdminAuth,
+    AdminJson(request): AdminJson<
+        gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+    >,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let result = state
+        .admin_services()
+        .settings()
+        .preview_prompt_rewrite(request)
+        .await
+        .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
         AdminEnvelope::ok(result),

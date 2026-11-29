@@ -7993,3 +7993,139 @@ fn no_more_retry_skips_same_account_wait_even_when_retry_after_is_short() {
         }
     }
 }
+
+#[test]
+fn prompt_rules_reach_each_coordinator_retry_without_mutating_the_source_operation() {
+    use futures::future::BoxFuture;
+    use gateway_core::routing::snapshot::{
+        RuntimeSnapshotCompiler, SnapshotFacts, SnapshotProviderAccountFacts,
+        SnapshotSettingsFacts, SnapshotStoreError, SnapshotStorePort,
+    };
+    use std::collections::BTreeMap;
+
+    struct Facts(SnapshotFacts);
+    impl SnapshotStorePort for Facts {
+        fn load_snapshot_facts(&self) -> BoxFuture<'_, Result<SnapshotFacts, SnapshotStoreError>> {
+            Box::pin(async { Ok(self.0.clone()) })
+        }
+        fn current_config_revision(
+            &self,
+        ) -> BoxFuture<'_, Result<ConfigRevision, SnapshotStoreError>> {
+            Box::pin(async { Ok(self.0.config_revision()) })
+        }
+    }
+    struct Catalog;
+    impl gateway_core::routing::ProviderCatalogPort for Catalog {
+        fn catalog_generations(&self) -> BTreeMap<ProviderKind, ProviderCatalogGeneration> {
+            [(
+                ProviderKind::new("openai").unwrap(),
+                ProviderCatalogGeneration::default(),
+            )]
+            .into()
+        }
+        fn query_model_capabilities(
+            &self,
+            _: &ProviderKind,
+        ) -> BoxFuture<
+            '_,
+            Result<
+                Vec<ProviderModelCapabilities>,
+                gateway_core::routing::ProviderCatalogUnavailable,
+            >,
+        > {
+            Box::pin(async {
+                Ok(vec![ProviderModelCapabilities::new(
+                    UpstreamModelId::new("gpt-5").unwrap(),
+                    ModelCapabilities::new(
+                        [gateway_core::operation::OperationKind::Generate].into(),
+                        None,
+                    ),
+                )])
+            })
+        }
+    }
+    let rules = serde_json::from_value(json!([
+        {"name":"Other provider","providers":["xai"],"matchMode":"prefix","pattern":"Old","replacement":"Wrong"},
+        {"name":"Codex","providers":["openai"],"matchMode":"prefix","pattern":"Old","replacement":"Old updated"}
+    ])).unwrap();
+    let revision = ConfigRevision::new(1).unwrap();
+    let facts = SnapshotFacts::new(
+        revision,
+        revision,
+        SnapshotSettingsFacts::new(2, 0, "smart", BTreeMap::new(), None, None)
+            .with_prompt_rewrite_rules(rules),
+        vec![],
+        vec![],
+        ["acct_first", "acct_second"]
+            .into_iter()
+            .map(|id| {
+                SnapshotProviderAccountFacts::new(ProviderAccountId::new(id).unwrap(), "openai")
+            })
+            .collect(),
+        vec![],
+    );
+    let snapshot =
+        block_on(RuntimeSnapshotCompiler::new(Arc::new(Facts(facts)), Arc::new(Catalog)).compile())
+            .unwrap();
+    let body = json!({"model":"gpt-5","instructions":"Old rule","input":"Keep user"});
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap(),
+    ));
+    let plan = snapshot
+        .plan(
+            &PublicModelId::new("gpt-5").unwrap(),
+            &operation,
+            snapshot.all_account_scope(),
+            &Default::default(),
+        )
+        .unwrap();
+    let (coordinator, _, provider) = coordinator(vec![
+        Script::Stream {
+            account_id: "acct_first",
+            items: vec![
+                Ok(GatewayEvent::Started(ResponseMeta::new(
+                    "discarded",
+                    "gpt-5",
+                ))),
+                Err(
+                    ProviderError::new(ProviderErrorKind::Unauthorized, UpstreamSendState::Sent)
+                        .with_replay_safe(),
+                ),
+            ],
+        },
+        Script::Stream {
+            account_id: "acct_second",
+            items: complete_stream(None),
+        },
+    ]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    block_on(session.collect_uncommitted()).unwrap();
+    block_on(session.commit_downstream(Some(200))).unwrap();
+    let contexts = provider.contexts.lock().unwrap();
+    let operations = provider.operations.lock().unwrap();
+    assert_eq!(contexts.len(), 2);
+    for (context, operation) in contexts.iter().zip(operations.iter()) {
+        let Operation::Generate(source) = operation else {
+            panic!("expected generation")
+        };
+        assert_eq!(source.protocol_payload().body(), body.as_object().unwrap());
+        let mut outbound = operation.clone();
+        context.rewrite_generation_prompt(&mut outbound);
+        let Operation::Generate(outbound) = outbound else {
+            panic!("expected generation")
+        };
+        assert_eq!(
+            outbound.protocol_payload().body()["instructions"],
+            "Old updated rule"
+        );
+        assert_eq!(outbound.protocol_payload().body()["input"], "Keep user");
+    }
+}

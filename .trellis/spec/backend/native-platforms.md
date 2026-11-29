@@ -6,7 +6,7 @@
 ## 平台与请求
 
 - Antigravity使用Google OAuth/PKCE，凭据提交仍使用本地账号身份、revision及Store事务；真实目录决定模型可用性，价格表不创建可用模型。
-- GenAI模型列表、详情、generateContent、streamGenerateContent与countTokens使用原生权限与协议；Chat 使用原始协议参与路由，选中 AGY 后直接转换为 GenAI。AGY 拒绝原生 Responses 和 Messages。生成和计数都先放平台提示词，随后保留客户端系统指令、工具说明和元数据。搜索工具遵循原生 GenAI/Chat 的转换合同。
+- GenAI模型列表、详情、generateContent、streamGenerateContent与countTokens使用原生权限与协议；Chat 使用原始协议参与路由，选中 AGY 后直接转换为 GenAI。AGY 拒绝原生 Responses 和 Messages。原生 GenAI 生成和计数仍前置平台提示词；普通 Chat 转换不前置画像系统提示词，独立搜索保留专用提示词。客户端系统指令、工具说明和元数据继续保留。搜索工具遵循原生 GenAI/Chat 的转换合同。
 - 普通基础模型组请求先按思考档位解析实际型号，再核对账号/分组权限；显式型号保留。不支持的档位不能偷偷选择别的模型。例外仅为原生非流式独立搜索：唯一工具为 googleSearch/google_search 对象且未提供 thinkingConfig，可用同账号的任一获准具体成员证明分组资格，路由到目录声明且同账号/分组允许的搜索目标。混合工具、流式及显式 thinkingConfig 不走该例外；Provider 使用 Core 的 dedicated_web_search 标记，不根据工具重复猜测执行类型。
 - 原始JSON校验后交付原始字节；SSE保留原始帧、独立usage和EOF。原生GenAI首帧前及帧间不插入网关SSE心跳，首帧前失败保留HTTP错误；其他协议保活与取消/结算仍由统一交付owner管理。
 - GenAI 的 x-goog-api-key 只用于网关 Client Key 鉴权，不发往上游；诊断导出在纯文本、JSON 对象、头部二元组及 name/value 对象中均须脱敏，不能只更新文本正则。
@@ -53,3 +53,5 @@
 - 本地每账号有效并发只限制同时 opening；成功、失败、取消释放。存活 busy/idle/closing 不占 opening；不新增抢先回收不匹配 idle 的行为，物理出口容量继续生效。普通请求并发独立且不变。
 - 首次升级只导入一次旧 YAML；旧数据库寿命/流式超时覆盖优先。之后数据库为权威，Core 初始化必须在首个请求前发布池设置，不能等后台刷新才生效。
 - AGY observed_plan 进入 AttemptRecord 和 PostgreSQL usage/ops 历史。None 代表未观测，显式未知不借用当前账号套餐；新旧历史不可用当前可变显示名重写。
+
+- 提示词改写规则按配置顺序首次命中，平台范围为空代表全部；未改变内容的命中也终止。快照复用已编译规则，选号和身份依据原请求，选号后在转换/发送前改写首条系统指令；重试从原请求开始。AGY countTokens 解封套后使用同一规则。省略更新字段保留，显式空列表清空；规则内容不写入诊断日志。

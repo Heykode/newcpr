@@ -2248,3 +2248,74 @@ async fn explicit_compact_is_unsupported_without_account_selection_or_transport(
     assert_eq!(calls.calls.load(Ordering::SeqCst), 0);
     assert!(transport.requests.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn prompt_rewrite_native_and_chat_preserve_source_and_capture_rewritten_instructions() {
+    for protocol in ["openai", "chat_completions"] {
+        let transport =
+            StubInferenceTransport::sequence([InferenceMode::Success, InferenceMode::Success]);
+        let provider = provider(StubSelector::success(), transport.clone()).await;
+        let body = if protocol == "openai" {
+            json!({"model":MODEL,"instructions":"Old rule","input":"Keep user"})
+        } else {
+            json!({"model":MODEL,"messages":[{"role":"system","content":"Old rule"},{"role":"user","content":"Keep user"}]})
+        };
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(protocol, body.as_object().unwrap().clone()).unwrap(),
+        ));
+        for _ in 0..2 {
+            let rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule> = serde_json::from_value(json!([{"name":"Client","matchMode":"prefix","pattern":"Old","replacement":"Old updated"}])).unwrap();
+            let context = AttemptContext::new(
+                gateway_core::engine::RequestAttemptContext::new(
+                    ModelRequestId::new("req_rewrite").unwrap(),
+                    gateway_core::policy::ClientApiKeyId::new("key_xai_contract").unwrap(),
+                )
+                .with_prompt_rewrite_rules(
+                    gateway_core::settings::prompt_rewrite::CompiledPromptRewrite::new(
+                        rules.into(),
+                    )
+                    .unwrap()
+                    .for_provider(&ProviderKind::new("xai").unwrap()),
+                ),
+                NonZeroU32::MIN,
+                SystemTime::now() + Duration::from_secs(30),
+                selection_policy(),
+                AccountAttemptContext::new(BTreeSet::new(), None, None),
+                None,
+                CancellationToken::new(),
+            );
+            let mut stream = provider
+                .execute(
+                    provider_request_with_operation("xai", operation.clone()),
+                    context,
+                )
+                .await
+                .unwrap();
+            if protocol == "openai" {
+                let state = collect_provider_state(&mut stream).await.unwrap();
+                assert_eq!(state.payload()["instructions"], "Old updated rule");
+            } else {
+                let events = stream.collect::<Vec<_>>().await;
+                assert!(events.iter().all(Result::is_ok));
+            }
+        }
+        let requests = transport.requests.lock().unwrap();
+        for request in requests.iter() {
+            let sent: Value = serde_json::from_slice(request.body()).unwrap();
+            let system = if protocol == "openai" {
+                &sent["instructions"]
+            } else {
+                &sent["input"][0]["content"][0]["text"]
+            };
+            assert_eq!(system, "Old updated rule");
+            assert!(sent["input"].to_string().contains("Keep user"));
+        }
+        let Operation::Generate(original) = operation else {
+            unreachable!()
+        };
+        assert_eq!(
+            original.protocol_payload().body(),
+            body.as_object().unwrap()
+        );
+    }
+}

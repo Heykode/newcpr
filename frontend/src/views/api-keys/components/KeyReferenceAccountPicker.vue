@@ -6,6 +6,7 @@ import { getBudgetReferenceAccounts } from '@/api'
 import ZButton from '@/components/base/BaseButton.vue'
 import ZSelect from '@/components/base/BaseSelect.vue'
 import { useRequestState } from '@/composables/useRequestState'
+import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
 
 const props = defineProps<{ keyId: string, disabled: boolean, active: boolean }>()
 const accountId = defineModel<string>()
@@ -33,11 +34,11 @@ async function load() {
   try {
     const page = await getBudgetReferenceAccounts(props.keyId, search.value.trim(), cursor.value, { signal: request.signal, silent: true })
     if (request.isCurrent(id)) {
-      items.value = items.value.concat(page.items.map(account => ({
-        value: account.id,
-        label: account.name,
-        description: account.email || account.provider,
-      })))
+      items.value = items.value.concat(page.items.map((account) => {
+        const label = accountIdentityLabel(account)
+        const email = account.email?.trim()
+        return { value: account.id, label, description: email && email !== label ? email : account.provider }
+      }))
       cursor.value = page.nextCursor ?? undefined
     }
   }

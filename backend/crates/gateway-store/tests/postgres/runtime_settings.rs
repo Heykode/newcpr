@@ -557,6 +557,7 @@ async fn warmup_cursor_is_atomic_durable_and_monotonic_across_configuration_upda
 
 pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettingsUpdate {
     RuntimeSettingsUpdate {
+        prompt_rewrite_rules: None,
         request_profile_updates: Default::default(),
         codex_privacy_policy: None,
         openai_request_settings: Default::default(),
@@ -920,6 +921,7 @@ async fn binding_ttl_round_trips_and_old_settings_clients_do_not_reset_it() {
 #[test]
 fn runtime_settings_reject_invalid_model_mapping() {
     let settings = RuntimeSettingsUpdate {
+        prompt_rewrite_rules: None,
         request_profile_updates: Default::default(),
         model_mappings: BTreeMap::from([("".to_owned(), "gpt-5.5".to_owned())]),
         ..settings_with_margin(3_600)
@@ -931,6 +933,7 @@ fn runtime_settings_reject_invalid_model_mapping() {
 #[test]
 fn runtime_settings_reject_non_semver_client_min() {
     let settings = RuntimeSettingsUpdate {
+        prompt_rewrite_rules: None,
         request_profile_updates: Default::default(),
         min_codex_cli_version: Some("v0.40.0".to_owned()),
         ..settings_with_margin(3_600)
@@ -1800,4 +1803,118 @@ async fn openai_settings_upgrade_imports_legacy_values_once_and_preserves_edits(
         assert!(sqlx::query("update runtime_settings set openai_websocket_pool_json=openai_websocket_pool_json || $1").bind(invalid).execute(&database.pool).await.is_err());
     }
     database.close().await;
+}
+
+#[tokio::test]
+async fn prompt_rewrite_order_scope_optional_updates_and_snapshot_round_trip() {
+    let Some(database) = TestDatabase::create("prompt_rewrite").await else {
+        return;
+    };
+    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
+    assert!(
+        repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .prompt_rewrite_rules
+            .is_empty()
+    );
+    let expected = json!([
+        {"name":"Scoped","providers":["antigravity","xai"],"matchMode":"prefix","pattern":"example","replacement":"first"},
+        {"name":"Global","providers":[],"matchMode":"prefix","pattern":"example","replacement":"second"}
+    ]);
+    let mut update = settings_with_margin(300);
+    update.prompt_rewrite_rules = Some(serde_json::from_value(expected.clone()).unwrap());
+    repository.update_runtime_settings(update).await.unwrap();
+    repository
+        .update_runtime_settings(settings_with_margin(600))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(
+            repository
+                .load_runtime_settings()
+                .await
+                .unwrap()
+                .prompt_rewrite_rules
+        )
+        .unwrap(),
+        expected
+    );
+    let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(snapshot.settings.prompt_rewrite_rules).unwrap(),
+        expected
+    );
+    let mut invalid = settings_with_margin(600);
+    invalid.prompt_rewrite_rules = Some(
+        serde_json::from_value(
+            json!([{"name":"Invalid","matchMode":"regex","pattern":"[","replacement":""}]),
+        )
+        .unwrap(),
+    );
+    assert!(repository.update_runtime_settings(invalid).await.is_err());
+    assert_eq!(
+        serde_json::to_value(
+            repository
+                .load_runtime_settings()
+                .await
+                .unwrap()
+                .prompt_rewrite_rules
+        )
+        .unwrap(),
+        expected
+    );
+    let mut clear = settings_with_margin(600);
+    clear.prompt_rewrite_rules = Some(Vec::new());
+    repository.update_runtime_settings(clear).await.unwrap();
+    assert!(
+        repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .prompt_rewrite_rules
+            .is_empty()
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn prompt_rewrite_migration_adds_empty_rules_without_changing_existing_settings() {
+    let old = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 106)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDatabase::create_with_migrator("prompt_rules_upgrade", &old).await else {
+        return;
+    };
+    sqlx::query("update runtime_settings set config_revision=42,settings_revision=38,refresh_margin_seconds=245,max_concurrent_per_account=3,account_affinity='strict'").execute(&db.pool).await.unwrap();
+    let before: Value = sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    let mut after: Value =
+        sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        after
+            .as_object_mut()
+            .unwrap()
+            .remove("prompt_rewrite_rules_json"),
+        Some(json!([]))
+    );
+    assert_eq!(before, after);
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    db.close().await;
 }

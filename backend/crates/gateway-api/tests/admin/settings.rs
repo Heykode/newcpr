@@ -82,6 +82,7 @@ fn update_body() -> Value {
             "accountQueueTimeoutSeconds": 120,
         }
     });
+    body["promptRewriteRules"] = json!([]);
     body["providerRequestProfiles"] = json!({});
     body["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
     body["accountAffinity"] = json!("strict");
@@ -431,6 +432,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     use gateway_core::routing::{PublicModelId, UpstreamModelId};
 
     let settings = RuntimeSettings {
+        prompt_rewrite_rules: Vec::new(),
         request_profiles: Default::default(),
 
         codex_privacy_policy: Default::default(),
@@ -556,6 +558,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     expected["openaiWebsocketPool"] =
         json!(gateway_core::settings::OpenAiWebSocketPoolSettings::default());
     expected["configRevision"] = json!(7);
+    expected["promptRewriteRules"] = json!([]);
     expected["providerRequestProfiles"] = json!({});
     expected["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
     expected["accountAffinity"] = json!("strict");
@@ -593,6 +596,7 @@ fn settings_request_and_response_fields_should_stay_in_lockstep() {
         .cloned()
         .collect();
     let settings = RuntimeSettings {
+        prompt_rewrite_rules: Vec::new(),
         request_profiles: Default::default(),
         codex_privacy_policy: Default::default(),
         openai_request_settings: Default::default(),
@@ -1401,5 +1405,119 @@ fn backup_settings_report_secret_presence_without_serializing_the_secret() {
         assert_eq!(response["secretConfigured"], configured);
         assert!(response.get("secretAccessKey").is_none());
         assert!(!response.to_string().contains("fixture-secret"));
+    }
+}
+
+#[test]
+fn prompt_rewrite_requires_names_and_prefixes_and_rejects_unknown_fields() {
+    let mut body = update_body();
+    for rule in [
+        json!({"name":"规则", "matchMode":"prefix", "pattern":"prefix", "replacement":"", "unknownField":["xai"]}),
+        json!({"name":"规则", "matchMode":"prefix", "pattern":"", "replacement":""}),
+        json!({"matchMode":"prefix", "pattern":"prefix", "replacement":""}),
+        json!({"name":"规则", "pattern":"prefix", "replacement":""}),
+        json!({"name":"规则", "matchMode":"unknown", "pattern":"prefix", "replacement":""}),
+        json!({"name":"", "matchMode":"prefix", "pattern":"prefix", "replacement":""}),
+        json!({"name":"  ", "matchMode":"prefix", "pattern":"prefix", "replacement":""}),
+    ] {
+        body["promptRewriteRules"] = json!([rule]);
+        assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body.clone()).is_err());
+    }
+}
+
+#[tokio::test]
+async fn prompt_rewrite_preview_uses_runtime_matching_and_rejects_invalid_rules() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let mut body = json!({
+        "rule": {"name":"DSH", "matchMode":"regex", "pattern":"(?i)you are (DSH)", "replacement":"Agent $1"},
+        "text":"You are DSH\nKeep this"
+    });
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/prompt-rewrite/preview",
+            Some(body.clone()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"],
+        json!({"matched":true,"output":"Agent DSH\nKeep this"})
+    );
+    body["rule"]["pattern"] = json!("[");
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/prompt-rewrite/preview",
+            Some(body.clone()),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let mut update = update_body();
+    update["promptRewriteRules"] = json!([body["rule"].clone()]);
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn prompt_rewrite_preview_is_authenticated_and_settings_preserve_omitted_rules() {
+    let fixture = AdminTestFixture::new().await;
+    let preview = json!({"rule":{"name":"Fixture","matchMode":"prefix","pattern":"Old","replacement":"New"},"text":"Old"});
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/prompt-rewrite/preview",
+            Some(preview),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    fixture.auth.insert_session("valid-session");
+    let rules = json!([{"name":"Fixture","providers":["openai"],"matchMode":"prefix","pattern":"Old","replacement":"New"}]);
+    let mut body = with_current_revision(&fixture, update_body()).await;
+    body["promptRewriteRules"] = rules.clone();
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"]["promptRewriteRules"],
+        rules
+    );
+    for omitted in [true, false] {
+        let mut body = with_current_revision(&fixture, update_body()).await;
+        if omitted {
+            body.as_object_mut().unwrap().remove("promptRewriteRules");
+        } else {
+            body["promptRewriteRules"] = Value::Null;
+        }
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await["data"]["promptRewriteRules"],
+            rules
+        );
     }
 }

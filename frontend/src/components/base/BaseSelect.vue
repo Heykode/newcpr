@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="Multiple extends boolean = false, Value extends string | number = string">
 import type { SelectEmits, SelectOption, SelectProps, SelectSize, SelectSlots, SelectValue } from './controls/select-types'
-import { ChevronDown, LoaderCircle, X } from '@lucide/vue'
+import { ChevronDown, X } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, provide, useAttrs, useTemplateRef, watch } from 'vue'
 import Empty from './BaseEmpty.vue'
@@ -181,8 +181,8 @@ defineExpose({ focus: () => triggerRef.value?.focus(), blur: () => triggerRef.va
           autocomplete="off"
           aria-autocomplete="list"
           :placeholder="hasTags ? undefined : selectedOption?.label ?? placeholder ?? locale.select.placeholder"
-          class="pointer-events-auto w-0 min-w-[3ch] flex-[1_1_3ch] truncate p-0 placeholder:font-emphasis"
-          :class="[inputFieldClass, selectedOption && !open && !disabled && 'placeholder:text-cp-text!', disabled && 'placeholder:text-cp-text-disabled!']"
+          class="pointer-events-auto w-0 min-w-[3ch] flex-[1_1_3ch] truncate p-0"
+          :class="[inputFieldClass, selectedOption && !open && 'placeholder:font-emphasis!', selectedOption && !open && !disabled && 'placeholder:text-cp-text!', disabled && 'placeholder:text-cp-text-disabled!']"
           @focus="emit('focus', $event)"
           @blur="emit('blur', $event); validate('blur')"
           @keydown="handleTriggerKeydown"
@@ -196,7 +196,7 @@ defineExpose({ focus: () => triggerRef.value?.focus(), blur: () => triggerRef.va
           {{ selectedOption?.label ?? placeholder ?? locale.select.placeholder }}
         </span>
         <span
-          v-if="selectedOption?.description && !(filterable && open)"
+          v-if="!filterable && selectedOption?.description"
           class="min-w-0 flex-1 truncate font-normal"
           :class="disabled ? 'text-cp-text-disabled' : 'text-cp-text-tertiary'"
         >
@@ -252,11 +252,10 @@ defineExpose({ focus: () => triggerRef.value?.focus(), blur: () => triggerRef.va
             >
               <div v-if="displayed.length === 0" class="shrink-0">
                 <slot name="empty" :search="search">
-                  <Empty :title="loading ? loadingText ?? locale.common.loading : search ? noMatchText ?? locale.select.noMatches : (emptyText ?? locale.select.empty)" size="sm" surface="none" role="status">
-                    <template v-if="loading" #icon>
-                      <LoaderCircle :size="18" class="animate-spin text-cp-text-quaternary motion-reduce:animate-none" />
-                    </template>
-                  </Empty>
+                  <p v-if="loading" role="status" class="m-0 px-3 py-2 text-center text-cp text-cp-text-secondary">
+                    {{ loadingText ?? locale.common.loading }}
+                  </p>
+                  <Empty v-else :title="search ? noMatchText ?? locale.select.noMatches : (emptyText ?? locale.select.empty)" size="sm" surface="none" role="status" />
                 </slot>
               </div>
 

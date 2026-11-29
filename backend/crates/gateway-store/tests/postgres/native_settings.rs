@@ -263,3 +263,102 @@ async fn audit_failure_rolls_back_privacy_profiles_prices_and_both_revisions() {
     drop(repository);
     db.close().await;
 }
+
+#[tokio::test]
+async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_audits_only_field_names()
+ {
+    use gateway_admin::model::{
+        MutationActor, MutationContext,
+        settings::{ReplaceRuntimeSettings, RuntimeSettings},
+    };
+    fn command(s: RuntimeSettings) -> ReplaceRuntimeSettings {
+        ReplaceRuntimeSettings {
+            prompt_rewrite_rules: None,
+            request_profile_updates: Default::default(),
+            codex_privacy_policy: None,
+            expected_revision: s.config_revision,
+            turn_state_injection_enabled: None,
+            turn_state_models: None,
+            turn_state_probe_proxy_id: None,
+            turn_state_probe_concurrency: None,
+            responses_max_decompressed_body_bytes: None,
+            account_affinity: None,
+            session_affinity_ttl_hours: None,
+            model_mappings: s.model_mappings,
+            refresh_margin_seconds: s.refresh_margin_seconds,
+            refresh_concurrency: s.refresh_concurrency,
+            max_concurrent_per_account: s.max_concurrent_per_account,
+            openai_guardian_reserved_concurrency: None,
+            openai_request_settings: s.openai_request_settings,
+            openai_websocket_pool: s.openai_websocket_pool,
+            account_warmup_enabled: None,
+            account_warmup_cron: None,
+            account_warmup_model: None,
+            codex_quota_overdraft_enabled: None,
+            codex_quota_overdraft_probe_model: None,
+            request_interval_ms: s.request_interval_ms,
+            rotation_strategy: s.rotation_strategy,
+            quota_reset_window_weights: s.quota_reset_window_weights,
+            min_codex_desktop_version: s.min_codex_desktop_version,
+            min_codex_cli_version: s.min_codex_cli_version,
+            usage_retention_days: s.usage_retention_days,
+            ops_event_retention_days: s.ops_event_retention_days,
+            audit_retention_days: s.audit_retention_days,
+            request_tuning: s.request_tuning,
+        }
+    }
+    let Some((db, bundle)) = super::pricing::pricing_store("prompt_adapter").await else {
+        return;
+    };
+    let settings = bundle.admin_ports().settings();
+    let rules = serde_json::from_value(json!([{"name":"Fixture private title","providers":["openai"],"matchMode":"prefix","pattern":"Private marker","replacement":"Public replacement"}])).unwrap();
+    for (step, supplied) in [Some(rules), None, Some(vec![])].into_iter().enumerate() {
+        let before = settings.load_runtime_settings().await.unwrap();
+        let mut update = command(before.clone());
+        update.prompt_rewrite_rules = supplied.clone();
+        let context = MutationContext {
+            actor: MutationActor::System,
+            request_id: format!("prompt-adapter-{step}"),
+        };
+        let saved = settings
+            .replace_runtime_settings(update, &context)
+            .await
+            .unwrap();
+        assert_eq!(
+            saved.prompt_rewrite_rules,
+            supplied.unwrap_or(before.prompt_rewrite_rules)
+        );
+        assert_eq!(saved.openai_websocket_pool, before.openai_websocket_pool);
+        assert_eq!(
+            saved.openai_request_settings,
+            before.openai_request_settings
+        );
+        assert_eq!(
+            saved.max_concurrent_per_account,
+            before.max_concurrent_per_account
+        );
+        let fields: Vec<String> = sqlx::query_scalar(
+            "select changed_fields from admin_audit_events where admin_request_id=$1",
+        )
+        .bind(&context.request_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            fields.contains(&"prompt_rewrite_rules_json".to_owned()),
+            step != 1
+        );
+        let audit: Value = sqlx::query_scalar(
+            "select to_jsonb(a) from admin_audit_events a where admin_request_id=$1",
+        )
+        .bind(&context.request_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(!audit.to_string().contains("Private marker"));
+        assert!(!audit.to_string().contains("Fixture private title"));
+    }
+    drop(settings);
+    drop(bundle);
+    db.close().await;
+}

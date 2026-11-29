@@ -103,17 +103,20 @@ export function deriveThemeTextBackgrounds(surfaces: ThemeSurfaceMap, fills: The
     surfaces.colorFillQuaternary,
   ]
   const controls = [controlFills.controlBg, controlFills.controlHoverBg, controlFills.controlActiveBg]
-  const controlHosts = fills ? hosts : [...hosts, surfaces.colorFillQuaternary, surfaces.colorFillTertiary, surfaces.colorFillSecondary]
+  const controlHosts = [...hosts, surfaces.colorFillQuaternary, surfaces.colorFillTertiary, surfaces.colorFillSecondary]
   // 在实际表面上合成控件的各态填充，再检查文字对比度。
   const controlBackgrounds = controlHosts.flatMap(host => controls.map(fill => compositeOnBackground(fill, host)))
+  const itemBackgrounds = [...controlBackgrounds, ...hosts]
+    .map(host => compositeOnBackground(controlFills.controlItemBg, host))
   if (!fills)
-    return [...backgrounds, ...controlBackgrounds]
+    return [...backgrounds, ...controlBackgrounds, ...itemBackgrounds]
 
   return [
     ...backgrounds,
     primary.colorPrimaryContainer,
     primary.colorPrimaryContainerHover,
     ...controlBackgrounds,
+    ...itemBackgrounds,
     ...[fills.contentBg, fills.contentStripeBg, fills.contentHoverBg]
       .map(fill => compositeOnBackground(fill, surfaces.colorBgContainer)),
   ]

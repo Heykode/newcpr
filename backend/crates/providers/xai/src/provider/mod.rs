@@ -263,8 +263,13 @@ impl GrokBuildProvider {
             None
         };
         let mut upstream_request = if is_chat {
+            let mut rewritten = Operation::Generate(generate.clone());
+            context.rewrite_generation_prompt(&mut rewritten);
+            let Operation::Generate(rewritten) = &rewritten else {
+                unreachable!()
+            };
             GrokResponsesRequest::from_chat(
-                generate,
+                rewritten,
                 upstream_model.as_str(),
                 context.client_api_key_ref(),
             )
@@ -284,8 +289,6 @@ impl GrokBuildProvider {
                 .to_owned(),
         )
         .map_err(|_| protocol_not_sent())?;
-        let request_input = upstream_request.input_items();
-        let instructions = upstream_request.instructions().cloned();
         if let Some(previous) = previous_session.as_ref() {
             upstream_request.inherit_session(previous.session_id.as_deref());
         }
@@ -306,6 +309,16 @@ impl GrokBuildProvider {
                 u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             (selected, account_selection_wait_ms)
         };
+        if !is_chat
+            && let Some(edit) = context.prompt_rewrite_edit(
+                generate.protocol_payload().protocol(),
+                generate.protocol_payload().body(),
+            )
+        {
+            upstream_request.apply_prompt_edit(edit);
+        }
+        let request_input = upstream_request.input_items();
+        let instructions = upstream_request.instructions().cloned();
         // 首字计时的起点：账号选择完成之后、上游建立之前。
         let output_started_at = Instant::now();
         apply_continuation(

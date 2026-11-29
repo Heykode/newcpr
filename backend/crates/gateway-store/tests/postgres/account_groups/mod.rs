@@ -1020,7 +1020,7 @@ async fn seed_group_cost_snapshot(
            $1, 'key-group-history', 1, 'openai', 'responses', '/v1/responses',
            'http_sse', 'gpt-group', 'openai', $2, $2, 'gpt-group', 'http_sse', 1,
            'sent', now(), 'succeeded', 200, 200, 10,
-           'provider_reported', $4::numeric, 'USD', now() - interval '1 minute',
+           'provider_reported', $4::numeric, 'USD', now(),
            now() + interval '5 minutes', now(),
            'groups', array[$3]::text[], jsonb_build_array($3::text)
          )",

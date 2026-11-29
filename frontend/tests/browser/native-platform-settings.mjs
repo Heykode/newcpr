@@ -6,8 +6,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createServer } from 'vite'
 
 async function main() {
-  const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright')
-  const browser = await chromium.launch({ headless: true })
+  const browsers = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright')
+  const browser = await browsers[process.env.QA_BROWSER || 'chromium'].launch({ headless: true })
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-native-platform-settings'
   await mkdir(output, { recursive: true })
   const server = await createServer({ root: fileURLToPath(new URL('../..', import.meta.url)), server: { host: '127.0.0.1', port: 0 }, plugins: [{ name: 'isolated-native-settings', configResolved(config) {
@@ -19,8 +19,9 @@ async function main() {
   const errors = []
   const unexpected = []
   const writes = []
-  const agy = { client: 'desktop', platform: 'linux', versionMode: 'latest', clientVersion: null, arch: 'x64', systemPrompt: null }
-  let settings = { configRevision: 1, openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null }, openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 }, modelMappings: {}, refreshMarginSeconds: 300, refreshConcurrency: 4, maxConcurrentPerAccount: 5, requestIntervalMs: 0, sessionAffinityTtlHours: 24, accountAffinity: 'strict', rotationStrategy: 'smart', usageRetentionDays: 31, opsEventRetentionDays: 30, auditRetentionDays: 90, providerRequestProfiles: {}, codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] }, updatedAt: now }
+  const agy = { client: 'desktop', platform: 'linux', versionMode: 'latest', clientVersion: null, arch: 'x64', systemPrompt: 'Synthetic saved server instruction' }
+  const combination = { name: 'Saved combination', providers: ['openai', 'xai'], matchMode: 'prefix', pattern: 'Old', replacement: 'New' }
+  let settings = { configRevision: 1, openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null }, openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 }, modelMappings: {}, refreshMarginSeconds: 300, refreshConcurrency: 4, maxConcurrentPerAccount: 5, requestIntervalMs: 0, sessionAffinityTtlHours: 24, accountAffinity: 'strict', rotationStrategy: 'smart', usageRetentionDays: 31, opsEventRetentionDays: 30, auditRetentionDays: 90, promptRewriteRules: [combination], providerRequestProfiles: { antigravity: agy }, codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] }, updatedAt: now }
   const price = { multiplierBps: 10000, bands: { standard: { input: '1', output: '2', cacheRead: '0.1', cacheWrite: '0' } } }
   const pricing = { defaults: { openai: { 'fixture-model': price }, antigravity: { 'fixture-gemini': price } }, synced: {}, overrides: {}, supportedBands: { openai: ['standard', 'fast', 'ultrafast', 'image'], xai: ['standard'], antigravity: ['standard'] }, syncedAt: null, syncedAtDisplay: null }
   let page
@@ -67,6 +68,11 @@ async function main() {
       else if (path === '/api/admin/settings/client-profiles/preview') {
         data = { source: 'global', userAgent: 'fixture-agy/0.0.0', versionSource: 'official', verifiedAt: null, checkedAt: null, error: null, configuration: req.postDataJSON().configuration ?? agy, product: 'fixture', osType: 'Linux', arch: 'x64', clientVersion: '0.0.0' }
       }
+      else if (path === '/api/admin/settings/prompt-rewrite/preview') {
+        const { rule, text } = req.postDataJSON()
+        assert.equal(rule.pattern, 'Old')
+        data = { matched: text.startsWith('Old'), output: text.startsWith('Old') ? rule.replacement + text.slice(3) : text }
+      }
       else if (path === '/api/admin/settings/privacy/preview') {
         const body = req.postDataJSON()
         data = { body: body.body, headers: body.headers, turnMetadata: body.turnMetadata, outcomes: body.policy.rules.map(rule => ({ ruleId: rule.id, matches: 1, status: 'applied', reason: null })) }
@@ -91,21 +97,52 @@ async function main() {
     const scope = page.getByRole('radiogroup', { name: '配置范围', exact: true })
     const identity = page.getByRole('region', { name: '平台客户端身份', exact: true })
     await identity.getByRole('radio', { name: 'Antigravity', exact: true }).click()
-    const prompt = identity.getByRole('textbox', { name: '系统提示词', exact: true })
-    await prompt.fill('Synthetic edited server instruction')
-    await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/admin/settings/update') && response.status() === 200), page.getByRole('button', { name: '保存全部设置', exact: true }).click()])
-    assert.equal(settings.providerRequestProfiles.antigravity.systemPrompt, 'Synthetic edited server instruction')
+    assert.equal(await identity.getByRole('textbox', { name: '系统提示词', exact: true }).count(), 0)
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 1000 })
       await scope.getByRole('radio', { name: '通用与 Codex 配置', exact: true }).click()
+      for (const notice of await page.getByRole('button', { name: '关闭成功通知', exact: true }).all())
+        await notice.click()
       assert.equal(await scope.getByRole('radio', { name: 'Excel 配置', exact: true }).count(), 0)
       const common = page.getByRole('region', { name: '通用与 Codex 配置', exact: true })
+      await page.getByRole('button', { name: '编辑规则 Saved combination', exact: true }).click()
+      const savedDialog = page.getByRole('dialog', { name: '编辑规则', exact: true })
+      await savedDialog.getByRole('radio', { name: 'Codex + xAI', exact: true }).click()
+      await savedDialog.getByRole('button', { name: '确定', exact: true }).click()
+      await savedDialog.waitFor({ state: 'hidden' })
+      await page.getByRole('region', { name: '提示词改写', exact: true }).getByRole('button', { name: '添加规则', exact: true }).click()
+      let ruleDialog = page.getByRole('dialog', { name: '添加规则', exact: true })
+      await ruleDialog.getByRole('textbox', { name: '规则名称', exact: true }).fill(`Fixture ${width}`)
+      await ruleDialog.getByRole('radio', { name: width === 320 ? 'Antigravity' : 'Codex', exact: true }).click()
+      await ruleDialog.getByRole('textbox', { name: '匹配前缀', exact: true }).fill('Old')
+      await ruleDialog.getByRole('textbox', { name: '替换文本', exact: true }).fill('New')
+      await ruleDialog.locator('summary').click()
+      await ruleDialog.getByRole('textbox', { name: '测试文本', exact: true }).fill('Old instruction')
+      await ruleDialog.getByRole('button', { name: '测试匹配', exact: true }).click()
+      await ruleDialog.getByRole('textbox', { name: '替换结果', exact: true }).waitFor()
+      assert.equal(await ruleDialog.getByRole('textbox', { name: '替换结果', exact: true }).inputValue(), 'New instruction')
+      assert.equal(await ruleDialog.locator('form').count(), 1, 'ruleDialog form must submit independently of settings form')
+      assert.equal(await ruleDialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+      await page.screenshot({ path: `${output}/prompt-editor-${process.env.QA_BROWSER || 'chromium'}-${width}.png` })
+      await ruleDialog.getByRole('button', { name: '确定', exact: true }).click()
+      await ruleDialog.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: `编辑规则 Fixture ${width}`, exact: true }).click()
+      ruleDialog = page.getByRole('dialog', { name: '编辑规则', exact: true })
+      await ruleDialog.getByRole('textbox', { name: '替换文本', exact: true }).fill('Discarded')
+      await ruleDialog.getByRole('button', { name: '取消', exact: true }).click()
+      await ruleDialog.waitFor({ state: 'hidden' })
+
       await common.getByRole('textbox', { name: '数据驻留', exact: true }).fill('')
       await common.getByRole('textbox', { name: '账号路由', exact: true }).fill(width === 390 ? '' : 'us_cr')
       const values = { 连接最大寿命: 66000, 建连等待时间: 432, 空闲回收时间: 77000, 流式空闲超时: 0 }
       for (const [label, value] of Object.entries(values))
         await common.getByRole('spinbutton', { name: label, exact: true }).fill(String(value))
       await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/admin/settings/update') && response.status() === 200), page.getByRole('button', { name: '保存全部设置', exact: true }).click()])
+      assert.equal(settings.promptRewriteRules.at(-1).name, `Fixture ${width}`)
+      assert.equal(settings.promptRewriteRules.at(-1).replacement, 'New')
+      assert.deepEqual(settings.promptRewriteRules.at(-1).providers, [width === 320 ? 'antigravity' : 'openai'])
+      assert.deepEqual(settings.promptRewriteRules[0], combination)
+      assert.equal(settings.providerRequestProfiles.antigravity.systemPrompt, 'Synthetic saved server instruction')
       assert.equal(settings.openaiRequestSettings.residency, null)
       assert.equal(settings.openaiRequestSettings.accountRoutingOverride, width === 390 ? null : 'us_cr')
       assert.deepEqual(settings.openaiWebsocketPool, { enabled: true, maxAgeMs: 66000, fastPathBudgetMs: 432, idleTimeoutMs: 77000, streamIdleTimeoutMs: 0 })

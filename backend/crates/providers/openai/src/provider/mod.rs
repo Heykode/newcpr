@@ -642,7 +642,12 @@ impl Provider for CodexProvider {
                 lease,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             ));
-            let (operation, encoder) = chat::prepare(generate, upstream_model, &context)?;
+            let mut operation = Operation::Generate(generate.clone());
+            context.rewrite_generation_prompt(&mut operation);
+            let Operation::Generate(rewritten) = &operation else {
+                unreachable!()
+            };
+            let (operation, encoder) = chat::prepare(rewritten, upstream_model, &context)?;
             translator = Some(encoder);
             translated = operation;
             let Operation::Generate(generate) = &translated else {
@@ -923,6 +928,12 @@ impl Provider for CodexProvider {
         }
         let lease = Arc::new(lease);
         let payload = generate.protocol_payload();
+        // Chat 已在选号后、转换前改写；Responses 的身份和缓存亲和仍按原请求选择。
+        if !is_chat
+            && let Some(edit) = context.prompt_rewrite_edit(payload.protocol(), payload.body())
+        {
+            edit.apply(upstream_request.body_mut());
+        }
         if codex_guardian_role(payload.body(), payload.context())
             != Some(CodexGuardianRole::Housekeeper)
             && let Some(tier) = crate::transport::protocol::responses::fast_policy_tier(

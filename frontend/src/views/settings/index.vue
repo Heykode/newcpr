@@ -26,6 +26,7 @@ import OpenAiRequestSettingsCard from './components/OpenAiRequestSettingsCard.vu
 import OutboundUserAgentCard from './components/OutboundUserAgentCard.vue'
 import PricingSettings from './components/pricing/index.vue'
 import PrivacySettings from './components/privacy/index.vue'
+import PromptRewriteSettings from './components/prompt-rewrite/index.vue'
 import RequestProfileCard from './components/RequestProfileCard.vue'
 import RotationStrategyCard from './components/RotationStrategyCard.vue'
 import RuntimeSettingsCard from './components/RuntimeSettingsCard.vue'
@@ -173,6 +174,7 @@ watch(
         ]"
       />
       <div v-show="configurationScope === 'common'" class="grid min-w-0 gap-5" role="region" aria-label="通用与 Codex 配置">
+        <PromptRewriteSettings v-model="form.promptRewriteRules" :disabled="loading || saving" :ready="!loading" />
         <AdminPasswordCard />
         <AdminApiKeyCard
           :status="adminApiKeyStatus"

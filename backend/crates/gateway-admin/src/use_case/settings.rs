@@ -24,6 +24,17 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Runtime settings 管理服务。
 #[async_trait]
 pub trait SettingsService: Send + Sync {
+    async fn preview_prompt_rewrite(
+        &self,
+        request: gateway_core::settings::prompt_rewrite::PromptRewritePreviewRequest,
+    ) -> Result<gateway_core::settings::prompt_rewrite::PromptRewritePreviewResult, AdminError>
+    {
+        request
+            .rule
+            .preview(&request.text)
+            .map_err(|_| AdminError::invalid("正则表达式无效或超出编译大小限制"))
+    }
+
     async fn preview_privacy_policy(
         &self,
         _request: gateway_core::settings::privacy::PrivacyPreviewRequest,
@@ -462,6 +473,10 @@ impl SettingsService for DefaultSettingsService {
 }
 
 fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError> {
+    for rule in command.prompt_rewrite_rules.iter().flatten() {
+        rule.validate()
+            .map_err(|_| AdminError::invalid("正则表达式无效或超出编译大小限制"))?;
+    }
     command
         .openai_request_settings
         .validate()

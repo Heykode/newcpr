@@ -89,6 +89,7 @@ mod model_account_eligibility;
 mod native_encrypted_history;
 mod precommit;
 mod privacy;
+mod prompt_rewrite;
 mod quota_continuation;
 mod quota_observation;
 mod quota_usage;
