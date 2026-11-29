@@ -224,6 +224,20 @@ impl OpenAiService for DefaultOpenAiService {
         command: CompleteAuthorization,
     ) -> Result<CredentialMutationResult, AdminError> {
         let context = command.context.clone();
+        let key = crate::model::provider_credentials::AuthorizationReceiptKey::new(
+            self.provider.provider_kind().clone(),
+            &command.flow_id,
+            &context,
+        )?;
+        if let Some(result) = self
+            .accounts
+            .authorization_receipt(&key)
+            .await
+            .map_err(|error| map_store_error(error, "authorization receipt"))?
+        {
+            publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
+            return Ok(result);
+        }
         let settings = command.settings.clone();
         let prepared = self
             .provider
@@ -237,22 +251,29 @@ impl OpenAiService for DefaultOpenAiService {
             "OpenAI authorization",
         )
         .await?;
-        let result = commit_authorization(
+        let outcome = commit_authorization(
             self.accounts.as_ref(),
             prepared,
+            key,
             settings,
             &context,
             "OpenAI authorization",
         )
         .await?;
-        self.provider
-            .account_facts_changed(std::slice::from_ref(&result.account_id))
-            .await;
+        let result = outcome.result;
+        if outcome.newly_committed {
+            self.provider
+                .account_facts_changed(std::slice::from_ref(&result.account_id))
+                .await;
+        }
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        self.observe_initial_quotas(
-            std::slice::from_ref(&result.account_id),
-            &context.request_id,
-        );
+        if outcome.newly_committed {
+            super::openai::observe_account_quotas(
+                &self.provider,
+                std::slice::from_ref(&result.account_id),
+                &context.request_id,
+            );
+        }
         Ok(result)
     }
 
@@ -332,7 +353,7 @@ pub(super) fn observe_account_quotas(
                     request_id,
                     account_id = %account_id.as_str(),
                     quota_error = ?error.kind(),
-                    "OpenAI account quota observation failed"
+                    "account quota observation failed"
                 );
             }
         }

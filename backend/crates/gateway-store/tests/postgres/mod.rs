@@ -312,6 +312,7 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "outbound_proxies",
             "provider_account_model_catalogs",
             "provider_accounts",
+            "provider_authorization_receipts",
             "provider_device_identities",
             "provider_egress_account_overrides",
             "provider_egress_addresses",

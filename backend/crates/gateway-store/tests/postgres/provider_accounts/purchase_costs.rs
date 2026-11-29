@@ -850,3 +850,233 @@ async fn purchase_upgrade_backfills_only_proven_history_and_marks_missing_record
     );
     db.close().await;
 }
+
+fn google_account(id: &str, subject: Option<&str>) -> NewProviderAccount {
+    let mut value = account(id, "google-subject-fixture");
+    value.provider_kind = "antigravity".into();
+    value.upstream_user_id = subject.map(str::to_owned);
+    value.upstream_account_id = None;
+    value
+}
+
+#[tokio::test]
+async fn google_purchase_import_uses_verified_subject_without_codex_workspace() {
+    use gateway_admin::model::accounts::AccountImportSettings;
+    let Some(db) = TestDatabase::create("google_purchase_import").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    let settings = AccountImportSettings {
+        credential_proxy_id: None,
+        template_proxy_mode: None,
+        purchase_cost: Some(AccountPurchaseUpdate {
+            amount_cny: Some("50.125".into()),
+            cycle_start: Some(month_start()),
+        }),
+        clear_outbound_proxy: false,
+        egress_mode: None,
+        custom_name: None,
+        enabled: true,
+        turn_state_injection_enabled: None,
+        request_proxy_source: None,
+        concurrency_limit: None,
+        weight: gateway_core::account::AccountWeight::DEFAULT,
+        model_access: None,
+        group_ids: vec![],
+    };
+    let import = |accounts| ImportProviderAccounts {
+        settings: Some(settings.clone()),
+        accounts,
+        outbound_proxy: None,
+        scope: ProviderAccountAdminScope {
+            provider_kind: "antigravity".into(),
+        },
+        audit: audit(
+            &format!("google_purchase_{}", uuid::Uuid::new_v4().simple()),
+            "import",
+            "provider_accounts",
+        ),
+    };
+    let result = repo
+        .import_provider_accounts(import(vec![google_account(
+            "acct_google_cost",
+            Some("google-subject-a"),
+        )]))
+        .await
+        .unwrap();
+    let id = &result.account_ids[0];
+    assert_eq!(
+        view(&db.pool, id).await.amount_cny.as_deref(),
+        Some("50.1250000000")
+    );
+    assert_eq!(
+        repo.load_provider_account(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .summary
+            .upstream_account_id,
+        None
+    );
+    let identity: i64 = sqlx::query_scalar(
+        "select identity_id from account_purchase_bindings where provider_account_ref=$1",
+    )
+    .bind(id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        repo.import_provider_accounts(import(vec![google_account("acct_google_unknown", None)]))
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.load_provider_account("acct_google_unknown")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    sqlx::query("delete from provider_accounts where id=$1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    repo.insert_provider_account(google_account(
+        "acct_google_again",
+        Some("google-subject-a"),
+    ))
+    .await
+    .unwrap();
+    let rebound: i64 = sqlx::query_scalar("select identity_id from account_purchase_bindings where provider_account_ref='acct_google_again'").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(identity, rebound);
+    assert_eq!(
+        view(&db.pool, "acct_google_again")
+            .await
+            .amount_cny
+            .as_deref(),
+        Some("50.1250000000")
+    );
+    // Identical email is not a verified identity and must not merge purchase ledgers.
+    repo.insert_provider_account(google_account(
+        "acct_google_other",
+        Some("google-subject-b"),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        view(&db.pool, "acct_google_other")
+            .await
+            .amount_cny
+            .is_none()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_ledgers() {
+    let old = sqlx::migrate::Migrator {
+        migrations: super::super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version < 107)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDatabase::create_with_migrator("google_purchase_upgrade", &old).await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    repo.insert_provider_account(identified(
+        "acct_codex_existing",
+        "codex-subject",
+        "workspace-a",
+    ))
+    .await
+    .unwrap();
+    repo.insert_provider_account(google_account(
+        "acct_google_existing",
+        Some("google-existing"),
+    ))
+    .await
+    .unwrap();
+    repo.insert_provider_account(google_account("acct_google_unverified", None))
+        .await
+        .unwrap();
+    let store = admin_account_store(&db.pool);
+    store
+        .batch_update_accounts(
+            patch(&["acct_codex_existing"], Some("70"), Some(month_start())),
+            Default::default(),
+            &context(),
+        )
+        .await
+        .unwrap();
+    usage(
+        &db.pool,
+        "codex_upgrade_usage",
+        "acct_codex_existing",
+        "10",
+        Utc::now(),
+    )
+    .await;
+    usage(
+        &db.pool,
+        "google_upgrade_usage",
+        "acct_google_existing",
+        "5",
+        Utc::now(),
+    )
+    .await;
+    let codex_before = view(&db.pool, "acct_codex_existing").await;
+    let accounts_before: Vec<serde_json::Value> =
+        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let identity_before: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(p) from account_purchase_identities p where provider_kind='openai' order by id").fetch_all(&db.pool).await.unwrap();
+    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    assert_eq!(view(&db.pool, "acct_codex_existing").await, codex_before);
+    let accounts_after: Vec<serde_json::Value> =
+        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let identity_after: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(p) from account_purchase_identities p where provider_kind='openai' order by id").fetch_all(&db.pool).await.unwrap();
+    assert_eq!(accounts_before, accounts_after);
+    assert_eq!(identity_before, identity_after);
+    store
+        .batch_update_accounts(
+            patch(&["acct_google_existing"], Some("30"), Some(month_start())),
+            Default::default(),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let google = view(&db.pool, "acct_google_existing").await;
+    assert_eq!(google.amount_cny.as_deref(), Some("30.0000000000"));
+    assert_eq!(
+        google.usage_usd, "0",
+        "unknown historical request identities must not be fabricated"
+    );
+    let incomplete: bool = sqlx::query_scalar("select history_complete_from is not null from account_purchase_identities where provider_kind='antigravity' and upstream_user_id='google-existing'").fetch_one(&db.pool).await.unwrap();
+    assert!(incomplete);
+    assert!(
+        store
+            .batch_update_accounts(
+                patch(&["acct_google_unverified"], Some("30"), None),
+                Default::default(),
+                &context()
+            )
+            .await
+            .is_err()
+    );
+    let unknown_snapshot: Option<i64> = sqlx::query_scalar(
+        "select purchase_identity_id from model_requests where id='google_upgrade_usage'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(unknown_snapshot.is_none());
+    db.close().await;
+}

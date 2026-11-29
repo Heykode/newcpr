@@ -1274,8 +1274,16 @@ impl AccountStore for UnusedStore {
         &self,
         _: AuthorizationCommit,
         _: &MutationContext,
-    ) -> AdminStoreResult<CredentialMutationResult> {
+    ) -> AdminStoreResult<gateway_admin::model::provider_credentials::AuthorizationCommitResult>
+    {
         Err(unavailable("authorization"))
+    }
+
+    async fn authorization_receipt(
+        &self,
+        _key: &gateway_admin::model::provider_credentials::AuthorizationReceiptKey,
+    ) -> AdminStoreResult<Option<CredentialMutationResult>> {
+        Ok(None)
     }
 
     async fn commit_credential_rotation(

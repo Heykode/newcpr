@@ -49,8 +49,8 @@ fn turn_state_slot_status(
 /// 三个 PostgreSQL adapter 都保持私有，调用方只能取得 [`AccountStore`] 暴露的领域能力。
 #[derive(Clone)]
 pub struct PgAdminAccountStore {
-    pool: PgPool,
-    accounts: PgProviderAccountRepository,
+    pub(super) pool: PgPool,
+    pub(super) accounts: PgProviderAccountRepository,
     observability: PgObservabilityRepository,
     control_plane: PgControlPlaneRepository,
     cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
@@ -190,64 +190,15 @@ impl PgAdminAccountStore {
         outbound_proxy: Option<gateway_admin::model::proxies::ImportProxyBinding>,
         require_new: bool,
     ) -> AdminStoreResult<CredentialImportResult> {
-        let provider_kind = prepared.provider_kind.as_str().to_owned();
         let emails = prepared
             .credentials
             .iter()
             .map(|credential| credential.email.clone())
             .collect::<Vec<_>>();
-        let accounts = prepared
-            .credentials
-            .into_iter()
-            .map(prepared_account)
-            .collect::<StoreResult<Vec<_>>>()
-            .map_err(|error| admin_store_error(ENTITY, error))?;
-        let mut changed_fields = vec!["credentials".to_owned()];
-        if let Some(settings) = &settings {
-            if settings.purchase_cost.is_some() {
-                changed_fields.push("purchase_cost".to_owned());
-            }
-            if settings.clear_outbound_proxy
-                || settings.template_proxy_mode
-                    == Some(gateway_admin::model::accounts::ImportTemplateProxyMode::Replace)
-            {
-                changed_fields.push("outbound_proxy".to_owned());
-            }
-            if settings.egress_mode.is_some() {
-                changed_fields.push("egress_mode".to_owned());
-            }
-            changed_fields
-                .extend(["enabled", "concurrency_limit", "weight", "group_ids"].map(str::to_owned));
-            if settings.turn_state_injection_enabled.is_some() {
-                changed_fields.push("turn_state_injection_enabled".to_owned());
-            }
-            if settings.request_proxy_source.is_some() {
-                changed_fields.push("request_proxy_source".to_owned());
-            }
-            if accounts.len() == 1 && settings.custom_name.is_some() {
-                changed_fields.push("custom_name".to_owned());
-            }
-        }
+        let command = prepare_import(prepared, settings, context, action, outbound_proxy)?;
         let imported = self
             .accounts
-            .import_provider_accounts_with_mode(
-                ImportProviderAccounts {
-                    settings,
-                    outbound_proxy,
-                    scope: ProviderAccountAdminScope {
-                        provider_kind: provider_kind.clone(),
-                    },
-                    accounts,
-                    audit: mutation_audit(
-                        context,
-                        action,
-                        "provider_account",
-                        &provider_kind,
-                        changed_fields,
-                    ),
-                },
-                require_new,
-            )
+            .import_provider_accounts_with_mode(command, require_new)
             .await
             .map_err(|error| admin_store_error(ENTITY, error))?;
         let credential_ids = imported
@@ -297,38 +248,7 @@ impl PgAdminAccountStore {
         switch_workspace: bool,
     ) -> AdminStoreResult<CredentialMutationResult> {
         let account_id = prepared.account_id.clone();
-        let scope = ProviderAccountAdminScope {
-            provider_kind: prepared.provider_kind.as_str().to_owned(),
-        };
-        let command = RotateProviderAccount {
-            relogin_operation_id,
-            scope,
-            profile: UpdateProviderAccount {
-                id: account_id.as_str().to_owned(),
-                name: prepared.name,
-                email: prepared.email,
-                plan_type: prepared.plan_type,
-            },
-            replacement_identity: prepared.replacement_identity,
-            credential: ProviderCredentialUpdate {
-                account_id: account_id.as_str().to_owned(),
-                expected_revision: store_revision(prepared.expected_credential_revision)?,
-                provider_credentials_json: provider_document_json(prepared.provider_material)
-                    .map_err(|error| admin_store_error(ENTITY, error))?,
-                has_refresh_token: prepared.has_refresh_token,
-                access_token_expires_at: prepared.access_token_expires_at,
-                next_refresh_at: prepared.next_refresh_at,
-                preserve_profile: prepared.preserve_profile,
-                preserve_access_token_expiry: prepared.preserve_access_token_expiry,
-            },
-            audit: mutation_audit(
-                context,
-                action,
-                "provider_account",
-                account_id.as_str(),
-                vec!["credentials".to_owned()],
-            ),
-        };
+        let command = prepare_rotation(prepared, context, action, relogin_operation_id)?;
         let rotation = if switch_workspace {
             self.accounts.switch_relogin_workspace(command).await
         } else if action == "reauthorize" {
@@ -1020,73 +940,16 @@ impl AccountStore for PgAdminAccountStore {
         &self,
         command: AuthorizationCommit,
         context: &MutationContext,
-    ) -> AdminStoreResult<CredentialMutationResult> {
-        match command.credential {
-            AuthorizationCredentialCommit::Create(credential) => {
-                let CredentialImportResult {
-                    config_revision,
-                    credential_ids,
-                    ..
-                } = self
-                    .commit_prepared_import(
-                        PreparedCredentialImport {
-                            provider_kind: credential.provider_kind.clone(),
-                            credentials: vec![credential],
-                        },
-                        command.settings,
-                        context,
-                        "authorize",
-                        command
-                            .pending
-                            .outbound_proxy_id()
-                            .zip(command.pending.outbound_proxy())
-                            .map(
-                                |(id, proxy)| gateway_admin::model::proxies::ImportProxyBinding {
-                                    id: id.to_owned(),
-                                    proxy: proxy.clone(),
-                                },
-                            ),
-                        false,
-                    )
-                    .await?;
-                let [account_id]: [CoreProviderAccountId; 1] =
-                    credential_ids.try_into().map_err(|_| {
-                        AdminStoreError::new(
-                            AdminStoreErrorKind::Unavailable,
-                            ENTITY,
-                            "authorization import returned an unexpected account count",
-                        )
-                    })?;
-                let details = self
-                    .accounts
-                    .load_provider_account(account_id.as_str())
-                    .await
-                    .map_err(|error| admin_store_error(ENTITY, error))?
-                    .ok_or_else(|| {
-                        AdminStoreError::new(
-                            AdminStoreErrorKind::Unavailable,
-                            ENTITY,
-                            "authorized credential was not visible after commit",
-                        )
-                    })?;
-                Ok(CredentialMutationResult {
-                    config_revision,
-                    account_id,
-                    credential_revision: Some(admin_revision(details.summary.credential_revision)?),
-                })
-            }
-            AuthorizationCredentialCommit::Reauthorize(prepared) => {
-                if command.settings.is_some() {
-                    return Err(AdminStoreError::new(
-                        AdminStoreErrorKind::Invalid,
-                        ENTITY,
-                        "reauthorization cannot change account settings",
-                    ));
-                }
-                self.commit_prepared_rotation(prepared, context, "reauthorize", None)
-                    .await
-            }
-        }
+    ) -> AdminStoreResult<gateway_admin::model::provider_credentials::AuthorizationCommitResult>
+    {
+        self.commit_authorization_once(command, context).await
+    }
+
+    async fn authorization_receipt(
+        &self,
+        key: &gateway_admin::model::provider_credentials::AuthorizationReceiptKey,
+    ) -> AdminStoreResult<Option<CredentialMutationResult>> {
+        self.load_authorization_receipt(key).await
     }
 
     async fn commit_credential_rotation(
@@ -1442,4 +1305,102 @@ impl AccountStore for PgAdminAccountStore {
             .await
             .map_err(|error| admin_store_error(ENTITY, error))
     }
+}
+
+pub(super) fn prepare_import(
+    prepared: PreparedCredentialImport,
+    settings: Option<AccountImportSettings>,
+    context: &MutationContext,
+    action: &str,
+    outbound_proxy: Option<gateway_admin::model::proxies::ImportProxyBinding>,
+) -> AdminStoreResult<ImportProviderAccounts> {
+    let provider_kind = prepared.provider_kind.as_str().to_owned();
+    let accounts = prepared
+        .credentials
+        .into_iter()
+        .map(prepared_account)
+        .collect::<StoreResult<Vec<_>>>()
+        .map_err(|error| admin_store_error(ENTITY, error))?;
+    let mut changed_fields = vec!["credentials".to_owned()];
+    if let Some(settings) = &settings {
+        if settings.purchase_cost.is_some() {
+            changed_fields.push("purchase_cost".to_owned());
+        }
+        if settings.clear_outbound_proxy
+            || settings.template_proxy_mode
+                == Some(gateway_admin::model::accounts::ImportTemplateProxyMode::Replace)
+        {
+            changed_fields.push("outbound_proxy".to_owned());
+        }
+        if settings.egress_mode.is_some() {
+            changed_fields.push("egress_mode".to_owned());
+        }
+        changed_fields
+            .extend(["enabled", "concurrency_limit", "weight", "group_ids"].map(str::to_owned));
+        if settings.turn_state_injection_enabled.is_some() {
+            changed_fields.push("turn_state_injection_enabled".to_owned());
+        }
+        if settings.request_proxy_source.is_some() {
+            changed_fields.push("request_proxy_source".to_owned());
+        }
+        if accounts.len() == 1 && settings.custom_name.is_some() {
+            changed_fields.push("custom_name".to_owned());
+        }
+    }
+    Ok(ImportProviderAccounts {
+        settings,
+        outbound_proxy,
+        scope: ProviderAccountAdminScope {
+            provider_kind: provider_kind.clone(),
+        },
+        accounts,
+        audit: mutation_audit(
+            context,
+            action,
+            "provider_account",
+            &provider_kind,
+            changed_fields,
+        ),
+    })
+}
+
+pub(super) fn prepare_rotation(
+    prepared: PreparedCredentialRotationFacts,
+    context: &MutationContext,
+    action: &str,
+    relogin_operation_id: Option<String>,
+) -> AdminStoreResult<RotateProviderAccount> {
+    let account_id = prepared.account_id.clone();
+    let scope = ProviderAccountAdminScope {
+        provider_kind: prepared.provider_kind.as_str().to_owned(),
+    };
+    Ok(RotateProviderAccount {
+        relogin_operation_id,
+        scope,
+        profile: UpdateProviderAccount {
+            id: account_id.as_str().to_owned(),
+            name: prepared.name,
+            email: prepared.email,
+            plan_type: prepared.plan_type,
+        },
+        replacement_identity: prepared.replacement_identity,
+        credential: ProviderCredentialUpdate {
+            account_id: account_id.as_str().to_owned(),
+            expected_revision: store_revision(prepared.expected_credential_revision)?,
+            provider_credentials_json: provider_document_json(prepared.provider_material)
+                .map_err(|error| admin_store_error(ENTITY, error))?,
+            has_refresh_token: prepared.has_refresh_token,
+            access_token_expires_at: prepared.access_token_expires_at,
+            next_refresh_at: prepared.next_refresh_at,
+            preserve_profile: prepared.preserve_profile,
+            preserve_access_token_expiry: prepared.preserve_access_token_expiry,
+        },
+        audit: mutation_audit(
+            context,
+            action,
+            "provider_account",
+            account_id.as_str(),
+            vec!["credentials".to_owned()],
+        ),
+    })
 }

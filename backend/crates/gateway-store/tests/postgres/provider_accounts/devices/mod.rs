@@ -133,6 +133,12 @@ async fn oauth_reauthorization_rebinds_device_preserves_local_settings_and_rolls
     let provider = ProviderKind::new("openai").unwrap();
     let account_id = ProviderAccountId::new(id).unwrap();
     let command = |revision, user: &str, workspace: Option<&str>| AuthorizationCommit {
+        key: AuthorizationReceiptKey::new(
+            provider.clone(),
+            &format!("flow-device-{revision}-{user}"),
+            &context,
+        )
+        .unwrap(),
         settings: None,
         pending: PendingAuthorizationMutation::new(
             provider.clone(),

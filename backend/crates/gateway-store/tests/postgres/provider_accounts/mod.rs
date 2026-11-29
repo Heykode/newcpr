@@ -6,6 +6,7 @@ use std::{
 };
 
 mod auth_recovery;
+mod authorization;
 mod excel;
 mod model_access;
 mod peer_sharing;
@@ -26,9 +27,9 @@ use gateway_admin::{
         observability::TimeRange,
         provider_credentials::{
             AuthorizationCommit, AuthorizationCredentialCommit, AuthorizationMutationTarget,
-            AuthorizationOwnerBinding, CredentialListQuery, CredentialListWindow,
-            CredentialStateFilter, PendingAuthorizationMutation, PreparedCredentialCreate,
-            ProviderDocument,
+            AuthorizationOwnerBinding, AuthorizationReceiptKey, CredentialListQuery,
+            CredentialListWindow, CredentialStateFilter, PendingAuthorizationMutation,
+            PreparedCredentialCreate, ProviderDocument,
         },
     },
     ports::store::AccountStore,
@@ -59,6 +60,45 @@ mod cumulative_costs;
 mod devices;
 mod purchase_costs;
 mod timestamps;
+
+#[tokio::test]
+async fn account_import_and_rotation_validate_before_acquiring_a_database_connection() {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy("postgres://test@localhost/test")
+        .unwrap();
+    pool.close().await;
+    let repository = PgProviderAccountRepository::new(pool);
+    let import = repository
+        .import_provider_accounts(ImportProviderAccounts {
+            settings: None,
+            outbound_proxy: None,
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".into(),
+            },
+            accounts: vec![],
+            audit: audit("invalid-import", "import", "accounts"),
+        })
+        .await
+        .unwrap_err();
+    let rotation = repository
+        .rotate_provider_account(RotateProviderAccount {
+            relogin_operation_id: None,
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".into(),
+            },
+            profile: profile("acct_validation", "synthetic account"),
+            replacement_identity: None,
+            credential: credential_update("acct_different", 1, "synthetic-invalid-rotation"),
+            audit: audit("invalid-rotation", "rotate", "acct_validation"),
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(import, StoreError::InvalidData { .. })
+            && matches!(rotation, StoreError::InvalidData { .. }),
+        "invalid account commands must fail validation before database availability: {import:?}, {rotation:?}"
+    );
+}
 
 #[tokio::test]
 async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names() {
@@ -3004,6 +3044,8 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
     .with_outbound_proxy(Some(proxy.clone()))
     .with_outbound_proxy_id(Some(proxy_id.into()));
     let command = AuthorizationCommit {
+        key: AuthorizationReceiptKey::new(provider_kind.clone(), "flow-saved-proxy", &context)
+            .unwrap(),
         settings: Some(gateway_admin::model::accounts::AccountImportSettings {
             credential_proxy_id: None,
             template_proxy_mode: None,
@@ -3078,7 +3120,8 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
     let result = store
         .commit_authorization(command, &context)
         .await
-        .expect("unchanged saved proxy survives pending storage");
+        .expect("unchanged saved proxy survives pending storage")
+        .result;
     let saved_proxy: Option<String> =
         sqlx::query_scalar("select outbound_proxy_id from provider_accounts where id=$1")
             .bind(result.account_id.as_str())

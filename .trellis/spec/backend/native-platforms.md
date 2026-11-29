@@ -53,3 +53,13 @@
 - 本地每账号有效并发只限制同时 opening；成功、失败、取消释放。存活 busy/idle/closing 不占 opening；不新增抢先回收不匹配 idle 的行为，物理出口容量继续生效。普通请求并发独立且不变。
 - 首次升级只导入一次旧 YAML；旧数据库寿命/流式超时覆盖优先。之后数据库为权威，Core 初始化必须在首个请求前发布池设置，不能等后台刷新才生效。
 - AGY observed_plan 进入 AttemptRecord 和 PostgreSQL usage/ops 历史。None 代表未观测，显式未知不借用当前账号套餐；新旧历史不可用当前可变显示名重写。
+
+## 原生账号添加完成边界
+
+OAuth 完成先按 provider、flow 摘要和管理员身份查询持久化回执。账号导入或重新授权、
+本地成本/设备/出口/审计及回执必须同事务提交，不能先落账号再另写回执。回执只记录
+摘要、账号 ID 和 revision，重放不重新兑换 code、不重复轮换凭据或首查额度。
+Store 成功后 Redis claim 清理失败只告警；Store 失败仍释放 claim 并报告失败。
+导入和新完成的 OAuth 发布配置后异步查询额度，失败不回滚已保存账号。
+Google 身份仍是经过验证的 subject，没有 workspace；采购成本绑定的特别规则只在
+成本账本层处理。固定官方来源及验证记录见 `docs/antigravity-account-onboarding.md`。

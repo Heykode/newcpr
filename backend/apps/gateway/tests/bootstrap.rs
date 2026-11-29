@@ -992,6 +992,9 @@ async fn loopback_reauthorization_rebinds_selected_account_and_rejects_incomplet
                 .store
                 .commit_authorization(
                     AuthorizationCommit {
+                        key: gateway_admin::model::provider_credentials::AuthorizationReceiptKey::new(
+                            facts.provider_kind.clone(), "flow-bootstrap-reauthorize", &context,
+                        ).unwrap(),
                         settings: None,
                         pending: prepared.pending.clone(),
                         credential: AuthorizationCredentialCommit::Reauthorize(facts.clone()),

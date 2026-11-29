@@ -33,13 +33,13 @@ use gateway_admin::{
         },
         observability::TimeRange,
         provider_credentials::{
-            AuthorizationCommit, AuthorizationCommitGuard, AuthorizationCredentialCommit,
-            AuthorizationMutationTarget, AuthorizationStarted, CompleteAuthorization,
-            ConsumeProviderResetCredit, CredentialCommitGuard, CredentialDetails,
-            CredentialImportCommit, CredentialImportResult, CredentialListQuery,
-            CredentialMutationResult, CredentialPage, CredentialRotationCommit,
-            PendingAuthorizationMutation, PrepareCredentialImport, PrepareCredentialRefresh,
-            PrepareCredentialRotation, PreparedAuthorizationCommit,
+            AuthorizationCommit, AuthorizationCommitGuard, AuthorizationCommitResult,
+            AuthorizationCredentialCommit, AuthorizationMutationTarget, AuthorizationReceiptKey,
+            AuthorizationStarted, CompleteAuthorization, ConsumeProviderResetCredit,
+            CredentialCommitGuard, CredentialDetails, CredentialImportCommit,
+            CredentialImportResult, CredentialListQuery, CredentialMutationResult, CredentialPage,
+            CredentialRotationCommit, PendingAuthorizationMutation, PrepareCredentialImport,
+            PrepareCredentialRefresh, PrepareCredentialRotation, PreparedAuthorizationCommit,
             PreparedAuthorizationCredential, PreparedCredentialCreate, PreparedCredentialImport,
             PreparedCredentialRotation, PreparedCredentialRotationFacts, ProviderDocument,
             ProviderExport, ProviderExportCredentialInput, ProviderModels,
@@ -77,10 +77,12 @@ pub(super) struct FakeProviderAdmin {
     quota_failure: Mutex<Option<ProviderAdminErrorKind>>,
     pending: Arc<Mutex<Option<PendingAuthorizationMutation>>>,
     retry_authorization_after_abort: Mutex<bool>,
+    authorization_cleanup_failure: Mutex<bool>,
     export_inputs: Mutex<Vec<ProviderExportCredentialInput>>,
     import_account_ids: Mutex<Vec<String>>,
     import_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     quota_requests: Mutex<Vec<ProviderQuotaRequest>>,
+    quota_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     quota: Mutex<ProviderQuota>,
     quota_refresh_account: Mutex<Option<(Arc<FakeAccountStore>, AccountRecord)>>,
     current_credential_revision: Mutex<Revision>,
@@ -128,10 +130,12 @@ impl FakeProviderAdmin {
             quota_failure: Mutex::new(None),
             pending: Arc::new(Mutex::new(None)),
             retry_authorization_after_abort: Mutex::new(false),
+            authorization_cleanup_failure: Mutex::new(false),
             export_inputs: Mutex::new(Vec::new()),
             import_account_ids: Mutex::new(vec!["acct_prepared".to_owned()]),
             import_gate: Mutex::new(None),
             quota_requests: Mutex::new(Vec::new()),
+            quota_gate: Mutex::new(None),
             quota: Mutex::new(empty_quota()),
             quota_refresh_account: Mutex::new(None),
             current_credential_revision: Mutex::new(revision(1)),
@@ -205,6 +209,12 @@ impl FakeProviderAdmin {
             .collect();
     }
 
+    pub(super) fn block_quota(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.quota_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
     pub(super) fn quota_requests(&self) -> Vec<ProviderQuotaRequest> {
         self.quota_requests
             .lock()
@@ -225,6 +235,11 @@ impl FakeProviderAdmin {
 
     pub(super) fn pending(&self) -> Option<PendingAuthorizationMutation> {
         self.pending.lock().expect("pending authorization").clone()
+    }
+
+    pub(super) fn fail_authorization_cleanup(&self) {
+        *self.authorization_cleanup_failure.lock().unwrap() = true;
+        self.retry_authorization_after_abort();
     }
 
     pub(super) fn retry_authorization_after_abort(&self) {
@@ -546,6 +561,7 @@ impl ProviderAdmin for FakeProviderAdmin {
                     self.events.clone(),
                     Arc::clone(&self.pending),
                     pending,
+                    *self.authorization_cleanup_failure.lock().unwrap(),
                 )))
             }
             None => prepared,
@@ -619,6 +635,10 @@ impl ProviderAdmin for FakeProviderAdmin {
             .lock()
             .expect("provider quota requests")
             .push(request);
+        let gate = self.quota_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         if let Some(kind) = self
             .quota_failure
             .lock()
@@ -779,6 +799,7 @@ pub(super) struct FakeAccountStore {
     cumulative_cost_queries: Mutex<Vec<Vec<String>>>,
     turn_states: Mutex<BTreeMap<String, gateway_admin::model::accounts::AccountTurnStateStatus>>,
     projection_override: Mutex<Option<gateway_core::account::AccountStatus>>,
+    receipts: Mutex<BTreeMap<AuthorizationReceiptKey, CredentialMutationResult>>,
 }
 
 impl FakeAccountStore {
@@ -792,6 +813,7 @@ impl FakeAccountStore {
 
     fn with_account(account: AccountRecord, events: EventLog) -> Arc<Self> {
         Arc::new(Self {
+            receipts: Mutex::new(BTreeMap::new()),
             list_queries: Mutex::default(),
             events,
             accounts: Mutex::new(vec![account]),
@@ -1240,7 +1262,13 @@ impl AccountStore for FakeAccountStore {
         &self,
         command: AuthorizationCommit,
         context: &MutationContext,
-    ) -> AdminStoreResult<CredentialMutationResult> {
+    ) -> AdminStoreResult<AuthorizationCommitResult> {
+        if let Some(result) = self.receipts.lock().unwrap().get(&command.key).cloned() {
+            return Ok(AuthorizationCommitResult {
+                result,
+                newly_committed: false,
+            });
+        }
         self.import_settings
             .lock()
             .expect("import settings")
@@ -1255,11 +1283,26 @@ impl AccountStore for FakeAccountStore {
                 Some(revision(credential.expected_credential_revision.get() + 1)),
             ),
         };
-        Ok(CredentialMutationResult {
+        let result = CredentialMutationResult {
             config_revision: revision(2),
             account_id,
             credential_revision,
+        };
+        self.receipts
+            .lock()
+            .unwrap()
+            .insert(command.key, result.clone());
+        Ok(AuthorizationCommitResult {
+            result,
+            newly_committed: true,
         })
+    }
+
+    async fn authorization_receipt(
+        &self,
+        key: &AuthorizationReceiptKey,
+    ) -> AdminStoreResult<Option<CredentialMutationResult>> {
+        Ok(self.receipts.lock().unwrap().get(key).cloned())
     }
 
     async fn commit_credential_rotation(
@@ -1561,6 +1604,7 @@ struct RetryableAuthorizationGuard {
     events: EventLog,
     pending: Arc<Mutex<Option<PendingAuthorizationMutation>>>,
     authorization: PendingAuthorizationMutation,
+    fail_cleanup: bool,
 }
 
 impl RetryableAuthorizationGuard {
@@ -1568,11 +1612,13 @@ impl RetryableAuthorizationGuard {
         events: EventLog,
         pending: Arc<Mutex<Option<PendingAuthorizationMutation>>>,
         authorization: PendingAuthorizationMutation,
+        fail_cleanup: bool,
     ) -> Self {
         Self {
             events,
             pending,
             authorization,
+            fail_cleanup,
         }
     }
 }
@@ -1584,6 +1630,9 @@ impl AuthorizationCommitGuard for RetryableAuthorizationGuard {
             .lock()
             .expect("authorization guard events")
             .push("authorization_guard.commit");
+        if self.fail_cleanup {
+            return Err(AdminError::unavailable("synthetic cleanup failure"));
+        }
         Ok(())
     }
 
@@ -1592,6 +1641,7 @@ impl AuthorizationCommitGuard for RetryableAuthorizationGuard {
             events,
             pending,
             authorization,
+            ..
         } = *self;
         *pending.lock().expect("pending authorization") = Some(authorization);
         events

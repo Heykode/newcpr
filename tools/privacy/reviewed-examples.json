@@ -3638,5 +3638,13 @@
     "file_sha256": "1acc63156c7cd50b6b744ef40cfa872a5eb220b4e6c36fab09d4571680908549",
     "line_sha256": "3f38fe650b6ee1a2a780c28e6a85fc7f3944ed5a6d440efba94da0db6a8757b5",
     "reason": "Re-reviewed loopback-only wiremock proxy authorization fixtures after custom-target probe tests: literal user/password and the dynamically bound synthetic server address, never a real credential."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "f2a0bd68142f5f843cc02bbc20a3bedf84ca300b7a4e5cbe0bb51c7c52d19051",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Manually re-reviewed the unchanged loopback database configuration rejection fixture and the three-line OAuth receipt-key adaptation. This synthetic parser input is never used for a database connection."
   }
 ]

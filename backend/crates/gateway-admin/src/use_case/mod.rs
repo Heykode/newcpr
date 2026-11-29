@@ -281,10 +281,11 @@ async fn validate_authorization_commit(
 async fn commit_authorization(
     accounts: &dyn AccountStore,
     prepared: PreparedAuthorizationCommit,
+    key: crate::model::provider_credentials::AuthorizationReceiptKey,
     settings: Option<crate::model::accounts::AccountImportSettings>,
     context: &MutationContext,
     resource: &'static str,
-) -> Result<CredentialMutationResult, AdminError> {
+) -> Result<crate::model::provider_credentials::AuthorizationCommitResult, AdminError> {
     if settings.is_some()
         && matches!(
             &prepared.credential,
@@ -298,14 +299,19 @@ async fn commit_authorization(
         command,
         credential_guard,
         authorization_guard,
-    } = prepared.into_commit(settings);
+    } = prepared.into_commit(settings, key);
     match accounts.commit_authorization(command, context).await {
         Ok(result) => {
-            if let Some(guard) = credential_guard {
+            if let Some(guard) = credential_guard
+                && result.newly_committed
+            {
                 guard.finish();
             }
-            if let Some(guard) = authorization_guard {
-                guard.commit().await?;
+            if let Some(guard) = authorization_guard
+                && let Err(error) = guard.commit().await
+            {
+                // 账号与回执已经原子提交，Redis 清理失败不能把确定的成功改写为失败
+                tracing::warn!(resource, settlement_error = %error, "authorization committed but pending cleanup failed");
             }
             Ok(result)
         }
