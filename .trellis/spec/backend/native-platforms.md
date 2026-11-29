@@ -16,6 +16,8 @@
 
 - 三平台后台操作读取全局画像，同轮冻结；下游Key覆盖仅用于对应模型请求。OpenAI解析器与前端选项共享recognizedUserAgentPrefixes；未知UA需配套originator/Core version。
 - 保留持久设备、安装种子、账号出口和精确WS owner。OpenAI使用Redis等待；xAI/Antigravity使用进程内等待加Store原子准入。
+- xAI/Antigravity 的普通请求在仅请求间隔未到时也进入既有账号队列；开关、人数和共享超时预算不变。每次唤醒重查账号资格，实际发送仍须通过 Store 原子并发与间隔准入。队首优先使用本轮 Store 对该账号返回的重试时间，否则按快照的间隔到期时间重查，范围 1–100ms。并发满且无提示时按 100ms 重查；非队首保持晋升通知及既有 500ms 重查。取消立即归还等待位置。
+- 短间隔不使 Preferred 主绑定失格；Strict 普通根请求仅间隔阻塞时仍可选择其他 Ready 账号，并发满时按既有严格等待规则处理。required/native 固定归属不通过队列失败换号绕过；cooldown、失效、停用、模型及权限限制不进入普通容量等待。差异和验证见 `docs/native-request-interval-wait.md`。
 - 三平台共享strict/preferred/relaxed及TTL；临时分流不抢占主绑定，原生续接优先。只有从未绑定的WS不发失效提示；已绑定owner释放须通知空闲下游。
 - 原生隐私四步骤为project/user/git remote/commit metadata。编译结果冻结到请求快照，在原生HTTP、WS最终出站执行；禁用不执行。按账号/Key/会话隔离，换号/会话轮换别名，不保留已删除组合动作。
 
@@ -55,3 +57,13 @@
 - AGY observed_plan 进入 AttemptRecord 和 PostgreSQL usage/ops 历史。None 代表未观测，显式未知不借用当前账号套餐；新旧历史不可用当前可变显示名重写。
 
 - 提示词改写规则按配置顺序首次命中，平台范围为空代表全部；未改变内容的命中也终止。快照复用已编译规则，选号依据原请求，选号后改写首条系统指令，重试从原请求开始。Codex 出站会话标识依据原请求，Chat 顶层 `instructions` 在身份派生后改写，`messages` 中的系统指令在转换前改写。Grok Chat 沿用官方转换顺序，未提供显式缓存键时，改写后的系统指令可能改变 `prompt_cache_key`。AGY countTokens 解封套后使用同一规则。省略更新字段保留，显式空列表清空；规则内容不写入诊断日志。
+
+## 原生账号添加完成边界
+
+OAuth 完成先按 provider、flow 摘要和管理员身份查询持久化回执。账号导入或重新授权、
+本地成本/设备/出口/审计及回执必须同事务提交，不能先落账号再另写回执。回执只记录
+摘要、账号 ID 和 revision，重放不重新兑换 code、不重复轮换凭据或首查额度。
+Store 成功后 Redis claim 清理失败只告警；Store 失败仍释放 claim 并报告失败。
+导入和新完成的 OAuth 发布配置后异步查询额度，失败不回滚已保存账号。
+Google 身份仍是经过验证的 subject，没有 workspace；采购成本绑定的特别规则只在
+成本账本层处理。固定官方来源及验证记录见 `docs/antigravity-account-onboarding.md`。

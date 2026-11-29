@@ -490,7 +490,9 @@ async fn templates_reject_stale_missing_invalid_and_unsupported_batches_before_m
 async fn templates_allow_common_settings_for_mixed_providers_with_state_off() {
     let mut xai = account_record("xai");
     xai.id = "acct_xai".into();
-    let accounts = vec![account_record("openai"), xai];
+    let mut google = account_record("antigravity");
+    google.id = "acct_google_template".into();
+    let accounts = vec![account_record("openai"), xai, google];
     let ids = accounts
         .iter()
         .map(|account| account.id.clone())

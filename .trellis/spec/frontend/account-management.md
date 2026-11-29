@@ -112,7 +112,10 @@
   applying the template; reopen resets it. Do not display an obsolete template summary
   beside edited form values.
 - OAuth/2FA reuse prefilled settings through their existing APIs, not template-import
-  flags. Reauthorization remains settings-free; 2FA existing-account behavior remains
+  flags. OAuth freezes provider, purchase inputs, scheduling and monitoring-template
+  revision when the link is generated. Closing or switching provider, mode, step or proxy
+  aborts the modal request and ignores stale results; expiry does not cancel an
+  in-flight completion. Reauthorization remains settings-free; 2FA existing-account behavior remains
   credential-only. Do not restore the retired State control.
 - Verify form/submission regressions and `browser/account-import-template.mjs` with
   synthetic data on desktop/mobile, including manual edits, back/reopen and final payload.

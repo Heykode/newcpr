@@ -27,12 +27,14 @@ async fn xai_import_should_prepare_before_atomic_store_commit() {
         })
         .await
         .expect("import xAI credential");
+    super::openai::await_quota_requests(&provider, 1).await;
 
     assert_eq!(
         recorded(&events),
         [
             "provider.prepare_import",
             "store.commit_import",
+            "provider.account_facts_changed",
             "provider.quota"
         ]
     );
@@ -69,6 +71,7 @@ async fn xai_import_should_refresh_quota_for_every_imported_account() {
         })
         .await
         .expect("import credentials");
+    super::openai::await_quota_requests(&provider, 2).await;
 
     assert_eq!(
         provider.quota_requests(),
@@ -105,6 +108,7 @@ async fn xai_import_should_remain_successful_when_quota_refresh_fails() {
         })
         .await
         .expect("committed import remains successful");
+    super::openai::await_quota_requests(&provider, 1).await;
 
     assert_eq!(result.credential_ids.len(), 1);
     assert_eq!(provider.quota_requests().len(), 1);

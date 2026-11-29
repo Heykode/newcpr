@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
 use gateway_core::account::{
@@ -332,6 +332,7 @@ impl GrokAccountSessionSelector {
             candidates.retain(|candidate| waiting.can_try(candidate.account.id()));
             let mut capacity_denied = false;
             let mut retry_after = None;
+            let mut lease_rechecks = std::collections::BTreeMap::new();
             loop {
                 let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let Some(selection) = AccountSelector.select(&candidates, &context) else {
@@ -384,6 +385,12 @@ impl GrokAccountSessionSelector {
                     } => {
                         capacity_denied = true;
                         retry_after = minimum_retry_after(retry_after, candidate_retry);
+                        if queue_policy.max_waiting > 0
+                            && let Some(at) =
+                                candidate_retry.and_then(|delay| Instant::now().checked_add(delay))
+                        {
+                            lease_rechecks.insert(selected_id.clone(), at);
+                        }
                         candidates.retain(|candidate| candidate.account.id() != &selected_id);
                         continue;
                     }
@@ -490,21 +497,30 @@ impl GrokAccountSessionSelector {
                 wait_candidates.retain(|account| account == bound);
             }
             if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
-                AccountSelector
-                    .wait_for_capacity(&mut waiting, &wait_candidates, &queue_candidates, &context)
-                    .await
-                    .map_err(|error| {
-                        tracing::info!(
-                            queue_layer = "account",
-                            queue_wait_ms = waiting.elapsed().as_millis() as u64,
-                            reason = %error,
-                            "xAI 账号排队请求被拒绝"
-                        );
-                        GrokSessionSelectorError::QueueRejected(error)
-                    })?;
+                let wait = AccountSelector.wait_for_capacity(
+                    &mut waiting,
+                    &wait_candidates,
+                    &queue_candidates,
+                    &context,
+                    &lease_rechecks,
+                );
+                let result = tokio::select! {
+                    biased;
+                    () = request.cancellation().cancelled() => return Err(GrokSessionSelectorError::Cancelled),
+                    result = wait => result,
+                };
+                result.map_err(|error| {
+                    tracing::info!(
+                        queue_layer = "account",
+                        queue_wait_ms = waiting.elapsed().as_millis() as u64,
+                        reason = %error,
+                        "xAI 账号排队请求被拒绝"
+                    );
+                    GrokSessionSelectorError::QueueRejected(error)
+                })?;
                 continue 'refresh;
             }
-            if capacity_denied {
+            if capacity_denied || !wait_candidates.is_empty() {
                 return Err(GrokSessionSelectorError::CapacityUnavailable { retry_after });
             }
             // 钉死账号时只看该账号，否则取最早退出 cooldown 的候选。

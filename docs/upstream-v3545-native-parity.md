@@ -66,7 +66,7 @@
 | `backend/crates/gateway-store/src/postgres/provider_accounts/rows.rs` | 必要接入 | E04/E05：现有身份、额度、SQL/CAS 合同接入新字段或 include_disabled 参数 |
 | `backend/crates/gateway-store/src/postgres/provider_accounts/runtime.rs` | 必要接入 | E04/E05：现有身份、额度、SQL/CAS 合同接入新字段或 include_disabled 参数 |
 | `backend/crates/gateway-store/tests/postgres/analytics_reset.rs` | 原样规则 | E08：允许无进展轮次，完成仍核对实际删除进度 |
-| `backend/crates/gateway-store/tests/postgres/provider_accounts/authorization.rs` | 必要接入 | E04/E05：quota_reauthorization.rs 走本地身份事务 API；不引入官方 authorization receipt 产品 |
+| `backend/crates/gateway-store/tests/postgres/provider_accounts/authorization.rs` | 必要接入 | E04/E05：quota_reauthorization.rs 走本地身份事务 API；当时未接入授权完成回执；此公共能力已纳入后续修复，见 `antigravity-account-onboarding.md` |
 | `backend/crates/gateway-store/tests/postgres/provider_accounts/core_adapter.rs` | 必要接入 | E04/E05：现有身份、额度、SQL/CAS 合同接入新字段或 include_disabled 参数 |
 | `backend/crates/gateway-store/tests/postgres/provider_accounts/mod.rs` | 必要接入 | E04/E05：现有身份、额度、SQL/CAS 合同接入新字段或 include_disabled 参数 |
 | `backend/crates/gateway-store/tests/postgres/provider_accounts/quota.rs` | 必要接入 | E05：quota_reauthorization.rs / core_adapter.rs 验证访问时钟与窗口提示；保留本地配额暂停合同 |

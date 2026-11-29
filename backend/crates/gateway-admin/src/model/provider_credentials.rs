@@ -591,9 +591,78 @@ pub enum AuthorizationCredentialCommit {
 /// Admin 交给 Store 的 OAuth 原子事务命令。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuthorizationCommit {
+    pub key: AuthorizationReceiptKey,
     pub settings: Option<AccountImportSettings>,
     pub pending: PendingAuthorizationMutation,
     pub credential: AuthorizationCredentialCommit,
+}
+
+/// 回执以 Provider、授权流和管理员身份绑定；不持久化原始 flow 或回调材料
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AuthorizationReceiptKey {
+    provider_kind: ProviderKind,
+    flow_digest: String,
+    owner_digest: String,
+}
+
+impl AuthorizationReceiptKey {
+    pub fn new(
+        provider_kind: ProviderKind,
+        flow: &str,
+        context: &MutationContext,
+    ) -> Result<Self, AdminError> {
+        use sha2::{Digest as _, Sha256};
+        if flow.trim().is_empty() || flow.len() > 1024 || flow.chars().any(char::is_control) {
+            return Err(AdminError::invalid("授权流程标识无效"));
+        }
+        Ok(Self {
+            provider_kind,
+            flow_digest: hex::encode(Sha256::digest(flow.as_bytes())),
+            owner_digest: authorization_owner_digest(context),
+        })
+    }
+
+    #[must_use]
+    pub const fn provider_kind(&self) -> &ProviderKind {
+        &self.provider_kind
+    }
+
+    #[must_use]
+    pub fn flow_digest(&self) -> &str {
+        &self.flow_digest
+    }
+
+    #[must_use]
+    pub fn owner_digest(&self) -> &str {
+        &self.owner_digest
+    }
+
+    #[must_use]
+    pub fn matches_context(&self, context: &MutationContext) -> bool {
+        authorization_owner_digest(context) == self.owner_digest
+    }
+}
+
+fn authorization_owner_digest(context: &MutationContext) -> String {
+    use sha2::{Digest as _, Sha256};
+    let owner = match &context.actor {
+        MutationActor::AdminSession { admin_user_id } => format!("admin_session:{admin_user_id}"),
+        MutationActor::AdminApiKey => "admin_api_key".into(),
+        MutationActor::System => "system".into(),
+    };
+    hex::encode(Sha256::digest(owner.as_bytes()))
+}
+
+impl fmt::Debug for AuthorizationReceiptKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("AuthorizationReceiptKey([REDACTED])")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationCommitResult {
+    pub result: CredentialMutationResult,
+    pub newly_committed: bool,
 }
 
 /// OAuth 准备结果拆解后的 Store 命令与两个结算 guard。
@@ -629,6 +698,7 @@ impl PreparedAuthorizationCommit {
     pub(crate) fn into_commit(
         self,
         settings: Option<AccountImportSettings>,
+        key: AuthorizationReceiptKey,
     ) -> AuthorizationCommitSettlement {
         let (credential, guard) = match self.credential {
             PreparedAuthorizationCredential::Create(credential) => {
@@ -644,6 +714,7 @@ impl PreparedAuthorizationCommit {
         };
         AuthorizationCommitSettlement {
             command: AuthorizationCommit {
+                key,
                 settings,
                 pending: self.pending,
                 credential,
@@ -654,13 +725,8 @@ impl PreparedAuthorizationCommit {
     }
 
     pub(crate) async fn abort(self) -> Result<(), AdminError> {
-        let AuthorizationCommitSettlement {
-            credential_guard,
-            authorization_guard,
-            ..
-        } = self.into_commit(None);
-        drop(credential_guard);
-        if let Some(guard) = authorization_guard {
+        drop(self.credential);
+        if let Some(guard) = self.authorization_guard {
             guard.abort().await?;
         }
         Ok(())

@@ -802,161 +802,12 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         require_new: bool,
     ) -> StoreResult<ProviderAccountAdminImport> {
         command.validate()?;
-        let template_proxy_mode = command
-            .settings
-            .as_ref()
-            .and_then(|settings| settings.template_proxy_mode);
         let mut transaction = self.pool.begin().await.map_err(|error| {
             postgres_unavailable("begin provider account admin import").with_source(error)
         })?;
-        let result = async {
-            let revision = bump_config_revision_in_transaction(&mut transaction).await?;
-            lock_account_egress_in_transaction(&mut transaction).await?;
-            if let Some(binding) = &command.outbound_proxy {
-                let (_, current) = super::super::proxies::resolve_proxy_selection(
-                    &mut transaction,
-                    &gateway_admin::model::proxies::AccountProxySelection::Saved(
-                        binding.id.clone(),
-                    ),
-                )
-                .await?;
-                if current.as_ref() != Some(&binding.proxy) {
-                    return Err(StoreError::Conflict {
-                        entity: "outbound proxy",
-                        id: binding.id.clone(),
-                        kind: ConflictKind::StaleRevision,
-                    });
-                }
-            }
-            let mut account_ids = Vec::with_capacity(command.accounts.len());
-            for account in &command.accounts {
-                // Config revision row serializes admin imports and rotations.
-                if require_new {
-                    let exists = sqlx::query_scalar::<_, bool>(
-                        "select exists (select 1 from provider_accounts where provider_kind=$1
-                         and ((upstream_user_id=$2 and upstream_account_id=$3)
-                              or lower(email)=lower($4)))",
-                    )
-                    .bind(&account.provider_kind)
-                    .bind(&account.upstream_user_id)
-                    .bind(&account.upstream_account_id)
-                    .bind(&account.email)
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(|error| {
-                        postgres_unavailable("check create-only import").with_source(error)
-                    })?;
-                    if exists {
-                        return Err(StoreError::Conflict {
-                            entity: "provider account",
-                            id: account.id.clone(),
-                            kind: ConflictKind::StaleRevision,
-                        });
-                    }
-                }
-                let mut account = account.clone();
-                if template_proxy_mode == Some(ImportTemplateProxyMode::Replace) {
-                    account.outbound_proxy = command
-                        .outbound_proxy
-                        .as_ref()
-                        .map(|binding| binding.proxy.clone());
-                }
-                account.provider_credentials_json = self
-                    .prepare_account_device(&mut transaction, &account)
-                    .await?;
-                let state_owner =
-                    state_retention::StateOwnerSnapshot::capture_import(&mut transaction, &account)
-                        .await?;
-                account_ids.push(
-                    upsert_provider_account_in_transaction(
-                        &mut transaction,
-                        &account,
-                        require_new,
-                        template_proxy_mode == Some(ImportTemplateProxyMode::Preserve),
-                    )
-                    .await?,
-                );
-                self.retain_turn_state(&mut transaction, state_owner)
-                    .await?;
-            }
-            super::super::relogin::settle_pool_enrollment(&mut transaction, &account_ids).await?;
-            if let Some(settings) = &command.settings {
-                if settings.clear_outbound_proxy && command.outbound_proxy.is_some() {
-                    return Err(invalid(
-                        "cannot clear and select an outbound proxy in one import",
-                    ));
-                }
-                let unique_ids = account_ids
-                    .iter()
-                    .cloned()
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>();
-                if let Some(cost) = &settings.purchase_cost {
-                    super::purchase_costs::update(&mut transaction, &unique_ids, cost).await?;
-                }
-                let proxy_selection =
-                    if template_proxy_mode == Some(ImportTemplateProxyMode::Replace) {
-                        Some(match &command.outbound_proxy {
-                            Some(binding) => {
-                                gateway_admin::model::proxies::AccountProxySelection::Saved(
-                                    binding.id.clone(),
-                                )
-                            }
-                            None => gateway_admin::model::proxies::AccountProxySelection::Direct,
-                        })
-                    } else {
-                        settings
-                            .clear_outbound_proxy
-                            .then_some(gateway_admin::model::proxies::AccountProxySelection::Direct)
-                    };
-                update_provider_accounts_scheduling_in_transaction(
-                    &mut transaction,
-                    &unique_ids,
-                    AccountSchedulingPatch {
-                        credential_proxy_id: settings.credential_proxy_id.as_ref(),
-                        egress_mode: settings.egress_mode,
-                        enabled: Some(settings.enabled),
-                        explicit_scheduling_intent: true,
-                        concurrency_limit: Some(settings.concurrency_limit),
-                        weight: Some(settings.weight),
-                        turn_state_injection_enabled: settings.turn_state_injection_enabled,
-                        request_proxy_source: settings.request_proxy_source,
-                        model_access: settings.model_access.as_ref(),
-                        outbound_proxy: proxy_selection.as_ref(),
-                    },
-                )
-                .await?;
-                if command.accounts.len() == 1
-                    && let Some(name) = gateway_admin::model::accounts::normalize_custom_name(
-                        settings.custom_name.as_deref(),
-                    )
-                    .map_err(|_| invalid("invalid custom account name"))?
-                {
-                    update_custom_name_in_transaction(
-                        &mut transaction,
-                        &unique_ids,
-                        Some(name.as_str()),
-                    )
-                    .await?;
-                }
-                replace_account_group_assignments_in_transaction(
-                    &mut transaction,
-                    &unique_ids,
-                    &settings.group_ids,
-                )
-                .await?;
-            }
-            super::super::synchronize_account_egress_in_transaction(&mut transaction, &account_ids)
-                .await?;
-            append_admin_audit_event_in_transaction(&mut transaction, command.audit, revision)
-                .await?;
-            Ok(ProviderAccountAdminImport {
-                config_revision: revision,
-                account_ids,
-            })
-        }
-        .await;
+        let result = self
+            .import_in_transaction(&mut transaction, command, require_new)
+            .await;
         let result =
             finish_admin_transaction(transaction, result, "provider account admin import").await?;
         for id in &result.account_ids {
@@ -991,139 +842,13 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         reauthorization: bool,
     ) -> StoreResult<ProviderAccountAdminRotation> {
         let protection_account = command.profile.id.clone();
-        command.scope.validate()?;
-        require_nonempty(ENTITY, "account_id", &command.profile.id)?;
-        require_nonempty(ENTITY, "name", &command.profile.name)?;
-        if let Some(identity) = &command.replacement_identity {
-            require_nonempty(ENTITY, "upstream_user_id", identity.upstream_user_id())?;
-            if let Some(account_id) = identity.upstream_account_id() {
-                require_nonempty(ENTITY, "upstream_account_id", account_id)?;
-            }
-        }
-        if command.profile.id != command.credential.account_id {
-            return Err(invalid("rotated profile and credential account IDs differ"));
-        }
-        validate_credential_update(&command.credential)?;
-        if let Some(operation_id) = &command.relogin_operation_id {
-            require_nonempty(ENTITY, "relogin_operation_id", operation_id)?;
-        }
+        validate_admin_rotation(&command)?;
         let mut transaction = self.pool.begin().await.map_err(|error| {
             postgres_unavailable("begin provider account admin rotation").with_source(error)
         })?;
-        let result = async {
-            let config_revision = bump_config_revision_in_transaction(&mut transaction).await?;
-            if command.replacement_identity.is_some() {
-                lock_account_egress_in_transaction(&mut transaction).await?;
-            }
-            let mut credential = command.credential.clone();
-            if switch_workspace {
-                // This path is separate from ordinary rotation and validated under the same CAS lock.
-                let old = sqlx::query(
-                    "select upstream_user_id, upstream_account_id, email, authentication_kind
-                     from provider_accounts where id=$1 and provider_kind=$2 and credential_revision=$3",
-                ).bind(&credential.account_id).bind(&command.scope.provider_kind)
-                    .bind(to_i64(credential.expected_revision.get())?)
-                    .fetch_optional(&mut *transaction).await
-                    .map_err(|error| postgres_unavailable("lock workspace switch").with_source(error))?
-                    .ok_or_else(|| StoreError::Conflict { entity: ENTITY, id: credential.account_id.clone(), kind: ConflictKind::StaleRevision })?;
-                let user: Option<String> = get(&old, "upstream_user_id")?;
-                let workspace: Option<String> = get(&old, "upstream_account_id")?;
-                let email: Option<String> = get(&old, "email")?;
-                let authentication: String = get(&old, "authentication_kind")?;
-                let identity = command.replacement_identity.as_ref()
-                    .ok_or_else(|| invalid("workspace switch requires verified identity"))?;
-                if command.scope.provider_kind != "openai" || authentication != "oauth"
-                    || command.relogin_operation_id.is_none()
-                    || user.as_deref().is_none_or(|old| old.is_empty() || old != identity.upstream_user_id())
-                    || workspace.as_deref().is_none_or(str::is_empty)
-                    || identity.upstream_account_id().is_none_or(str::is_empty)
-                    || !email.as_deref().zip(command.profile.email.as_deref())
-                        .is_some_and(|(old, new)| !old.is_empty() && old.eq_ignore_ascii_case(new))
-                {
-                    return Err(invalid("workspace switch principal mismatch"));
-                }
-            }
-            credential.provider_credentials_json = self
-                .prepare_rotated_device_with_policy(
-                    &mut transaction,
-                    (&credential.account_id, credential.expected_revision.get()),
-                    command.replacement_identity.as_ref(),
-                    command.profile.email.as_deref(),
-                    &credential.provider_credentials_json,
-                    if reauthorization {
-                        DeviceRotationPolicy::Reauthorization
-                    } else if switch_workspace {
-                        DeviceRotationPolicy::WorkspaceSwitch
-                    } else {
-                        DeviceRotationPolicy::Credential
-                    },
-                )
-                .await?;
-            let state_owner = state_retention::StateOwnerSnapshot::capture(
-                &mut transaction,
-                &credential.account_id,
-            )
-            .await?;
-            if switch_workspace {
-                sqlx::query(
-                    "update provider_accounts set provider_quota_json=null, quota_observed_at=null,
-                     quota_access_state='unknown', quota_evidence=null, quota_access_observed_at=null,
-                     quota_reset_at=null, quota_limit_window_minutes=null where id=$1",
-                ).bind(&credential.account_id).execute(&mut *transaction).await
-                    .map_err(|error| postgres_unavailable("clear previous workspace quota").with_source(error))?;
-            }
-            let credential_revision = rotate_provider_account_in_transaction(
-                &mut transaction,
-                &command.scope,
-                &command.profile,
-                command.replacement_identity.as_ref(),
-                &credential,
-                reauthorization,
-            )
-            .await?;
-            self.retain_turn_state(&mut transaction, state_owner)
-                .await?;
-            if let Some(operation_id) = &command.relogin_operation_id {
-                // The event and counter share the credential CAS transaction, not the library save.
-                sqlx::query(
-                    "insert into account_relogin_successes
-                     (operation_id, account_id, credential_revision) values ($1, $2, $3)",
-                )
-                .bind(operation_id)
-                .bind(&credential.account_id)
-                .bind(to_i64(credential_revision.get())?)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| postgres_unavailable("record account relogin success").with_source(error))?;
-                sqlx::query(
-                    "update provider_accounts
-                     set relogin_count = relogin_count + 1, last_relogin_at = now()
-                     where id = $1",
-                )
-                .bind(&credential.account_id)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|error| postgres_unavailable("increment account relogin count").with_source(error))?;
-            }
-            if command.replacement_identity.is_some() {
-                super::super::synchronize_account_egress_in_transaction(
-                    &mut transaction,
-                    std::slice::from_ref(&credential.account_id),
-                )
-                .await?;
-            }
-            append_admin_audit_event_in_transaction(
-                &mut transaction,
-                command.audit,
-                config_revision,
-            )
-            .await?;
-            Ok(ProviderAccountAdminRotation {
-                config_revision,
-                credential_revision,
-            })
-        }
-        .await;
+        let result = self
+            .rotate_in_transaction(&mut transaction, command, switch_workspace, reauthorization)
+            .await;
         let result =
             finish_admin_transaction(transaction, result, "provider account admin rotation")
                 .await?;
@@ -1932,5 +1657,303 @@ pub(crate) async fn finish_admin_transaction<T>(
                 .map_err(|error| postgres_unavailable(operation).with_source(error))?;
             Err(error)
         }
+    }
+}
+
+impl PgProviderAccountRepository {
+    pub(super) async fn import_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        command: ImportProviderAccounts,
+        require_new: bool,
+    ) -> StoreResult<ProviderAccountAdminImport> {
+        command.validate()?;
+        let template_proxy_mode = command
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.template_proxy_mode);
+        let revision = bump_config_revision_in_transaction(transaction).await?;
+        lock_account_egress_in_transaction(transaction).await?;
+        if let Some(binding) = &command.outbound_proxy {
+            let (_, current) = super::super::proxies::resolve_proxy_selection(
+                transaction,
+                &gateway_admin::model::proxies::AccountProxySelection::Saved(binding.id.clone()),
+            )
+            .await?;
+            if current.as_ref() != Some(&binding.proxy) {
+                return Err(StoreError::Conflict {
+                    entity: "outbound proxy",
+                    id: binding.id.clone(),
+                    kind: ConflictKind::StaleRevision,
+                });
+            }
+        }
+        let mut account_ids = Vec::with_capacity(command.accounts.len());
+        for account in &command.accounts {
+            // Config revision row serializes admin imports and rotations.
+            if require_new {
+                let exists = sqlx::query_scalar::<_, bool>(
+                    "select exists (select 1 from provider_accounts where provider_kind=$1
+                     and ((upstream_user_id=$2 and upstream_account_id=$3)
+                          or lower(email)=lower($4)))",
+                )
+                .bind(&account.provider_kind)
+                .bind(&account.upstream_user_id)
+                .bind(&account.upstream_account_id)
+                .bind(&account.email)
+                .fetch_one(&mut **transaction)
+                .await
+                .map_err(|error| {
+                    postgres_unavailable("check create-only import").with_source(error)
+                })?;
+                if exists {
+                    return Err(StoreError::Conflict {
+                        entity: "provider account",
+                        id: account.id.clone(),
+                        kind: ConflictKind::StaleRevision,
+                    });
+                }
+            }
+            let mut account = account.clone();
+            if template_proxy_mode == Some(ImportTemplateProxyMode::Replace) {
+                account.outbound_proxy = command
+                    .outbound_proxy
+                    .as_ref()
+                    .map(|binding| binding.proxy.clone());
+            }
+            account.provider_credentials_json =
+                self.prepare_account_device(transaction, &account).await?;
+            let state_owner =
+                state_retention::StateOwnerSnapshot::capture_import(transaction, &account).await?;
+            account_ids.push(
+                upsert_provider_account_in_transaction(
+                    transaction,
+                    &account,
+                    require_new,
+                    template_proxy_mode == Some(ImportTemplateProxyMode::Preserve),
+                )
+                .await?,
+            );
+            self.retain_turn_state(transaction, state_owner).await?;
+        }
+        super::super::relogin::settle_pool_enrollment(transaction, &account_ids).await?;
+        if let Some(settings) = &command.settings {
+            if settings.clear_outbound_proxy && command.outbound_proxy.is_some() {
+                return Err(invalid(
+                    "cannot clear and select an outbound proxy in one import",
+                ));
+            }
+            let unique_ids = account_ids
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            if let Some(cost) = &settings.purchase_cost {
+                super::purchase_costs::update(transaction, &unique_ids, cost).await?;
+            }
+            let proxy_selection = if template_proxy_mode == Some(ImportTemplateProxyMode::Replace) {
+                Some(match &command.outbound_proxy {
+                    Some(binding) => gateway_admin::model::proxies::AccountProxySelection::Saved(
+                        binding.id.clone(),
+                    ),
+                    None => gateway_admin::model::proxies::AccountProxySelection::Direct,
+                })
+            } else {
+                settings
+                    .clear_outbound_proxy
+                    .then_some(gateway_admin::model::proxies::AccountProxySelection::Direct)
+            };
+            update_provider_accounts_scheduling_in_transaction(
+                transaction,
+                &unique_ids,
+                AccountSchedulingPatch {
+                    credential_proxy_id: settings.credential_proxy_id.as_ref(),
+                    egress_mode: settings.egress_mode,
+                    enabled: Some(settings.enabled),
+                    explicit_scheduling_intent: true,
+                    concurrency_limit: Some(settings.concurrency_limit),
+                    weight: Some(settings.weight),
+                    turn_state_injection_enabled: settings.turn_state_injection_enabled,
+                    request_proxy_source: settings.request_proxy_source,
+                    model_access: settings.model_access.as_ref(),
+                    outbound_proxy: proxy_selection.as_ref(),
+                },
+            )
+            .await?;
+            if command.accounts.len() == 1
+                && let Some(name) = gateway_admin::model::accounts::normalize_custom_name(
+                    settings.custom_name.as_deref(),
+                )
+                .map_err(|_| invalid("invalid custom account name"))?
+            {
+                update_custom_name_in_transaction(transaction, &unique_ids, Some(name.as_str()))
+                    .await?;
+            }
+            replace_account_group_assignments_in_transaction(
+                transaction,
+                &unique_ids,
+                &settings.group_ids,
+            )
+            .await?;
+        }
+        super::super::synchronize_account_egress_in_transaction(transaction, &account_ids).await?;
+        append_admin_audit_event_in_transaction(transaction, command.audit, revision).await?;
+        Ok(ProviderAccountAdminImport {
+            config_revision: revision,
+            account_ids,
+        })
+    }
+}
+
+fn validate_admin_rotation(command: &RotateProviderAccount) -> StoreResult<()> {
+    command.scope.validate()?;
+    require_nonempty(ENTITY, "account_id", &command.profile.id)?;
+    require_nonempty(ENTITY, "name", &command.profile.name)?;
+    if let Some(identity) = &command.replacement_identity {
+        require_nonempty(ENTITY, "upstream_user_id", identity.upstream_user_id())?;
+        if let Some(account_id) = identity.upstream_account_id() {
+            require_nonempty(ENTITY, "upstream_account_id", account_id)?;
+        }
+    }
+    if command.profile.id != command.credential.account_id {
+        return Err(invalid("rotated profile and credential account IDs differ"));
+    }
+    validate_credential_update(&command.credential)?;
+    if let Some(operation_id) = &command.relogin_operation_id {
+        require_nonempty(ENTITY, "relogin_operation_id", operation_id)?;
+    }
+    Ok(())
+}
+
+impl PgProviderAccountRepository {
+    pub(super) async fn rotate_in_transaction(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        command: RotateProviderAccount,
+        switch_workspace: bool,
+        reauthorization: bool,
+    ) -> StoreResult<ProviderAccountAdminRotation> {
+        validate_admin_rotation(&command)?;
+        let config_revision = bump_config_revision_in_transaction(transaction).await?;
+        if command.replacement_identity.is_some() {
+            lock_account_egress_in_transaction(transaction).await?;
+        }
+        let mut credential = command.credential.clone();
+        if switch_workspace {
+            // This path is separate from ordinary rotation and validated under the same CAS lock.
+            let old = sqlx::query(
+                "select upstream_user_id, upstream_account_id, email, authentication_kind
+                 from provider_accounts where id=$1 and provider_kind=$2 and credential_revision=$3",
+            ).bind(&credential.account_id).bind(&command.scope.provider_kind)
+                .bind(to_i64(credential.expected_revision.get())?)
+                .fetch_optional(&mut **transaction).await
+                .map_err(|error| postgres_unavailable("lock workspace switch").with_source(error))?
+                .ok_or_else(|| StoreError::Conflict { entity: ENTITY, id: credential.account_id.clone(), kind: ConflictKind::StaleRevision })?;
+            let user: Option<String> = get(&old, "upstream_user_id")?;
+            let workspace: Option<String> = get(&old, "upstream_account_id")?;
+            let email: Option<String> = get(&old, "email")?;
+            let authentication: String = get(&old, "authentication_kind")?;
+            let identity = command
+                .replacement_identity
+                .as_ref()
+                .ok_or_else(|| invalid("workspace switch requires verified identity"))?;
+            if command.scope.provider_kind != "openai"
+                || authentication != "oauth"
+                || command.relogin_operation_id.is_none()
+                || user
+                    .as_deref()
+                    .is_none_or(|old| old.is_empty() || old != identity.upstream_user_id())
+                || workspace.as_deref().is_none_or(str::is_empty)
+                || identity.upstream_account_id().is_none_or(str::is_empty)
+                || !email
+                    .as_deref()
+                    .zip(command.profile.email.as_deref())
+                    .is_some_and(|(old, new)| !old.is_empty() && old.eq_ignore_ascii_case(new))
+            {
+                return Err(invalid("workspace switch principal mismatch"));
+            }
+        }
+        credential.provider_credentials_json = self
+            .prepare_rotated_device_with_policy(
+                transaction,
+                (&credential.account_id, credential.expected_revision.get()),
+                command.replacement_identity.as_ref(),
+                command.profile.email.as_deref(),
+                &credential.provider_credentials_json,
+                if reauthorization {
+                    DeviceRotationPolicy::Reauthorization
+                } else if switch_workspace {
+                    DeviceRotationPolicy::WorkspaceSwitch
+                } else {
+                    DeviceRotationPolicy::Credential
+                },
+            )
+            .await?;
+        let state_owner =
+            state_retention::StateOwnerSnapshot::capture(transaction, &credential.account_id)
+                .await?;
+        if switch_workspace {
+            sqlx::query(
+                "update provider_accounts set provider_quota_json=null, quota_observed_at=null,
+                 quota_access_state='unknown', quota_evidence=null, quota_access_observed_at=null,
+                 quota_reset_at=null, quota_limit_window_minutes=null where id=$1",
+            )
+            .bind(&credential.account_id)
+            .execute(&mut **transaction)
+            .await
+            .map_err(|error| {
+                postgres_unavailable("clear previous workspace quota").with_source(error)
+            })?;
+        }
+        let credential_revision = rotate_provider_account_in_transaction(
+            transaction,
+            &command.scope,
+            &command.profile,
+            command.replacement_identity.as_ref(),
+            &credential,
+            reauthorization,
+        )
+        .await?;
+        self.retain_turn_state(transaction, state_owner).await?;
+        if let Some(operation_id) = &command.relogin_operation_id {
+            // The event and counter share the credential CAS transaction, not the library save.
+            sqlx::query(
+                "insert into account_relogin_successes
+                 (operation_id, account_id, credential_revision) values ($1, $2, $3)",
+            )
+            .bind(operation_id)
+            .bind(&credential.account_id)
+            .bind(to_i64(credential_revision.get())?)
+            .execute(&mut **transaction)
+            .await
+            .map_err(|error| {
+                postgres_unavailable("record account relogin success").with_source(error)
+            })?;
+            sqlx::query(
+                "update provider_accounts
+                 set relogin_count = relogin_count + 1, last_relogin_at = now()
+                 where id = $1",
+            )
+            .bind(&credential.account_id)
+            .execute(&mut **transaction)
+            .await
+            .map_err(|error| {
+                postgres_unavailable("increment account relogin count").with_source(error)
+            })?;
+        }
+        if command.replacement_identity.is_some() {
+            super::super::synchronize_account_egress_in_transaction(
+                transaction,
+                std::slice::from_ref(&credential.account_id),
+            )
+            .await?;
+        }
+        append_admin_audit_event_in_transaction(transaction, command.audit, config_revision)
+            .await?;
+        Ok(ProviderAccountAdminRotation {
+            config_revision,
+            credential_revision,
+        })
     }
 }

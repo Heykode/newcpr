@@ -123,14 +123,16 @@ function mountOnboarding(t, api = {}, globals = {}) {
         submissions.push(structuredClone(input))
         return api.create ? api.create(input) : task()
       },
-      async startAccountOAuth(input) {
+      async startAccountOAuth(input, options) {
         oauthStarts.push(structuredClone(input))
         if (api.startOAuth)
-          return api.startOAuth(input)
-        return { flowId: 'flow-a', authorizationUrl: 'https://example.com/oauth' }
+          return api.startOAuth(input, options)
+        return { flowId: 'flow-a', authorizationUrl: 'https://example.com/oauth', expiresAt: new Date(Date.now() + 60000).toISOString() }
       },
-      async completeAccountOAuth(input) {
+      async completeAccountOAuth(input, options) {
         oauthCompletions.push(structuredClone(input))
+        if (api.completeOAuth)
+          return api.completeOAuth(input, options)
         return { accountId: 'account-existing' }
       },
     },
@@ -841,11 +843,11 @@ test('changing maintenance egress discards both the current OAuth callback and a
   form.value.credentialProxyId = 'route-a'
   const late = h.state.handleAuthorizeOAuth()
   form.value.credentialProxyId = 'route-b'
-  finish({ flowId: 'link-a', authorizationUrl: 'https://example.invalid/a' })
+  finish({ flowId: 'link-a', authorizationUrl: 'https://example.invalid/a', expiresAt: new Date(Date.now() + 60000).toISOString() })
   await late
   assert.equal(form.value.oauthFlowId, '')
   const fresh = h.state.handleAuthorizeOAuth()
-  finish({ flowId: 'link-b', authorizationUrl: 'https://example.invalid/b' })
+  finish({ flowId: 'link-b', authorizationUrl: 'https://example.invalid/b', expiresAt: new Date(Date.now() + 60000).toISOString() })
   await fresh
   assert.equal(form.value.oauthFlowId, 'link-b')
   form.value.oauthCallback = 'old callback'
@@ -856,7 +858,7 @@ test('changing maintenance egress discards both the current OAuth callback and a
 })
 
 test('OAuth creation and existing-account relogin keep their original APIs and settings semantics', async (t) => {
-  for (const provider of ['openai', 'xai']) {
+  for (const provider of ['openai', 'xai', 'antigravity']) {
     const h = mountOnboarding(t)
     h.input(provider, 'oauth')
     h.state.createForm.value.importTemplate = { id: 'ignored-template', revision: 1, config: { enabled: false } }
@@ -868,7 +870,7 @@ test('OAuth creation and existing-account relogin keep their original APIs and s
     await h.state.handleCreate()
     assert.equal(h.submissions.length, 0)
     assert.equal(h.oauthStarts[0].accountId, undefined)
-    assert.equal(h.oauthStarts[0].name, provider === 'openai' ? '' : 'xai OAuth')
+    assert.equal(h.oauthStarts[0].name, provider === 'openai' ? '' : `${provider} OAuth`)
     assert.deepEqual(h.qualityApplications[0], {
       id: 'quality-template',
       revision: 4,
@@ -1349,4 +1351,75 @@ test('imported accounts show their own email, retain duplicates, and safely fall
     assert.ok(html.includes(id), id)
   assert.match(html, /&lt;script&gt;@example\.com/)
   assert.doesNotMatch(html, /acct_first|acct_second|acct_escaped|unrelated@example|<script>/)
+})
+
+test('Google and Codex OAuth freeze template settings and purchase inputs when generating the link', async (t) => {
+  for (const provider of ['antigravity', 'openai']) {
+    const h = mountOnboarding(t)
+    h.input(provider, 'oauth')
+    const form = h.state.createForm.value
+    form.importTemplate = { id: 'template-a', revision: 3, config: { enabled: true } }
+    form.qualityTemplate = { id: 'quality-a', revision: 2, name: 'Quality' }
+    form.purchaseAmount = '25.50'
+    form.purchaseCycleStart = '2026-11-01'
+    form.groupIds = ['group-original']
+    await h.state.handleAuthorizeOAuth()
+    h.state.createForm.value.purchaseAmount = '999'
+    h.state.createForm.value.groupIds.push('group-later')
+    h.state.createForm.value.qualityTemplate = { id: 'quality-later', revision: 9, name: 'Later' }
+    h.state.createForm.value.oauthCallback = 'http://localhost/callback?code=synthetic'
+    await h.state.handleCreate()
+    assert.equal(h.oauthCompletions.length, 1)
+    assert.equal(h.oauthCompletions[0].provider, provider)
+    assert.deepEqual(h.oauthCompletions[0].settings.purchaseCost, { amountCny: '25.50', cycleStart: '2026-11-01' })
+    assert.deepEqual(h.oauthCompletions[0].settings.groupIds, ['group-original'])
+    assert.equal(h.qualityApplications[0].id, 'quality-a')
+    if (provider === 'antigravity') {
+      assert.equal(h.oauthCompletions[0].settings.credentialProxyId, undefined)
+      assert.equal(h.oauthCompletions[0].settings.egressMode, undefined)
+      assert.equal(h.oauthCompletions[0].settings.turnStateInjectionEnabled, undefined)
+    }
+  }
+})
+
+test('closing OAuth cancels its request and a late completion cannot close a newly opened form', async (t) => {
+  const completion = deferred()
+  let signal
+  const h = mountOnboarding(t, { completeOAuth: (_input, options) => {
+    signal = options.signal
+    return completion.promise
+  } })
+  h.input('antigravity', 'oauth')
+  await h.state.handleAuthorizeOAuth()
+  h.state.createForm.value.oauthCallback = 'http://localhost/callback?code=synthetic'
+  const pending = h.state.handleCreate()
+  await flush()
+  h.state.showCreateModal.value = false
+  assert.equal(signal.aborted, true)
+  h.state.openCreateAccount()
+  completion.resolve({ accountId: 'account-existing' })
+  await pending
+  assert.equal(h.state.showCreateModal.value, true)
+  assert.equal(h.reloads(), 0)
+  assert.equal(h.qualityApplications.length, 0)
+})
+
+test('returning to account settings resets OAuth so edited purchase inputs require a fresh link', async (t) => {
+  const h = mountOnboarding(t)
+  h.input('antigravity', 'oauth')
+  h.state.createForm.value.step = 'import'
+  h.state.createForm.value.purchaseAmount = '25'
+  await h.state.handleAuthorizeOAuth()
+  h.state.createForm.value.oauthCallback = 'synthetic callback'
+  h.state.createForm.value.step = 'settings'
+  assert.equal(h.state.createForm.value.oauthFlowId, '')
+  assert.equal(h.state.createForm.value.oauthCallback, '')
+  h.state.createForm.value.purchaseAmount = '30'
+  h.state.createForm.value.step = 'import'
+  await h.state.handleCreate()
+  assert.equal(h.oauthCompletions.length, 0)
+  await h.state.handleAuthorizeOAuth()
+  h.state.createForm.value.oauthCallback = 'synthetic callback'
+  await h.state.handleCreate()
+  assert.equal(h.oauthCompletions[0].settings.purchaseCost.amountCny, '30')
 })

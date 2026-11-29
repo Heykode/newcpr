@@ -522,7 +522,7 @@ async fn service(provider: Arc<FakeProviderAdmin>, store: Arc<FakeAccountStore>)
         .await
 }
 
-async fn await_quota_requests(provider: &FakeProviderAdmin, expected: usize) {
+pub(super) async fn await_quota_requests(provider: &FakeProviderAdmin, expected: usize) {
     for _ in 0..100 {
         if provider.quota_requests().len() == expected {
             return;
@@ -570,4 +570,119 @@ async fn reauthorization_with_import_settings_releases_claim_without_committing(
     assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
     assert!(!recorded(&events).contains(&"store.commit_authorization"));
     assert!(store.import_settings().is_empty());
+}
+
+#[tokio::test]
+async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after_cleanup_failure() {
+    for kind in ["openai", "antigravity"] {
+        let events = events();
+        let provider = FakeProviderAdmin::new(kind, events.clone());
+        provider.fail_authorization_cleanup();
+        provider.fail_next_quota(ProviderAdminErrorKind::Unavailable);
+        let store = FakeAccountStore::new(kind, events.clone());
+        let services = service(provider.clone(), store.clone()).await;
+        let start = StartAuthorization {
+            credential_proxy_id: None,
+            outbound_proxy: None,
+            context: context("receipt-start"),
+            name: "synthetic account".into(),
+            reauthorization: None,
+        };
+        if kind == "openai" {
+            services.openai().start_authorization(start).await.unwrap();
+        } else {
+            services
+                .antigravity()
+                .unwrap()
+                .start_authorization(start)
+                .await
+                .unwrap();
+        }
+        let command = || CompleteAuthorization {
+            settings: Some(super::accounts::import_settings()),
+            context: context("receipt-complete"),
+            flow_id: "flow-receipt-test".into(),
+            callback_url: "http://localhost/callback?code=test&state=test".into(),
+        };
+        let first = if kind == "openai" {
+            services.openai().complete_authorization(command()).await
+        } else {
+            services
+                .antigravity()
+                .unwrap()
+                .complete_authorization(command())
+                .await
+        }
+        .unwrap();
+        await_quota_requests(&provider, 1).await;
+        let before = recorded(&events);
+        let second = if kind == "openai" {
+            services.openai().complete_authorization(command()).await
+        } else {
+            services
+                .antigravity()
+                .unwrap()
+                .complete_authorization(command())
+                .await
+        }
+        .unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(first, second);
+        assert_eq!(
+            recorded(&events),
+            before,
+            "replay must not call provider or write the account again"
+        );
+        assert_eq!(provider.quota_requests().len(), 1);
+        assert_eq!(store.import_settings().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn google_initial_quota_does_not_block_import_or_authorization() {
+    for oauth in [false, true] {
+        let provider = FakeProviderAdmin::new("antigravity", events());
+        let release = provider.block_quota();
+        let store = FakeAccountStore::new("antigravity", events());
+        let services = service(provider.clone(), store).await;
+        let native = services.antigravity().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            if oauth {
+                native
+                    .start_authorization(StartAuthorization {
+                        credential_proxy_id: None,
+                        outbound_proxy: None,
+                        context: context("quota-start"),
+                        name: "google fixture".into(),
+                        reauthorization: None,
+                    })
+                    .await
+                    .unwrap();
+                native
+                    .complete_authorization(CompleteAuthorization {
+                        settings: None,
+                        context: context("quota-complete"),
+                        flow_id: "quota-flow".into(),
+                        callback_url: "http://localhost/callback?code=test&state=test".into(),
+                    })
+                    .await
+                    .unwrap();
+            } else {
+                native
+                    .import_document(ImportCredentials {
+                        outbound_proxy_id: None,
+                        settings: None,
+                        context: context("quota-import"),
+                        document: document(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("a blocked upstream quota must not delay account creation");
+        await_quota_requests(&provider, 1).await;
+        release.notify_one();
+        tokio::task::yield_now().await;
+    }
 }

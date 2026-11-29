@@ -128,6 +128,7 @@ impl AdminHarness {
             providers: vec![
                 Arc::new(UnavailableProvider::new("openai")),
                 Arc::new(UnavailableProvider::new("xai")),
+                Arc::new(UnavailableProvider::new("antigravity")),
             ],
             probe: Arc::new(UnavailableProbe),
             proxy_probe: Arc::new(proxies::TestProxies::default()),
@@ -534,8 +535,16 @@ impl AccountStore for UnavailableStore {
         &self,
         _: AuthorizationCommit,
         _: &MutationContext,
-    ) -> AdminStoreResult<CredentialMutationResult> {
+    ) -> AdminStoreResult<gateway_admin::model::provider_credentials::AuthorizationCommitResult>
+    {
         Err(unavailable("authorization"))
+    }
+
+    async fn authorization_receipt(
+        &self,
+        _key: &gateway_admin::model::provider_credentials::AuthorizationReceiptKey,
+    ) -> AdminStoreResult<Option<CredentialMutationResult>> {
+        Ok(None)
     }
 
     async fn commit_credential_rotation(

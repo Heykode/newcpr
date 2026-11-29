@@ -3,7 +3,9 @@
 ## 月度购买成本扩展（0057）
 
 - 原 `cumulativeCosts` 仍按本地账号 ID，不改变原费用、调度、指纹或出口行为。
-- 新 `purchaseCost` 独立按 provider / upstream user / workspace 关联；删除账号、重导、
+- 新 `purchaseCost` 独立按 provider / upstream user / workspace 关联。Antigravity
+  使用经过验证的 Google subject，不要求该平台不存在的工作区；仅成本账本以空 workspace
+  作为规范键，账号凭据身份保持原样。Codex 仍要求 user 和 workspace 均非空。删除账号、重导、
   重登及日志保留不删除此账本。身份未知不得用邮箱猜测。
 - 复用累计 entry 的 request_id 去重和交付条件，在同事务写每身份每日 USD 消费。
   每个新 attempt 记录所选账号时快照身份，在途终态不被后来工作区更改重新归属；

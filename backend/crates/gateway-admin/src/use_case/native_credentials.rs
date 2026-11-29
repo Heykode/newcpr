@@ -12,7 +12,7 @@ use crate::{
             AuthorizationStarted, CompleteAuthorization, CredentialDeletion,
             CredentialDeletionResult, CredentialImportCommit, CredentialImportResult,
             CredentialListQuery, CredentialMutationResult, CredentialPage, ImportCredentials,
-            PrepareCredentialImport, ProviderQuotaRequest, StartAuthorization,
+            PrepareCredentialImport, StartAuthorization,
         },
     },
     ports::{provider::ProviderAdmin, store::AccountStore},
@@ -121,18 +121,15 @@ impl NativeCredentialService for DefaultNativeCredentialService {
             .await
             .map_err(|error| map_store_error(error, "native credential import"))?;
         drop(proxy_reservation);
+        self.provider
+            .account_facts_changed(&result.credential_ids)
+            .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        // 导入已经提交，额度属于可重建观察事实；单个账号查询失败由周期任务重试。
-        for account_id in &result.credential_ids {
-            let _ = self
-                .provider
-                .quota(ProviderQuotaRequest {
-                    account_id: account_id.clone(),
-                    refresh: true,
-                    rolling_usage: None,
-                })
-                .await;
-        }
+        super::openai::observe_account_quotas(
+            &self.provider,
+            &result.credential_ids,
+            &context.request_id,
+        );
         Ok(result)
     }
 
@@ -159,6 +156,20 @@ impl NativeCredentialService for DefaultNativeCredentialService {
         mut command: CompleteAuthorization,
     ) -> Result<CredentialMutationResult, AdminError> {
         let context = command.context.clone();
+        let key = crate::model::provider_credentials::AuthorizationReceiptKey::new(
+            self.provider.provider_kind().clone(),
+            &command.flow_id,
+            &context,
+        )?;
+        if let Some(result) = self
+            .accounts
+            .authorization_receipt(&key)
+            .await
+            .map_err(|error| map_store_error(error, "authorization receipt"))?
+        {
+            publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
+            return Ok(result);
+        }
         let settings = command.settings.take();
         let prepared = self
             .provider
@@ -172,15 +183,29 @@ impl NativeCredentialService for DefaultNativeCredentialService {
             "native authorization",
         )
         .await?;
-        let result = commit_authorization(
+        let outcome = commit_authorization(
             self.accounts.as_ref(),
             prepared,
+            key,
             settings,
             &context,
             "native authorization",
         )
         .await?;
+        let result = outcome.result;
+        if outcome.newly_committed {
+            self.provider
+                .account_facts_changed(std::slice::from_ref(&result.account_id))
+                .await;
+        }
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
+        if outcome.newly_committed {
+            super::openai::observe_account_quotas(
+                &self.provider,
+                std::slice::from_ref(&result.account_id),
+                &context.request_id,
+            );
+        }
         Ok(result)
     }
 

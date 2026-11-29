@@ -43,8 +43,9 @@ use crate::model::{
         UsageOverview, UsagePage, UsageQuery,
     },
     provider_credentials::{
-        AuthorizationCommit, CredentialDetails, CredentialImportCommit, CredentialImportResult,
-        CredentialListQuery, CredentialMutationResult, CredentialPage, CredentialRotationCommit,
+        AuthorizationCommit, AuthorizationCommitResult, AuthorizationReceiptKey, CredentialDetails,
+        CredentialImportCommit, CredentialImportResult, CredentialListQuery,
+        CredentialMutationResult, CredentialPage, CredentialRotationCommit,
         ProviderExportCredentialInput,
     },
     quota_forecast_sampling::QuotaForecastHistory,
@@ -317,7 +318,12 @@ pub trait AccountStore: Send + Sync {
         &self,
         command: AuthorizationCommit,
         context: &MutationContext,
-    ) -> AdminStoreResult<CredentialMutationResult>;
+    ) -> AdminStoreResult<AuthorizationCommitResult>;
+
+    async fn authorization_receipt(
+        &self,
+        key: &AuthorizationReceiptKey,
+    ) -> AdminStoreResult<Option<CredentialMutationResult>>;
 
     async fn commit_credential_rotation(
         &self,

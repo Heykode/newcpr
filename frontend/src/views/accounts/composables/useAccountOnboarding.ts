@@ -44,12 +44,22 @@ export function useAccountOnboarding(options: {
   let submittedBatches = 0
   let oauthExpiryTimer: ReturnType<typeof setTimeout> | undefined
   let oauthGeneration = 0
+  let oauthController: AbortController | undefined
+  let oauthContext: {
+    provider: ImportProvider
+    reauthorizing: boolean
+    settings: ReturnType<typeof accountImportSettings> | undefined
+    qualityTemplate: ReturnType<typeof accountImportQualityTemplate>
+  } | undefined
   function clearOAuthExpiry() {
     clearTimeout(oauthExpiryTimer)
     oauthExpiryTimer = undefined
   }
   function invalidateOAuth() {
     oauthGeneration++
+    oauthController?.abort()
+    oauthController = undefined
+    oauthContext = undefined
     clearOAuthExpiry()
     createForm.value.oauthFlowId = ''
     createForm.value.oauthAuthUrl = ''
@@ -156,7 +166,7 @@ export function useAccountOnboarding(options: {
   }
 
   async function handleAuthorizeOAuth() {
-    if (authorizingOAuth.value)
+    if (authorizingOAuth.value || creatingAccount.value)
       return
 
     await authorizingOAuthAction.run(
@@ -166,20 +176,42 @@ export function useAccountOnboarding(options: {
         const proxyError = accountProxyError(createForm.value)
         if (!account && proxyError)
           throw new Error(proxyError)
-        const generation = ++oauthGeneration
-        const result = await startAccountOAuth({
-          ...(!account && input.provider === 'openai' && createForm.value.credentialProxyId !== undefined ? { credentialProxyId: createForm.value.credentialProxyId } : {}),
-          ...input,
-          outboundProxyId: !account && createForm.value.proxyMode === 'proxy' ? createForm.value.proxyId.trim() : undefined,
-          ...(account
-            ? {
-                accountId: account.id,
-              }
-            : {}),
-        })
-
-        if (generation !== oauthGeneration)
+        invalidateOAuth()
+        const generation = oauthGeneration
+        const controller = new AbortController()
+        oauthController = controller
+        const context = {
+          provider: requireImportProvider(input.provider),
+          reauthorizing: !!account,
+          settings: account ? undefined : accountImportSettings(createForm.value),
+          qualityTemplate: account ? undefined : accountImportQualityTemplate(createForm.value),
+        }
+        let result
+        try {
+          result = await startAccountOAuth({
+            ...(!account && input.provider === 'openai' && createForm.value.credentialProxyId !== undefined ? { credentialProxyId: createForm.value.credentialProxyId } : {}),
+            ...input,
+            outboundProxyId: !account && createForm.value.proxyMode === 'proxy' ? createForm.value.proxyId.trim() : undefined,
+            ...(account
+              ? {
+                  accountId: account.id,
+                }
+              : {}),
+          }, { signal: controller.signal })
+        }
+        catch (cause) {
+          if (controller.signal.aborted)
+            return
+          throw cause
+        }
+        if (generation !== oauthGeneration || controller.signal.aborted)
           return
+        const expiresAt = Date.parse(result.expiresAt)
+        if (!Number.isFinite(expiresAt)) {
+          invalidateOAuth()
+          throw new Error('授权链接有效期无效，请重新生成')
+        }
+        oauthContext = context
         createForm.value = {
           ...createForm.value,
           oauthFlowId: result.flowId,
@@ -187,24 +219,24 @@ export function useAccountOnboarding(options: {
           oauthCallback: '',
         }
         toast.success('授权链接已生成')
-        const expiresAt = Date.parse(result.expiresAt)
-        if (Number.isFinite(expiresAt)) {
-          oauthExpiryTimer = setTimeout(() => {
-            if (createModalOpen.value && createForm.value.oauthFlowId === result.flowId && !creatingAccount.value)
-              toast.warning('授权链接已过期，请重新生成')
-          }, Math.max(0, Math.min(expiresAt - Date.now(), 2_147_483_647)))
-        }
+        oauthExpiryTimer = setTimeout(() => {
+          if (createModalOpen.value && createForm.value.oauthFlowId === result.flowId && !creatingAccount.value)
+            toast.warning('授权链接已过期，请重新生成')
+        }, Math.max(0, Math.min(expiresAt - Date.now(), 2_147_483_647)))
       },
     )
   }
 
   async function completeOAuth() {
-    if (creatingAccount.value)
+    if (creatingAccount.value || authorizingOAuth.value)
       return
 
     await creatingAccountAction.run(
       async () => {
-        if (!createForm.value.oauthFlowId)
+        const context = oauthContext
+        const controller = oauthController
+        const generation = oauthGeneration
+        if (!createForm.value.oauthFlowId || !context || !controller)
           throw new Error('请先生成授权链接')
 
         const callbackUrl = createForm.value.oauthCallback.trim()
@@ -213,16 +245,27 @@ export function useAccountOnboarding(options: {
             ? '请粘贴 OAuth 回调地址、含 code 和 state 的查询字符串或授权码'
             : '请粘贴 OAuth 回调地址')
         }
-        const result = await completeAccountOAuth({
-          provider: createForm.value.provider,
-          flowId: createForm.value.oauthFlowId,
-          callbackUrl,
-          settings: reauthorizingAccount.value ? undefined : accountImportSettings(createForm.value),
-        })
+        let result
+        try {
+          result = await completeAccountOAuth({
+            provider: context.provider,
+            flowId: createForm.value.oauthFlowId,
+            callbackUrl,
+            settings: context.settings,
+          }, { signal: controller.signal })
+        }
+        catch (cause) {
+          if (controller.signal.aborted)
+            return
+          throw cause
+        }
+        if (generation !== oauthGeneration || controller.signal.aborted)
+          return
+        clearOAuthExpiry()
         let templateWarning = ''
-        if (!reauthorizingAccount.value && createForm.value.qualityTemplate) {
+        if (!context.reauthorizing && context.qualityTemplate) {
           try {
-            const template = createForm.value.qualityTemplate
+            const template = context.qualityTemplate
             const applied = await applyQualityTemplate({
               id: template.id,
               revision: template.revision,
@@ -235,10 +278,12 @@ export function useAccountOnboarding(options: {
             templateWarning = `账号已添加，但监测模板未应用：${errorMessage(cause)}`
           }
         }
+        if (generation !== oauthGeneration || controller.signal.aborted)
+          return
         await finishCreate(
-          reauthorizingAccount.value
+          context.reauthorizing
             ? '账号重新授权成功'
-            : `${formatProviderLabel(createForm.value.provider)} OAuth 账号已添加`,
+            : `${formatProviderLabel(context.provider)} OAuth 账号已添加`,
           templateWarning,
         )
       },
@@ -311,6 +356,8 @@ export function useAccountOnboarding(options: {
       () => createForm.value.proxyMode === 'proxy' ? createForm.value.proxyId.trim() : '',
       () => createForm.value.credentialProxyId ?? null,
       () => createForm.value.provider,
+      () => createForm.value.mode,
+      () => createForm.value.step,
     ],
     invalidateOAuth,
     { flush: 'sync' },

@@ -41,6 +41,25 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
     let openai_pool = serde_json::json!({"enabled":false,"maxAgeMs":120000,"fastPathBudgetMs":400,"idleTimeoutMs":45000,"streamIdleTimeoutMs":0});
     sqlx::query("update runtime_settings set openai_request_settings_json=$1, openai_websocket_pool_json=$2, openai_runtime_settings_imported=true where id=1")
         .bind(&openai_request).bind(&openai_pool).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into provider_accounts (id,provider_kind,name,authentication_kind,provider_credentials_json,has_refresh_token,upstream_user_id,credential_observed_at,created_at,updated_at) values ('acct_google_backup','antigravity','Google fixture','oauth','{}',false,'google-backup-subject',now(),now(),now())")
+        .execute(&db.pool).await.unwrap();
+    sqlx::query("update account_purchase_identities set monthly_cost_cny=25,cycle_anchor='2026-11-01' where provider_kind='antigravity'")
+        .execute(&db.pool).await.unwrap();
+    sqlx::query("insert into provider_authorization_receipts (provider_kind,flow_digest,owner_digest,config_revision,accounts_json) values ('antigravity',$1,$2,1,$3)")
+        .bind("a".repeat(64)).bind("b".repeat(64))
+        .bind(serde_json::json!([{ "account_id": "acct_google_backup", "credential_revision": 1 }]))
+        .execute(&db.pool).await.unwrap();
+    let google_cost: serde_json::Value = sqlx::query_scalar(
+        "select to_jsonb(p) from account_purchase_identities p where provider_kind='antigravity'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let receipt: serde_json::Value =
+        sqlx::query_scalar("select to_jsonb(r) from provider_authorization_receipts r")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
     let prompt_rules = serde_json::json!([{"name":"Backup fixture","providers":["openai"],"matchMode":"prefix","pattern":"Original","replacement":"Rewritten"}]);
     sqlx::query("update runtime_settings set prompt_rewrite_rules_json=$1 where id=1")
         .bind(&prompt_rules)
@@ -122,6 +141,18 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let restored_google: serde_json::Value = sqlx::query_scalar("select to_jsonb(p) from account_purchase_identities p where provider_kind='antigravity'")
+            .fetch_one(&db.pool).await.unwrap();
+        let restored_receipt: serde_json::Value =
+            sqlx::query_scalar("select to_jsonb(r) from provider_authorization_receipts r")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(restored_google, google_cost);
+        assert_eq!(restored_receipt, receipt);
+        let google_binding: i64 = sqlx::query_scalar("select b.identity_id from account_purchase_bindings b join account_purchase_identities p on p.id=b.identity_id where b.provider_account_ref='acct_google_backup' and p.provider_kind='antigravity' and p.upstream_account_id=''")
+            .fetch_one(&db.pool).await.unwrap();
+        assert_eq!(google_binding, google_cost["id"].as_i64().unwrap());
         let restored_profile: serde_json::Value = sqlx::query_scalar(
             "select provider_request_profiles_json from client_api_keys where id='backup_key'",
         )

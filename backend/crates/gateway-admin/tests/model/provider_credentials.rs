@@ -365,3 +365,58 @@ fn manual_key_alignment_only_accepts_the_current_account_wide_day_or_week() {
     short.reset_at = Some(now + Duration::hours(1));
     assert!(ClientKeyBudgetReference::from_current_window(short, now).is_none());
 }
+
+#[test]
+fn authorization_receipts_bind_provider_flow_and_owner_without_retaining_raw_material() {
+    use gateway_admin::model::provider_credentials::AuthorizationReceiptKey;
+    let context = MutationContext {
+        actor: MutationActor::AdminSession {
+            admin_user_id: "admin-a".into(),
+        },
+        request_id: "request-a".into(),
+    };
+    let provider = ProviderKind::new("antigravity").unwrap();
+    let key = AuthorizationReceiptKey::new(provider.clone(), "synthetic-flow", &context).unwrap();
+    let same_owner = MutationContext {
+        request_id: "request-retry".into(),
+        ..context.clone()
+    };
+    assert_eq!(
+        key,
+        AuthorizationReceiptKey::new(provider.clone(), "synthetic-flow", &same_owner).unwrap()
+    );
+    assert!(key.matches_context(&same_owner));
+    assert_eq!(key.flow_digest().len(), 64);
+    assert_eq!(key.owner_digest().len(), 64);
+    assert_eq!(format!("{key:?}"), "AuthorizationReceiptKey([REDACTED])");
+    for actor in [
+        MutationActor::AdminSession {
+            admin_user_id: "admin-b".into(),
+        },
+        MutationActor::AdminApiKey,
+        MutationActor::System,
+    ] {
+        let other = MutationContext {
+            actor,
+            request_id: "request-b".into(),
+        };
+        assert!(!key.matches_context(&other));
+    }
+    assert_ne!(
+        key,
+        AuthorizationReceiptKey::new(
+            ProviderKind::new("openai").unwrap(),
+            "synthetic-flow",
+            &context
+        )
+        .unwrap()
+    );
+    for flow in [
+        "".to_owned(),
+        " ".into(),
+        "line\nfeed".into(),
+        "f".repeat(1025),
+    ] {
+        assert!(AuthorizationReceiptKey::new(provider.clone(), &flow, &context).is_err());
+    }
+}

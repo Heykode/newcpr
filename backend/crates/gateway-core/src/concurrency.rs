@@ -232,18 +232,19 @@ impl<K: Eq + Hash> WaitTicket<K> {
     }
 
     pub async fn retry(&self) -> Result<(), QueueRejection> {
+        self.retry_after(CAPACITY_RECHECK_INTERVAL).await
+    }
+
+    async fn retry_after(&self, interval: Duration) -> Result<(), QueueRejection> {
         if !self.is_head() {
             return self.turn().await;
         }
         // 租约释放可能经过后台队列；有界重查同时覆盖释放通知之前及 TTL 到期的空位
-        Delay::new(
-            CAPACITY_RECHECK_INTERVAL.min(self.deadline.saturating_duration_since(Instant::now())),
-        )
-        .await;
+        Delay::new(interval.min(self.deadline.saturating_duration_since(Instant::now()))).await;
         self.turn().await
     }
 
-    async fn retry_or_recheck(&self) -> Result<(), QueueRejection> {
+    async fn retry_or_recheck(&self, interval: Duration) -> Result<(), QueueRejection> {
         if !self.is_head() {
             // 非队首由位置释放唤醒，低频重查覆盖外部调度状态变化
             let turn = self.turn().fuse();
@@ -254,10 +255,7 @@ impl<K: Eq + Hash> WaitTicket<K> {
                 () = recheck => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
             };
         }
-        Delay::new(
-            CAPACITY_RECHECK_INTERVAL.min(self.deadline.saturating_duration_since(Instant::now())),
-        )
-        .await;
+        Delay::new(interval.min(self.deadline.saturating_duration_since(Instant::now()))).await;
         if Instant::now() < self.deadline {
             Ok(())
         } else {
@@ -374,6 +372,17 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         keys: &[K],
         priority: impl FnMut(&K, usize) -> f64,
     ) -> Result<(), QueueRejection> {
+        self.wait_with_priority_and_retry_after(keys, priority, |_| None)
+            .await
+    }
+
+    /// 仅缩短队首重查；不改变排队顺序、非队首晋升或共享截止。
+    pub(crate) async fn wait_with_priority_and_retry_after(
+        &mut self,
+        keys: &[K],
+        priority: impl FnMut(&K, usize) -> f64,
+        retry_after: impl FnOnce(&K) -> Option<Duration>,
+    ) -> Result<(), QueueRejection> {
         self.started_at.get_or_insert_with(Instant::now);
         let deadline = self
             .budget
@@ -395,10 +404,13 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
             )?);
         }
         if let Some(ticket) = &self.ticket {
+            let interval = retry_after(ticket.key())
+                .unwrap_or(CAPACITY_RECHECK_INTERVAL)
+                .clamp(Duration::from_millis(1), CAPACITY_RECHECK_INTERVAL);
             if self.periodic_recheck {
-                ticket.retry_or_recheck().await?;
+                ticket.retry_or_recheck(interval).await?;
             } else {
-                ticket.retry().await?;
+                ticket.retry_after(interval).await?;
             }
         }
         Ok(())

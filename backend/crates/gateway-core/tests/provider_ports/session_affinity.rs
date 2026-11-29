@@ -77,6 +77,54 @@ fn binding() -> ProviderSessionAffinityBinding {
 }
 
 #[test]
+fn interval_keeps_preferred_binding_but_only_concurrency_pins_strict_waiting() {
+    let key = ProviderSessionAffinityKey::try_new("session").unwrap();
+    for mode in [
+        AccountAffinity::Strict,
+        AccountAffinity::Preferred,
+        AccountAffinity::Relaxed,
+    ] {
+        let mut ctx = context(mode);
+        ctx.policy = AccountSelectionPolicy::new(
+            RotationStrategy::RoundRobin,
+            NonZeroU32::MIN,
+            Duration::from_millis(50),
+        )
+        .with_account_affinity(mode);
+        let state = ProviderSessionAffinityState::new(&key, Some(binding()), ctx.policy);
+        let mut candidates = [
+            candidate("acct_primary", false),
+            candidate("acct_backup", false),
+        ];
+        candidates[0].signals.last_started_at = Some(ctx.now);
+        state.apply_preference(&mut ctx);
+        assert!(state.binding_eligible(&candidates, &ctx));
+        assert!(state.wait_account(&candidates, &ctx, true).is_none());
+        let selected = AccountSelector
+            .select(&candidates, &ctx)
+            .unwrap()
+            .candidate()
+            .account
+            .id();
+        assert_eq!(selected, candidates[1].account.id());
+        let claim = state.claim_binding(selected, state.binding_eligible(&candidates, &ctx), false);
+        assert_eq!(
+            claim.account_id(),
+            if mode == AccountAffinity::Preferred {
+                candidates[0].account.id()
+            } else {
+                selected
+            }
+        );
+        candidates[0].signals.in_flight = 1;
+        assert_eq!(
+            state.wait_account(&candidates, &ctx, true).is_some(),
+            mode == AccountAffinity::Strict
+        );
+    }
+}
+
+#[test]
 fn strict_waits_only_while_primary_remains_eligible_and_queuing_is_enabled() {
     let key = ProviderSessionAffinityKey::try_new("session").unwrap();
     let mut context = context(AccountAffinity::Strict);

@@ -565,3 +565,161 @@ async fn runtime_signals_reject_invalid_data_instead_of_returning_a_partial_pool
     ));
     guard.release().await.unwrap();
 }
+
+#[tokio::test]
+async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
+    use gateway_core::{
+        account::{
+            AccountCandidate, AccountEligibilityPolicy, AccountRuntimeSignals,
+            AccountSelectionContext, AccountSelectionPolicy, AccountSelector, CredentialRevision,
+            CredentialState, ProviderAccount, ProviderAccountId, QuotaState, RotationStrategy,
+        },
+        concurrency::{
+            CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, ConcurrencyWaitQueue,
+        },
+        routing::ProviderKind,
+    };
+    use std::{num::NonZeroU32, time::SystemTime};
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let queue = ConcurrencyWaitQueue::default();
+    let account = ProviderAccount::new(
+        ProviderAccountId::new("acct_native_interval").unwrap(),
+        ProviderKind::new("antigravity").unwrap(),
+        "Synthetic".into(),
+        Some("synthetic-subject".into()),
+        "oauth".into(),
+        CredentialRevision::new(1).unwrap(),
+        None,
+    )
+    .with_account_facts(
+        true,
+        CredentialState::Ready,
+        QuotaState::unknown(),
+        None,
+        None,
+    );
+    let interval = Duration::from_millis(50);
+    let runs = (0..5).map(|index| {
+        let repository = &repository;
+        let queue = &queue;
+        let account = &account;
+        async move {
+            let budget = ConcurrencyWaitBudget::default();
+            let mut waiting = CapacityWait::new(
+                queue,
+                ConcurrencyQueuePolicy {
+                    max_waiting: 10,
+                    timeout: Duration::from_secs(5),
+                },
+                None,
+                &budget,
+            )
+            .with_periodic_recheck(true);
+            let ids = [account.id().as_str().to_owned()];
+            loop {
+                let signal = repository
+                    .credential_runtime_signals(&ids)
+                    .await
+                    .unwrap()
+                    .remove(0);
+                let candidates = [AccountCandidate {
+                    account: account.clone(),
+                    signals: AccountRuntimeSignals {
+                        in_flight: signal.in_flight,
+                        last_started_at: signal.last_started_at.map(Into::into),
+                        quota_reset_at: None,
+                        quota_reset_windows: None,
+                        quota_remaining_rank: None,
+                        rate_limited_until: None,
+                        failure_rate_basis_points: None,
+                        first_output_latency_ms: None,
+                    },
+                }];
+                let ctx = AccountSelectionContext {
+                    policy: AccountSelectionPolicy::new(
+                        RotationStrategy::Sticky,
+                        NonZeroU32::new(30).unwrap(),
+                        interval,
+                    ),
+                    now: SystemTime::now(),
+                    excluded_accounts: Default::default(),
+                    waiting_counts: Default::default(),
+                    allow_codex_quota_overdraft: false,
+                    preferred_account: None,
+                    preferred_account_overrides_weight: false,
+                    round_robin_cursor: 0,
+                    eligibility: AccountEligibilityPolicy::Enforce,
+                    account_scope: None,
+                    reserved_concurrency: 0,
+                };
+                let mut lease_rechecks = std::collections::BTreeMap::new();
+                if waiting.can_try(account.id())
+                    && AccountSelector.select(&candidates, &ctx).is_some()
+                {
+                    let acquisition = repository
+                        .try_acquire_bounded_lease(&scheduling_request(
+                            account.id().as_str(),
+                            &format!("worker-{index}"),
+                            30,
+                            interval,
+                        ))
+                        .await
+                        .unwrap();
+                    match acquisition {
+                        CredentialBoundedLeaseAcquisition::Acquired(guard) => {
+                            // Redis grant timestamps are authoritative, not local completion timing.
+                            let started =
+                                guard.grant().unwrap().expires_at - chrono::Duration::seconds(60);
+                            return (guard, started);
+                        }
+                        CredentialBoundedLeaseAcquisition::Busy {
+                            retry_after: Some(delay),
+                        } => {
+                            lease_rechecks
+                                .insert(account.id().clone(), std::time::Instant::now() + delay);
+                        }
+                        CredentialBoundedLeaseAcquisition::Busy { retry_after: None } => {}
+                    }
+                }
+                let keys = AccountSelector.wait_candidates(&candidates, &ctx);
+                assert_eq!(keys, vec![account.id().clone()]);
+                AccountSelector
+                    .wait_for_capacity(&mut waiting, &keys, &candidates, &ctx, &lease_rechecks)
+                    .await
+                    .unwrap();
+            }
+        }
+    });
+    let mut held = futures::future::join_all(runs).await;
+    held.sort_by_key(|(_, started)| *started);
+    for pair in held.windows(2) {
+        assert!((pair[1].1 - pair[0].1).num_milliseconds() >= 50);
+    }
+    let ids = [account.id().as_str().to_owned()];
+    assert_eq!(
+        repository.credential_runtime_signals(&ids).await.unwrap()[0].in_flight,
+        5
+    );
+    assert!(!queue.has_waiters(account.id()));
+    for (guard, _) in held {
+        assert!(guard.release().await.unwrap());
+    }
+    assert_eq!(
+        repository.credential_runtime_signals(&ids).await.unwrap()[0].in_flight,
+        0
+    );
+    let keys = redis::cmd("KEYS")
+        .arg(format!("{namespace}:*"))
+        .query_async::<Vec<String>>(&mut connection)
+        .await
+        .unwrap();
+    if !keys.is_empty() {
+        redis::cmd("DEL")
+            .arg(keys)
+            .query_async::<i64>(&mut connection)
+            .await
+            .unwrap();
+    }
+}
