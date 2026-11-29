@@ -227,7 +227,8 @@ function diagnosticNameDisplay(name: string, key: string) {
           <span v-else>—</span>
         </template>
         <template #accountPlanType="{ row }">
-          <AccountPlanBadge :plan-type="row.accountPlanType ?? ''" :plan-type-display="row.accountPlanTypeDisplay ?? ''" size="sm" />
+          <AccountPlanBadge v-if="row.accountPlanTypeDisplay" :plan-type="row.accountPlanType" :plan-type-display="row.accountPlanTypeDisplay" size="sm" />
+          <span v-else class="text-cp-text-quaternary">—</span>
         </template>
         <template #requestCount="{ row }">
           <span

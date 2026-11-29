@@ -131,6 +131,15 @@ function harness() {
 function page(currentPage, hasMore = false, dimension = 'keyModel', items = []) {
   return { dimension, items, currentPage, pageSize: dimension === 'keyModel' ? 20 : 100, hasMore }
 }
+test('account diagnostics show a placeholder when the historical plan display is absent', async () => {
+  const item = { key: 'account', name: 'Account', providers: ['openai'], accountPlanTypeDisplay: null, requestCount: 1, estimatedCost: null }
+  const html = await renderToString(vue.createSSRApp(component, {
+    dimension: 'account',
+    diagnostics: page(1, false, 'account', [item]),
+  }))
+  const cells = [...html.matchAll(/<td>(.*?)<\/td>/gs)]
+  assert.equal(cells[2][1].replace(/<[^>]*>/g, '').trim(), '—')
+})
 async function flush() {
   await vue.nextTick()
   await Promise.resolve()
