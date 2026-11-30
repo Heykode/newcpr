@@ -88,7 +88,6 @@ const {
               </span>
               <strong
                 class="truncate font-mono text-cp-xl leading-none font-heavy tabular-nums text-cp-text"
-                :title="item.value"
               >
                 {{ item.value }}
               </strong>

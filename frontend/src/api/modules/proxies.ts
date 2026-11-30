@@ -61,6 +61,7 @@ interface ProxyPage {
 }
 
 export interface OutboundProxyAccount {
+  platformIcon?: string | null
   id: string
   name: string
   email: string | null

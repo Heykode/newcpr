@@ -170,6 +170,11 @@ where
             quality_template,
         });
     }
+    let icons = items
+        .iter()
+        .filter_map(|item| item.command.settings.as_ref()?.platform_icon.as_deref())
+        .collect::<Vec<_>>();
+    validate_platform_icons(&state, &icons).await?;
     let task = state
         .admin_services()
         .import_tasks()

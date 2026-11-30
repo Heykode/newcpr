@@ -927,6 +927,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     .bind(&command.account_ids).bind(enabled).execute(&mut *transaction).await
                     .map_err(|_| postgres_unavailable("set account quota credits policy"))?;
             }
+            set_platform_icon(&mut transaction, &command.account_ids, command.platform_icon.as_deref()).await?;
             if let Some(name) = &command.custom_name {
                 update_custom_name_in_transaction(
                     &mut transaction,
@@ -1345,6 +1346,7 @@ pub(crate) async fn apply_account_template_in_transaction(
         },
     )
     .await?;
+    set_platform_icon(transaction, &ids, settings.platform_icon.as_deref()).await?;
     replace_account_group_assignments_in_transaction(transaction, &ids, &settings.group_ids).await
 }
 
@@ -1513,6 +1515,21 @@ async fn update_provider_accounts_scheduling_in_transaction(
             id: "one or more provider account IDs".to_owned(),
         })
     }
+}
+
+async fn set_platform_icon(
+    transaction: &mut Transaction<'_, Postgres>,
+    ids: &[String],
+    icon: Option<&str>,
+) -> StoreResult<()> {
+    let Some(icon) = icon else { return Ok(()) };
+    sqlx::query("update provider_accounts set platform_icon=nullif($2, '') where id=any($1)")
+        .bind(ids)
+        .bind(icon)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|source| postgres_unavailable("set account platform icon").with_source(source))?;
+    Ok(())
 }
 
 async fn update_custom_name_in_transaction(
@@ -1781,6 +1798,7 @@ impl PgProviderAccountRepository {
                 },
             )
             .await?;
+            set_platform_icon(transaction, &unique_ids, settings.platform_icon.as_deref()).await?;
             if command.accounts.len() == 1
                 && let Some(name) = gateway_admin::model::accounts::normalize_custom_name(
                     settings.custom_name.as_deref(),

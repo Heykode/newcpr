@@ -134,7 +134,12 @@ pub(super) async fn apply(
     {
         return Ok("template_blocked_account");
     }
-    let before = super::template_recovery::snapshot(tx, &claim.rule.config.account_id).await?;
+    let before = super::template_recovery::snapshot(
+        tx,
+        &claim.rule.config.account_id,
+        template.config.platform_icon.is_some(),
+    )
+    .await?;
     // A settings conflict must still persist the quality result, without partial mutations.
     sqlx::query("savepoint quality_template_apply")
         .execute(&mut **tx)

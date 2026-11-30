@@ -30,6 +30,18 @@ const ADMIN_REFRESH_COOKIE: &str = "cpr_admin_refresh";
 
 /// 所有管理 HTTP 模块从 state 消费同一个认证用例端口。
 pub trait AdminSessionState {
+    fn platform_icon_names(
+        &self,
+    ) -> impl std::future::Future<Output = std::io::Result<std::collections::HashSet<String>>> + Send
+    {
+        async {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "platform icon catalog is unavailable",
+            ))
+        }
+    }
+
     fn admin_services(&self) -> &AdminServices;
 
     fn deployment_timezone(&self) -> DeploymentTimeZone {

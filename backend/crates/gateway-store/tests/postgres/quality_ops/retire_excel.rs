@@ -136,8 +136,18 @@ async fn retirement_migration_preserves_native_accounts_templates_and_references
         .execute(&db.pool)
         .await
         .unwrap();
-    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
-    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    // Verify the historical migration without applying unrelated later schemas.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 105)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    target.run(&db.pool).await.unwrap();
+    target.run(&db.pool).await.unwrap();
     assert_eq!(
         all_accounts(&db).await,
         before,

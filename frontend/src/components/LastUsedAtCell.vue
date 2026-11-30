@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import TextDetail from '@/components/TextDetail.vue'
 
 import { useUiClock } from '@/composables/useUiClock'
 import { formatDateTime, formatRelativeTime } from '@/utils/date'
@@ -14,7 +15,7 @@ const fullValue = computed(() => props.value ? formatDateTime(props.value) : und
 </script>
 
 <template>
-  <span v-if="displayValue" :title="fullValue">
-    {{ displayValue }}
-  </span>
+  <TextDetail v-if="displayValue" :text="fullValue">
+    <time :datetime="value ?? undefined">{{ displayValue }}</time>
+  </TextDetail>
 </template>

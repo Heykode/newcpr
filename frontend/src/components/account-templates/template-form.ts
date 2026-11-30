@@ -29,6 +29,7 @@ export function templateForm(config?: AccountTemplateConfig) {
           outboundProxyId: config.outboundProxyId ?? null,
         }
       : undefined,
+    platformIcon: config?.platformIcon,
     name: config?.name ?? '',
     credentialProxyId: config?.credentialProxyId,
     modelAccess: config?.modelAccess ? { ...config.modelAccess, models: [...config.modelAccess.models] } : undefined,
@@ -61,6 +62,7 @@ export function templateConfig(form: ReturnType<typeof templateForm>): AccountTe
     outboundProxyId: patch.outboundProxyId || null,
   }
   return {
+    ...(form.platformIcon === undefined ? {} : { platformIcon: form.platformIcon }),
     name,
     ...(form.credentialProxyId === undefined ? {} : { credentialProxyId: form.credentialProxyId }),
     ...(form.modelAccess ? { modelAccess: { ...form.modelAccess, models: [...form.modelAccess.models] } } : {}),

@@ -99,14 +99,14 @@ const modelUsageColumns = defineTableColumns<AccountModelUsage>([
         <div class="ml-auto flex items-baseline gap-4">
           <div v-if="hasUsageSummary" class="flex items-baseline gap-1.5 whitespace-nowrap">
             <Sigma class="size-3.5 self-center text-cp-text-tertiary" :stroke-width="1.75" />
-            <span :title="t('accounts.usage.totalTokens')">
+            <span>
               <span class="sr-only">总 Token：</span>
               <span class="font-mono text-cp-sm font-emphasis tabular-nums text-cp-text">
                 {{ account.usage.totalTokensDisplay }}
               </span>
             </span>
             <span class="mx-0.5 text-[10px] leading-none font-emphasis text-cp-text-quaternary"> / </span>
-            <span :title="t('accounts.usage.totalCharge')">
+            <span>
               <span class="sr-only">{{ t('accounts.usage.totalCharges') }}</span>
               <span class="font-mono text-cp-sm font-heavy tabular-nums text-cp-green-text">
                 {{ totalBillingDisplay }}

@@ -10,8 +10,7 @@
       "viewOnGitHub": "在 GitHub 查看 {name}",
       "copiedToClipboard": "已复制到剪贴板",
       "fullApiKeyNotAvailable": "完整 API密钥不可用",
-      "title": "使用密钥",
-      "os": "操作系统"
+      "title": "使用密钥"
     },
     "actions": {
       "editKey": "编辑密钥",
@@ -131,11 +130,9 @@
       "model": "模型",
       "other": "其他 {count} 个模型",
       "unknownModel": "未记录模型",
-      "knownCost": "仅含已知美元费用",
       "costShare": "费用占比",
       "peakRequests": "单日最高请求数",
       "activeDays": "活跃天数",
-      "includesEstimate": "含本地估算",
       "empty": "此期间没有用量记录",
       "missing": "此指标暂无已知数值"
     },

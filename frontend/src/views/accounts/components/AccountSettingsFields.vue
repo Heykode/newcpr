@@ -6,10 +6,11 @@ import { computed, useTemplateRef } from 'vue'
 import AccountGroupCheckboxGrid from '@/components/AccountGroupCheckboxGrid.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
-
 import BaseForm from '@/components/base/BaseForm/index.vue'
+
 import BaseInput from '@/components/base/BaseInput.vue'
-import BaseSwitch from '@/components/base/BaseSwitch.vue'
+import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import PlatformIconField from '@/components/PlatformIconField.vue'
 import { t } from '@/i18n'
 import { normalizeAccountName } from '@/utils/account-name'
 import { accountModelAccessError, commonImageModels } from '../utils/modelAccess'
@@ -21,6 +22,7 @@ const props = withDefaults(defineProps<{
   groups: AccountGroup[]
   groupsLoading: boolean
   disabled: boolean
+  showPlatformIcon?: boolean
   batch?: boolean
   endpoint?: string | null
   currentProxyId?: string | null
@@ -39,9 +41,15 @@ const props = withDefaults(defineProps<{
   templateEgress?: boolean
 }>(), { preserveProxy: true, batch: false, nameAvailable: false, modelAccessAvailable: false, preserveModelAccess: false })
 
+const platformIcon = defineModel<string>('platformIcon')
 const customName = defineModel<string>('customName', { default: '' })
 const updateCustomName = defineModel<boolean>('updateCustomName', { default: false })
 const enabled = defineModel<boolean>('enabled', { required: true })
+const schedulingOptions = computed(() => [{ value: 'enabled', label: t('accounts.actions.enableScheduling') }, { value: 'disabled', label: t('accounts.actions.disableScheduling') }])
+const schedulingMode = computed({
+  get: () => enabled.value ? 'enabled' : 'disabled',
+  set: (value: string) => { enabled.value = value === 'enabled' },
+})
 const requestProxySource = defineModel<import('@/utils/request-proxy-source').RequestProxySource>('requestProxySource', { default: 'account' })
 const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
 const weight = defineModel<string>('weight', { required: true })
@@ -84,7 +92,8 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
 </script>
 
 <template>
-  <BaseForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate class="grid gap-5">
+  <BaseForm ref="formElement" :model="form" :rules="rules" :validate-on-rule-change="false" scroll-to-error focus-on-error novalidate class="grid gap-4.5 sm:grid-cols-2">
+    <PlatformIconField v-if="showPlatformIcon" v-model="platformIcon" :provider="provider" :disabled="disabled" />
     <BaseFormItem v-if="nameAvailable" prop="customName" label="自定义账号名称（选填）">
       <template v-if="batch" #extra>
         <BaseCheckbox v-model="updateCustomName" label="应用账号名称更改" title="应用账号名称更改" :disabled="disabled" />
@@ -96,7 +105,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
         :disabled="disabled || (batch && !updateCustomName)"
       />
     </BaseFormItem>
-    <div :class="batch ? 'grid gap-2' : 'flex min-h-6 items-center justify-between gap-3'">
+    <div class="sm:col-span-2" :class="batch ? 'grid gap-2' : 'flex min-h-6 items-center justify-between gap-3'">
       <div class="flex min-w-0 items-center justify-between gap-3">
         <span class="text-cp leading-none font-medium text-cp-text-secondary">{{ t('accounts.scheduling.scheduling') }}</span>
         <BaseCheckbox
@@ -107,14 +116,14 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
           :disabled="disabled"
         />
       </div>
-      <BaseSwitch
-        v-model="enabled"
+      <BaseSegmented
+        v-model="schedulingMode" :options="schedulingOptions"
         :label="t('accounts.scheduling.switchAccountSchedule')"
         :disabled="disabled || (batch && !updateEnabled)"
       />
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-2">
+    <div class="grid gap-4 sm:col-span-2 sm:grid-cols-2">
       <BaseFormItem prop="concurrencyLimit" :label="t('accounts.scheduling.concurrencyLimit')">
         <template v-if="batch" #extra>
           <BaseCheckbox
@@ -158,6 +167,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
     <AccountModelAccessField
       v-if="modelAccessAvailable"
       v-model="modelAccess"
+      class="sm:col-span-2"
       form-prop="modelAccess"
       :account-id="modelAccountId ?? accountId"
       :known-model-catalog="knownModelCatalog"
@@ -170,7 +180,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
       </template>
     </AccountModelAccessField>
 
-    <BaseFormItem :label="t('accounts.scheduling.groupLabel')">
+    <BaseFormItem class="sm:col-span-2" :label="t('accounts.scheduling.groupLabel')">
       <template v-if="batch" #extra>
         <BaseCheckbox
           v-model="updateGroups"
@@ -190,6 +200,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
       v-model:mode="proxyMode"
       v-model:proxy-id="proxyId"
       v-model:egress-mode="egressMode"
+      class="sm:col-span-2"
       form-prop="proxyId"
       :openai="requestProxyAvailable"
       :current-source="requestProxySource"
@@ -210,6 +221,6 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
         />
       </template>
     </AccountOutboundField>
-    <CredentialEgressField v-if="credentialEgress" v-model="credentialProxyId" :disabled="disabled" :template="templateEgress" />
+    <CredentialEgressField v-if="credentialEgress" v-model="credentialProxyId" class="sm:col-span-2" :disabled="disabled" :template="templateEgress" />
   </BaseForm>
 </template>

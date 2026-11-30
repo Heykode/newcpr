@@ -499,6 +499,10 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
   edit must not silently change an existing scheduled action.
 - Preserve omitted / null / explicit `egressMode` semantics. Full templates also
   control enabled, concurrency, weight, groups and proxy. No credential, fingerprint or transport edits.
+- A template that sets or clears `platformIcon` owns that field during automatic
+  recovery: capture its original value and include it in the existing comparison
+  before restoring. An omitted icon (including older recovery records) is not owned;
+  editing it alone must neither block restoration of other settings nor roll it back.
 - Retain rule/lease/action-scope/identity fences, unavailable-account guards and
   independent 403 protection. Do not restore an independently paused account.
 - Lock configuration before egress and account mutation. Group/proxy references

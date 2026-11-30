@@ -198,6 +198,7 @@ impl ReloginEnrollment {
         }
         let result = Self {
             config: super::relogin_templates::ReloginTemplateConfig {
+                platform_icon: settings.platform_icon,
                 credential_proxy_id: settings.credential_proxy_id,
                 excel_recovery: None,
                 model_access: None,

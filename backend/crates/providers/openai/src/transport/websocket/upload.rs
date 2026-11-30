@@ -25,7 +25,7 @@ const FRAGMENT_BYTES: usize = 1024 * 1024;
 const READ_AHEAD_BYTES: usize = 1024 * 1024;
 const READ_BATCH: usize = 32;
 
-fn text_frames(
+pub(super) fn text_frames(
     text: Utf8Bytes,
     compression_threshold: Option<usize>,
 ) -> impl Iterator<Item = Message> {
@@ -143,45 +143,42 @@ impl<'a> Upload<'a> {
         Poll::Pending
     }
 
-    pub(super) async fn send(
+    pub(super) async fn send_frame(
         &mut self,
         socket: &mut RawWsStream,
-        text: Utf8Bytes,
-        compression_threshold: Option<usize>,
+        frame: Message,
     ) -> Result<(), Error> {
-        for frame in text_frames(text, compression_threshold) {
-            let mut frame = Some(frame);
-            let mut first_poll = true;
-            let result = poll_fn(|cx| {
-                let read_first = std::mem::take(&mut first_poll);
-                if read_first {
-                    let _ = self.poll_incoming(socket, cx, false)?;
-                }
-                let write = (|| {
-                    if frame.is_some() {
-                        ready!(socket.poll_ready_unpin(cx))?;
-                    }
-                    if let Some(frame) = frame.take() {
-                        let result = socket.start_send_unpin(frame);
-                        // I/O 错误可能发生在首帧头已部分写出之后
-                        self.started |= matches!(result, Ok(()) | Err(Error::Io(_)));
-                        result?;
-                    }
-                    socket.poll_flush_unpin(cx)
-                })();
-                if !read_first && write.is_pending() {
-                    let _ = self.poll_incoming(socket, cx, false)?;
-                }
-                write
-            })
-            .await;
-            if let Err(error) = result {
-                if self.started && !matches!(error, Error::ConnectionClosed) {
-                    // 只取已就绪的回复，不能为了等待假设的 Close 延长写入期限
-                    let _ = poll_fn(|cx| self.poll_incoming(socket, cx, true)).await;
-                }
-                return Err(error);
+        let mut frame = Some(frame);
+        let mut first_poll = true;
+        let result = poll_fn(|cx| {
+            let read_first = std::mem::take(&mut first_poll);
+            if read_first {
+                let _ = self.poll_incoming(socket, cx, false)?;
             }
+            let write = (|| {
+                if frame.is_some() {
+                    ready!(socket.poll_ready_unpin(cx))?;
+                }
+                if let Some(frame) = frame.take() {
+                    let result = socket.start_send_unpin(frame);
+                    // I/O 错误可能发生在首帧头已部分写出之后
+                    self.started |= matches!(result, Ok(()) | Err(Error::Io(_)));
+                    result?;
+                }
+                socket.poll_flush_unpin(cx)
+            })();
+            if !read_first && write.is_pending() {
+                let _ = self.poll_incoming(socket, cx, false)?;
+            }
+            write
+        })
+        .await;
+        if let Err(error) = result {
+            if self.started && !matches!(error, Error::ConnectionClosed) {
+                // 只取已就绪的回复，不能为了等待假设的 Close 延长写入期限
+                let _ = poll_fn(|cx| self.poll_incoming(socket, cx, true)).await;
+            }
+            return Err(error);
         }
         Ok(())
     }

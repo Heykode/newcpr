@@ -11,11 +11,10 @@ export function buildClientConfig(input: {
   provider: BuiltinProvider
   root: string
   apiKey: string
-  windows: boolean
   websocketEnabled: boolean
 }) {
   const root = input.root.replace(/\/+$/, '')
-  const path = (relative: string) => input.windows ? `%USERPROFILE%\\${relative.replaceAll('/', '\\')}` : `~/${relative}`
+  const path = (relative: string) => `~/${relative}`
   if (input.provider === 'openai') {
     const config = buildCodexConfigFiles({ apiKey: input.apiKey, baseUrl: `${root}/v1`, websocketEnabled: input.websocketEnabled })
     return [

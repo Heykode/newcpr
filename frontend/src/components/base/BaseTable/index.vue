@@ -231,7 +231,7 @@ defineExpose({
         v-if="hasRows || showHeaderWhenEmpty"
         ref="scrollbar"
         class="min-h-0 flex-1 [--cp-scrollbar-track-inset-block-start:calc(var(--table-header-height)+0.25rem)]"
-        :always-visible="scrollbarAlwaysVisible"
+        :always-visible="scrollbarAlwaysVisible" height="auto"
         horizontal
         @scroll="handleTableScroll"
       >
@@ -249,9 +249,8 @@ defineExpose({
                 :class="[
                   column.paddingClass ?? cellPaddingClass,
                   alignClass(column),
-                  columnIndex === 0 ? 'rounded-l-cp' : undefined,
-                  columnIndex === computedColumns.length - 1 ? 'rounded-r-cp' : undefined,
-                  columnIndex === computedColumns.length - 1 ? 'pr-6' : undefined,
+                  columnIndex === 0 ? 'rounded-l-cp pl-3.5' : undefined,
+                  columnIndex === computedColumns.length - 1 ? 'rounded-r-cp pr-3.5' : undefined,
                   stickyClass(column, true),
                 ]"
                 :style="stickyStyle(column)"
@@ -270,7 +269,7 @@ defineExpose({
                     <span data-column-label class="truncate">
                       <slot :name="`header-${column.key}`" :column="column">{{ column.label }}</slot>
                     </span>
-                    <span data-sort-indicator class="inline-flex shrink-0 -translate-y-px flex-col gap-px">
+                    <span data-sort-indicator class="inline-flex shrink-0 flex-col gap-px">
                       <Triangle
                         class="size-1.25 fill-current"
                         :class="
@@ -309,8 +308,8 @@ defineExpose({
                     column.contentClass,
                     alignClass(column),
                     index === 0 ? firstRowTopGapClass : undefined,
-                    columnIndex === 0 ? 'rounded-l-cp' : undefined,
-                    columnIndex === computedColumns.length - 1 ? 'rounded-r-cp pr-6' : undefined,
+                    columnIndex === 0 ? 'rounded-l-cp pl-3.5' : undefined,
+                    columnIndex === computedColumns.length - 1 ? 'rounded-r-cp pr-3.5' : undefined,
                     stickyClass(column),
                     rowBackgroundClass(row, index),
                   ]"

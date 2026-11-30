@@ -6,7 +6,7 @@ import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { t } from '@/i18n'
 import { formatProviderLabel, PROVIDER_IDS, providerIcon } from '@/providers/catalog'
 
-const props = withDefaults(defineProps<{ providers?: readonly Value[], disabled?: boolean, ariaLabel?: string, leadingOption?: SegmentedOption | SegmentedOption[] }>(), { disabled: false })
+const props = withDefaults(defineProps<{ providers?: readonly Value[], display?: 'icon' | 'label', disabled?: boolean, ariaLabel?: string, leadingOption?: SegmentedOption | SegmentedOption[] }>(), { display: 'label', disabled: false })
 const provider = defineModel<Value>({ required: true })
 const options = computed(() => [
   ...(Array.isArray(props.leadingOption) ? props.leadingOption : props.leadingOption ? [props.leadingOption] : []),
@@ -19,5 +19,5 @@ function select(value: string) {
 </script>
 
 <template>
-  <BaseSegmented :model-value="provider" :options="options" :disabled="disabled" :label="ariaLabel ?? t('common.providers.select')" @update:model-value="select" />
+  <BaseSegmented :class="{ '[&_svg]:size-3.25': display === 'icon' }" :display="display" :model-value="provider" :options="options" :disabled="disabled" :label="ariaLabel ?? t('common.providers.select')" @update:model-value="select" />
 </template>

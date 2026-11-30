@@ -60,6 +60,7 @@ pub(super) struct ApplyAccountTemplateRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatchUpdateAccountsRequest {
+    pub platform_icon: Option<String>,
     // Older editors can send these alongside ordinary settings in the same patch.
     // None of them count as an update or enter the command.
     #[serde(rename = "responsesUpstream")]
@@ -159,7 +160,8 @@ impl BatchUpdateAccountsRequest {
             parse_account_weight(weight)?;
         }
         proxy_selection(self.outbound_proxy_id.clone())?;
-        if self.quota_settings.is_none()
+        if self.platform_icon.is_none()
+            && self.quota_settings.is_none()
             && self.auto_use_quota_credits.is_none()
             && self.purchase_cost.is_none()
             && self.custom_name.is_none()
@@ -182,6 +184,7 @@ impl BatchUpdateAccountsRequest {
     pub(super) fn into_command(self) -> Result<BatchUpdateAccounts, WireValidationError> {
         self.validate()?;
         Ok(BatchUpdateAccounts {
+            platform_icon: self.platform_icon,
             credential_proxy_id: self.credential_proxy_id,
             quota_settings: self.quota_settings,
             auto_use_quota_credits: self.auto_use_quota_credits,
@@ -338,6 +341,7 @@ pub struct AccountSummaryView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
+    pub platform_icon: Option<String>,
     pub capabilities: AccountCapabilitiesView,
     pub credential_proxy_id: Option<String>,
     pub quota_settings: gateway_core::account::AccountQuotaSettings,

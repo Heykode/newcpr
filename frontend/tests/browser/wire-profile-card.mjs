@@ -27,7 +27,7 @@ async function main() {
     })
     await mkdir(output, { recursive: true })
     for (const theme of ['light', 'dark']) {
-      for (const width of [1440, 390, 320]) {
+      for (const width of [1440, 900, 390, 320]) {
         const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' })
         const errors = []
         page.on('pageerror', error => errors.push(error.message))
@@ -45,7 +45,7 @@ async function main() {
           const card = page.locator(`[data-case="${name}"]`)
           assert.equal(await card.getByText('自定义 UA 生效', { exact: true }).count(), 1)
           assert.equal(await card.getByText('0.156.1', { exact: true }).count(), 1)
-          assert.equal(await card.getByLabel('默认 Desktop 画像更新').count(), 1)
+          assert.equal(await card.getByLabel('默认 Desktop 画像更新', { exact: true }).count(), 1)
         }
         assert.equal(await page.locator('[data-case="custom-failed"]').getByText('默认画像检查失败', { exact: true }).count(), 1)
         assert.equal(await page.locator('[data-case="custom-failed"]').getByText('Codex Desktop artifact does not contain exactly one bundled Core', { exact: true }).count(), 1)
@@ -53,7 +53,7 @@ async function main() {
         assert.equal(await page.locator('[data-case="default-failed"]').getByText('检查失败', { exact: true }).count(), 1)
         assert.equal(await page.locator('[data-case="default-aligned"]').getByText('制品一致', { exact: true }).count(), 1)
         const overflow = await page.evaluate(() => {
-          const nodes = [...document.querySelectorAll('[data-case], [aria-label="默认 Desktop 画像更新"], [aria-label="默认 Desktop 画像更新"] span')]
+          const nodes = [...document.querySelectorAll('[data-case], [data-case] dd[aria-label], [aria-label="默认 Desktop 画像更新"], [aria-label="默认 Desktop 画像更新"] span')]
           return {
             page: document.documentElement.scrollWidth > window.innerWidth,
             nodes: nodes.filter(node => node.scrollWidth > node.clientWidth + 1).map(node => node.textContent),

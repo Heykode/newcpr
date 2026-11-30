@@ -80,7 +80,6 @@ const hasQuotaWindow = computed(() => detailItems.value.some(item => !item.local
           variant="compact"
           :show-local-value="true"
           :show-percentage="false"
-          :show-native-tooltip="false"
         />
       </button>
     </template>

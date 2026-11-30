@@ -143,6 +143,7 @@ where
     S: AdminSessionState + Send + Sync,
 {
     let command = request.into_command().map_err(map_wire_error)?;
+    validate_platform_icons(&state, command.platform_icon.as_deref().as_slice()).await?;
     let result = state
         .admin_services()
         .accounts()
@@ -240,6 +241,15 @@ where
             state.admin_services().account_templates(),
         )
         .await?;
+    validate_platform_icons(
+        &state,
+        command
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
     let result = match provider {
         AccountProvider::OpenAi => {
             state
@@ -329,6 +339,15 @@ where
     let (provider, command) = request
         .into_command(auth.context().mutation_context())
         .map_err(map_wire_error)?;
+    validate_platform_icons(
+        &state,
+        command
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
     let result = match provider {
         AccountProvider::OpenAi => {
             state
@@ -392,6 +411,7 @@ where
     S: AdminSessionState + Send + Sync,
 {
     let command = request.into_command().map_err(map_wire_error)?;
+    validate_platform_icons(&state, command.platform_icon.as_deref().as_slice()).await?;
     let result = state
         .admin_services()
         .accounts()

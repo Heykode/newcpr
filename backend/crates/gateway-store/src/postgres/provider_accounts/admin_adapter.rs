@@ -474,7 +474,7 @@ impl AccountStore for PgAdminAccountStore {
         let item_ids = page
             .accounts
             .iter()
-            .map(|account| account.id.clone())
+            .map(|(account, _)| account.id.clone())
             .collect::<Vec<_>>();
         let mut groups_by_account = self.account_groups_by_account(&item_ids).await?;
         let mut monitoring =
@@ -484,7 +484,7 @@ impl AccountStore for PgAdminAccountStore {
         let items = page
             .accounts
             .into_iter()
-            .map(|summary| {
+            .map(|(summary, platform_icon)| {
                 let account_id = summary.id.clone();
                 let mut projection = account_status_projection(
                     &summary,
@@ -514,6 +514,7 @@ impl AccountStore for PgAdminAccountStore {
                 account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
                 account.quality_monitoring = monitoring.remove(&account_id);
                 Ok(AccountPageItem {
+                    platform_icon,
                     account,
                     projection,
                     in_flight: in_flight
@@ -582,7 +583,20 @@ impl AccountStore for PgAdminAccountStore {
                 .account_monitoring(std::slice::from_ref(&account_id))
                 .await?
                 .remove(&account_id);
+        let platform_icon: Option<String> =
+            sqlx::query_scalar("select platform_icon from provider_accounts where id=$1")
+                .bind(&account_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| {
+                    admin_store_error(
+                        ENTITY,
+                        postgres_unavailable("read account icon").with_source(error),
+                    )
+                })?
+                .flatten();
         Ok(Some(AccountPageItem {
+            platform_icon,
             account,
             projection,
             in_flight: runtime
@@ -1028,6 +1042,9 @@ impl AccountStore for PgAdminAccountStore {
         if command.request_proxy_source.is_some() {
             changed_fields.push("request_proxy_source".to_owned());
         }
+        if command.platform_icon.is_some() {
+            changed_fields.push("platform_icon".to_owned());
+        }
         if command.custom_name.is_some() {
             changed_fields.push("custom_name".to_owned());
         }
@@ -1046,6 +1063,7 @@ impl AccountStore for PgAdminAccountStore {
                 auto_use_quota_credits: None,
                 purchase_cost: command.purchase_cost,
                 egress_mode: command.egress_mode,
+                platform_icon: command.platform_icon,
                 custom_name: command.custom_name,
                 account_ids: vec![command.account_id.clone()],
                 explicit_scheduling_intent: false,
@@ -1166,6 +1184,9 @@ impl AccountStore for PgAdminAccountStore {
         if command.outbound_proxy.is_some() {
             changed_fields.push("outbound_proxy".to_owned());
         }
+        if command.platform_icon.is_some() {
+            changed_fields.push("platform_icon".to_owned());
+        }
         if command.custom_name.is_some() {
             changed_fields.push("custom_name".to_owned());
         }
@@ -1178,6 +1199,7 @@ impl AccountStore for PgAdminAccountStore {
                 auto_use_quota_credits: command.auto_use_quota_credits,
                 purchase_cost: command.purchase_cost,
                 egress_mode: command.egress_mode,
+                platform_icon: command.platform_icon,
                 custom_name: command.custom_name,
                 account_ids: command.account_ids,
                 explicit_scheduling_intent: true,
@@ -1342,6 +1364,9 @@ pub(super) fn prepare_import(
         }
         if settings.request_proxy_source.is_some() {
             changed_fields.push("request_proxy_source".to_owned());
+        }
+        if settings.platform_icon.is_some() {
+            changed_fields.push("platform_icon".to_owned());
         }
         if accounts.len() == 1 && settings.custom_name.is_some() {
             changed_fields.push("custom_name".to_owned());

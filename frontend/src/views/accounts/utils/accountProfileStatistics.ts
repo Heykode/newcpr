@@ -27,6 +27,12 @@ export interface ProfileActivityGrid {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const WEEK_COUNT = 52
+const activityDateFormat = new Intl.DateTimeFormat('zh-CN', {
+  year: 'numeric',
+  month: 'long',
+  day: 'numeric',
+  timeZone: 'UTC',
+})
 
 export function buildProfileActivityGrid(
   entries: AccountProfileDailyUsage[],
@@ -81,12 +87,7 @@ export function buildProfileActivityGrid(
 }
 
 export function profileActivityCellLabel(cell: ProfileActivityCell, mode: ProfileActivityMode) {
-  const date = new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    timeZone: 'UTC',
-  }).format(parseDateKey(cell.date) ?? new Date(0))
+  const date = activityDateFormat.format(parseDateKey(cell.date) ?? new Date(0))
   const value = formatCompactNumber(cell.value)
   if (mode === 'weekly')
     return `${date}所在周：${value} Tokens`

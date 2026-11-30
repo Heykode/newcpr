@@ -1208,6 +1208,7 @@ fn total_record(
     now: DateTime<Utc>,
 ) -> UsageListRecord {
     UsageListRecord {
+        platform_icon: None,
         client_status_code: Default::default(),
         has_upstream_error: Default::default(),
         upstream_status_code: Default::default(),
@@ -1293,7 +1294,8 @@ fn health_metric_point(bucket_start: DateTime<Utc>, metrics: RequestMetrics) -> 
 fn diagnostic(name: &str, request_count: u64) -> DiagnosticObservation {
     DiagnosticObservation {
         account_plan_type_display: None,
-        account_provider_kind: None,
+        providers: Vec::new(),
+        platform_icon: None,
         account_authentication_kind: None,
         account_plan_type: None,
         retried_request_count: 0,

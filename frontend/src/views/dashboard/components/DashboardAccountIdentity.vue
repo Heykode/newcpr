@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { dashboardSnapshotView } from '../composables/useDashboard'
-import { Key, LinkAlt, Openai, Xai } from '@boxicons/vue'
+import { Key, LinkAlt } from '@boxicons/vue'
 import { computed } from 'vue'
 
-import { formatProviderLabel } from '@/utils/providers'
+import { accountPlatform } from '@/providers/catalog'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
 import { stablePresetVisualToneClass } from '@/views/accounts/utils/visualTone'
 
@@ -16,11 +16,10 @@ const props = defineProps<{
 
 const email = computed(() => props.account.email?.trim() || String(props.account.id))
 const displayTitle = computed(() => email.value.split('@')[0] || email.value)
-const normalizedProvider = computed(() => props.account.provider?.trim().toLowerCase() || '')
 const normalizedAuthenticationKind = computed(() =>
   props.account.authenticationKind?.trim().toLowerCase() || '',
 )
-const providerLabel = computed(() => formatProviderLabel(props.account.provider, '未知平台'))
+const platform = computed(() => accountPlatform(props.account))
 
 const authenticationLabel = computed(() => {
   if (normalizedAuthenticationKind.value === 'oauth')
@@ -41,17 +40,14 @@ const avatarToneClass = computed(() =>
       <span
         class="inline-flex size-9 items-center justify-center rounded-lg shadow-cp-tertiary"
         :class="avatarToneClass"
-        :title="providerLabel"
       >
-        <Openai v-if="normalizedProvider === 'openai'" class="size-3.5" />
-        <Xai v-else-if="normalizedProvider === 'xai'" class="size-3.5" />
+        <component :is="platform.icon" v-if="platform.icon" class="size-3.5" />
         <span v-else class="text-cp-xs font-heavy">?</span>
-        <span class="sr-only">{{ providerLabel }}</span>
+        <span class="sr-only">{{ platform.label }}</span>
       </span>
 
       <span
         class="absolute -right-1 -bottom-1 inline-flex size-4 items-center justify-center rounded-[5px] bg-cp-bg-container text-cp-text shadow-cp-tertiary"
-        :title="authenticationLabel"
       >
         <LinkAlt v-if="normalizedAuthenticationKind === 'oauth'" class="size-2.5" />
         <Key v-else-if="normalizedAuthenticationKind === 'api_key'" class="size-2.5" />
@@ -69,7 +65,6 @@ const avatarToneClass = computed(() =>
       </span>
       <span
         class="mt-0.5 block min-w-0 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary"
-        :title="email"
       >
         {{ email }}
       </span>

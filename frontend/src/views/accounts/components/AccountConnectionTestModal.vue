@@ -152,7 +152,7 @@ function connectionLogClass(tone: string) {
               <component
                 :is="statusView.icon"
                 class="size-5"
-                :class="[statusView.iconClass, status === 'running' ? 'animate-pulse' : '']"
+                :class="[statusView.iconClass, status === 'running' && 'motion-safe:animate-pulse']"
               />
             </span>
             <div class="min-w-0">
@@ -207,7 +207,6 @@ function connectionLogClass(tone: string) {
           </p>
           <p
             class="mt-1.5 mb-0 truncate font-mono text-cp-sm font-emphasis text-cp-text"
-            :title="model || '-'"
           >
             {{ model || '-' }}
           </p>

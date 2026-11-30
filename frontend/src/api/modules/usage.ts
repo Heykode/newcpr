@@ -89,6 +89,7 @@ export interface UsageTurnStateSummary {
 export type UsageErrorOrigin = 'proxy' | 'upstream' | 'connection' | 'unknown'
 
 export interface UsageListRecord {
+  platformIcon?: string | null
   clientStatusCode: number | null
   upstreamStatusCode: number | null
   errorOrigin: 'proxy' | 'upstream' | 'connection' | 'unknown'
@@ -473,6 +474,8 @@ export interface UsageInsightsOverviewResponse {
 }
 
 export interface UsageDiagnosticItem {
+  providers: string[]
+  platformIcon: string | null
   key: string
   name: string
   authenticationKind?: string | null

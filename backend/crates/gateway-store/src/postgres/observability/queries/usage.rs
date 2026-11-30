@@ -180,6 +180,7 @@ fn usage_list_record_select() -> String {
             mr.provider_kind, mr.provider_account_ref,
             mr.provider_account_name_snapshot as provider_account_name,
             mr.provider_account_email_snapshot as provider_account_email,
+            account.platform_icon,
             account.custom_name as provider_account_custom_name,
             mr.provider_account_plan_type_snapshot as provider_account_plan_type,
        mr.provider_account_plan_type_display_snapshot as provider_account_plan_type_display,
@@ -774,7 +775,10 @@ pub(crate) async fn usage_diagnostics(
             1 => observations.push(DiagnosticObservation {
                 key: get(row, "dimension_name")?,
                 name: get(row, "display_name")?,
-                account_provider_kind: get(row, "account_provider_kind")?,
+                providers: get::<Option<String>>(row, "account_provider_kind")?
+                    .into_iter()
+                    .collect(),
+                platform_icon: None,
                 account_authentication_kind: get(row, "account_authentication_kind")?,
                 account_plan_type: get(row, "account_plan_type")?,
                 account_plan_type_display: get(row, "account_plan_type_display")?,

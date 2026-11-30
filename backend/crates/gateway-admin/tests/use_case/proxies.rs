@@ -325,6 +325,7 @@ async fn linked_accounts_share_plan_resolution_and_only_read_cached_quota() {
             .provider(provider.clone())
             .proxies(Arc::new(TestProxies {
                 accounts: Some(vec![ProxyAccountRef {
+                    platform_icon: None,
                     id: "acct_plan".to_owned(),
                     name: "套餐测试".to_owned(),
                     email: None,
@@ -442,6 +443,7 @@ async fn linked_antigravity_accounts_preserve_google_subscription_description() 
         .provider(provider.clone())
         .proxies(Arc::new(TestProxies {
             accounts: Some(vec![ProxyAccountRef {
+                platform_icon: None,
                 id: "acct_google_plan".to_owned(),
                 name: "Google plan".to_owned(),
                 email: None,

@@ -541,7 +541,9 @@ test('forecast capacity preserves partial estimates, keeps unknowns distinct and
     '../../composables/useAccountQuotaForecast': {
       useAccountQuotaForecast: () => ({ report, loading: vue.ref(false), refreshing: vue.ref(false), error: vue.ref(null), load: () => {}, refresh: () => {} }),
     },
-    '../AccountIdentityCell.vue': empty,
+    '@/components/ProviderIconGroup.vue': empty,
+    '../AccountPlanBadge.vue': empty,
+    '../../utils/accountIdentity': load('views/accounts/utils/accountIdentity.ts'),
     './ForecastCapacity.vue': component,
     './Skeleton.vue': empty,
   })

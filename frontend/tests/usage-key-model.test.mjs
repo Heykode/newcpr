@@ -49,7 +49,7 @@ test('effective Excel reasoning is distinct from requested effort and old record
   assert.equal(usageReasoningEffort({ reasoningEffort: 'max', effectiveReasoningEffort: 'xhigh' }), 'max → xhigh')
   assert.equal(usageReasoningEffort({ reasoningEffort: 'high', effectiveReasoningEffort: 'high' }), 'high')
   assert.equal(usageReasoningEffort({ reasoningEffort: 'high', reasoningPreset: 'preset' }), 'preset')
-  assert.equal(usageReasoningEffort({ reasoningEffort: null }), '—')
+  assert.equal(usageReasoningEffort({ reasoningEffort: null }), '')
 })
 function loadSource(filename) {
   if (modules.has(filename.href))
@@ -86,6 +86,12 @@ function loadSource(filename) {
         return { withMinimumDuration: action => action(), errorMessage: error => error.message }
       if (name === '@/utils/providers')
         return { formatProviderLabel: value => value }
+      if (name === '@/components/ProviderIconGroup.vue')
+        return icon
+      if (name === '@/components/TextDetail.vue')
+        return vue.defineComponent({ setup: (_, { slots }) => () => vue.h('span', slots.default?.()) })
+      if (name === '@/views/accounts/components/AccountPlanBadge.vue')
+        return vue.defineComponent({ props: ['planTypeDisplay'], setup: props => () => vue.h('span', props.planTypeDisplay) })
       if (name === '@/components/base/BaseCard.vue')
         return card
       if (name === '@/components/base/BaseTable/index.vue')
@@ -127,6 +133,15 @@ function harness() {
 function page(currentPage, hasMore = false, dimension = 'keyModel', items = []) {
   return { dimension, items, currentPage, pageSize: dimension === 'keyModel' ? 20 : 100, hasMore }
 }
+test('account diagnostics show a placeholder when the historical plan display is absent', async () => {
+  const item = { key: 'account', name: 'Account', providers: ['openai'], accountPlanTypeDisplay: null, requestCount: 1, estimatedCost: null }
+  const html = await renderToString(vue.createSSRApp(component, {
+    dimension: 'account',
+    diagnostics: page(1, false, 'account', [item]),
+  }))
+  const cells = [...html.matchAll(/<td>(.*?)<\/td>/gs)]
+  assert.equal(cells[2][1].replace(/<[^>]*>/g, '').trim(), '—')
+})
 async function flush() {
   await vue.nextTick()
   await Promise.resolve()

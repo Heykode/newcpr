@@ -36,6 +36,7 @@ async function main() {
       revision: 3,
       config: {
         name: '导入预填模板',
+        platformIcon: 'DeepSeek',
         enabled: false,
         concurrencyLimit: 4,
         weight: 9,
@@ -90,6 +91,7 @@ async function main() {
     })
     const dialog = page.getByRole('dialog', { name: /^(账号设置|导入账号)$/ })
     await page.goto(`${base}/accounts`)
+    await page.waitForLoadState('networkidle')
     await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
     await dialog.getByRole('button', { name: 'Codex', exact: true }).click()
     await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).click()
@@ -98,7 +100,7 @@ async function main() {
     await page.getByRole('option', { name: qualityTemplate.name, exact: true }).click()
     assert.equal(await dialog.getByRole('spinbutton', { name: '账号并发限制', exact: true }).inputValue(), '4')
     assert.equal(await dialog.getByRole('spinbutton', { name: '账号调度权重', exact: true }).inputValue(), '9')
-    assert.equal(await dialog.getByRole('switch', { name: '切换账号调度', exact: true }).isChecked(), false)
+    assert.equal(await dialog.getByRole('radio', { name: '停用', exact: true }).getAttribute('aria-checked'), 'true')
     assert.equal(await dialog.getByRole('switch', { name: '切换 Excel 入口', exact: true }).count(), 0)
     assert.equal(await dialog.getByRole('switch', { name: '忽略历史中的加密消息内容', exact: true }).count(), 0)
     assert.match(await dialog.getByRole('combobox', { name: '出站隧道', exact: true }).textContent(), /模板代理/)
@@ -113,7 +115,9 @@ async function main() {
         await dialog.getByRole('combobox', { name: '导入监测模板', exact: true }).scrollIntoViewIfNeeded()
         await page.evaluate(() => document.fonts.ready)
         assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1))
+        await dialog.waitFor({ state: 'visible' })
         const bounds = await dialog.boundingBox()
+        assert.ok(bounds, `dialog geometry: ${theme}/${width}`)
         assert.ok(bounds.x >= -1 && bounds.x + bounds.width <= width + 1)
         await page.screenshot({ path: `${output}/prefill-${theme}-${width}.png`, animations: 'disabled', fullPage: true })
       }
@@ -136,6 +140,7 @@ async function main() {
     assert.deepEqual(item.template, { id: template.id, revision: 3 })
     assert.deepEqual(item.qualityTemplate, { id: qualityTemplate.id, revision: 2 })
     assert.equal(item.templateSettingsOverride, true)
+    assert.equal(item.settings.platformIcon, 'DeepSeek')
     assert.equal(item.settings.weight, 21)
     assert.equal(item.settings.concurrencyLimit, 4)
     assert.equal(item.settings.enabled, false)

@@ -68,15 +68,13 @@ function formatSize(value: unknown): string {
   }
   return `${size >= 100 || index === 0 ? Math.round(size) : size.toFixed(1)} ${units[index]}`
 }
-
 /** 从对象 key 提取文件名（最后一段）。 */
 function formatFileName(record: BackupRecord): string {
   if (!record.objectKey)
     return '—'
   return record.objectKey.split('/').pop() || '—'
 }
-
-/** 记录 ID 的短标识：`backup_` 前缀 + 前 8 位 hex，与对象 key 文件名一致；完整值通过 title 展示。 */
+/** 记录 ID 的短标识：`backup_` 前缀 + 前 8 位 hex，与对象 key 文件名一致。 */
 function shortId(id: string): string {
   const hex = id.startsWith('backup_') ? id.slice('backup_'.length) : id
   return hex.length > 8 ? `backup_${hex.slice(0, 8)}` : id
@@ -136,7 +134,7 @@ function canDelete(record: BackupRecord): boolean {
         :empty-text="t('settings.backup.noBackupRecordYet')"
       >
         <template #id="{ row }">
-          <span class="text-cp-text-secondary" :title="row.id">{{ shortId(row.id) }}</span>
+          <span class="text-cp-text-secondary">{{ shortId(row.id) }}</span>
         </template>
 
         <template #status="{ row }">
@@ -144,7 +142,7 @@ function canDelete(record: BackupRecord): boolean {
         </template>
 
         <template #fileName="{ row }">
-          <span class="text-cp-text-secondary" :title="row.objectKey">{{ formatFileName(row) }}</span>
+          <span class="text-cp-text-secondary">{{ formatFileName(row) }}</span>
         </template>
 
         <template #sizeBytes="{ row }">

@@ -7,6 +7,7 @@ import { useFormField } from './BaseForm/composables/useFormField'
 import Tag from './BaseTag.vue'
 import { clearButtonClass } from './controls/clear-button'
 import { getInputClasses, inputTagClass } from './controls/input-styles'
+import { isComposingKey } from './controls/keyboard'
 import { useLocale } from './controls/locale'
 import { useComponentSize } from './controls/size'
 import TagOverflow from './controls/TagOverflow.vue'
@@ -122,7 +123,7 @@ function clear() {
 
 function handleKeydown(event: KeyboardEvent) {
   // 部分输入法先结束组合再派发确认键，此时 keyCode 仍为 229
-  if (!editable.value || event.isComposing || event.keyCode === 229)
+  if (!editable.value || isComposingKey(event))
     return
   if (event.key === (props.trigger === 'Space' ? ' ' : 'Enter')) {
     event.preventDefault()
@@ -163,7 +164,7 @@ defineExpose({ focus, commit, clear })
     @focusin="handleFocus"
     @focusout="handleFocus"
   >
-    <span v-if="$slots.prefix" class="inline-flex shrink-0 text-(color:--field-affix)"><slot name="prefix" /></span>
+    <span v-if="$slots.prefix" class="inline-flex shrink-0 text-(--field-affix)"><slot name="prefix" /></span>
     <div ref="list" class="flex min-w-0 flex-1 items-center gap-1" :class="collapseTags ? 'flex-nowrap' : 'flex-wrap'">
       <Tag
         v-for="(tag, index) in visible"
@@ -223,7 +224,7 @@ defineExpose({ focus, commit, clear })
         <span class="w-[5ch]" />
       </div>
     </div>
-    <span v-if="$slots.suffix" class="inline-flex shrink-0 text-(color:--field-affix)"><slot name="suffix" /></span>
+    <span v-if="$slots.suffix" class="inline-flex shrink-0 text-(--field-affix)"><slot name="suffix" /></span>
     <button
       v-if="clearable && editable && (model.length || draft)"
       type="button"

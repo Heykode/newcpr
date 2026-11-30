@@ -53,6 +53,7 @@ pub struct AccountConcurrencyPage {
 /// 导入时统一应用的账号调度与分组设置；缺省时保留原有导入语义。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountImportSettings {
+    pub platform_icon: Option<String>,
     /// Absent preserves the binding; explicit null follows the account route.
     pub credential_proxy_id: Option<Option<String>>,
     /// Internal template intent; None retains ordinary document import precedence.
@@ -438,6 +439,7 @@ pub struct AccountPage {
 /// 同一状态快照下的账号事实与唯一状态投影。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountPageItem {
+    pub platform_icon: Option<String>,
     pub account: AccountRecord,
     pub projection: AccountStatusProjection,
     pub in_flight: Option<u64>,
@@ -460,6 +462,7 @@ pub struct AccountSummary {
 /// 账号可编辑事实的一次性替换命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateAccount {
+    pub platform_icon: Option<String>,
     /// Absent preserves the binding; explicit null follows the account route.
     pub credential_proxy_id: Option<Option<String>>,
     pub purchase_cost: Option<super::account_purchase::AccountPurchaseUpdate>,
@@ -487,6 +490,7 @@ pub struct AccountUpdateResult {
 /// 一批账号可编辑事实的一次性替换命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchUpdateAccounts {
+    pub platform_icon: Option<String>,
     /// Absent preserves the binding; explicit null follows the account route.
     pub credential_proxy_id: Option<Option<String>>,
     pub quota_settings: Option<gateway_core::account::AccountQuotaSettings>,

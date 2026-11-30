@@ -120,16 +120,16 @@ async function confirmAssignment() {
         </template>
         <template #identity="{ row }">
           <div class="min-w-0">
-            <div class="truncate text-cp font-heavy text-cp-text" :title="row.name">
+            <div class="truncate text-cp font-heavy text-cp-text">
               {{ row.name }}
             </div>
-            <div v-if="row.email && row.email !== row.name" class="mt-0.5 truncate font-mono text-cp-xs text-cp-text-secondary" :title="row.email">
+            <div v-if="row.email && row.email !== row.name" class="mt-0.5 truncate font-mono text-cp-xs text-cp-text-secondary">
               {{ row.email }}
             </div>
           </div>
         </template>
         <template #provider="{ row }">
-          <ProviderIconGroup :provider="row.provider" :authentication-kind="row.authenticationKind" />
+          <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
         </template>
         <template #plan="{ row }">
           <AccountPlanBadge :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || '—'" />
@@ -141,7 +141,7 @@ async function confirmAssignment() {
         </template>
         <template #outboundProxy="{ row }">
           <span v-if="row.outboundProxyId === proxy?.id" class="text-cp-success-text">{{ t('proxies.assignment.alreadyAssigned') }}</span>
-          <span v-else class="block truncate text-cp-xs text-cp-text-secondary" :title="row.outboundProxyEndpoint ?? undefined">
+          <span v-else class="block truncate text-cp-xs text-cp-text-secondary">
             {{ row.outboundProxyEndpoint || t('accounts.proxy.deploymentDefault') }}
           </span>
         </template>

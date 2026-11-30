@@ -3646,5 +3646,69 @@
     "file_sha256": "f2a0bd68142f5f843cc02bbc20a3bedf84ca300b7a4e5cbe0bb51c7c52d19051",
     "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
     "reason": "Manually re-reviewed the unchanged loopback database configuration rejection fixture and the three-line OAuth receipt-key adaptation. This synthetic parser input is never used for a database connection."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 35,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "67a2d50bb2845a354154b03afae3748669dd1152f0c944342ec3c3bef3ce984f",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 433,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "0daf5322378ec1f4089cffe5f7839bf43e667f3177f1d4ac94651b4fcd8a7d43",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 499,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "68c0f9074b2a4b0317d8586a6524a6153303a423e298086c96185772796837d3",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 698,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 739,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 858,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "6ca8102fb3d417f5b9c43b2b86187c41e05688ea3a984cfa48578f057c3e4d93",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 976,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "c36a0dbdd71274dfb45379085d8b6535806e84789a7edb39c1c60e508b0a311b",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Re-reviewed existing in-memory proxy API and probe fixtures after v3.58 additions: reserved proxy.example host with explicit synthetic credentials; no production value or network destination."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 1000,
+    "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
+    "line_sha256": "63d4577a64fca62c832587c61c7d4b25339f51b479a1dfa6d91fdda45a8f5964",
+    "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Reviewed invalid custom-target input: reserved example.org host and literal user/pass verify credential-bearing HTTPS URLs are rejected before any probe."
   }
 ]

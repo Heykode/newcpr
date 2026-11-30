@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { RequestProfilePreview } from '@/api'
-
 import { useI18n } from 'vue-i18n'
+
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
+import TextDetail from '@/components/TextDetail.vue'
 
 defineProps<{
   preview?: RequestProfilePreview
@@ -34,8 +35,10 @@ const { t } = useI18n({ useScope: 'global' })
     <template v-else-if="preview">
       <code class="break-all text-cp-sm text-cp-text">{{ preview.userAgent }}</code>
       <div class="flex flex-wrap items-end gap-x-3 gap-y-1">
-        <p v-if="preview.error && preview.versionSource !== 'custom'" :title="preview.error" class="m-0 text-cp-sm text-cp-warning">
-          {{ t('settings.clientProfile.updateFailedUseLastVersion') }}
+        <p v-if="preview.error && preview.versionSource !== 'custom'" class="m-0 text-cp-sm text-cp-warning">
+          <TextDetail :text="preview.error">
+            {{ t('settings.clientProfile.updateFailedUseLastVersion') }}
+          </TextDetail>
         </p>
         <p class="m-0 ms-auto text-end text-cp-xs text-cp-text-tertiary">
           {{ preview.versionSource === 'custom' ? t('settings.clientProfile.fixedIdentity') : t('settings.clientProfile.automaticUpdates') }}

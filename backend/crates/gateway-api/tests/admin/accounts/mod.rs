@@ -1848,6 +1848,7 @@ mod response {
         let now = Utc::now();
         let quota = QuotaState::allowed(now.into());
         AccountDirectoryItem {
+            platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
                 quota_settings_supported: true,
                 ..Default::default()
@@ -2690,4 +2691,22 @@ fn credential_maintenance_exit_preserves_missing_null_and_explicit_id() {
         let update: UpdateAccountRequest = serde_json::from_value(body).unwrap();
         assert_eq!(update.credential_proxy_id, expected);
     }
+}
+
+#[test]
+fn icon_only_batch_edits_preserve_omission_and_explicit_clear() {
+    use gateway_api::admin::accounts::BatchUpdateAccountsRequest;
+    use serde_json::json;
+    for icon in ["DeepSeek", ""] {
+        let request: BatchUpdateAccountsRequest =
+            serde_json::from_value(json!({"accountIds":["acct_icon"], "platformIcon":icon}))
+                .unwrap();
+        assert!(request.validate().is_ok());
+        assert_eq!(request.platform_icon.as_deref(), Some(icon));
+        assert!(request.enabled.is_none());
+    }
+    let request: BatchUpdateAccountsRequest =
+        serde_json::from_value(json!({"accountIds":["acct_icon"],"platformIcon":null})).unwrap();
+    assert!(request.platform_icon.is_none());
+    assert!(request.validate().is_err());
 }

@@ -14,6 +14,7 @@ export type AccountImportMode = 'oauth' | 'access_token' | 'refresh_token' | 'js
 export type AccountImportInputMode = Exclude<AccountImportMode, 'oauth'>
 
 export interface AccountCreateForm {
+  platformIcon?: string
   importTemplate: AccountTemplate | null
   qualityTemplate: Pick<QualityRuleTemplate, 'id' | 'revision' | 'name'> | null
   templateEgress?: { draft: AccountEgressDraft, patch: AccountEgressPatch }
@@ -99,6 +100,7 @@ export function accountImportSettings(form: AccountCreateForm, provider = form.p
   return {
     ...(outboundProxyId === '' ? { clearOutboundProxy: true } : {}),
     ...(form.purchaseAmount.trim() ? { purchaseCost: purchaseCostPatch(form.purchaseAmount, form.purchaseCycleStart) } : {}),
+    ...(form.platformIcon === undefined ? {} : { platformIcon: form.platformIcon }),
     ...(customName ? { customName } : {}),
     ...(provider === 'openai' && form.credentialProxyId !== undefined ? { credentialProxyId: form.credentialProxyId } : {}),
     enabled: form.enabled,

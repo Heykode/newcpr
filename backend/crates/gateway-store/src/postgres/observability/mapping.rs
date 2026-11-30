@@ -299,6 +299,7 @@ pub(crate) fn admin_dashboard_account_usage(
         authentication_kind: usage.authentication_kind,
         name: usage.name,
         email: usage.email,
+        platform_icon: usage.platform_icon,
         plan_type: usage.plan_type,
         plan_type_display: None,
         request_count: usage.request_count,
@@ -437,6 +438,7 @@ pub(crate) fn admin_usage_list_record(
         }
     };
     Ok(admin_observability::UsageListRecord {
+        platform_icon: record.platform_icon,
         has_upstream_error: record.has_upstream_error,
         client_status_code: record.client_status_code,
         upstream_status_code: record.upstream_status_code,
@@ -711,7 +713,8 @@ pub(crate) fn admin_diagnostic_observation(
     Ok(admin_observability::DiagnosticObservation {
         key: observation.key,
         name: observation.name,
-        account_provider_kind: observation.account_provider_kind,
+        providers: observation.providers,
+        platform_icon: observation.platform_icon,
         account_authentication_kind: observation.account_authentication_kind,
         account_plan_type: observation.account_plan_type,
         account_plan_type_display: observation.account_plan_type_display,
@@ -829,6 +832,7 @@ pub(crate) fn usage_list_record_from_row(
         provider_account_ref: get(row, "provider_account_ref")?,
         provider_account_name: get(row, "provider_account_name")?,
         provider_account_email: get(row, "provider_account_email")?,
+        platform_icon: get(row, "platform_icon")?,
         provider_account_custom_name: get(row, "provider_account_custom_name")?,
         provider_account_plan_type: get(row, "provider_account_plan_type")?,
         provider_account_plan_type_display: get(row, "provider_account_plan_type_display")?,

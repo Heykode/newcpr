@@ -24,7 +24,7 @@ test('client presets preserve service prefixes and separate the native client pr
   const clients = load('views/api-keys/utils/clientConfig.ts', { './codexConfig.ts': codex })
   const imports = load('views/api-keys/utils/ccswitchImport.ts', { './codexConfig.ts': codex, './clientConfig.ts': clients })
   for (const provider of ['openai', 'xai', 'antigravity']) {
-    const files = clients.buildClientConfig({ provider, root: 'https://example.com/gateway/', apiKey: 'synthetic-key', windows: false, websocketEnabled: true })
+    const files = clients.buildClientConfig({ provider, root: 'https://example.com/gateway/', apiKey: 'synthetic-key', websocketEnabled: true })
     const link = new URL(imports.buildCcSwitchImportDeeplink({ provider, baseUrl: 'https://example.com/gateway/v1', apiKey: 'synthetic-key', providerName: 'Fixture' }))
     assert.equal(link.searchParams.get('usageEnabled'), 'false')
     assert.equal(link.searchParams.get('endpoint'), provider === 'antigravity' ? 'https://example.com/gateway' : 'https://example.com/gateway/v1')

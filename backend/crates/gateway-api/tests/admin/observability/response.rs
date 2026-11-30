@@ -61,6 +61,7 @@ fn dashboard_wire_profiles_should_keep_provider_specific_attributes() {
 fn dashboard_account_usage_should_keep_daily_request_timeline() {
     let bucket_start = Utc.timestamp_opt(0, 0).single().unwrap();
     let value = serde_json::to_value(DashboardAccountUsageView {
+        platform_icon: None,
         id: "account_1".to_owned(),
         provider: "xai".to_owned(),
         authentication_kind: "oauth".to_owned(),
@@ -833,7 +834,8 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
             account_plan_type_display: None,
             key: "acct_diag".to_owned(),
             name: "diag@example.invalid".to_owned(),
-            account_provider_kind: Some("openai".to_owned()),
+            providers: vec!["openai".to_owned()],
+            platform_icon: Some("Adobe".to_owned()),
             account_authentication_kind: Some("oauth".to_owned()),
             account_plan_type: Some("pro".to_owned()),
             retried_request_count: 0,
@@ -912,7 +914,8 @@ async fn key_model_diagnostics_require_admin_and_project_pagination_and_cost_cov
             account_plan_type_display: None,
             key: serde_json::json!(["key_synthetic", format!("model-{index}")]).to_string(),
             name: format!("Named Key → model-{index}"),
-            account_provider_kind: None,
+            providers: vec![],
+            platform_icon: None,
             account_authentication_kind: None,
             account_plan_type: None,
             retried_request_count: 0,
@@ -1143,6 +1146,7 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
         .lock()
         .expect("usage records")
         .push(UsageListRecord {
+            platform_icon: None,
             client_status_code: Default::default(),
             has_upstream_error: Default::default(),
             upstream_status_code: Default::default(),

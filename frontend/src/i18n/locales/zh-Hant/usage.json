@@ -61,7 +61,6 @@
       "total": "總耗時"
     },
     "performance": {
-      "ttftHelp": "TTFT：首個 Token 耗時",
       "scheduling": "調度",
       "admissionP95": "准入 P95",
       "accountSelectionP95": "選號等待 P95",
@@ -118,7 +117,6 @@
       "model": "模型",
       "reasoningEffort": "推理強度",
       "endpoint": "端點",
-      "upstream": "上游",
       "access": "接入",
       "cost": "費用",
       "latency": "延遲",
@@ -135,7 +133,6 @@
     "stable": "穩定",
     "future": "未來",
     "status": {
-      "mappedModel": "網關映射後發送給上游的模型：{secondary}",
       "firstOutputWaiting": "首個輸出等待",
       "reasoningToText": "推理到正文",
       "firstOneIsOutputToText": "首個輸出到正文",
@@ -154,8 +151,7 @@
       "upstreamPerformance": "上游性能",
       "requestObservation": "請求觀測",
       "transport": "傳輸觀測",
-      "cancelled": "已取消",
-      "requestedModel": "請求模型：{model}"
+      "cancelled": "已取消"
     },
     "balanceUnavailable": "未提供餘額",
     "quota": "額度",
@@ -275,8 +271,7 @@
       "loading": "正在加載費用數據",
       "empty": "當前範圍暫無費用或緩存節省數據",
       "premium": "溢價",
-      "coverage": "覆蓋率",
-      "perSuccessfulRequestHelp": "每次成功請求的費用"
+      "coverage": "覆蓋率"
     },
     "error": {
       "noDetails": "未記錄具體錯誤消息",
@@ -285,7 +280,6 @@
       "upstreamModel": "上游模型",
       "clientTransfer": "客戶端傳輸",
       "upstreamTransport": "上游傳輸",
-      "clientStatusCode": "客戶端狀態碼",
       "upstreamStatusCode": "上游狀態碼",
       "requestId": "請求 ID",
       "upstreamRequestId": "上游請求 ID",

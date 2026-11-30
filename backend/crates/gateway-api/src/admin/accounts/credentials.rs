@@ -2,6 +2,25 @@
 
 use super::*;
 
+pub(crate) async fn validate_platform_icons(
+    state: &impl AdminSessionState,
+    names: &[&str],
+) -> Result<(), AdminError> {
+    if names.iter().any(|name| !name.is_empty()) {
+        let catalog = state
+            .platform_icon_names()
+            .await
+            .map_err(|_| AdminError::service_unavailable())?;
+        if names
+            .iter()
+            .any(|name| !name.is_empty() && !catalog.contains(*name))
+        {
+            return Err(map_wire_error(WireValidationError::new("platformIcon")));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AccountProvider {
     OpenAi,
@@ -24,6 +43,8 @@ impl AccountProvider {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountImportSettingsRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform_icon: Option<String>,
     #[serde(
         default,
         deserialize_with = "super::wire::deserialize_optional_nullable",
@@ -119,6 +140,7 @@ impl AccountImportSettingsRequest {
         self,
     ) -> Result<gateway_admin::model::accounts::AccountImportSettings, WireValidationError> {
         Ok(gateway_admin::model::accounts::AccountImportSettings {
+            platform_icon: self.platform_icon,
             credential_proxy_id: self.credential_proxy_id,
             template_proxy_mode: None,
             purchase_cost: self.purchase_cost,
@@ -343,6 +365,7 @@ impl CompleteAccountAuthorizationRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAccountRequest {
+    pub platform_icon: Option<String>,
     #[serde(
         default,
         deserialize_with = "super::wire::deserialize_optional_nullable",
@@ -440,6 +463,7 @@ impl UpdateAccountRequest {
     pub(super) fn into_command(self) -> Result<UpdateAccount, WireValidationError> {
         self.validate()?;
         Ok(UpdateAccount {
+            platform_icon: self.platform_icon,
             credential_proxy_id: self.credential_proxy_id,
             purchase_cost: self.purchase_cost,
             egress_mode: self.egress_mode,

@@ -166,7 +166,7 @@ function addModel() {
 }
 
 function handleSearchEnter(event: KeyboardEvent) {
-  if (event.isComposing)
+  if (event.isComposing || event.keyCode === 229)
     return
   event.preventDefault()
   addModel()

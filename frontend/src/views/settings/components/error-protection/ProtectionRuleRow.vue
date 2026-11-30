@@ -56,7 +56,7 @@ function updateName(name: string) {
           @update:model-value="updateName"
         />
         <span v-else class="truncate text-cp-sm font-emphasis text-cp-text">{{ rule.name || t('settings.errorProtection.unnamedRule') }}</span>
-        <span v-if="!expanded" class="truncate text-cp-xs text-cp-text-tertiary" :title="summary">{{ summary }}</span>
+        <span v-if="!expanded" class="truncate text-cp-xs text-cp-text-tertiary">{{ summary }}</span>
         <span v-if="error" :id="errorId" role="alert" class="text-cp-sm text-cp-error-text">{{ error }}</span>
       </div>
       <ZIconButton :disabled="disabled" :label="t('settings.errorProtection.removeRule', { name: rule.name || t('settings.errorProtection.unnamedRule') })" @click="emit('remove')">

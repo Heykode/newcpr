@@ -30,6 +30,7 @@ const props = withDefaults(
     placement?: PopoverPlacement
     trigger?: PopoverTrigger
     offset?: number
+    showArrow?: boolean
     disabled?: boolean
     /** 包含 hover 的触发方式打开弹窗的延迟（毫秒）；click 触发不生效。 */
     hoverDelay?: number
@@ -49,6 +50,7 @@ const props = withDefaults(
     role: undefined,
     trigger: 'click',
     offset: 6,
+    showArrow: true,
     disabled: false,
     hoverDelay: 400,
     anchorElement: null,
@@ -86,6 +88,7 @@ watch(referenceElement, (element, _, onCleanup) => {
     else element.style.removeProperty('anchor-name')
   })
 })
+const tooltipScrollTarget = computed(() => props.role === 'tooltip' && (open.value || hoverOpenTimer.value !== undefined) && typeof window !== 'undefined' ? window : null)
 const viewportTarget = computed(() => (open.value && typeof window !== 'undefined' ? window : null))
 
 const popoverClasses = computed(() => [
@@ -415,6 +418,12 @@ useEventListener(popoverRef, ['mouseenter', 'focusin'], (event) => {
     handleHoverLeave()
 })
 useEventListener(popoverRef, ['mouseleave', 'focusout'], handleHoverLeave)
+useEventListener(tooltipScrollTarget, 'scroll', (event) => {
+  const reference = referenceElement.value
+  if (reference && event.target instanceof Node && event.target.contains(reference))
+    closePopover()
+}, { capture: true, passive: true })
+
 useEventListener(viewportTarget, 'keydown', (event) => {
   if (event instanceof KeyboardEvent && event.key === 'Escape' && open.value) {
     event.preventDefault()
@@ -470,7 +479,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="rootRef" class="cp-popover relative inline-flex overflow-visible" v-bind="attrs">
-    <slot name="trigger" :open="open" :close="closePopover" :toggle="togglePopover" />
+    <slot :id="panelId" name="trigger" :open="open" :close="closePopover" :toggle="togglePopover" />
 
     <Teleport to="body" :disabled="!teleported">
       <Transition
@@ -490,7 +499,7 @@ onBeforeUnmount(() => {
           :style="popoverStyle"
         >
           <span
-            class="pointer-events-none absolute size-2 rotate-45"
+            v-if="showArrow" class="pointer-events-none absolute size-2 rotate-45"
             :class="[
               popoverArrowSurfaceClass,
               props.animatePosition

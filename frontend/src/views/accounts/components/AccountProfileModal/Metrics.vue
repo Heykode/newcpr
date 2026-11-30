@@ -13,12 +13,10 @@ const metrics = computed(() => [
   {
     label: '累计 Token 数',
     value: formatMetric(props.profile?.summary.totalTextTokens),
-    title: formatExact(props.profile?.summary.totalTextTokens),
   },
   {
     label: '峰值 Token 数',
     value: formatMetric(props.profile?.summary.peakTokens),
-    title: formatExact(props.profile?.summary.peakTokens),
   },
   {
     label: '最长聊天时长',
@@ -36,10 +34,6 @@ const metrics = computed(() => [
 
 function formatMetric(value: number | null | undefined) {
   return value == null ? '—' : formatCompactNumber(value)
-}
-
-function formatExact(value: number | null | undefined) {
-  return value == null ? undefined : `${formatInteger(value)} Tokens`
 }
 
 function formatDays(value: number | null | undefined) {
@@ -67,7 +61,7 @@ function formatDuration(value: number | null | undefined) {
   <section class="min-w-0 overflow-x-auto py-1" :aria-label="t('accounts.profile.metrics.cumulativeActivitySummary')" :aria-busy="loading">
     <dl class="grid min-w-130 grid-cols-5">
       <div v-for="metric in metrics" :key="metric.label" class="min-w-0 px-2 text-center sm:px-3">
-        <dd class="m-0 font-mono text-cp-lg leading-tight font-heavy tabular-nums text-cp-text" :title="metric.title">
+        <dd class="m-0 font-mono text-cp-lg leading-tight font-heavy tabular-nums text-cp-text">
           <BaseSkeleton v-if="loading && !profile" shape="text" class="mx-auto h-4 w-14" />
           <template v-else>
             {{ metric.value }}

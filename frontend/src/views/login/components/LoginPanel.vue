@@ -5,6 +5,7 @@ import AppBrandMark from '@/components/AppBrandMark.vue'
 
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
+import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseMotionIcon from '@/components/base/BaseMotionIcon.vue'
@@ -92,9 +93,8 @@ function togglePasswordVisible(): void {
       </p>
     </section>
 
-    <div class="grid gap-3">
-      <div class="grid min-w-0 gap-2">
-        <span class="text-cp leading-[1.1] font-bold text-(--cp-login-label-color)">{{ t('auth.username') }}</span>
+    <div class="grid gap-3 [&_label]:leading-[1.1] [&_label]:font-bold [&_label]:text-(--cp-login-label-color)">
+      <BaseFormItem :label="t('auth.username')">
         <BaseInput
           v-model="username"
           name="username"
@@ -106,10 +106,9 @@ function togglePasswordVisible(): void {
             <Mail :size="17" />
           </template>
         </BaseInput>
-      </div>
+      </BaseFormItem>
 
-      <div class="grid min-w-0 gap-2">
-        <span class="text-cp leading-[1.1] font-bold text-(--cp-login-label-color)">访问密钥</span>
+      <BaseFormItem label="访问密钥">
         <BaseInput
           v-model="password"
           name="password"
@@ -135,7 +134,7 @@ function togglePasswordVisible(): void {
             </BaseIconButton>
           </template>
         </BaseInput>
-      </div>
+      </BaseFormItem>
 
       <div class="min-w-0 mb-2">
         <BaseButton

@@ -109,6 +109,27 @@ fn omitted_import_template_preserves_the_wire_fingerprint_and_null_means_omissio
 }
 
 #[test]
+fn omitted_platform_icon_preserves_existing_import_fingerprint_shape() {
+    use gateway_api::admin::accounts::AccountImportRequest;
+    let mut body = input()["items"][0].clone();
+    body["settings"] = json!({"enabled":true,"concurrencyLimit":null,"weight":1,"groupIds":[]});
+    let serialize = |value| {
+        serde_json::to_value(serde_json::from_value::<AccountImportRequest>(value).unwrap())
+            .unwrap()
+    };
+    let omitted = serialize(body.clone());
+    assert!(omitted["settings"].get("platformIcon").is_none());
+    body["settings"]["platformIcon"] = Value::Null;
+    assert_eq!(serialize(body.clone()), omitted);
+    for icon in ["", "DeepSeek"] {
+        body["settings"]["platformIcon"] = json!(icon);
+        let explicit = serialize(body.clone());
+        assert_eq!(explicit["settings"]["platformIcon"], icon);
+        assert_ne!(explicit, omitted);
+    }
+}
+
+#[test]
 fn prefilled_template_import_requires_both_selection_and_final_settings() {
     use gateway_api::admin::accounts::AccountImportRequest;
     let mut body = input()["items"][0].clone();
