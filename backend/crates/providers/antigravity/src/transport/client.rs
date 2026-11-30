@@ -13,6 +13,7 @@ use url::Url;
 
 use super::failure::{network, sent, successful, unsent};
 use super::headers::RequestHeader;
+use super::request::BodyMode;
 use crate::profile::ClientProfile;
 
 // Desktop 独立搜索使用固定任务指令，常规生成与计数使用账号画像
@@ -236,7 +237,14 @@ impl CloudCodeClient {
             GenerateMode::Chat { .. } => None,
             GenerateMode::Json | GenerateMode::Stream => Some(self.system_instruction.as_ref()),
         };
-        let request = super::request::request_body(body, instruction, false)?;
+        let body_mode = if matches!(mode, GenerateMode::Json | GenerateMode::Stream)
+            && model.starts_with("gemini-")
+        {
+            BodyMode::NativeGemini
+        } else {
+            BodyMode::Generate
+        };
+        let request = super::request::request_body(body, instruction, body_mode)?;
         let (send, media) = if matches!(
             mode,
             GenerateMode::Stream | GenerateMode::Chat { stream: true }
@@ -282,7 +290,8 @@ impl CloudCodeClient {
         headers: &[RequestHeader],
     ) -> Result<Response, ProviderError> {
         // Desktop 的计数封套只接受 Vertex CountTokensRequest，没有项目和生成控制字段
-        let request = super::request::request_body(body, Some(&self.system_instruction), true)?;
+        let request =
+            super::request::request_body(body, Some(&self.system_instruction), BodyMode::Count)?;
         #[derive(Serialize)]
         struct Envelope<'a> {
             request: &'a RawValue,
