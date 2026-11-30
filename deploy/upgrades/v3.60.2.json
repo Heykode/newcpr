@@ -1,0 +1,11 @@
+{
+  "from_version": "3.59.0",
+  "to_version": "3.60.2",
+  "from_migrations_tree": "3e63d1bcf8bf6a80f686fac6343d0b5502170be8",
+  "to_migrations_tree": "a741e674eed63d7dd81bf3430451cabfc7c48884",
+  "added": [
+    "0110_account_platform_icons.sql",
+    "0111_storage_write_efficiency.sql"
+  ],
+  "recovery": "manual"
+}
