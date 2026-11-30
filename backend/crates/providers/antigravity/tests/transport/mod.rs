@@ -2,6 +2,5 @@
 
 mod client;
 mod count;
-mod mixed_tools;
 mod pool;
 mod request;
