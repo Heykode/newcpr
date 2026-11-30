@@ -1244,8 +1244,10 @@ Validate the real picker in Chromium and WebKit: first-page bounds, search, disa
 
 Remove browser-native title attributes at the reviewed upstream consumers, not
 component title props or existing explanatory dialogs. Keep unique failure reasons,
-full timestamps, exact metrics and truncated monetary values available through `TextDetail` (hover, focus or
-click); use one selected-cell readout for the activity heatmap rather than hundreds
-of popovers. The local quota reset/forecast explanations and retired-product
+full timestamps, diagnostic counts and rates, and truncated monetary values available
+through `TextDetail` (hover, focus or click). The personal information dialog displays
+compact total and peak token counts as plain text. Cache heatmap labels by data and
+display mode. Pointer selection updates one readout. The calendar has one Tab stop
+and arrow keys move between available days. The local quota reset/forecast explanations and retired-product
 exclusions remain separate contracts. Preserve the hidden Gemini quota heading,
 shared UI clock and account table layout. No new request-side work is introduced.

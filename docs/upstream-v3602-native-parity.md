@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | 上传超时 | `5a5d07d1c7` | coordinator → PumpedWebSocket::upload → PumpCommand::Upload → handle_command → Upload::send_frame。接单独立截止，每个正文帧 flush 完成后重开 300 秒窗口；Ping 不延期。保留本地 compression_threshold、context takeover、owner、上游错误交付与按账号 opening | W1 |
 | 原生 title 清理 | `a41a0498d1` | 账号、用量、Dashboard、代理、下游 Key、设置与主题逐消费者适配。保留组件标题、业务详情和本地额外控件，不全仓删除 title | U1 |
-| 唯一详情可达 | 同上的必要适配 | LastUsedAtCell 完整时间、画像/预览/系统更新错误、精确 Token、完整费用金额和诊断成功数/比例通过 TextDetail 使用已有 BasePopover；热力图及详情视图的小时请求条使用单个选中读数，避免每格创建浮层。紧凑账号行继续使用无交互的条目；本地计算 helper 和有消费者的翻译保留 | U1 |
+| 唯一详情可达 | 同上的必要适配 | LastUsedAtCell 完整时间、画像/预览/系统更新错误、完整费用金额和诊断成功数/比例通过 TextDetail 使用已有 BasePopover；热力图及详情视图的小时请求条使用单个选中读数，避免每格创建浮层。紧凑账号行继续使用无交互的条目；本地计算 helper 和有消费者的翻译保留 | U1 |
 | Schema 公共依赖 | `0981996ef3` | 官方插件 runtime 排除；本地 provider::prepare 的 default_missing_format_name 确实调用 jsonschema，升级 0.63.2，保留 arbitrary-precision、1 MiB 限制、Draft202012、本地引用和拒绝外部检索 | W2 |
 | HTTP/压缩/存储依赖 | `783e4578ba` | 本地依赖图精确更新；HTTP native-tls、WS rustls、tungstenite fork 与账号出口不变。sha2 的开发优化 profile 同步版本，防止失效 | W3 |
 | 前端依赖 | `1bd27ef6c8` | 8 项版本组、9 个包（VueUse core/integrations 同组），保留本地依赖、ESLint 配置及 pnpm 合同 | U1 |
@@ -124,9 +124,9 @@
 | `frontend/src/views/accounts/components/AccountUsagePanel.vue` | `frontend/src/views/accounts/components/AccountUsagePanel.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
 | `frontend/src/views/accounts/components/account-concurrency-modal/AccountConcurrencyTable.vue` | `frontend/src/views/accounts/components/AccountConcurrencyModal.vue` | 无需改动：已核对本地实际组件没有此次删除的 native title/废弃 prop；组件标题、已有本地说明保留 |
 | `frontend/src/views/accounts/components/account-import-tasks/TaskDetail.vue` | `frontend/src/views/accounts/components/AccountImportTasks/TaskDetail.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
-| `frontend/src/views/accounts/components/account-profile-modal/Metrics.vue` | `frontend/src/views/accounts/components/AccountProfileModal/Metrics.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
+| `frontend/src/views/accounts/components/account-profile-modal/Metrics.vue` | `frontend/src/views/accounts/components/AccountProfileModal/Metrics.vue` | 个人信息中的累计和峰值 Token 按官方直接显示紧凑数值，不再打开精确数值浮层 |
 | `frontend/src/views/accounts/components/account-profile-modal/ProfileHero.vue` | `frontend/src/views/accounts/components/AccountProfileModal/ProfileHero.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
-| `frontend/src/views/accounts/components/account-profile-modal/TokenActivity.vue` | `frontend/src/views/accounts/components/AccountProfileModal/TokenActivity.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
+| `frontend/src/views/accounts/components/account-profile-modal/TokenActivity.vue` | `frontend/src/views/accounts/components/AccountProfileModal/TokenActivity.vue` | 保留逐格读数，按数据和统计模式缓存标签。Chromium 和 WebKit 对照实测，滑入下一格时新建的日期格式化器从 365 个降到 0 个。热力图只有一个 Tab 停靠点，方向键选择日期 |
 | `frontend/src/views/accounts/components/account-profile-modal/activity.ts` | `frontend/src/views/accounts/utils/accountProfileStatistics.ts、AccountProfileModal/TokenActivity.vue` | 保留本地统计计算和标签 helper，热力图点击/聚焦读数继续使用；不保留 native title |
 | `frontend/src/views/accounts/components/account-proxy-field/index.vue` | `frontend/src/views/accounts/components/AccountProxyField.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
 | `frontend/src/views/accounts/components/account-quota-forecast-modal/index.vue` | `frontend/src/views/accounts/components/AccountQuotaForecastModal/index.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
@@ -140,7 +140,7 @@
 | `frontend/src/views/dashboard/components/account-overview/DashboardAccountIdentity.vue` | `frontend/src/views/dashboard/components/DashboardAccountIdentity.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
 | `frontend/src/views/dashboard/components/dashboard-metrics/MetricCard.vue` | `frontend/src/views/dashboard/components/MetricCard.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
 | `frontend/src/views/dashboard/components/request-trend/index.vue` | `frontend/src/views/dashboard/components/RequestTrendCard.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
-| `frontend/src/views/dashboard/components/wire-profile/index.vue` | `frontend/src/views/dashboard/components/WireProfileCard.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
+| `frontend/src/views/dashboard/components/wire-profile/index.vue` | `frontend/src/views/dashboard/components/WireProfileCard.vue` | 客户端标识按官方换行显示。旧样式在 320px、900px 会裁掉版本号末尾，修复后 Chromium 与 WebKit 在这两种宽度均完整显示；画像状态说明保留本地详情入口 |
 | `frontend/src/views/groups/components/AccountGroupMetricsCell.vue` | `frontend/src/views/account-groups/components/AccountGroupMetricsCell.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
 | `frontend/src/views/groups/index.vue` | `frontend/src/views/account-groups/index.vue` | 必要接入：沿本地调用者同步；详情保留差异见行为账 |
 | `frontend/src/views/key-usage/components/KeyUsageHeader.vue` | `frontend/src/views/api-keys/components/ApiKeyIdentityCell.vue` | 无需改动：无独立 Key 自助页；本地下游 Key 名称已直接显示且无 native title |

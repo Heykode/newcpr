@@ -304,7 +304,7 @@ function providerLabel(provider: string) {
                 客户端标识
               </dt>
               <dd
-                class="mt-2 mb-0 truncate font-mono text-[16px] leading-none font-heavy tabular-nums text-cp-text"
+                class="mt-2 mb-0 font-mono text-[16px] leading-snug font-heavy wrap-anywhere tabular-nums text-cp-text"
                 :aria-label="clientIdentity"
               >
                 {{ clientIdentity }}

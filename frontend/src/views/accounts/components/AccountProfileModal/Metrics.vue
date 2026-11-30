@@ -2,7 +2,6 @@
 import type { AccountProfileStatisticsResponse } from '@/api'
 import { computed } from 'vue'
 import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
-import TextDetail from '@/components/TextDetail.vue'
 import { t } from '@/i18n'
 import { formatCompactNumber, formatInteger } from '@/utils/number'
 
@@ -14,12 +13,10 @@ const metrics = computed(() => [
   {
     label: '累计 Token 数',
     value: formatMetric(props.profile?.summary.totalTextTokens),
-    detail: formatExact(props.profile?.summary.totalTextTokens),
   },
   {
     label: '峰值 Token 数',
     value: formatMetric(props.profile?.summary.peakTokens),
-    detail: formatExact(props.profile?.summary.peakTokens),
   },
   {
     label: '最长聊天时长',
@@ -37,10 +34,6 @@ const metrics = computed(() => [
 
 function formatMetric(value: number | null | undefined) {
   return value == null ? '—' : formatCompactNumber(value)
-}
-
-function formatExact(value: number | null | undefined) {
-  return value == null ? undefined : `${formatInteger(value)} Tokens`
 }
 
 function formatDays(value: number | null | undefined) {
@@ -71,9 +64,7 @@ function formatDuration(value: number | null | undefined) {
         <dd class="m-0 font-mono text-cp-lg leading-tight font-heavy tabular-nums text-cp-text">
           <BaseSkeleton v-if="loading && !profile" shape="text" class="mx-auto h-4 w-14" />
           <template v-else>
-            <TextDetail :text="metric.detail">
-              {{ metric.value }}
-            </TextDetail>
+            {{ metric.value }}
           </template>
         </dd>
         <dt class="mt-1.5 text-cp-xs font-semibold text-cp-text-secondary">
