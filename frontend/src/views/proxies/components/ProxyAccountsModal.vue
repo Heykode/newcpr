@@ -113,10 +113,10 @@ function clearRemove() {
               {{ row.initial }}
             </span>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-cp font-heavy text-cp-text" :title="row.name">
+              <div class="truncate text-cp font-heavy text-cp-text">
                 {{ row.displayName }}
               </div>
-              <div v-if="row.email" class="mt-0.5 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary" :title="row.email">
+              <div v-if="row.email" class="mt-0.5 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary">
                 {{ row.email }}
               </div>
             </div>

@@ -422,6 +422,44 @@ async fn oauth_format_compatibility_preserves_http_websocket_identity_and_source
 }
 
 #[tokio::test]
+async fn oauth_schema_upgrade_preserves_local_only_validation_on_http_and_websocket() {
+    let accounts = Arc::new(MemoryAccountStore::default());
+    let account_id = "acct_schema_upgrade";
+    create_account(&accounts, account_id).await;
+    let runtime = tempfile::tempdir().unwrap();
+    for websocket in [false, true] {
+        for (schema, repaired) in [
+            (json!({"type":"string","pattern":r"(?<n>x)\k<n>"}), true),
+            (
+                json!({"$defs":{"item":{"type":"integer","minimum":9007199254740993_u64}},"$ref":"#/$defs/item"}),
+                true,
+            ),
+            (json!({"$ref":"https://schema.example/remote.json"}), false),
+            (json!({"type":"invalid-type"}), false),
+        ] {
+            let source = json!({"model":"gpt-5.4","session_id":"schema-upgrade-fixture",
+                "prompt_cache_key":"schema-upgrade-cache","input":[{"role":"user","content":"Schema fixture"}],
+                "text":{"format":{"type":"json_schema","schema":schema}}});
+            let result = capture(
+                &accounts,
+                account_id,
+                runtime.path(),
+                source.clone(),
+                websocket,
+                true,
+            )
+            .await;
+            assert_eq!(result.body["text"]["format"]["schema"], schema);
+            assert_eq!(
+                result.body["text"]["format"].get("name"),
+                repaired.then_some(&json!("response")),
+            );
+            assert!(source["text"]["format"].get("name").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn excel_omission_option_does_not_change_native_http_or_websocket_wire_or_identity() {
     for websocket in [false, true] {
         for excel_account in [false, true] {

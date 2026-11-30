@@ -88,6 +88,8 @@ function loadSource(filename) {
         return { formatProviderLabel: value => value }
       if (name === '@/components/ProviderIconGroup.vue')
         return icon
+      if (name === '@/components/TextDetail.vue')
+        return vue.defineComponent({ setup: (_, { slots }) => () => vue.h('span', slots.default?.()) })
       if (name === '@/views/accounts/components/AccountPlanBadge.vue')
         return vue.defineComponent({ props: ['planTypeDisplay'], setup: props => () => vue.h('span', props.planTypeDisplay) })
       if (name === '@/components/base/BaseCard.vue')

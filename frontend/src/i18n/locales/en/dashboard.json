@@ -65,7 +65,6 @@
       "totalCacheHits": "Total cache hits",
       "totalCache": "Total cache"
     },
-    "comparedWithYesterday": "vs. yesterday",
     "trends": {
       "title": "Trends",
       "metric": "Trend indicator",
@@ -85,7 +84,6 @@
       "notChecked": "Not checked yet",
       "customVersion": "Custom version",
       "active": "Active",
-      "activeDescription": "New requests using the global settings use this identity",
       "upToDate": "Up to date",
       "upToDateDescription": "The active version matches the latest official release",
       "updateAvailable": "Update available",

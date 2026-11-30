@@ -1,5 +1,6 @@
 import type { DashboardWireProfile } from '../../src/api/modules/dashboard'
 import { createApp, h } from 'vue'
+import { i18n, setLocale } from '../../src/i18n'
 import { applyResolvedTheme, DEFAULT_CUSTOM_THEME_COLOR, DEFAULT_THEME_COLOR, resolveTheme } from '../../src/theme'
 import WireProfileCard from '../../src/views/dashboard/components/WireProfileCard.vue'
 import '@fontsource-variable/inter'
@@ -53,11 +54,16 @@ const cases = [
   { name: 'custom-aligned', profile: { ...custom, release: aligned } },
   { name: 'default-aligned', profile: { ...baseline, release: aligned } },
 ]
-createApp({
-  setup: () => () => h('main', {
-    style: 'max-width:1200px;margin:0 auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px;min-width:0',
-  }, cases.map(item => h(WireProfileCard, {
-    'data-case': item.name,
-    'profiles': [item.profile],
-  }))),
-}).mount('#app')
+async function mount() {
+  await setLocale('zh-Hans')
+  createApp({
+    setup: () => () => h('main', {
+      style: 'max-width:1200px;margin:0 auto;padding:16px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px;min-width:0',
+    }, cases.map(item => h(WireProfileCard, {
+      'data-case': item.name,
+      'profiles': [item.profile],
+    }))),
+  }).use(i18n).mount('#app')
+}
+
+void mount()

@@ -45,7 +45,7 @@ async function main() {
           const card = page.locator(`[data-case="${name}"]`)
           assert.equal(await card.getByText('自定义 UA 生效', { exact: true }).count(), 1)
           assert.equal(await card.getByText('0.156.1', { exact: true }).count(), 1)
-          assert.equal(await card.getByLabel('默认 Desktop 画像更新').count(), 1)
+          assert.equal(await card.getByLabel('默认 Desktop 画像更新', { exact: true }).count(), 1)
         }
         assert.equal(await page.locator('[data-case="custom-failed"]').getByText('默认画像检查失败', { exact: true }).count(), 1)
         assert.equal(await page.locator('[data-case="custom-failed"]').getByText('Codex Desktop artifact does not contain exactly one bundled Core', { exact: true }).count(), 1)

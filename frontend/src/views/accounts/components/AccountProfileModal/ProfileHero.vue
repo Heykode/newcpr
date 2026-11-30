@@ -69,7 +69,7 @@ watch(
           class="mt-1.5 grid min-w-0 gap-0.5 text-cp-xs font-semibold text-cp-text-secondary"
         >
           <span v-if="username" class="truncate">{{ username }}</span>
-          <span v-if="accountIdentity" class="truncate" :title="accountIdentity">{{ accountIdentity }}</span>
+          <span v-if="accountIdentity" class="truncate">{{ accountIdentity }}</span>
         </div>
       </div>
     </div>

@@ -207,7 +207,6 @@ function connectionLogClass(tone: string) {
           </p>
           <p
             class="mt-1.5 mb-0 truncate font-mono text-cp-sm font-emphasis text-cp-text"
-            :title="model || '-'"
           >
             {{ model || '-' }}
           </p>

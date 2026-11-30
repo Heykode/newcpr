@@ -62,7 +62,6 @@ const items = computed(() => props.windows.map((window) => {
     <h4
       v-if="grouped && label && !windows.some(window => window.limitId === 'codex')"
       class="m-0 truncate text-cp-xs leading-4 font-heavy text-cp-text-secondary"
-      :title="label"
     >
       {{ label }}
     </h4>
@@ -83,7 +82,6 @@ const items = computed(() => props.windows.map((window) => {
             </span>
             <strong
               class="shrink-0 font-mono font-heavy tabular-nums text-cp-text"
-              :title="`窗口请求：${item.requestDisplay} 次`"
             >
               {{ item.requestDisplay }} 次
             </strong>
@@ -99,7 +97,6 @@ const items = computed(() => props.windows.map((window) => {
             <span class="shrink-0 font-emphasis">{{ t('accounts.quota.statisticalRange') }}</span>
             <span
               class="min-w-0 truncate font-mono font-emphasis tabular-nums"
-              :title="`滚动 ${item.durationDisplay}`"
             >
               滚动 {{ item.durationDisplay }}
             </span>
@@ -114,13 +111,11 @@ const items = computed(() => props.windows.map((window) => {
               <strong
                 v-if="item.localUsageDisplay"
                 class="text-cp-text-quaternary"
-                :title="`窗口消耗：${item.localUsageDisplay}`"
               >
                 {{ item.localUsageDisplay }}
               </strong>
               <strong
                 :class="item.percentTextClass"
-                :title="`额度已使用：${item.usedPercentDisplay}`"
               >
                 {{ item.usedPercentDisplay }}
               </strong>

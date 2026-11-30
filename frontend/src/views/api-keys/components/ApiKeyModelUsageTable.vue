@@ -133,9 +133,6 @@ const columns = computed(() => defineTableColumns<KeyModelRow>([
       <template #empty>
         <span v-if="!error && result" class="text-cp-sm text-cp-text-secondary">{{ t('keys.statistics.empty') }}</span>
       </template>
-      <template #costUsd="{ row, displayValue }">
-        <span :title="[row.totals.hasEstimatedCost && t('keys.statistics.includesEstimate'), row.totals.hasMissingCost && t('keys.statistics.knownCost')].filter(Boolean).join(' · ') || undefined">{{ displayValue }}</span>
-      </template>
     </ZTable>
   </div>
 </template>

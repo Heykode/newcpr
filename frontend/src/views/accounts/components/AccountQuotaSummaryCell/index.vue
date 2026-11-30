@@ -48,7 +48,6 @@ const accountTypeLabel = computed(() => {
       <span
         v-if="hasUsage && (summaryEntries.length > 0 || account.usage.windowKind === 'recent_week')"
         class="flex min-w-0 items-baseline gap-1 font-mono tabular-nums"
-        :title="`${account.usage.windowLabelDisplay}总 Token`"
       >
         <strong class="truncate text-cp-xs font-heavy text-cp-text">
           {{ account.usage.totalTokensDisplay }}
@@ -60,7 +59,7 @@ const accountTypeLabel = computed(() => {
       <div v-if="$slots.health" data-account-mobile-health class="ml-auto shrink-0 self-center">
         <slot name="health" />
       </div>
-      <span class="ml-auto min-w-0 truncate text-[10px] font-emphasis text-cp-text-tertiary" :title="accountTypeLabel">
+      <span class="ml-auto min-w-0 truncate text-[10px] font-emphasis text-cp-text-tertiary">
         {{ accountTypeLabel }}
       </span>
     </div>
@@ -81,13 +80,12 @@ const accountTypeLabel = computed(() => {
         <span
           v-if="additionalEntryCount > 0"
           class="grid h-5 min-w-5 shrink-0 place-items-center rounded-cp bg-cp-fill-quaternary px-1.5 font-mono text-[9px] font-heavy tabular-nums text-cp-text-tertiary"
-          :title="`另有 ${additionalEntryCount} 个额度组，可展开账号查看`"
         >
           +{{ additionalEntryCount }}
         </span>
       </div>
     </template>
-    <div v-else-if="account.usage.windowKind === 'recent_week'" class="flex flex-wrap items-baseline justify-between gap-2 text-cp-xs" :title="account.usage.windowLabelDisplay">
+    <div v-else-if="account.usage.windowKind === 'recent_week'" class="flex flex-wrap items-baseline justify-between gap-2 text-cp-xs">
       <span class="text-cp-text-secondary">{{ account.usage.windowLabelDisplay }}</span>
       <span class="font-mono tabular-nums">{{ account.usage.totalTokensDisplay }} Tokens</span>
     </div>

@@ -2,14 +2,15 @@
 import type { getUsageRecordInsightsDiagnostics } from '@/api'
 import { ChevronLeft, ChevronRight, CornerDownRight } from '@lucide/vue'
 import { computed } from 'vue'
-
 import BaseCard from '@/components/base/BaseCard.vue'
+
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import TextDetail from '@/components/TextDetail.vue'
 import { t } from '@/i18n'
 import { formatLocalizedCompactNumber as formatCompactNumber } from '@/utils/number'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
@@ -197,7 +198,7 @@ function diagnosticNameDisplay(name: string, key: string) {
             show-platform-label
             size="sm"
           />
-          <div v-else class="inline-grid max-w-full min-w-0 gap-1" :title="row.nameDisplay.full">
+          <div v-else class="inline-grid max-w-full min-w-0 gap-1">
             <code
               class="block max-w-full whitespace-normal font-mono text-cp-sm leading-snug font-heavy text-cp-text [overflow-wrap:anywhere]"
             >
@@ -233,10 +234,9 @@ function diagnosticNameDisplay(name: string, key: string) {
         <template #requestCount="{ row }">
           <span
             class="grid justify-items-end gap-1 font-mono leading-none tabular-nums"
-            :title="t('usage.diagnostics.successful', { count: formatCompactNumber(row.successCount) })"
           >
             <strong class="font-bold text-cp-text">
-              {{ formatCompactNumber(row.requestCount) }}
+              <TextDetail :text="t('usage.diagnostics.successful', { count: formatCompactNumber(row.successCount) })">{{ formatCompactNumber(row.requestCount) }}</TextDetail>
             </strong>
             <small v-if="resultDimension !== 'keyModel'" class="text-[10px] font-emphasis text-cp-text-quaternary">
               {{ formatPercent(row.requestShare) }}
@@ -259,16 +259,14 @@ function diagnosticNameDisplay(name: string, key: string) {
             class="font-mono font-bold tabular-nums"
             :class="row.errorCount > 0 ? 'text-cp-error-text' : 'text-cp-text-quaternary'"
             :aria-label="t('usage.diagnostics.errors', { count: formatCompactNumber(row.errorCount) })"
-            :title="t('usage.diagnostics.errorRate', { rate: formatPercent(row.errorRate) })"
           >
-            {{ formatCompactNumber(row.errorCount) }}
+            <TextDetail :text="t('usage.diagnostics.errorRate', { rate: formatPercent(row.errorRate) })">{{ formatCompactNumber(row.errorCount) }}</TextDetail>
           </strong>
         </template>
 
         <template #firstTokenP95Ms="{ row }">
           <div
             class="grid justify-items-end gap-1 font-mono leading-none whitespace-nowrap tabular-nums"
-            :title="t('usage.diagnostics.retryRate', { rate: formatPercent(row.retryRate) })"
           >
             <span class="inline-flex items-baseline gap-1.5">
               <small class="text-[10px] font-emphasis text-cp-text-quaternary">TTFT</small>
@@ -279,15 +277,17 @@ function diagnosticNameDisplay(name: string, key: string) {
             <small class="flex items-center gap-2 text-[10px] font-emphasis text-cp-text-quaternary">
               <span>P95 {{ formatDuration(row.latencyP95Ms) }}</span>
               <span :class="row.retryCount > 0 ? 'text-cp-orange-text' : undefined">
-                {{ t('usage.diagnostics.retries', { count: formatCompactNumber(row.retryCount) }) }}
+                <TextDetail :text="t('usage.diagnostics.retryRate', { rate: formatPercent(row.retryRate) })">{{ t('usage.diagnostics.retries', { count: formatCompactNumber(row.retryCount) }) }}</TextDetail>
               </span>
             </small>
           </div>
         </template>
 
         <template #estimatedCost="{ row }">
-          <span class="grid justify-items-end gap-1 font-mono font-bold tabular-nums text-cp-green-text" :title="row.costIncomplete ? '部分请求费用未知' : undefined">
-            <span class="block max-w-full truncate" :title="formatUsd(row.estimatedCost)">{{ formatUsd(row.estimatedCost) }}</span>
+          <span class="grid min-w-0 grid-cols-[minmax(0,1fr)] justify-items-end gap-1 font-mono font-bold tabular-nums text-cp-green-text" :title="row.costIncomplete ? '部分请求费用未知' : undefined">
+            <TextDetail :text="formatUsd(row.estimatedCost)">
+              <span data-diagnostic-cost-value class="block max-w-full truncate">{{ formatUsd(row.estimatedCost) }}</span>
+            </TextDetail>
             <small v-if="row.costIncomplete" class="text-cp-warning-text">部分</small>
           </span>
         </template>

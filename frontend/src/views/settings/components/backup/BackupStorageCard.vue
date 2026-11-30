@@ -38,7 +38,6 @@ const emit = defineEmits<{
 }>()
 
 const storage = defineModel<StorageForm>('storage', { required: true })
-
 // 凭据字段默认掩码显示，点击眼睛切换明文。
 const accessKeyVisible = shallowRef(false)
 const secretVisible = shallowRef(false)
@@ -76,7 +75,6 @@ function toggleSecretVisible(): void {
           variant="secondary"
           :loading="testing"
           :disabled="loading || busy || storageDirty"
-          :title="verified ? '已通过连接测试' : '尚未通过连接测试'"
           @click="emit('test')"
         >
           <template #icon>

@@ -82,7 +82,6 @@ const avatarToneClass = computed(() => {
         data-swipe-select-handle
         class="inline-flex items-center justify-center rounded-lg border-2"
         :class="[avatarSizeClass, avatarToneClass]"
-        :title="displayTitle"
         :aria-label="displayTitle"
         role="img"
       >
@@ -107,7 +106,7 @@ const avatarToneClass = computed(() => {
     </span>
     <div class="min-w-0 flex-1" :class="{ contents: mobile }" data-swipe-select-ignore>
       <div class="flex min-w-0 items-center gap-2" :class="mobile ? 'col-start-2 row-start-1 min-h-8' : undefined">
-        <span :title="displayTitle" class="min-w-0 truncate text-cp font-heavy text-cp-text">
+        <span class="min-w-0 truncate text-cp font-heavy text-cp-text">
           {{ displayTitle }}
         </span>
         <span
@@ -130,7 +129,7 @@ const avatarToneClass = computed(() => {
         <slot name="meta" />
         <AccountPlanBadge v-if="showPlan" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
       </div>
-      <div v-if="secondaryText && (customName || metaPosition !== 'secondary' || (!showPlan && !$slots.meta))" :class="mobile ? 'col-span-3 col-start-1 row-start-2 min-w-0 break-all text-xs leading-4 text-cp-text-secondary' : ['truncate font-emphasis', secondaryClass]" :title="secondaryText">
+      <div v-if="secondaryText && (customName || metaPosition !== 'secondary' || (!showPlan && !$slots.meta))" :class="mobile ? 'col-span-3 col-start-1 row-start-2 min-w-0 break-all text-xs leading-4 text-cp-text-secondary' : ['truncate font-emphasis', secondaryClass]">
         <span v-if="mobile">{{ secondaryText }}</span>
         <AccountSecondaryText v-else :text="secondaryText" label="邮箱" />
       </div>

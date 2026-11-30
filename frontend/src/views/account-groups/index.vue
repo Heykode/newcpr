@@ -112,7 +112,7 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
               <span
                 class="mx-auto block size-4 rounded-sm"
                 :style="{ backgroundColor: row.color }"
-                :title="row.color"
+
                 :aria-label="t('groups.page.colorLabel', { color: row.color })"
               />
             </template>

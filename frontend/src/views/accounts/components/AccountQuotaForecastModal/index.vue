@@ -21,10 +21,6 @@ import ForecastSkeleton from './Skeleton.vue'
 const props = defineProps<{ account: AccountRow, cache?: AccountForecastCache }>()
 const emit = defineEmits<{ accountUpdated: [account: Account] }>()
 const accountLabel = computed(() => accountIdentityLabel(props.account))
-const accountTitle = computed(() => {
-  const email = props.account.email?.trim()
-  return email && email !== accountLabel.value ? `${accountLabel.value}\n${email}` : accountLabel.value
-})
 const open = defineModel<boolean>({ default: false })
 const period = ref('weekly')
 const explanationOpen = ref(false)
@@ -91,7 +87,7 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5">
         <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
           <ProviderIconGroup :provider="account.provider" :platform-icon="account.platformIcon" size="sm" />
-          <strong class="min-w-0 flex-1 truncate" :title="accountTitle">{{ accountLabel }}</strong>
+          <strong class="min-w-0 flex-1 truncate">{{ accountLabel }}</strong>
           <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="max-w-1/2 shrink-0" />
         </div>
         <BaseSegmented v-model="period" :label="t('accounts.quotaForecast.forecastPeriod')" :options="options" class="basis-36 grow sm:grow-0" />

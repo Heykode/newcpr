@@ -2,10 +2,11 @@
 import { GoogleAntigravity, Openai, Xai } from '@boxicons/vue'
 import { Box, CheckCircle2, Monitor, RefreshCw, ShieldCheck, Terminal, TriangleAlert } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
-
 import BaseCard from '@/components/base/BaseCard.vue'
+
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import TextDetail from '@/components/TextDetail.vue'
 import { t } from '@/i18n'
 import { formatDateTime } from '@/utils/date'
 import { formatProviderLabel } from '@/utils/providers'
@@ -238,10 +239,9 @@ function providerLabel(provider: string) {
             <span
               class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-cp-sm leading-none font-bold"
               :class="identityStatus.tone"
-              :title="identityStatus.title"
             >
               <component :is="identityStatus.icon" class="size-3.5" />
-              {{ identityStatus.label }}
+              <TextDetail :text="identityStatus.title">{{ identityStatus.label }}</TextDetail>
             </span>
           </div>
 
@@ -305,7 +305,7 @@ function providerLabel(provider: string) {
               </dt>
               <dd
                 class="mt-2 mb-0 truncate font-mono text-[16px] leading-none font-heavy tabular-nums text-cp-text"
-                :title="clientIdentity"
+                :aria-label="clientIdentity"
               >
                 {{ clientIdentity }}
               </dd>
@@ -320,14 +320,13 @@ function providerLabel(provider: string) {
               <span
                 class="inline-flex w-fit max-w-full items-center gap-1.5 rounded-lg px-2 py-1 text-cp-xs font-bold"
                 :class="defaultReleaseStatus.tone"
-                :title="defaultReleaseStatus.title"
               >
                 <component :is="defaultReleaseStatus.icon" class="size-3.5 shrink-0" />
-                {{ defaultReleaseStatus.label }}
+                <TextDetail :text="defaultReleaseStatus.title">{{ defaultReleaseStatus.label }}</TextDetail>
               </span>
               <span v-if="profile.release?.error" class="wrap-anywhere text-cp-text-secondary">{{ profile.release.error }}</span>
             </div>
-            <span v-if="verifiedLabel" :title="profile.userAgent">{{ verifiedLabel }}</span>
+            <span v-if="verifiedLabel">{{ verifiedLabel }}</span>
             <span v-if="checkedLabel">{{ checkedLabel }}</span>
           </footer>
         </section>
