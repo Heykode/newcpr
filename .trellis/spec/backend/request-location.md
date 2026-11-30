@@ -68,7 +68,7 @@
 ## 原生请求国家策略（v3.54.1）
 
 `OpenAiRequestCountry` 随配置快照冻结，经 RequestAttemptContext 在实际选号后应用。
-默认 follow_location 取代理位置，再取启用的全局位置，否则写 null；default 总写 null，
+默认 default 总写 null；显式 follow_location 取代理位置，再取启用的全局位置，否则写 null，
 passthrough 保留客户端字段（包括缺失），custom 只接受两个大写 ASCII 字母。
 不得用启动画像位置兜底；原生 HTTP/WS 必须共用此规则。
 验证设置存取、原请求不变、缺位置及四策略的实际出站正文。

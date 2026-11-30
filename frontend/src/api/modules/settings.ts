@@ -80,7 +80,7 @@ export interface OpenAiWebSocketPoolSettings {
   streamIdleTimeoutMs: number
 }
 export function defaultOpenAiRequestSettings(): OpenAiRequestSettings {
-  return { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null }
+  return { requestCountry: { mode: 'default' }, oauthGuardianReviewModel: true, residency: null, accountRoutingOverride: null }
 }
 export function defaultOpenAiWebSocketPool(): OpenAiWebSocketPoolSettings {
   return { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 }

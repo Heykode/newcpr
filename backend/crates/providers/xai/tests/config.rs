@@ -20,3 +20,10 @@ fn xai_config_requires_and_freezes_the_explicit_wire_profile() {
     )
     .is_err());
 }
+
+#[test]
+fn default_wire_profile_matches_grok_cli_1092() {
+    let profile = provider_xai::XaiWireProfileConfig::default();
+    assert_eq!(profile.client_version, "1.0.92");
+    assert_eq!(profile.user_agent(), "grok-shell/1.0.92 (linux; x86_64)");
+}

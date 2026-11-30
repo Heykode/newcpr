@@ -134,6 +134,9 @@ const tuningValues = {
         prop="openaiGuardianReservedConcurrency" label="Guardian 独立并发"
         description="每个账号额外的审批名额，不占普通并发；0 为共用普通并发"
       >
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.autoReview.helpTitle')" :content="[t('settings.scheduling.autoReviewSlotsHelp'), t('settings.scheduling.autoReviewQueueHelp')].join('\n\n')" />
+        </template>
         <BaseInput
           v-model="openaiGuardianReservedConcurrency"
           aria-label="Guardian 独立并发"

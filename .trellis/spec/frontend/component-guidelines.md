@@ -211,3 +211,5 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 `BaseModal.bodyScrollable` defaults to true; false gives the body a min-height-constrained flex column so inner scrollbars can retain fixed copy controls. Preserve modal focus, drag, exit cleanup and scroll-lock behavior. The icon picker uses the local Popover `trigger` slot, including its panel ID; upstream `reference` is not a local slot.
 
 Ignore composition Enter (including legacy keyCode 229) in Select, InputTag, ColorPicker and IconPicker. Color errors use per-instance IDs and only reference existing messages. Tooltip ancestor scroll closes both an open tooltip and a pending delayed open; unrelated panel scrolling must not close it. Keep table minimum rows at 40px, symmetric edge padding, correctly accumulated right sticky offsets and centered sort indicators.
+
+- HelpPopover 使用 24px 帮助按钮，支持桌面悬停/点击与触屏点击；禁用的 link 按钮和图标按钮背景保持透明，不影响其他变体的禁用样式。

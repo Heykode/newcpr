@@ -1,3 +1,17 @@
+# v3.60.3
+
+## 修复与优化
+
+- Codex 请求国家默认改为发送 null，数据驻留默认留空。升级仅调整旧 follow_location 和 us 值，保留自定义国家、透传、其他驻留及路由配置。
+- 抽取原生 OpenAI/Grok 共用的下游环境头过滤；Grok 保留业务头的多值字节，会话与分组按下游 Key 隔离，已知换号清除旧追踪头。默认 Grok CLI 画像升级至 1.0.92，同步 TLS 和 HTTP/2 参数。
+- Grok 原生 SSE 直接保留 wire，只提取生命周期、用量及计费；续接仅保存账号和 session 元数据，失效返回 previous_response_not_found，由客户端提交完整历史重发。
+- Antigravity 原生 Claude 生成补齐唯一配对的工具调用 ID；生成请求整理跨 Claude/Gemini 家族的已识别签名，保留同家族及未知签名。保留既有 Gemini 函数与搜索混用修复。
+- 设置帮助按钮扩大至 24px，支持触屏点击；修复禁用 link 按钮背景。更新 h2、图标依赖及适用的依赖维护规则。
+
+## 升级范围
+
+固定官方提交为 `fa187c503144d9fa5fec4f69d3a43feaafd98a80`，UI 为 `5f38c8bacd53e4669c0cfa57b961c8d97085ff9f`。新增迁移 `0112_openai_request_defaults.sql`，从 v3.60.2 使用对应迁移方案。插件管理/执行、上游 API Key 账号继续排除，混合改动中的原生公共优化单独接入；不恢复 Excel/BPS。保留独立请求并发、按账号 opening 名额、身份与出口规则。源码更新不表示已发布或部署，验证见 [接入记录](../docs/upstream-v3603-native-parity.md)。
+
 # v3.60.2
 
 ## 问题修复

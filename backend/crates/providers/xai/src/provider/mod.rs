@@ -38,7 +38,6 @@ use gateway_core::task::{
 };
 use gateway_core::upstream::{UpstreamSendState, UpstreamTransport};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -48,10 +47,10 @@ use crate::credential::{
     GrokCredentialRecovery, GrokCredentialRecoveryOutcome, GrokCredentialRefreshOutcome,
     GrokCredentialRefreshService, GrokQuotaError,
 };
-use crate::transport::canonical::GrokCanonicalDecoder;
 use crate::transport::config::XAI_PROVIDER_NAME;
 use crate::transport::headers::{GrokClientIdentity, build_grok_headers};
 use crate::transport::profile::{GROK_CLI_RELEASE_POLL_INTERVAL, GrokCliReleaseService};
+use crate::transport::response::GrokResponseDecoder;
 use crate::transport::{
     GROK_RESPONSES_URL, GrokCredentialFailure, GrokInferenceRequest, GrokInferenceResponse,
     GrokInferenceTransport, GrokInferenceTransportError, GrokInferenceTransportErrorKind,
@@ -75,10 +74,8 @@ pub(crate) use workers::worker_contributions;
 
 const HTTP_SSE_TRANSPORT: &str = "http_sse";
 const DEFAULT_GROK_MODEL: &str = "grok-4.5";
-const XAI_SESSION_STATE_MAX_BYTES: usize = 8 * 1024 * 1024;
-const XAI_SESSION_OUTPUT_LIMIT: usize = 4_096;
 const REASONING_DECODE_FAILED_CODE: &str = "reasoning_decode_failed";
-const RESPONSE_NOT_FOUND_CODE: &str = "not_found";
+const RESPONSE_NOT_FOUND_CODES: [&str; 2] = ["not-found", "not_found"];
 
 /// 官方 Grok Build Provider；会话选择与 HTTP SSE transport 均由外部注入。
 ///
@@ -243,7 +240,7 @@ impl GrokBuildProvider {
         if is_chat && (previous_session.is_some() || context.continuation().is_some()) {
             return Err(invalid_continuation());
         }
-        let continuation_account = continuation_account(&context, previous_session.as_ref())?;
+        let continuation_account = continuation_account(&context)?;
         let selected_chat = if is_chat {
             let started = Instant::now();
             let session = select_grok_session(
@@ -289,7 +286,9 @@ impl GrokBuildProvider {
                 .to_owned(),
         )
         .map_err(|_| protocol_not_sent())?;
-        if let Some(previous) = previous_session.as_ref() {
+        if context.continuation().is_some()
+            && let Some(previous) = previous_session.as_ref()
+        {
             upstream_request.inherit_session(previous.session_id.as_deref());
         }
         let (selected, account_selection_wait_ms) = if let Some(selected) = selected_chat {
@@ -317,35 +316,23 @@ impl GrokBuildProvider {
         {
             upstream_request.apply_prompt_edit(edit);
         }
-        let request_input = upstream_request.input_items();
-        let instructions = upstream_request.instructions().cloned();
-        // 首字计时的起点：账号选择完成之后、上游建立之前。
+        // 首字计时继续从完成账号选择、准备发送上游时开始。
         let output_started_at = Instant::now();
-        apply_continuation(
-            &mut upstream_request,
-            previous_session.as_ref(),
-            &context,
-            selected.account_id(),
-            request_input.as_slice(),
-        )?;
-        let session_capture = (!is_chat
-            && (!matches!(
-                context.continuation(),
-                Some(ContinuationBinding::Pinned(_) | ContinuationBinding::External(_))
-            ) || previous_session.is_some()))
-        .then(|| GrokSessionCapture {
-            previous: previous_session,
-            request_input,
-            instructions,
-            response_stored: upstream_request
-                .body()
-                .get("store")
-                .and_then(Value::as_bool)
-                != Some(false),
-            account_id: selected.account_id().as_str().to_owned(),
-            session_id: upstream_request.session_id().map(str::to_owned),
-            output_items: BTreeMap::new(),
-        });
+        apply_continuation(&mut upstream_request, &context, selected.account_id())?;
+        let session_state = if is_chat {
+            None
+        } else {
+            Some(encode_xai_session_state(XaiSessionState {
+                account_id: selected.account_id().as_str().to_owned(),
+                session_id: upstream_request.session_id().map(str::to_owned),
+            })?)
+        };
+        let account_switch = context.account_state_owner().is_some_and(|owner| {
+            owner.provider().as_str() != XAI_PROVIDER_NAME
+                || owner.account() != selected.account_id()
+        }) || previous_session
+            .as_ref()
+            .is_some_and(|previous| previous.account_id != selected.account_id().as_str());
         let selected = Arc::new(selected);
         let allows_account_state_mutation = selected.allows_account_state_mutation();
         let metadata = provider_call_metadata(candidate, &selected, account_selection_wait_ms)?;
@@ -362,7 +349,9 @@ impl GrokBuildProvider {
                 context,
                 session: Arc::clone(&selected),
                 output_started_at,
-                session_capture,
+                session_state,
+                request_headers: crate::transport::headers::request_headers(generate),
+                account_switch,
             },
         );
         let stream = ProviderStream::new(metadata, events, selected);

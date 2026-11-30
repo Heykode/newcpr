@@ -1,20 +1,17 @@
-//! 官方 Grok Responses SSE 到网关 canonical 事件的转换。
-
-use gateway_protocol::openai::OPENAI_PROTOCOL;
-use std::collections::{BTreeMap, BTreeSet};
+//! 观察 Grok Responses 原生 SSE，保留原始帧并提取计量与生命周期事实
 
 use gateway_core::error::{
     ClientVisibleUpstreamError, OpaqueUpstreamValue, ProviderDiagnostic, ProviderError,
     ProviderErrorKind,
 };
 use gateway_core::event::{
-    ContentItem, ContentKind, FinishReason, GatewayEvent, ProtocolWireEvent, ProviderEvent,
-    ReasoningDelta, ResponseMeta, TextDelta, ToolCallDelta,
+    FinishReason, GatewayEvent, ProtocolWireEvent, ProviderEvent, ResponseMeta,
 };
 use gateway_core::metering::{
     CalculatedCost, CalculatedCostBreakdown, ProviderReportedCost, Usage,
 };
 use gateway_core::upstream::UpstreamSendState;
+use gateway_protocol::openai::OPENAI_PROTOCOL;
 use gateway_protocol::openai::events::{TokenUsage, billable_usage_is_complete, extract_usage};
 use gateway_protocol::openai::sse::{SseEventDecoder, SseFrame};
 use serde_json::Value;
@@ -22,8 +19,8 @@ use serde_json::Value;
 use super::GrokInferenceTransportErrorKind;
 use super::request::GrokResponsesRequest;
 use super::{classify_grok_quota_failure, scrub_account_fingerprints};
+use crate::billing::grok_billing_breakdown_with_override;
 
-const CONTENTS_PER_OUTPUT: u32 = 1_024;
 pub use crate::billing::grok_billing_breakdown_with_tier;
 /// 按 xAI Provider 当前受控价格规则计算费用明细。
 #[must_use]
@@ -36,26 +33,35 @@ pub fn grok_billing_breakdown(
     grok_billing_breakdown_with_tier(model, input_tokens, output_tokens, cached_tokens, None)
 }
 
-/// 单次官方 Grok Responses 尝试的增量解码器。
+/// 单次官方 Grok Responses 尝试的增量解码器
 ///
-/// 每个上游 event 同时保留 OpenAI wire，并在可识别时附加 canonical facts。
-pub struct GrokCanonicalDecoder {
+/// 每个上游 event 同时保留 OpenAI wire，并在可识别时附加 canonical facts
+pub struct GrokResponseDecoder {
     pricing: Option<gateway_core::metering::ModelPriceOverride>,
     decoder: SseEventDecoder,
     upstream_model: String,
     response_id: Option<String>,
-    started: bool,
     completed: bool,
-    content: BTreeMap<u32, ContentKind>,
-    tool_arguments_seen: BTreeSet<u32>,
-    usage_emitted: bool,
-    output_start_seen: bool,
+    has_tool_call: bool,
     response_service_tier: Option<String>,
     requires_provider_cost: bool,
 }
 
-impl GrokCanonicalDecoder {
-    /// 使用本次请求冻结的精确模型价目，不读取可变管理设置。
+impl GrokResponseDecoder {
+    /// 使用路由后最终发往上游的请求模型计价，并在响应缺少模型时用于 canonical 兜底
+    pub fn new(upstream_model: impl Into<String>) -> Self {
+        Self {
+            decoder: SseEventDecoder::default(),
+            pricing: None,
+            upstream_model: upstream_model.into(),
+            response_id: None,
+            completed: false,
+            has_tool_call: false,
+            response_service_tier: None,
+            requires_provider_cost: false,
+        }
+    }
+
     #[must_use]
     pub fn with_pricing(
         mut self,
@@ -65,25 +71,7 @@ impl GrokCanonicalDecoder {
         self
     }
 
-    pub fn new(upstream_model: impl Into<String>) -> Self {
-        Self {
-            pricing: None,
-            decoder: SseEventDecoder::default(),
-            upstream_model: upstream_model.into(),
-            response_id: None,
-            started: false,
-            completed: false,
-            content: BTreeMap::new(),
-            tool_arguments_seen: BTreeSet::new(),
-            usage_emitted: false,
-            output_start_seen: false,
-            response_service_tier: None,
-            requires_provider_cost: false,
-        }
-    }
-
-    /// 创建在 canonical 与 wire 投影处理每个上游 event 前先还原请求级 tool 别名的
-    /// 解码器。
+    /// 使用最终请求中的原生工具声明判断是否需要上游费用事实
     #[must_use]
     pub fn for_request(upstream_model: impl Into<String>, request: &GrokResponsesRequest) -> Self {
         Self {
@@ -105,7 +93,7 @@ impl GrokCanonicalDecoder {
         }
     }
 
-    /// 上游报告的实际服务档位，供费用与持久观测共用。
+    /// 上游报告的实际服务档位，供费用与持久观测共用
     #[must_use]
     pub fn response_service_tier(&self) -> Option<&str> {
         self.response_service_tier.as_deref()
@@ -157,17 +145,17 @@ impl GrokCanonicalDecoder {
                         self.response_service_tier = Some(tier.trim().to_owned());
                     }
                     self.requires_provider_cost |= !token_only_response(response);
+                    self.has_tool_call |= response
+                        .get("output")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| items.iter().any(client_tool_call));
                 }
                 if let Some(item) = value.get("item") {
                     self.requires_provider_cost |= !token_only_output(item);
+                    self.has_tool_call |= client_tool_call(item);
                 }
-                self.output_start_seen |= !event_type.is_empty()
-                    && !matches!(
-                        event_type.as_str(),
-                        "response.created" | "response.in_progress" | "response.failed" | "error"
-                    );
                 let mut facts = Vec::new();
-                // 已知终态必须包含有效计量；其他原生扩展不依赖观察器是否理解
+                // 终态校验生命周期与计量；正文事件仅保留原生 wire，不构造中间内容状态
                 let terminal = matches!(
                     event_type.as_str(),
                     "response.completed" | "response.incomplete"
@@ -208,9 +196,6 @@ impl GrokCanonicalDecoder {
         Ok(output)
     }
 
-    pub fn take_output_start(&mut self) -> bool {
-        std::mem::take(&mut self.output_start_seen)
-    }
     fn decode_event(
         &mut self,
         event_type: &str,
@@ -222,37 +207,11 @@ impl GrokCanonicalDecoder {
         }
 
         match event_type {
-            "response.queued" => Ok(()),
             "response.created" | "response.in_progress" => self.start(value, output),
-            "response.output_item.added" => self.output_item_added(value, output),
-            "response.output_item.done" => self.output_item_done(value, output),
-            "response.content_part.added"
-            | "response.reasoning_summary_part.added"
-            | "response.reasoning_part.added" => self.content_part_added(value, output),
-            "response.output_text.delta" | "response.refusal.delta" => {
-                self.text_delta(value, output)
-            }
-            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
-                self.reasoning_delta(value, output)
-            }
-            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
-                self.tool_delta(value, output)
-            }
             "response.completed" | "response.incomplete" => {
                 self.complete(event_type, value, output)
             }
             "response.failed" | "error" => Err(upstream_event_error(value)),
-            "response.output_text.done"
-            | "response.refusal.done"
-            | "response.reasoning_summary_text.done"
-            | "response.reasoning_text.done"
-            | "response.function_call_arguments.done"
-            | "response.custom_tool_call_input.done"
-            | "response.content_part.done"
-            | "response.reasoning_summary_part.done"
-            | "response.reasoning_part.done"
-            | "response.rate_limits.updated"
-            | "rate_limits.updated" => Ok(()),
             _ => Ok(()),
         }
     }
@@ -262,7 +221,7 @@ impl GrokCanonicalDecoder {
         value: &Value,
         output: &mut Vec<GatewayEvent>,
     ) -> Result<(), ProviderError> {
-        if self.started {
+        if self.response_id.is_some() {
             return self.confirm_response_id(value);
         }
         let response = response_object(value).ok_or_else(protocol_error_marker)?;
@@ -274,7 +233,6 @@ impl GrokCanonicalDecoder {
             .unwrap_or(&self.upstream_model)
             .to_owned();
         self.response_id = Some(response_id.clone());
-        self.started = true;
         output.push(GatewayEvent::Started(ResponseMeta::new(response_id, model)));
         Ok(())
     }
@@ -289,186 +247,20 @@ impl GrokCanonicalDecoder {
         }
     }
 
-    fn output_item_added(
-        &mut self,
-        value: &Value,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        self.require_started()?;
-        let item = value.get("item").ok_or_else(protocol_error_marker)?;
-        let output_index = event_index(value, "output_index")?;
-        match item.get("type").and_then(Value::as_str) {
-            Some("function_call" | "custom_tool_call") => {
-                let index = content_index(output_index, 0)?;
-                self.add_content(index, ContentKind::ToolCall, output)?;
-                let call_id = item
-                    .get("call_id")
-                    .or_else(|| item.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(protocol_error_marker)?;
-                let name = item
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .map(ToOwned::to_owned);
-                output.push(GatewayEvent::ToolCallDelta(ToolCallDelta {
-                    content_index: index,
-                    call_id: call_id.to_owned(),
-                    name,
-                    arguments_delta: String::new(),
-                }));
-                Ok(())
-            }
-            Some("reasoning") => self.add_content(
-                content_index(output_index, 0)?,
-                ContentKind::Reasoning,
-                output,
-            ),
-            _ => Ok(()),
-        }
-    }
-
-    fn output_item_done(
-        &mut self,
-        value: &Value,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        self.require_started()?;
-        let item = value.get("item").ok_or_else(protocol_error_marker)?;
-        match item.get("type").and_then(Value::as_str) {
-            Some("message" | "reasoning") => return Ok(()),
-            Some("function_call" | "custom_tool_call") => {}
-            Some(_) | None => return Ok(()),
-        }
-        let output_index = event_index(value, "output_index")?;
-        let index = content_index(output_index, 0)?;
-        if self.tool_arguments_seen.contains(&index) {
-            return Ok(());
-        }
-        let Some(arguments) = item
-            .get("arguments")
-            .or_else(|| item.get("input"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        else {
-            return Ok(());
-        };
-        let call_id = item
-            .get("call_id")
-            .or_else(|| item.get("id"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(protocol_error_marker)?;
-        self.ensure_content(index, ContentKind::ToolCall, output)?;
-        self.tool_arguments_seen.insert(index);
-        output.push(GatewayEvent::ToolCallDelta(ToolCallDelta {
-            content_index: index,
-            call_id: call_id.to_owned(),
-            name: item
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned),
-            arguments_delta: arguments.to_owned(),
-        }));
-        Ok(())
-    }
-
-    fn content_part_added(
-        &mut self,
-        value: &Value,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        self.require_started()?;
-        let output_index = event_index(value, "output_index")?;
-        let part_index = optional_event_index(value, "content_index")?
-            .or(optional_event_index(value, "summary_index")?)
-            .unwrap_or_default();
-        let part = value
-            .get("part")
-            .or_else(|| value.get("summary_part"))
-            .ok_or_else(protocol_error_marker)?;
-        let kind = match part.get("type").and_then(Value::as_str) {
-            Some("output_text" | "refusal") => ContentKind::Text,
-            Some("summary_text" | "reasoning_text") => ContentKind::Reasoning,
-            Some(_) | None => return Ok(()),
-        };
-        self.ensure_content(content_index(output_index, part_index)?, kind, output)
-    }
-
-    fn text_delta(
-        &mut self,
-        value: &Value,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        self.require_started()?;
-        let index = event_content_index(value)?;
-        self.ensure_content(index, ContentKind::Text, output)?;
-        output.push(GatewayEvent::TextDelta(TextDelta {
-            content_index: index,
-            text: required_text(value, "delta")?,
-        }));
-        Ok(())
-    }
-
-    fn reasoning_delta(
-        &mut self,
-        value: &Value,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        self.require_started()?;
-        let index = event_reasoning_content_index(value)?;
-        self.ensure_content(index, ContentKind::Reasoning, output)?;
-        output.push(GatewayEvent::ReasoningDelta(ReasoningDelta {
-            content_index: index,
-            text: required_text(value, "delta")?,
-        }));
-        Ok(())
-    }
-
-    fn tool_delta(
-        &mut self,
-        value: &Value,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        self.require_started()?;
-        let index = content_index(event_index(value, "output_index")?, 0)?;
-        self.ensure_content(index, ContentKind::ToolCall, output)?;
-        let call_id = value
-            .get("call_id")
-            .or_else(|| value.get("item_id"))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(protocol_error_marker)?;
-        self.tool_arguments_seen.insert(index);
-        output.push(GatewayEvent::ToolCallDelta(ToolCallDelta {
-            content_index: index,
-            call_id: call_id.to_owned(),
-            name: None,
-            arguments_delta: required_text(value, "delta")?,
-        }));
-        Ok(())
-    }
-
     fn complete(
         &mut self,
         event_type: &str,
         value: &Value,
         output: &mut Vec<GatewayEvent>,
     ) -> Result<(), ProviderError> {
-        self.require_started()?;
         let response = response_object(value).ok_or_else(protocol_error_marker)?;
         let response_id = required_text(response, "id")?;
         if self.response_id.as_deref() != Some(response_id.as_str()) {
             return Err(protocol_error_marker());
         }
         let usage = extract_usage(response);
-        if !self.usage_emitted
-            && let Some(usage) = usage
-        {
+        if let Some(usage) = usage {
             output.push(GatewayEvent::Usage(core_usage(usage)));
-            self.usage_emitted = true;
         }
         let model = response
             .get("model")
@@ -480,6 +272,7 @@ impl GrokCanonicalDecoder {
             output.push(GatewayEvent::ProviderCost(cost));
         } else if !self.requires_provider_cost
             && let Some(cost) = usage.and_then(|usage| {
+                // 已报告金额仍优先；本地估价只使用实际发送模型，响应模型仅作观测
                 calculated_cost(
                     response,
                     &self.upstream_model,
@@ -495,11 +288,7 @@ impl GrokCanonicalDecoder {
             || response.get("status").and_then(Value::as_str) == Some("incomplete");
         let finish_reason = if incomplete {
             incomplete_finish_reason(response)
-        } else if self
-            .content
-            .values()
-            .any(|kind| *kind == ContentKind::ToolCall)
-        {
+        } else if self.has_tool_call {
             FinishReason::ToolCall
         } else {
             FinishReason::Stop
@@ -509,40 +298,6 @@ impl GrokCanonicalDecoder {
         ));
         self.completed = true;
         Ok(())
-    }
-
-    fn add_content(
-        &mut self,
-        index: u32,
-        kind: ContentKind,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        if self.content.insert(index, kind).is_some() {
-            return Err(protocol_error_marker());
-        }
-        output.push(GatewayEvent::ContentAdded(ContentItem::new(index, kind)));
-        Ok(())
-    }
-
-    fn ensure_content(
-        &mut self,
-        index: u32,
-        kind: ContentKind,
-        output: &mut Vec<GatewayEvent>,
-    ) -> Result<(), ProviderError> {
-        match self.content.get(&index) {
-            Some(current) if *current == kind => Ok(()),
-            Some(_) => Err(protocol_error_marker()),
-            None => self.add_content(index, kind, output),
-        }
-    }
-
-    fn require_started(&self) -> Result<(), ProviderError> {
-        if self.started {
-            Ok(())
-        } else {
-            Err(protocol_error_marker())
-        }
     }
 }
 
@@ -561,46 +316,11 @@ fn required_text(value: &Value, field: &str) -> Result<String, ProviderError> {
         .ok_or_else(protocol_error_marker)
 }
 
-fn optional_event_index(value: &Value, field: &str) -> Result<Option<u32>, ProviderError> {
-    value
-        .get(field)
-        .map(|index| {
-            index
-                .as_u64()
-                .and_then(|index| u32::try_from(index).ok())
-                .ok_or_else(protocol_error_marker)
-        })
-        .transpose()
-}
-
-fn event_index(value: &Value, field: &str) -> Result<u32, ProviderError> {
-    optional_event_index(value, field)?.ok_or_else(protocol_error_marker)
-}
-
-fn event_content_index(value: &Value) -> Result<u32, ProviderError> {
-    content_index(
-        event_index(value, "output_index")?,
-        optional_event_index(value, "content_index")?.unwrap_or_default(),
+fn client_tool_call(item: &Value) -> bool {
+    matches!(
+        item.get("type").and_then(Value::as_str),
+        Some("function_call" | "custom_tool_call")
     )
-}
-
-fn event_reasoning_content_index(value: &Value) -> Result<u32, ProviderError> {
-    content_index(
-        event_index(value, "output_index")?,
-        optional_event_index(value, "content_index")?
-            .or(optional_event_index(value, "summary_index")?)
-            .unwrap_or_default(),
-    )
-}
-
-fn content_index(output_index: u32, part_index: u32) -> Result<u32, ProviderError> {
-    if part_index >= CONTENTS_PER_OUTPUT {
-        return Err(protocol_error_marker());
-    }
-    output_index
-        .checked_mul(CONTENTS_PER_OUTPUT)
-        .and_then(|base| base.checked_add(part_index))
-        .ok_or_else(protocol_error_marker)
 }
 
 fn core_usage(usage: TokenUsage) -> Usage {
@@ -621,7 +341,7 @@ fn provider_reported_cost(response: &Value) -> Result<Option<ProviderReportedCos
         return Ok(None);
     };
     let ticks = value.as_u64().ok_or_else(protocol_error_marker)?;
-    // 官方 REST 将未报告费用补为 0；正数才是可用的上游费用事实。
+    // 官方 Grok REST 层会把未报告费用回填为 0，只有正数才是已报告账单
     if ticks == 0 {
         return Ok(None);
     }
@@ -631,7 +351,7 @@ fn provider_reported_cost(response: &Value) -> Result<Option<ProviderReportedCos
 }
 
 // cost_in_usd_ticks 已包含服务端工具费；缺少该字段时，只有全部按 token
-// 计费的响应才能确定总价。
+// 计费的响应才能确定总价
 fn token_only_output(item: &Value) -> bool {
     matches!(
         item.get("type").and_then(Value::as_str),
@@ -677,7 +397,7 @@ fn calculated_cost(
     {
         return None;
     }
-    let breakdown = crate::billing::grok_billing_breakdown_with_override(
+    let breakdown = grok_billing_breakdown_with_override(
         model,
         usage.input_tokens,
         usage.output_tokens,
@@ -728,28 +448,27 @@ fn upstream_event_error(value: &Value) -> ProviderError {
     };
     let mut error = ProviderError::new(kind.provider_kind(), UpstreamSendState::Sent)
         .with_diagnostic(ProviderDiagnostic::new(kind.diagnostic_message()))
-        .redact_sensitive_context("upstream event")
         .with_raw_upstream_error(gateway_core::error::RawUpstreamError::new(
             value.to_string(),
-        ));
-    error = error.with_upstream_failure_fields(gateway_core::upstream::UpstreamFailureFields {
-        status: value
-            .get("status")
-            .or_else(|| value.get("status_code"))
-            .or_else(|| value.pointer("/error/status"))
-            .or_else(|| value.pointer("/response/error/status"))
-            .and_then(Value::as_u64)
-            .and_then(|v| u16::try_from(v).ok())
-            .filter(|v| (400..=599).contains(v)),
-        code: code.map(str::to_owned),
-        error_type: error_type.map(str::to_owned),
-        message: message.map(str::to_owned),
-    });
+        ))
+        .with_upstream_failure_fields(gateway_core::upstream::UpstreamFailureFields {
+            status: value
+                .get("status")
+                .or_else(|| value.get("status_code"))
+                .or_else(|| value.pointer("/error/status"))
+                .or_else(|| value.pointer("/response/error/status"))
+                .and_then(Value::as_u64)
+                .and_then(|value| u16::try_from(value).ok())
+                .filter(|value| (400..=599).contains(value)),
+            code: code.map(str::to_owned),
+            error_type: error_type.map(str::to_owned),
+            message: message.map(str::to_owned),
+        });
     if let Some(code) = code {
         error = error.with_upstream_code(OpaqueUpstreamValue::new(code.to_owned()));
     }
     // 结构化 message/code/type 供原客户端展示与重试分类；message 先脱去
-    // 账号指纹（上游限流文案内嵌 team UUID），非结构化正文不透出。
+    // 账号指纹（上游限流文案内嵌 team UUID），非结构化正文不透出
     if let Some(message) = message {
         error = error.with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
             scrub_account_fingerprints(message),
