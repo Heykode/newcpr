@@ -65,7 +65,6 @@
       "totalCacheHits": "總緩存命中",
       "totalCache": "總緩存"
     },
-    "comparedWithYesterday": "較昨日",
     "trends": {
       "title": "使用趨勢",
       "metric": "趨勢指標",
@@ -85,7 +84,6 @@
       "notChecked": "尚未檢查",
       "customVersion": "固定自定義",
       "active": "當前生效",
-      "activeDescription": "跟隨通用設置的新請求使用此身份",
       "upToDate": "製品一致",
       "upToDateDescription": "當前生效版本與官方最新發布一致",
       "updateAvailable": "發現新版",

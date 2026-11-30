@@ -37,7 +37,7 @@ interface AccountUsageWindowVariantDefinition {
   trackShapeClass: string
   minimumBarWidth: string
   compactValues: boolean
-  labelTooltip: boolean
+
   showResetTime: boolean
 }
 
@@ -63,7 +63,6 @@ const variantDefinitions: Record<
     trackShapeClass: 'h-1.5 w-full overflow-hidden rounded-full',
     minimumBarWidth: '6px',
     compactValues: false,
-    labelTooltip: true,
     showResetTime: false,
   },
   compact: {
@@ -75,7 +74,6 @@ const variantDefinitions: Record<
     trackShapeClass: 'h-[3px] w-full overflow-hidden rounded-full',
     minimumBarWidth: '3px',
     compactValues: true,
-    labelTooltip: true,
     showResetTime: false,
   },
   detail: {
@@ -87,7 +85,7 @@ const variantDefinitions: Record<
     trackShapeClass: 'h-2 overflow-hidden rounded-full',
     minimumBarWidth: '8px',
     compactValues: false,
-    labelTooltip: false,
+
     showResetTime: true,
   },
 }
@@ -143,7 +141,6 @@ export function resolveAccountUsageWindowPresentation(
     compactValues: definition.compactValues,
     label: input.window ? quotaWindowLabel(input.window, input.variant !== 'metric') : '',
     ariaLabel: input.window ? quotaWindowLabel(input.window) : '',
-    labelTooltip: definition.labelTooltip && input.window ? quotaWindowLabel(input.window) : undefined,
     classes: {
       root: definition.rootClass,
       header: definition.headerClass,

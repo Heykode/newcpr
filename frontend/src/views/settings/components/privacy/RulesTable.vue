@@ -53,7 +53,6 @@ const { option: setSortableOption } = useSortable(tableBody, sortableRules, {
       void nextTick(() => focusMovedRule(id))
   },
 })
-
 // 表格空态没有 tbody，增删规则后重新绑定排序容器
 watch([
   container,
@@ -139,7 +138,7 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
       <template #name="{ row }">
         <div class="grid min-w-0 gap-0.5 py-1.5">
           <span class="truncate font-emphasis text-cp-text">{{ row.name }}</span>
-          <span class="truncate font-mono text-cp-xs text-cp-text-quaternary" :title="row.steps.map(step => step.selector).join('、')">{{ row.steps.map(step => step.selector).join('、') }}</span>
+          <span class="truncate font-mono text-cp-xs text-cp-text-quaternary">{{ row.steps.map(step => step.selector).join('、') }}</span>
         </div>
       </template>
       <template #scope="{ row }">

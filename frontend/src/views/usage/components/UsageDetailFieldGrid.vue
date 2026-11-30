@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { displayValue, fieldLabelClass, fieldValueClass } from '../utils/detail'
-
 // 详情弹窗的两列字段网格：label + 值（可选等宽字体），空值以“—”占位。
 defineProps<{
   items: Array<{ label: string, value: unknown, mono?: boolean, wrap?: boolean, fullWidth?: boolean }>
@@ -28,7 +27,7 @@ function valueClass(item: { mono?: boolean, wrap?: boolean }) {
       <dt :class="fieldLabelClass">
         {{ item.label }}
       </dt>
-      <dd :class="valueClass(item)" :title="item.wrap ? undefined : displayValue(item.value)">
+      <dd :class="valueClass(item)">
         {{ displayValue(item.value) }}
       </dd>
     </div>

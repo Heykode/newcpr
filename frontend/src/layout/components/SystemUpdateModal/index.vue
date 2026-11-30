@@ -9,14 +9,15 @@ import {
   Terminal,
 } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
-
 import { computed, nextTick, useTemplateRef, watch } from 'vue'
+
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseMarkdown from '@/components/base/BaseMarkdown/index.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import { toast } from '@/components/base/BaseToast'
+import TextDetail from '@/components/TextDetail.vue'
 import { t } from '@/i18n'
 import { useSystemUpdateStore } from '@/stores/modules/system-update'
 import { errorMessage } from '@/utils/async'
@@ -63,7 +64,6 @@ const presentation = computed(() => resolveSystemUpdatePresentation({
   hasUpdate: hasUpdate.value,
   updateStreaming: updateStreaming.value,
   updateStreamError: updateStreamError.value,
-
 }))
 
 const updateLogRows = computed(() =>
@@ -207,7 +207,6 @@ watch(
             </div>
             <p
               class="mt-2 mb-0 truncate font-mono text-cp leading-none font-bold text-cp-text"
-              :title="item.title || item.value"
             >
               {{ item.value }}
             </p>
@@ -255,13 +254,12 @@ watch(
           </div>
           <span
             class="inline-flex h-6 items-center gap-1.5 rounded-full bg-cp-fill-quaternary px-2 text-cp-xs leading-none font-bold text-cp-text-secondary"
-            :title="updateStreamError || undefined"
           >
             <i
               class="size-1.5 rounded-full"
               :class="updateStreaming ? 'bg-cp-success' : 'bg-cp-text-quaternary'"
             />
-            {{ presentation.streamStatusLabel }}
+            <TextDetail :text="updateStreamError">{{ presentation.streamStatusLabel }}</TextDetail>
           </span>
         </header>
 

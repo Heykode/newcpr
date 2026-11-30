@@ -120,10 +120,10 @@ async function confirmAssignment() {
         </template>
         <template #identity="{ row }">
           <div class="min-w-0">
-            <div class="truncate text-cp font-heavy text-cp-text" :title="row.name">
+            <div class="truncate text-cp font-heavy text-cp-text">
               {{ row.name }}
             </div>
-            <div v-if="row.email && row.email !== row.name" class="mt-0.5 truncate font-mono text-cp-xs text-cp-text-secondary" :title="row.email">
+            <div v-if="row.email && row.email !== row.name" class="mt-0.5 truncate font-mono text-cp-xs text-cp-text-secondary">
               {{ row.email }}
             </div>
           </div>
@@ -141,7 +141,7 @@ async function confirmAssignment() {
         </template>
         <template #outboundProxy="{ row }">
           <span v-if="row.outboundProxyId === proxy?.id" class="text-cp-success-text">{{ t('proxies.assignment.alreadyAssigned') }}</span>
-          <span v-else class="block truncate text-cp-xs text-cp-text-secondary" :title="row.outboundProxyEndpoint ?? undefined">
+          <span v-else class="block truncate text-cp-xs text-cp-text-secondary">
             {{ row.outboundProxyEndpoint || t('accounts.proxy.deploymentDefault') }}
           </span>
         </template>

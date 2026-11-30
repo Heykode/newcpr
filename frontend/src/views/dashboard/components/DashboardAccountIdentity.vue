@@ -40,7 +40,6 @@ const avatarToneClass = computed(() =>
       <span
         class="inline-flex size-9 items-center justify-center rounded-lg shadow-cp-tertiary"
         :class="avatarToneClass"
-        :title="platform.label"
       >
         <component :is="platform.icon" v-if="platform.icon" class="size-3.5" />
         <span v-else class="text-cp-xs font-heavy">?</span>
@@ -49,7 +48,6 @@ const avatarToneClass = computed(() =>
 
       <span
         class="absolute -right-1 -bottom-1 inline-flex size-4 items-center justify-center rounded-[5px] bg-cp-bg-container text-cp-text shadow-cp-tertiary"
-        :title="authenticationLabel"
       >
         <LinkAlt v-if="normalizedAuthenticationKind === 'oauth'" class="size-2.5" />
         <Key v-else-if="normalizedAuthenticationKind === 'api_key'" class="size-2.5" />
@@ -67,7 +65,6 @@ const avatarToneClass = computed(() =>
       </span>
       <span
         class="mt-0.5 block min-w-0 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary"
-        :title="email"
       >
         {{ email }}
       </span>

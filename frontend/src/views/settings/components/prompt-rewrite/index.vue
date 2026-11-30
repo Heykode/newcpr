@@ -58,14 +58,14 @@ function apply(rule: PromptRewriteRule) {
       <ul v-if="rules.length" class="m-0 grid list-none gap-2 p-0">
         <li v-for="(row, index) in rows" :key="index" class="flex min-w-0 items-center gap-3 rounded-xl bg-cp-fill-quaternary px-3 py-2">
           <div class="grid min-w-0 flex-1 gap-1 sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-center sm:gap-4">
-            <span class="flex min-w-0 items-center gap-2 text-cp-sm text-cp-text-secondary" :title="row.providers">
+            <span class="flex min-w-0 items-center gap-2 text-cp-sm text-cp-text-secondary">
               <span class="flex shrink-0 items-center gap-1" aria-hidden="true">
                 <ProviderIconGroup v-for="provider in row.rule.providers" :key="provider" :provider="provider" size="sm" />
                 <LayoutGrid v-if="!row.rule.providers.length" class="size-4" />
               </span>
               <span class="truncate">{{ row.providers }}</span>
             </span>
-            <span class="truncate text-cp-sm font-semibold text-cp-text" :title="row.title">{{ row.title }}</span>
+            <span class="truncate text-cp-sm font-semibold text-cp-text">{{ row.title }}</span>
           </div>
           <div class="flex shrink-0 items-center gap-1">
             <BaseIconButton :disabled="disabled" :label="t('settings.promptRewrite.editNamedRule', { name: row.title })" @click="edit(index)">

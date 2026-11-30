@@ -18,6 +18,7 @@ import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { toast } from '@/components/base/BaseToast'
 import RowActionMenu from '@/components/RowActionMenu.vue'
+import TextDetail from '@/components/TextDetail.vue'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { t } from '@/i18n'
@@ -351,25 +352,25 @@ onMounted(() => void query.execute())
             </template>
             <template #identity="{ row }">
               <div class="grid min-w-0 gap-1">
-                <strong class="truncate text-cp text-cp-text" :title="row.name">{{ row.name }}</strong>
+                <strong class="truncate text-cp text-cp-text">{{ row.name }}</strong>
                 <span class="flex min-w-0 items-center gap-1 text-cp-xs font-emphasis text-cp-text-quaternary">
                   <LockKeyhole v-if="row.hasAuthentication" class="size-3 shrink-0" aria-label="已保存代理认证" />
-                  <span class="truncate font-mono" :title="row.endpoint">{{ row.endpoint }}</span>
+                  <span class="truncate font-mono">{{ row.endpoint }}</span>
                 </span>
               </div>
             </template>
             <template #exitIp="{ row }">
               <div v-if="row.lastTest?.exitIpv4 && row.lastTest?.exitIpv6" class="flex min-w-0 flex-col gap-0.5 font-mono text-cp-xs">
-                <span class="truncate" :title="`IPv4: ${row.lastTest.exitIpv4}`">{{ row.lastTest.exitIpv4 }}</span>
-                <span class="truncate" :title="`IPv6: ${row.lastTest.exitIpv6}`">{{ row.lastTest.exitIpv6 }}</span>
+                <span class="truncate">{{ row.lastTest.exitIpv4 }}</span>
+                <span class="truncate">{{ row.lastTest.exitIpv6 }}</span>
               </div>
-              <div v-else-if="row.lastTest?.exitIpv4" class="block truncate font-mono text-cp-xs" :title="`IPv4: ${row.lastTest.exitIpv4}`">
+              <div v-else-if="row.lastTest?.exitIpv4" class="block truncate font-mono text-cp-xs">
                 {{ row.lastTest.exitIpv4 }}
               </div>
-              <div v-else-if="row.lastTest?.exitIpv6" class="block truncate font-mono text-cp-xs" :title="`IPv6: ${row.lastTest.exitIpv6}`">
+              <div v-else-if="row.lastTest?.exitIpv6" class="block truncate font-mono text-cp-xs">
                 {{ row.lastTest.exitIpv6 }}
               </div>
-              <span v-else-if="row.lastTest?.exitIp" class="block truncate font-mono text-cp-xs" :title="row.lastTest.exitIp">{{ row.lastTest.exitIp }}</span>
+              <span v-else-if="row.lastTest?.exitIp" class="block truncate font-mono text-cp-xs">{{ row.lastTest.exitIp }}</span>
               <span v-else class="text-cp-text-quaternary">-</span>
             </template>
             <template #latency="{ row }">
@@ -377,13 +378,15 @@ onMounted(() => void query.execute())
               <span v-else-if="row.lastTest?.success" class="tabular-nums text-cp-success">
                 {{ row.lastTest.latencyMs }} ms
               </span>
-              <span v-else-if="row.lastTest" class="text-cp-error" :title="`${row.lastTest.message}（耗时 ${row.lastTest.latencyMs} ms）`">{{ t('common.status.failed') }}</span>
+              <TextDetail v-else-if="row.lastTest" :text="`${row.lastTest.message}（耗时 ${row.lastTest.latencyMs} ms）`">
+                <span class="text-cp-error">{{ t('common.status.failed') }}</span>
+              </TextDetail>
               <span v-else class="text-cp-text-quaternary">{{ t('proxies.page.notTested') }}</span>
             </template>
             <template #location="{ row }">
               <div class="grid min-w-0 gap-1">
                 <span class="text-cp-xs text-cp-text-quaternary">{{ row.autoLocation ? '自动' : row.requestLocation ? '自定义' : '默认' }}</span>
-                <span class="truncate text-cp-xs text-cp-text-secondary" :title="proxyLocationMessage(row)">{{ proxyLocationMessage(row) }}</span>
+                <span class="truncate text-cp-xs text-cp-text-secondary">{{ proxyLocationMessage(row) }}</span>
               </div>
             </template>
             <template #accounts="{ row }">

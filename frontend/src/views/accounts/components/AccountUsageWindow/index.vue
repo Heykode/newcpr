@@ -13,13 +13,11 @@ const props = withDefaults(
     variant?: AccountUsageWindowVariant
     showLocalValue?: boolean
     showPercentage?: boolean
-    showNativeTooltip?: boolean
   }>(),
   {
     variant: 'detail',
     showLocalValue: true,
     showPercentage: true,
-    showNativeTooltip: true,
   },
 )
 
@@ -39,7 +37,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
         <span
           class="min-w-0"
           :class="view.classes.label"
-          :title="showNativeTooltip ? view.labelTooltip : undefined"
         >
           {{ view.label }}
         </span>
@@ -51,7 +48,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
             v-if="view.quota.localUsageVisible"
             class="text-right text-cp-text-quaternary"
             :class="view.classes.value"
-            :title="showNativeTooltip ? `窗口消耗：${view.quota.localUsageDisplay}` : undefined"
           >
             {{ view.quota.localUsageDisplay }}
           </span>
@@ -59,7 +55,6 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
             v-if="showPercentage && view.quota.valueVisible"
             class="text-right"
             :class="[view.classes.value, view.quota.percentTextClass]"
-            :title="showNativeTooltip ? `额度已使用：${window.usedPercentDisplay}` : undefined"
           >
             {{ window.usedPercentDisplay }}
           </span>
@@ -129,7 +124,8 @@ const view = computed(() => resolveAccountUsageWindowPresentation({
       <AccountRequestTimeline
         :bars="view.local.requestBars"
         :label="view.local.timelineTitle"
-        :show-native-tooltip="showNativeTooltip"
+        :show-details="variant === 'detail'"
+
         :class="[view.classes.trackShape, view.classes.trackOffset]"
       />
     </template>

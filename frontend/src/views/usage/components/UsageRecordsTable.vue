@@ -24,7 +24,6 @@ import UsageReasoningEffortCell from './UsageReasoningEffortCell.vue'
 import UsageTimeCell from './UsageTimeCell.vue'
 import UsageTokenCell from './UsageTokenCell.vue'
 import UsageTransportBadge from './UsageTransportBadge.vue'
-
 // 使用记录表只负责该领域的单元格呈现；筛选与分页由页面组合。
 withDefaults(
   defineProps<{
@@ -75,7 +74,7 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
         type="button"
         :disabled="!row.accountId"
         class="block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left font-mono text-cp-sm leading-none font-bold text-cp-text hover:underline"
-        :title="usageAccountText(row)"
+
         @click="emit('filter', { accountIds: row.accountId || undefined })"
       >
         {{ usageAccountText(row) }}
@@ -91,14 +90,13 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
       <span
         v-if="row.accountCustomName?.trim()"
         class="mt-1 block max-w-full truncate text-cp-xs font-emphasis text-cp-text-quaternary"
-        :title="row.accountCustomName"
       >
         {{ row.accountCustomName }}
       </span>
     </template>
 
     <template #clientApiKeyName="{ row }">
-      <span class="block max-w-full truncate" :title="row.clientApiKeyName || undefined">
+      <span class="block max-w-full truncate">
         {{ row.clientApiKeyName || '—' }}
       </span>
     </template>
@@ -125,11 +123,10 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
 
     <template #route="{ row }">
       <div class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
-        <code class="min-w-0 truncate font-mono text-cp-sm font-emphasis" :title="row.route ?? undefined">{{ row.route === '/v1beta/models/{resource}' ? '/v1beta/models' : row.route || '—' }}</code>
+        <code class="min-w-0 truncate font-mono text-cp-sm font-emphasis">{{ row.route === '/v1beta/models/{resource}' ? '/v1beta/models' : row.route || '—' }}</code>
         <span
           v-if="usageIsCompact(row)"
           class="inline-flex shrink-0 text-cp-orange-text"
-          :title="t('usage.route.compressionRequest')"
           :aria-label="t('usage.route.compressionRequest')"
         >
           <Minimize2 class="size-3.5" stroke-width="2.4" />

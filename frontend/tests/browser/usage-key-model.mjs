@@ -174,6 +174,12 @@ async function choose(page, select, label) {
   await listbox.getByRole('option', { name: label, exact: true }).click()
 }
 
+async function chooseTimeRange(page, label) {
+  await page.getByRole('button', { name: '筛选时间范围', exact: true }).click()
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('form', { name: '时间范围', exact: true }) })
+  await dialog.getByRole('button', { name: label, exact: true }).click()
+}
+
 async function clearNotices(page) {
   const buttons = page.getByRole('button', { name: /^关闭(成功|警告|失败|信息)通知$/ })
   while (await buttons.count()) {
@@ -206,7 +212,8 @@ async function assertPage(card, query) {
     assert.equal(await nameCell.locator('code').last().textContent().then(text => text.trim()), model)
     const cost = rows.nth(index).locator('[data-column-key="estimatedCost"] span').first()
     const expectedMoney = expected.currentPage === 1 ? moneyCases[index].display : '$12.34'
-    assert.equal(await cost.locator('span').textContent().then(text => text.trim()), expectedMoney, 'full monetary value, including zero and unknown')
+    assert.equal(await cost.locator('[data-diagnostic-cost-value]').textContent().then(text => text.trim()), expectedMoney, 'full monetary value, including zero and unknown')
+    assert.equal(await cost.locator('[tabindex="0"]').getAttribute('aria-label'), expectedMoney, 'complete amount remains accessible in the compact column')
     assert.equal(await cost.getAttribute('title'), item.costIncomplete ? '部分请求费用未知' : null)
     assert.equal(await cost.getByText('部分', { exact: true }).count(), item.costIncomplete ? 1 : 0)
   }
@@ -233,7 +240,7 @@ async function snapshot(page, card, state, output, width, phase, column = 'nameD
     }
     const costs = []
     for (const cell of element.querySelectorAll('td[data-column-key="estimatedCost"]')) {
-      const amount = cell.querySelector('span > span')
+      const amount = cell.querySelector('[data-diagnostic-cost-value]')
       const range = document.createRange()
       range.selectNodeContents(amount)
       const bounds = range.getBoundingClientRect()
@@ -243,8 +250,11 @@ async function snapshot(page, card, state, output, width, phase, column = 'nameD
       const right = container.right - Number.parseFloat(style.paddingRight)
       const value = amount.textContent.trim()
       const fits = bounds.left >= left - 1 && bounds.right <= right + 1
-      if (!fits)
-        errors.push(`amount exceeds its own cell: ${value}`)
+      const amountBox = amount.getBoundingClientRect()
+      if (amountBox.left < left - 1 || amountBox.right > right + 1)
+        errors.push(`amount box exceeds its own cell: ${value}`)
+      if (!fits && amount.closest('[tabindex="0"]')?.getAttribute('aria-label') !== value)
+        errors.push(`clipped amount has no complete detail: ${value}`)
       const badge = cell.querySelector('small')
       if (badge && badge.getBoundingClientRect().top < bounds.bottom - 1)
         errors.push(`partial-cost badge must remain below its amount: ${value}`)
@@ -258,6 +268,19 @@ async function snapshot(page, card, state, output, width, phase, column = 'nameD
   })
   state.measurements.push({ phase, ...measurement })
   state.layoutErrors.push(...measurement.errors.map(error => `${phase}: ${error}`))
+  if (phase === 'first-page-money') {
+    const cells = card.locator('td[data-column-key="estimatedCost"]')
+    for (const [index, cost] of measurement.costs.entries()) {
+      if (cost.fits)
+        continue
+      await cells.nth(index).locator('[tabindex="0"]').click()
+      const tooltip = page.getByRole('tooltip')
+      await tooltip.waitFor()
+      assert.equal((await tooltip.textContent()).trim(), cost.value, 'clipped money opens its complete value')
+      await page.keyboard.press('Escape')
+      await tooltip.waitFor({ state: 'hidden' })
+    }
+  }
 }
 
 async function runViewport(page, state, base, output, width) {
@@ -270,7 +293,6 @@ async function runViewport(page, state, base, output, width) {
   const next = nav.getByRole('button', { name: '下一页', exact: true })
   const previous = nav.getByRole('button', { name: '上一页', exact: true })
   const provider = page.getByRole('radiogroup', { name: '按平台筛选', exact: true })
-  const timeRange = page.locator('header').filter({ has: page.getByRole('heading', { name: '使用统计', exact: true }) }).getByRole('combobox')
   const capture = (phase, column, rowIndex) => snapshot(page, card, state, output, width, phase, column, rowIndex)
   await card.getByRole('columnheader', { name: '风险分', exact: true }).waitFor()
   assert.equal(await nav.count(), 0)
@@ -338,7 +360,7 @@ async function runViewport(page, state, base, output, width) {
   await requestFrom(page, () => next.click())
   await assertPage(card, { ...query, currentPage: '2' })
 
-  await requestFrom(page, () => choose(page, timeRange, '最近 7 天'))
+  await requestFrom(page, () => chooseTimeRange(page, '最近 7 天'))
   const rangeQuery = diagnosticsCalls(state).at(-1).query
   assert.equal(rangeQuery.currentPage, '1')
   assert.equal(rangeQuery.provider, 'openai')
@@ -400,7 +422,7 @@ async function runViewport(page, state, base, output, width) {
     state.failNext = 2
     const failure = await requestFrom(page, () => filter === 'provider'
       ? provider.getByRole('radio', { name: 'Codex', exact: true }).click()
-      : choose(page, timeRange, '最近 30 天'))
+      : chooseTimeRange(page, '最近 30 天'))
     assert.equal(failure.status(), 503)
     assert.deepEqual(diagnosticsCalls(state).at(-1).query, expectedQuery, `${filter} change requests the new first page`)
     await page.getByRole('alert').filter({ hasText: failureMessage }).first().waitFor()

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ProfileActivityLevel, ProfileActivityMode } from '../../utils/accountProfileStatistics'
 import type { AccountProfileDailyUsage } from '@/api'
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
@@ -26,6 +26,48 @@ const levelClasses: Record<ProfileActivityLevel, string> = {
   4: 'bg-cp-activity-level-4',
 }
 const grid = computed(() => buildProfileActivityGrid(props.dailyUsage ?? [], mode.value))
+const labels = computed(() => {
+  const result = new Map<string, string>()
+  for (const week of grid.value.weeks) {
+    for (const cell of week.cells) {
+      if (!cell.isFuture)
+        result.set(cell.date, profileActivityCellLabel(cell, mode.value))
+    }
+  }
+  return result
+})
+const selectedDate = shallowRef<string | null>(null)
+const focusedDate = shallowRef('')
+const tabDate = computed(() => labels.value.has(focusedDate.value) ? focusedDate.value : grid.value.rangeEnd)
+const calendar = useTemplateRef<HTMLElement>('calendar')
+function selectDay(date: string) {
+  focusedDate.value = date
+  selectedDate.value = date
+}
+function moveFocus(event: KeyboardEvent, week: number, day: number) {
+  switch (event.key) {
+    case 'ArrowLeft':
+      week -= 1
+      break
+    case 'ArrowRight':
+      week += 1
+      break
+    case 'ArrowUp':
+      day -= 1
+      break
+    case 'ArrowDown':
+      day += 1
+      break
+    default: return
+  }
+  event.preventDefault()
+  const next = grid.value.weeks[week]?.cells[day]
+  if (next && !next.isFuture)
+    calendar.value?.querySelector<HTMLButtonElement>(`[data-date="${next.date}"]`)?.focus()
+}
+watch(mode, () => {
+  selectedDate.value = null
+})
 const rangeLabel = computed(() => `${grid.value.rangeStart} 至 ${grid.value.rangeEnd}`)
 const monthLabels = computed(() =>
   grid.value.weeks.flatMap((week, weekIndex) =>
@@ -53,7 +95,7 @@ const monthLabels = computed(() =>
       surface="none"
     />
 
-    <div v-else class="overflow-x-auto pb-1" role="img" :aria-label="`Token 活动热力图，${rangeLabel}`">
+    <div v-else class="overflow-x-auto pb-1" role="group" :aria-label="`Token 活动热力图，${rangeLabel}`">
       <div class="min-w-190">
         <div class="mb-1.5 grid gap-1" style="grid-template-columns: repeat(52, minmax(0, 1fr))">
           <!-- 首尾月份可能只占一周；标签固定在同一行，避免跨列占位触发自动换行。 -->
@@ -69,18 +111,29 @@ const monthLabels = computed(() =>
             {{ month.label }}
           </span>
         </div>
-        <div class="grid gap-1" style="grid-template-columns: repeat(52, minmax(0, 1fr))">
-          <div v-for="week in grid.weeks" :key="week.key" class="grid grid-rows-7 gap-1">
-            <span
-              v-for="cell in week.cells"
+        <div ref="calendar" v-memo="[labels, tabDate]" class="grid gap-1" style="grid-template-columns: repeat(52, minmax(0, 1fr))">
+          <div v-for="(week, weekIndex) in grid.weeks" :key="week.key" class="grid grid-rows-7 gap-1">
+            <button
+              v-for="(cell, dayIndex) in week.cells"
               :key="cell.date"
-              class="aspect-square rounded-[3px] transition-colors motion-reduce:transition-none"
+              type="button"
+              class="aspect-square border-0 rounded-[3px] p-0 transition-colors motion-reduce:transition-none"
               :class="cell.isFuture ? 'invisible' : levelClasses[cell.level]"
-              :title="profileActivityCellLabel(cell, mode)"
+              :disabled="cell.isFuture"
+              :data-date="cell.date"
+              :aria-label="labels.get(cell.date)"
+              :tabindex="cell.date === tabDate ? 0 : -1"
+              @mouseenter="selectedDate = cell.date"
+              @focus="selectDay(cell.date)"
+              @click="selectDay(cell.date)"
+              @keydown="moveFocus($event, weekIndex, dayIndex)"
             />
           </div>
         </div>
       </div>
     </div>
+    <p v-if="dailyUsage !== null" data-activity-detail class="mt-2 mb-0 min-h-4 text-cp-xs text-cp-text-secondary" aria-live="polite">
+      {{ (selectedDate && labels.get(selectedDate)) || rangeLabel }}
+    </p>
   </section>
 </template>

@@ -60,13 +60,13 @@ const skipped = computed(() => additions.value.skipped + connections.value.skipp
     <div class="max-h-[min(26rem,50dvh)] overflow-auto" role="region" :aria-label="t('proxies.batchTest.scrollListOfProxyResults')" tabindex="0">
       <ol class="m-0 list-none space-y-1 p-0">
         <li v-for="row in rows" :key="row.item.key" class="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 rounded-md px-3 py-2.5 odd:bg-cp-fill-quaternary">
-          <span class="min-w-0 truncate font-mono text-cp-xs text-cp-text" :title="row.item.endpoint">{{ row.item.endpoint || t('proxies.batchTest.lineNumber', { key: row.item.key }) }}</span>
+          <span class="min-w-0 truncate font-mono text-cp-xs text-cp-text">{{ row.item.endpoint || t('proxies.batchTest.lineNumber', { key: row.item.key }) }}</span>
           <span class="flex flex-wrap justify-end gap-x-2 text-cp-xs" :class="row.tone">
             <span v-if="items && row.test" class="text-cp-text-secondary">{{ t('proxies.batchTest.addedStatus') }}</span>
             <span>{{ row.label }}</span>
           </span>
           <div class="col-span-2 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-cp-xs text-cp-text-secondary">
-            <span class="max-w-full truncate" :title="row.item.name">{{ row.item.name }}</span>
+            <span class="max-w-full truncate">{{ row.item.name }}</span>
             <span v-if="row.test?.record?.lastTest?.location?.status === 'detected'" class="max-w-full break-words">{{ locationDetectionMessage(row.test.record.lastTest.location) }}</span>
             <span v-if="row.test?.record?.lastTest" class="min-w-0 break-all font-mono">
               <span class="whitespace-nowrap">{{ row.test.record.lastTest.latencyMs }} ms</span><span v-if="row.test.record.lastTest.exitIpv4"> · IPv4 {{ row.test.record.lastTest.exitIpv4 }}</span><span v-if="row.test.record.lastTest.exitIpv6"> · IPv6 {{ row.test.record.lastTest.exitIpv6 }}</span>

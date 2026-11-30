@@ -892,3 +892,15 @@ HTTP 和 WS 仅在同 origin/path 应用，不持久化或写入日志。快照 
 不可信引用，再恢复查到的父响应。普通请求的 scope 及调度规则不因此变更。
 回归包括不同 Key、不同账号、未知父响应、重复 Cookie、过期和错误路径、
 已建立连接可继续使用但新连接不得把过期 Cookie 重新续期。
+
+### Upload progress timeout (v3.60.2)
+
+- The pump admission deadline and body write deadline are separate. Admission waits
+  at most 300 seconds; after acceptance each data fragment must finish writing and
+  flushing within its own 300-second window. Total upload duration is unbounded
+  while fragments continue to flush. Incoming Ping/Pong does not reset this timer.
+- Keep negotiated compression thresholds and dictionary ownership when generating
+  frames in the pump. Preserve buffered upstream errors, 1009 handling, cancellation
+  ownership and account opening permits.
+- The upstream slow fragmented upload regression must fail with a cumulative
+  deadline and pass with per-fragment windows on the approved validation host.

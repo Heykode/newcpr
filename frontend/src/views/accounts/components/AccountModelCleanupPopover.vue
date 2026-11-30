@@ -78,7 +78,7 @@ useEventListener(content, 'keydown', keydown)
         清理目录缺失模型
       </p>
       <div class="grid max-h-48 gap-2 overflow-y-auto" role="group" aria-label="选择要移除的模型">
-        <BaseCheckbox v-for="modelId in models" :key="modelId" :model-value="selected.includes(modelId)" :label="modelId" :title="modelId" show-label class="min-w-0 break-all" @update:model-value="select(modelId, $event)" />
+        <BaseCheckbox v-for="modelId in models" :key="modelId" :model-value="selected.includes(modelId)" :label="modelId" show-label class="min-w-0 break-all" @update:model-value="select(modelId, $event)" />
       </div>
       <p v-if="wouldEmpty" class="m-0 text-cp-xs text-cp-warning-text" role="status">
         白名单至少保留一个模型

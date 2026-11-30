@@ -2,8 +2,6 @@
   "accounts": {
     "quota": {
       "general": "General quota",
-      "usageInThisWindow": "Usage in this window: {localUsageDisplay}",
-      "quotaUsed": "Quota used: {rate}",
       "resets": "Resets: {resetAtDisplay}",
       "unobserved": "Awaiting quota data",
       "dailyRequests": "Daily requests",
@@ -15,7 +13,6 @@
       "noPointsAvailableYet": "No credits available",
       "quotaPoints": "Credits",
       "point": "credits",
-      "requestsInThisWindow": "Requests in this window: {requestDisplay}",
       "requestCount": "Requests: {requestDisplay}",
       "statisticalRange": "Statistical range",
       "rolling": "Rolling {duration}",
@@ -37,12 +34,8 @@
       "rollingWindow": "Rolling window",
       "windowConsumption": "Window consumption",
       "resetTime": "Reset time",
-      "localTokens": "Locally accumulated tokens",
       "unavailableHelp": "Upstream quota is unavailable, the green bar does not represent remaining quota",
-      "totalTokensFor": "Total tokens for {windowLabelDisplay}",
-      "usageRateHelp": "Current usage percentage for the most recently used quota",
       "usageRate": "Usage rate",
-      "moreGroups": "{count} more quota groups, expand the account to view them",
       "windows": {
         "fiveHour": "5h limit",
         "daily": "Daily limit",
@@ -454,9 +447,7 @@
         "tokenActivityStatisticsMethod": "Token activity statistics method",
         "noTokenActivityYet": "No token activity yet",
         "noDailyActivity": "Daily token activity was not available for this request",
-        "tokenActivityHeatmap": "Token activity heatmap, {rangeLabel}",
-        "weekOfTokens": "Week of {dateDisplay}: {value} tokens",
-        "throughTokens": "Through {dateDisplay}: {value} tokens"
+        "tokenActivityHeatmap": "Token activity heatmap, {rangeLabel}"
       },
       "metrics": {
         "cumulativeNumberOfTokens": "Total tokens",

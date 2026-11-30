@@ -78,26 +78,22 @@ function resolveSummaryItems(input: SystemUpdatePresentationInput) {
       key: 'current',
       label: '当前版本',
       value: input.loading ? '...' : versionLabel(input.version?.version),
-      title: input.version?.version,
     },
     {
       key: 'latest',
       label: '最新版本',
       value: versionLabel(input.updateInfo?.latestVersion),
-      title: input.updateInfo?.latestVersion,
       releaseUrl: input.updateInfo?.releaseUrl,
     },
     {
       key: 'build',
       label: '构建',
       value: displayValue(input.updateInfo?.buildTypeLabel),
-      title: input.updateInfo?.buildType,
     },
     {
       key: 'deployment',
       label: '部署',
       value: displayValue(input.version?.deploymentModeLabel),
-      title: input.version?.deploymentMode,
     },
   ]
 }

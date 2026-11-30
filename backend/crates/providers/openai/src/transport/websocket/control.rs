@@ -27,7 +27,7 @@ pub(super) enum PumpCommand {
     Upload {
         compression_threshold: Option<usize>,
         text: tungstenite::Utf8Bytes,
-        deadline: tokio::time::Instant,
+        admission_deadline: tokio::time::Instant,
         accepted:
             oneshot::Sender<oneshot::Receiver<Result<UploadOutcome, CodexWebSocketExchangeError>>>,
     },

@@ -44,6 +44,7 @@ function harness(profiles) {
     '@boxicons/vue': { Openai: {}, Xai: {} },
     '@lucide/vue': Object.fromEntries(['Box', 'CheckCircle2', 'Monitor', 'RefreshCw', 'ShieldCheck', 'Terminal', 'TriangleAlert'].map(name => [name, { name }])),
     '@/components/base/BaseCard.vue': {},
+    '@/components/TextDetail.vue': {},
     '@/components/base/BaseEmpty.vue': {},
     '@/components/base/BaseSegmented.vue': {},
     '@/utils/date': { formatDateTime: value => value },

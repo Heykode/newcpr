@@ -114,7 +114,7 @@ watch(() => props.task.taskId, () => {
                 </ul>
               </details>
             </div>
-            <span class="col-start-3 row-start-1 inline-flex items-center justify-self-end sm:col-start-4" :title="itemStates[item.status].label">
+            <span class="col-start-3 row-start-1 inline-flex items-center justify-self-end sm:col-start-4">
               <template v-if="item.status === 'succeeded' || item.status === 'failed'">
                 <Check v-if="item.status === 'succeeded'" class="size-4 text-cp-success-text" aria-hidden="true" />
                 <X v-else class="size-4 text-cp-error-text" aria-hidden="true" />

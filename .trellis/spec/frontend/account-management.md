@@ -306,7 +306,8 @@ Never infer principal identity from email or erase usage while editing a price.
 - `Account.customName?: string | null` is independent display metadata. Prefer it
   in `AccountIdentityCell`; without it, preserve the old title behavior exactly.
   Keep actual email visible under a custom title, including secondary-meta layouts.
-  Use ordinary escaped text, truncation and a full-title tooltip; do not change avatar
+  Use ordinary escaped text and truncation; full names remain available in account
+  editing and secondary identity details. Do not change avatar
   identity, sort semantics, credential documents or email-based relogin matching.
 - Single editing records the opened custom-name baseline and sends a name only
   when changed. Editing other settings must not replay a stale name from a refreshed
@@ -1238,3 +1239,15 @@ Use `accountPlatform` for account-owned icon overrides and Provider defaults. Th
 Account editing omits unchanged icons and sends an empty string for explicit reset. New import settings omit an unset icon, preserving an existing account on reimport. Template prefill keeps final form edits authoritative and retains its revision fence. Icon-only batch edits are valid. Preserve custom names, 2FA, quality marks, mobile layouts and lifecycle cancellation.
 
 Validate the real picker in Chromium and WebKit: first-page bounds, search, disabled items, keyboard pagination, IME Enter, focus, nested Escape/Tab, scroll tooltips and narrow light/dark layouts. VM loaders may stub only display dependencies; they do not replace this browser validation.
+
+### v3.60.2 native tooltip cleanup
+
+Remove browser-native title attributes at the reviewed upstream consumers, not
+component title props or existing explanatory dialogs. Keep unique failure reasons,
+full timestamps, diagnostic counts and rates, and truncated monetary values available
+through `TextDetail` (hover, focus or click). The personal information dialog displays
+compact total and peak token counts as plain text. Cache heatmap labels by data and
+display mode. Pointer selection updates one readout. The calendar has one Tab stop
+and arrow keys move between available days. The local quota reset/forecast explanations and retired-product
+exclusions remain separate contracts. Preserve the hidden Gemini quota heading,
+shared UI clock and account table layout. No new request-side work is introduced.
