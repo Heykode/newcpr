@@ -548,7 +548,7 @@ async fn request_country_policies_reach_both_native_transports() {
                 json!("NZ"),
             ),
             (
-                Country::Default {},
+                Country::default(),
                 Some(RequestLocation::default()),
                 Value::Null,
             ),

@@ -65,6 +65,7 @@ UID/GID 和 mode，因此配置由当前用户持有，并只向容器组 `10001
 改为管理端在线配置，分别持久化为 `openaiRequestSettings` 与 `openaiWebsocketPool`。首次升级时导入旧 YAML
 中的 residency、account_routing_override 与 ws_pool；已有数据库连接寿命和流空闲超时优先，
 原国家策略及 Guardian 值保留。一次导入完成后数据库权威，重启不会再用 YAML 覆盖在线修改。
+v3.60.3 的新增迁移将已保存的 follow_location 改为 default（空值）、us 驻留改为 null，其余值保留；需要原值时可升级后在管理端重新保存。从 v3.60.2 升级使用 `deploy/upgrades/v3.60.3.json`，该方案不代表已执行部署。
 池设置保留 enabled，并提供连接寿命、响应预算、空闲寿命和流空闲超时；同时建连上限仍按每账号
 有效并发计算，建好、失败或取消即释放名额。普通请求并发不变。上游地址、额度刷新与 OAuth
 等未在线化项仍由 Provider 默认值管理。运行后，Provider 检查官方版本并更新运行时请求画像，

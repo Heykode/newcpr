@@ -179,6 +179,16 @@ pub struct ClientVisibleUpstreamError {
 }
 
 impl ClientVisibleUpstreamError {
+    /// 原生续接失效时要求客户端提交完整历史。
+    #[must_use]
+    pub fn previous_response_not_found() -> Self {
+        Self::new(
+            "Previous response was not found. Retrying the full request.",
+            Some("previous_response_not_found".to_owned()),
+            Some("invalid_request_error".to_owned()),
+        )
+    }
+
     /// 原样保存结构化上游 `message`、`code` 和 `type`。
     #[must_use]
     pub fn new(
@@ -549,6 +559,20 @@ struct RequestErrorDetails {
 }
 
 impl ProviderError {
+    /// 原生 Responses 的历史由客户端负责重发。
+    #[must_use]
+    pub fn responses_replay_required(reason: &'static str, send_state: UpstreamSendState) -> Self {
+        Self::new(ProviderErrorKind::ContinuationRecoveryRequired, send_state)
+            .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
+            .with_continuation_recovery_disposition(
+                ContinuationRecoveryDisposition::ClientReplayRequired,
+            )
+            .with_continuation_unavailable_reason(reason)
+            .with_client_visible_upstream_error(
+                ClientVisibleUpstreamError::previous_response_not_found(),
+            )
+    }
+
     /// 附加本地请求校验的安全机器码与协议字段路径，禁止传入字段值
     #[must_use]
     pub fn with_request_details(mut self, code: &'static str, parameter: Option<&str>) -> Self {

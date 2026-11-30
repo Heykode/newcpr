@@ -1,5 +1,8 @@
 use gateway_core::policy::ClientApiKeyId;
+// 验证 xAI 原生透传、Chat 适配、账号选择与交付状态隔离
+
 mod chat;
+mod native_headers;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
@@ -562,18 +565,39 @@ fn provider_request_with_operation(provider_kind: &str, operation: Operation) ->
     provider_request_with_upstream_model(provider_kind, MODEL, operation)
 }
 
+fn provider_request_with_reasoning_operation(
+    provider_kind: &str,
+    operation: Operation,
+) -> ProviderRequest {
+    provider_request_with_model_capabilities(provider_kind, MODEL, operation, true)
+}
+
 fn provider_request_with_upstream_model(
     provider_kind: &str,
     upstream_model: &str,
     operation: Operation,
 ) -> ProviderRequest {
+    provider_request_with_model_capabilities(provider_kind, upstream_model, operation, false)
+}
+
+fn provider_request_with_model_capabilities(
+    provider_kind: &str,
+    upstream_model: &str,
+    operation: Operation,
+    supports_reasoning: bool,
+) -> ProviderRequest {
     let provider = ProviderKind::new(provider_kind).expect("provider");
+    let mut capabilities =
+        ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(131_072))
+            .with_feature(Feature::Tools, SupportLevel::Native)
+            .with_feature(Feature::NativeContinuation, SupportLevel::Native);
+    if supports_reasoning {
+        capabilities = capabilities.with_feature(Feature::Reasoning, SupportLevel::Native);
+    }
     let provider_model = ProviderModel::new(
         provider.clone(),
         UpstreamModelId::new(upstream_model).expect("model"),
-        ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(131_072))
-            .with_feature(Feature::Tools, SupportLevel::Native)
-            .with_feature(Feature::NativeContinuation, SupportLevel::Native),
+        capabilities,
     );
     let account_scope = Arc::new(FrozenAccountScope::new(
         Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
@@ -1526,7 +1550,10 @@ async fn native_previous_response_is_rejected_before_selection() {
         Err(error) => error,
     };
 
-    assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+    assert_eq!(
+        error.kind(),
+        ProviderErrorKind::ContinuationRecoveryRequired
+    );
     assert_eq!(
         error.continuation_failure(),
         Some(ContinuationFailure::HistoryUnavailable)
@@ -1573,6 +1600,85 @@ async fn native_previous_response_pins_account_and_sends_upstream_handle() {
             .as_slice(),
         &[Some(account_id("provider"))]
     );
+}
+
+#[tokio::test]
+async fn continuation_preserves_client_input_and_instructions_with_metadata_only_state() {
+    for (stored, instructions) in [
+        (true, Some(json!("original"))),
+        (true, Some(json!("replacement"))),
+        (true, Some(Value::Null)),
+        (true, None),
+        (false, Some(json!("original"))),
+    ] {
+        let transport =
+            StubInferenceTransport::sequence([InferenceMode::Success, InferenceMode::Success]);
+        let provider = provider(StubSelector::success(), transport.clone()).await;
+        let first_body = json!({
+            "model": "client-model", "instructions": "original", "store": stored,
+            "input": [{"type": "message", "role": "user", "content": "first"}]
+        });
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("openai", first_body.as_object().expect("body").clone())
+                .expect("payload"),
+        ));
+        let mut first = provider
+            .execute(
+                provider_request_with_operation("xai", operation),
+                context(CancellationToken::new(), None),
+            )
+            .await
+            .expect("first stream");
+        let state = collect_provider_state(&mut first)
+            .await
+            .expect("session state");
+        let pin = NativeContinuationPin::new(
+            PreviousResponseId::new("resp_previous"),
+            PreviousResponseId::new("resp_upstream_previous"),
+            gateway_core::policy::ClientApiKeyId::new("key_xai_contract").expect("client key"),
+            ProviderKind::new("xai").expect("provider"),
+            account_id("provider"),
+        );
+        let mut second_body = json!({
+            "model":"client-model", "previous_response_id":"resp_previous",
+            "input":[{"type":"message","role":"user","content":"second"}]
+        });
+        if let Some(instructions) = &instructions {
+            second_body
+                .as_object_mut()
+                .unwrap()
+                .insert("instructions".to_owned(), instructions.clone());
+        }
+        let mut continued = provider
+            .execute(
+                provider_request_with_operation("xai", operation_with_state(second_body, state)),
+                context(
+                    CancellationToken::new(),
+                    Some(ContinuationBinding::Pinned(pin)),
+                ),
+            )
+            .await
+            .expect("continued stream");
+        let next_state = collect_provider_state(&mut continued)
+            .await
+            .expect("next state");
+        let requests = transport.requests.lock().expect("requests");
+        let first_body: Value = serde_json::from_slice(requests[0].body()).unwrap();
+        let body: Value = serde_json::from_slice(requests[1].body()).unwrap();
+        assert_eq!(first_body["store"], stored);
+        assert_eq!(body["previous_response_id"], "resp_upstream_previous");
+        assert_eq!(body.get("instructions"), instructions.as_ref());
+        assert_eq!(
+            body["input"],
+            json!([{"type":"message","role":"user","content":"second"}])
+        );
+        assert_eq!(
+            next_state.payload(),
+            &object(json!({
+                "account_id":account_id("provider").as_str(),"session_id":first_body["prompt_cache_key"]
+            }))
+        );
+    }
 }
 
 #[tokio::test]
@@ -1625,12 +1731,15 @@ async fn external_previous_response_is_rejected_before_selection() {
         Ok(_) => panic!("xAI external continuation must fail"),
         Err(error) => error,
     };
-    assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+    assert_eq!(
+        error.kind(),
+        ProviderErrorKind::ContinuationRecoveryRequired
+    );
     assert_eq!(selector.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn connection_state_inherits_session_and_recovers_reasoning_on_pinned_account() {
+async fn native_continuation_failure_requires_client_history_and_preserves_routing_metadata() {
     use base64::Engine as _;
 
     let encrypted_content =
@@ -1705,112 +1814,116 @@ async fn connection_state_inherits_session_and_recovers_reasoning_on_pinned_acco
         error.continuation_failure(),
         Some(ContinuationFailure::HistoryUnavailable)
     );
-    assert!(error.replay_is_safe());
-
-    let recovery_operation = operation_with_state(
-        json!({
-            "model": "client-model",
-            "previous_response_id": "resp_gateway_first",
-            "input": [{"type":"message","role":"user","content":"second"}]
-        }),
-        state,
+    assert_eq!(
+        error.continuation_recovery_disposition(),
+        Some(gateway_core::error::ContinuationRecoveryDisposition::ClientReplayRequired)
     );
+    assert_eq!(transport.calls.load(Ordering::SeqCst), 2);
+    // 客户端携带完整上下文开启新链，网关只转发本次提供的历史
+    let full_input = json!([
+        {"type":"message","role":"user","content":"first"},
+        {"type":"reasoning","encrypted_content":encrypted_content},
+        {"type":"message","role":"user","content":"second"}
+    ]);
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai", object(json!({"model":MODEL,"input":full_input})))
+            .unwrap(),
+    ));
     let mut recovered = provider
         .execute(
-            provider_request_with_operation("xai", recovery_operation),
-            context_with_continuation_attempt(
-                ContinuationBinding::Pinned(pin),
-                ContinuationAttempt::ReplayOwner,
-            ),
+            provider_request_with_operation("xai", operation),
+            context(CancellationToken::new(), None),
         )
         .await
-        .expect("recovery stream");
-    while recovered.next().await.is_some() {}
-
-    let requests = transport.requests.lock().expect("requests");
-    let first_body: serde_json::Value =
-        serde_json::from_slice(requests[0].body()).expect("first body");
-    let continued_body: serde_json::Value =
-        serde_json::from_slice(requests[1].body()).expect("continued body");
-    let recovery_body: serde_json::Value =
-        serde_json::from_slice(requests[2].body()).expect("recovery body");
+        .unwrap();
+    let next_state = collect_provider_state(&mut recovered).await.unwrap();
+    let requests = transport.requests.lock().unwrap();
+    let first_body: Value = serde_json::from_slice(requests[0].body()).unwrap();
+    let continued_body: Value = serde_json::from_slice(requests[1].body()).unwrap();
+    let recovery_body: Value = serde_json::from_slice(requests[2].body()).unwrap();
     assert_eq!(
-        continued_body
-            .get("prompt_cache_key")
-            .and_then(serde_json::Value::as_str),
-        first_body
-            .get("prompt_cache_key")
-            .and_then(serde_json::Value::as_str)
+        continued_body["prompt_cache_key"],
+        first_body["prompt_cache_key"]
     );
-    assert_eq!(
-        continued_body
-            .get("previous_response_id")
-            .and_then(serde_json::Value::as_str),
-        Some("resp_state")
-    );
+    assert_eq!(continued_body["previous_response_id"], "resp_state");
+    assert_eq!(recovery_body["input"], full_input);
     assert!(recovery_body.get("previous_response_id").is_none());
-    assert!(recovery_body.get("prompt_cache_key").is_none());
     assert_eq!(
-        recovery_body.pointer("/input/1/encrypted_content"),
-        Some(&json!(encrypted_content))
+        next_state.payload(),
+        &object(
+            json!({"account_id":account_id("provider").as_str(),"session_id":recovery_body["prompt_cache_key"]})
+        )
     );
     assert_eq!(selector.calls.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
-async fn missing_native_response_should_be_replay_safe_for_the_same_account() {
-    let transport = StubInferenceTransport::error(
-        GrokInferenceTransportError::new(
-            GrokInferenceTransportErrorKind::InvalidRequest,
-            UpstreamSendState::Sent,
+async fn missing_native_response_requires_client_history() {
+    for code in ["not-found", "not_found"] {
+        let transport = StubInferenceTransport::error(
+            GrokInferenceTransportError::new(
+                GrokInferenceTransportErrorKind::InvalidRequest,
+                UpstreamSendState::Sent,
+            )
+            .with_status(404)
+            .with_upstream_code(OpaqueUpstreamValue::new(code)),
+        );
+        let provider = provider(StubSelector::success(), transport).await;
+        let state = ProviderSessionState::new(
+            "xai",
+            Map::from_iter([
+                ("account_id".to_owned(), json!("acct_provider")),
+                ("session_id".to_owned(), json!("cache-session")),
+            ]),
         )
-        .with_status(404)
-        .with_upstream_code(OpaqueUpstreamValue::new("not_found")),
-    );
-    let provider = provider(StubSelector::success(), transport).await;
-    let state = ProviderSessionState::new(
-        "xai",
-        Map::from_iter([
-            ("account_id".to_owned(), json!("acct_provider")),
-            ("session_id".to_owned(), json!("cache-session")),
-            ("response_stored".to_owned(), json!(true)),
-            ("transcript".to_owned(), json!([])),
-        ]),
-    )
-    .expect("session state");
-    let pin = NativeContinuationPin::new(
-        PreviousResponseId::new("resp_gateway_first"),
-        PreviousResponseId::new("resp_upstream_first"),
-        gateway_core::policy::ClientApiKeyId::new("key_xai_contract").expect("client key id"),
-        ProviderKind::new("xai").expect("provider"),
-        account_id("provider"),
-    );
-    let operation = operation_with_state(
-        json!({
-            "model": "client-model",
-            "previous_response_id": "resp_gateway_first",
-            "input": [{"type":"message","role":"user","content":"second"}]
-        }),
-        state,
-    );
-    let mut stream = provider
-        .execute(
-            provider_request_with_operation("xai", operation),
-            context(
-                CancellationToken::new(),
-                Some(ContinuationBinding::Pinned(pin)),
-            ),
-        )
-        .await
-        .expect("native continuation stream");
+        .expect("session state");
+        let pin = NativeContinuationPin::new(
+            PreviousResponseId::new("resp_gateway_first"),
+            PreviousResponseId::new("resp_upstream_first"),
+            gateway_core::policy::ClientApiKeyId::new("key_xai_contract").expect("client key id"),
+            ProviderKind::new("xai").expect("provider"),
+            account_id("provider"),
+        );
+        let operation = operation_with_state(
+            json!({
+                "model": "client-model",
+                "previous_response_id": "resp_gateway_first",
+                "input": [{"type":"message","role":"user","content":"second"}]
+            }),
+            state,
+        );
+        let mut stream = provider
+            .execute(
+                provider_request_with_operation("xai", operation),
+                context(
+                    CancellationToken::new(),
+                    Some(ContinuationBinding::Pinned(pin)),
+                ),
+            )
+            .await
+            .expect("native continuation stream");
 
-    let error = next_provider_error(&mut stream).await;
+        let error = next_provider_error(&mut stream).await;
 
-    assert_eq!(
-        error.continuation_failure(),
-        Some(ContinuationFailure::HistoryUnavailable)
-    );
-    assert!(error.replay_is_safe());
+        assert_eq!(
+            error.continuation_failure(),
+            Some(ContinuationFailure::HistoryUnavailable)
+        );
+        assert_eq!(
+            error.continuation_recovery_disposition(),
+            Some(gateway_core::error::ContinuationRecoveryDisposition::ClientReplayRequired)
+        );
+        assert_eq!(error.upstream_status(), Some(404));
+        assert_eq!(error.upstream_code().unwrap().as_str(), code);
+        assert_eq!(
+            error
+                .client_visible_upstream_error()
+                .unwrap()
+                .code()
+                .unwrap(),
+            "previous_response_not_found"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2063,7 +2176,7 @@ async fn native_xai_preserves_generate_true_and_omitted_requests() {
 }
 
 #[tokio::test]
-async fn native_same_account_replay_preserves_complete_output_items() {
+async fn native_outputs_are_forwarded_without_entering_continuation_state() {
     let output = json!([
         {"id":"native_reasoning","type":"reasoning","status":"completed","encrypted_content":"opaque-not-validated","summary":[],"future_flag":true},
         {"id":"native_function","type":"function_call","status":"completed","call_id":"call_1","name":"functions.native-tool","arguments":"{ \"value\": 1.0 }","future_flag":true},
@@ -2073,10 +2186,8 @@ async fn native_same_account_replay_preserves_complete_output_items() {
         json!({"type":"response.created","response":{"id":"resp_full","model":MODEL}}),
         json!({"type":"response.completed","response":{"id":"resp_full","model":MODEL,"status":"completed","output":output}})
     ].into_iter().map(|event| format!("event: {}\ndata: {}\n\n",event["type"].as_str().unwrap(),event)).collect::<String>();
-    let transport = StubInferenceTransport::sequence([
-        InferenceMode::SuccessBody(wire.into_bytes()),
-        InferenceMode::Success,
-    ]);
+    let transport =
+        StubInferenceTransport::sequence([InferenceMode::SuccessBody(wire.into_bytes())]);
     let provider = provider(StubSelector::success(), transport.clone()).await;
     let first = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object("openai", object(json!({"input":"first","store":false})))
@@ -2089,51 +2200,123 @@ async fn native_same_account_replay_preserves_complete_output_items() {
         )
         .await
         .unwrap();
-    let state = collect_provider_state(&mut stream).await.unwrap();
-    let captured: Vec<_> = state.payload()["transcript"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|item| item.pointer("/account_output/item"))
-        .cloned()
-        .collect();
-    assert_eq!(captured, output.as_array().unwrap().clone());
+    let mut state = None;
+    let mut actual_output = None;
+    while let Some(event) = stream.next().await {
+        let mut event = event.unwrap();
+        if let Some(wire) = event.wire_event()
+            && wire.data()["type"] == "response.completed"
+        {
+            actual_output = Some(wire.data()["response"]["output"].clone());
+        }
+        if let Some(update) = event.take_session_update() {
+            state = Some(update);
+        }
+    }
+    assert_eq!(actual_output, Some(output));
+    let requests = transport.requests.lock().unwrap();
+    let sent: Value = serde_json::from_slice(requests[0].body()).unwrap();
+    assert_eq!(
+        state.unwrap().payload(),
+        &object(json!({
+            "account_id":account_id("provider").as_str(),"session_id":sent["prompt_cache_key"]
+        }))
+    );
+}
+
+#[tokio::test]
+async fn replay_attempts_require_client_history_before_selection_even_with_old_cached_history() {
+    for attempt in [
+        ContinuationAttempt::ReplayOwner,
+        ContinuationAttempt::ReplayAny,
+        ContinuationAttempt::RotateForClientReplay(
+            gateway_core::engine::ClientReplayTrigger::UpstreamCapacity,
+        ),
+    ] {
+        let selector = StubSelector::success();
+        let transport = StubInferenceTransport::success();
+        let provider = provider(selector.clone(), transport.clone()).await;
+        let state = ProviderSessionState::new(
+            "xai",
+            object(json!({
+                "account_id":account_id("provider").as_str(),"session_id":"old-session",
+                "transcript":[{"client_input":{"role":"user","content":"cached-user-content"}}],
+                "instructions":"cached-instructions","response_stored":false
+            })),
+        )
+        .unwrap();
+        let pin = NativeContinuationPin::new(
+            PreviousResponseId::new("previous"),
+            PreviousResponseId::new("upstream-previous"),
+            ClientApiKeyId::new("key_xai_contract").unwrap(),
+            ProviderKind::new("xai").unwrap(),
+            account_id("provider"),
+        );
+        let result = provider
+            .execute(
+                provider_request_with_operation(
+                    "xai",
+                    operation_with_state(
+                        json!({"model":MODEL,"previous_response_id":"previous","input":"next"}),
+                        state,
+                    ),
+                ),
+                context_with_continuation_attempt(ContinuationBinding::Pinned(pin), attempt),
+            )
+            .await;
+        let error = result.err().expect("client must supply the full history");
+        assert_eq!(
+            error.continuation_recovery_disposition(),
+            Some(gateway_core::error::ContinuationRecoveryDisposition::ClientReplayRequired)
+        );
+        assert_eq!(
+            error
+                .client_visible_upstream_error()
+                .unwrap()
+                .code()
+                .unwrap(),
+            "previous_response_not_found"
+        );
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(selector.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(transport.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn native_continuation_ignores_cached_content_and_replaces_it_with_metadata() {
+    let transport = StubInferenceTransport::success();
+    let provider = provider(StubSelector::success(), transport.clone()).await;
+    let state=ProviderSessionState::new("xai",object(json!({
+        "account_id":account_id("provider").as_str(),"session_id":"old-session",
+        "transcript":[{"client_input":{"content":"cached-input"}},{"account_output":{"item":{"content":"cached-output"}}}],
+        "instructions":"cached-instructions","response_stored":false
+    }))).unwrap();
     let pin = NativeContinuationPin::new(
-        PreviousResponseId::new("gateway_previous"),
-        PreviousResponseId::new("resp_full"),
+        PreviousResponseId::new("previous"),
+        PreviousResponseId::new("upstream-previous"),
         ClientApiKeyId::new("key_xai_contract").unwrap(),
         ProviderKind::new("xai").unwrap(),
         account_id("provider"),
     );
-    let second = operation_with_state(
-        json!({"previous_response_id":"gateway_previous","input":"second"}),
-        state,
-    );
-    let mut stream = provider
-        .execute(
-            provider_request_with_operation("xai", second),
-            context(
-                CancellationToken::new(),
-                Some(ContinuationBinding::Pinned(pin)),
-            ),
-        )
-        .await
-        .unwrap();
-    while let Some(event) = stream.next().await {
-        event.unwrap();
-    }
-    let requests = transport.requests.lock().unwrap();
-    let sent: Value = serde_json::from_slice(requests[1].body()).unwrap();
-    assert!(sent.get("previous_response_id").is_none());
+    let mut stream=provider.execute(
+        provider_request_with_operation("xai",operation_with_state(json!({"model":MODEL,"previous_response_id":"previous","input":"next","instructions":"current-rule"}),state)),
+        context(CancellationToken::new(),Some(ContinuationBinding::Pinned(pin))),
+    ).await.unwrap();
+    let state = collect_provider_state(&mut stream).await.unwrap();
     assert_eq!(
-        &sent["input"].as_array().unwrap()[1..4],
-        output.as_array().unwrap()
+        state.payload(),
+        &object(json!({"account_id":account_id("provider").as_str(),"session_id":"old-session"}))
     );
-    assert_eq!(sent["input"][4]["content"], "second");
+    let requests = transport.requests.lock().unwrap();
+    let sent: Value = serde_json::from_slice(requests[0].body()).unwrap();
+    assert_eq!(sent["input"], "next");
+    assert_eq!(sent["instructions"], "current-rule");
+    assert_eq!(sent["previous_response_id"], "upstream-previous");
 }
 
 #[tokio::test]
-async fn continuation_should_inherit_unchanged_instructions_and_replay_changed_instructions() {
+async fn continuation_preserves_current_instructions_without_gateway_history_replay() {
     for (stored, instructions) in [
         (true, Some("original")),
         (true, Some("replacement")),
@@ -2191,34 +2374,14 @@ async fn continuation_should_inherit_unchanged_instructions_and_replay_changed_i
         let next_state = collect_provider_state(&mut continued)
             .await
             .expect("next state");
-        assert_eq!(
-            next_state.payload().get("instructions"),
-            Some(&json!(instructions))
-        );
+        assert!(next_state.payload().get("instructions").is_none());
+        assert!(next_state.payload().get("transcript").is_none());
         let requests = transport.requests.lock().expect("requests");
         let body: Value = serde_json::from_slice(requests[1].body()).expect("upstream body");
-        if stored && instructions == Some("original") {
-            assert_eq!(
-                body.get("previous_response_id"),
-                Some(&json!("resp_upstream_previous"))
-            );
-            assert!(body.get("instructions").is_none());
-            assert_eq!(
-                body.get("input").and_then(Value::as_array).map(Vec::len),
-                Some(1)
-            );
-        } else {
-            assert!(body.get("previous_response_id").is_none());
-            assert_eq!(body.get("instructions"), Some(&json!(instructions)));
-            assert_eq!(body.pointer("/input/0/content"), Some(&json!("first")));
-            assert_eq!(
-                body.get("input")
-                    .and_then(Value::as_array)
-                    .and_then(|items| items.last())
-                    .and_then(|item| item.get("content")),
-                Some(&json!("second"))
-            );
-        }
+        assert_eq!(body["previous_response_id"], "resp_upstream_previous");
+        assert_eq!(body.get("instructions"), Some(&json!(instructions)));
+        assert_eq!(body["input"].as_array().unwrap().len(), 1);
+        assert_eq!(body["input"][0]["content"], "second");
     }
 }
 
@@ -2250,7 +2413,7 @@ async fn explicit_compact_is_unsupported_without_account_selection_or_transport(
 }
 
 #[tokio::test]
-async fn prompt_rewrite_native_and_chat_preserve_source_and_capture_rewritten_instructions() {
+async fn prompt_rewrite_native_and_chat_preserve_source_without_caching_instructions() {
     for protocol in ["openai", "chat_completions"] {
         let transport =
             StubInferenceTransport::sequence([InferenceMode::Success, InferenceMode::Success]);
@@ -2293,7 +2456,8 @@ async fn prompt_rewrite_native_and_chat_preserve_source_and_capture_rewritten_in
                 .unwrap();
             if protocol == "openai" {
                 let state = collect_provider_state(&mut stream).await.unwrap();
-                assert_eq!(state.payload()["instructions"], "Old updated rule");
+                assert!(state.payload().get("instructions").is_none());
+                assert!(state.payload().get("transcript").is_none());
             } else {
                 let events = stream.collect::<Vec<_>>().await;
                 assert!(events.iter().all(Result::is_ok));

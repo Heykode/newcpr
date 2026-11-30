@@ -260,7 +260,7 @@ function mountSettings(initial, onWarning = assert.fail, apiOverrides = {}) {
 
 function settings() {
   return {
-    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+    openaiRequestSettings: { requestCountry: { mode: 'default' }, oauthGuardianReviewModel: true, residency: null, accountRoutingOverride: null },
     openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     configRevision: 7,
     modelMappings: { 'client-model': 'upstream-model' },

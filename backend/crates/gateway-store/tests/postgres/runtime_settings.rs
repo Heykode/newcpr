@@ -1722,10 +1722,7 @@ async fn openai_settings_upgrade_imports_legacy_values_once_and_preserves_edits(
     super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
     let defaults = repository.load_runtime_settings().await.unwrap();
-    assert_eq!(
-        defaults.openai_request_settings.residency.as_deref(),
-        Some("us")
-    );
+    assert_eq!(defaults.openai_request_settings.residency.as_deref(), None);
     assert!(!defaults.openai_request_settings.oauth_guardian_review_model);
     assert_eq!(
         defaults.openai_request_settings.request_country,
@@ -1884,6 +1881,15 @@ async fn prompt_rewrite_order_scope_optional_updates_and_snapshot_round_trip() {
 
 #[tokio::test]
 async fn prompt_rewrite_migration_adds_empty_rules_without_changing_existing_settings() {
+    let prompt_rules = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 107)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
     let old = sqlx::migrate::Migrator {
         migrations: super::TEST_MIGRATOR
             .iter()
@@ -1901,7 +1907,7 @@ async fn prompt_rewrite_migration_adds_empty_rules_without_changing_existing_set
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    prompt_rules.run(&db.pool).await.unwrap();
     let mut after: Value =
         sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
             .fetch_one(&db.pool)
@@ -1915,6 +1921,116 @@ async fn prompt_rewrite_migration_adds_empty_rules_without_changing_existing_set
         Some(json!([]))
     );
     assert_eq!(before, after);
-    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    prompt_rules.run(&db.pool).await.unwrap();
     db.close().await;
+}
+
+#[tokio::test]
+async fn openai_request_defaults_migration_preserves_explicit_policies_and_advances_revision_once()
+{
+    use gateway_core::account::OpenAiRequestCountry;
+    let old = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 111)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    for (country, residency, expected_country, expected_residency, changed) in [
+        (
+            json!({"mode":"follow_location"}),
+            json!("us"),
+            json!({"mode":"default"}),
+            Value::Null,
+            true,
+        ),
+        (
+            json!({"mode":"custom","country":"JP"}),
+            json!("us"),
+            json!({"mode":"custom","country":"JP"}),
+            Value::Null,
+            true,
+        ),
+        (
+            json!({"mode":"follow_location"}),
+            json!("eu"),
+            json!({"mode":"default"}),
+            json!("eu"),
+            true,
+        ),
+        (
+            json!({"mode":"passthrough"}),
+            json!("eu"),
+            json!({"mode":"passthrough"}),
+            json!("eu"),
+            false,
+        ),
+        (
+            json!({"mode":"default"}),
+            Value::Null,
+            json!({"mode":"default"}),
+            Value::Null,
+            false,
+        ),
+    ] {
+        let Some(database) =
+            TestDatabase::create_with_migrator("openai_request_defaults", &old).await
+        else {
+            return;
+        };
+        let settings = json!({"requestCountry":country,"residency":residency,"oauthGuardianReviewModel":false,"accountRoutingOverride":"custom-route"});
+        sqlx::query("update runtime_settings set openai_request_settings_json=$1, config_revision=40, settings_revision=39 where id=1")
+            .bind(&settings).execute(&database.pool).await.unwrap();
+        let before: Value =
+            sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+        let after: Value =
+            sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            after["openai_request_settings_json"],
+            json!({"requestCountry":expected_country,"residency":expected_residency,"oauthGuardianReviewModel":false,"accountRoutingOverride":"custom-route"})
+        );
+        assert_eq!(after["config_revision"], if changed { 41 } else { 40 });
+        assert_eq!(after["settings_revision"], if changed { 41 } else { 39 });
+        for (field, value) in before.as_object().unwrap() {
+            if !matches!(
+                field.as_str(),
+                "openai_request_settings_json"
+                    | "config_revision"
+                    | "settings_revision"
+                    | "updated_at"
+            ) {
+                assert_eq!(&after[field], value, "unrelated field {field}");
+            }
+        }
+        super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+        let repeated: Value =
+            sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        assert_eq!(repeated, after);
+        database.close().await;
+    }
+    let Some(database) = TestDatabase::create("openai_fresh_defaults").await else {
+        return;
+    };
+    let settings = PgRuntimeSettingsRepository::new(database.pool.clone())
+        .load_runtime_settings()
+        .await
+        .unwrap();
+    assert_eq!(
+        settings.openai_request_settings.request_country,
+        OpenAiRequestCountry::Default {}
+    );
+    assert!(settings.openai_request_settings.residency.is_none());
+    database.close().await;
 }

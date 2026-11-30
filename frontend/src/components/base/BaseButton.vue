@@ -60,7 +60,8 @@ const spinnerSizes: Record<ButtonSize, number> = {
 const classes = computed(() => [
   'cp-button inline-flex shrink-0 touch-manipulation items-center justify-center rounded-cp border-0 font-medium leading-none outline-none transition-[background-color,box-shadow,color,opacity,transform] duration-150 motion-safe:active:translate-y-px motion-safe:active:scale-[0.985] motion-reduce:transition-none',
   'focus-visible:ring-2 focus-visible:ring-cp-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-cp-bg-container',
-  'disabled:cursor-not-allowed disabled:transform-none disabled:bg-cp-bg-container-disabled disabled:text-cp-text-disabled disabled:shadow-none',
+  'disabled:cursor-not-allowed disabled:transform-none disabled:text-cp-text-disabled disabled:shadow-none',
+  props.variant === 'link' ? 'disabled:bg-transparent' : 'disabled:bg-cp-bg-container-disabled',
   sizeClasses[componentSize.value],
   variantClasses[props.variant],
 ])

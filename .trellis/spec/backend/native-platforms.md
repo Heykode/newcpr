@@ -9,6 +9,7 @@
 - GenAI模型列表、详情、generateContent、streamGenerateContent与countTokens使用原生权限与协议；Chat 使用原始协议参与路由，选中 AGY 后直接转换为 GenAI。AGY 拒绝原生 Responses 和 Messages。原生 GenAI 生成和计数仍前置平台提示词；普通 Chat 转换不前置画像系统提示词，独立搜索保留专用提示词。客户端系统指令、工具说明和元数据继续保留。搜索工具遵循原生 GenAI/Chat 的转换合同。
 - 普通基础模型组请求先按思考档位解析实际型号，再核对账号/分组权限；显式型号保留。不支持的档位不能偷偷选择别的模型。例外仅为原生非流式独立搜索：唯一工具为 googleSearch/google_search 对象且未提供 thinkingConfig，可用同账号的任一获准具体成员证明分组资格，路由到目录声明且同账号/分组允许的搜索目标。混合工具、流式及显式 thinkingConfig 不走该例外；Provider 使用 Core 的 dedicated_web_search 标记，不根据工具重复猜测执行类型。
 - Antigravity 的普通原生 Gemini 生成在已选型号 `gemini-*` 的最终出站副本中处理混合工具。同时含非空函数声明和 Google 搜索时，当次优先函数，只删除搜索字段及因此变空的工具对象。保留函数选择、签名、历史及其他工具；删除搜索后只剩函数时，才移除 `toolConfig` 的 `includeServerSideToolInvocations` 标记。工具与配置字段兼容驼峰和下划线。独立搜索、计数、直接 Chat、其他型号不进入此处理。参考 CPA `dbe641f2` 的 Responses 行为和 Sub2API `f53641e5` 的原生 Gemini 按字段处理；本地不整块丢弃工具，也不删除 `codeExecution`。
+- 原生 Claude 生成仅在工具名唯一匹配时补齐缺失调用/结果 ID；已有 ID 保留，Chat、Gemini、搜索和计数不执行补齐。生成请求按目标家族剔除已确认属于另一家族的 thought 签名/正文，同家族及未知签名保留；响应签名不改写。字段编辑复用现有原始 JSON 处理并保留 mixed_tools 规则。
 - 原始JSON校验后交付原始字节；SSE保留原始帧、独立usage和EOF。原生GenAI首帧前及帧间不插入网关SSE心跳，首帧前失败保留HTTP错误；其他协议保活与取消/结算仍由统一交付owner管理。
 - GenAI 的 x-goog-api-key 只用于网关 Client Key 鉴权，不发往上游；诊断导出在纯文本、JSON 对象、头部二元组及 name/value 对象中均须脱敏，不能只更新文本正则。
 - 管理固定账号探针可检查目录未收录型号；普通请求必须遵守账号目录和人工模型限制，两者不能共用绕过。
@@ -43,15 +44,18 @@
 - AGY 主动额度查询写回时，Store 在同一事务核对账号仍启用、凭据版本和有效代理 URL 与开始时相符。发生冲突时保留已有额度、套餐和目录。
 - 同次目录确认额度组完整成员后保存bucket_models；未知保持未知，不从缺失数据推测0。
 
-## xAI 旧会话兼容
+## xAI 原生会话与请求头
 
-- 旧版持久会话只有 account_id、session_id、transcript；新增 response_stored 缺失时按 false 读取，通过已有历史重放路径续接，不能假定上游保存了响应。显式 true/false 保留，非法类型仍拒绝。
-- 旧记录没有 instructions 不构成解析失败；此兼容只证明本地状态可读取，不代表被官方移除的工具转换、压缩或上游密文恢复仍可用。
-- 回归同时验证旧载荷解析、历史可重放及新字段的显式值。隔离解析测试不代替 HTTP/Provider 完整续接测试。
+- 原生 Responses 保留原始 SSE，仅提取生命周期、用量和计费事实；Chat 从原生 wire 转换。不维护中间正文状态，不改写客户端工具字段。
+- 持久会话仅保存 account_id 与 session_id；旧缓存的 transcript、instructions、response_stored 不参与解码、复制或历史拼装。原生 previous_response_id 仍按既有归属固定账号，失效时返回 previous_response_not_found，由客户端携带完整历史重发。
+- 下游业务头保持原始字节与同名多值。认证、账号身份、传输管理头及下游代理/CDN/浏览器/SDK 环境头在 Provider 出站时过滤；OpenAI 与 xAI 共用环境头分类，Codex 的 session_id 别名单独处理，不能在 API 入口全局删除。
+- Grok session、conversation group 按下游 Client Key 隔离；已知换号时清除旧 traceparent/tracestate/sentry-trace/baggage，其他业务头和正文不受影响。
+- 默认画像同步 Grok CLI 1.0.92，显式保存的画像仍生效。直连与账号代理使用相同 TLS/HTTP2 参数，出口和身份合同不变。
 
 ## OpenAI 在线设置与升级
 
-- openaiRequestSettings 保存国家策略、OAuth Guardian 开关、residency（默认 us）和 accountRoutingOverride。null 显式清空；请求和后台任务冻结当轮保存值，HTTP/WS/后台 OAuth 都应用。
+- openaiRequestSettings 的国家策略默认 default（发送 null）；迁移只把旧 follow_location 改为 default、旧 us 驻留改为 null，保留其他国家/驻留/路由和 Guardian 配置，并推进设置修订号。
+- openaiRequestSettings 保存国家策略、OAuth Guardian 开关、residency（默认 null）和 accountRoutingOverride。null 显式清空；请求和后台任务冻结当轮保存值，HTTP/WS/后台 OAuth 都应用。
 - openaiWebsocketPool 保存 enabled、maxAgeMs、fastPathBudgetMs、idleTimeoutMs、streamIdleTimeoutMs。流式 idle=0 使用传输默认；设置更新不重建共享池，连接寿命在创建时冻结。
 - 本地每账号有效并发只限制同时 opening；成功、失败、取消释放。存活 busy/idle/closing 不占 opening；不新增抢先回收不匹配 idle 的行为，物理出口容量继续生效。普通请求并发独立且不变。
 - 首次升级只导入一次旧 YAML；旧数据库寿命/流式超时覆盖优先。之后数据库为权威，Core 初始化必须在首个请求前发布池设置，不能等后台刷新才生效。

@@ -308,14 +308,20 @@ pub(super) fn map_continuation_failure(
     let is_missing_native_response = context.continuation_attempt() == ContinuationAttempt::Native
         && error.kind() == ProviderErrorKind::InvalidRequest
         && error.upstream_status() == Some(404)
-        && error
-            .upstream_code()
-            .is_some_and(|code| code.as_str() == RESPONSE_NOT_FOUND_CODE);
+        && error.upstream_code().is_some_and(|code| {
+            RESPONSE_NOT_FOUND_CODES
+                .iter()
+                .any(|known| code.as_str().trim().eq_ignore_ascii_case(known))
+        });
     if is_reasoning_decode_failure || is_missing_native_response {
         error
             .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
             .with_continuation_recovery_disposition(
-                ContinuationRecoveryDisposition::ProviderReplayAllowed,
+                ContinuationRecoveryDisposition::ClientReplayRequired,
+            )
+            .with_continuation_unavailable_reason("history_unavailable")
+            .with_client_visible_upstream_error(
+                ClientVisibleUpstreamError::previous_response_not_found(),
             )
             .with_replay_safe()
     } else {

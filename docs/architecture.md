@@ -111,7 +111,7 @@ flowchart LR
   `shared_opening_deadline_does_not_double_charge_account_capacity_wait` 单测，
   验证等待预算不重复扣除。
 
-Provider计价覆盖断言位于OpenAI/xAI私有`billing/calculate.rs::tests`，xAI画像错误断言位于`admin.rs::error_tests`；它们只增加精确owner例外，不允许生产路径挂载或公开测试API。Antigravity沿官方测试入口在测试crate中挂载私有模块，保持生产模块私有。
+Provider计价覆盖断言位于OpenAI/xAI私有`billing/calculate.rs::tests`，xAI画像错误断言位于`admin.rs::error_tests`；它们只增加精确owner例外，不允许生产路径挂载或公开测试API。xAI 字节头的真实 HTTP 回归仅在 `transport/inference.rs::tests`，对应精确 owner 替换已删除的旧会话重放测试，不公开请求头或端点修改 API。Antigravity沿官方测试入口在测试crate中挂载私有模块，保持生产模块私有。
 
 以上代码只在测试构建中编译。CI 同时执行库单测和 `tests/main.rs` 集成测试，
 不再只运行集成测试；其他位置继续遵守原有模块纪律。
@@ -236,10 +236,10 @@ Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 ca
 
 - OpenAI 是透明边界。Responses 请求保留未知字段和字段顺序；SSE、WebSocket、Images 与 standalone
   Search 的业务正文按原始字节转发。canonical facts 从同一数据旁路提取，只用于路由、观测和计费。
-- Responses 的业务扩展头保留原始多值字节；传输与反代请求头分类由 `gateway-protocol` 统一定义，
-  API 入站与 OpenAI Provider 编码共同使用。下游链路元数据和压缩协商不跨越该边界，
+- Responses 的业务扩展头保留原始多值字节；传输头与下游环境头分别由 `gateway-protocol/http` 分类。
+  API 仅应用传输边界；环境头由 OpenAI/xAI Provider 出站过滤，Codex 会话别名单独处理。下游链路元数据和压缩协商不跨越该边界，
   上游认证、请求画像与传输字段仍由 Provider 生成；响应方向的诊断头不受请求过滤规则影响。
-- xAI 原生 Responses 保留原始 wire，Chat 使用专用转换。上游结构化错误的 message/code/type 可以透出，账号指纹先脱敏；已删除旧工具改写、自动密文恢复及压缩补偿。
+- xAI 原生 Responses 保留原始 wire，只提取生命周期、用量和费用，首字直接观察语义增量；Chat 从原生事件转换。续接仅保存账号/session 元数据，失效要求客户端完整历史重发。上游结构化错误的 message/code/type 可以透出，账号指纹先脱敏；已删除旧工具改写、自动密文恢复及压缩补偿。
 - response ID 是不透明 UTF-8 bytes，不假设 UUID、固定长度或跨 Provider 可复用。
 - 请求画像以配置为启动基线；三平台的后台OAuth、刷新、目录、额度及资料操作读取全局画像，生成请求可由下游Key覆盖。同一轮操作冻结身份，版本检查只更新对应平台的运行时发布资料，不回写 `config.yaml`。
 - Antigravity 原生 GenAI 保留 wire，不插入网关 SSE 心跳；Chat 在选号后直转 GenAI。Responses/Messages 转换已退役，当前内置 OAuth 账号没有 Messages 执行目标。
@@ -341,7 +341,7 @@ Continuation 仍受原请求的 Client Key、账号范围、Provider 和发送/�
 
 - native continuation 固定创建它的 Provider 与账号；
 - OpenAI 按 native → replay owner → replay any 推进，并保留官方 `previous_response_id` 语义；
-- xAI 使用客户端提交的完整历史作为重放输入；
+- xAI 原生续接仅保存账号/session 元数据，失效返回 `previous_response_not_found`，由客户端提交完整历史重发；
 - scope 外账号、跨 Key 复用或不明确发送结果均 fail closed。
 
 会话绑定由 Store 保存带代次的账号事实，Provider 在取得租约后、发送前执行 CAS；冲突释放租约并重读。
