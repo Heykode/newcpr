@@ -7,22 +7,45 @@ use serde_json::value::RawValue;
 use super::unsent;
 use gateway_core::error::{ProviderError, ProviderErrorKind};
 
+mod mixed_tools;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BodyMode {
+    Generate,
+    NativeGemini,
+    Count,
+}
+
 pub(super) fn request_body(
     body: &[u8],
     instruction: Option<&RawValue>,
-    count: bool,
+    mode: BodyMode,
 ) -> Result<Box<RawValue>, ProviderError> {
     let rewrite = || {
         let raw: &RawValue = serde_json::from_slice(body)?;
+        let fields: Fields = serde_json::from_str(raw.get())?;
+        let mut mixed = match mode {
+            BodyMode::NativeGemini => mixed_tools::reconcile(&fields)?,
+            _ => None,
+        };
         let instruction = instruction
-            .map(|prompt| prepend_system_prompt(raw, prompt))
+            .map(|prompt| prepend_system_prompt(&fields, prompt))
             .transpose()?;
-        edit_object(
+        edit_fields(
             raw,
+            fields,
             |name, value| {
+                if let Some(mixed) = &mut mixed {
+                    if name == "tools" {
+                        return Ok(mixed.take_tools());
+                    }
+                    if mixed.only_functions && matches!(name, "toolConfig" | "tool_config") {
+                        return mixed_tools::edit_config(value);
+                    }
+                }
                 if (instruction.is_some()
                     && matches!(name, "systemInstruction" | "system_instruction"))
-                    || (count
+                    || (mode == BodyMode::Count
                         && matches!(
                             name,
                             "model"
@@ -70,10 +93,9 @@ pub(super) fn request_body(
 }
 
 fn prepend_system_prompt(
-    request: &RawValue,
+    Fields(fields): &Fields<'_>,
     prompt: &RawValue,
 ) -> Result<Box<RawValue>, serde_json::Error> {
-    let Fields(fields) = serde_json::from_str(request.get())?;
     let client = ["systemInstruction", "system_instruction"]
         .into_iter()
         .find_map(|key| {
@@ -116,11 +138,19 @@ enum Edit {
 
 fn edit_object(
     body: &RawValue,
+    edit: impl FnMut(&str, &RawValue) -> Result<Edit, serde_json::Error>,
+    append: Option<(&str, &RawValue)>,
+) -> Result<Box<RawValue>, serde_json::Error> {
+    edit_fields(body, serde_json::from_str(body.get())?, edit, append)
+}
+
+fn edit_fields(
+    body: &RawValue,
+    Fields(fields): Fields<'_>,
     mut edit: impl FnMut(&str, &RawValue) -> Result<Edit, serde_json::Error>,
     append: Option<(&str, &RawValue)>,
 ) -> Result<Box<RawValue>, serde_json::Error> {
     let json = body.get();
-    let Fields(fields) = serde_json::from_str(json)?;
     let mut output = String::with_capacity(json.len());
     output.push('{');
     let mut cursor = 1;
