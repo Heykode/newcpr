@@ -550,6 +550,7 @@ async fn verify_live_call_identity() {
                 .with_openai_request_settings(
                     gateway_core::settings::OpenAiRequestSettings {
                         residency: Some("us".to_owned()),
+                        account_routing_override: None,
                         ..Default::default()
                     },
                 ),

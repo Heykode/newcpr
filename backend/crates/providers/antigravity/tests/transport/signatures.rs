@@ -130,6 +130,49 @@ async fn sent(server: &MockServer) -> Value {
 }
 
 #[tokio::test]
+async fn native_signature_cleanup_and_gemini_tool_schema_repairs_coexist() {
+    let (server, client) = fixture("{}").await;
+    let body = json!({
+        "contents":[{"role":"model","parts":[
+            {"thought":true,"text":"foreign reasoning","thoughtSignature":claude_signature()},
+            {"functionCall":{"name":"save","args":{"properties":{},"items":{}}}}
+        ]}],
+        "tools":[
+            {"functionDeclarations":[{"name":"save","parameters":{"properties":{"entries":{"items":{"type":"STRING"}}}}}]},
+            {"googleSearch":{}}
+        ],
+        "toolConfig":{"includeServerSideToolInvocations":true,"functionCallingConfig":{"mode":"ANY"}}
+    });
+    // main 已对齐 CLI 的跨家族历史处理：为首个缺签名工具调用补占位签名。
+    let mut expected_call = body["contents"][0]["parts"][1].clone();
+    expected_call["thoughtSignature"] = json!("skip_thought_signature_validator");
+    for stream in [false, true] {
+        client
+            .generate(
+                "project",
+                "gemini-4-hydrogen-medium",
+                "token",
+                body.to_string().as_bytes(),
+                stream.into(),
+                &[],
+            )
+            .await
+            .unwrap();
+        let request = sent(&server).await;
+        assert_eq!(request["contents"][0]["parts"], json!([expected_call]));
+        assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            request["tools"][0]["functionDeclarations"][0]["parameters"],
+            json!({"type":"OBJECT","properties":{"entries":{"type":"ARRAY","items":{"type":"STRING"}}}})
+        );
+        assert_eq!(
+            request["toolConfig"],
+            json!({"functionCallingConfig":{"mode":"ANY"}})
+        );
+    }
+}
+
+#[tokio::test]
 async fn native_signature_round_trip_preserves_own_thoughts_and_removes_foreign_thoughts() {
     // 官方 CLI Gateway 把 Claude 思考文本和末尾签名重排到同一 model 轮次的不同 part
     for (source, other, original) in [

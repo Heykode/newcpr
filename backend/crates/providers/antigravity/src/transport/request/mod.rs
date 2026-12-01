@@ -10,6 +10,7 @@ use super::{
 use gateway_core::error::{ProviderError, ProviderErrorKind};
 
 mod mixed_tools;
+mod schema;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BodyMode {
@@ -31,6 +32,16 @@ pub(super) fn request_body(
             BodyMode::NativeGemini => mixed_tools::reconcile(&fields)?,
             _ => None,
         };
+        let mut tools = mixed.as_mut().and_then(mixed_tools::MixedTools::take_tools);
+        if mode == BodyMode::NativeGemini {
+            let mut lists = fields.0.iter().filter(|(name, _)| name == "tools");
+            if let Some((_, original)) = lists.next()
+                && lists.next().is_none()
+                && let Some(repaired) = schema::repair(tools.as_deref().unwrap_or(original))?
+            {
+                tools = Some(repaired);
+            }
+        }
         let instruction = instruction
             .map(|prompt| prepend_system_prompt(&fields, prompt))
             .transpose()?;
@@ -41,13 +52,16 @@ pub(super) fn request_body(
                 if name == "contents" {
                     return super::signatures::prepare_contents(value, model);
                 }
-                if let Some(mixed) = &mut mixed {
-                    if name == "tools" {
-                        return Ok(mixed.take_tools());
-                    }
-                    if mixed.only_functions && matches!(name, "toolConfig" | "tool_config") {
-                        return mixed_tools::edit_config(value);
-                    }
+                if name == "tools"
+                    && let Some(tools) = tools.take()
+                {
+                    return Ok(Edit::Replace(tools));
+                }
+                if let Some(mixed) = &mixed
+                    && mixed.only_functions
+                    && matches!(name, "toolConfig" | "tool_config")
+                {
+                    return mixed_tools::edit_config(value);
                 }
                 if (instruction.is_some()
                     && matches!(name, "systemInstruction" | "system_instruction"))
