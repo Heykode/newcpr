@@ -1,6 +1,7 @@
 //! 系统指令合成、身份字段局部修改与其余 JSON 原始字节保留
 
 mod mixed_tools;
+mod schema;
 
 use crate::{profile, transport::CloudCodeClient};
 use serde_json::json;
