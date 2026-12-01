@@ -2,6 +2,80 @@
 
 use super::*;
 
+#[tokio::test]
+async fn downstream_client_markers_preserve_instruction_content_with_empty_country() {
+    let original = "You are Grok released by xAI.\nKeep tool names and examples.";
+    for content in [
+        json!(original),
+        json!([
+            {"type": "input_text", "text": original, "future": "keep"},
+            {"type": "input_text", "text": "Keep the second block."}
+        ]),
+    ] {
+        let body = json!({
+            "model": "gpt-5.4", "store": false, "stream": true,
+            "instructions": original,
+            "input": [
+                {"type": "message", "role": "developer", "content": content},
+                {"type": "message", "role": "user", "content": original}
+            ],
+            "tools": [{"type": "function", "name": "echo", "description": original}]
+        });
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                format!(
+                    "event: response.created\ndata: {}\n\n{CAPTURE_COMPLETED_SSE}",
+                    json!({"type":"response.created","response":{"id":"resp_scope_capture","model":"gpt-5.4","status":"in_progress","output":[]}})
+                ),
+                "text/event-stream",
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let mut stream = provider_with_base_url(&store, server.uri())
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(request(
+                        body.clone(),
+                        Map::from_iter([
+                            ("use_websocket".to_owned(), json!(false)),
+                            (
+                                "opaque_request_headers".to_owned(),
+                                json!([["X-Grok-Model-Override", STANDARD.encode(b"test")]]),
+                            ),
+                        ]),
+                    )),
+                ),
+                context("req_client_body", CancellationToken::new()),
+            )
+            .await
+            .expect("request preparation");
+        let mut completed = 0;
+        while let Some(event) = stream.next().await {
+            completed += usize::from(
+                event
+                    .expect("successful upstream completion")
+                    .wire_event()
+                    .is_some_and(|wire| wire.data()["type"] == "response.completed"),
+            );
+        }
+        assert_eq!(completed, 1);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "client markers must not cause a retry");
+        let mut sent = captured_request_body(&requests[0]);
+        // 账号绑定的身份元数据由独立合同验证；此处对比完整业务正文。
+        sent.as_object_mut().unwrap().remove("client_metadata");
+        let mut expected = body;
+        expected["request_country"] = Value::Null;
+        assert_eq!(sent, expected);
+    }
+}
+
 fn compaction_body() -> Value {
     json!({
         "model": "gpt-5.4", "stream": true, "store": false,
@@ -184,6 +258,109 @@ async fn compaction_preserves_websocket_requirements_and_explicit_preference() {
         })
         .await
         .expect("WS request completes");
+    }
+}
+
+#[tokio::test]
+async fn http_routing_settings_override_and_clear_stale_request_profile() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "event: response.created\ndata: {}\n\n{CAPTURE_COMPLETED_SSE}",
+                json!({"type":"response.created","response":{"id":"resp_scope_capture","model":"gpt-5.4","status":"in_progress","output":[]}})
+            ),
+            "text/event-stream",
+        ))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let profile = provider.resolve_request_profile().unwrap().unwrap();
+    let mut stale_profile = CodexWireProfileState::from_request_snapshot(&profile)
+        .unwrap()
+        .snapshot();
+    stale_profile.residency = Some("stale-region".to_owned());
+    stale_profile.account_routing_override = Some("stale-route".to_owned());
+    let stale_profile = CodexWireProfileState::new(stale_profile)
+        .request_snapshot()
+        .unwrap();
+    let decoded_profile = CodexWireProfileState::from_request_snapshot(&stale_profile)
+        .unwrap()
+        .snapshot();
+    assert_eq!(decoded_profile.residency.as_deref(), Some("stale-region"));
+    assert_eq!(
+        decoded_profile.account_routing_override.as_deref(),
+        Some("stale-route")
+    );
+    for (index, settings) in [
+        gateway_core::settings::OpenAiRequestSettings {
+            residency: Some("us".into()),
+            account_routing_override: Some("us_cr".into()),
+            ..Default::default()
+        },
+        gateway_core::settings::OpenAiRequestSettings::default(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let context = AttemptContext::new(
+            RequestAttemptContext::new(
+                ModelRequestId::new(format!("req_http_routing_{index}")).unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            )
+            .with_openai_request_settings(settings)
+            .with_request_profile(Some(Arc::new(stale_profile.clone()))),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(30),
+            account_policy(),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(contract_account_scope()),
+            None,
+            CancellationToken::new(),
+        );
+        let mut stream = provider
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(request(
+                        compaction_body(),
+                        Map::from_iter([("use_websocket".into(), json!(false))]),
+                    )),
+                ),
+                context,
+            )
+            .await
+            .unwrap();
+        let mut completed = 0;
+        while let Some(event) = stream.next().await {
+            completed += usize::from(
+                event
+                    .unwrap()
+                    .wire_event()
+                    .is_some_and(|wire| wire.data()["type"] == "response.completed"),
+            );
+        }
+        assert_eq!(completed, 1);
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].headers["x-openai-internal-codex-residency"],
+        "us"
+    );
+    assert_eq!(
+        requests[0].headers["x-openai-account-routing-override"],
+        "us_cr"
+    );
+    for header in [
+        "x-openai-internal-codex-residency",
+        "x-openai-account-routing-override",
+    ] {
+        assert!(!requests[1].headers.contains_key(header));
     }
 }
 
