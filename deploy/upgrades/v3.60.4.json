@@ -1,0 +1,10 @@
+{
+  "from_version": "3.60.2",
+  "to_version": "3.60.4",
+  "from_migrations_tree": "a741e674eed63d7dd81bf3430451cabfc7c48884",
+  "to_migrations_tree": "b63fa6f4d8323aaa1019124f475d12e4202cf559",
+  "added": [
+    "0112_openai_request_defaults.sql"
+  ],
+  "recovery": "manual"
+}
