@@ -47,9 +47,11 @@ the host clock.
 
 ## Migrations
 
-<!-- How to create and run migrations -->
-
-(To be filled by the team)
+Runtime snapshot tests must read or increment the configuration revision created by
+the current migration chain. Do not reset it to a fixed small number: a later
+migration may advance `settings_revision`, and `runtime_settings_edit_revision_ck`
+requires `1 <= settings_revision <= config_revision`. Assert the exact published
+revision and its next increment without weakening that database constraint.
 
 ---
 

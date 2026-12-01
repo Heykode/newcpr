@@ -1,14 +1,127 @@
+//! 根据 Grok 会话与客户端画像生成区分敏感值的上游请求头
+
 use std::fmt;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::engine::ModelRequestId;
+use gateway_core::operation::GenerateRequest;
 use gateway_core::routing::UpstreamModelId;
+use gateway_protocol::http::{
+    is_downstream_environment_request_header, is_transport_managed_request_header,
+};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{SecretValue, XaiWireProfileState};
 
 use super::SelectedGrokSession;
 
-/// 进程级 Grok Build 客户端身份；请求级身份在构造 headers 时单独生成。
+/// 原生推理请求的头部字节；调试输出不包含头值。
+#[derive(Clone)]
+pub struct GrokRequestHeader {
+    name: String,
+    value: bytes::Bytes,
+}
+
+impl GrokRequestHeader {
+    pub(crate) fn new(name: impl Into<String>, value: bytes::Bytes) -> Self {
+        Self {
+            name: name.into(),
+            value,
+        }
+    }
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn value(&self) -> &bytes::Bytes {
+        &self.value
+    }
+}
+
+impl fmt::Debug for GrokRequestHeader {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("GrokRequestHeader")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+pub(crate) fn request_headers(request: &GenerateRequest) -> Vec<GrokRequestHeader> {
+    request
+        .protocol_payload()
+        .context()
+        .get("opaque_request_headers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let pair = entry.as_array().filter(|pair| pair.len() == 2)?;
+            let name = pair[0].as_str()?;
+            let value = STANDARD.decode(pair[1].as_str()?).ok()?;
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()).ok()?;
+            reqwest::header::HeaderValue::from_bytes(&value).ok()?;
+            Some(GrokRequestHeader::new(name, value.into()))
+        })
+        .collect()
+}
+
+/// 过滤下游环境与账号身份，普通业务扩展头保留原始多值字节
+pub(crate) fn managed_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    is_transport_managed_request_header(&name)
+        || is_downstream_environment_request_header(&name)
+        // Grok 的认证、账号和画像由所选 OAuth 会话生成，业务扩展与正文不在此处理
+        || matches!(
+            name.as_str(),
+            "authorization"
+                | "cookie"
+                | "cookie2"
+                | "x-api-key"
+                | "x-goog-api-key"
+                | "content-type"
+                | "accept"
+                | "user-agent"
+                | "originator"
+                | "version"
+                | "chatgpt-account-id"
+                | "chatgpt-project-id"
+                | "openai-organization"
+                | "openai-project"
+                | "x-openai-actor-authorization"
+                | "x-codex-installation-id"
+                | "x-oai-attestation"
+                | "x-oai-is"
+                | "x-oai-is-update"
+                | "x-xai-token-auth"
+                | "x-authenticateresponse"
+                | "x-grok-user-id"
+                | "x-userid"
+                | "x-email"
+                | "x-grok-client-version"
+                | "x-grok-client-mode"
+                | "x-grok-client-identifier"
+                | "x-grok-agent-id"
+                | "x-grok-conv-id"
+                | "x-grok-session-id"
+                | "x-grok-conv-group-id"
+                | "x-grok-req-id"
+                | "x-grok-model-override"
+                | "x-grok-experiments"
+                | "idempotency-key"
+        )
+}
+
+pub(crate) fn tracing_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "traceparent" | "tracestate" | "sentry-trace" | "baggage"
+    )
+}
+
+/// 进程级 Grok Build 客户端身份；请求级身份在构造 headers 时单独生成
 #[derive(Clone)]
 pub struct GrokClientIdentity(SecretValue);
 
@@ -35,17 +148,17 @@ impl fmt::Debug for GrokClientIdentity {
     }
 }
 
-/// 官方 Grok 请求头的公开或敏感取值。
+/// 官方 Grok 请求头的公开或敏感取值
 #[derive(Clone)]
 pub enum GrokHeaderValue {
-    /// 非敏感的协议元数据。
+    /// 非敏感的协议元数据
     Public(String),
-    /// 必须脱敏的 OAuth、身份或会话值。
+    /// 必须脱敏的 OAuth、身份或会话值
     Sensitive(SecretValue),
 }
 
 impl GrokHeaderValue {
-    /// 仅在注入的 HTTP transport 边界处暴露取值。
+    /// 仅在注入的 HTTP transport 边界处暴露取值
     #[must_use]
     pub fn expose(&self) -> &str {
         match self {
@@ -64,36 +177,36 @@ impl fmt::Debug for GrokHeaderValue {
     }
 }
 
-/// 一个官方 Grok CLI 代理请求头。
+/// 一个官方 Grok CLI 代理请求头
 #[derive(Debug, Clone)]
 pub struct GrokHeader {
-    name: &'static str,
+    name: String,
     value: GrokHeaderValue,
 }
 
 impl GrokHeader {
-    /// 返回静态 header 名。
+    /// 返回 header 名
     #[must_use]
-    pub const fn name(&self) -> &'static str {
-        self.name
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    /// 返回类型化的 header 值。
+    /// 返回类型化的 header 值
     #[must_use]
     pub const fn value(&self) -> &GrokHeaderValue {
         &self.value
     }
 
-    pub(crate) fn public(name: &'static str, value: impl Into<String>) -> Self {
+    pub(crate) fn public(name: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
-            name,
+            name: name.into(),
             value: GrokHeaderValue::Public(value.into()),
         }
     }
 
-    pub(crate) fn sensitive(name: &'static str, value: SecretValue) -> Self {
+    pub(crate) fn sensitive(name: impl Into<String>, value: SecretValue) -> Self {
         Self {
-            name,
+            name: name.into(),
             value: GrokHeaderValue::Sensitive(value),
         }
     }
@@ -105,7 +218,7 @@ pub fn build_grok_headers(
     client_identity: &GrokClientIdentity,
     request_id: &ModelRequestId,
     upstream_session_id: Option<&str>,
-    turn_index: Option<&str>,
+    conversation_group_id: Option<&str>,
     model: &UpstreamModelId,
 ) -> Vec<GrokHeader> {
     let upstream_request_id = Uuid::new_v4().hyphenated().to_string();
@@ -145,9 +258,12 @@ pub fn build_grok_headers(
             "x-grok-session-id",
             SecretValue::new(upstream_session_id.to_owned()),
         ));
-        if let Some(turn_index) = turn_index {
-            headers.push(GrokHeader::public("x-grok-turn-idx", turn_index));
-        }
+    }
+    if let Some(group) = conversation_group_id {
+        headers.push(GrokHeader::sensitive(
+            "x-grok-conv-group-id",
+            SecretValue::new(group),
+        ));
     }
     headers
 }

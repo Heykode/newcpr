@@ -13,13 +13,13 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use super::GrokQuotaFailureKind;
-use super::{GrokHeader, GrokSessionBinding};
+use super::{GrokHeader, GrokRequestHeader, GrokSessionBinding};
 
 /// 交给注入的 HTTP SSE transport 的自持有请求。
 pub struct GrokInferenceRequest {
     trace: gateway_core::diagnostics::TraceContext,
     endpoint: Url,
-    headers: Vec<GrokHeader>,
+    headers: Vec<GrokRequestHeader>,
     body: Zeroizing<Vec<u8>>,
     binding: GrokSessionBinding,
 }
@@ -34,7 +34,15 @@ impl GrokInferenceRequest {
         Self {
             trace: gateway_core::diagnostics::TraceContext::default(),
             endpoint,
-            headers,
+            headers: headers
+                .into_iter()
+                .map(|header| {
+                    GrokRequestHeader::new(
+                        header.name(),
+                        bytes::Bytes::copy_from_slice(header.value().expose().as_bytes()),
+                    )
+                })
+                .collect(),
             body: Zeroizing::new(body),
             binding,
         }
@@ -43,6 +51,29 @@ impl GrokInferenceRequest {
     #[must_use]
     pub fn with_trace(mut self, trace: gateway_core::diagnostics::TraceContext) -> Self {
         self.trace = trace;
+        self
+    }
+
+    pub(crate) fn with_request_headers(
+        mut self,
+        incoming: Vec<GrokRequestHeader>,
+        account_switch: bool,
+    ) -> Self {
+        let mut replaced = std::collections::HashSet::new();
+        for header in incoming
+            .into_iter()
+            .filter(|header| !super::headers::managed_header(header.name()))
+        {
+            if replaced.insert(header.name().to_ascii_lowercase()) {
+                self.headers
+                    .retain(|existing| !existing.name().eq_ignore_ascii_case(header.name()));
+            }
+            self.headers.push(header);
+        }
+        if account_switch {
+            self.headers
+                .retain(|header| !super::headers::tracing_header(header.name()));
+        }
         self
     }
 
@@ -58,7 +89,7 @@ impl GrokInferenceRequest {
 
     /// 返回类型化 header；适配层不得记录敏感值。
     #[must_use]
-    pub fn headers(&self) -> &[GrokHeader] {
+    pub fn headers(&self) -> &[GrokRequestHeader] {
         &self.headers
     }
 
@@ -644,4 +675,98 @@ pub type GrokInferenceTransportFuture<'a> = Pin<
 pub trait GrokInferenceTransport: Send + Sync {
     /// 发起一次官方 CLI 代理请求。
     fn execute(&self, request: GrokInferenceRequest) -> GrokInferenceTransportFuture<'_>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::{
+        GrokEndpointPolicy, GrokReqwestTransportBuildError, ReqwestGrokInferenceTransport,
+    };
+    use futures::StreamExt;
+    use std::sync::Arc;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[derive(Debug)]
+    struct FixturePolicy(Url);
+
+    impl GrokEndpointPolicy for FixturePolicy {
+        fn build_oauth_client(
+            &self,
+            timeout: Option<Duration>,
+        ) -> Result<reqwest::Client, GrokReqwestTransportBuildError> {
+            self.build_inference_client(timeout)
+        }
+        fn build_inference_client(
+            &self,
+            _timeout: Option<Duration>,
+        ) -> Result<reqwest::Client, GrokReqwestTransportBuildError> {
+            Ok(reqwest::Client::builder().no_proxy().build().unwrap())
+        }
+        fn validate_inference(&self, url: &Url) -> bool {
+            url == &self.0
+        }
+        fn validate_oauth(&self, _: &Url) -> bool {
+            false
+        }
+        fn validate_model_catalog(&self, _: &Url) -> bool {
+            false
+        }
+        fn route_billing(&self, _: &Url) -> Option<Url> {
+            None
+        }
+        fn validate_jwks(&self, _: &Url) -> bool {
+            false
+        }
+        fn validate_userinfo(&self, _: &Url) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn actual_transport_preserves_multiple_business_header_values_and_bytes() {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::path("/v1/responses"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw("data: [DONE]\n\n", "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let endpoint = Url::parse(&format!("{}/v1/responses", server.uri())).unwrap();
+        let transport =
+            ReqwestGrokInferenceTransport::new(Arc::new(FixturePolicy(endpoint.clone()))).unwrap();
+        let request = GrokInferenceRequest::new(
+            endpoint,
+            Vec::new(),
+            br#"{"stream":true}"#.to_vec(),
+            GrokSessionBinding::new("fixture").unwrap(),
+        )
+        .with_request_headers(
+            vec![
+                GrokRequestHeader::new("x-business", bytes::Bytes::from_static(b"first")),
+                GrokRequestHeader::new("X-Business", bytes::Bytes::from_static(b"\x80second")),
+                GrokRequestHeader::new("x-forwarded-for", bytes::Bytes::from_static(b"192.0.2.1")),
+            ],
+            false,
+        );
+        transport
+            .execute(request)
+            .await
+            .unwrap()
+            .into_body()
+            .collect::<Vec<_>>()
+            .await;
+        let requests = server.received_requests().await.unwrap();
+        let headers = &requests[0].headers;
+        assert_eq!(
+            headers
+                .get_all("x-business")
+                .iter()
+                .map(|v| v.as_bytes())
+                .collect::<Vec<_>>(),
+            vec![b"first".as_slice(), b"\x80second".as_slice()]
+        );
+        assert!(!headers.contains_key("x-forwarded-for"));
+    }
 }

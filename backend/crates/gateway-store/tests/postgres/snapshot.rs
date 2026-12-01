@@ -70,10 +70,11 @@ async fn runtime_snapshot_projects_live_account_concurrency_including_disabled_a
     let Some(database) = TestDatabase::create("snapshot_capacity").await else {
         return;
     };
-    sqlx::query(
-        "update runtime_settings set config_revision = 2, max_concurrent_per_account = 5 where id = 1",
+    let first_revision = sqlx::query_scalar::<_, i64>(
+        "update runtime_settings set config_revision = config_revision + 1,
+           max_concurrent_per_account = 5 where id = 1 returning config_revision",
     )
-    .execute(&database.pool)
+    .fetch_one(&database.pool)
     .await
     .expect("set snapshot default");
     for (id, enabled, limit) in [
@@ -126,7 +127,10 @@ async fn runtime_snapshot_projects_live_account_concurrency_including_disabled_a
         .await
         .expect("compile real store facts")
         .account_concurrency();
-    assert_eq!(first.revision().get(), 2);
+    assert_eq!(
+        first.revision().get(),
+        u64::try_from(first_revision).expect("positive configuration revision")
+    );
     assert_eq!(first.limit_for("acct_inherited"), NonZeroU32::new(5));
     assert_eq!(first.limit_for("acct_disabled"), NonZeroU32::new(3));
     assert_eq!(first.limit_for("acct_maximum"), NonZeroU32::new(u32::MAX));
@@ -134,7 +138,8 @@ async fn runtime_snapshot_projects_live_account_concurrency_including_disabled_a
 
     let mut transaction = database.pool.begin().await.expect("begin capacity update");
     sqlx::query(
-        "update runtime_settings set config_revision = 3, max_concurrent_per_account = 1 where id = 1",
+        "update runtime_settings set config_revision = config_revision + 1,
+           max_concurrent_per_account = 1 where id = 1",
     )
     .execute(&mut *transaction)
     .await
@@ -154,7 +159,7 @@ async fn runtime_snapshot_projects_live_account_concurrency_including_disabled_a
         .await
         .expect("compile updated store facts")
         .account_concurrency();
-    assert_eq!(updated.revision().get(), 3);
+    assert_eq!(updated.revision().get(), first.revision().get() + 1);
     assert_eq!(updated.limit_for("acct_inherited"), NonZeroU32::new(1));
     assert_eq!(updated.limit_for("acct_disabled"), NonZeroU32::new(1));
     assert_eq!(updated.limit_for("acct_maximum"), None);

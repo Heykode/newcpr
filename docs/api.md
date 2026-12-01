@@ -298,8 +298,9 @@ OpenAI 路径保留客户端 Responses wire 语义：请求 body 的未知字段
 只在原始字节之外完成账号选择、鉴权头替换和端点路由，成功与失败响应正文同样保持原始字节。
 `/v1/alpha/search` 使用相同的 OpenAI Provider 原生端点边界：body（包括 `model`）不解析、不映射，
 `x-codex-turn-metadata` 在移除客户端账号身份并按当前 lease 重写 installation ID 后转发；上游账号
-Authorization、Cookie、account ID、originator 和 User-Agent 均由代理安全重建。xAI 是 Grok wire 与
-Responses wire 之间的协议转换层，转换只在 xAI Provider 内完成。
+Authorization、Cookie、account ID、originator 和 User-Agent 均由代理安全重建。xAI 原生 Responses 保留原始 SSE，仅旁路提取生命周期、用量和计费；Chat 在 xAI Provider 内从原生事件转换。原生续接失效返回 `previous_response_not_found`，由客户端提交完整历史重发；网关会话只保留账号和 session 元数据，不拼装正文。
+
+原生 OpenAI/xAI 出站会过滤下游代理、CDN、浏览器和 SDK 环境头，保留普通业务头及多值字节。Grok 会话和分组按下游 Client Key 隔离，已知换号清除旧追踪头。
 上游结构化错误的 message/code/type 会透传给客户端，其中内嵌的账号指纹 UUID 已脱敏。模型映射是
 全局精确映射，未命中时模型名原样交给候选 Provider；分组只限定账号集合，不参与模型改名。
 
@@ -1132,6 +1133,8 @@ GenAI 列表和详情经 `ExecutionService::client_model_catalog` 读取当前 K
 旧版持久目录仍可读取；刷新成功前无法补回曾被旧解析器丢弃的扩展字段和生图声明。旧 `agentModelOrder` 不替代新上游声明，刷新前按具体型号发现，刷新后按新目录排序。
 基础模型组的非流式独立搜索可以不指定思考档位：仅限 `generateContent`、唯一工具为 `googleSearch` 或 `google_search` 对象，且未提供 `thinkingConfig`。目录须声明搜索目标，同一账号及分组必须同时允许至少一个具体成员型号和搜索目标；不能拼接不同账号的权限。显式完整型号仍按该型号普通生成，混合工具、流式或显式无效档位不适用此例外。
 AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。原生 GenAI 生成和计数仍前置画像系统提示词；普通 Chat 转换只发送调用方系统指令及其改写结果，独立搜索保留专用提示词。客户端全局/项目规则、工具说明和元数据继续保留。
+Claude 原生生成仅在相邻 model/user 轮次的工具名各自唯一时补齐缺失 ID；一侧有 ID 则沿用，两侧均无 ID 则生成稳定且避碰撞的配对。歧义、冲突和畸形不猜测配对；Gemini、Chat、独立搜索和计数不进入补齐。
+生成请求根据已知原生封套识别 Claude/Gemini 签名来源，只清理已识别的异家族思考历史；同家族、未知格式和计数保持原样。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用 `skip_thought_signature_validator`。原生响应签名不改写；格式识别不证明签名真伪或跨账号可用，未知旧历史仍可能需要客户端新建会话。
 原生 GenAI SSE 不插入网关心跳，首帧前失败保留 HTTP 错误。搜索按目标原生工具和目录权限执行，不再提供旧 Responses web_search 独立转换入口。
 账号页展示 Google AI 点数及自动使用开关；默认不开启。套餐显示优先 Google 订阅描述，原始套餐 ID 继续用于策略；新用量/错误历史保存当时显示名，旧记录静态回退。
 
@@ -1199,11 +1202,11 @@ requestTuning
 缺少版本号的旧页面或脚本需要重新读取设置并携带该字段，不能以服务端当前值代填绕过保护。
 
 全量保存必须包含 `openaiRequestSettings` 与 `openaiWebsocketPool`；旧页面须刷新。
-请求组包含 requestCountry、oauthGuardianReviewModel、residency（默认 us）与 accountRoutingOverride（默认 null）。两种头覆盖接受 null 显式清空，新请求和后台操作读取保存值。
+请求组包含 requestCountry、oauthGuardianReviewModel、residency（默认 null）与 accountRoutingOverride（默认 null）。两种头覆盖接受 null 显式清空，新请求和后台操作读取保存值。
 连接池组包含 enabled、maxAgeMs（默认 3300000）、fastPathBudgetMs（默认 800，1..15000）、idleTimeoutMs（默认 300000，非零）、streamIdleTimeoutMs（默认 300000，0 表示传输默认）。已创建连接保留创建时寿命；在线修改不重建共享池。每账号有效并发只限制同时建连，成功/失败/取消释放，普通请求并发独立不变。
 旧 YAML 及旧数据库 tuning 在首次启动一次导入，之后数据库权威。enabled=false 保留，不提供全局 maxConnecting 覆盖账号上限。
 Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号优先使用 `codex-auto-review`，不覆盖显式模型映射或已确认的续接模型。
-国家策略为 `{"mode":"follow_location"}`（默认，代理位置优先于已启用全局位置，无位置发送 null）、`{"mode":"default"}`（发送 null）、`{"mode":"passthrough"}`（保留原字段）或 `{"mode":"custom","country":"JP"}`（两个大写 ASCII 字母）。策略仅用于 Codex OAuth 账号，在实际选号后应用于原生 HTTP/WS 正文的顶层 `request_country`。透传保留客户端显式 null 或字段缺失，不改写 `client_metadata` 中的同名字段。时区和搜索位置覆盖独立处理；本地没有上游 API Key 账号运行路径。
+国家策略为 `{"mode":"default"}`（默认，发送 null）、`{"mode":"follow_location"}`（代理位置优先于已启用全局位置，无位置发送 null）、`{"mode":"passthrough"}`（保留原字段）或 `{"mode":"custom","country":"JP"}`（两个大写 ASCII 字母）。策略仅用于 Codex OAuth 账号，在实际选号后应用于原生 HTTP/WS 正文的顶层 `request_country`。透传保留客户端显式 null 或字段缺失，不改写 `client_metadata` 中的同名字段。时区和搜索位置覆盖独立处理；本地没有上游 API Key 账号运行路径。
 本地自动重置卡 `AutoResetConfig.onLowWeeklyQuota` 与全局 UA `/api/admin/settings/openai-user-agent` 仍使用各自接口，不复制官方完整 settings 结构。
 
 `rotationStrategy` 可取 `smart`、`quota_reset_priority`、`round_robin`、`sticky`。

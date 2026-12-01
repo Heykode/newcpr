@@ -1,6 +1,5 @@
 //! Grok Build CLI Responses provider 边界。
 
-pub(crate) mod canonical;
 pub(crate) mod catalog;
 pub(crate) mod config;
 pub(crate) mod headers;
@@ -8,11 +7,9 @@ mod inference;
 pub(crate) mod network;
 pub(crate) mod profile;
 mod request;
+pub(crate) mod response;
 mod session;
 
-pub use canonical::{
-    GrokCanonicalDecoder, grok_billing_breakdown, grok_billing_breakdown_with_tier,
-};
 pub use catalog::{
     GROK_BILLING_URL, GROK_MODEL_CATALOG_URL, GrokBillingClient, GrokBillingError,
     GrokBillingRequest, GrokBillingSnapshot, GrokBillingTransport, GrokBillingTransportError,
@@ -29,7 +26,9 @@ pub use config::{
     GROK_CLI_BASE_URL, GROK_RESPONSES_URL, GrokProviderConfigError, GrokProviderTransport,
     XAI_PROVIDER_NAME,
 };
-pub use headers::{GrokClientIdentity, GrokHeader, GrokHeaderValue, build_grok_headers};
+pub use headers::{
+    GrokClientIdentity, GrokHeader, GrokHeaderValue, GrokRequestHeader, build_grok_headers,
+};
 pub use inference::{
     GrokInferenceChunkStream, GrokInferenceClientCacheStatus, GrokInferenceDnsObservation,
     GrokInferenceDnsSource, GrokInferenceRequest, GrokInferenceResponse, GrokInferenceTransport,
@@ -43,6 +42,7 @@ pub use network::{
 };
 pub use profile::XaiWireProfileState;
 pub use request::{GrokRequestEncodeError, GrokResponsesRequest};
+pub use response::{GrokResponseDecoder, grok_billing_breakdown, grok_billing_breakdown_with_tier};
 pub use session::{
     GrokCredentialFailure, GrokCredentialFeedbackFuture, GrokSessionAffinityKey,
     GrokSessionBinding, GrokSessionDataError, GrokSessionLeaseGuard, GrokSessionSelection,

@@ -70,7 +70,7 @@ New API 转换后的原生 Gemini 请求经过同一入口。已选型号必须�
   localhost IPv6 解析并重新编译当前源码后，OpenAI 1373 项全部通过，
   Antigravity 128 项复测也全部通过；未修改 OpenAI 生产代码或测试。
 - Live 失败的旧测试产物所链接的 `gateway-core` 默认 residency 实测为 `None`，
-  当前源码重新编译的依赖为 `Some("us")`。同一测试容器中，旧产物失败、新产物通过；
+  合入 v3.60.3 前的修复分支源码重新编译的依赖为 `Some("us")`。同一测试容器中，旧产物失败、新产物通过；
   验证副本的全部 Rust 文件与已提交源码哈希一致。先前的基线测试复用了不一致的
   依赖产物，因此不能将其失败归因于当前业务实现或本次 Gemini 修复。
   现存证据未确定旧依赖何时进入共享构建目录。
@@ -82,5 +82,17 @@ New API 转换后的原生 Gemini 请求经过同一入口。已选型号必须�
   重新参与编译；`cargo fmt --all -- --check` 和全部 7 项 `provider::live::`
   回归通过，包括此前失败的冻结画像与动态凭据/代理测试。此结果是模拟传输回归，
   不等于真实语音服务验收。
+
+### 与 v3.60.3 的合并边界
+
+发布前同步 main `26d9c7eef02d35ddc2777c25b202e0ca845c3b27`。该版本已将
+OpenAI 默认 residency 改为 `None`，并在 Live 夹具中显式设置 `us`；保留新版默认值，
+本分支另将夹具的账号路由覆盖显式固定为 `None`，不修改生产设置。
+
+Antigravity 请求编辑复用 main 提取的 `transport/json.rs`，保留其 `contents` 签名处理、
+Claude 工具 ID 补齐及本次工具类型补齐。新增
+`native_signature_cleanup_and_gemini_tool_schema_repairs_coexist`，通过实际 HTTP 出站
+验证流式和非流式请求中跨家族思考清理、首个工具调用占位签名、混合搜索移除、
+缺失类型补齐和历史工具实参保留能够共存。
 
 临时真实请求探针不属于交付源码；生产部署验收须单独执行。

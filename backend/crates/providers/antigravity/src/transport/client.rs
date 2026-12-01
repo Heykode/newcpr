@@ -244,7 +244,15 @@ impl CloudCodeClient {
         } else {
             BodyMode::Generate
         };
-        let request = super::request::request_body(body, instruction, body_mode)?;
+        let request = super::request::request_body(body, instruction, body_mode, Some(model))?;
+        let request = if matches!(mode, GenerateMode::Json | GenerateMode::Stream)
+            && model.starts_with("claude-")
+        {
+            super::tool_ids::repair(request)
+                .map_err(|error| unsent(Kind::InvalidRequest).with_source(error))?
+        } else {
+            request
+        };
         let (send, media) = if matches!(
             mode,
             GenerateMode::Stream | GenerateMode::Chat { stream: true }
@@ -290,8 +298,12 @@ impl CloudCodeClient {
         headers: &[RequestHeader],
     ) -> Result<Response, ProviderError> {
         // Desktop 的计数封套只接受 Vertex CountTokensRequest，没有项目和生成控制字段
-        let request =
-            super::request::request_body(body, Some(&self.system_instruction), BodyMode::Count)?;
+        let request = super::request::request_body(
+            body,
+            Some(&self.system_instruction),
+            BodyMode::Count,
+            None,
+        )?;
         #[derive(Serialize)]
         struct Envelope<'a> {
             request: &'a RawValue,

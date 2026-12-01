@@ -1,4 +1,4 @@
-//! xAI inference/compaction 流执行与终态校验。
+//! xAI 原生推理流执行、计量和终态校验
 
 use super::*;
 
@@ -8,11 +8,77 @@ pub(super) struct GrokStreamAttempt {
     pub(super) credential_recovery: Arc<dyn GrokCredentialRecovery>,
     pub(super) responses_url: Url,
     pub(super) request: GrokResponsesRequest,
+    pub(super) request_headers: Vec<crate::transport::GrokRequestHeader>,
+    pub(super) account_switch: bool,
     pub(super) upstream_model: UpstreamModelId,
     pub(super) context: AttemptContext,
     pub(super) session: Arc<SelectedGrokSession>,
+    pub(super) session_state: Option<ProviderSessionState>,
     pub(super) output_started_at: Instant,
-    pub(super) session_capture: Option<GrokSessionCapture>,
+}
+
+// xAI 的首字要求真实语义输出，结构事件只记首事件时间
+fn observe_output_timings(
+    observation: &mut ProviderResponseObservation,
+    events: &[ProviderEvent],
+    started_at: Instant,
+) -> bool {
+    if events.is_empty() {
+        return false;
+    }
+    let previous = observation.timings();
+    let mut timings = previous;
+    let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+    timings.first_event_ms.get_or_insert(elapsed_ms);
+    for wire in events.iter().filter_map(ProviderEvent::wire_event) {
+        let value = wire.data();
+        let event_type = value
+            .get("type")
+            .and_then(Value::as_str)
+            .or(wire.event_type())
+            .unwrap_or_default();
+        let has_delta = value
+            .get("delta")
+            .and_then(Value::as_str)
+            .is_some_and(|delta| !delta.is_empty());
+        match event_type {
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta"
+                if has_delta =>
+            {
+                timings.first_reasoning_ms.get_or_insert(elapsed_ms);
+                timings.first_token_ms.get_or_insert(elapsed_ms);
+            }
+            "response.output_text.delta" | "response.refusal.delta" if has_delta => {
+                timings.first_text_ms.get_or_insert(elapsed_ms);
+                timings.first_token_ms.get_or_insert(elapsed_ms);
+            }
+            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta"
+                if has_delta =>
+            {
+                timings.first_token_ms.get_or_insert(elapsed_ms);
+            }
+            "response.output_item.done"
+                if value.get("item").is_some_and(|item| {
+                    matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("function_call" | "custom_tool_call")
+                    ) && item
+                        .get("arguments")
+                        .or_else(|| item.get("input"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|args| !args.is_empty())
+                }) =>
+            {
+                timings.first_token_ms.get_or_insert(elapsed_ms);
+            }
+            _ => {}
+        }
+    }
+    if timings == previous {
+        return false;
+    }
+    *observation = observation.clone().with_timings(timings);
+    true
 }
 
 pub(super) fn cold_http_sse_stream(
@@ -26,11 +92,13 @@ pub(super) fn cold_http_sse_stream(
         credential_recovery,
         responses_url,
         request,
+        request_headers,
+        account_switch,
         upstream_model,
         context,
         session,
+        mut session_state,
         output_started_at,
-        mut session_capture,
     } = attempt;
     Box::pin(async_stream::try_stream! {
         if context.cancellation().is_cancelled() {
@@ -45,18 +113,19 @@ pub(super) fn cold_http_sse_stream(
             &client_identity,
             context.request_id(),
             request.session_id(),
-            None,
+            request.conversation_group_id(),
             &upstream_model,
         );
         let cancellation = context.cancellation().clone();
         let response = {
             let body = request.to_json_bytes().map_err(map_request_error)?;
             let inference_request = GrokInferenceRequest::new(
-                responses_url.clone(),
-                headers.clone(),
+                responses_url,
+                headers,
                 body,
                 session.binding().clone(),
-            ).with_trace(context.trace());
+            ).with_request_headers(request_headers, account_switch)
+                .with_trace(context.trace());
             if context.deadline().is_elapsed() {
                 Err(provider_error(
                     ProviderErrorKind::Timeout,
@@ -104,13 +173,11 @@ pub(super) fn cold_http_sse_stream(
         };
 
         let mut observation = xai_response_observation(&response)?;
-        let base_timings = observation.timings();
-        let mut first_token_ms: Option<u64> = None;
         yield ProviderEvent::observation(observation.clone());
 
         let mut body = response.into_body();
-        let mut decoder = GrokCanonicalDecoder::for_request(upstream_model.as_str(), &request)
-            .with_pricing(context.pricing().get("xai").and_then(|models| models.get(upstream_model.as_str())).cloned());
+        let mut decoder = GrokResponseDecoder::for_request(upstream_model.as_str(), &request)
+            .with_pricing(context.pricing().get("xai").and_then(|p| p.get(upstream_model.as_str())).cloned());
         loop {
             if context.deadline().is_elapsed() {
                 Err(provider_error(
@@ -158,34 +225,20 @@ pub(super) fn cold_http_sse_stream(
                     return;
                 }
             };
-            // 首个非前导输出事件（结构帧也算）即上报携带 first_token_ms 的观测，
-            // 供 Core 覆盖会话级兜底值。
-            if decoder.take_output_start() && first_token_ms.is_none() {
-                first_token_ms = Some(
-                    u64::try_from(output_started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-                );
-                yield ProviderEvent::observation(
-                    observation
-                        .clone()
-                        .with_timings(ProviderResponseTimings {
-                            first_token_ms,
-                            ..base_timings
-                        }),
-                );
+            if observe_output_timings(&mut observation, &events, output_started_at) {
+                yield ProviderEvent::observation(observation.clone());
             }
             if let Some(tier) = decoder.response_service_tier()
                 && observation.service_tier() != Some(tier)
             {
                 observation = observation.with_service_tier_if_valid(tier.to_owned());
-                yield ProviderEvent::observation(observation.clone().with_timings(
-                    ProviderResponseTimings { first_token_ms, ..base_timings },
-                ));
+                yield ProviderEvent::observation(observation.clone());
             }
             let completed = events
                 .iter()
                 .flat_map(ProviderEvent::canonical_facts)
                 .any(|event| matches!(event, GatewayEvent::Completed(_)));
-            attach_xai_session_update(&mut events, &mut session_capture)?;
+            attach_xai_session_update(&mut events, &mut session_state);
             if completed && session.allows_account_state_mutation() {
                 selector.record_success(&session).await;
             }
@@ -212,33 +265,20 @@ pub(super) fn cold_http_sse_stream(
                 return;
             }
         };
+        if observe_output_timings(&mut observation, &final_events, output_started_at) {
+            yield ProviderEvent::observation(observation.clone());
+        }
         let completed = final_events
             .iter()
             .flat_map(ProviderEvent::canonical_facts)
             .any(|event| matches!(event, GatewayEvent::Completed(_)));
-        // 尾部 finish 补全缓冲中的首个输出帧时，同样上报首字。
-        if decoder.take_output_start() && first_token_ms.is_none() {
-            first_token_ms = Some(
-                u64::try_from(output_started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
-            );
-            yield ProviderEvent::observation(
-                observation
-                    .clone()
-                    .with_timings(ProviderResponseTimings {
-                        first_token_ms,
-                        ..base_timings
-                    }),
-            );
-        }
         if let Some(tier) = decoder.response_service_tier()
             && observation.service_tier() != Some(tier)
         {
             observation = observation.with_service_tier_if_valid(tier.to_owned());
-            yield ProviderEvent::observation(observation.clone().with_timings(
-                ProviderResponseTimings { first_token_ms, ..base_timings },
-            ));
+            yield ProviderEvent::observation(observation.clone());
         }
-        attach_xai_session_update(&mut final_events, &mut session_capture)?;
+        attach_xai_session_update(&mut final_events, &mut session_state);
         if completed && session.allows_account_state_mutation() {
             selector.record_success(&session).await;
         }

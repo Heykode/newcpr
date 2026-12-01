@@ -1,20 +1,85 @@
+//! 验证 Grok 事件转换的模型、用量、首个输出与完成语义
+
 use gateway_core::error::ProviderError;
-use gateway_core::event::{ContentKind, FinishReason, GatewayEvent, ProviderEvent};
+use gateway_core::event::{FinishReason, GatewayEvent, ProviderEvent};
 use gateway_core::operation::{GenerateRequest, ProtocolPayload};
 use gateway_core::policy::ClientApiKeyId;
 use serde_json::Value;
 
 use provider_xai::{
-    GrokCanonicalDecoder, GrokResponsesRequest, grok_billing_breakdown,
+    GrokResponseDecoder, GrokResponsesRequest, grok_billing_breakdown,
     grok_billing_breakdown_with_tier,
 };
+
+#[test]
+fn decoder_should_bill_the_sent_model_independently_of_the_response_model() {
+    for (sent, returned, reported_cost, expected_cost) in [
+        ("grok-4.5", Some("grok-future"), None, Some(2_175_000)),
+        ("grok-4.5", Some("grok-4.3"), None, Some(2_175_000)),
+        ("grok-4.5", None, None, Some(2_175_000)),
+        ("grok-future", Some("grok-4.5"), None, None),
+        ("grok-latest", Some("grok-4.3"), Some(0), None),
+        ("grok-4.5", Some("grok-future"), Some(123), None),
+        ("grok-4.5", Some("grok-future"), Some(0), Some(2_175_000)),
+    ] {
+        let created = serde_json::json!({"type":"response.created","response":{"id":"resp_model_cost","model":returned}});
+        let mut completed = serde_json::json!({
+            "type":"response.completed",
+            "response":{
+                "id":"resp_model_cost","model":returned,"status":"completed","output":[],
+                "usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":25},"total_tokens":110}
+            }
+        });
+        if let Some(ticks) = reported_cost {
+            completed["response"]["usage"]["cost_in_usd_ticks"] = serde_json::json!(ticks);
+        }
+        let body = format!("data: {created}\n\ndata: {completed}\n\n");
+        let mut decoder = GrokResponseDecoder::new(sent);
+        let events = decoder.push(body.as_bytes()).expect("model cost response");
+        let facts: Vec<_> = events
+            .into_iter()
+            .flat_map(|event| event.into_parts().0)
+            .collect();
+        assert_eq!(
+            calculated_cost_ticks(&facts),
+            expected_cost,
+            "{sent} -> {returned:?}"
+        );
+        assert_eq!(
+            provider_cost_ticks(&facts),
+            reported_cost.filter(|ticks| *ticks > 0)
+        );
+        assert!(facts.iter().any(|event| matches!(
+            event,
+            GatewayEvent::Completed(meta) if meta.model() == Some(returned.unwrap_or(sent))
+        )));
+    }
+}
 
 fn terminal_cost_events(
     model: &str,
     input_tokens: u64,
-    cached_tokens: u64,
+    cached_input_tokens: u64,
     output_tokens: u64,
     provider_cost_ticks: Option<u64>,
+) -> Vec<GatewayEvent> {
+    terminal_cost_events_with_pricing(
+        model,
+        input_tokens,
+        cached_input_tokens,
+        output_tokens,
+        provider_cost_ticks,
+        None,
+    )
+}
+
+fn terminal_cost_events_with_pricing(
+    model: &str,
+    input_tokens: u64,
+    cached_input_tokens: u64,
+    output_tokens: u64,
+    provider_cost_ticks: Option<u64>,
+    pricing: Option<gateway_core::metering::ModelPriceOverride>,
 ) -> Vec<GatewayEvent> {
     let provider_cost = provider_cost_ticks
         .map(|ticks| format!(",\"cost_in_usd_ticks\":{ticks}"))
@@ -24,15 +89,16 @@ fn terminal_cost_events(
             "event: response.created\n",
             "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_cost\",\"model\":{model:?}}}}}\n\n",
             "event: response.completed\n",
-            "data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_cost\",\"model\":{model:?},\"status\":\"completed\",\"usage\":{{\"input_tokens\":{input_tokens},\"output_tokens\":{output_tokens},\"input_tokens_details\":{{\"cached_tokens\":{cached_tokens},\"cache_write_tokens\":0}}{provider_cost}}}}}}}\n\n",
+            "data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_cost\",\"model\":{model:?},\"status\":\"completed\",\"usage\":{{\"input_tokens\":{input_tokens},\"output_tokens\":{output_tokens},\"input_tokens_details\":{{\"cached_tokens\":{cached_input_tokens},\"cache_write_tokens\":0}}{provider_cost}}}}}}}\n\n",
         ),
         model = model,
         input_tokens = input_tokens,
         output_tokens = output_tokens,
-        cached_tokens = cached_tokens,
+        cached_input_tokens = cached_input_tokens,
         provider_cost = provider_cost,
     );
-    GrokCanonicalDecoder::new(model)
+    GrokResponseDecoder::new(model)
+        .with_pricing(pricing)
         .push(body.as_bytes())
         .expect("canonical cost response")
         .into_iter()
@@ -40,8 +106,8 @@ fn terminal_cost_events(
         .collect()
 }
 
-fn decode_canonical(body: &[u8]) -> Result<Vec<GatewayEvent>, ProviderError> {
-    GrokCanonicalDecoder::new("fallback")
+fn decode_canonical(body: &[u8], upstream_model: &str) -> Result<Vec<GatewayEvent>, ProviderError> {
+    GrokResponseDecoder::new(upstream_model)
         .push(body)
         .map(|events| {
             events
@@ -88,7 +154,7 @@ fn provider_cost_ticks(events: &[GatewayEvent]) -> Option<u128> {
 }
 
 #[test]
-fn decoder_should_normalize_text_usage_and_completion() {
+fn decoder_should_preserve_text_wire_and_observe_usage_and_completion() {
     let body = concat!(
         "event: response.queued\n",
         "data: {\"type\":\"response.queued\"}\n\n",
@@ -101,56 +167,32 @@ fn decoder_should_normalize_text_usage_and_completion() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"model\":\"grok-code-test\",\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5,\"cost_in_usd_ticks\":37756000}}}\n\n",
     );
-    let events = decode_canonical(body.as_bytes()).expect("canonical response");
-
+    let wire_events = GrokResponseDecoder::new("fallback")
+        .push(body.as_bytes())
+        .unwrap();
+    let raw: Vec<u8> = wire_events
+        .iter()
+        .filter_map(ProviderEvent::wire_event)
+        .flat_map(|wire| wire.raw_sse_frame().unwrap().to_vec())
+        .collect();
+    assert_eq!(raw, body.as_bytes());
+    let events: Vec<_> = wire_events
+        .into_iter()
+        .flat_map(|event| event.into_parts().0)
+        .collect();
+    assert_eq!(events.len(), 4);
     assert!(matches!(events[0], GatewayEvent::Started(_)));
-    assert!(matches!(
-        events[1],
-        GatewayEvent::ContentAdded(ref item) if item.kind() == ContentKind::Text
-    ));
-    assert!(matches!(events[2], GatewayEvent::TextDelta(_)));
-    assert!(matches!(events[3], GatewayEvent::Usage(_)));
-    assert!(matches!(
-        events[4],
-        GatewayEvent::ProviderCost(cost)
-            if cost.total().amount().scaled() == 37_756_000
-                && cost.total().currency().as_str() == "USD"
-    ));
-    assert!(matches!(
-        events[5],
-        GatewayEvent::Completed(ref meta) if meta.finish_reason() == Some(FinishReason::Stop)
-    ));
-}
-
-#[test]
-fn decoder_output_start_should_ignore_preamble_frames() {
-    let mut decoder = GrokCanonicalDecoder::new("fallback");
-    let body = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_os\",\"model\":\"grok-test\"}}\n\n",
-        "event: response.in_progress\n",
-        "data: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_os\"}}\n\n",
+    assert!(matches!(events[1], GatewayEvent::Usage(_)));
+    assert!(matches!(events[2], GatewayEvent::ProviderCost(cost)
+        if cost.total().amount().scaled() == 37_756_000 && cost.total().currency().as_str() == "USD"));
+    assert!(
+        matches!(events[3], GatewayEvent::Completed(ref meta) if meta.finish_reason() == Some(FinishReason::Stop))
     );
-    let _ = decoder.push(body.as_bytes()).expect("preamble frames");
-    assert!(!decoder.take_output_start());
-}
-
-#[test]
-fn decoder_output_start_should_count_structural_output_item_added() {
-    let mut decoder = GrokCanonicalDecoder::new("fallback");
-    let body = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_os\",\"model\":\"grok-test\"}}\n\n",
-        "event: response.output_item.added\n",
-        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\"}}\n\n",
-    );
-    let _ = decoder.push(body.as_bytes()).expect("output start frame");
-    assert!(decoder.take_output_start());
 }
 
 #[test]
 fn decoder_should_emit_each_complete_text_event_without_waiting_for_the_stream_end() {
-    let mut decoder = GrokCanonicalDecoder::new("grok-4.5");
+    let mut decoder = GrokResponseDecoder::new("grok-4.5");
     let created = decoder
         .push(
             concat!(
@@ -192,7 +234,8 @@ fn decoder_should_preserve_image_tool_tokens_in_canonical_usage() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_image_usage\",\"model\":\"grok-4.5\",\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":5,\"total_tokens\":17},\"tool_usage\":{\"image_gen\":{\"input_tokens\":31,\"output_tokens\":9}}}}\n\n",
     );
-    let events = decode_canonical(body.as_bytes()).expect("canonical image usage response");
+    let events =
+        decode_canonical(body.as_bytes(), "fallback").expect("canonical image usage response");
     let image_usage = events.iter().find_map(|event| match event {
         GatewayEvent::Usage(usage) => Some((usage.image_input_tokens, usage.image_output_tokens)),
         _ => None,
@@ -209,7 +252,7 @@ fn decoder_should_leave_cost_unavailable_when_upstream_omits_it() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_no_cost\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
     );
-    let events = decode_canonical(body.as_bytes()).expect("canonical response");
+    let events = decode_canonical(body.as_bytes(), "fallback").expect("canonical response");
 
     assert!(!events.iter().any(|event| matches!(
         event,
@@ -223,17 +266,6 @@ fn decoder_should_calculate_grok_45_token_cost() {
 
     assert_eq!(calculated_cost_ticks(&events), Some(2_175_000));
     assert_eq!(provider_cost_ticks(&events), None);
-}
-
-#[test]
-fn billing_breakdown_should_match_the_calculated_terminal_cost() {
-    let breakdown = grok_billing_breakdown("grok-4.5", 100, 10, 25).expect("known Grok pricing");
-
-    assert_eq!(breakdown.input_amount().amount().scaled(), 1_500_000);
-    assert_eq!(breakdown.cache_read_amount().amount().scaled(), 75_000);
-    assert_eq!(breakdown.output_amount().amount().scaled(), 600_000);
-    assert_eq!(breakdown.total_amount().amount().scaled(), 2_175_000);
-    assert_eq!(breakdown.service_tier(), Some("default"));
 }
 
 #[test]
@@ -275,8 +307,8 @@ fn pricing_events_with_override(
     );
     let mut decoder = request
         .map_or_else(
-            || GrokCanonicalDecoder::new("grok-4.6"),
-            |request| GrokCanonicalDecoder::for_request("grok-4.6", request),
+            || GrokResponseDecoder::new("grok-4.6"),
+            |request| GrokResponseDecoder::for_request("grok-4.6", request),
         )
         .with_pricing(pricing);
     let events = decoder
@@ -295,37 +327,47 @@ fn pricing_events_with_override(
 }
 
 #[test]
-fn billing_should_price_grok_46_cache_and_priority_at_the_context_boundary() {
-    // 短、长上下文分别检查普通输入、缓存、输出的单价，Priority 只采用已确认档位。
-    for (input, tier, expected) in [
-        (199_999, None, ["2", "0.5", "6"]),
-        (200_000, None, ["4", "1", "12"]),
-        (199_999, Some("priority"), ["4", "1", "12"]),
-        (200_000, Some("priority"), ["8", "2", "24"]),
-    ] {
-        let billing = grok_billing_breakdown_with_tier("grok-4.6", input, 10, 20, tier)
-            .expect("Grok 4.6 价格");
-        let rates = [
-            billing.input_price_per_million(),
-            billing.cache_read_price_per_million(),
-            billing.output_price_per_million(),
-        ]
-        .map(|money| {
-            money
-                .amount()
-                .to_string()
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_owned()
-        });
-        assert_eq!(rates, expected);
-    }
-    assert!(grok_billing_breakdown_with_tier("grok-4.6", 10, 1, 0, Some("future")).is_none());
-    let priority = grok_billing_breakdown_with_tier("grok-4.6", 100, 10, 20, Some("priority"))
-        .expect("Priority 价格");
-    assert_eq!(priority.standard_amount().amount().scaled(), 2_300_000);
-    assert_eq!(priority.total_amount().amount().scaled(), 4_600_000);
-    assert_eq!(priority.multiplier_percent(), 200);
+fn custom_pricing_scales_calculations_but_never_changes_reported_cost() {
+    let pricing: gateway_core::metering::ModelPriceOverride =
+        serde_json::from_value(serde_json::json!({
+            "multiplierBps":15000,"bands":{"standard":{
+                "input":"3", "output":"12", "cacheRead":"0", "cacheWrite":"0"
+            }}
+        }))
+        .unwrap();
+    let mut response = serde_json::json!({"service_tier":"default","output":[],"usage":{
+        "input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":20}
+    }});
+    assert_eq!(
+        calculated_cost_ticks(&pricing_events_with_override(
+            response.clone(),
+            None,
+            Some(pricing.clone())
+        )),
+        Some(5_400_000)
+    );
+    response["usage"]["input_tokens_details"]["cache_write_tokens"] = serde_json::json!(10);
+    assert_eq!(
+        calculated_cost_ticks(&pricing_events_with_override(
+            response.clone(),
+            None,
+            Some(pricing.clone())
+        )),
+        Some(4_950_000)
+    );
+    response["service_tier"] = serde_json::json!("priority");
+    assert_eq!(
+        calculated_cost_ticks(&pricing_events_with_override(
+            response.clone(),
+            None,
+            Some(pricing.clone())
+        )),
+        Some(6_900_000)
+    );
+    response["usage"]["cost_in_usd_ticks"] = serde_json::json!(123);
+    let events = pricing_events_with_override(response, None, Some(pricing));
+    assert_eq!(provider_cost_ticks(&events), Some(123));
+    assert_eq!(calculated_cost_ticks(&events), None);
 }
 
 #[test]
@@ -436,6 +478,78 @@ fn decoder_should_leave_unpublished_model_pricing_unavailable() {
 }
 
 #[test]
+fn decoder_should_not_price_dynamic_or_compatibility_aliases_as_stable_models() {
+    for model in [
+        "grok",
+        "grok-latest",
+        "grok-build-latest",
+        "grok-4.6-latest",
+        "grok-4.5-latest",
+        "grok-4.3-latest",
+        "grok-code-fast",
+        "grok-4.20-multi-agent-latest",
+        "grok-4.20-beta",
+        "grok-4.20-beta-reasoning",
+        "grok-4.20-beta-non-reasoning",
+        "grok-4.20-reasoning-gv2",
+        "grok-4.20-non-reasoning-gv2",
+        "xai/grok-4.5",
+        "grok-4.7",
+    ] {
+        for reported in [None, Some(0), Some(123)] {
+            let events = terminal_cost_events(model, 100, 25, 10, reported);
+            assert_eq!(
+                calculated_cost_ticks(&events),
+                None,
+                "{model}, reported: {reported:?}"
+            );
+            assert_eq!(
+                provider_cost_ticks(&events),
+                reported.filter(|ticks| *ticks > 0).map(u128::from)
+            );
+            assert!(
+                events
+                    .iter()
+                    .any(|event| matches!(event, GatewayEvent::Completed(_)))
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_alias_pricing_still_applies_when_provider_cost_is_unreported() {
+    let pricing: gateway_core::metering::ModelPriceOverride =
+        serde_json::from_value(serde_json::json!({
+            "multiplierBps":15000,"bands":{"standard":{
+                "input":"3", "output":"12", "cacheRead":"0", "cacheWrite":"0"
+            }}
+        }))
+        .expect("manual price");
+    for reported in [None, Some(0), Some(123)] {
+        let events = terminal_cost_events_with_pricing(
+            "grok-latest",
+            100,
+            20,
+            10,
+            reported,
+            Some(pricing.clone()),
+        );
+        assert_eq!(
+            calculated_cost_ticks(&events),
+            if reported == Some(123) {
+                None
+            } else {
+                Some(5_400_000)
+            }
+        );
+        assert_eq!(
+            provider_cost_ticks(&events),
+            reported.filter(|ticks| *ticks > 0).map(u128::from)
+        );
+    }
+}
+
+#[test]
 fn decoder_should_leave_incomplete_usage_pricing_unavailable() {
     let body = concat!(
         "event: response.created\n",
@@ -443,7 +557,8 @@ fn decoder_should_leave_incomplete_usage_pricing_unavailable() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_partial\",\"model\":\"grok-4.5\",\"status\":\"completed\",\"usage\":{\"total_tokens\":3}}}\n\n",
     );
-    let events = decode_canonical(body.as_bytes()).expect("canonical partial usage response");
+    let events =
+        decode_canonical(body.as_bytes(), "grok-4.5").expect("canonical partial usage response");
 
     assert_eq!(calculated_cost_ticks(&events), None);
 }
@@ -467,7 +582,7 @@ fn decoder_should_fail_closed_for_non_integer_provider_cost() {
         .to_owned()
             + invalid
             + "}}}\n\n";
-        let error = GrokCanonicalDecoder::new("fallback")
+        let error = GrokResponseDecoder::new("fallback")
             .push(body.as_bytes())
             .expect_err("invalid provider cost must fail");
         assert_eq!(
@@ -479,8 +594,8 @@ fn decoder_should_fail_closed_for_non_integer_provider_cost() {
 
 #[test]
 fn decoder_should_tolerate_content_field_error_without_breaking_stream() {
-    // 内容事件的字段校验失败（此处空 delta）不应打断已开始的客户端流。
-    // 旧行为在此断整条流；修复后跳过该事件的 canonical 提取、wire 原样转发，并继续解出终态。
+    // 内容事件的字段校验失败（此处空 delta）不应打断已开始的客户端流
+    // 跳过该事件的 canonical 提取、wire 原样转发，并继续解出终态
     let body = concat!(
         "event: response.created\n",
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_a3\",\"model\":\"grok-code-test\"}}\n\n",
@@ -489,17 +604,17 @@ fn decoder_should_tolerate_content_field_error_without_breaking_stream() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_a3\",\"model\":\"grok-code-test\",\"status\":\"completed\"}}\n\n",
     );
-    let events = GrokCanonicalDecoder::new("fallback")
+    let events = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect("content field error must not break the stream");
-    // 空 delta 的 wire 帧仍原样转发给客户端（透明）。
+    // 空 delta 的 wire 帧仍原样转发给客户端（透明）
     assert!(
         wire_events(&events)
             .iter()
             .any(|wire| wire.data().get("delta") == Some(&serde_json::json!(""))),
         "malformed delta wire frame should still be forwarded to the client"
     );
-    // 终态仍被解出。
+    // 终态仍被解出
     let canonical: Vec<GatewayEvent> = events
         .into_iter()
         .flat_map(|event| event.into_parts().0)
@@ -524,7 +639,7 @@ fn decoder_should_normalize_function_call_and_tool_finish() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_tool\",\"model\":\"grok-code-test\",\"status\":\"completed\"}}\n\n",
     );
-    let events = decode_canonical(body.as_bytes()).expect("canonical function call");
+    let events = decode_canonical(body.as_bytes(), "fallback").expect("canonical function call");
 
     assert!(events.iter().any(|event| matches!(
         event,
@@ -534,7 +649,7 @@ fn decoder_should_normalize_function_call_and_tool_finish() {
 }
 
 #[test]
-fn decoder_should_coalesce_reasoning_item_part_and_summary_index() {
+fn decoder_should_preserve_reasoning_without_rebuilding_content_state() {
     let body = concat!(
         "event: response.created\n",
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_reason\"}}\n\n",
@@ -547,16 +662,27 @@ fn decoder_should_coalesce_reasoning_item_part_and_summary_index() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_reason\",\"status\":\"completed\"}}\n\n",
     );
-    let events = decode_canonical(body.as_bytes()).expect("canonical reasoning");
-
+    let events = GrokResponseDecoder::new("fallback")
+        .push(body.as_bytes())
+        .unwrap();
+    let raw: Vec<u8> = events
+        .iter()
+        .filter_map(ProviderEvent::wire_event)
+        .flat_map(|wire| wire.raw_sse_frame().unwrap().to_vec())
+        .collect();
+    assert_eq!(raw, body.as_bytes());
+    assert!(
+        events[1..4]
+            .iter()
+            .all(|event| event.canonical_facts().is_empty())
+    );
     assert_eq!(
         events
             .iter()
-            .filter(|event| matches!(event, GatewayEvent::ContentAdded(_)))
+            .flat_map(ProviderEvent::canonical_facts)
             .count(),
-        1
+        2
     );
-    assert!(matches!(events[2], GatewayEvent::ReasoningDelta(_)));
 }
 
 #[test]
@@ -577,7 +703,7 @@ fn decoder_should_preserve_unknown_events_as_openai_wire() {
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"}}\n\n",
     );
-    let events = GrokCanonicalDecoder::new("fallback")
+    let events = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect("unknown wire event");
     let wire = wire_events(&events);
@@ -614,7 +740,7 @@ fn decoder_should_preserve_image_and_hosted_tool_items_without_inventing_facts()
         "event: response.completed\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_items\",\"status\":\"completed\"}}\n\n",
     );
-    let events = GrokCanonicalDecoder::new("fallback")
+    let events = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect("opaque output items");
 
@@ -632,36 +758,6 @@ fn decoder_should_preserve_image_and_hosted_tool_items_without_inventing_facts()
 }
 
 #[test]
-fn decoder_should_preserve_an_internal_search_name_declared_by_the_client() {
-    let request = tool_request(serde_json::json!({
-        "model": "client",
-        "prompt_cache_key": "cache-session",
-        "input": "hello",
-        "tools": [{
-            "type": "function",
-            "name": "x_user_search",
-            "parameters": {"type": "object"}
-        }]
-    }));
-    let body = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_declared\"}}\n\n",
-        "event: response.output_item.added\n",
-        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"item_client\",\"call_id\":\"call_client\",\"name\":\"x_user_search\",\"arguments\":\"{}\"}}\n\n",
-        "event: response.completed\n",
-        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_declared\",\"status\":\"completed\"}}\n\n",
-    );
-
-    let events = GrokCanonicalDecoder::for_request("grok-4.5", &request)
-        .push(body.as_bytes())
-        .expect("client-declared search function");
-
-    assert!(wire_events(&events).iter().any(|event| {
-        event.data().pointer("/item/name") == Some(&serde_json::json!("x_user_search"))
-    }));
-}
-
-#[test]
 fn decoder_should_tolerate_mismatched_event_identity_and_preserve_the_wire_event() {
     let body = concat!(
         "event: response.created\n",
@@ -669,7 +765,7 @@ fn decoder_should_tolerate_mismatched_event_identity_and_preserve_the_wire_event
         "event: response.output_text.delta\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\"},\"future_field\":true}\n\n",
     );
-    let events = GrokCanonicalDecoder::new("fallback")
+    let events = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect("event and body type disagreement must not terminate the stream");
     let wire = wire_events(&events);
@@ -690,7 +786,7 @@ fn decoder_should_tolerate_mismatched_event_identity_and_preserve_the_wire_event
 
 #[test]
 fn decoder_should_require_terminal_response() {
-    let mut decoder = GrokCanonicalDecoder::new("fallback");
+    let mut decoder = GrokResponseDecoder::new("fallback");
     decoder
         .push(
             b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n",
@@ -706,20 +802,38 @@ fn decoder_should_require_terminal_response() {
 }
 
 #[test]
-fn decoder_should_preserve_incomplete_length_reason() {
-    let body = concat!(
-        "event: response.created\n",
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_short\"}}\n\n",
-        "event: response.incomplete\n",
-        "data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_short\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
-    );
-    let events = decode_canonical(body.as_bytes()).expect("incomplete response");
+fn decoder_should_classify_incomplete_reasons_and_preserve_native_wire() {
+    for (reason, expected) in [
+        ("max_output_tokens", FinishReason::Length),
+        ("max_tokens", FinishReason::Length),
+        ("max_prompt_tokens", FinishReason::Length),
+        ("max_time_limit", FinishReason::Length),
+        ("content_filter", FinishReason::ContentFilter),
+        ("future_reason", FinishReason::Other),
+    ] {
+        let created = serde_json::json!({"type":"response.created","response":{"id":"resp_short"}});
+        let incomplete = serde_json::json!({
+            "type":"response.incomplete",
+            "response":{
+                "id":"resp_short","status":"incomplete",
+                "incomplete_details":{"reason":reason}
+            }
+        });
+        let body = format!("data: {created}\n\ndata: {incomplete}\n\n");
+        let events = GrokResponseDecoder::new("fallback")
+            .push(body.as_bytes())
+            .expect("incomplete response");
+        let completed = events
+            .iter()
+            .flat_map(ProviderEvent::canonical_facts)
+            .find_map(|fact| match fact {
+                GatewayEvent::Completed(meta) => meta.finish_reason(),
+                _ => None,
+            });
 
-    assert!(matches!(
-        events.last(),
-        Some(GatewayEvent::Completed(meta))
-            if meta.finish_reason() == Some(FinishReason::Length)
-    ));
+        assert_eq!(completed, Some(expected), "{reason}");
+        assert_eq!(wire_events(&events).last().unwrap().data(), &incomplete);
+    }
 }
 
 #[test]
@@ -746,7 +860,7 @@ fn decoder_should_preserve_structured_failure_fields_and_hide_raw_debug() {
             "event: {}\ndata: {event}\n\n",
             event["type"].as_str().unwrap()
         );
-        let error = GrokCanonicalDecoder::new("fallback")
+        let error = GrokResponseDecoder::new("fallback")
             .push(body.as_bytes())
             .expect_err("failed response must surface");
 
@@ -779,7 +893,7 @@ fn decoder_should_classify_free_quota_failed_event() {
         "event: response.failed\n",
         "data: {\"type\":\"response.failed\",\"error\":{\"code\":\"subscription:free-usage-exhausted\",\"type\":\"billing_error\",\"message\":\"You have used all your free usage\"}}\n\n",
     );
-    let error = GrokCanonicalDecoder::new("fallback")
+    let error = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect_err("free quota failure must surface");
 
@@ -803,7 +917,7 @@ fn decoder_should_scrub_account_fingerprints_from_failure_messages() {
         "event: error\n",
         "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"Too many requests for team 00000000-0000-0000-0000-000000000013 and model grok-4.\\nRequests per Second (actual/limit): 2/2\"}\n\n",
     );
-    let error = GrokCanonicalDecoder::new("fallback")
+    let error = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect_err("error event must surface");
 
@@ -814,6 +928,18 @@ fn decoder_should_scrub_account_fingerprints_from_failure_messages() {
         visible.message(),
         "Too many requests for team [redacted] and model grok-4. Requests per Second (actual/limit): 2/2"
     );
+    let fields = error
+        .upstream_failure_fields()
+        .expect("original upstream fields");
+    assert_eq!(fields.status, None);
+    assert_eq!(fields.error_type, None);
+    assert!(
+        fields
+            .message
+            .as_deref()
+            .unwrap()
+            .contains("00000000-0000-0000-0000-000000000013")
+    );
     assert!(!format!("{error:?}").contains("00000000-0000"));
 }
 
@@ -823,10 +949,11 @@ fn decoder_should_omit_client_details_for_unstructured_failures() {
         "event: response.failed\n",
         "data: {\"type\":\"response.failed\",\"error\":{\"code\":\"internal_error\"}}\n\n",
     );
-    let error = GrokCanonicalDecoder::new("fallback")
+    let error = GrokResponseDecoder::new("fallback")
         .push(body.as_bytes())
         .expect_err("failed response must surface");
 
+    assert_eq!(error.upstream_failure_fields().unwrap().message, None);
     assert!(error.client_visible_upstream_error().is_none());
     assert_eq!(
         error.upstream_code().map(|code| code.as_str()),
@@ -847,7 +974,7 @@ fn native_sse_preserves_unknown_malformed_ping_and_tool_frames_byte_for_byte() {
         "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}\n\n",
         "data: [DONE]\n\n"
     );
-    let mut decoder = GrokCanonicalDecoder::new("grok-4.7");
+    let mut decoder = GrokResponseDecoder::new("grok-4.7");
     let mut events = Vec::new();
     for chunk in raw.as_bytes().chunks(13) {
         events.extend(decoder.push(chunk).unwrap());
@@ -870,81 +997,76 @@ fn native_sse_preserves_unknown_malformed_ping_and_tool_frames_byte_for_byte() {
 }
 
 #[test]
-fn decoder_should_bill_the_sent_model_independently_of_the_response_model() {
-    for (sent, returned, reported_cost, expected_cost) in [
-        ("grok-4.5", Some("grok-future"), None, Some(2_175_000)),
-        ("grok-4.5", Some("grok-4.3"), None, Some(2_175_000)),
-        ("grok-4.5", None, None, Some(2_175_000)),
-        ("grok-future", Some("grok-4.5"), None, None),
-        ("grok-latest", Some("grok-4.3"), Some(0), None),
-        ("grok-4.5", Some("grok-future"), Some(123), None),
-        ("grok-4.5", Some("grok-future"), Some(0), Some(2_175_000)),
-    ] {
-        let created = serde_json::json!({"type":"response.created","response":{"id":"resp_model_cost","model":returned}});
-        let mut completed = serde_json::json!({
-            "type":"response.completed",
-            "response":{
-                "id":"resp_model_cost","model":returned,"status":"completed","output":[],
-                "usage":{"input_tokens":100,"output_tokens":10,"input_tokens_details":{"cached_tokens":25},"total_tokens":110}
-            }
-        });
-        if let Some(ticks) = reported_cost {
-            completed["response"]["usage"]["cost_in_usd_ticks"] = serde_json::json!(ticks);
-        }
-        let body = format!("data: {created}\n\ndata: {completed}\n\n");
-        let mut decoder = GrokCanonicalDecoder::new(sent);
-        let events = decoder.push(body.as_bytes()).expect("model cost response");
-        let facts: Vec<_> = events
-            .into_iter()
-            .flat_map(|event| event.into_parts().0)
-            .collect();
-        assert_eq!(
-            calculated_cost_ticks(&facts),
-            expected_cost,
-            "{sent} -> {returned:?}"
-        );
-        assert_eq!(
-            provider_cost_ticks(&facts),
-            reported_cost.filter(|ticks| *ticks > 0)
-        );
-        assert!(facts.iter().any(|event| matches!(
-            event,
-            GatewayEvent::Completed(meta) if meta.model() == Some(returned.unwrap_or(sent))
-        )));
-    }
+fn billing_breakdown_should_match_the_calculated_terminal_cost() {
+    let breakdown = grok_billing_breakdown("grok-4.5", 100, 10, 25).expect("known Grok pricing");
+
+    assert_eq!(breakdown.input_amount().amount().scaled(), 1_500_000);
+    assert_eq!(breakdown.cache_read_amount().amount().scaled(), 75_000);
+    assert_eq!(breakdown.output_amount().amount().scaled(), 600_000);
+    assert_eq!(breakdown.total_amount().amount().scaled(), 2_175_000);
+    assert_eq!(breakdown.service_tier(), Some("default"));
 }
 
 #[test]
-fn decoder_should_classify_incomplete_reasons_and_preserve_native_wire() {
-    for (reason, expected) in [
-        ("max_output_tokens", FinishReason::Length),
-        ("max_tokens", FinishReason::Length),
-        ("max_prompt_tokens", FinishReason::Length),
-        ("max_time_limit", FinishReason::Length),
-        ("content_filter", FinishReason::ContentFilter),
-        ("future_reason", FinishReason::Other),
+fn billing_should_price_grok_46_cache_and_priority_at_the_context_boundary() {
+    // 短、长上下文分别检查普通输入、缓存、输出的单价，Priority 只采用已确认档位。
+    for (input, tier, expected) in [
+        (199_999, None, ["2", "0.5", "6"]),
+        (200_000, None, ["4", "1", "12"]),
+        (199_999, Some("priority"), ["4", "1", "12"]),
+        (200_000, Some("priority"), ["8", "2", "24"]),
     ] {
-        let created = serde_json::json!({"type":"response.created","response":{"id":"resp_short"}});
-        let incomplete = serde_json::json!({
-            "type":"response.incomplete",
-            "response":{
-                "id":"resp_short","status":"incomplete",
-                "incomplete_details":{"reason":reason}
-            }
+        let billing = grok_billing_breakdown_with_tier("grok-4.6", input, 10, 20, tier)
+            .expect("Grok 4.6 价格");
+        let rates = [
+            billing.input_price_per_million(),
+            billing.cache_read_price_per_million(),
+            billing.output_price_per_million(),
+        ]
+        .map(|money| {
+            money
+                .amount()
+                .to_string()
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_owned()
         });
-        let body = format!("data: {created}\n\ndata: {incomplete}\n\n");
-        let events = GrokCanonicalDecoder::new("fallback")
-            .push(body.as_bytes())
-            .expect("incomplete response");
-        let completed = events
-            .iter()
-            .flat_map(ProviderEvent::canonical_facts)
-            .find_map(|fact| match fact {
-                GatewayEvent::Completed(meta) => meta.finish_reason(),
-                _ => None,
-            });
-
-        assert_eq!(completed, Some(expected), "{reason}");
-        assert_eq!(wire_events(&events).last().unwrap().data(), &incomplete);
+        assert_eq!(rates, expected);
     }
+    assert!(grok_billing_breakdown_with_tier("grok-4.6", 10, 1, 0, Some("future")).is_none());
+    let priority = grok_billing_breakdown_with_tier("grok-4.6", 100, 10, 20, Some("priority"))
+        .expect("Priority 价格");
+    assert_eq!(priority.standard_amount().amount().scaled(), 2_300_000);
+    assert_eq!(priority.total_amount().amount().scaled(), 4_600_000);
+    assert_eq!(priority.multiplier_percent(), 200);
+}
+
+#[test]
+fn decoder_should_preserve_an_internal_search_name_declared_by_the_client() {
+    let request = tool_request(serde_json::json!({
+        "model": "client",
+        "prompt_cache_key": "cache-session",
+        "input": "hello",
+        "tools": [{
+            "type": "function",
+            "name": "x_user_search",
+            "parameters": {"type": "object"}
+        }]
+    }));
+    let body = concat!(
+        "event: response.created\n",
+        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_declared\"}}\n\n",
+        "event: response.output_item.added\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"item_client\",\"call_id\":\"call_client\",\"name\":\"x_user_search\",\"arguments\":\"{}\"}}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_declared\",\"status\":\"completed\"}}\n\n",
+    );
+
+    let events = GrokResponseDecoder::for_request("grok-4.5", &request)
+        .push(body.as_bytes())
+        .expect("client-declared search function");
+
+    assert!(wire_events(&events).iter().any(|event| {
+        event.data().pointer("/item/name") == Some(&serde_json::json!("x_user_search"))
+    }));
 }

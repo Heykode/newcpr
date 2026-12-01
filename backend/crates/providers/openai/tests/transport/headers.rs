@@ -37,6 +37,7 @@ const DOWNSTREAM_TRANSPORT_HEADERS: &[(&str, &str)] = &[
 ];
 
 const OPAQUE_BUSINESS_HEADERS: &[(&str, &str)] = &[
+    ("Accept-Language", "zh-CN"),
     ("x-codex-turn-id", "synthetic-turn"),
     ("X-Grok-Model-Override", "synthetic-model"),
     ("x-grok-session-id", "synthetic-session"),
