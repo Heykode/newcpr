@@ -9,6 +9,7 @@
 - GenAI模型列表、详情、generateContent、streamGenerateContent与countTokens使用原生权限与协议；Chat 使用原始协议参与路由，选中 AGY 后直接转换为 GenAI。AGY 拒绝原生 Responses 和 Messages。原生 GenAI 生成和计数仍前置平台提示词；普通 Chat 转换不前置画像系统提示词，独立搜索保留专用提示词。客户端系统指令、工具说明和元数据继续保留。搜索工具遵循原生 GenAI/Chat 的转换合同。
 - 普通基础模型组请求先按思考档位解析实际型号，再核对账号/分组权限；显式型号保留。不支持的档位不能偷偷选择别的模型。例外仅为原生非流式独立搜索：唯一工具为 googleSearch/google_search 对象且未提供 thinkingConfig，可用同账号的任一获准具体成员证明分组资格，路由到目录声明且同账号/分组允许的搜索目标。混合工具、流式及显式 thinkingConfig 不走该例外；Provider 使用 Core 的 dedicated_web_search 标记，不根据工具重复猜测执行类型。
 - Antigravity 的普通原生 Gemini 生成在已选型号 `gemini-*` 的最终出站副本中处理混合工具。同时含非空函数声明和 Google 搜索时，当次优先函数，只删除搜索字段及因此变空的工具对象。保留函数选择、签名、历史及其他工具；删除搜索后只剩函数时，才移除 `toolConfig` 的 `includeServerSideToolInvocations` 标记。工具与配置字段兼容驼峰和下划线。独立搜索、计数、直接 Chat、其他型号不进入此处理。参考 CPA `dbe641f2` 的 Responses 行为和 Sub2API `f53641e5` 的原生 Gemini 按字段处理；本地不整块丢弃工具，也不删除 `codeExecution`。
+- 同一原生 Gemini 出站副本仅为函数 `parameters` 中缺失且可明确推导的对象/数组类型补 `OBJECT` / `ARRAY`，遍历属性、items 和联合分支。保留已有类型、联合分支、nullable、历史实参、默认值/示例及 JSON Schema 载体；冲突或重复关键字不猜测。采用工具子树局部字节插入，避免反复重编码完整请求。固定 CPA / Codex Plus Plus 来源、实际入口、保留差异与回归见 `docs/gemini-tool-schema-compatibility.md`。
 - 原始JSON校验后交付原始字节；SSE保留原始帧、独立usage和EOF。原生GenAI首帧前及帧间不插入网关SSE心跳，首帧前失败保留HTTP错误；其他协议保活与取消/结算仍由统一交付owner管理。
 - GenAI 的 x-goog-api-key 只用于网关 Client Key 鉴权，不发往上游；诊断导出在纯文本、JSON 对象、头部二元组及 name/value 对象中均须脱敏，不能只更新文本正则。
 - 管理固定账号探针可检查目录未收录型号；普通请求必须遵守账号目录和人工模型限制，两者不能共用绕过。

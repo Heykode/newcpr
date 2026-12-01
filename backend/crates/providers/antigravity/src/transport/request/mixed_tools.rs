@@ -10,8 +10,8 @@ pub(super) struct MixedTools {
 }
 
 impl MixedTools {
-    pub(super) fn take_tools(&mut self) -> Edit {
-        self.tools.take().map_or(Edit::Keep, Edit::Replace)
+    pub(super) fn take_tools(&mut self) -> Option<Box<RawValue>> {
+        self.tools.take()
     }
 }
 
