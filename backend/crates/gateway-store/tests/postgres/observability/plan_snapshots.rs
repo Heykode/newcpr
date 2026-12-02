@@ -30,7 +30,11 @@ async fn diagnostics_and_logs_keep_historical_plan_after_account_deletion() {
             .await
             .unwrap()
             .items;
-        assert_eq!(items[0].name, "account@example.invalid");
+        assert_eq!(items[0].name, "primary");
+        assert_eq!(
+            items[0].account_email.as_deref(),
+            Some("account@example.invalid")
+        );
         assert_eq!(items[0].providers, ["openai"]);
         assert_eq!(items[0].platform_icon.as_deref(), icon);
         let page = repository
@@ -86,6 +90,7 @@ async fn diagnostics_and_logs_keep_historical_plan_after_account_deletion() {
         .unwrap()
         .items;
     assert_eq!(items[0].name, "Latest");
+    assert!(items[0].account_email.is_none());
     assert!(items[0].account_plan_type.is_none());
     assert!(items[0].account_authentication_kind.is_none());
     let items = repository

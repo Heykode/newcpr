@@ -195,8 +195,24 @@ export function usageTransportTypeClass(transport?: string | null) {
   return 'bg-cp-fill-tertiary text-cp-text-secondary'
 }
 
-export function usageAccountText(record: UsageCommonRecord) {
-  return record.accountEmail || record.accountName || record.accountId || '—'
+export type UsageAccountIdentity = Pick<UsageCommonRecord, 'accountName' | 'accountEmail' | 'accountId'>
+
+export function usageAccountDisplay(record: UsageAccountIdentity) {
+  const email = record.accountEmail?.trim()
+  const primary = record.accountName?.trim() || email || record.accountId || '—'
+  return {
+    primary,
+    secondary: email && email !== primary
+      ? email
+      : '',
+  }
+}
+
+export function usageAccountText(record: UsageAccountIdentity) {
+  const { primary, secondary } = usageAccountDisplay(record)
+  return secondary
+    ? `${primary} (${secondary})`
+    : primary
 }
 
 export function usageAuthenticationKind(record: UsageCommonRecord) {

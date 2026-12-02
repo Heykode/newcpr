@@ -9,6 +9,7 @@ use gateway_core::engine::{
 };
 use gateway_core::error::StoreError;
 use gateway_core::routing::AccountRoutingSnapshot;
+use tokio::net::TcpSocket;
 
 struct NoopExecutionStore;
 
@@ -65,9 +66,10 @@ async fn refused_connections_respect_the_same_rotation_limit_over_http_and_webso
                 continue;
             }
             let store = Arc::new(MemoryAccountStore::default());
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let endpoint = listener.local_addr().unwrap();
-            drop(listener);
+            // Reserve the port without listening so parallel tests cannot take it over.
+            let refused_socket = TcpSocket::new_v4().unwrap();
+            refused_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let endpoint = refused_socket.local_addr().unwrap();
             let proxy =
                 gateway_core::account::OutboundProxy::parse(&format!("socks5h://{endpoint}"))
                     .unwrap();
@@ -161,10 +163,10 @@ async fn unreachable_proxy_is_skipped_across_rotations_and_reconsidered_on_the_n
     const D: &str = "acct_affinity";
     let store = Arc::new(MemoryAccountStore::default());
     let upstream = MockServer::start().await;
-    // 关闭监听以产生真实的连接拒绝，下一请求让同一入口恢复服务
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
+    // 保留端口但暂不监听；下一请求在同一个 socket 上恢复服务，避免端口被抢占。
+    let refused_socket = TcpSocket::new_v4().unwrap();
+    refused_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = refused_socket.local_addr().unwrap();
     for (id, weight) in [(A, 100), (B, 90), (C, 80), (D, 70)] {
         create_account(&store, id).await;
         store.set_scheduling(id, None, AccountWeight::new(weight).unwrap());
@@ -245,7 +247,7 @@ async fn unreachable_proxy_is_skipped_across_rotations_and_reconsidered_on_the_n
     // C 的限流再次触发换号，B 权重更高也不能换回已失败的入口
     assert_eq!(run("req_proxy_skip").await, [A, A, C, D]);
     let recovered = MockServer::builder()
-        .listener(std::net::TcpListener::bind(addr).unwrap())
+        .listener(refused_socket.listen(128).unwrap().into_std().unwrap())
         .start()
         .await;
     rate_limit_then_success().mount(&recovered).await;

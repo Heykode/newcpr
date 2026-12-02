@@ -11,6 +11,29 @@ function codexErrorReason(code: string | null | undefined): string | undefined {
   }
 }
 
+function gatewayErrorMessage(kind: string | null | undefined, message: string | null | undefined) {
+  if (kind === 'process_interrupted') {
+    if (message === 'request did not reach a terminal state')
+      return t('usage.error.processInterrupted')
+    if (message === 'request recovery lease is missing')
+      return t('usage.error.requestTrackingLost')
+  }
+  return message
+}
+
+export function usageErrorMessage(
+  record: { errorKind?: string | null, logicalOutcome?: string, outcome?: string },
+  message: string | null | undefined,
+  upstreamMessage: string | null | undefined,
+) {
+  if (upstreamMessage)
+    return upstreamMessage
+  const saved = message?.trim()
+  return saved && saved !== (record.logicalOutcome ?? record.outcome)
+    ? gatewayErrorMessage(record.errorKind, saved.replace(/^OpenAI upstream failure: /, ''))
+    : t('usage.error.noDetails')
+}
+
 // 只解释已记录的事实，不根据错误文案推测关闭原因。
 export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMessage' | 'provider' | 'errorCode' | 'errorKind' | 'websocketCloseCode' | 'continuationUnavailableReason' | 'upstreamConnectionExitReason'>>): string | null {
   const codexReason = record.provider === 'openai' ? codexErrorReason(record.errorCode) : undefined
@@ -22,7 +45,7 @@ export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMe
       return t('usage.error.requestLimited')
   }
   if (record.errorKind === 'process_interrupted')
-    return t('usage.error.processInterrupted')
+    return record.errorMessage === 'request recovery lease is missing' ? t('usage.error.requestTrackingLost') : t('usage.error.processInterrupted')
   if (record.errorKind === 'continuation_recovery_required') {
     return record.continuationUnavailableReason === 'reused_connection_lost' && record.upstreamConnectionExitReason === 'max_age_expired'
       ? t('usage.error.continuationExpired')
@@ -36,7 +59,7 @@ export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMe
     return codexReason
   if (record.upstreamConnectionExitReason === 'upstream_close' || record.upstreamConnectionExitReason === 'normal_close')
     return t('usage.error.upstreamConnectionClosed')
-  return record.errorMessage || record.errorCode || record.errorKind || null
+  return gatewayErrorMessage(record.errorKind, record.errorMessage) || record.errorCode || record.errorKind || null
 }
 
 export function usageDisplayOutcome(outcome: string, errorCode: string | null | undefined, errorKind: string | null | undefined): string {

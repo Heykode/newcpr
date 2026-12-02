@@ -47,7 +47,7 @@ export const accountColumns = defineTableColumns<AccountRow>([
     kind: 'identity',
     size: '3xl',
     grow: 1,
-    sortable: 'email',
+    sortable: 'name',
   },
   { key: 'status', label: '状态', kind: 'status', align: 'center', sortable: true },
   { key: 'planType', label: '套餐', kind: 'status', align: 'center', sortable: true },

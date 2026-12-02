@@ -19,6 +19,7 @@ import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import { toast } from '@/components/base/BaseToast'
 import TextDetail from '@/components/TextDetail.vue'
 import { t } from '@/i18n'
+import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { useSystemUpdateStore } from '@/stores/modules/system-update'
 import { errorMessage } from '@/utils/async'
 import { formatTime } from '@/utils/date'
@@ -103,7 +104,7 @@ async function handleCheckUpdates(force = true) {
 
 async function handleUpdateRequest() {
   const detail = updateInfo.value
-  if (!canUpdate.value || !detail)
+  if (!canUpdate.value || !detail?.latestVersion)
     return
   try {
     const result = await updateNow(detail.latestVersion, detail.policy.channel)
@@ -297,7 +298,7 @@ watch(
       <label for="system-update-channel" class="flex items-center gap-2 text-cp-sm">
         更新通道
         <select id="system-update-channel" :value="selectedChannel" :disabled="!canChangeChannel" aria-label="更新通道" class="rounded-cp bg-cp-bg-container px-2 py-1" @change="handleChannelChange">
-          <option v-for="channel in availableChannels" :key="channel" :value="channel">{{ channel }}</option>
+          <option v-for="channel in availableChannels" :key="channel" :value="channel">{{ systemUpdateChannelLabels[channel] }}</option>
         </select>
       </label>
       <BaseButton

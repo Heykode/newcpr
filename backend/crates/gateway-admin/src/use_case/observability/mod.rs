@@ -401,6 +401,7 @@ impl ObservabilityService for DefaultObservabilityService {
                 DiagnosticsItem {
                     key: item.key,
                     name: item.name,
+                    account_email: item.account_email,
                     account_authentication_kind: item.account_authentication_kind,
                     account_plan_type_display: item.account_plan_type_display.or_else(|| {
                         item.providers

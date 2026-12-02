@@ -6,8 +6,7 @@ use bytes::Bytes;
 use futures::future::BoxFuture;
 
 use crate::error::{
-    ClientVisibleUpstreamResponse, GatewayError, GatewayErrorKind, ProviderError,
-    ProviderErrorKind, ProxyConnectionHint,
+    GatewayError, GatewayErrorKind, ProviderError, ProviderErrorKind, ProxyConnectionHint,
 };
 use crate::identity::ProviderKind;
 use crate::routing::UpstreamModelId;
@@ -67,16 +66,18 @@ pub struct AccountProbeResult {
 pub struct AccountProbeUpstreamResponse {
     status: u16,
     content_type: Option<Vec<u8>>,
-    body: Bytes,
+    body: Option<Bytes>,
 }
 
 impl AccountProbeUpstreamResponse {
-    pub(crate) fn from_client_response(response: &ClientVisibleUpstreamResponse) -> Self {
-        Self {
-            status: response.status(),
-            content_type: response.content_type().map(<[u8]>::to_vec),
-            body: response.body().clone(),
-        }
+    pub(crate) fn from_provider(error: &ProviderError) -> Option<Self> {
+        let response = error.client_visible_upstream_response();
+        // 即使没有可展示的响应正文，Provider 收到的状态码仍可用于诊断
+        Some(Self {
+            status: response.map(|r| r.status()).or(error.upstream_status())?,
+            content_type: response.and_then(|r| r.content_type()).map(<[u8]>::to_vec),
+            body: response.map(|r| r.body().clone()),
+        })
     }
 
     #[must_use]
@@ -90,8 +91,8 @@ impl AccountProbeUpstreamResponse {
     }
 
     #[must_use]
-    pub const fn body(&self) -> &Bytes {
-        &self.body
+    pub const fn body(&self) -> Option<&Bytes> {
+        self.body.as_ref()
     }
 }
 
@@ -104,7 +105,7 @@ impl fmt::Debug for AccountProbeUpstreamResponse {
                 "content_type",
                 &self.content_type.as_ref().map(|_| "<present>"),
             )
-            .field("body", &"<redacted>")
+            .field("body", &self.body.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -180,9 +181,7 @@ impl AccountProbeError {
                 AccountProbeErrorSource::Provider
             },
             Some(error.send_state()),
-            error
-                .client_visible_upstream_response()
-                .map(AccountProbeUpstreamResponse::from_client_response),
+            AccountProbeUpstreamResponse::from_provider(error),
         );
         if probe.source == AccountProbeErrorSource::Provider {
             probe.proxy_hint = error

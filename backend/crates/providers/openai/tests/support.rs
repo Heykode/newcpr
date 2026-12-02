@@ -1016,6 +1016,7 @@ impl TestCapacityState {
 fn empty_capacity_signals() -> AccountRuntimeSignals {
     AccountRuntimeSignals {
         in_flight: 0,
+        recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
         quota_reset_windows: None,
@@ -1160,6 +1161,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                             .cloned()
                             .unwrap_or(AccountRuntimeSignals {
                                 in_flight: 0,
+                                recent_requests: 0,
                                 last_started_at: None,
                                 quota_reset_at: None,
                                 quota_reset_windows: None,

@@ -128,3 +128,21 @@
    repeated exclusion headers and local egress matching.
 7. Wrong: finish blocking upload before reading a close. Correct: let pump upload
    progress and read simultaneously while retaining original delivery ownership.
+
+## Recent Model Load
+
+Smart uses the existing load weight for `1 - clamped_concurrency_utilization - n/(10+n)`,
+where n counts confirmed-sent attempts for the same provider/account/model in the last
+60 seconds. Do not add a separate preselection gate or alter affinity, account weights,
+request admission or per-account WS opening capacity. Count each attempt once; NotSent
+and connection-only observations do not count. Candidate selection reads memory only.
+A supervised worker snapshots every second to Redis with a 120-second TTL and bounded
+2-second IO; startup restores only fresh buckets, and shutdown attempts a bounded flush.
+
+## Client Retry Headers
+
+HTTP and Responses SSE/WS failures retain actual `retry-after` and `retry-after-ms`
+regardless of error kind, including client full-history replay after safe account rotation.
+Recovery headers win, then the original HTTP headers, then buffered error events and body.
+Do not synthesize retry headers from internal backoff durations or strip them from capacity
+errors. Keep existing status/code mapping and original diagnostic/accounting facts.

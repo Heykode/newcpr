@@ -1105,7 +1105,8 @@ impl CodexCredentialQuotaService {
             credential,
         };
         let request_id = format!("reset_credit_consume_{}", Uuid::now_v7().simple());
-        consume_reset_credit_once(
+        let started_at = chrono::Utc::now();
+        let result = consume_reset_credit_once(
             &client,
             &prepared,
             &request_id,
@@ -1113,7 +1114,28 @@ impl CodexCredentialQuotaService {
             redeem_request_id,
         )
         .await
-        .map_err(|error| map_reset_credit_attempt_error(error, true))
+        .map_err(|error| map_reset_credit_attempt_error(error, true))?;
+        if matches!(result.code.as_str(), "reset" | "already_redeemed")
+            && let Err(error) = self
+                .register_weekly_reset(
+                    &prepared.account,
+                    started_at,
+                    redeem_request_id,
+                    result
+                        .credit
+                        .as_ref()
+                        .map(|card| card.id.as_str())
+                        .or(credit_id),
+                )
+                .await
+        {
+            tracing::warn!(
+                account_id = %account_id,
+                error = %error,
+                "OpenAI quota bucket warmup after reset-credit consume failed"
+            );
+        }
+        Ok(result)
     }
 
     async fn reset_credit_account(
@@ -1526,7 +1548,7 @@ impl CodexCredentialQuotaService {
                 return Ok(false);
             };
             let rate_limits: Vec<_> = fresh
-                .into_iter()
+                .iter()
                 .map(|observation| {
                     let mut limits = observation.rate_limits.clone();
                     if authority == QuotaRefreshAuthority::PreserveAccess {
@@ -1570,8 +1592,12 @@ impl CodexCredentialQuotaService {
             let prior = existing_state.unwrap_or_else(|| account.quota());
             let (mut quota, updated_default) = merge_passive_quota(
                 existing,
-                &rate_limits,
-                request_used_quota.then_some(observed_at),
+                rate_limits.iter().zip(&fresh).map(|(limits, observation)| {
+                    (
+                        limits,
+                        request_used_quota.then_some(observation.observed_at),
+                    )
+                }),
             );
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
@@ -2234,21 +2260,20 @@ pub(crate) fn observed_quota_window(
     key: &str,
 ) -> Option<CodexQuotaWindow> {
     // 只解释本次响应，不借用当前快照补全旧观测或把具名桶镜像当作账号额度
-    let (quota, _) = merge_passive_quota(Map::new(), std::slice::from_ref(parsed), None);
+    let (quota, _) = merge_passive_quota(Map::new(), std::iter::once((parsed, None)));
     snapshot::quota_windows(&quota)
         .ok()?
         .into_iter()
         .find(|window| window.key() == key)
 }
 
-fn merge_passive_quota(
+fn merge_passive_quota<'a>(
     mut quota: Map<String, Value>,
-    observations: &[ParsedRateLimits],
-    used_at: Option<SystemTime>,
+    observations: impl IntoIterator<Item = (&'a ParsedRateLimits, Option<SystemTime>)>,
 ) -> (Map<String, Value>, bool) {
     let mut updated_default = false;
     let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
-    for rate_limits in observations {
+    for (rate_limits, used_at) in observations {
         let default_is_named_alias = default_limit_is_named_alias(rate_limits);
         let mut resolved_limit_ids = BTreeMap::new();
         for (wire_limit_id, details) in &rate_limits.limits {
@@ -2286,9 +2311,7 @@ fn merge_passive_quota(
                 if let Some(usage) = usage.as_object_mut() {
                     usage.insert(
                         active_limit.clone(),
-                        serde_json::json!(
-                            chrono::DateTime::<chrono::Utc>::from(used_at).timestamp()
-                        ),
+                        serde_json::json!(chrono::DateTime::<chrono::Utc>::from(used_at)),
                     );
                 }
             }

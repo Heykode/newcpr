@@ -23,8 +23,6 @@ export interface AccountRequestBar {
 interface AccountLocalUsage {
   requestCount?: number
   requestCountDisplay?: string
-  totalTokens?: number
-  totalTokensDisplay?: string
   requestBuckets?: AccountRequestBucket[]
 }
 
@@ -124,8 +122,8 @@ export function resolveAccountUsageWindowPresentation(
   const definition = variantDefinitions[input.variant]
   const localUsage = accountLocalUsage(input.window?.localUsage)
   const mode = usageWindowMode(input.window, localUsage)
-  const quotaLocalUsageDisplay = localTokenDisplay(localUsage)
-  const quotaLocalUsageVisible = input.showLocalValue && Boolean(quotaLocalUsageDisplay)
+  const tokens = quotaWindowTokens(input.window)
+  const quotaLocalUsageVisible = input.showLocalValue && (tokens?.total ?? 0) > 0
   const localRequestDisplay = requestCountDisplay(localUsage)
   const localRequestValueVisible = input.showLocalValue
     && typeof localUsage?.requestCount === 'number'
@@ -153,7 +151,7 @@ export function resolveAccountUsageWindowPresentation(
     quota: {
       valueVisible: typeof input.window?.usedPercent === 'number'
         && (input.variant !== 'compact' || input.window.usedPercent > 0),
-      localUsageDisplay: quotaLocalUsageDisplay,
+      localUsageDisplay: tokens?.display,
       localUsageVisible: quotaLocalUsageVisible,
       barStyle: quota?.barStyle,
       barClass: quota?.barClass,
@@ -185,10 +183,6 @@ function accountLocalUsage(value: unknown): AccountLocalUsage | null {
     localUsage.requestCount = value.requestCount
   if (typeof value.requestCountDisplay === 'string')
     localUsage.requestCountDisplay = value.requestCountDisplay
-  if (finiteNumber(value.totalTokens))
-    localUsage.totalTokens = value.totalTokens
-  if (typeof value.totalTokensDisplay === 'string')
-    localUsage.totalTokensDisplay = value.totalTokensDisplay
   return localUsage
 }
 
@@ -228,20 +222,17 @@ function usageWindowMode(
   return window ? 'quota' : 'unknown'
 }
 
-function localTokenDisplay(localUsage: AccountLocalUsage | null) {
-  const total = localUsage?.totalTokens
-  if (typeof total !== 'number' || total <= 0)
-    return ''
+export function quotaWindowTokens(window: AccountQuotaWindow | undefined) {
+  const usage = window?.localUsage
+  if (!isRecord(usage) || !finiteNumber(usage.totalTokens) || usage.totalTokens < 0)
+    return null
 
-  const display = localUsage?.totalTokensDisplay
-  if (typeof display === 'string' && display.trim())
-    return display.trim()
-  return formatInteger(total)
+  const display = typeof usage.totalTokensDisplay === 'string' && usage.totalTokensDisplay.trim()
+  return { total: usage.totalTokens, display: display || formatInteger(usage.totalTokens) }
 }
 
 export function quotaWindowLocalUsageDisplay(window: AccountQuotaWindow) {
-  const localUsage = accountLocalUsage(window.localUsage)
-  return localUsage?.totalTokens === 0 ? '0' : localTokenDisplay(localUsage) || null
+  return quotaWindowTokens(window)?.display ?? null
 }
 
 export function quotaWindowCode(windowSeconds: number | null, role: AccountQuotaWindow['role']) {

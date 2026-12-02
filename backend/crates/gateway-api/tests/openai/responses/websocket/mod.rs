@@ -325,6 +325,8 @@ struct AtomicFailureTrace {
     request_turn_headers: Mutex<Vec<[Option<String>; 2]>>,
     initial_errors: Mutex<std::collections::VecDeque<EngineError>>,
     first_batch: Mutex<Option<CoordinatedEvent>>,
+    commit_error: Mutex<Option<EngineError>>,
+    after_first_error: Mutex<Option<EngineError>>,
 }
 
 struct AtomicFailureSession {
@@ -350,6 +352,12 @@ impl ExecutionSession for AtomicFailureSession {
                     ProviderErrorKind::Unavailable,
                     UpstreamSendState::Ambiguous,
                 )));
+            }
+            if next_call == 1
+                && let Some(error) = self.trace.after_first_error.lock().unwrap().take()
+            {
+                self.trace.finalized.store(true, Ordering::Release);
+                return Err(error);
             }
             match next_call {
                 0 => Ok(Some(
@@ -408,6 +416,9 @@ impl ExecutionSession for AtomicFailureSession {
 
     fn commit_downstream(&mut self, _: Option<u16>) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
+            if let Some(error) = self.trace.commit_error.lock().unwrap().take() {
+                return Err(error);
+            }
             self.trace.committed.store(true, Ordering::Release);
             Ok(())
         })

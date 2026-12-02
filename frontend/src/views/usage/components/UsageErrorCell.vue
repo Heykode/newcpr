@@ -5,7 +5,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ZPopover from '@/components/base/BasePopover.vue'
 import ZScrollbar from '@/components/base/BaseScrollbar.vue'
-import { usageErrorOrigin, usageErrorReason, usageErrorSummary, usageErrorTitle } from '../utils/errors'
+import { usageErrorMessage, usageErrorOrigin, usageErrorReason, usageErrorSummary, usageErrorTitle } from '../utils/errors'
+import { formatDuration } from '../utils/format'
 
 const props = defineProps<{ record: UsageDisplayRecord }>()
 
@@ -18,7 +19,7 @@ const originIcons = {
 
 const { t } = useI18n({ useScope: 'global' })
 const code = computed(() => props.record.errorCode || props.record.errorKind)
-const errorType = computed(() => props.record.errorCode || props.record.errorKind)
+const errorType = computed(() => props.record.errorKind || props.record.errorCode)
 const origin = computed(() => usageErrorOrigin(props.record))
 const outcome = computed(() => usageErrorTitle({ logicalOutcome: props.record.outcome ?? 'failed', errorCode: props.record.errorCode, errorKind: props.record.errorKind }))
 const summary = computed(() => {
@@ -29,6 +30,7 @@ const summary = computed(() => {
     ? `WS ${props.record.websocketCloseCode}`
     : t('usage.error.noDetails')
 })
+const message = computed(() => usageErrorMessage(props.record, props.record.errorMessage, props.record.upstreamErrorMessage))
 </script>
 
 <template>
@@ -73,14 +75,19 @@ const summary = computed(() => {
       </template>
       <ZScrollbar class="w-max max-w-[min(26rem,calc(100vw-2rem))]" :style="{ maxHeight: 'min(18rem, 60dvh)' }">
         <div class="grid gap-1 px-3 py-2 text-cp-sm leading-relaxed whitespace-pre-wrap select-text wrap-anywhere" translate="no">
-          <code v-if="code" class="font-mono font-emphasis">{{ code }}</code>
-          <span v-if="record.errorKind && record.errorKind !== code">
-            {{ t('usage.error.failureClassification') }} · <code>{{ record.errorKind }}</code>
+          <span v-if="record.errorKind">
+            {{ t('usage.error.failureClassification') }} · <code class="font-emphasis">{{ record.errorKind }}</code>
+          </span>
+          <span v-if="record.errorCode && record.errorCode !== record.errorKind">
+            {{ t('usage.error.errorCode') }} · <code>{{ record.errorCode }}</code>
           </span>
           <span v-if="record.websocketCloseCode != null">
             {{ t('usage.error.websocketCloseCode') }} · <code>{{ record.websocketCloseCode }}</code>
           </span>
-          <span>{{ record.errorMessage || t('usage.error.noDetails') }}</span>
+          <span v-if="record.retryAfterMs != null">
+            {{ t('usage.error.retryAfter') }} · <code>{{ formatDuration(record.retryAfterMs) }}</code>
+          </span>
+          <span>{{ t('usage.error.errorMessage') }} · {{ message }}</span>
         </div>
       </ZScrollbar>
     </ZPopover>

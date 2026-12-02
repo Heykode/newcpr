@@ -280,6 +280,7 @@ jobs:
           ruby release/tests/publish_test.rb
           ruby release/tests/release_checks_test.rb
           ruby release/tests/publication_test.rb
+          ruby release/tests/latest_recovery_test.rb
           ruby release/tests/toolchains_test.rb
           python3 -m unittest discover -s release/tests -p 'test_ci_*.py' -v
           ruby release/tests/ci_workflows_test.rb

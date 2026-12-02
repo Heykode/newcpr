@@ -54,7 +54,7 @@ const summary = component('AccountQuotaSummaryCell/index.vue', {
   '../../constants': { groupedAccountQuotaWindows: () => [], visibleSummaryQuotaWindows: () => [], panelQuotaWindows: () => [] },
   '@/composables/useUiClock': { useUiClock: () => vue.ref(new Date()) },
   './forecast': { weeklyForecastPresentation: () => ({ amount: '-', title: '' }) },
-  './presenter': { recentlyUsedQuotaEntry: () => null },
+  './presenter': { recentlyUsedQuotaEntry: () => null, representativeQuotaWindow: () => undefined },
 })
 
 test('Codex balance is visible in both account list and normal quota panel without any reset card', async () => {

@@ -21,6 +21,7 @@ mod oauth_pending;
 mod provider_circuit;
 mod provider_session_affinity;
 mod provider_session_exclusion;
+mod recent_requests;
 mod runtime_change;
 mod scheduling_cleanup;
 pub(crate) mod worker_lease;
@@ -39,6 +40,7 @@ pub use oauth_pending::*;
 pub use provider_circuit::*;
 pub use provider_session_affinity::*;
 pub use provider_session_exclusion::*;
+pub use recent_requests::*;
 pub use runtime_change::*;
 
 use crate::{StoreError, StoreResult, redis_unavailable, require_nonempty};

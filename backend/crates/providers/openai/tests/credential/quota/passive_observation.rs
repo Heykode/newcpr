@@ -170,3 +170,89 @@ async fn metadata_only_observation_does_not_refresh_quota_window_age() {
     assert_eq!(snapshot.observed_at(), at);
     assert_eq!(snapshot.fact().remaining_percent(), Some(40));
 }
+
+#[tokio::test]
+async fn passive_merge_conflict_discards_only_observations_older_than_refresh() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_quota_conflict_order";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let service = quota_service(&store);
+    let newest = SystemTime::now();
+    let refreshed_at = newest - Duration::from_secs(1);
+    let observations = [
+        CodexRateLimitObservation {
+            rate_limits: parse_rate_limits_event(&json!({
+                "type":"codex.rate_limits", "plan_type":"plus",
+                "credits":{"has_credits":true,"balance":"42"},
+                "rate_limits":{"primary":{"used_percent":95,"window_minutes":10080}}
+            }))
+            .unwrap(),
+            observed_at: newest - Duration::from_secs(2),
+        },
+        CodexRateLimitObservation::from_headers(
+            &[
+                ("x-codex-bengalfox-primary-used-percent".into(), "13".into()),
+                (
+                    "x-codex-bengalfox-primary-window-minutes".into(),
+                    "300".into(),
+                ),
+            ],
+            newest,
+        )
+        .unwrap(),
+    ];
+    let (read, commit) = store.hold_next_quota_read();
+    let mut passive = std::pin::pin!(service.synchronize_passive_rate_limits(
+        &account,
+        &observations,
+        QuotaRefreshAuthority::ObserveAccess,
+    ));
+    tokio::select! {
+        result = &mut passive => panic!("write finished before refresh: {result:?}"),
+        ready = read => ready.unwrap(),
+    }
+    service
+        .synchronize_passive_headers(
+            &account,
+            &[
+                ("x-codex-primary-used-percent".into(), "0".into()),
+                ("x-codex-primary-window-minutes".into(), "10080".into()),
+                ("x-codex-plan-type".into(), "pro".into()),
+            ],
+            refreshed_at,
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await
+        .unwrap();
+    let refreshed_usage =
+        store.quota_json(id).unwrap()["_cpr_bucket_last_used_at"]["codex"].clone();
+    commit.send(()).unwrap();
+    assert!(passive.await.unwrap());
+    let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(snapshot.observed_at(), newest);
+    for (source, percent) in [("codex", 0.0), ("codex_bengalfox", 13.0)] {
+        assert!(
+            snapshot
+                .windows()
+                .iter()
+                .any(|w| w.source() == source && w.used_percent() == Some(percent))
+        );
+    }
+    assert_eq!(store.account(id).unwrap().plan_type(), Some("pro"));
+    assert!(snapshot.credits().is_none());
+    assert_eq!(
+        store.quota_json(id).unwrap()["_cpr_bucket_last_used_at"]["codex"],
+        refreshed_usage
+    );
+    assert!(
+        !service
+            .synchronize_passive_rate_limits(
+                &account,
+                &observations,
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap()
+    );
+}

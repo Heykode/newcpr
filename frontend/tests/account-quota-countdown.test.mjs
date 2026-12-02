@@ -640,13 +640,14 @@ for (const [highest, shortPercent, weeklyPercent] of [
   ['7D', 23, 91],
 ]) {
   test(`real SummaryCell keeps both visible cycle percentages when ${highest} is highest without a mixed header rate`, async (context) => {
-    const short = quotaWindow(130, { usedPercent: shortPercent, usedPercentDisplay: `${shortPercent}%`, limitReached: false })
+    const short = quotaWindow(130, { localUsage: { totalTokens: 2400, totalTokensDisplay: '2.4K' }, usedPercent: shortPercent, usedPercentDisplay: `${shortPercent}%`, limitReached: false })
     const weekly = quotaWindow(6 * 1440 + 7 * 60, {
       key: 'weekly',
       role: 'secondary',
       windowSeconds: 604_800,
       labelDisplay: 'Codex 7天',
       windowLabelDisplay: '7天',
+      localUsage: { totalTokens: 6400, totalTokensDisplay: '6.4K' },
       usedPercent: weeklyPercent,
       usedPercentDisplay: `${weeklyPercent}%`,
       limitReached: false,
@@ -659,7 +660,7 @@ for (const [highest, shortPercent, weeklyPercent] of [
       { window: weekly, code: '7D', countdown: '6d 7h' },
     ])
     const header = root.children[0].children.find(node => node.tag === 'div')
-    assert.match(textContent(header), /12\.5K.*Tokens.*OAuth/)
+    assert.match(textContent(header), highest === '5H' ? /2\.4K.*Tokens.*OAuth/ : /6\.4K.*Tokens.*OAuth/)
     assert.doesNotMatch(textContent(header), /使用率|%/)
     assert.doesNotMatch(textContent(root), /使用率/)
     assert.ok(textContent(root).includes('消费：$12.50'))
@@ -719,7 +720,8 @@ test('real SummaryCell shows every known percentage without local requests or co
     ])
     assert.match(textContent(root), /OAuth/)
     assert.match(textContent(root), /消费：—/)
-    assert.doesNotMatch(textContent(root), /Tokens|预计总额|使用率|账号不可用/)
+    assert.match(textContent(root), /— Tokens/)
+    assert.doesNotMatch(textContent(root), /预计总额|使用率|账号不可用/)
     assert.equal(descendants(root, node => node.props.title === '暂无统计数据，不代表账号不可用').length, 1)
   }
 })

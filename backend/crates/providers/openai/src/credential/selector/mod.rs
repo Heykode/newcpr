@@ -850,12 +850,13 @@ impl CodexCredentialSelector {
                 let health = self
                     .account_feedback
                     .scheduling_signals(&self.provider_kind, account.id());
-                let signals = scheduling
+                let mut signals = scheduling
                     .signals()
                     .get(account.id())
                     .cloned()
                     .unwrap_or(AccountRuntimeSignals {
                         in_flight: 0,
+                        recent_requests: 0,
                         last_started_at: None,
                         quota_reset_at: None,
                         quota_reset_windows: None,
@@ -867,6 +868,11 @@ impl CodexCredentialSelector {
                     .with_provider_quota(self.quota.scheduling_signals(&account))
                     .with_rate_limit(rate_limits.get(account.id()).copied())
                     .with_runtime_health(health.0, health.1);
+                signals.recent_requests = self.account_feedback.recent_requests(
+                    &self.provider_kind,
+                    account.id(),
+                    request.upstream_model,
+                );
                 let signals = quality_selection_signals(signals, quality);
                 AccountCandidate { account, signals }
             })
@@ -2454,6 +2460,7 @@ mod tests {
         let last_started_at = SystemTime::now();
         let ordinary = AccountRuntimeSignals {
             in_flight: 7,
+            recent_requests: 0,
             last_started_at: Some(last_started_at),
             quota_reset_at: None,
             quota_reset_windows: None,

@@ -75,7 +75,6 @@ fn websocket_capacity_wrappers_are_retryable_but_control_errors_are_unchanged() 
             if matches!(code, "server_is_overloaded" | "slow_down") {
                 expected[status_field] = json!(503);
                 expected["error"]["code"] = json!("server_error");
-                expected["headers"] = json!({"x-request-id": "req_capacity"});
             }
             assert_eq!(result, expected);
             assert_eq!(event.wire_event().unwrap().data(), &data);
@@ -161,14 +160,14 @@ fn capacity_failure_projection_preserves_wire_metadata_and_original_events() {
                 assert_eq!(sse_data["response"]["error"]["future"], 42);
                 assert_eq!(
                     sse_data["response"]["error"]["headers"],
-                    json!({"x-request-id":"req_capacity"})
+                    json!({"retry-after":"309", "Retry-After-Ms":"309000", "x-request-id":"req_capacity"})
                 );
                 let messages = ws.push_websocket(&event);
                 let ws_data: Value = serde_json::from_str(&messages[0]).expect("JSON");
                 if event_type == "error" && status.is_some() {
                     let mut expected = original.clone();
                     expected["error"]["code"] = json!("server_error");
-                    expected["error"]["headers"] = json!({"x-request-id":"req_capacity"});
+                    expected["error"]["headers"] = json!({"retry-after":"309", "Retry-After-Ms":"309000", "x-request-id":"req_capacity"});
                     expected["status_code"] = json!(503);
                     assert_eq!(ws_data, expected);
                 } else {
