@@ -1,0 +1,10 @@
+{
+  "from_version": "3.60.4",
+  "to_version": "3.61.1",
+  "from_migrations_tree": "b63fa6f4d8323aaa1019124f475d12e4202cf559",
+  "to_migrations_tree": "bf5b0ef17b3d22299c7a488a3d35da439c94f974",
+  "added": [
+    "0113_google_account_profiles.sql"
+  ],
+  "recovery": "manual"
+}
