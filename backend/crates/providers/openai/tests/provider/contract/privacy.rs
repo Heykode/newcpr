@@ -28,6 +28,108 @@ fn privacy_context(policy: &CodexPrivacyPolicy, fallback: bool) -> AttemptContex
     }
 }
 
+#[tokio::test]
+async fn provider_http_history_uses_authenticated_owner_and_bypasses_privacy() {
+    for mode in ["incremental", "privacy", "native_frame"] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let message = json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]});
+        let (frames_tx, mut frames_rx) = tokio::sync::mpsc::unbounded_channel();
+        let captured = tokio::spawn({
+            let message = message.clone();
+            async move {
+                let mut connections = tokio::task::JoinSet::new();
+                let next_turn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                loop {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let connection = uuid::Uuid::new_v4();
+                    let frames = frames_tx.clone();
+                    let message = message.clone();
+                    let next_turn = Arc::clone(&next_turn);
+                    connections.spawn(async move {
+                        let mut ws = crate::transport::accept_codex_test_websocket(socket).await;
+                        while let Some(Ok(Message::Text(raw))) = ws.next().await {
+                            let turn = next_turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            frames
+                                .send((connection, serde_json::from_str::<Value>(&raw).unwrap()))
+                                .unwrap();
+                            let completed = json!({"type":"response.completed","response":{
+                                "id":format!("resp_provider_history_{turn}"),"model":"gpt-5.4",
+                                "status":"completed","output":[message],
+                                "usage":{"input_tokens":2,"output_tokens":1,"total_tokens":3}
+                            }});
+                            ws.send(Message::Text(completed.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                    });
+                }
+            }
+        });
+        let provider = provider_with_base_url(&store, format!("http://{address}"));
+        let mut history = vec![
+            json!({"type":"message","role":"user","content":[{"type":"input_text","text":"start"}]}),
+        ];
+        for turn in 0..2 {
+            if turn == 1 {
+                history.extend([message.clone(), json!({"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]})]);
+            }
+            let body = json!({"model":"gpt-5.4","instructions":"be brief","stream":true,"store":false,"prompt_cache_key":"provider-history","input":history});
+            let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap()
+                .with_context(json!({"session_id":"provider-history","websocket_frame":mode == "native_frame"}).as_object().unwrap().clone());
+            let attempt = if mode == "privacy" {
+                privacy_context(&policy(Vec::new()), false)
+            } else {
+                context("req_history", CancellationToken::new())
+            };
+            // This fixture has no runtime identity service; use existing owned session metadata.
+            let state = ProviderSessionState::new(
+                "openai",
+                json!({"account_id":"acct_provider_contract","conversation_id":"provider-history","continuation_scope":"persisted"})
+                    .as_object().unwrap().clone(),
+            ).unwrap();
+            let mut stream = provider
+                .execute(
+                    planned_request(
+                        "openai",
+                        Operation::Generate(
+                            GenerateRequest::from_protocol_payload(payload)
+                                .with_provider_session_state(state),
+                        ),
+                    ),
+                    attempt,
+                )
+                .await
+                .unwrap();
+            timeout(Duration::from_secs(15), async {
+                while let Some(event) = stream.next().await {
+                    event.unwrap();
+                }
+            })
+            .await
+            .unwrap();
+        }
+        let first = frames_rx.recv().await.unwrap();
+        let second = frames_rx.recv().await.unwrap();
+        assert_eq!(
+            first.0, second.0,
+            "{mode}: expected pooled physical connection"
+        );
+        let frames = [first.1, second.1];
+        captured.abort();
+        let _ = captured.await;
+        if mode != "incremental" {
+            assert!(frames[1].get("previous_response_id").is_none());
+            assert_eq!(frames[1]["input"], json!(history));
+        } else {
+            assert_eq!(frames[1]["previous_response_id"], "resp_provider_history_0");
+            assert_eq!(frames[1]["input"], json!([history.last().unwrap()]));
+        }
+    }
+}
+
 fn outbound_policy(aggregate: bool) -> CodexPrivacyPolicy {
     let mut auth = rule(
         PrivacyScope::RequestHeader,

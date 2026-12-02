@@ -1047,6 +1047,7 @@ pub struct AdminStorePorts {
     settings: Arc<dyn SettingsStore>,
     backup: BackupStorePorts,
     egress: Option<Arc<dyn ProviderEgressStore>>,
+    google_profiles: Option<Arc<dyn super::google_profiles::GoogleProfilesStore>>,
     relogin: Option<Arc<dyn super::relogin::ReloginStore>>,
     request_capture: Option<Arc<dyn super::request_capture::RequestCaptureStore>>,
     log_cleanup: Option<Arc<dyn super::log_cleanup::LogCleanupStore>>,
@@ -1097,6 +1098,7 @@ impl AdminStorePorts {
             settings,
             backup,
             egress: None,
+            google_profiles: None,
             relogin: None,
             request_capture: None,
             log_cleanup: None,
@@ -1159,6 +1161,20 @@ impl AdminStorePorts {
     #[must_use]
     pub fn egress(&self) -> Option<Arc<dyn ProviderEgressStore>> {
         self.egress.clone()
+    }
+
+    #[must_use]
+    pub fn with_google_profiles(
+        mut self,
+        store: Arc<dyn super::google_profiles::GoogleProfilesStore>,
+    ) -> Self {
+        self.google_profiles = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub fn google_profiles(&self) -> Option<Arc<dyn super::google_profiles::GoogleProfilesStore>> {
+        self.google_profiles.clone()
     }
 
     #[must_use]

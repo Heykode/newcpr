@@ -272,6 +272,11 @@ Responses WebSocket 仅接受文本 `response.create`，同一连接串行执行
 客户端配置的 `supports_websockets` 只控制第一段连接，不是服务端传输策略开关。
 上游在响应终态前发送 Close 1000 仍属于失败，不能按“正常关闭”计为成功。
 
+Codex OAuth 的 SSE 客户端可以每轮提交完整历史。复用同一上游 WS 时，若同一 Client Key 的
+请求配置和历史前缀匹配上一轮已完成的输入、输出，网关使用 `previous_response_id` 和新增输入续接。
+换连接或历史不匹配时发送本次完整输入。此优化用于 `store=false` 的流式生成请求；显式续接、
+下游原生 WS 和启用隐私规则的请求沿用各自的传输合同，不自动裁剪历史。
+
 携带 `anthropic-version` 时，模型列表返回 Messages 格式
 `{ data, first_id, last_id, has_more }`。支持 `after_id`、`before_id` 和 `limit`，默认 20、
 范围 1–1000；未知游标/无效数量返回 400。详情使用相同的显式头选择格式，不根据 User-Agent 猜测。
@@ -1333,7 +1338,7 @@ OpenAI WS 请求现在按物理连接握手中的 `x-codex-websocket-max-message
   客户端完整重放，显式 WS 预热报消息过大，均不先发送、不消耗 WS 故障重试预算。
 - 不再保存线程固定阈值或大小滞后记忆；后续新物理连接使用自己的握手上限。HTTP 回退保留选定账号、
   身份、UA 和出口。大包 HTTP 成功后，仍须终态写完且下游队列为空，才通知 WS 客户端重连。
-  HTTP `store:false` 后的增量续接仍要求完整重放。上传期间持续读取上游并回复 Ping；首条响应文本前的明确 1009
+  上游 HTTP `store:false` 成功后，客户端仅携带旧 ID 的增量续接仍要求完整重放。上传期间持续读取上游并回复 Ping；首条响应文本前的明确 1009
   使用同样的大小回退选择，收到元数据或其他文本后不得自动重放，单独断管仍按不确定传输失败处理。
 - 诊断使用 `http2_ws_message_too_large`，记录 `payloadBytes`、`limitBytes`，不采集正文。
 - 旧 `requestTuning.websocketLargeRequestThresholdBytes` 兼容读取后丢弃，不再展示、生效或重新保存。

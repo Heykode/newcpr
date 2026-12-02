@@ -724,3 +724,12 @@ make the OAuth code exchange explicit and preserve unknown states until reconcil
    old-revision observation, with unchanged settings and current remote profile.
 7. Wrong: clear quota on every login. Correct: decide from committed identity in
    the same transaction, then let background observations update current facts.
+
+
+## Independent Google login profiles
+
+Google profile storage is owned by `model/ports/use_case/google_profiles` and `PgGoogleProfilesStore`, not the OpenAI relogin worker. Migration 0113 adds only `google_account_profiles`. Pending login notes must never create schedulable empty-token accounts. The existing Antigravity credential importer remains the authority for RT exchange, subject, email and scope verification.
+
+Import batches validate before writes and commit atomically with secret-free audit records. Updates/deletes use revision CAS. Material and server-generated TOTP reads require audited admin requests and no-store responses; an audit failure denies the read. Do not attach database errors that may contain rejected secret values. TOTP is RFC 6238 SHA-1/6 digits/30 seconds and has RFC vector regressions. This storage is not an automatic Google protocol login implementation.
+
+Email matching against Antigravity OAuth pool accounts is display-only. Profiles never participate in scheduling, billing identity, relogin recovery or proxy assignment. Whole-schema business backups include the table; keep the two-round backup/restore test. All feature validation uses synthetic material on the approved remote validation host.

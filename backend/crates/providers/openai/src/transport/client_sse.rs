@@ -469,7 +469,7 @@ impl CodexBackendClient {
             TransportRequirement::HttpRequired => None,
         };
         let prepare_started_at = Instant::now();
-        let prepared = prepare_response_create_request_with_pool(
+        let mut prepared = prepare_response_create_request_with_pool(
             &websocket_create,
             pool,
             &self.websocket_origin_breaker,
@@ -484,6 +484,14 @@ impl CodexBackendClient {
             self.connection_budget.clone(),
         )
         .await;
+        let can_reduce_history = self.privacy.is_none()
+            && requirement == TransportRequirement::NewChain
+            && request.stream()
+            && !request.websocket_frame
+            && request.downstream_websocket_connection_id.is_none();
+        if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
+            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+        }
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
             Ok(WebSocketFastPath::Missed) => {
@@ -566,7 +574,7 @@ impl CodexBackendClient {
         // 且位于首字节前的关键路径上。
         if websocket_audit_dir().is_some() {
             let artifact = websocket_audit_artifact_from_attempt(
-                &websocket_request,
+                request,
                 websocket_create.connection().opening_audit_snapshot(),
                 websocket_payload_audit_snapshot(&websocket_request),
             );

@@ -2,6 +2,7 @@
 
 pub mod backup;
 pub mod client_distribution;
+pub mod google_profiles;
 pub mod log_cleanup;
 pub mod mihomo;
 pub mod notification;

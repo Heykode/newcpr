@@ -13,3 +13,5 @@ mod quota_forecast_sampling;
 mod relogin;
 mod reset_credits;
 mod settings;
+
+mod google_profiles;

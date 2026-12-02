@@ -1251,3 +1251,15 @@ display mode. Pointer selection updates one readout. The calendar has one Tab st
 and arrow keys move between available days. The local quota reset/forecast explanations and retired-product
 exclusions remain separate contracts. Preserve the hidden Gemini quota heading,
 shared UI clock and account table layout. No new request-side work is introduced.
+
+
+## Google account profiles and direct RT import
+
+- Antigravity RT mode wraps each line in the existing `provider=antigravity`, `version=1`, `accounts[{refreshToken}]` import contract. Preserve task idempotency, template revisions, purchase inputs and egress; never invoke OpenAI 2FA enrollment for Google.
+- Profile management saves login notes independently of live provider accounts. OAuth handoff carries only a local profile ID/email hint. Existing onboarding owns actual templates, costs and identity verification; switching provider clears the hint.
+- Fetch plaintext only after explicit view. Generate TOTP on the server so HTTP admin pages work without WebCrypto. Expire display using monotonic elapsed time, the server's remaining validity and conservative whole-second allowance. Do not copy a stale code after a background tab resumes.
+- Stop reads and timers immediately on close; clear material after real modal exit/unmount. Fence late responses across account changes, close/reopen and disposal. A stale revision error preserves edited fields and never silently replays with a refreshed revision.
+- A pending code-copy operation keeps its original read generation and returns nothing after that generation is replaced, even when a new profile has already loaded. Saving conflicts offer an explicit discard-and-reread action; refreshing list summaries must not discard the editor draft or silently advance its revision.
+- An unmounted profile editor releases its parent's busy state even if its write response has not arrived. Verify a delayed list read that removes the active editor during a save. Long emails in deletion confirmation belong in wrapping body content, not an unbroken modal description.
+- On narrow screens, profile details occupy their own row above actions; buttons must not squeeze the email into a narrow column. Check readable bounds as well as overflow, and switch the real runtime theme when verifying light/dark layouts.
+- The Google profile list's same-email pool flag is informational, not credential or purchase identity. Deleting a profile must not delete or update any pool account. Verify the real import, copy, edit, delete and OAuth flow at desktop and narrow mobile widths.

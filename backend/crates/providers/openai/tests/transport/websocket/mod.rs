@@ -6,6 +6,7 @@ use provider_openai::transport::{
 
 mod breaker;
 mod compatibility;
+mod continuation;
 mod diagnostics;
 mod fingerprint;
 mod fixture;

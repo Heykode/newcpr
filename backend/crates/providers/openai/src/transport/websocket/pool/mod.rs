@@ -37,9 +37,7 @@ pub(crate) use self::{
         WebSocketPoolAcquire, WebSocketPoolConnectLease, WebSocketPoolConnectOutcome,
         WebSocketPoolConnectWaiter, WebSocketPoolLease,
     },
-    state::{
-        CodexWebSocketConnectionMetadata, PooledWebSocketConnection, WebSocketContinuationState,
-    },
+    state::{CodexWebSocketConnectionMetadata, PooledWebSocketConnection},
 };
 
 pub(crate) const DEFAULT_FAST_PATH_BUDGET_MS: u64 = 800;

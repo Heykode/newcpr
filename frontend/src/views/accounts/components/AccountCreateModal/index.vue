@@ -4,7 +4,7 @@ import type { AccountCreateForm, AccountImportMode } from './model'
 import type { AccountGroup } from '@/api'
 import { GoogleAntigravity, Openai, Xai } from '@boxicons/vue'
 import { Copy, LayoutGrid, Settings2 } from '@lucide/vue'
-import { computed, shallowRef, useTemplateRef } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
@@ -21,6 +21,7 @@ import { accountModelAccessError } from '../../utils/modelAccess'
 import { parseAccountSchedulingForm } from '../../utils/schedulingForm'
 import AccountIdentityCell from '../AccountIdentityCell.vue'
 import AccountPlanBadge from '../AccountPlanBadge.vue'
+import GoogleProfileCredentials from '../GoogleProfileCredentials.vue'
 import AccountImportFields from './AccountImportFields.vue'
 import AccountOAuthFields from './AccountOAuthFields.vue'
 import AccountSetupFields from './AccountSetupFields.vue'
@@ -47,6 +48,11 @@ const accountCopyValue = computed(() =>
   || '',
 )
 const importingExample = shallowRef(false)
+const showGoogleMaterial = shallowRef(false)
+watch([() => open.value, () => form.value.googleProfile?.id], ([visible]) => {
+  if (visible)
+    showGoogleMaterial.value = false
+})
 const busy = computed(() => props.saving || props.oauthLoading || importingExample.value)
 const proxyError = computed(() => accountProxyError(form.value))
 const scheduling = computed(() => parseAccountSchedulingForm(form.value.concurrencyLimit, form.value.weight))
@@ -171,6 +177,18 @@ async function importExample() {
         {{ nameError }}
       </p>
       <template v-if="!view.configuring">
+        <div v-if="view.isAntigravity && form.mode === 'oauth' && form.googleProfile" class="grid gap-3 rounded-cp border border-cp-border-secondary p-3">
+          <p class="break-all text-cp-sm">
+            待授权资料：{{ form.googleProfile.email }}
+          </p>
+          <p class="text-cp-xs text-cp-text-secondary">
+            请在 Google 页面选择此邮箱，入池身份以实际授权结果为准
+          </p>
+          <BaseButton size="sm" @click="showGoogleMaterial = !showGoogleMaterial">
+            {{ showGoogleMaterial ? '收起登录资料' : '查看登录资料和验证码' }}
+          </BaseButton>
+          <GoogleProfileCredentials v-if="showGoogleMaterial" :key="form.googleProfile.id" :profile-id="form.googleProfile.id" :active="open" />
+        </div>
         <BaseSegmented
           v-if="!reauthorizing && !view.isBatch"
           v-model="mode"

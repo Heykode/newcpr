@@ -168,6 +168,194 @@ function mountOnboarding(t, api = {}, globals = {}) {
   return { state, input, submissions, created, oauthStarts, oauthCompletions, enrollments, qualityApplications, notifications, reloads: () => reloads }
 }
 
+test('Google RT wraps every line in its provider document and retains cost, template and proxy settings', async (t) => {
+  const h = mountOnboarding(t)
+  h.input('antigravity', 'refresh_token', ' synthetic-google-a \r\n\n synthetic-google-b ')
+  Object.assign(h.state.createForm.value, {
+    purchaseAmount: '12.50',
+    purchaseCycleStart: '2026-11-01',
+    importTemplate: { id: 'template-google', revision: 2, config: {} },
+    proxyMode: 'proxy',
+    proxyId: 'proxy-google',
+    concurrencyLimit: '6',
+    groupIds: ['group-google'],
+  })
+  await h.state.handleCreate()
+  assert.equal(h.submissions.length, 1)
+  assert.equal(h.enrollments.length, 0)
+  const body = h.submissions[0]
+  assert.deepEqual(body.items.map(item => item.data), ['synthetic-google-a', 'synthetic-google-b'].map(refreshToken => ({
+    provider: 'antigravity',
+    version: 1,
+    accounts: [{ refreshToken }],
+  })))
+  for (const item of body.items) {
+    assert.equal(item.provider, 'antigravity')
+    assert.equal(item.outboundProxyId, 'proxy-google')
+    assert.deepEqual(item.template, { id: 'template-google', revision: 2 })
+    assert.deepEqual(item.settings.purchaseCost, { amountCny: '12.50', cycleStart: '2026-11-01' })
+    assert.equal(item.settings.concurrencyLimit, 6)
+    assert.equal(item.settings.credentialProxyId, undefined)
+    assert.equal(item.settings.egressMode, undefined)
+  }
+  h.state.clearCreate()
+  assert.equal(h.state.createForm.value.importTexts.refresh_token, '')
+})
+
+test('Google RT rejects an empty or excessive batch before contacting the backend', async (t) => {
+  for (const value of ['  \n', Array.from({ length: 201 }).fill('synthetic').join('\n')]) {
+    const h = mountOnboarding(t)
+    h.input('antigravity', 'refresh_token', value)
+    await h.state.handleCreate()
+    assert.equal(h.submissions.length, 0)
+    assert.equal(h.notifications.errors.length, 1)
+  }
+})
+
+test('Google profile authorization only carries a local hint and clears it when changing platform', async (t) => {
+  const h = mountOnboarding(t)
+  h.state.openGoogleProfileAccount({ id: 'profile-synthetic', email: 'profile@example.invalid' })
+  assert.equal(h.state.createForm.value.provider, 'antigravity')
+  assert.equal(h.state.createForm.value.step, 'settings')
+  h.state.createForm.value.step = 'import'
+  await h.state.handleAuthorizeOAuth()
+  assert.equal('googleProfile' in h.oauthStarts[0], false)
+  h.state.createForm.value.provider = 'openai'
+  assert.equal(h.state.createForm.value.googleProfile, undefined)
+  h.state.openCreateAccount()
+  assert.equal(h.state.createForm.value.googleProfile, undefined)
+})
+
+test('Google profile secrets ignore late responses after close, switch and scope disposal', async (t) => {
+  const pending = []
+  const timers = new Set()
+  const load = loader({
+    '@/api/modules/google-profiles': {
+      getGoogleProfileMaterial(id, options) {
+        const request = deferred()
+        pending.push({ id, options, ...request })
+        return request.promise
+      },
+      async getGoogleProfileTotp() { return { code: '123456', serverTime: 60, expiresAt: 90 } },
+    },
+  }, { performance: { now: () => 0 }, setInterval: (fn) => {
+    timers.add(fn)
+    return fn
+  }, clearInterval: fn => timers.delete(fn) })
+  const active = vue.ref(true)
+  const id = vue.ref('a')
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => load('views/accounts/composables/useGoogleProfileMaterial.ts').useGoogleProfileMaterial(() => id.value, () => active.value, () => {}))
+  assert.equal(pending.length, 1)
+  id.value = 'b'
+  assert.equal(pending[0].options.signal.aborted, true)
+  pending[0].resolve({ id: 'a', password: 'old' })
+  await flush()
+  assert.equal(state.material.value, null)
+  pending[1].resolve({ id: 'b', password: 'current' })
+  await flush()
+  assert.equal(state.material.value.id, 'b')
+  assert.equal(timers.size, 1)
+  active.value = false
+  assert.equal(timers.size, 0)
+  assert.equal(state.material.value.password, 'current', 'exit content survives until actual unmount')
+  active.value = true
+  assert.equal(state.material.value, null, 'reopen clears old secrets before reading')
+  scope.stop()
+  pending[2].resolve({ id: 'b', password: 'late-after-unmount' })
+  await flush()
+  assert.equal(state.material.value, null)
+  assert.equal(state.code.value, '')
+})
+
+test('Google profile stale-save conflicts preserve drafts and do not silently refresh revisions', async (t) => {
+  let reads = 0
+  const writes = []
+  const load = loader({
+    '@/api/modules/google-profiles': {
+      async getGoogleProfileMaterial() {
+        reads++
+        return { id: 'a', email: 'test@example.invalid', revision: 3, password: 'saved', mfaSecret: 'fixture', notes: '' }
+      },
+      async getGoogleProfileTotp() { return { code: '123456', serverTime: 60, expiresAt: 90 } },
+      async updateGoogleProfile(input) {
+        writes.push(structuredClone(input))
+        throw new Error('资料已修改')
+      },
+    },
+  }, { performance: { now: () => 0 }, setInterval: () => 1, clearInterval: () => {} })
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => load('views/accounts/composables/useGoogleProfileMaterial.ts').useGoogleProfileMaterial(() => 'a', () => true, () => assert.fail('failed save must not publish a change')))
+  await flush()
+  state.material.value.password = 'unsaved'
+  await state.save()
+  assert.equal(reads, 1)
+  assert.equal(state.material.value.password, 'unsaved')
+  assert.equal(state.material.value.revision, 3)
+  assert.equal(writes[0].email, undefined)
+  assert.equal(state.saving.value, false)
+  assert.match(state.failure.value, /资料已修改/)
+})
+
+test('Google profile code copy cannot complete against a reopened or different profile', async (t) => {
+  let now = 0
+  const pendingCode = deferred()
+  let codes = 0
+  const load = loader({
+    '@/api/modules/google-profiles': {
+      async getGoogleProfileMaterial(id) { return { id, password: 'synthetic' } },
+      getGoogleProfileTotp() {
+        codes++
+        if (codes === 2)
+          return pendingCode.promise
+        return Promise.resolve({ code: codes === 1 ? '123456' : '654321', serverTime: 60, expiresAt: 90 })
+      },
+    },
+  }, { performance: { now: () => now }, setInterval: () => 1, clearInterval: () => {} })
+  const id = vue.ref('a')
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => load('views/accounts/composables/useGoogleProfileMaterial.ts').useGoogleProfileMaterial(() => id.value, () => true, () => {}))
+  await flush()
+  now = 31000
+  const oldCopy = state.currentCode()
+  id.value = 'b'
+  await flush()
+  assert.equal(state.code.value, '654321')
+  pendingCode.resolve({ code: '222222', serverTime: 90, expiresAt: 120 })
+  assert.equal(await oldCopy, '', 'a copy started for another profile must not copy its replacement code')
+  assert.equal(await state.currentCode(), '654321')
+})
+
+test('Google profile expired codes refresh on copy and a failed refresh cannot copy the old code', async (t) => {
+  let now = 0
+  let codes = 0
+  const load = loader({
+    '@/api/modules/google-profiles': {
+      async getGoogleProfileMaterial() { return { id: 'a', password: 'synthetic' } },
+      async getGoogleProfileTotp() {
+        codes++
+        if (codes === 3)
+          throw new Error('Temporary failure')
+        return { code: codes === 1 ? '123456' : '654321', serverTime: 60, expiresAt: 90 }
+      },
+    },
+  }, { performance: { now: () => now }, setInterval: () => 1, clearInterval: () => {} })
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => load('views/accounts/composables/useGoogleProfileMaterial.ts').useGoogleProfileMaterial(() => 'a', () => true, () => {}))
+  await flush()
+  assert.equal(await state.currentCode(), '123456')
+  now = 31000
+  assert.equal(await state.currentCode(), '654321')
+  now = 62000
+  assert.equal(await state.currentCode(), '')
+  assert.equal(state.code.value, '')
+  assert.match(state.codeFailure.value, /Temporary failure/)
+})
+
 test('2FA enrollment submits one durable intent and clears secrets after acceptance', async (t) => {
   const h = mountOnboarding(t)
   h.input('openai', 'two_fa', 'test@example.invalid----test-password----JBSWY3DPEHPK3PXP')

@@ -47,6 +47,7 @@ import AccountSchedulingSwitch from './components/AccountSchedulingSwitch.vue'
 import AccountStatusBadge from './components/AccountStatusBadge/index.vue'
 import AccountTableActions from './components/AccountTableActions.vue'
 import AccountUsagePanel from './components/AccountUsagePanel.vue'
+import GoogleProfilesModal from './components/GoogleProfilesModal.vue'
 import { useAccountBatchEditor } from './composables/useAccountBatchEditor'
 import { useAccountConnectionTest } from './composables/useAccountConnectionTest'
 import { useAccountEditor } from './composables/useAccountEditor'
@@ -68,6 +69,7 @@ const applyingTemplate = shallowRef(false)
 const applyingQualityTemplate = shallowRef(false)
 const forecastAccount = ref<AccountRow | null>(null)
 const forecastOpen = ref(false)
+const googleProfilesOpen = ref(false)
 
 function openQuotaForecast(account: AccountRow) {
   if (account.provider === 'antigravity')
@@ -221,6 +223,7 @@ const {
   handleCreate,
   handleAuthorizeOAuth,
   openCreateAccount,
+  openGoogleProfileAccount,
   openReauthorizeAccount,
   requestDeleteAccount,
   handleDelete,
@@ -405,6 +408,9 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       :description="t('accounts.page.description')"
     >
       <template #actions>
+        <BaseButton size="sm" @click="googleProfilesOpen = true">
+          Google 账号资料
+        </BaseButton>
         <BaseIconButton
           :label="activeImportTaskCount ? `导入任务：${activeImportTaskCount} 个进行中` : '导入任务'"
           :class="activeImportTaskCount ? 'text-cp-primary-text' : 'text-cp-text-secondary'"
@@ -727,6 +733,8 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       @after-leave="afterImportTasksLeave"
       @view-accounts="importTasksOpen = false; void refreshAccounts()"
     />
+
+    <GoogleProfilesModal v-model="googleProfilesOpen" @authorize="openGoogleProfileAccount" />
 
     <AccountCreateModal
       v-model="showCreateModal"
