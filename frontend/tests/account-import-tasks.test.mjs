@@ -299,6 +299,63 @@ test('Google profile stale-save conflicts preserve drafts and do not silently re
   assert.match(state.failure.value, /资料已修改/)
 })
 
+test('Google profile code copy cannot complete against a reopened or different profile', async (t) => {
+  let now = 0
+  const pendingCode = deferred()
+  let codes = 0
+  const load = loader({
+    '@/api/modules/google-profiles': {
+      async getGoogleProfileMaterial(id) { return { id, password: 'synthetic' } },
+      getGoogleProfileTotp() {
+        codes++
+        if (codes === 2)
+          return pendingCode.promise
+        return Promise.resolve({ code: codes === 1 ? '123456' : '654321', serverTime: 60, expiresAt: 90 })
+      },
+    },
+  }, { performance: { now: () => now }, setInterval: () => 1, clearInterval: () => {} })
+  const id = vue.ref('a')
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => load('views/accounts/composables/useGoogleProfileMaterial.ts').useGoogleProfileMaterial(() => id.value, () => true, () => {}))
+  await flush()
+  now = 31000
+  const oldCopy = state.currentCode()
+  id.value = 'b'
+  await flush()
+  assert.equal(state.code.value, '654321')
+  pendingCode.resolve({ code: '222222', serverTime: 90, expiresAt: 120 })
+  assert.equal(await oldCopy, '', 'a copy started for another profile must not copy its replacement code')
+  assert.equal(await state.currentCode(), '654321')
+})
+
+test('Google profile expired codes refresh on copy and a failed refresh cannot copy the old code', async (t) => {
+  let now = 0
+  let codes = 0
+  const load = loader({
+    '@/api/modules/google-profiles': {
+      async getGoogleProfileMaterial() { return { id: 'a', password: 'synthetic' } },
+      async getGoogleProfileTotp() {
+        codes++
+        if (codes === 3)
+          throw new Error('Temporary failure')
+        return { code: codes === 1 ? '123456' : '654321', serverTime: 60, expiresAt: 90 }
+      },
+    },
+  }, { performance: { now: () => now }, setInterval: () => 1, clearInterval: () => {} })
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const state = scope.run(() => load('views/accounts/composables/useGoogleProfileMaterial.ts').useGoogleProfileMaterial(() => 'a', () => true, () => {}))
+  await flush()
+  assert.equal(await state.currentCode(), '123456')
+  now = 31000
+  assert.equal(await state.currentCode(), '654321')
+  now = 62000
+  assert.equal(await state.currentCode(), '')
+  assert.equal(state.code.value, '')
+  assert.match(state.codeFailure.value, /Temporary failure/)
+})
+
 test('2FA enrollment submits one durable intent and clears secrets after acceptance', async (t) => {
   const h = mountOnboarding(t)
   h.input('openai', 'two_fa', 'test@example.invalid----test-password----JBSWY3DPEHPK3PXP')

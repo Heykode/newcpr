@@ -206,8 +206,8 @@ onBeforeUnmount(() => {
         <p v-else-if="!filtered.length" class="text-cp-text-secondary">
           暂无匹配的账号资料
         </p>
-        <div v-for="item in visible" :key="item.id" class="flex flex-wrap items-center justify-between gap-3 rounded-cp border border-cp-border-secondary p-3">
-          <div class="min-w-0 flex-1">
+        <div v-for="item in visible" :key="item.id" class="grid gap-3 rounded-cp border border-cp-border-secondary p-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+          <div class="min-w-0">
             <p class="break-all text-cp-sm">
               {{ item.email }}
             </p>
@@ -242,7 +242,10 @@ onBeforeUnmount(() => {
       </template>
     </div>
   </BaseModal>
-  <BaseConfirmModal v-model="deleteOpen" title="删除 Google 账号资料" :description="deleting?.email" destructive :loading="saving" @confirm="remove" @after-leave="!deleteOpen && (deleting = null)">
-    只删除此处保存的密码和 2FA 资料，保留号池账号
+  <BaseConfirmModal v-model="deleteOpen" title="删除 Google 账号资料" destructive :loading="saving" @confirm="remove" @after-leave="!deleteOpen && (deleting = null)">
+    <p class="mb-2 break-all">
+      {{ deleting?.email }}
+    </p>
+    <p>只删除此处保存的密码和 2FA 资料，保留号池账号</p>
   </BaseConfirmModal>
 </template>

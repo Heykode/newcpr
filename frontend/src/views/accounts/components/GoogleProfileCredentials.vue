@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
@@ -13,6 +13,7 @@ const showSecrets = ref(false)
 const copyText = useCopyText()
 const { material, loading, saving, failure, codeFailure, code, remaining, load, save, refreshCode, currentCode } = useGoogleProfileMaterial(() => props.profileId, () => props.active, () => emit('changed'))
 watch(saving, value => emit('busy', value))
+onBeforeUnmount(() => emit('busy', false))
 watch([() => props.profileId, () => props.active], () => {
   showSecrets.value = false
 })
@@ -34,6 +35,9 @@ async function copyCode() {
     </p>
     <BaseButton v-if="failure && !material" size="sm" @click="load">
       重新读取
+    </BaseButton>
+    <BaseButton v-if="failure && material && editable" size="sm" :disabled="saving || loading" @click="load">
+      放弃修改并重新读取
     </BaseButton>
     <template v-if="material">
       <div class="flex flex-wrap items-center gap-2">

@@ -123,12 +123,15 @@ export function useGoogleProfileMaterial(id: () => string, active: () => boolean
     }
   }
   async function currentCode() {
+    const current = controller
+    if (!current || !valid(current))
+      return ''
     if (performance.now() >= codeExpires) {
       code.value = ''
       remaining.value = 0
       await refreshCode()
     }
-    return active() ? code.value : ''
+    return valid(current) ? code.value : ''
   }
   watch([id, active], ([, visible], previous) => {
     if (!visible) {
