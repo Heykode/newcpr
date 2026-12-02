@@ -137,5 +137,13 @@ Connection-default A/B cases live in `tests/transport/http_transport_review.rs`.
 After the follow-up approval, standard HTTP follows a5a844a; source-bound IPv6
 retains its independent policy. Preserve the pre-alignment builder as an explicit
 test-only legacy control, so current-vs-upstream does not compare two identical
-builders without a baseline. Local H1/H2 success is not proof of Linux upstream
-performance, idle keepalive behavior, proxy/IPv6 acceptance, or risk-control outcomes.
+builders without a baseline. In the H1 streaming fixture, gate each wave's response
+headers on server-side arrival of the complete wave before the client-side first-event
+barrier; otherwise stale H1 sender readiness can queue the final request behind a response
+whose reader is waiting at that barrier. Hyper 1.11.1 can retain demand after Tokio's
+cooperative MPSC yield; a synthetic low-level reproduction confirmed readiness while
+the response body is unfinished. The fixture gate avoids a circular wait without fixing
+that dependency behavior, and its first-event timings include wave admission. Do not
+claim it verifies staggered pool handoff or eliminates runtime queuing risk. Local H1/H2 success is not proof of Linux
+upstream performance, idle keepalive behavior, proxy/IPv6 acceptance, or risk-control
+outcomes.

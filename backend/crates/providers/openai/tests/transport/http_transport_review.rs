@@ -1,4 +1,5 @@
 //! Bounded synthetic loopback verification, not an upstream throughput benchmark.
+//! Concurrent response headers wait for the whole wave; first-event timings include that gate.
 
 use std::{
     collections::BTreeSet,
@@ -157,6 +158,11 @@ async fn review(mode: &str, concurrency: usize) {
             .collect::<Vec<_>>(),
     );
     let server_releases = Arc::clone(&releases);
+    let wave_arrivals = Arc::new(
+        (0..WAVES)
+            .map(|_| Barrier::new(concurrency))
+            .collect::<Vec<_>>(),
+    );
     let (stop, mut stopped) = oneshot::channel();
     let server = tokio::spawn(async move {
         let mut handlers = JoinSet::new();
@@ -174,6 +180,7 @@ async fn review(mode: &str, concurrency: usize) {
                     let connection = accepted.fetch_add(1, Ordering::SeqCst) + 1;
                     let acceptor = acceptor.clone();
                     let releases = Arc::clone(&server_releases);
+                    let wave_arrivals = Arc::clone(&wave_arrivals);
                     handlers.spawn(async move {
                         let stream = accept(&acceptor, stream).await;
                         assert_eq!(
@@ -184,6 +191,7 @@ async fn review(mode: &str, concurrency: usize) {
                             assert_eq!(request.version(), expected);
                             let index: usize = request.uri().path().trim_start_matches('/').parse().unwrap();
                             let release = Arc::clone(&releases[index]);
+                            let wave_arrivals = Arc::clone(&wave_arrivals);
                             let first = stream::iter([Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"data: first\n\n")))]);
                             let tail = stream::once(async move {
                                 release.notified().await;
@@ -191,6 +199,12 @@ async fn review(mode: &str, concurrency: usize) {
                                 Ok::<_, Infallible>(Frame::data(Bytes::from_static(b"data: done\n\n")))
                             });
                             async move {
+                                // Admit the whole wave before returning any headers. Otherwise
+                                // stale H1 sender readiness can queue a request behind a response whose
+                                // reader is waiting for that same request at the first-event barrier.
+                                if index >= 2 {
+                                    wave_arrivals[(index - 2) / concurrency].wait().await;
+                                }
                                 Ok::<_, Infallible>(hyper::Response::builder()
                                     .header("content-type", "text/event-stream")
                                     .header("x-test-connection", connection)
