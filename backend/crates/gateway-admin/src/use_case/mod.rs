@@ -9,6 +9,7 @@ pub mod client_distribution;
 pub mod client_keys;
 pub mod codex_quota_overdraft;
 pub mod egress;
+pub mod google_profiles;
 pub mod group_monitor;
 pub mod import_tasks;
 pub mod log_cleanup;

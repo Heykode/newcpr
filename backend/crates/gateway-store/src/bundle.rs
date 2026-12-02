@@ -202,6 +202,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         pool.clone(),
     )))
     .with_relogin(Arc::new(postgres::PgReloginStore::new(pool.clone())))
+    .with_google_profiles(Arc::new(postgres::PgGoogleProfilesStore::new(pool.clone())))
     .with_egress(Arc::new(postgres::PgProviderEgressRepository::new(
         pool.clone(),
     )));

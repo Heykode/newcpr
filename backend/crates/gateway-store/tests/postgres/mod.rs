@@ -303,6 +303,7 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "client_key_charge_events",
             "codex_quota_overdraft_states",
             "excel_recovery_slots",
+            "google_account_profiles",
             "log_cleanup_control",
             "model_requests",
             "monitor_account_lifecycles",
@@ -409,3 +410,5 @@ impl gateway_admin::ports::store::UsageBillingProjector for TestBillingProjector
         )
     }
 }
+
+mod google_profiles;

@@ -14,6 +14,7 @@ export type AccountImportMode = 'oauth' | 'access_token' | 'refresh_token' | 'js
 export type AccountImportInputMode = Exclude<AccountImportMode, 'oauth'>
 
 export interface AccountCreateForm {
+  googleProfile?: { id: string, email: string }
   platformIcon?: string
   importTemplate: AccountTemplate | null
   qualityTemplate: Pick<QualityRuleTemplate, 'id' | 'revision' | 'name'> | null

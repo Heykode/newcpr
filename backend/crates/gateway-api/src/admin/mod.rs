@@ -17,6 +17,7 @@ pub mod client_keys;
 mod compression;
 pub mod egress;
 mod extract;
+pub mod google_profiles;
 pub mod group_monitor;
 pub mod log_cleanup;
 pub mod mihomo;
@@ -48,6 +49,7 @@ where
     Router::new()
         .merge(account_groups::router::<S>())
         .merge(group_monitor::router::<S>())
+        .merge(google_profiles::router::<S>())
         .merge(log_cleanup::router::<S>())
         .merge(reset_credits::router::<S>())
         .merge(proxies::router::<S>())

@@ -184,6 +184,7 @@ pub struct AdminServices {
     quality_ops: Arc<use_case::quality_ops::QualityOpsService>,
     account_templates: Arc<dyn AccountTemplatesService>,
     group_monitor: Arc<dyn GroupMonitorService>,
+    google_profiles: Arc<use_case::google_profiles::GoogleProfilesService>,
     relogin: Arc<dyn ReloginService>,
     request_capture: Arc<dyn RequestCaptureService>,
     log_cleanup: Arc<use_case::log_cleanup::LogCleanupService>,
@@ -215,6 +216,11 @@ impl AdminServices {
     pub fn reset_credits(&self) -> &use_case::reset_credits::ResetCreditsService {
         &self.reset_credits
     }
+    #[must_use]
+    pub fn google_profiles(&self) -> &use_case::google_profiles::GoogleProfilesService {
+        &self.google_profiles
+    }
+
     #[must_use]
     pub fn log_cleanup(&self) -> &use_case::log_cleanup::LogCleanupService {
         &self.log_cleanup
@@ -558,6 +564,9 @@ pub async fn initialize_with_timezone(
         quality_ops: quality_ops.clone(),
         account_templates,
         group_monitor: group_monitor.clone(),
+        google_profiles: Arc::new(use_case::google_profiles::GoogleProfilesService(
+            store.google_profiles(),
+        )),
         relogin: relogin.clone(),
         request_capture: Arc::new(use_case::request_capture::DefaultRequestCaptureService(
             store.request_capture(),

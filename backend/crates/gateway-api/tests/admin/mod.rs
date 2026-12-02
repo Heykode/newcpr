@@ -85,6 +85,7 @@ mod client_keys;
 mod compression;
 mod egress;
 mod errors;
+mod google_profiles;
 mod log_cleanup;
 mod notifications;
 mod observability;
@@ -145,6 +146,15 @@ impl AdminTestFixture {
         egress: Option<Arc<dyn ProviderEgressStore>>,
         proxy_probe: Arc<dyn gateway_admin::ports::proxy::ProxyProbe>,
     ) -> Self {
+        Self::with_profile_store(system, egress, proxy_probe, None).await
+    }
+
+    async fn with_profile_store(
+        system: Arc<dyn SystemOperations>,
+        egress: Option<Arc<dyn ProviderEgressStore>>,
+        proxy_probe: Arc<dyn gateway_admin::ports::proxy::ProxyProbe>,
+        profiles: Option<Arc<dyn gateway_admin::ports::google_profiles::GoogleProfilesStore>>,
+    ) -> Self {
         let api_key = Arc::new(Mutex::new(None));
         let auth = Arc::new(MemoryAuthStore::new(api_key.clone()));
         let settings = Arc::new(MemorySettingsStore::new(api_key));
@@ -192,6 +202,10 @@ impl AdminTestFixture {
         );
         let stores = match egress {
             Some(egress) => stores.with_egress(egress),
+            None => stores,
+        };
+        let stores = match profiles {
+            Some(profiles) => stores.with_google_profiles(profiles),
             None => stores,
         };
         let providers: Vec<Arc<dyn ProviderAdmin>> = vec![

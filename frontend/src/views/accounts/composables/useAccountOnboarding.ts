@@ -297,6 +297,12 @@ export function useAccountOnboarding(options: {
     showCreateModal.value = true
   }
 
+  function openGoogleProfileAccount(profile: { id: string, email: string }) {
+    openCreateAccount()
+    createForm.value.provider = 'antigravity'
+    createForm.value.googleProfile = { id: profile.id, email: profile.email }
+  }
+
   function openReauthorizeAccount(account: AccountRow) {
     if (!isSupportedProvider(account.provider) || !account.capabilities?.reauthorize)
       return
@@ -334,6 +340,7 @@ export function useAccountOnboarding(options: {
     (provider, previousProvider) => {
       createForm.value = {
         ...createForm.value,
+        googleProfile: provider === 'antigravity' ? createForm.value.googleProfile : undefined,
         proxyMode: provider === 'openai' && !previousProvider && createForm.value.proxyMode === 'direct'
           ? 'inherit'
           : provider !== 'openai' && !['direct', 'proxy'].includes(createForm.value.proxyMode)
@@ -374,6 +381,7 @@ export function useAccountOnboarding(options: {
     handleCreate,
     handleAuthorizeOAuth,
     openCreateAccount,
+    openGoogleProfileAccount,
     openReauthorizeAccount,
   }
 }
@@ -398,6 +406,12 @@ function accountImportDocuments(
   mode: string,
   value: string,
 ): MixedImportDocument[] {
+  if (provider === 'antigravity' && mode === 'refresh_token') {
+    return parseOpenAiTokenImport(value, mode).map(document => ({
+      provider,
+      document: { provider, version: 1, ...document },
+    }))
+  }
   if (provider === 'openai' && isOpenAiTokenImportMode(mode)) {
     return parseOpenAiTokenImport(value, mode).map(document => ({ provider, document }))
   }

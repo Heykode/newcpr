@@ -11,7 +11,7 @@ interface AccountCreatePresentationInput {
 }
 
 const modeOptions = {
-  antigravity: [{ label: 'OAuth', value: 'oauth' }, { label: '账号文件', value: 'json' }],
+  antigravity: [{ label: 'OAuth', value: 'oauth' }, { label: 'RT', value: 'refresh_token' }, { label: '账号文件', value: 'json' }],
   openai: [
     { label: 'OAuth', value: 'oauth' },
     { label: 'AT', value: 'access_token' },
@@ -80,7 +80,7 @@ function resolveModal(
   if (provider === 'batch')
     description = '粘贴或上传 CPR 账号包，一次导入多个平台账号'
   else if (provider === 'antigravity')
-    description = input.form.mode === 'oauth' ? '通过 Google 浏览器授权导入 Antigravity 账号' : '粘贴或上传 Antigravity OAuth 账号文件'
+    description = input.form.mode === 'oauth' ? '通过 Google 浏览器授权导入 Antigravity 账号' : input.form.mode === 'refresh_token' ? '逐行粘贴 Google Refresh Token，导入时验证账号身份和授权范围' : '粘贴或上传 Antigravity OAuth 账号文件'
   else if (provider === 'xai' && input.form.mode === 'oauth')
     description = '通过浏览器授权导入 xAI 账号'
   else if (provider === 'xai')

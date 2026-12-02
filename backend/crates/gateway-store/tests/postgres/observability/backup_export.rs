@@ -10,6 +10,13 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
     let Some(db) = TestDatabase::create("business_backup_restore").await else {
         return;
     };
+    sqlx::query("insert into google_account_profiles (id,email,password,mfa_secret,notes,revision) values ($1,'backup@example.invalid','synthetic-password','JBSWY3DPEHPK3PXP','Saved note',3)")
+        .bind(uuid::Uuid::new_v4().to_string()).execute(&db.pool).await.unwrap();
+    let saved_google_profile: serde_json::Value =
+        sqlx::query_scalar("select to_jsonb(g) from google_account_profiles g")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
     let hour = chrono::DateTime::from_timestamp(Utc::now().timestamp().div_euclid(3600) * 3600, 0)
         .unwrap();
     seed_observability_facts(&db.pool, hour + TimeDelta::minutes(30))
@@ -154,6 +161,12 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
                 .unwrap();
         assert_eq!(restored_google, google_cost);
         assert_eq!(restored_receipt, receipt);
+        let restored_google_profile: serde_json::Value =
+            sqlx::query_scalar("select to_jsonb(g) from google_account_profiles g")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(restored_google_profile, saved_google_profile);
         let google_binding: i64 = sqlx::query_scalar("select b.identity_id from account_purchase_bindings b join account_purchase_identities p on p.id=b.identity_id where b.provider_account_ref='acct_google_backup' and p.provider_kind='antigravity' and p.upstream_account_id=''")
             .fetch_one(&db.pool).await.unwrap();
         assert_eq!(google_binding, google_cost["id"].as_i64().unwrap());
