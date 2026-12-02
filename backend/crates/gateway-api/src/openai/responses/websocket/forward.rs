@@ -162,8 +162,7 @@ async fn forward_execution_inner(
     };
     let response_headers = response_session.response_headers().to_vec();
     if let Err(error) = response_session.commit_downstream(None).await {
-        let error = gateway_error_from_engine(&error);
-        return send_gateway_error(connection, &error, &request_id).await;
+        return send_engine_error(connection, &error, &request_id).await;
     }
     let mut first_frame_written = false;
     if encoder.is_completed() {
@@ -335,8 +334,7 @@ async fn forward_execution_inner(
                     execution.disarm();
                     return ForwardOutcome::Continue;
                 }
-                let error = gateway_error_from_engine(&error);
-                return send_gateway_error(connection, &error, &request_id).await;
+                return send_engine_error(connection, &error, &request_id).await;
             }
             ActiveInput::Disconnect => return ForwardOutcome::Disconnect,
         }
@@ -430,8 +428,7 @@ async fn confirm_completed_execution(
             Err(send_gateway_error(connection, &error, request_id).await)
         }
         ActiveInput::Event(Err(error)) => {
-            let error = gateway_error_from_engine(&error);
-            Err(send_gateway_error(connection, &error, request_id).await)
+            Err(send_engine_error(connection, &error, request_id).await)
         }
         ActiveInput::Disconnect => Err(ForwardOutcome::Disconnect),
     }
@@ -500,6 +497,29 @@ async fn next_active_input(
             event = &mut event => return ActiveInput::Event(event),
         }
     }
+}
+
+async fn send_engine_error(
+    connection: &mut ResponsesWebSocketConnection,
+    error: &EngineError,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    let gateway = gateway_error_from_engine(error);
+    let (status, default_type, default_code) = gateway_error_contract(gateway.kind());
+    send_error_message(
+        connection,
+        error_event(
+            status,
+            gateway.client_error_type().unwrap_or(default_type),
+            gateway.client_error_code().unwrap_or(default_code),
+            gateway.client_message(),
+            gateway.client_error_param(),
+            Some(request_id),
+            crate::openai::error::upstream_retry_headers(error),
+        ),
+        request_id,
+    )
+    .await
 }
 
 pub(super) async fn send_gateway_error(

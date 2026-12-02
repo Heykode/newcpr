@@ -722,7 +722,7 @@ impl ResponsesStreamState {
                     self.pending.push_back(self.encoder.terminal_bytes());
                     self.output_finished = true;
                 } else {
-                    self.finish_with_gateway_error(gateway_error_from_engine(&error));
+                    self.finish_with_engine_error(&error);
                 }
             }
         }
@@ -839,7 +839,7 @@ impl ResponsesStreamState {
                         self.pending.push_back(self.encoder.terminal_bytes());
                         self.output_finished = true;
                     } else {
-                        self.finish_with_gateway_error(gateway_error_from_engine(&error));
+                        self.finish_with_engine_error(&error);
                     }
                 }
             }
@@ -854,8 +854,24 @@ impl ResponsesStreamState {
         }
     }
 
+    fn finish_with_engine_error(&mut self, error: &EngineError) {
+        self.finish_with_error_headers(
+            gateway_error_from_engine(error),
+            crate::openai::error::upstream_retry_headers(error),
+        );
+    }
+
     fn finish_with_gateway_error(&mut self, error: GatewayError) {
-        self.pending.push_back(self.encoder.error_frame(&error));
+        self.finish_with_error_headers(error, Default::default());
+    }
+
+    fn finish_with_error_headers(
+        &mut self,
+        error: GatewayError,
+        headers: serde_json::Map<String, serde_json::Value>,
+    ) {
+        self.pending
+            .push_back(self.encoder.error_frame(&error, headers));
         self.pending.push_back(self.encoder.terminal_bytes());
         self.output_finished = true;
     }

@@ -1405,7 +1405,7 @@ where
             == Some(ContinuationRecoveryDisposition::ClientReplayRequired)
             && let Some(original) = self.last_retryable_failure.take()
         {
-            error = original.with_client_recovery_from(error);
+            error = original.with_client_recovery_from(error, &self.last_retryable_failure_events);
             self.last_retryable_failure_events.clear();
         }
         let kind = error.kind();

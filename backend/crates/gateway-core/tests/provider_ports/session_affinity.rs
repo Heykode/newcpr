@@ -36,6 +36,7 @@ fn candidate(id: &str, busy: bool) -> AccountCandidate {
         ),
         signals: AccountRuntimeSignals {
             in_flight: u32::from(busy),
+            recent_requests: 0,
             last_started_at: None,
             quota_reset_at: None,
             quota_reset_windows: None,

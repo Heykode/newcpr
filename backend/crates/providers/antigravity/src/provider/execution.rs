@@ -4,6 +4,7 @@ use super::{AntigravityProvider, candidates::Project};
 use crate::transport::unsent;
 use futures::StreamExt;
 use gateway_core::{
+    account::AccountEligibilityPolicy,
     engine::{
         AttemptContext,
         provider::{
@@ -125,7 +126,13 @@ impl AntigravityProvider {
             if deadline.is_elapsed() {
                 Err(unsent(Kind::Timeout))?;
             }
+            let probe_token = (ctx.account_eligibility() == AccountEligibilityPolicy::BypassForDiagnostic)
+                .then(|| selected.material.access_token.clone());
             let record_failure = async |error| {
+                let error = match &probe_token {
+                    Some(token) => crate::transport::connection_test_error(error, token),
+                    None => error,
+                };
                 feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
             };
             let response = tokio::select! {

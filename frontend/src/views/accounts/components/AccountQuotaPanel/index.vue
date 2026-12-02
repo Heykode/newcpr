@@ -50,7 +50,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
           :class="mobile ? 'flex-wrap break-all' : undefined"
         >
           <template v-if="account.planType">
-            <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
+            <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="rounded-md!" />
             <span v-if="lastRefreshed">·</span>
           </template>
           <span v-if="lastRefreshed">{{ lastRefreshed }}</span>

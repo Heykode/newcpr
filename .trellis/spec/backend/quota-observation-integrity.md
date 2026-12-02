@@ -181,3 +181,13 @@ changes cannot reuse a stale claim; ordinary credential rotation keeps same-iden
 No automatic replay after an ambiguous claimed request. Global Cron uses the same warmup sender,
 records successful use and remains independent from per-bucket opt-in. Existing account egress,
 credential ownership and local observation clocks remain authoritative.
+
+Use each observation's own capture time for its bucket-use evidence, not the maximum
+time of the buffered batch. A newer active refresh wins even if an old stream completes later;
+recheck freshness after each CAS conflict. Preserve the independent access clock.
+
+Successful reset-credit consumption (`reset` or `already_redeemed`) registers only enabled
+weekly generic buckets five minutes after confirmation. Persist the most recent redemption
+request/card identity to keep retries idempotent. Compare precise usage time against the
+consumption start; same-second prior usage must not cancel the new warmup. Decode legacy
+integer-second progress and usage timestamps alongside precise timestamps.

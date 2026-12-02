@@ -1081,8 +1081,60 @@ impl ProviderError {
         self.client_visible_upstream_response.as_deref()
     }
 
+    /// 将原失败携带的等待头补入客户端响应，保留响应中已有的值
+    pub fn extend_client_retry_headers(
+        &self,
+        headers: &mut Vec<ProviderResponseHeader>,
+        events: &[ProviderEvent],
+    ) {
+        let original = self.client_visible_upstream_response();
+        let body = std::cell::LazyCell::new(|| {
+            original.and_then(|response| serde_json::from_slice(response.body()).ok())
+        });
+        let event = events
+            .iter()
+            .rev()
+            .find_map(ProviderEvent::wire_event)
+            .map(|wire| wire.data());
+        for name in gateway_protocol::http::RETRY_AFTER_HEADERS {
+            if headers
+                .iter()
+                .any(|header| header.name().eq_ignore_ascii_case(name))
+            {
+                continue;
+            }
+            if let Some(header) = original.and_then(|response| {
+                response
+                    .headers()
+                    .iter()
+                    .rev()
+                    .find(|header| header.name().eq_ignore_ascii_case(name))
+            }) {
+                headers.push(header.clone());
+                continue;
+            }
+            let read = |value| gateway_protocol::openai::events::error_event_header(value, name);
+            if let Some(value) = event
+                .and_then(read)
+                .or_else(|| body.as_ref().and_then(read))
+            {
+                headers.push(ProviderResponseHeader::new(
+                    name,
+                    Bytes::copy_from_slice(value.as_bytes()),
+                ));
+            }
+        }
+    }
+
     /// 绑定迁移完成后仅替换客户端恢复投影，保留原始失败的诊断与计费事实
-    pub(crate) fn with_client_recovery_from(mut self, recovery: Self) -> Self {
+    pub(crate) fn with_client_recovery_from(
+        mut self,
+        mut recovery: Self,
+        events: &[ProviderEvent],
+    ) -> Self {
+        if let Some(response) = recovery.client_visible_upstream_response.as_deref_mut() {
+            self.extend_client_retry_headers(&mut response.headers, events);
+        }
         if let Some(reason) = recovery.continuation_unavailable_reason() {
             self = self.with_continuation_unavailable_reason(reason);
         }

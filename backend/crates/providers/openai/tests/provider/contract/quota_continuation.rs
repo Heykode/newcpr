@@ -97,12 +97,10 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
                 );
                 assert_eq!(response.status(), 400);
                 assert_eq!(client["error"]["code"], "previous_response_not_found");
-                assert!(
-                    !response
-                        .headers()
-                        .iter()
-                        .any(|header| header.name() == "retry-after")
-                );
+                assert!(response.headers().iter().any(|header| {
+                    header.name().eq_ignore_ascii_case("retry-after")
+                        && header.value().as_ref() == b"129600"
+                }));
                 assert!(response.headers().iter().any(|header| {
                     header.name() == "x-request-id"
                         && header.value().as_ref() == b"req-upstream-quota"
@@ -426,7 +424,15 @@ async fn continuation_full_client_replay_selects_another_account() {
         if capacity {
             assert_eq!(error.kind(), ProviderErrorKind::UpstreamCapacityUnavailable);
             assert_eq!(error.retry_after(), Some(Duration::from_secs(309)));
-            assert!(!error.take_atomic_client_events().is_empty());
+            let original_events = error.take_atomic_client_events();
+            let mut original_headers = Vec::new();
+            error.extend_client_retry_headers(&mut original_headers, &original_events);
+            for (name, expected) in [("retry-after", "309"), ("retry-after-ms", "309000")] {
+                assert!(original_headers.iter().any(|header| {
+                    header.name().eq_ignore_ascii_case(name)
+                        && header.value().as_ref() == expected.as_bytes()
+                }));
+            }
             let owner = ProviderAccountId::new("acct_provider_contract").unwrap();
             let kind = ProviderKind::new("openai").unwrap();
             let pin = NativeContinuationPin::new(
@@ -494,6 +500,8 @@ async fn continuation_full_client_replay_selects_another_account() {
             Some("previous_response_not_found")
         );
         assert!(error.take_atomic_client_events().is_empty());
+        // 此用例直接调用 Provider 的换号操作；它没有原始失败上下文，不能凭空生成等待头。
+        // 真实 Core 会把上方原始错误和换号结果合并，coordinator 回归验证其透传。
         assert!(
             error
                 .client_visible_upstream_response()

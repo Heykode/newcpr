@@ -82,6 +82,7 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
         .map(|account| AccountCandidate {
             signals: AccountRuntimeSignals {
                 in_flight: u32::from(account.id().as_str() == "acct_74"),
+                recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
                 quota_reset_windows: None,
@@ -306,6 +307,7 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
         .map(|account| AccountCandidate {
             signals: AccountRuntimeSignals {
                 in_flight: 0,
+                recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
                 quota_reset_windows: None,

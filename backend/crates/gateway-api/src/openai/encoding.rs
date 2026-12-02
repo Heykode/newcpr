@@ -6,7 +6,8 @@ use gateway_core::{
     event::ProviderEvent,
 };
 use gateway_protocol::openai::{
-    output_recovery::recover_response_output, sse::response_failed_sse_event_with_id_and_param,
+    output_recovery::recover_response_output,
+    sse::{encode_sse_event, response_failed_sse_data_with_id},
 };
 use serde_json::{Value, json};
 
@@ -222,7 +223,11 @@ impl HttpResponseEncoder {
         Ok(response)
     }
 
-    pub(in crate::openai) fn error_frame(&self, error: &GatewayError) -> Bytes {
+    pub(in crate::openai) fn error_frame(
+        &self,
+        error: &GatewayError,
+        headers: serde_json::Map<String, Value>,
+    ) -> Bytes {
         let (status, default_type, default_code) = gateway_error_contract(error.kind());
         if self.genai.is_some() {
             return super::genai::error_frame(status, error.client_message());
@@ -248,13 +253,21 @@ impl HttpResponseEncoder {
             }
             chat_sse_frame(body)
         } else {
-            Bytes::from(response_failed_sse_event_with_id_and_param(
+            let mut data = response_failed_sse_data_with_id(
                 self.responses.response_id(),
                 error_type,
                 code,
                 error.client_message(),
-                error.client_error_param(),
-            ))
+            );
+            if let Some(param) = error.client_error_param() {
+                data["error"]["param"] = param.into();
+                data["response"]["error"]["param"] = param.into();
+            }
+            if !headers.is_empty() {
+                data["response"]["error"]["headers"] = json!(headers);
+                data["error"]["headers"] = Value::Object(headers);
+            }
+            Bytes::from(encode_sse_event("response.failed", &data.to_string()))
         }
     }
 }

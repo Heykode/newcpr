@@ -9,11 +9,11 @@ import { t } from '@/i18n'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
 import { usageDisplayOutcome } from '../utils/errors'
 import {
-  usageAccountText,
   usageAuthenticationKind,
   usageIsCompact,
   usageUserAgent,
 } from '../utils/records'
+import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -77,7 +77,7 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
 
         @click="emit('filter', { accountIds: row.accountId || undefined })"
       >
-        {{ usageAccountText(row) }}
+        <UsageAccountCell :record="row" />
       </button>
       <AccountPlanBadge
         v-if="row.accountPlanTypeDisplay"

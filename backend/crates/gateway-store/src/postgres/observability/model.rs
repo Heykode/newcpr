@@ -500,10 +500,12 @@ pub struct DashboardObservation {
 }
 
 /// 使用记录列表所需的窄投影；完整执行、路由和客户端详情按 ID 单独读取。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct UsageListRecord {
     pub platform_icon: Option<String>,
     pub has_upstream_error: bool,
+    pub upstream_error_message: Option<String>,
+    pub retry_after_ms: Option<u64>,
     pub client_status_code: Option<u16>,
     pub upstream_status_code: Option<u16>,
     pub error_kind: Option<String>,
@@ -565,6 +567,15 @@ pub struct UsageListRecord {
     pub subagent_kind: Option<String>,
     pub compact: bool,
     pub started_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for UsageListRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UsageListRecord")
+            .field("id", &self.id)
+            .field("outcome", &self.outcome)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -725,6 +736,7 @@ pub struct UsageOverview {
 pub struct DiagnosticObservation {
     pub key: String,
     pub name: String,
+    pub account_email: Option<String>,
     pub providers: Vec<String>,
     pub platform_icon: Option<String>,
     pub account_authentication_kind: Option<String>,

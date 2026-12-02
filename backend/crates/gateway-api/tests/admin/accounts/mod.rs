@@ -131,7 +131,7 @@ mod query {
             "search": "  operator  ",
             "status": "normal",
             "planType": " pro ",
-            "sortBy": "lastUsedAt",
+            "sortBy": "name",
             "sortDirection": "desc"
         }))
         .expect("deserialize account query");
@@ -150,10 +150,7 @@ mod query {
                 "pro".to_owned()
             ))
         );
-        assert_eq!(
-            query.sort.expect("sort").field,
-            AccountSortField::LastUsedAt
-        );
+        assert_eq!(query.sort.expect("sort").field, AccountSortField::Name);
         assert_eq!(
             query.sort.expect("copy sort").direction,
             SortDirection::Desc

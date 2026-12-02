@@ -213,3 +213,10 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 Ignore composition Enter (including legacy keyCode 229) in Select, InputTag, ColorPicker and IconPicker. Color errors use per-instance IDs and only reference existing messages. Tooltip ancestor scroll closes both an open tooltip and a pending delayed open; unrelated panel scrolling must not close it. Keep table minimum rows at 40px, symmetric edge padding, correctly accumulated right sticky offsets and centered sort indicators.
 
 - HelpPopover 使用 24px 帮助按钮，支持桌面悬停/点击与触屏点击；禁用的 link 按钮和图标按钮背景保持透明，不影响其他变体的禁用样式。
+
+### 列表窄字段与窗口统计
+
+- 列表错误浮层直接使用当前页返回的上游 message 与 retryAfterMs；完整详情只在打开详情时读取。
+- 账号显示优先名称，缺失时使用邮箱、账号 ID；邮箱与名称不同才显示副行，排序统一使用 name。
+- 额度摘要的 Token 数与当前代表窗口来自同一条 localUsage；未知显示 —，零值保留 0，不能借用日累计替代。
+- 新增提示优先使用已有 Popover，避免浏览器 title 与浮层重复；异步图标保持尺寸，响应式网格换列后保留焦点。

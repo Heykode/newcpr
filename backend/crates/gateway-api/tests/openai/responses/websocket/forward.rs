@@ -273,7 +273,7 @@ async fn initial_capacity_error_projects_status_and_preserves_current_request_he
         assert_eq!(error["error"]["code"], "server_error");
         assert_eq!(error["error"]["message"], "synthetic capacity");
         assert_eq!(error["headers"]["x-request-id"], "req_capacity");
-        assert!(error["headers"].get("retry-after").is_none());
+        assert_eq!(error["headers"]["retry-after"], "2");
     }
 }
 
@@ -863,8 +863,8 @@ async fn initial_capacity_failure_offers_client_retry_with_upstream_correlation(
             assert_eq!(error["error"]["code"], "server_error");
             assert_eq!(error["error"]["message"], "busy");
             assert_eq!(error["headers"]["x-request-id"], "req_capacity");
-            assert!(error["headers"].get("retry-after").is_none());
-            assert!(error["headers"].get("retry-after-ms").is_none());
+            assert_eq!(error["headers"]["retry-after"], "7");
+            assert_eq!(error["headers"]["retry-after-ms"], "7000");
         }
     }
 }
@@ -919,4 +919,54 @@ async fn locally_exhausted_account_pool_sends_one_official_usage_limit_error() {
     assert_eq!(error["status"], 429);
     assert_eq!(error["error"]["type"], "usage_limit_reached");
     assert_eq!(error["error"]["code"], "usage_limit_reached");
+}
+
+#[tokio::test]
+async fn commit_stream_and_settlement_errors_preserve_retry_headers() {
+    for phase in ["commit", "stream", "settlement"] {
+        let trace = Arc::new(AtomicFailureTrace::default());
+        let event = if phase == "settlement" {
+            json!({"type":"response.completed","response":{
+                "id":"resp_retry", "status":"completed", "output":[]
+            }})
+        } else {
+            json!({"type":"response.created","response":{
+                "id":"resp_retry", "status":"in_progress", "output":[]
+            }})
+        };
+        *trace.first_batch.lock().unwrap() = Some(
+            CoordinatedEvent::try_batch(
+                vec![wire_event(event["type"].as_str(), event.clone())],
+                CommitRequirement::CommitBeforeDelivery,
+            )
+            .unwrap(),
+        );
+        let error = EngineError::Provider(upstream_failure(
+            502,
+            br#"{"error":{"message":"synthetic","headers":{"retry-after-ms":777}}}"#,
+            vec![header("Retry-After", b"12")],
+        ));
+        if phase == "commit" {
+            *trace.commit_error.lock().unwrap() = Some(error);
+        } else {
+            *trace.after_first_error.lock().unwrap() = Some(error);
+        }
+        let (mut socket, _server) = connect(trace.clone(), Vec::new()).await;
+        send_request(&mut socket).await;
+        let error = loop {
+            let event = next_event(&mut socket).await;
+            if event["type"] == "error" {
+                break event;
+            }
+            assert_ne!(
+                event["type"], "response.completed",
+                "failed settlement must not deliver success"
+            );
+        };
+        assert_eq!(error["headers"]["retry-after"], "12", "{phase}");
+        assert_eq!(error["headers"]["retry-after-ms"], "777", "{phase}");
+        assert_eq!(error["request_id"], "req_ws_atomic");
+        assert_no_duplicate_failure(&mut socket).await;
+        socket.close(None).await.unwrap();
+    }
 }

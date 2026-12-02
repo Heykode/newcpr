@@ -32,6 +32,7 @@ impl ProviderLeasePort for MemoryPorts {
                             AccountRuntimeSignals {
                                 in_flight: self.accounts[id].active_leases.load(Ordering::SeqCst)
                                     as u32,
+                                recent_requests: 0,
                                 last_started_at: *self.accounts[id].last_started_at.lock().unwrap(),
                                 quota_reset_at: None,
                                 quota_reset_windows: None,

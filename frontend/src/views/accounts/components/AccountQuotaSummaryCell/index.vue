@@ -7,9 +7,10 @@ import { groupedAccountQuotaWindows, visibleSummaryQuotaWindows } from '../../co
 import AccountQuotaOverdraftStatus from '../AccountQuotaOverdraft/Status.vue'
 import AccountQuotaCredits from '../AccountQuotaPanel/Credits.vue'
 import AccountUsageWindow from '../AccountUsageWindow/index.vue'
+import { quotaWindowTokens } from '../AccountUsageWindow/presenter'
 import AccountQuotaSummaryEntry from './Entry.vue'
 import { weeklyForecastPresentation } from './forecast'
-import { recentlyUsedQuotaEntry } from './presenter'
+import { recentlyUsedQuotaEntry, representativeQuotaWindow } from './presenter'
 
 const props = defineProps<{
   account: AccountRow
@@ -24,11 +25,16 @@ const now = useUiClock()
 const weeklyForecast = computed(() => weeklyForecastPresentation(props.account.usage, now.value.getTime()))
 const visibleQuotaWindows = computed(() => visibleSummaryQuotaWindows(quotaWindows.value))
 const summaryEntries = computed(() => groupedAccountQuotaWindows(visibleQuotaWindows.value))
-const hasUsage = computed(() => (props.account.usage.requestCount ?? 0) > 0)
 const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
   summaryEntries.value,
   props.account.usage.models,
 ))
+const tokenDisplay = computed(() => {
+  const window = representativeQuotaWindow(recentUsageEntry.value) ?? recentUsageEntry.value?.windows[0]
+  if (window)
+    return quotaWindowTokens(window)?.display ?? '—'
+  return props.account.usage.windowKind === 'recent_week' ? props.account.usage.totalTokensDisplay : null
+})
 const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length - 1, 0))
 const usdCost = computed(() => props.account.usage.costs.find(cost => cost.currency.toUpperCase() === 'USD'))
 const accountTypeLabel = computed(() => {
@@ -46,11 +52,11 @@ const accountTypeLabel = computed(() => {
   <div class="box-border grid min-h-16.5 w-full min-w-0 content-center gap-1.5 py-1.5">
     <div data-account-usage-header class="flex min-h-3.5 min-w-0 items-baseline justify-between gap-2 leading-none">
       <span
-        v-if="hasUsage && (summaryEntries.length > 0 || account.usage.windowKind === 'recent_week')"
+        v-if="tokenDisplay"
         class="flex min-w-0 items-baseline gap-1 font-mono tabular-nums"
       >
         <strong class="truncate text-cp-xs font-heavy text-cp-text">
-          {{ account.usage.totalTokensDisplay }}
+          {{ tokenDisplay }}
         </strong>
         <span class="shrink-0 text-[9px] font-emphasis text-cp-text-quaternary">
           Tokens

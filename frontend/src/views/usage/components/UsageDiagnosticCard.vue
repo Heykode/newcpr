@@ -14,8 +14,9 @@ import TextDetail from '@/components/TextDetail.vue'
 import { t } from '@/i18n'
 import { formatLocalizedCompactNumber as formatCompactNumber } from '@/utils/number'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
-
 import { formatDuration, formatPercent, formatUsd } from '../utils/format'
+
+import { usageAccountDisplay } from '../utils/records'
 
 type Diagnostics = Awaited<ReturnType<typeof getUsageRecordInsightsDiagnostics>>
 
@@ -118,12 +119,17 @@ type DiagnosticDisplayItem = Diagnostics['items'][number] & {
 const displayItems = computed<DiagnosticDisplayItem[]>(() =>
   sortedItems.value.map(item => ({
     ...item,
-    nameDisplay: diagnosticNameDisplay(item.name, item.key),
+    nameDisplay: diagnosticNameDisplay(item),
   })),
 )
 const hasData = computed(() => !props.loading && displayItems.value.length > 0)
 
-function diagnosticNameDisplay(name: string, key: string) {
+function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
+  const { name, key } = item
+  if (resultDimension.value === 'account') {
+    const display = usageAccountDisplay({ accountName: name, accountEmail: item.accountEmail ?? null, accountId: key })
+    return { ...display, full: display.secondary ? `${display.primary} (${display.secondary})` : display.primary }
+  }
   const raw = name.trim() || '未知'
   const full
     = resultDimension.value === 'transport' ? ({ websocket: 'WS', http_sse: 'SSE' }[raw] ?? raw) : raw

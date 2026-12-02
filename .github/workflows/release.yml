@@ -7,6 +7,10 @@ on:
         description: 'Tag to release, for example v0.1.0'
         required: true
         type: string
+      recover_latest:
+        description: 'Recover latest and the channel index for an already public stable release'
+        type: boolean
+        default: false
       index_only:
         description: 'Recover the index for an already public release without rebuilding'
         type: boolean
@@ -25,7 +29,7 @@ env:
 
 jobs:
   release-info:
-    if: ${{ !inputs.index_only }}
+    if: ${{ !inputs.index_only && !inputs.recover_latest }}
     permissions:
       contents: read
       actions: read
@@ -34,7 +38,6 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
-      docker_version: ${{ steps.version.outputs.docker_version }}
       build_time: ${{ steps.version.outputs.build_time }}
       build_type: ${{ steps.version.outputs.build_type }}
       git_sha: ${{ steps.version.outputs.git_sha }}
@@ -53,8 +56,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag }}
           fetch-depth: 0
+
+      - name: Verify release branch and check out the tagged commit
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          commit="$(ruby release/release-metadata.rb tag-commit "$RELEASE_TAG" "$GITHUB_REF")"
+          git checkout --detach "$commit"
 
       - name: Read release metadata
         id: version
@@ -398,11 +407,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Verify version is not already public
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.release-info.outputs.version }}
+        run: ruby release/published-channels.rb check "$VERSION"
+
       - name: Create app image manifest
         id: manifest
         shell: bash
         env:
-          DOCKER_VERSION: ${{ needs.release-info.outputs.docker_version }}
+          DOCKER_VERSION: ${{ needs.release-info.outputs.version }}
           GIT_SHA: ${{ needs.release-info.outputs.git_sha }}
           DOCKER_PLATFORMS: ${{ needs.release-info.outputs.docker_platforms }}
           PRERELEASE: ${{ needs.release-info.outputs.prerelease }}
@@ -457,6 +472,7 @@ jobs:
       - name: Prepare release description
         shell: bash
         env:
+          BUILD_TYPE: ${{ needs.release-info.outputs.build_type }}
           INSTALLATION_NOTES: |
             > [!WARNING]
             > **Upgrading across major versions?** Online upgrades across major versions are not supported. Deploy the new major fresh with a new `.runtime/` data directory, then re-import or re-authorize provider accounts and client keys. See the [upgrade notes](https://github.com/${{ github.repository }}/blob/main/deploy/README.md#镜像升级与源码构建).
@@ -466,7 +482,7 @@ jobs:
             **Docker:**
             ```bash
             # GitHub Container Registry
-            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.release-info.outputs.docker_version }}
+            docker pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ needs.release-info.outputs.version }}
             ```
 
             **Manual download:**
@@ -479,20 +495,14 @@ jobs:
             - [GitHub Repository](https://github.com/${{ github.repository }})
             - [Installation Guide](https://github.com/${{ github.repository }}/blob/${{ needs.release-info.outputs.tag }}/deploy/README.md)
         run: |
-          ruby -e 'File.write("release-body.md", File.read("release/notes.md").rstrip + "\n\n" + ENV.fetch("INSTALLATION_NOTES"))'
-
-      - name: Verify version is not already public
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.release-info.outputs.version }}
-        run: ruby release/published-channels.rb check "$VERSION"
+          ruby -e 'File.write("release-body.md", File.read("release/notes.md").rstrip + (ENV.fetch("BUILD_TYPE") == "experimental" ? "" : "\n\n" + ENV.fetch("INSTALLATION_NOTES")))'
 
       - name: Upload GitHub Release assets
         id: release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.release-info.outputs.tag }}
-          generate_release_notes: true
+          generate_release_notes: ${{ needs.release-info.outputs.build_type != 'experimental' }}
           previous_tag: ${{ needs.release-info.outputs.previous_tag }}
           prerelease: ${{ needs.release-info.outputs.prerelease == 'true' }}
           draft: true
@@ -517,8 +527,35 @@ jobs:
           VERSION: ${{ needs.release-info.outputs.version }}
         run: ruby release/published-channels.rb publish "$VERSION"
 
+  recover-latest:
+    if: inputs.recover_latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    concurrency:
+      group: release-publication
+      queue: max
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Restore latest from the verified version image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: ruby release/publish-release.rb recover-latest
+
   recover-index:
-    if: inputs.index_only
+    needs: recover-latest
+    if: ${{ !cancelled() && (needs.recover-latest.result == 'success' || (inputs.index_only && !inputs.recover_latest)) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     concurrency:

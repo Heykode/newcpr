@@ -440,6 +440,8 @@ pub(crate) fn admin_usage_list_record(
     Ok(admin_observability::UsageListRecord {
         platform_icon: record.platform_icon,
         has_upstream_error: record.has_upstream_error,
+        upstream_error_message: record.upstream_error_message,
+        retry_after_ms: record.retry_after_ms,
         client_status_code: record.client_status_code,
         upstream_status_code: record.upstream_status_code,
         error_kind: record.error_kind,
@@ -713,6 +715,7 @@ pub(crate) fn admin_diagnostic_observation(
     Ok(admin_observability::DiagnosticObservation {
         key: observation.key,
         name: observation.name,
+        account_email: observation.account_email,
         providers: observation.providers,
         platform_icon: observation.platform_icon,
         account_authentication_kind: observation.account_authentication_kind,
@@ -811,6 +814,8 @@ pub(crate) fn usage_list_record_from_row(
 ) -> StoreResult<UsageListRecord> {
     Ok(UsageListRecord {
         has_upstream_error: get(row, "has_upstream_error")?,
+        upstream_error_message: get(row, "upstream_error_message")?,
+        retry_after_ms: optional_unsigned(row, "retry_after_ms")?,
         client_status_code: optional_status(row, "client_status_code")?,
         upstream_status_code: optional_status(row, "upstream_status_code")?,
         error_kind: get(row, "error_kind")?,

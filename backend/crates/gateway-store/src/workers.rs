@@ -13,9 +13,13 @@ pub(crate) fn store_worker_contributions(
     admission_release_writer: redis::ClientAdmissionReleaseWriter,
     circuit_feedback_writer: redis::ProviderCircuitFeedbackWriter,
     capacity_wait_cleanup_writer: redis::CapacityWaitCleanupWriter,
-    retention: Arc<postgres::PgLogCleanupStore>,
+    maintenance: (
+        Arc<postgres::PgLogCleanupStore>,
+        Option<gateway_core::engine::RecentRequestPersistence>,
+    ),
 ) -> StoreResult<Vec<WorkerContribution>> {
     let (client_key_usage_writer, budget_writer) = client_writers;
+    let (retention, recent_requests) = maintenance;
     let stale_id = WorkerId::try_new(WorkerKind::StaleModelRequestRecovery, "postgres")
         .map_err(worker_definition_error)?;
     let retention_id =
@@ -36,7 +40,7 @@ pub(crate) fn store_worker_contributions(
     let ops_flush_restart =
         DaemonRestartPolicy::try_new(Duration::from_secs(1), Duration::from_secs(60))
             .map_err(worker_definition_error)?;
-    Ok(vec![
+    let mut contributions = vec![
         WorkerContribution::Registration(
             WorkerRegistration::try_new(
                 budget_flush_id,
@@ -113,7 +117,21 @@ pub(crate) fn store_worker_contributions(
             )
             .map_err(worker_definition_error)?,
         ),
-    ])
+    ];
+    if let Some(persistence) = recent_requests {
+        contributions.push(WorkerContribution::Registration(
+            WorkerRegistration::try_new(
+                WorkerId::try_new(WorkerKind::OpsFlush, "redis_account_load")
+                    .map_err(worker_definition_error)?,
+                WorkerRunnable::Daemon {
+                    restart: ops_flush_restart,
+                    task: Box::new(persistence),
+                },
+            )
+            .map_err(worker_definition_error)?,
+        ));
+    }
+    Ok(contributions)
 }
 
 pub(crate) fn scheduled_worker(

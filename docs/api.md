@@ -312,8 +312,10 @@ OpenAI 明确返回 `server_is_overloaded`、`slow_down` 或模型容量不足�
 已交付输出、续接归属和既有换号次数判断，不能凭这个信号绕过限制。
 已发送且命中官方错误码闭集的容量失败计入智能调度健康分，不触发 Provider 全局熔断，也不作为账号额度耗尽；
 账号冷却继续由独立错误保护规则决定。最终 `server_is_overloaded` / `slow_down` 投影为
-`server_error`，HTTP/WS 数字状态为 503，清除外发响应头及错误事件 headers 的
-`Retry-After` / `retry-after-ms`；保留关联 ID、其他字段及内部原始诊断。普通限流和其他错误不变。
+`server_error`，HTTP/WS 数字状态为 503。各类错误均保留上游实际提供的
+`Retry-After` / `retry-after-ms`，不自行生成等待头；保留关联 ID、其他字段及内部原始诊断。
+安全换号后的客户端完整重发指令也保留原失败的等待提示，已有恢复响应头优先，原 HTTP 头其次，
+最后读取原流事件及响应正文中的等待头。
 原生续接在有效输出前安全遇到容量拒绝，建议等待超过 `maxRetryAfterSeconds`，且有持久会话绑定、
 替代账号及换号预算时，先迁移绑定，再返回 `previous_response_not_found` 要求客户端携带完整历史。
 当前增量输入及原账号的 `previous_response_id` 不发送到新账号；不满足条件则保留当前错误。
@@ -391,7 +393,7 @@ HTTP 与 WS 新请求在明确未发送的瞬时建连失败下共享最多 4 �
 - `provider`: `all`、`openai`、`xai`；
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤；
 - `status`: `normal`、`quota_exhausted`、`rate_limited`、`disabled`、`error`；
-- `sortBy`: `email`、`status`、`planType`、`usage`、`lastUsedAt`、`reloginCount`、
+- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID，不区分大小写）、`status`、`planType`、`usage`、`lastUsedAt`、`reloginCount`、
   `addedAt`（或 `createdAt`）、`expiresAt`；
 - `sortDirection`: `asc`、`desc`。
 
@@ -642,6 +644,8 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 严格子线程继续遵守根账号归属；优先/宽松按各自策略选健康候选。质量重测的既有诊断豁免
 不扩展到普通透支请求。
 
+手动或自动用卡确认成功后，已开启预热的通用周桶从确认时间起满 5 分钟复查。
+同次用卡重试保持原进度；使用证据保留精确时间，并兼容旧秒级记录，同秒用卡前的使用不算新轮次使用。
 桶预热独立于全局 Cron。已观测窗口重置满 5 分钟后复查，只有本轮未使用的通用桶才预热；
 正常请求即使用量取整为 0% 也保留使用证据，主动刷新不会清除，具名桶不算作通用桶使用。
 同批到期窗口合并一次请求，持久 CAS 防止跨进程、重启重复领取；已领取请求超时或取消不自动重放。
@@ -1216,6 +1220,12 @@ Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号
 每个周期取最近的未来重置，分数为 `H / (H + 剩余秒数)`，`H=周期秒数/7`，月按 30 天计算。
 模型专属窗口不计入。智能调度参数保存在现有 `requestTuning` JSONB 中。
 
+`smart` 与 `sticky` 共用负载评分：`1 - clamp(当前并发/并发上限, 0, 1) - n/(10+n)`，
+其中 `n` 是同 Provider、账号、上游模型最近 60 秒已确认发送的请求数，仍由 `loadWeight` 加权。
+先合并各评分维度，再筛选近似最优账号；10 是固定评分尺度，不代表上游 RPM 限额。
+未知模型、未发送或发送不明的尝试不增加计数；当前在途压力仍由并发项反映。
+近期计数从内存读取，后台每秒保存短期 Redis 快照，重启仅恢复仍在 60 秒窗口内的部分。
+
 `quota_reset_priority` 使用独立的顶层 `quotaResetWindowWeights`，同样包含
 `fiveHour`、`weekly`、`monthly`，各项为 0–10、最多一位小数。非全零时严格按重置得分
 排序，不混入智能调度分数或近似同分轮换；全零保持原最早重置时间排序。
@@ -1733,3 +1743,8 @@ AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex �
 
 默认热点诊断中，同名模型合并成一行，`providers` 返回当前筛选范围实际出现的平台集合；账号项附当前 `platformIcon`，历史名称、套餐与认证不由当前图标回填。
 本地 Key × 模型分页继续使用原始记录路径，不展示平台列；其他维度不接受分页参数，模型/账号诊断使用维护聚合。
+
+### 通道版本查询
+
+系统版本及更新详情的 `latestVersion` 是所选通道实际发布版本；查询失败或无已验证发布时为 null。
+低于或等于当前版本时仍可查看其版本与说明，`hasUpdate` 为 false，更新入口不会降级。

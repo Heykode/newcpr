@@ -2553,11 +2553,12 @@ fn native_continuation_uses_provider_defined_owner_then_cross_account_recovery()
 
 #[test]
 fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
-    for (seconds, replacement, rotations, expected_attempts) in [
-        (309, true, 1, 2),
-        (309, false, 1, 2),
-        (240, true, 1, 1),
-        (309, true, 0, 1),
+    for (seconds, replacement, rotations, committed_prelude, expected_attempts) in [
+        (309, true, 1, false, 2),
+        (317, true, 1, true, 2),
+        (309, false, 1, false, 2),
+        (240, true, 1, false, 1),
+        (309, true, 0, false, 1),
     ] {
         let Operation::Generate(generate) = generate_operation() else {
             unreachable!()
@@ -2575,7 +2576,7 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
                 ..gateway_core::routing::RequestTuning::defaults()
             },
         );
-        let original_body = Bytes::from_static(br#"{"error":{"code":"server_is_overloaded","headers":{"retry-after":"309","retry-after-ms":"309000"}}}"#);
+        let original_body = Bytes::from(json!({"error": {"code": "server_is_overloaded", "headers": {"retry-after": seconds.to_string(), "retry-after-ms": (seconds * 1000).to_string()}}}).to_string());
         let original = transient_rejection()
             .with_retry_after(Duration::from_secs(seconds))
             .with_raw_upstream_error(gateway_core::error::RawUpstreamError::new(
@@ -2584,11 +2585,34 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
             .with_continuation_recovery_disposition(
                 ContinuationRecoveryDisposition::ClientReplayRequired,
             );
+        let original = if committed_prelude {
+            let event = json!({"type":"response.failed", "response":{"error":{
+                "headers":{"Retry-After":seconds.to_string(), "Retry-After-Ms":"317001", "x-private":"omit"}
+            }}});
+            original.with_atomic_client_events(vec![ProviderEvent::wire(
+                ProtocolWireEvent::json("openai", Some("response.failed".to_owned()), event)
+                    .unwrap(),
+            )])
+        } else {
+            original.with_client_visible_upstream_response(
+                ClientVisibleUpstreamResponse::new(503, None, original_body.clone()).with_headers(
+                    vec![gateway_core::event::ProviderResponseHeader::new(
+                        "Retry-After-Ms",
+                        Bytes::from_static(b"309001"),
+                    )],
+                ),
+            )
+        };
         let recovery = if replacement {
             ProviderError::new(
                 ProviderErrorKind::ContinuationRecoveryRequired,
                 UpstreamSendState::NotSent,
             )
+            .with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
+                400,
+                None,
+                Bytes::from_static(b"{}"),
+            ))
             .with_continuation_recovery_disposition(
                 ContinuationRecoveryDisposition::ClientReplayRequired,
             )
@@ -2603,10 +2627,18 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
                 UpstreamSendState::NotSent,
             )
         };
+        let mut items = Vec::new();
+        if committed_prelude {
+            items.push(Ok(ProviderEvent::canonical(GatewayEvent::Started(
+                ResponseMeta::new("response-1", "gpt-5"),
+            ))
+            .with_replayable_prelude()));
+        }
+        items.push(Err(original));
         let (coordinator, store, provider) = coordinator(vec![
-            Script::Stream {
+            Script::ObservedStream {
                 account_id: "acct_one",
-                items: vec![Err(original)],
+                items,
             },
             Script::Error(recovery),
         ]);
@@ -2627,7 +2659,11 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
             CancellationToken::new(),
         ))
         .unwrap();
-        let mut collection = Box::pin(session.collect_uncommitted());
+        if committed_prelude {
+            block_on(session.next_event()).unwrap().unwrap();
+            block_on(session.commit_downstream(Some(200))).unwrap();
+        }
+        let mut collection = Box::pin(session.next_event());
         let std::task::Poll::Ready(Err(EngineError::Provider(error))) =
             block_on(async { futures::poll!(&mut collection) })
         else {
@@ -2647,6 +2683,29 @@ fn native_capacity_above_wait_limit_rotates_before_requesting_client_replay() {
                 .and_then(|detail| detail.code()),
             (replacement && expected_attempts == 2).then_some("previous_response_not_found")
         );
+        if replacement && expected_attempts == 2 {
+            let response = error.client_visible_upstream_response().unwrap();
+            assert_eq!(response.status(), 400);
+            let headers: Vec<_> = response
+                .headers()
+                .iter()
+                .map(|header| (header.name().to_ascii_lowercase(), header.value().as_ref()))
+                .collect();
+            assert_eq!(
+                headers,
+                vec![
+                    ("retry-after".to_owned(), seconds.to_string().as_bytes()),
+                    (
+                        "retry-after-ms".to_owned(),
+                        if committed_prelude {
+                            b"317001"
+                        } else {
+                            b"309001"
+                        }
+                    ),
+                ]
+            );
+        }
         let contexts = provider.contexts.lock().unwrap();
         assert_eq!(contexts.len(), expected_attempts);
         if contexts.len() == 2 {

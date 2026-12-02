@@ -289,6 +289,19 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     .with_egress(Arc::new(postgres::PgProviderEgressRepository::new(
         pool.clone(),
     )));
+    let recent_requests = {
+        let persistence = gateway_core::engine::RecentRequestPersistence::new(
+            provider_ports.account_feedback(),
+            Arc::new(redis::RedisRecentRequestRepository::new(
+                redis_connection.clone(),
+                REDIS_NAMESPACE,
+            )?),
+        );
+        if let Err(error) = persistence.restore().await {
+            tracing::warn!(%error, "近期请求统计恢复失败，将重新积累");
+        }
+        Some(persistence)
+    };
     let worker_leader_lease = Arc::new(redis::worker_lease::RedisWorkerLeaderLeasePort::new(
         credential_leases,
     ));
@@ -308,7 +321,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         admission_release_writer,
         circuit_feedback_writer,
         capacity_wait_cleanup_writer,
-        log_cleanup,
+        (log_cleanup, recent_requests),
     )?;
     if let Some((_, capture_writer)) = capture {
         worker_contributions.push(WorkerContribution::Registration(
