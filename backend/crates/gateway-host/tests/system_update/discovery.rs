@@ -79,7 +79,7 @@ async fn discovery_request_budget_is_constant_under_load() {
             .update_detail(SystemUpdateCheck::Summary, None)
             .await
             .unwrap();
-        assert_eq!(summary.latest_version, target);
+        assert_eq!(summary.latest_version.as_deref(), Some(target.as_str()));
         assert!(summary.notes.is_none());
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
 
@@ -97,7 +97,7 @@ async fn discovery_request_budget_is_constant_under_load() {
         }
         while let Some(detail) = callers.join_next().await {
             let detail = detail.unwrap();
-            assert_eq!(detail.latest_version, target);
+            assert_eq!(detail.latest_version.as_deref(), Some(target.as_str()));
             assert_eq!(detail.notes.as_deref(), Some("notes"));
         }
         for _ in 0..64 {
@@ -200,6 +200,10 @@ async fn api_cooldown_is_shared_and_summary_does_not_advertise_an_unverified_rel
             .await
             .unwrap();
         assert!(first.warning.is_some());
+        assert!(first.update_supported);
+        assert!(first.unsupported_reason.is_none());
+        assert!(!first.has_update);
+        assert!(first.latest_version.is_none());
         let retry_at = first.retry_at.expect("限流应提供重试时间");
         assert!((298..=300).contains(&(retry_at - chrono::Utc::now()).num_seconds()));
         for _ in 0..32 {
@@ -307,7 +311,11 @@ async fn install_rechecks_even_a_warm_candidate_and_never_downloads_a_changed_ta
         .await
         .unwrap();
     assert!(detail.has_update);
-    let status = complete_update(&service, &detail.latest_version).await;
+    let status = complete_update(
+        &service,
+        detail.latest_version.as_deref().expect("confirmed target"),
+    )
+    .await;
     assert_eq!(status.operation.status, SystemOperationStatus::Failed);
     assert!(status.operation.error.unwrap().contains("重新检查并确认"));
     assert_eq!(server.received_requests().await.unwrap().len(), 3);

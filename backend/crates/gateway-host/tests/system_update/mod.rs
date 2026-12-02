@@ -418,8 +418,9 @@ async fn update_detail_should_fallback_to_cache_when_refresh_fetch_fails() {
             )
             .await
             .expect("cached fallback")
-            .latest_version,
-        TARGET_VERSION
+            .latest_version
+            .as_deref(),
+        Some(TARGET_VERSION)
     );
 }
 
@@ -444,7 +445,7 @@ async fn update_detail_should_offer_indexed_prerelease_on_requested_beta_channel
         )
         .await
         .expect("detail");
-    assert_eq!(detail.latest_version, "1.1.0-beta.1");
+    assert_eq!(detail.latest_version.as_deref(), Some("1.1.0-beta.1"));
     assert!(detail.has_update);
     let paths: Vec<_> = server
         .received_requests()
@@ -499,7 +500,7 @@ async fn update_detail_should_keep_source_build_local_without_network_requests()
         .expect("detail");
     assert_eq!(
         (detail.latest_version, detail.update_supported),
-        ("1.0.0".to_owned(), false)
+        (None, false)
     );
     assert!(server.received_requests().await.unwrap().is_empty());
 }
@@ -563,7 +564,7 @@ async fn update_detail_should_withhold_cross_major_release() {
         )
         .await
         .expect("detail");
-    assert_eq!(detail.latest_version, "1.0.0");
+    assert!(detail.latest_version.is_none());
     assert!(!detail.has_update);
     let paths: Vec<_> = server
         .received_requests()

@@ -591,6 +591,16 @@ pg_restore --no-owner --no-privileges --password \
 
 发布索引使用 `published-channels.rb check VERSION` → 发布资产 → `publish VERSION`：先验证公开资产完整，再更新 main 的 `release/version.yaml` 中 `published` 通道。NewCPR 的受保护主线使用 `PUBLISHED_CHANNELS_CHECKED_MAIN=true`：从精确 main 提交建立临时索引分支，按文件 SHA 写入，显式触发现有 Security Scan 的 `privacy_only`，等待该候选提交检查成功，再以非强制快进更新 main。检查失败、超时或 main 并发前进均停止，保留候选供检查；不会关闭分支保护。只有发布和索引恢复 job 增加所需 `actions: write`。并发冲突失败后重新读取并恢复，不能覆盖其他通道。索引恢复使用 release workflow 的 `index_only` 和原已公开 tag，重验完整资产后推进，不重建或覆盖已发布包。普通部署标签不自动进入发布通道；空通道表返回“尚未发布”。发布和恢复共用仓库发布锁。本次代码合入本身不发布版本或切换生产服务。
 
+正式版、Alpha/Beta/RC 发布从 `main` 发起；Exp 从 `experimental/<purpose>` 发起。
+版本不接受 build metadata，工作流核对 `v<version>` 标签提交是触发分支提交的祖先后再构建。
+已公开稳定版的 latest 提升失败时，可在 release 工作流使用 `recover_latest` 和原标签：
+先重验公开附件、版本镜像与 `sha-<commit>` 镜像摘要一致，再幂等恢复 GitHub/Docker latest，
+最后推进发布通道索引；发现已有更高版本不会回退。它不重建制品，也不等同于生产部署。
+
+系统更新的“通道最新”显示所选通道实际已发布版本；即使低于当前版本也保留显示，但不允许降级。
+无法取得可信通道结果时该字段为空，不能用当前版本冒充远端版本。
+
+
 ### v3.42.1 队列与接入修复升级
 
 已完成 v3.42.0 迁移的实例升级至 v3.42.1 没有新增数据库迁移，使用普通已验证镜像部署，无需 `--migration-plan`。仍需核对运行版本、源码提交、健康与出口，并保持实例既有 IPv6 禁用策略。用户明确要求免备份时使用 `--skip-backup`，只切换应用，保留受保护服务及旧镜像。

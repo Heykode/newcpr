@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import { t } from '@/i18n'
-import { usageErrorOrigin, usageErrorTitle, usageSendStateText } from '../utils/errors'
+import { usageErrorMessage, usageErrorOrigin, usageErrorTitle, usageSendStateText } from '../utils/errors'
 import { usageAccountText, usageTransportType } from '../utils/records'
 import RequestDiagnosticsPanel from './RequestDiagnosticsPanel.vue'
 import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
@@ -39,13 +39,9 @@ const context = computed(() => [
   { label: '请求 ID', value: props.record?.requestId, wrap: true, fullWidth: true },
   { label: '上游请求 ID', value: props.record?.upstreamRequestId, wrap: true, fullWidth: true },
 ])
-const errorMessage = computed(() => {
-  const upstream = props.record?.upstreamError
-  if (upstream?.message || upstream?.closeReason)
-    return upstream.message || upstream.closeReason
-  const message = props.record?.message.trim().replace(/^OpenAI upstream failure: /, '')
-  return message && message !== props.record?.logicalOutcome ? message : '未记录具体错误消息'
-})
+const errorMessage = computed(() => props.record
+  ? usageErrorMessage(props.record, props.record.message, props.record.upstreamError?.message || props.record.upstreamError?.closeReason)
+  : t('usage.error.noDetails'))
 </script>
 
 <template>
@@ -85,7 +81,7 @@ const errorMessage = computed(() => {
             </div>
             <UsageDetailFieldGrid
               :items="[
-                { label: '账号', value: attempt.accountEmail || attempt.accountName || attempt.accountId, wrap: true },
+                { label: '账号', value: usageAccountText(attempt), wrap: true },
                 { label: '上游传输', value: usageTransportType(attempt.transport) },
                 { label: '错误码', value: attempt.providerErrorCode, wrap: true },
                 { label: '失败分类', value: attempt.failureClass, wrap: true },

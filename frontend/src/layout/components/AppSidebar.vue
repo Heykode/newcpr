@@ -28,8 +28,9 @@ import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseMotionIcon from '@/components/base/BaseMotionIcon.vue'
 import BaseSidebar from '@/components/base/BaseSidebar/Sidebar.vue'
+import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { useAuthStore } from '@/stores/modules/auth'
-import { useSystemUpdateStore } from '@/stores/modules/system-update'
+import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
 import { useThemeStore } from '@/stores/modules/theme'
 
 const props = withDefaults(defineProps<{
@@ -99,9 +100,24 @@ async function handleLogout() {
 const themeToggleLabel = computed(() => effectiveTheme.value === 'dark'
   ? t('appearance.switchToLight')
   : t('appearance.switchToDark'))
-const versionText = computed(() => version.value?.version.trim() ?? '')
-const hasVersionLabel = computed(() => versionText.value.length > 0)
-const versionLabel = computed(() => `v${versionText.value}`)
+const runningVersion = computed(() => {
+  const current = version.value
+  const number = normalizeSystemVersion(current?.version)
+  if (!current || !number)
+    return null
+
+  const channel = current.updateChannel
+  const full = `v${number}`
+  return {
+    full,
+    short: channel === 'unknown'
+      ? full
+      : full.split(/[-+]/, 1)[0],
+    channelLabel: channel === 'stable' || channel === 'unknown'
+      ? ''
+      : systemUpdateChannelLabels[channel],
+  }
+})
 const updateButtonLabel = computed(() => hasUpdate.value
   ? t('navigation.update.available')
   : t('navigation.update.open'))
@@ -127,10 +143,12 @@ const updateButtonLabel = computed(() => hasUpdate.value
       </BaseMotionIcon>
     </template>
     <template #brand>
-      <strong class="font-display text-lg leading-[1.1] text-cp-text"> New CPR </strong>
+      <div class="flex items-center gap-1.5">
+        <strong class="font-display text-lg leading-[1.1] text-cp-text"> New CPR </strong><span v-if="runningVersion?.channelLabel" class="shrink-0 rounded bg-cp-warning-container-active px-1.25 text-[10px] leading-[15px] font-semibold text-cp-warning-on-container">{{ runningVersion.channelLabel }}</span>
+      </div>
       <span class="mt-1.5 flex h-4.5 min-w-0 items-center gap-2">
         <button
-          v-if="hasVersionLabel"
+          v-if="runningVersion"
           type="button"
           class="inline-flex h-4.5 min-w-0 cursor-pointer items-center gap-1 rounded-cp-sm border-0 px-1.5 font-mono text-[10px] leading-none font-bold transition-colors outline-none focus-visible:ring-2 focus-visible:ring-cp-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-cp-bg-container"
           :class="[
@@ -139,9 +157,10 @@ const updateButtonLabel = computed(() => hasUpdate.value
               : 'bg-cp-fill-quaternary text-cp-text-quaternary hover:bg-cp-fill-tertiary hover:text-cp-text-secondary',
           ]"
           :aria-label="updateButtonLabel"
+          :aria-description="runningVersion.full"
           @click="openSystemUpdate"
         >
-          <span>{{ versionLabel }}</span>
+          <span class="truncate">{{ runningVersion.short }}</span>
           <ArrowUpCircle v-if="hasUpdate" class="size-3 shrink-0 text-cp-success" />
         </button>
       </span>

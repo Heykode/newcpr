@@ -6,6 +6,7 @@ mod coordinator;
 mod execution;
 mod probe;
 mod provider;
+mod recent_request_persistence;
 mod response_control;
 mod response_control_binding;
 

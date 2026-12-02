@@ -3710,5 +3710,45 @@
     "file_sha256": "b5724e7029d2e211c6b79b59037e0b63a63b662d39d02dbd695b4bf365a94330",
     "line_sha256": "63d4577a64fca62c832587c61c7d4b25339f51b479a1dfa6d91fdda45a8f5964",
     "reason": "Re-reviewed unchanged in-memory synthetic fixture after adding platform_icon to the linked-account response; only the account field and JSON expectation changed. Reviewed invalid custom-target input: reserved example.org host and literal user/pass verify credential-bearing HTTPS URLs are rejected before any probe."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 109,
+    "file_sha256": "3a1e868fc6f6265ae08d9ab6aeea1514b5bb21a4586aa121ab190f338c8b2095",
+    "line_sha256": "05d89b4df3a4f65f2e9099ae7ccd18b0f07bc27a3581c139da0ef893ab85b149",
+    "reason": "Manually re-reviewed for v3.61.0: unchanged mapped documentation-address rejection fixture; only recent_requests was added to an unrelated scheduling fixture. Local address parsing, no network request."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 110,
+    "file_sha256": "3a1e868fc6f6265ae08d9ab6aeea1514b5bb21a4586aa121ab190f338c8b2095",
+    "line_sha256": "126f7e34cdcf2e64e4165af6d03bceb76dc979de37bd316e3032c0b0164d7fcb",
+    "reason": "Manually re-reviewed for v3.61.0: unchanged link-local IPv6 rejection fixture; only recent_requests was added elsewhere. Source-category validation, no deployment endpoint."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 111,
+    "file_sha256": "3a1e868fc6f6265ae08d9ab6aeea1514b5bb21a4586aa121ab190f338c8b2095",
+    "line_sha256": "abf54a266f9141c37476c644e9c9a11de98856acf1241ba8b563d7d7e6b5c838",
+    "reason": "Manually re-reviewed for v3.61.0: unchanged multicast IPv6 rejection fixture; only recent_requests was added elsewhere. The test sends no packets."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 112,
+    "file_sha256": "3a1e868fc6f6265ae08d9ab6aeea1514b5bb21a4586aa121ab190f338c8b2095",
+    "line_sha256": "3205b3a46a19d6eb2fea5855b6f7792ada9cf87e5ceb7af955077f4a4b8a5e3d",
+    "reason": "Manually re-reviewed for v3.61.0: unchanged reserved site-local IPv6 rejection fixture; only recent_requests was added elsewhere. No deployed endpoint is represented."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 119,
+    "file_sha256": "3a1e868fc6f6265ae08d9ab6aeea1514b5bb21a4586aa121ab190f338c8b2095",
+    "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
+    "reason": "Manually re-reviewed for v3.61.0: unchanged documentation and unique-local IPv6 acceptance fixtures; only recent_requests was added elsewhere. Local parsing only, no server destination."
   }
 ]

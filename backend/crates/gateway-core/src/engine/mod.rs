@@ -12,6 +12,8 @@ mod key_wait;
 mod observation;
 pub mod probe;
 pub mod provider;
+mod recent_request_persistence;
+pub use recent_request_persistence::RecentRequestPersistence;
 mod response_commit;
 pub mod response_control;
 

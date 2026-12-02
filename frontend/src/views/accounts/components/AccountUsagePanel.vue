@@ -49,31 +49,31 @@ const modelUsageColumns = defineTableColumns<AccountModelUsage>([
       <div class="grid gap-2 xl:min-h-0 xl:flex-1 xl:grid-rows-5">
         <div class="flex items-center justify-between rounded-lg bg-cp-green-container px-3 py-2">
           <span class="text-cp-sm font-bold text-cp-green-on-container">{{ t('accounts.usage.input') }}</span>
-          <strong class="font-mono text-cp text-cp-text">
+          <strong class="font-mono text-cp text-cp-text" :class="{ invisible: (account.usage.inputTokens ?? 0) <= 0 }">
             {{ account.usage.inputTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-cp-orange-container px-3 py-2">
           <span class="text-cp-sm font-bold text-cp-orange-on-container">{{ t('accounts.usage.output') }}</span>
-          <strong class="font-mono text-cp text-cp-text">
+          <strong class="font-mono text-cp text-cp-text" :class="{ invisible: (account.usage.outputTokens ?? 0) <= 0 }">
             {{ account.usage.outputTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-cp-cyan-container px-3 py-2">
           <span class="text-cp-sm font-bold text-cp-cyan-on-container">{{ t('accounts.usage.cache') }}</span>
-          <strong class="font-mono text-cp text-cp-text">
+          <strong class="font-mono text-cp text-cp-text" :class="{ invisible: (account.usage.cachedTokens ?? 0) <= 0 }">
             {{ account.usage.cachedTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-cp-blue-container px-3 py-2">
           <span class="text-cp-sm font-bold text-cp-blue-on-container">{{ t('accounts.usage.reasoning') }}</span>
-          <strong class="font-mono text-cp text-cp-text">
+          <strong class="font-mono text-cp text-cp-text" :class="{ invisible: (account.usage.reasoningTokens ?? 0) <= 0 }">
             {{ account.usage.reasoningTokensDisplay }}
           </strong>
         </div>
         <div class="flex items-center justify-between rounded-lg bg-cp-blue-container px-3 py-2">
           <span class="text-cp-sm font-bold text-cp-blue-on-container">读取</span>
-          <strong class="font-mono text-cp text-cp-text">
+          <strong class="font-mono text-cp text-cp-text" :class="{ invisible: (account.usage.readTokens ?? 0) <= 0 }">
             {{ account.usage.readTokensDisplay }}
           </strong>
         </div>

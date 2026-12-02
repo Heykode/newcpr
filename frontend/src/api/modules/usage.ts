@@ -89,6 +89,8 @@ export interface UsageTurnStateSummary {
 export type UsageErrorOrigin = 'proxy' | 'upstream' | 'connection' | 'unknown'
 
 export interface UsageListRecord {
+  upstreamErrorMessage?: string | null
+  retryAfterMs?: number | null
   platformIcon?: string | null
   clientStatusCode: number | null
   upstreamStatusCode: number | null
@@ -478,6 +480,7 @@ export interface UsageDiagnosticItem {
   platformIcon: string | null
   key: string
   name: string
+  accountEmail: string | null
   authenticationKind?: string | null
   accountPlanType?: string | null
   accountPlanTypeDisplay?: string | null

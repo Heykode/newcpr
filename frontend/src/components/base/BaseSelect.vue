@@ -182,7 +182,7 @@ defineExpose({ focus: () => triggerRef.value?.focus(), blur: () => triggerRef.va
           aria-autocomplete="list"
           :placeholder="hasTags ? undefined : selectedOption?.label ?? placeholder ?? locale.select.placeholder"
           class="pointer-events-auto w-0 min-w-[3ch] flex-[1_1_3ch] truncate p-0"
-          :class="[inputFieldClass, selectedOption && !open && 'placeholder:font-emphasis!', selectedOption && !open && !disabled && 'placeholder:text-cp-text!', disabled && 'placeholder:text-cp-text-disabled!']"
+          :class="[inputFieldClass, selectedOption && 'placeholder:font-emphasis!', selectedOption && !open && !disabled && 'placeholder:text-cp-text!', disabled && 'placeholder:text-cp-text-disabled!']"
           @focus="emit('focus', $event)"
           @blur="emit('blur', $event); validate('blur')"
           @keydown="handleTriggerKeydown"

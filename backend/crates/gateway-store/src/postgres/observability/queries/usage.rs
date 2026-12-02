@@ -149,6 +149,13 @@ const SAVED_ERROR_FACTS: &str = "(select exists (
               ) as field(value)
               where jsonb_typeof(field.value) = 'string' and field.value <> '\"\"'::jsonb
             ) as has_upstream_error,
+            coalesce(
+              case when jsonb_typeof(saved_error.body -> 'message') = 'string'
+                then nullif(saved_error.body ->> 'message', '') end,
+              case when saved_upstream.body ->> 'type' = 'websocket.close'
+                and jsonb_typeof(saved_upstream.body -> 'reason') = 'string'
+                then nullif(saved_upstream.body ->> 'reason', '') end
+            ) as upstream_error_message,
             case when saved_upstream.body ->> 'type' = 'websocket.close'
               and jsonb_typeof(saved_upstream.body -> 'code') = 'number'
               and (saved_upstream.body ->> 'code') ~ '^[0-9]{1,5}$'
@@ -173,7 +180,7 @@ fn usage_list_record_select() -> String {
     format!(
     "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name, mr.billing_snapshot_json,
             mr.error_kind, mr.upstream_status_code, mr.client_status_code,
-            facts.has_upstream_error, facts.websocket_close_code,
+            facts.has_upstream_error, facts.websocket_close_code, facts.upstream_error_message, mr.retry_after_ms,
             mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
             (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
             mr.endpoint, mr.client_transport, mr.requested_model_id,
@@ -738,8 +745,9 @@ pub(crate) async fn usage_diagnostics(
     statement.push(
         ")
          select aggregated.*, selected.total_request_count,
-                coalesce(historical.provider_account_email_snapshot,
-                         historical.provider_account_name_snapshot, aggregated.dimension_name) as display_name,
+                coalesce(nullif(btrim(historical.provider_account_name_snapshot), ''),
+                         nullif(btrim(historical.provider_account_email_snapshot), ''), aggregated.dimension_name) as display_name,
+                nullif(btrim(historical.provider_account_email_snapshot), '') as account_email,
                 historical.provider_kind as account_provider_kind,
                 historical.provider_account_authentication_kind_snapshot as account_authentication_kind,
                 historical.provider_account_plan_type_display_snapshot as account_plan_type_display,
@@ -775,6 +783,7 @@ pub(crate) async fn usage_diagnostics(
             1 => observations.push(DiagnosticObservation {
                 key: get(row, "dimension_name")?,
                 name: get(row, "display_name")?,
+                account_email: get(row, "account_email")?,
                 providers: get::<Option<String>>(row, "account_provider_kind")?
                     .into_iter()
                     .collect(),

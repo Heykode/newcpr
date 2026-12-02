@@ -15,6 +15,8 @@ pub use model_access::{
 pub use responses_upstream::{Excel403Action, ExcelModels, ResponsesUpstream};
 mod proxy;
 pub use proxy::{InvalidOutboundProxy, OutboundProxy};
+mod recent_requests;
+pub use recent_requests::{InvalidRecentRequestSnapshot, RecentRequestSnapshot};
 pub mod scope;
 mod selection;
 mod store;
@@ -26,7 +28,7 @@ pub(crate) use selection::smart_score;
 pub use selection::*;
 pub use store::{
     AccountCatalogObservation, AccountCatalogOmissions, ProviderAccountStore, QuotaWarmupState,
-    QuotaWarmupStateUpdate, StoredAccountCatalog,
+    QuotaWarmupStateUpdate, RecentRequestStore, StoredAccountCatalog,
 };
 mod location;
 pub use location::{InvalidRequestLocation, OpenAiRequestCountry, RequestLocation};

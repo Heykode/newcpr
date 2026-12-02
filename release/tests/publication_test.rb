@@ -29,8 +29,9 @@ class PublicationTest < Minitest::Test
     run = ->(*args) { events << [:api, *args]; '' }
     ReleasePublication.stub(:tag, tag) do
       ReleasePublication.stub(:run, run) do
-        ReleasePublication.stub(:latest_release, latest) do
+        ReleasePublication.stub(:latest_release, latest && "v#{latest}") do
           ReleasePublication.stub(:latest_image, latest) do
+            ReleasePublication.stub(:image_digest, DIGEST) do
             begin
               ReleasePublication.publish(version: version, image: 'registry.example/repo', digest: DIGEST,
                                          repository: 'example/repo', release_id: '123')
@@ -40,6 +41,7 @@ class PublicationTest < Minitest::Test
           end
         end
       end
+    end
     end
     events
   end
@@ -51,7 +53,9 @@ class PublicationTest < Minitest::Test
     assert_includes events[1], 'make_latest=false'
     assert_equal [:tag, 'latest'], events[2]
     assert_includes events[3], 'make_latest=true'
-    assert_equal events, publish(latest: '3.30.0'), 'retry can repair a partial latest promotion'
+    retry_events = publish(latest: '3.30.0')
+    assert_equal 2, retry_events.size, 'already matching latest pointers need no mutation'
+    refute retry_events.any? { |event| event.include?('make_latest=true') }
   end
 
   def test_older_and_prereleases_publish_without_latest
@@ -131,7 +135,9 @@ class PublicationTest < Minitest::Test
     assert_operator publish, :<, publish_index
     recovery = workflow.fetch('jobs').fetch('recover-index')
     assert_equal job.fetch('concurrency'), recovery.fetch('concurrency')
-    assert_equal 'inputs.index_only', recovery.fetch('if')
+    assert_equal 'recover-latest', recovery.fetch('needs')
+    assert_includes recovery.fetch('if'), "needs.recover-latest.result == 'success'"
+    assert_includes recovery.fetch('if'), 'inputs.index_only && !inputs.recover_latest'
     assert recovery.fetch('steps').any? { |step| step['run'].to_s.include?('published-channels.rb publish') }
     assert_equal true, steps[upload].fetch('with').fetch('draft')
     assert_equal 'false', steps[upload].fetch('with').fetch('make_latest')

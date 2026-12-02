@@ -7,8 +7,8 @@ export interface SystemVersion {
   buildTime: string
   deploymentMode: string
   deploymentModeLabel: string
-  updateChannel: string
-  latestVersion: string
+  updateChannel: SystemUpdateChannel | 'unknown'
+  latestVersion: string | null
   hasUpdate: boolean
   updateCached: boolean
   updateWarning: string | null
@@ -21,7 +21,7 @@ export interface SystemUpdateDetail {
   policy: SystemUpdatePolicy
   retryAt: string | null
   currentVersion: string
-  latestVersion: string
+  latestVersion: string | null
   hasUpdate: boolean
   deploymentMode: string
   deploymentModeLabel: string

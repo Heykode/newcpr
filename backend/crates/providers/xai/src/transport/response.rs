@@ -115,6 +115,9 @@ impl GrokResponseDecoder {
 
     fn decode(&mut self, frames: Vec<SseFrame>) -> Result<Vec<ProviderEvent>, ProviderError> {
         let mut output = Vec::new();
+        if self.completed {
+            return Ok(output);
+        }
         for frame in frames {
             let (raw, events) = frame.into_parts();
             let raw = bytes::Bytes::from(raw);
@@ -191,6 +194,10 @@ impl GrokResponseDecoder {
                 } else {
                     ProviderEvent::canonical_with_wire(facts, wire)
                 });
+                // Provider 在终态后结束流，同一 chunk 的尾帧也不能再越过执行边界
+                if self.completed {
+                    return Ok(output);
+                }
             }
         }
         Ok(output)

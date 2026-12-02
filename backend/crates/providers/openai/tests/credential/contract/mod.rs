@@ -1,3 +1,4 @@
+mod recent_load;
 mod scheduling_projection;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;

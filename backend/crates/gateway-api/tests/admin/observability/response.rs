@@ -833,7 +833,8 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
         .push(DiagnosticObservation {
             account_plan_type_display: None,
             key: "acct_diag".to_owned(),
-            name: "diag@example.invalid".to_owned(),
+            name: "Synthetic account".to_owned(),
+            account_email: Some("diag@example.invalid".to_owned()),
             providers: vec!["openai".to_owned()],
             platform_icon: Some("Adobe".to_owned()),
             account_authentication_kind: Some("oauth".to_owned()),
@@ -875,11 +876,13 @@ async fn diagnostics_should_keep_stable_key_and_display_name_contract() {
         (
             &value["data"]["items"][0]["key"],
             &value["data"]["items"][0]["name"],
+            &value["data"]["items"][0]["accountEmail"],
             &value["data"]["items"][0]["latencyP95Ms"],
             &value["data"]["dimension"],
         ),
         (
             &serde_json::json!("acct_diag"),
+            &serde_json::json!("Synthetic account"),
             &serde_json::json!("diag@example.invalid"),
             &serde_json::json!(3800),
             &serde_json::json!("account"),
@@ -914,6 +917,7 @@ async fn key_model_diagnostics_require_admin_and_project_pagination_and_cost_cov
             account_plan_type_display: None,
             key: serde_json::json!(["key_synthetic", format!("model-{index}")]).to_string(),
             name: format!("Named Key → model-{index}"),
+            account_email: None,
             providers: vec![],
             platform_icon: None,
             account_authentication_kind: None,
@@ -1155,6 +1159,8 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
             continuation_unavailable_reason: None,
             upstream_connection_exit_reason: None,
             recovered: false,
+            upstream_error_message: None,
+            retry_after_ms: None,
             error_code: None,
             error_message: None,
             outcome: gateway_admin::model::observability::RequestOutcome::Succeeded,
@@ -1255,6 +1261,8 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
         failed.outcome = gateway_admin::model::observability::RequestOutcome::Failed;
         failed.error_code = Some("rate_limit".to_owned());
         failed.error_message = Some("Final upstream failure".to_owned());
+        failed.upstream_error_message = Some("Retry once capacity is available.".to_owned());
+        failed.retry_after_ms = Some(30_000);
         records.push(failed);
     }
     let response = observability::router::<AdminTestState>()
@@ -1278,6 +1286,11 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
     assert_eq!(value["data"]["items"][0]["accountPlanType"], "pro");
     assert!(value["data"]["items"][0]["errorCode"].is_null());
     assert_eq!(value["data"]["items"][3]["errorCode"], "rate_limit");
+    assert_eq!(
+        value["data"]["items"][3]["upstreamErrorMessage"],
+        "Retry once capacity is available."
+    );
+    assert_eq!(value["data"]["items"][3]["retryAfterMs"], 30_000);
     assert_eq!(
         value["data"]["items"][3]["errorMessage"],
         "Final upstream failure"

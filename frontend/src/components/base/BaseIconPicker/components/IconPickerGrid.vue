@@ -1,25 +1,27 @@
 <script setup lang="ts">
 import type { IconPickerOption } from '../types'
 import { Check } from '@lucide/vue'
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { computed, nextTick, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import Popover from '../../BasePopover.vue'
 import Scrollbar from '../../BaseScrollbar.vue'
 import { isComposingKey } from '../../controls/keyboard'
+import IconPickerGlyph from './IconPickerGlyph.vue'
 
 const props = defineProps<{ options: readonly IconPickerOption[], value?: string, label: string }>()
 const emit = defineEmits<{ select: [value: string] }>()
 const grid = useTemplateRef<HTMLElement>('grid')
 const scrollbar = useTemplateRef<InstanceType<typeof Scrollbar>>('scrollbar')
-const columns = 6
-const pageSize = 48
-const limit = shallowRef(pageSize)
+const columns = shallowRef(1)
+const pageSize = computed(() => columns.value * 7)
+const limit = shallowRef(pageSize.value)
 const active = shallowRef<string>()
 const rows = computed(() => Array.from(
-  { length: Math.ceil(Math.min(limit.value, props.options.length) / columns) },
-  (_, index) => props.options.slice(index * columns, (index + 1) * columns),
+  { length: Math.ceil(Math.min(limit.value, props.options.length) / columns.value) },
+  (_, index) => props.options.slice(index * columns.value, Math.min((index + 1) * columns.value, limit.value)),
 ))
 watch(() => props.options, () => {
-  limit.value = pageSize
+  limit.value = pageSize.value
   active.value = props.options.find(option => !option.disabled && option.value === props.value)?.value
     ?? props.options.find(option => !option.disabled)?.value
   void scrollbar.value?.scrollToTop()
@@ -28,6 +30,27 @@ watch(() => props.options, () => {
 function buttons() {
   return Array.from(grid.value?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])
 }
+
+async function syncColumns() {
+  const element = grid.value
+  if (!element)
+    return
+  // 由 CSS 按可用宽度排布，语义行和键盘导航沿用浏览器排出的列数
+  const count = getComputedStyle(element).gridTemplateColumns.split(' ').length
+  if (count === columns.value)
+    return
+  const focused = document.activeElement
+  const value = focused instanceof HTMLButtonElement && element.contains(focused) ? focused.dataset.value : undefined
+  columns.value = count
+  limit.value = Math.max(limit.value, pageSize.value)
+  if (value !== undefined) {
+    await nextTick()
+    if (!focused?.isConnected)
+      focusButton(buttons().find(button => button.dataset.value === value))
+  }
+}
+onMounted(syncColumns)
+useResizeObserver(grid, syncColumns)
 
 function focusButton(button?: HTMLButtonElement) {
   if (!button)
@@ -57,7 +80,7 @@ async function focus(edge: 'first' | 'last' = 'first') {
 
 function loadMore(direction: string) {
   if (direction === 'bottom')
-    limit.value = Math.min(limit.value + pageSize, props.options.length)
+    limit.value = Math.min(limit.value + pageSize.value, props.options.length)
 }
 
 async function keydown(event: KeyboardEvent) {
@@ -71,7 +94,7 @@ async function keydown(event: KeyboardEvent) {
     limit.value = props.options.length
     await nextTick()
   }
-  else if (event.key === 'ArrowDown' && buttons().slice(-columns).includes(origin) && props.options.slice(limit.value).some(option => !option.disabled)) {
+  else if (event.key === 'ArrowDown' && buttons().slice(-columns.value).includes(origin) && props.options.slice(limit.value).some(option => !option.disabled)) {
     event.preventDefault()
     loadMore('bottom')
     await nextTick()
@@ -112,8 +135,8 @@ defineExpose({ focus })
 
 <template>
   <Scrollbar ref="scrollbar" max-height="15rem" class="flex min-h-0 flex-col" @end-reached="loadMore">
-    <div ref="grid" role="grid" tabindex="-1" :aria-label="label" :aria-rowcount="Math.ceil(options.length / columns)" :aria-colcount="columns" class="grid gap-1 p-1.5" @keydown="keydown">
-      <div v-for="(row, index) in rows" :key="row[0]!.value" role="row" :aria-rowindex="index + 1" class="grid grid-cols-6 gap-1">
+    <div ref="grid" role="grid" tabindex="-1" :aria-label="label" :aria-rowcount="Math.ceil(options.length / columns)" :aria-colcount="columns" class="grid grid-cols-[repeat(auto-fill,minmax(min(100%,3rem),1fr))] gap-1 p-1.5" @keydown="keydown">
+      <div v-for="(row, index) in rows" :key="row[0]!.value" role="row" :aria-rowindex="index + 1" class="col-span-full grid grid-cols-subgrid">
         <div v-for="option in row" :key="option.value" role="gridcell" :aria-selected="value === option.value" class="min-w-0">
           <Popover trigger="hover" placement="top" role="tooltip" :disabled="option.disabled" class="w-full">
             <template #trigger>
@@ -124,7 +147,7 @@ defineExpose({ focus })
                 :class="option.disabled ? 'cursor-not-allowed bg-transparent text-cp-text-disabled' : value === option.value ? 'cursor-pointer bg-cp-control-item-bg-active text-cp-primary-text' : 'cursor-pointer bg-transparent text-cp-text hover:bg-cp-bg-text-hover'"
                 @focus="active = option.value" @click="emit('select', option.value)"
               >
-                <component :is="option.icon" class="size-5" aria-hidden="true" />
+                <IconPickerGlyph :icon="option.icon" />
                 <Check v-if="value === option.value" class="absolute right-0.5 bottom-0.5 size-2.5" aria-hidden="true" />
               </button>
             </template>

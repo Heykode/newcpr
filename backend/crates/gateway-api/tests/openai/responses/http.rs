@@ -1082,7 +1082,7 @@ async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_
                     Some(b"application/json".to_vec()),
                     Bytes::from(json!({"error": error}).to_string()),
                 )
-                .with_headers(headers(&[("retry-after", "7")])),
+                .with_headers(headers(&[("retry-after", "7"), ("retry-after-ms", "7012")])),
             )
     };
     let immediate = FakeSession::streaming(
@@ -1113,7 +1113,7 @@ async fn streaming_bad_request_preserves_extended_error_fields_before_and_after_
         .find(|event| event.event.as_deref() == Some("response.failed"))
         .unwrap();
     let payload: Value = serde_json::from_str(&failed.data).unwrap();
-    error["headers"] = json!({"retry-after": "7"});
+    error["headers"] = json!({"retry-after": "7", "retry-after-ms": "7012"});
     assert_eq!(payload["response"]["error"], error);
     assert!(bytes.ends_with(b"data: [DONE]\n\n"));
 }
@@ -1823,14 +1823,13 @@ async fn streaming_upstream_wire_failure_should_not_be_rewritten_as_a_gateway_er
 
 #[tokio::test]
 async fn streaming_upstream_error_event_should_be_translated_to_response_failed_for_sse() {
-    for (error_type, code, client_code, kind, client_status, keeps_retry_after) in [
+    for (error_type, code, client_code, kind, client_status) in [
         (
             "service_unavailable_error",
             "server_is_overloaded",
             "server_error",
             ProviderErrorKind::UpstreamCapacityUnavailable,
             503,
-            false,
         ),
         (
             "rate_limit_error",
@@ -1838,7 +1837,6 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             "turn_rate_limit_exceeded",
             ProviderErrorKind::RateLimited,
             429,
-            true,
         ),
     ] {
         let trace = Arc::new(Trace::default());
@@ -1935,11 +1933,10 @@ async fn streaming_upstream_error_event_should_be_translated_to_response_failed_
             "sequence_number": 2,
             "future_event_field": {"keep": true}
         });
-        if keeps_retry_after {
-            expected["headers"]["Retry-After"] = json!("24");
-            expected["headers"]["retry-after-ms"] = json!("24000");
-            expected["response"]["error"]["headers"] = json!({"retry-after": "24"});
-        }
+        expected["headers"]["Retry-After"] = json!("24");
+        expected["headers"]["retry-after-ms"] = json!("24000");
+        expected["response"]["error"]["headers"] =
+            json!({"retry-after": "24", "retry-after-ms": "24000"});
 
         assert_eq!(
             (
@@ -2537,5 +2534,68 @@ async fn local_execution_failure_uses_the_existing_model_id() {
                 "retained-turn-state"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn streaming_errors_after_commit_preserve_upstream_retry_headers() {
+    for (kind, code, expected) in [
+        (
+            ProviderErrorKind::UpstreamCapacityUnavailable,
+            "server_is_overloaded",
+            "server_error",
+        ),
+        (
+            ProviderErrorKind::UpstreamCapacityUnavailable,
+            "slow_down",
+            "server_error",
+        ),
+        (
+            ProviderErrorKind::QuotaExhausted,
+            "previous_response_not_found",
+            "previous_response_not_found",
+        ),
+    ] {
+        let trace = Arc::new(Trace::default());
+        let error = ProviderError::new(kind, UpstreamSendState::Sent)
+            .with_client_visible_upstream_response(
+                ClientVisibleUpstreamResponse::new(400, None, Bytes::new()).with_headers(vec![
+                    ProviderResponseHeader::new("Retry-After", Bytes::from_static(b"309")),
+                    ProviderResponseHeader::new("retry-after-ms", Bytes::from_static(b"309001")),
+                    ProviderResponseHeader::new("x-unrelated", Bytes::from_static(b"omit")),
+                ]),
+            )
+            .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+                "busy",
+                Some(code.to_owned()),
+                Some("service_unavailable_error".to_owned()),
+            ));
+        let session = FakeSession::streaming(
+            Arc::clone(&trace),
+            vec![
+                NextStep::Event(delivery(started(), CommitRequirement::CommitBeforeDelivery)),
+                NextStep::Error(EngineError::Provider(error)),
+            ],
+        );
+        let response = stream_execution_response(Box::new(session), None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 16 * 1024)
+            .await
+            .expect("SSE body");
+        let text = std::str::from_utf8(&body).expect("UTF-8");
+        let events = parse_sse_events(text).expect("SSE");
+        let failed = events
+            .iter()
+            .find(|event| event.event.as_deref() == Some("response.failed"))
+            .expect("failed event");
+        let failed: Value = serde_json::from_str(&failed.data).expect("JSON");
+        assert_eq!(failed["response"]["error"]["code"], expected);
+        assert_eq!(
+            failed["response"]["error"]["headers"],
+            json!({"retry-after": "309", "retry-after-ms": "309001"})
+        );
+        assert_eq!(failed["response"]["error"]["message"], "busy");
+        assert_eq!(text.matches("event: response.failed").count(), 1);
+        assert!(text.ends_with("data: [DONE]\n\n"));
     }
 }
