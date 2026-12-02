@@ -344,6 +344,11 @@ Continuation 仍受原请求的 Client Key、账号范围、Provider 和发送/�
 - xAI 原生续接仅保存账号/session 元数据，失效返回 `previous_response_not_found`，由客户端提交完整历史重发；
 - scope 外账号、跨 Key 复用或不明确发送结果均 fail closed。
 
+Codex OAuth 的 HTTP 全量历史由独占租用的上游 WS 比较。连接只持有上一轮的响应 ID、项数和
+绑定 Client Key 与请求属性的前缀摘要，随连接回收，不保存完整 transcript。增量只改写出站副本，
+本次完整请求仍可用于安全回退；实际发送帧用于大小检查与审计。账号和出口等池键隔离、
+按账号建连名额与既有空闲回收继续由原连接池管理。
+
 会话绑定由 Store 保存带代次的账号事实，Provider 在取得租约后、发送前执行 CAS；冲突释放租约并重读。
 响应完成只更新健康与 Guardian 观测，不写回主绑定。Strict 开启排队时满载保留绑定，关闭排队或获准错误重试后可迁移；
 Preferred 临时借用保留主账号、持续不可用才迁移；Relaxed 共享绑定但不优先选择绑定账号。

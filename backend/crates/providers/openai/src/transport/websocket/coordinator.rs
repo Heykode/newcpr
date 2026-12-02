@@ -227,10 +227,13 @@ use tokio::{
     time::{Instant as TokioInstant, timeout_at},
 };
 
+use crate::transport::protocol::responses::CodexResponsesRequest;
+
 use super::{
     breaker::{
         WebSocketOriginBreaker, WebSocketOriginBreakerDecision, WebSocketOriginBreakerPermit,
     },
+    continuation::WebSocketContinuationState,
     error::CodexWebSocketExchangeError,
     exchange::{
         CodexWebSocketStreamingExchange, WebSocketStreamPoolReturn, stream_websocket_response,
@@ -242,9 +245,8 @@ use super::{
     },
     pool::{
         self, CodexWebSocketPool, CodexWebSocketPoolKey, PooledWebSocketConnection,
-        WebSocketContinuationState, WebSocketPoolAcquire, WebSocketPoolBypassReason,
-        WebSocketPoolConnectLease, WebSocketPoolConnectOutcome, WebSocketPoolDecision,
-        WebSocketPoolLease,
+        WebSocketPoolAcquire, WebSocketPoolBypassReason, WebSocketPoolConnectLease,
+        WebSocketPoolConnectOutcome, WebSocketPoolDecision, WebSocketPoolLease,
     },
     pump::{PumpLogContext, PumpedWebSocket, transport_metric_reason},
 };
@@ -306,6 +308,16 @@ impl PoolBinding {
 }
 
 impl PreparedWebSocket {
+    /// 只有获得物理连接的独占租约后，才能使用其上一轮前缀
+    pub(crate) fn prepare_http_history(&mut self, request: Option<&mut CodexResponsesRequest>) {
+        let previous = std::mem::take(&mut self.connection.continuation);
+        if let Some(request) = request
+            && matches!(self.binding, PoolBinding::Pooled { .. })
+        {
+            self.connection.continuation = previous.begin_http_request(request);
+        }
+    }
+
     pub(crate) fn max_message_bytes(&self) -> Option<usize> {
         self.connection.metadata.max_message_bytes
     }

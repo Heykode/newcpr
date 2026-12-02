@@ -4,6 +4,7 @@ use gateway_core::{routing::ConfigRevision, runtime::AccountConcurrencyHandle};
 use tokio::{io::DuplexStream, time::timeout};
 use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 
+use super::super::continuation::WebSocketContinuationState;
 use super::*;
 use crate::transport::websocket::pump::{PumpLogContext, PumpedWebSocket};
 
@@ -139,7 +140,7 @@ async fn unprojected_exclusions_cannot_select_between_two_response_owners() {
         let (mut connection, lease, peer) = connected(&pool, owner).await;
         connection
             .continuation
-            .record_completed("response-shared".to_owned());
+            .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-shared".to_owned()}}));
         lease.put(connection).await;
         peers.push(peer);
     }
@@ -162,7 +163,7 @@ async fn profile_update_preserves_the_exact_response_socket() {
     let connection_id = connection.websocket.connection_id();
     connection
         .continuation
-        .record_completed("response-owned".to_owned());
+        .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-owned".to_owned()}}));
     lease.put(connection).await;
     for next in [key(1).with_connection_profile("profile-two"), key(1)] {
         assert_eq!(
@@ -190,7 +191,7 @@ async fn client_scope_isolates_live_sockets_but_keeps_same_client_exact_owner() 
     let connection_id = connection.websocket.connection_id();
     connection
         .continuation
-        .record_completed("response-shared".to_owned());
+        .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-shared".to_owned()}}));
     lease.put(connection).await;
     let other = owner.clone().with_client_scope("client-key-b");
     assert!(
@@ -233,15 +234,17 @@ async fn lane_only_continuation_keeps_both_existing_physical_owners() {
     let second = key(1).with_downstream_connection_id("lane-b");
     let (mut first_connection, first_lease, _first_peer) = connected(&pool, &first).await;
     let first_id = first_connection.websocket.connection_id();
-    first_connection
-        .continuation
-        .record_completed("response-a".to_owned());
+    first_connection.continuation.observe(
+        Some("response.completed"),
+        &serde_json::json!({"type":"response.completed","response":{"id":"response-a".to_owned()}}),
+    );
     first_lease.put(first_connection).await;
     let (mut second_connection, second_lease, _second_peer) = connected(&pool, &second).await;
     let second_id = second_connection.websocket.connection_id();
-    second_connection
-        .continuation
-        .record_completed("response-b".to_owned());
+    second_connection.continuation.observe(
+        Some("response.completed"),
+        &serde_json::json!({"type":"response.completed","response":{"id":"response-b".to_owned()}}),
+    );
     second_lease.put(second_connection).await;
     for (response, expected) in [("response-a", first_id), ("response-b", second_id)] {
         let WebSocketPoolAcquire::Reused { connection, lease } = timeout(
@@ -269,7 +272,7 @@ async fn client_scope_isolates_tombstones_and_preserves_same_client_reconnect_lo
     let connection_id = connection.websocket.connection_id();
     connection
         .continuation
-        .record_completed("response-shared".to_owned());
+        .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-shared".to_owned()}}));
     lease.put(connection).await;
     pool.evict_account("account").await;
 
@@ -468,7 +471,10 @@ async fn account_opening_limit_preserves_busy_and_idle_connections() {
     let (_first, first_lease, _first_peer) = connected(&pool, &key(1)).await;
     let (_second, second_lease, _second_peer) = connected(&pool, &key(2)).await;
     let (mut idle, idle_lease, _idle_peer) = connected(&pool, &key(3)).await;
-    idle.continuation.record_completed("response-c".to_owned());
+    idle.continuation.observe(
+        Some("response.completed"),
+        &serde_json::json!({"type":"response.completed","response":{"id":"response-c".to_owned()}}),
+    );
     idle_lease.put(idle).await;
     let (_fourth, fourth_lease, _fourth_peer) = connected(&pool, &key(4)).await;
     assert_eq!(pool.lock_state().slots.len(), 4);
@@ -504,7 +510,7 @@ async fn account_limit_shrink_preserves_completed_connections_and_exact_owner() 
     let (mut third, third_lease, _third_peer) = connected(&pool, &key(3)).await;
     third
         .continuation
-        .record_completed("response-third".to_owned());
+        .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-third".to_owned()}}));
     publish(&limits, 2, 1);
     pool.maintain_idle_connections().await;
     assert_eq!(pool.lock_state().slots.len(), 3);
@@ -550,7 +556,7 @@ async fn account_limit_shrink_allows_exact_owner_reuse() {
     let (mut first, first_lease, _first_peer) = connected(&pool, &key(1)).await;
     first
         .continuation
-        .record_completed("response-first".to_owned());
+        .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-first".to_owned()}}));
     first_lease.put(first).await;
     tokio::time::advance(Duration::from_millis(1)).await;
     let (second, second_lease, _second_peer) = connected_with_buffer(&pool, &key(2), 1).await;
@@ -586,9 +592,10 @@ async fn account_limit_shrink_allows_exact_owner_reuse() {
 async fn expired_continuation_still_has_a_tombstone() {
     let (pool, _) = pool(1);
     let (mut connection, lease, _peer) = connected(&pool, &key(1)).await;
-    connection
-        .continuation
-        .record_completed("response-1".to_owned());
+    connection.continuation.observe(
+        Some("response.completed"),
+        &serde_json::json!({"type":"response.completed","response":{"id":"response-1".to_owned()}}),
+    );
     lease.put(connection).await;
     tokio::time::advance(Duration::from_secs(61)).await;
     pool.maintain_idle_connections().await;

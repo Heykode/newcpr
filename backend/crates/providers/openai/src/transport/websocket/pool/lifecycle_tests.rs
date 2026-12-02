@@ -15,11 +15,12 @@ use tokio_util::sync::CancellationToken;
 
 use gateway_core::{routing::ConfigRevision, runtime::AccountConcurrencyHandle};
 
+use super::super::continuation::WebSocketContinuationState;
+
 use super::{
     CodexWebSocketConnectionMetadata, CodexWebSocketPool, CodexWebSocketPoolKey,
-    PooledWebSocketConnection, WebSocketContinuationState, WebSocketPoolAcquire,
-    WebSocketPoolConnectLease, WebSocketPoolConnectOutcome, WebSocketPoolLease,
-    state::WebSocketPoolSlot,
+    PooledWebSocketConnection, WebSocketPoolAcquire, WebSocketPoolConnectLease,
+    WebSocketPoolConnectOutcome, WebSocketPoolLease, state::WebSocketPoolSlot,
 };
 use crate::transport::{
     egress::CodexEgressError,
@@ -451,7 +452,7 @@ async fn new_opening_preserves_all_idle_continuations() {
         let (mut connection, lease, control) = connected(&pool, &key(index)).await;
         connection
             .continuation
-            .record_completed(format!("response-{index}"));
+            .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":format!("response-{index}")}}));
         lease.put(connection).await;
         controls.push((index, control));
     }
@@ -642,7 +643,7 @@ async fn exact_continuation_moves_binding_and_old_cancellation_cannot_close_new_
     let (mut connection, lease, control) = connected(&pool, &old).await;
     connection
         .continuation
-        .record_completed("response-owned".to_owned());
+        .observe(Some("response.completed"), &serde_json::json!({"type":"response.completed","response":{"id":"response-owned".to_owned()}}));
     let id = connection.websocket.connection_id();
     lease.put(connection).await;
     let WebSocketPoolAcquire::Reused { connection, lease } =

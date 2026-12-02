@@ -183,7 +183,7 @@ pub struct CodexResponsesRequest {
     pub client_ip: Option<String>,
     /// 客户端 User-Agent，仅用于管理端使用记录展示。
     pub client_user_agent: Option<String>,
-    /// 已鉴权客户端 API key 的稳定 ID，仅用于事实归因。
+    /// 已鉴权客户端 API key 的稳定 ID，用于事实归因和连接历史续接隔离。
     pub client_api_key_id: Option<String>,
     /// Original protocol anchors retained across wire projections and owned continuations.
     pub(crate) identity_seed: Option<crate::transport::qx_application::CodexIdentitySeed>,
