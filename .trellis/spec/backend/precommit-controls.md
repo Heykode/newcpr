@@ -147,3 +147,9 @@ that dependency behavior, and its first-event timings include wave admission. Do
 claim it verifies staggered pool handoff or eliminates runtime queuing risk. Local H1/H2 success is not proof of Linux
 upstream performance, idle keepalive behavior, proxy/IPv6 acceptance, or risk-control
 outcomes.
+
+Connection-refusal fixtures must keep their endpoint reserved with a bound,
+non-listening socket. Dropping a temporary listener permits another parallel test
+to claim the port and turns a refusal check into a handshake timeout. When testing
+proxy recovery, start listening on the reserved socket instead of rebinding the
+released address. Preserve request deadlines and retry assertions.
