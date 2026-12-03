@@ -220,3 +220,9 @@ Ignore composition Enter (including legacy keyCode 229) in Select, InputTag, Col
 - 账号显示优先名称，缺失时使用邮箱、账号 ID；邮箱与名称不同才显示副行，排序统一使用 name。
 - 额度摘要的 Token 数与当前代表窗口来自同一条 localUsage；未知显示 —，零值保留 0，不能借用日累计替代。
 - 新增提示优先使用已有 Popover，避免浏览器 title 与浮层重复；异步图标保持尺寸，响应式网格换列后保留焦点。
+
+## Pending actions and confirmations
+
+Validate confirmation, execution, success, failure and cancellation in the real component, including background controls. A pending confirmation is not a running operation. Show each action's loading feedback at its active control; other conflicting controls are disabled without duplicate spinners. Service restart requires explicit confirmation and server restartSupported; same-version completion requires a new instanceId. Keep focus restoration and prevent dismissal while submitting.
+
+Shared account badges own their radius/appearance; consumers must not override them. Dashboard rows respond to available container width, and reduced-motion mode must update to the current value without a stale animation baseline.

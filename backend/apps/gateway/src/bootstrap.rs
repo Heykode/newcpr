@@ -110,7 +110,7 @@ pub async fn run() -> Result<(), BootstrapError> {
     host.report_startup_ready("OpenAI Provider");
     let mut xai = provider_xai::initialize(xai, provider_ports.clone()).await?;
     host.report_startup_ready("xAI Provider");
-    let mut antigravity = provider_antigravity::initialize(provider_ports)?;
+    let mut antigravity = provider_antigravity::initialize(provider_ports).await?;
     host.report_startup_ready("Antigravity Provider");
     let providers = ProviderRegistry::new([
         openai.core_provider(),

@@ -544,6 +544,8 @@ OpenAI 客户端版本在启动时检查，此后每次检查完成一小时再�
 UA 自动同步共用官方 npm 版本服务；固定 UA 保持原值。同版本缓存每天续期、保留 30 天，
 续期保留原核验时间；失败保留当前画像并在下轮重试。CLI/平台画像在每个进程更新本地状态。
 
+Antigravity 启动恢复有效制品缓存，每小时核验版本与 CL，二者及核验时间绑定同一制品。缓存每天续期、保留 30 天，持久化成功后一起发布画像；失败保留当前画像。Windows 安装包仅解析受限 7z 内容，不执行安装程序。
+
 周期任务的 Redis lease 只保证单周期互斥，不构成多副本 leader 选举。备份 daemon 依赖单副本部署边界，
 自更新也只替换处理请求的当前进程，因此整个应用必须保持单副本。
 分组监控同样依赖该单副本边界。其采样失败保留旧快照和真实采样时间，下一轮重试，
@@ -560,6 +562,7 @@ HTTP Client 构造失败也不会阻断网关启动。外部解析在已认证�
 
 关闭分为两段：先停止接收新连接并 drain HTTP/WS，再取消并等待 Worker；两段各有独立预算，Compose 的
 `stop_grace_period` 必须覆盖二者之和。超时后只丢弃仍未落盘的可恢复观测，不执行隐式业务重放。
+额度、目录、冻结探测及快照同步在关闭时可取消；已取得的额度事实完成写回，OAuth 停止领取新账号并等待已发出的令牌交换。重置卡 worker 的在途取消保留持久消费 ID，过期 claim 转结果未知，禁止用新 ID 自动重试。收尾超时日志包含 worker 标识。
 账号执行租约另由官方 `SchedulingLeaseCleanup` 监督，接入实际 Redis 直接申请/晋升和
 `CapacityWaitCleanupWriter`。停止后取消仍持有 guard 的请求、停止续期、释放本实例 member，
 申请闸门覆盖 Redis 写入至登记；Store 最多 drain 2 秒，Host 外层截止仍可更早终止。
@@ -609,7 +612,7 @@ docker compose -f deploy/compose.yaml config --quiet
 
 线程栈设置与当前 CI 一致。PostgreSQL/Redis 集成测试需按
 [迁移文档](../backend/migrations/README.md#本地测试库) 配置专用测试库；未设置环境变量时，本地相关测试会跳过。
-前端以 lint、类型检查和构建验证，`build` 已包含类型检查，不维护独立前端测试代码。
+前端以 `frontend/tests` 回归、lint、类型检查和构建验证，布局与交互变更还需在真实浏览器中核对；验证在用户指定的隔离环境执行。
 
 行为、配置或边界变化必须同步其唯一文档 owner：用户入口写入根 README，HTTP 合同写入 `docs/api.md`，
 部署操作写入 `deploy/README.md`，架构不变量保留在本文。
@@ -742,3 +745,9 @@ Coordinator 把冻结规则传给每次 Provider 尝试；Codex、xAI、AGY 在�
 `provider_accounts.platform_icon` 只由账号管理、导入、授权和模板事务写入；不进入 Provider 凭据、执行快照或调度热路径。后台导入解析模板后一次性校验所有图标。
 热点诊断的 providers 是查询临时聚合，不重复写入 MetricState JSON；facts、小时聚合和带 Key/账号筛选的贡献路径均按实际 provider 收集。
 模型目录 hash 相同保留原 document，仍推进合格的观测与 ETag。统计 facts 移除 source_version，pending 队列仍持久化 change_version 并精确 ACK；回填不再为冗余事实列取得序列值。
+
+## Fast 分组与续期状态
+
+Fast 在账号选定后由冻结账号范围解析器按 Key、账号、实际模型合并，HTTP/WS 和每次换号共用。未启用、未绑定或不授权该模型的分组不影响该账号档位；普通请求并发、WS opening 及物理池回收合同保持。
+
+AGY 普通令牌续期不解除资源服务确认的验证/封禁。Admin 续期通过 preserve_credential_state 标记，在 PostgreSQL 的提交事务中保留当前访问状态与错误事实，不能用准备阶段的旧状态覆盖新拒绝；显式重新授权仍走原恢复规则。

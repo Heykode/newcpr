@@ -9,12 +9,14 @@ import {
   Terminal,
 } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
-import { computed, nextTick, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 
 import BaseButton from '@/components/base/BaseButton.vue'
+import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseMarkdown from '@/components/base/BaseMarkdown/index.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
+import BasePopover from '@/components/base/BasePopover.vue'
 import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import { toast } from '@/components/base/BaseToast'
 import TextDetail from '@/components/TextDetail.vue'
@@ -54,6 +56,7 @@ const {
 const { loadSystem, checkUpdates, changeChannel, updateNow, restartNow } = systemUpdateStore
 
 const updateLogScrollbar = useTemplateRef<InstanceType<typeof BaseScrollbar>>('updateLogScrollbar')
+const restartConfirmOpen = shallowRef(false)
 const presentation = computed(() => resolveSystemUpdatePresentation({
   version: version.value,
   updateInfo: updateInfo.value,
@@ -78,7 +81,7 @@ const updateLogRows = computed(() =>
 const hasReleaseNotes = computed(() => Boolean(updateInfo.value?.notes?.trim()))
 
 const showUpdateProgress = computed(
-  () => hasUpdate.value || updating.value || restarting.value || updateLogRows.value.length > 0,
+  () => updating.value || updateLogRows.value.length > 0,
 )
 
 async function scrollUpdateLogsToBottom() {
@@ -119,7 +122,12 @@ function handleChannelChange(event: Event) {
   void changeChannel(value).catch(() => undefined)
 }
 
-async function handleRestart() {
+function handleRestart() {
+  if (canRestart.value)
+    restartConfirmOpen.value = true
+}
+
+async function confirmRestart() {
   if (!canRestart.value)
     return
   try {
@@ -128,9 +136,14 @@ async function handleRestart() {
   catch (error: unknown) {
     toast.error(errorMessage(error, '重启失败'))
   }
+  finally {
+    restartConfirmOpen.value = false
+  }
 }
 
 watch(open, (visible) => {
+  if (!visible)
+    restartConfirmOpen.value = false
   if (visible) {
     void loadSystem(false).catch(() => undefined)
   }
@@ -315,20 +328,20 @@ watch(
         </template>
         {{ t('systemUpdate.actions.check') }}
       </BaseButton>
-      <BaseButton
-        v-if="needRestart"
-        variant="primary"
-        :loading="restarting"
-        :disabled="!canRestart"
-        @click="handleRestart"
-      >
-        <template #icon>
-          <Power class="size-4" />
+      <BasePopover :disabled="version?.restartSupported !== false" placement="top" trigger="hover-click" role="tooltip">
+        <template #trigger>
+          <span class="inline-flex" :tabindex="version?.restartSupported === false ? 0 : undefined">
+            <BaseButton :disabled="!canRestart" @click="handleRestart">
+              <template #icon><Power class="size-4" /></template>
+              {{ t('systemUpdate.actions.restart') }}
+            </BaseButton>
+          </span>
         </template>
-        {{ presentation.restartButtonLabel }}
-      </BaseButton>
+        <p class="m-0 max-w-64 px-3 py-2 text-cp-sm text-cp-text-secondary">
+          {{ t('systemUpdate.restart.unsupported') }}
+        </p>
+      </BasePopover>
       <BaseButton
-        v-else
         variant="primary"
         :loading="updating"
         :disabled="!canUpdate"
@@ -341,4 +354,15 @@ watch(
       </BaseButton>
     </template>
   </BaseModal>
+  <BaseConfirmModal
+    v-model="restartConfirmOpen"
+    :title="t('systemUpdate.restart.title')"
+    :description="t('systemUpdate.restart.description')"
+    :confirm-text="restarting ? t('systemUpdate.status.restarting') : t('systemUpdate.actions.continueRestart')"
+    :loading="restarting"
+    :confirm-disabled="!canRestart && !restarting"
+    @confirm="confirmRestart"
+  >
+    {{ t('systemUpdate.restart.requestImpact') }}
+  </BaseConfirmModal>
 </template>

@@ -2,6 +2,7 @@
 
 mod affinity;
 mod execution;
+mod feedback;
 mod headers;
 mod round_robin;
 mod selection;

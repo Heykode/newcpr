@@ -5,16 +5,50 @@ use gateway_core::routing::{ModelPresentation, ModelServiceTier};
 fn fast_request(operation: Operation, mode: FastMode, priority_catalog: bool) -> ProviderRequest {
     let provider = ProviderKind::new("openai").expect("provider");
     let model = UpstreamModelId::new("gpt-5.4").expect("model");
-    let scope = Arc::new(
-        FrozenAccountScope::new(
-            Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
-                ProviderAccountId::new("acct_provider_contract").expect("account"),
-                RuntimeAccount::new(provider.clone(), BTreeSet::new()),
-            )]))),
-            ClientRoutingScope::all_accounts(),
+    let groups: Vec<_> = (1..=2)
+        .map(|id| gateway_core::routing::AccountGroupId::new(format!("grp_{id:032x}")).unwrap())
+        .collect();
+    let scope = Arc::new(FrozenAccountScope::new(
+        Arc::new(
+            RuntimeAccountDirectory::new(
+                ["acct_provider_contract", "acct_other_fast_group"]
+                    .into_iter()
+                    .zip(&groups)
+                    .map(|(id, group)| {
+                        (
+                            ProviderAccountId::new(id).unwrap(),
+                            RuntimeAccount::new(provider.clone(), [group.clone()].into()),
+                        )
+                    })
+                    .collect(),
+            )
+            .with_group_fast_modes(
+                [
+                    (groups[0].clone(), mode),
+                    (
+                        groups[1].clone(),
+                        if mode == FastMode::Disabled {
+                            FastMode::Enabled
+                        } else {
+                            FastMode::Disabled
+                        },
+                    ),
+                ]
+                .into(),
+            ),
+        ),
+        ClientRoutingScope::restricted(
+            groups
+                .iter()
+                .map(|id| {
+                    gateway_core::routing::RoutingGroupSnapshot::new(id.clone(), id.to_string())
+                })
+                .collect(),
+            groups.into_iter().collect(),
+            [provider.clone()].into(),
         )
-        .with_fast_mode(mode),
-    );
+        .unwrap(),
+    ));
     let mut provider_model = ProviderModel::new(
         provider.clone(),
         model,

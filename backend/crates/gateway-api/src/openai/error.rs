@@ -11,6 +11,7 @@ use gateway_core::{
     error::{GatewayError, GatewayErrorKind, ProviderErrorKind},
     policy::{ClientVersionRejection, CodexClientKind},
 };
+use gateway_protocol::http::preferred_response_request_id;
 use serde_json::{Value, json};
 
 use super::responses::ProtocolErrorBody;
@@ -272,8 +273,8 @@ pub fn engine_error_response(error: &EngineError) -> Response {
             };
             response.headers_mut().append(name, value);
         }
-        if !response.headers().contains_key("x-request-id")
-            && !response.headers().contains_key("x-oai-request-id")
+        if preferred_response_request_id(|name| response.headers().get(name)?.to_str().ok())
+            .is_none()
             && let Some(request_id) = error.upstream_request_id()
             && let Ok(value) = HeaderValue::from_str(request_id.as_str())
         {

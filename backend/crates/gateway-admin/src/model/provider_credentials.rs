@@ -808,6 +808,8 @@ impl fmt::Debug for PrepareCredentialRotation {
 /// Provider 已验证、可由 Store 以 credential revision CAS 原子提交的轮换 facts。
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedCredentialRotationFacts {
+    /// 更新本身不能证明账号恢复时，保留提交时的健康状态与错误事实。
+    pub preserve_credential_state: bool,
     pub preserve_profile: bool,
     pub preserve_access_token_expiry: bool,
     pub account_id: ProviderAccountId,
@@ -836,6 +838,12 @@ impl PreparedCredentialRotation {
         guard: Box<dyn CredentialCommitGuard>,
     ) -> Self {
         Self { facts, guard }
+    }
+
+    #[must_use]
+    pub fn preserving_credential_state(mut self) -> Self {
+        self.facts.preserve_credential_state = true;
+        self
     }
 
     #[must_use]

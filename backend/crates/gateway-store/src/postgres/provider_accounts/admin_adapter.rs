@@ -1410,6 +1410,7 @@ pub(super) fn prepare_rotation(
         },
         replacement_identity: prepared.replacement_identity,
         credential: ProviderCredentialUpdate {
+            preserve_credential_state: prepared.preserve_credential_state,
             account_id: account_id.as_str().to_owned(),
             expected_revision: store_revision(prepared.expected_credential_revision)?,
             provider_credentials_json: provider_document_json(prepared.provider_material)

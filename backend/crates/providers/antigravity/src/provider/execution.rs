@@ -119,6 +119,7 @@ impl AntigravityProvider {
             .middleware_body()
             .map_err(|_| unsent(Kind::InvalidRequest))?;
         let translated_chat = translator.is_some();
+        let native_error = !translated_chat && count_translator.is_none();
         let events = async_stream::try_stream! {
             if cancellation.is_cancelled() {
                 Err(unsent(Kind::Cancelled))?;
@@ -126,12 +127,12 @@ impl AntigravityProvider {
             if deadline.is_elapsed() {
                 Err(unsent(Kind::Timeout))?;
             }
-            let probe_token = (ctx.account_eligibility() == AccountEligibilityPolicy::BypassForDiagnostic)
-                .then(|| selected.material.access_token.clone());
+            let token = selected.material.access_token.clone();
             let record_failure = async |error| {
-                let error = match &probe_token {
-                    Some(token) => crate::transport::connection_test_error(error, token),
-                    None => error,
+                let error = match ctx.account_eligibility() {
+                    AccountEligibilityPolicy::BypassForDiagnostic => crate::transport::connection_test_error(error, &token),
+                    AccountEligibilityPolicy::Enforce => crate::transport::client_error(error, &token, native_error),
+                    _ => error,
                 };
                 feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
             };

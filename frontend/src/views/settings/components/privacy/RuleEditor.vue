@@ -39,6 +39,7 @@ const fixedValue = computed({
 const localError = shallowRef('')
 const preview = usePrivacyPreview()
 const { loading, result, error } = preview
+const previewAction = shallowRef<'test' | 'apply'>('test')
 const processed = computed(() => result.value
   ? JSON.stringify({ body: result.value.body, headers: result.value.headers, turnMetadata: result.value.turnMetadata }, null, 2)
   : '')
@@ -111,6 +112,9 @@ function preparedRule() {
   return rule
 }
 async function test() {
+  if (props.disabled || loading.value || !open.value)
+    return
+  previewAction.value = 'test'
   try {
     const rule = preparedRule()
     const value: PrivacySample = JSON.parse(sample.value)
@@ -129,8 +133,9 @@ async function test() {
   }
 }
 async function apply() {
-  if (props.disabled)
+  if (props.disabled || loading.value || !open.value)
     return
+  previewAction.value = 'apply'
   try {
     const rule = preparedRule()
     const validated = await preview.run({
@@ -171,7 +176,7 @@ async function apply() {
               </h3>
               <div class="flex items-center gap-2">
                 <span v-if="outcome" class="text-cp-xs text-cp-text-quaternary">{{ outcome.status === 'skipped' ? t('settings.privacy.rules.ruleSkipped') : t('settings.privacy.rules.matches', { matches: outcome.matches }) }}</span>
-                <BaseButton size="sm" variant="ghost" :loading="loading" :aria-label="t('settings.privacy.rules.testThisRule')" @click="test">
+                <BaseButton size="sm" variant="ghost" :loading="loading && previewAction === 'test'" :disabled="disabled || loading" :aria-label="t('settings.privacy.rules.testThisRule')" @click="test">
                   <template #icon>
                     <Play class="size-3.5" />
                   </template>{{ t('settings.privacy.rules.test') }}
@@ -198,7 +203,7 @@ async function apply() {
       <BaseButton @click="open = false">
         {{ t('common.actions.cancel') }}
       </BaseButton>
-      <BaseButton variant="primary" :loading="loading" :disabled="disabled" @click="apply">
+      <BaseButton variant="primary" :loading="loading && previewAction === 'apply'" :disabled="disabled || loading" @click="apply">
         {{ t('settings.privacy.rules.applyToDraft') }}
       </BaseButton>
     </template>

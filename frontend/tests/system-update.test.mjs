@@ -59,10 +59,14 @@ function harness(t, initialStatus = status()) {
       return { operationId: 'new-operation' }
     },
     get: async () => network.current,
+    version: async () => ({ version: '3.1.0', instanceId: 'running-instance', restartSupported: true, hasUpdate: true }),
+    restart: async () => { throw new Error('No restart is allowed in these tests') },
+    reloads: 0,
   }
   const exports = {}
   const dependencies = {
     '@/i18n': translations,
+    'es-toolkit': { delay: async () => {} },
     vue,
     '@vueuse/core': {
       useEventSource: () => event,
@@ -73,7 +77,7 @@ function harness(t, initialStatus = status()) {
       until: () => { throw new Error('SSE should open synchronously in this harness') },
     },
     '@/api': {
-      getSystemVersion: async () => ({ version: '3.1.0', hasUpdate: true }),
+      getSystemVersion: () => network.version(),
       getSystemUpdateDetail: async () => ({
         hasUpdate: true,
         buildType: 'release',
@@ -91,7 +95,7 @@ function harness(t, initialStatus = status()) {
         calls.push('post')
         return network.post()
       },
-      restartSystem: async () => { throw new Error('No restart is allowed in these tests') },
+      restartSystem: () => network.restart(),
     },
     '@/api/constants': { API_BASE_URL: '' },
     '@/api/request': { ApiError },
@@ -99,6 +103,7 @@ function harness(t, initialStatus = status()) {
   }
   runInNewContext(outputText, {
     exports,
+    window: { location: { reload() { network.reloads++ } } },
     require: name => dependencies[name] ?? require(name),
   })
   const pinia = createPinia()
@@ -207,4 +212,41 @@ test('failed persisted task releases busy controls without claiming a successful
   assert.equal(h.store.lastFailedOperation.error, 'Checksum mismatch')
   assert.equal(h.store.canUpdate, true)
   assert.equal(h.poll.isActive.value, false)
+})
+
+test('same-version restart waits for a new instance and submits once after a lost response', async (t) => {
+  const h = harness(t)
+  await h.store.loadSystem()
+  assert.equal(h.store.canRestart, true)
+  let requests = 0
+  let probes = 0
+  h.network.version = async () => {
+    probes++
+    return { version: '3.1.0', instanceId: probes < 3 ? 'fresh-before-restart' : 'new-instance', restartSupported: true }
+  }
+  h.network.restart = async () => {
+    requests++
+    throw new ApiError(0)
+  }
+  await h.store.restartNow()
+  assert.equal(requests, 1)
+  assert.equal(probes, 3)
+  assert.equal(h.network.reloads, 1)
+})
+
+test('disabled restarts and rejected submissions cannot trigger reload', async (t) => {
+  const h = harness(t)
+  h.network.version = async () => ({ version: '3.1.0', instanceId: 'same', restartSupported: false })
+  await h.store.loadSystem()
+  assert.equal(h.store.canRestart, false)
+  await h.store.restartNow()
+  assert.equal(h.network.reloads, 0)
+  h.network.version = async () => ({ version: '3.1.0', instanceId: 'same', restartSupported: true })
+  await h.store.loadSystem()
+  h.network.restart = async () => {
+    throw new ApiError(409)
+  }
+  await assert.rejects(h.store.restartNow(), /409/)
+  assert.equal(h.store.restarting, false)
+  assert.equal(h.network.reloads, 0)
 })

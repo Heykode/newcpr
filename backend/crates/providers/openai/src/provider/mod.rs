@@ -946,7 +946,9 @@ impl Provider for CodexProvider {
         if codex_guardian_role(payload.body(), payload.context())
             != Some(CodexGuardianRole::Housekeeper)
             && let Some(tier) = crate::transport::protocol::responses::fast_policy_tier(
-                candidate.account_scope().fast_mode(),
+                candidate
+                    .account_scope()
+                    .fast_mode_for_account(lease.account().id(), upstream_model.as_str()),
                 upstream_request.service_tier(),
                 |tier| {
                     self.catalog

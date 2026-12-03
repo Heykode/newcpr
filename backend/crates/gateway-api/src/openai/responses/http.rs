@@ -4,7 +4,7 @@ use gateway_protocol::anthropic::ANTHROPIC_PROTOCOL;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::{
     body::{Body, Bytes},
@@ -24,6 +24,7 @@ use gateway_core::event::{ProviderEvent, ProviderResponseHeader};
 use gateway_core::lifecycle::ConnectionGuard;
 
 use crate::ApiState;
+use crate::openai::router::IngressStarted;
 use crate::openai::{
     auth::{authenticate_client, client_access_error_response},
     encoding::{HttpEncodeError, HttpResponseEncoder, HttpResponseFormat},
@@ -42,11 +43,36 @@ pub(crate) async fn responses(
     State(state): State<ApiState>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
+    ingress_started: Option<Extension<IngressStarted>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    // Bytes extractor 已读完传输正文；此时尚未认证、解压或解析 JSON
+    let mut encodings = headers.get_all(axum::http::header::CONTENT_ENCODING).iter();
+    let encoding = match (encodings.next(), encodings.next()) {
+        (None, _) => "identity",
+        (Some(value), None) => value
+            .to_str()
+            .ok()
+            .and_then(|value| {
+                ["identity", "gzip", "deflate", "zstd"]
+                    .into_iter()
+                    .find(|known| known.eq_ignore_ascii_case(value.trim()))
+            })
+            .unwrap_or("other"),
+        _ => "other",
+    };
+    tracing::info!(target: "request_trace", stage = "http.body.received",
+        receive_ms = ingress_started.map(|Extension(start)| start.0.elapsed().as_millis()),
+        encoded_bytes = body.len(), content_encoding = encoding,
+        "HTTP request body received");
     let service = state.openai();
-    let client = match authenticate_client(service, &headers) {
+    let started = Instant::now();
+    let authentication = authenticate_client(service, &headers);
+    tracing::info!(target: "request_trace", stage = "http.auth.finished",
+        auth_ms = started.elapsed().as_millis(), accepted = authentication.is_ok(),
+        "HTTP request authentication finished");
+    let client = match authentication {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };
@@ -74,7 +100,8 @@ pub(crate) async fn responses(
     } else {
         None
     };
-    let started = match service
+    let preparation_started = Instant::now();
+    let preparation = service
         .start_response(
             client,
             decoded,
@@ -85,8 +112,11 @@ pub(crate) async fn responses(
             },
             "/v1/responses",
         )
-        .await
-    {
+        .await;
+    tracing::info!(target: "request_trace", stage = "http.execution.prepared",
+        prepare_ms = preparation_started.elapsed().as_millis(), accepted = preparation.is_ok(),
+        "HTTP execution preparation finished");
+    let started = match preparation {
         Ok(started) => started,
         Err(error) => return gateway_error_response(&error),
     };
@@ -289,7 +319,7 @@ fn engine_error_response_with_headers(
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
     let response = engine_error_response(error);
-    let failure_request_ids: Vec<_> = ["x-request-id", "x-oai-request-id"]
+    let failure_request_ids: Vec<_> = gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS
         .into_iter()
         .flat_map(|name| {
             response
@@ -302,8 +332,9 @@ fn engine_error_response_with_headers(
         .collect();
     // 失败仍保留 turn state，但 opening ID 不能代替当前失败的请求 ID。
     let mut response = apply_response_headers(response, response_headers);
-    response.headers_mut().remove("x-request-id");
-    response.headers_mut().remove("x-oai-request-id");
+    for name in gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS {
+        response.headers_mut().remove(name);
+    }
     for (name, value) in failure_request_ids {
         response.headers_mut().append(name, value);
     }

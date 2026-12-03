@@ -54,7 +54,7 @@
 
 ### HTTP 全历史的连接内增量
 
-- 按官方 `d185a639a98a57328d0e623d8c0284bc8293c7c1`，仅对无隐私改写的普通 HTTP/SSE
+- 按官方 `99c5864914f7ead1303cc0f0726081f0ef05bc0c`，普通 HTTP/SSE
   `store=false` 生成请求，在独占池化物理连接后比较历史；显式续接、下游 WS、非流式及预热旁路。
 - 请求属性（除 input/client_metadata）、已鉴权下游 Key 和上一轮完整输入/输出的顺序摘要共同
   决定复用。无新增输入、历史变化、配置变化或输出不完整均不得误用旧 response ID。
@@ -157,3 +157,5 @@ regardless of error kind, including client full-history replay after safe accoun
 Recovery headers win, then the original HTTP headers, then buffered error events and body.
 Do not synthesize retry headers from internal backoff durations or strip them from capacity
 errors. Keep existing status/code mapping and original diagnostic/accounting facts.
+
+- 隐私规则先在完整出站请求执行，再匹配同 Key/账号/连接的已清洗历史。稳定规则允许增量，规则结果或其他请求配置改变时保留完整输入，不能复用未清洗历史。

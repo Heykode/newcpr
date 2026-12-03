@@ -22,7 +22,6 @@ export function resolveSystemUpdatePresentation(input: SystemUpdatePresentationI
     streamStatusLabel: input.updateStreaming
       ? '实时'
       : input.updateStreamError ? '断开' : '待连接',
-    restartButtonLabel: input.restarting ? '重启中' : '立即重启',
   }
 }
 

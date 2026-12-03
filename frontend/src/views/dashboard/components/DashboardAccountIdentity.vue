@@ -61,7 +61,7 @@ const avatarToneClass = computed(() =>
         <strong class="min-w-0 truncate text-cp leading-[1.15] font-heavy text-cp-text">
           {{ displayTitle }}
         </strong>
-        <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="xs" />
+        <AccountPlanBadge wrap class="max-w-2/3! shrink-0" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="xs" />
       </span>
       <span
         class="mt-0.5 block min-w-0 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary"

@@ -1210,6 +1210,7 @@ fn prepared_rotation(
         .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;
     Ok(PreparedCredentialRotation::new(
         PreparedCredentialRotationFacts {
+            preserve_credential_state: false,
             preserve_profile,
             preserve_access_token_expiry,
             account_id,

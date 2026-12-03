@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use event_listener::Event;
+use futures::FutureExt as _;
 use futures::future::{BoxFuture, pending};
 use futures_timer::Delay;
 
@@ -113,6 +114,14 @@ impl CancellationToken {
     #[must_use]
     pub fn reason(&self) -> Option<CancellationReason> {
         self.0.reason.get().copied()
+    }
+
+    /// 取消优先于同时就绪的工作，只用于可安全丢弃的 future
+    pub async fn run_until_cancelled<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        futures::select_biased! {
+            () = self.cancelled().fuse() => None,
+            result = work.fuse() => Some(result),
+        }
     }
 
     pub async fn cancelled(&self) {

@@ -39,13 +39,13 @@ fn quota_continuation_operation(use_websocket: bool) -> Operation {
 #[tokio::test]
 async fn quota_continuation_opening_rejection_projects_replay_without_losing_upstream_facts() {
     for use_websocket in [false, true] {
-        for (status, code, projects_replay) in [
-            (429, "usage_limit_reached", true),
-            (402, "insufficient_quota", true),
-            (429, "quota_exceeded", false),
-            (429, "rate_limit_exceeded", false),
-            (429, "slow_down", false),
-            (429, "unknown_error", false),
+        for (status, code, projects_replay, id_header) in [
+            (429, "usage_limit_reached", true, "x-ms-request-id"),
+            (402, "insufficient_quota", true, "x-openai-request-id"),
+            (429, "quota_exceeded", false, "x-request-id"),
+            (429, "rate_limit_exceeded", false, "x-request-id"),
+            (429, "slow_down", false, "x-request-id"),
+            (429, "unknown_error", false, "x-request-id"),
         ] {
             let store = Arc::new(MemoryAccountStore::default());
             create_account(&store, "acct_provider_contract").await;
@@ -57,7 +57,7 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
                 .respond_with(
                     ResponseTemplate::new(status)
                         .insert_header("retry-after", "129600")
-                        .insert_header("x-request-id", "req-upstream-quota")
+                        .insert_header(id_header, "req-upstream-quota")
                         .set_body_json(&original),
                 )
                 .expect(1)
@@ -102,9 +102,18 @@ async fn quota_continuation_opening_rejection_projects_replay_without_losing_ups
                         && header.value().as_ref() == b"129600"
                 }));
                 assert!(response.headers().iter().any(|header| {
-                    header.name() == "x-request-id"
-                        && header.value().as_ref() == b"req-upstream-quota"
+                    header.name() == id_header && header.value().as_ref() == b"req-upstream-quota"
                 }));
+                assert_eq!(
+                    error.upstream_request_id().unwrap().as_str(),
+                    "req-upstream-quota"
+                );
+                assert!(
+                    !response
+                        .headers()
+                        .iter()
+                        .any(|header| header.name() == "x-request-id")
+                );
                 assert_eq!(
                     store
                         .account("acct_provider_contract")

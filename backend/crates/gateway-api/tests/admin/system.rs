@@ -21,6 +21,29 @@ use tower::ServiceExt as _;
 
 use super::{AdminTestFixture, AdminTestState, unavailable_system};
 
+#[tokio::test]
+async fn version_should_expose_runtime_identity_and_restart_capability() {
+    let fixture = AdminTestFixture::with_system(Arc::new(ProgressSystem)).await;
+    fixture.auth.insert_session("valid-session");
+    let response = app(fixture.state())
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/system/version")
+                .header(header::COOKIE, "cpr_admin_session=valid-session")
+                .header("x-request-id", "req_system_version")
+                .body(Body::empty())
+                .expect("version request"),
+        )
+        .await
+        .expect("version response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(body["data"]["instanceId"], "test-instance");
+    assert_eq!(body["data"]["restartSupported"], true);
+}
+
 #[test]
 fn update_detail_query_should_default_to_no_refresh_and_reject_unknown_fields() {
     let query: UpdateDetailQuery = serde_json::from_str("{}").expect("empty query object");
@@ -122,7 +145,19 @@ struct ProgressSystem;
 #[async_trait]
 impl SystemOperations for ProgressSystem {
     async fn version(&self) -> Result<SystemVersion, SystemOperationError> {
-        Err(unavailable_system())
+        Ok(SystemVersion {
+            version: "1.0.0".into(),
+            instance_id: "test-instance".into(),
+            restart_supported: true,
+            git_sha: "unknown".into(),
+            build_time: "unknown".into(),
+            deployment_mode: "source".into(),
+            update_channel: "stable".into(),
+            latest_version: None,
+            has_update: false,
+            update_cached: false,
+            update_warning: None,
+        })
     }
 
     async fn update_detail(

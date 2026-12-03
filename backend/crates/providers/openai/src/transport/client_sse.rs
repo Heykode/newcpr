@@ -484,8 +484,7 @@ impl CodexBackendClient {
             self.connection_budget.clone(),
         )
         .await;
-        let can_reduce_history = self.privacy.is_none()
-            && requirement == TransportRequirement::NewChain
+        let can_reduce_history = requirement == TransportRequirement::NewChain
             && request.stream()
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();

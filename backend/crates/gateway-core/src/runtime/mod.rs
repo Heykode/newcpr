@@ -559,11 +559,14 @@ struct RuntimeSnapshotReconciliationTask {
 }
 
 impl ScheduledTask for RuntimeSnapshotReconciliationTask {
-    fn run_cycle(
-        &self,
-        _context: WorkerCycleContext,
-    ) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
-        Box::pin(async move { self.publisher.reconcile().await })
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        Box::pin(async move {
+            context
+                .cancellation()
+                .run_until_cancelled(self.publisher.reconcile())
+                .await
+                .unwrap_or(Ok(()))
+        })
     }
 }
 
@@ -581,10 +584,12 @@ impl DaemonTask for RuntimeSnapshotSubscriptionTask {
             let cancellation = context.cancellation().clone();
             let mut retry_delay = INITIAL_BACKOFF;
             loop {
-                if cancellation.is_cancelled() {
+                let Some(subscription) = cancellation
+                    .run_until_cancelled(self.subscriptions.subscribe_snapshot_revisions())
+                    .await
+                else {
                     return Ok(());
-                }
-                let subscription = self.subscriptions.subscribe_snapshot_revisions().await;
+                };
                 let mut subscription = match subscription {
                     Ok(subscription) => {
                         retry_delay = INITIAL_BACKOFF;
@@ -607,7 +612,13 @@ impl DaemonTask for RuntimeSnapshotSubscriptionTask {
                     };
                     match notified {
                         Some(Ok(_)) => {
-                            if self.publisher.refresh_committed().await.is_ok() {
+                            let Some(refreshed) = cancellation
+                                .run_until_cancelled(self.publisher.refresh_committed())
+                                .await
+                            else {
+                                return Ok(());
+                            };
+                            if refreshed.is_ok() {
                                 context.succeeded();
                             }
                         }

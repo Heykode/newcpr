@@ -19,6 +19,7 @@ use serde_json::json;
 use tower_http::request_id::RequestId;
 
 use crate::openai::responses::{ProtocolError, ProtocolErrorBody};
+use crate::openai::router::IngressStarted;
 
 #[derive(Clone, Copy)]
 pub(crate) struct AccessRejection(pub &'static str);
@@ -36,6 +37,9 @@ pub(crate) async fn record_ingress(
     else {
         return next.run(request).await;
     };
+    request
+        .extensions_mut()
+        .insert(IngressStarted(std::time::Instant::now()));
     let correlation_id = request
         .extensions()
         .get::<RequestId>()

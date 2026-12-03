@@ -1644,3 +1644,45 @@ async fn rate_limited_checksums_leave_the_package_undownloaded_and_installation_
     assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
     assert!(!status.need_restart);
 }
+
+#[tokio::test]
+async fn version_should_distinguish_same_version_service_instances() {
+    let fixture = Fixture::new();
+    let config = fixture.config("http://127.0.0.1:1/repos");
+    let service = ProcessSystemOperations::new(CancellationToken::new(), config.clone());
+    let version = service.version().await.expect("version");
+    assert!(!version.instance_id.is_empty());
+    assert_eq!(
+        service
+            .clone()
+            .version()
+            .await
+            .expect("same instance")
+            .instance_id,
+        version.instance_id
+    );
+
+    let replacement = ProcessSystemOperations::new(CancellationToken::new(), config);
+    let restarted = replacement.version().await.expect("new instance");
+    assert_eq!(restarted.version, version.version);
+    assert_ne!(restarted.instance_id, version.instance_id);
+}
+
+#[tokio::test]
+async fn version_should_report_restart_disabled_when_host_rejects_it() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config("http://127.0.0.1:1/repos");
+    config.self_restart_enabled = false;
+    let shutdown = CancellationToken::new();
+    let service = ProcessSystemOperations::new(shutdown.clone(), config);
+    assert!(!service.version().await.expect("version").restart_supported);
+    assert_eq!(
+        service
+            .restart()
+            .await
+            .expect_err("restart disabled")
+            .kind(),
+        SystemOperationErrorKind::Conflict
+    );
+    assert!(!shutdown.is_cancelled());
+}

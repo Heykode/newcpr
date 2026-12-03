@@ -31,7 +31,7 @@ use wiremock::{
 };
 
 fn frozen_profile() -> OpaqueProviderData {
-    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9").frozen()
+    Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null}))).unwrap().resolve("9.9.9", None).frozen()
 }
 
 async fn released(fixture: &Fixture) {
@@ -560,13 +560,14 @@ async fn connection_probe_reports_google_rejection_without_verification_links() 
 async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feedback() {
     for (status, kind) in [
         (401, ProviderErrorKind::Unauthorized),
+        (403, ProviderErrorKind::PermissionDenied),
         (429, ProviderErrorKind::RateLimited),
     ] {
         let upstream = MockServer::start().await;
         mock_project(&upstream).await;
         Mock::given(path("/v1internal:generateContent"))
             .and(body_partial_json(json!({"project":"probe-project"})))
-            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "30"))
+            .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "30").set_body_json(if status == 403 {json!({"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}})} else {json!({})}))
             .expect(1)
             .mount(&upstream)
             .await;
@@ -592,6 +593,17 @@ async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feed
         assert_eq!(error.upstream_status(), Some(status));
         assert!(!fixture.store.expired.load(Ordering::SeqCst));
         assert!(fixture.store.cooldowns.lock().unwrap().is_empty());
+        assert_eq!(
+            fixture
+                .store
+                .primary()
+                .loaded
+                .lock()
+                .unwrap()
+                .account
+                .credential_state(),
+            CredentialState::Ready
+        );
         assert_eq!(
             fixture
                 .feedback
@@ -801,6 +813,7 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
     for streaming in [false, true] {
         let fixture = Fixture::new(&upstream.uri());
         let mut body = json!({"model":"fixture-model","stream":streaming,"messages":[{"role":"user","content":"hello"}],"max_completion_tokens":100,"reasoning_effort":"high","temperature":0.3,"top_p":0.8,"tools":[{"type":"function","function":{"name":"pwd","parameters":{"type":"object"}}}],"tool_choice":"required","response_format":{"type":"json_schema","json_schema":{"name":"result","schema":{"type":"object"}}}});
+        body["stop"] = json!(["END", " STOP"]);
         body["messages"].as_array_mut().unwrap().insert(
             0,
             json!({"role":"system","content":"Preserve the caller's project rules."}),
@@ -884,6 +897,10 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
             json!([{"text": if streaming { "Apply the caller's project rules." } else { "Preserve the caller's project rules." }}])
         );
         assert_eq!(body["request"]["generationConfig"]["maxOutputTokens"], 100);
+        assert_eq!(
+            body["request"]["generationConfig"]["stopSequences"],
+            json!(["END", " STOP"])
+        );
         assert_eq!(
             body["request"]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             24576

@@ -148,6 +148,7 @@ async fn oauth_reauthorization_rebinds_device_preserves_local_settings_and_rolls
             AuthorizationOwnerBinding::from_context(&context),
         ),
         credential: AuthorizationCredentialCommit::Reauthorize(PreparedCredentialRotationFacts {
+            preserve_credential_state: false,
             preserve_access_token_expiry: Default::default(),
 
             preserve_profile: false,

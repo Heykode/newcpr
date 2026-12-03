@@ -1077,6 +1077,7 @@ fn prepared_rotation(
     }
     Ok(PreparedCredentialRotation::new(
         PreparedCredentialRotationFacts {
+            preserve_credential_state: false,
             preserve_profile,
             preserve_access_token_expiry,
             account_id,
