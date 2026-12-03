@@ -159,10 +159,14 @@ impl ScheduledTask for OpenAiOAuthRefreshTask {
             if context.cancellation().is_cancelled() {
                 return Ok(());
             }
-            let outcomes = self.service.refresh_due().await.map_err(|error| {
-                tracing::error!(error = %error, "OpenAI OAuth refresh cycle failed");
-                WorkerTaskError::safe("OpenAI OAuth refresh failed").with_source(error)
-            })?;
+            let outcomes = self
+                .service
+                .refresh_due_until(context.cancellation())
+                .await
+                .map_err(|error| {
+                    tracing::error!(error = %error, "OpenAI OAuth refresh cycle failed");
+                    WorkerTaskError::safe("OpenAI OAuth refresh failed").with_source(error)
+                })?;
             let mut changed = Vec::new();
             let mut refreshed = 0_u64;
             let mut invalidated = 0_u64;
@@ -291,10 +295,11 @@ impl ScheduledTask for OpenAiDesktopReleaseTask {
 impl ScheduledTask for OpenAiQuotaTask {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            if context.cancellation().is_cancelled() {
-                return Ok(());
-            }
-            match self.quota.synchronize().await {
+            match self
+                .quota
+                .synchronize_until(std::time::SystemTime::now(), context.cancellation())
+                .await
+            {
                 Ok(summary) if summary.has_operational_failures() => {
                     tracing::warn!(
                         updated = summary.updated,
@@ -323,10 +328,18 @@ impl ScheduledTask for OpenAiQuotaTask {
 impl ScheduledTask for OpenAiWarmupTask {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
-            let cron_result = self.run_cron_cycle(&context).await;
-            let bucket_result = tokio::select! {
-                () = context.cancellation().cancelled() => return Ok(()),
-                result = self.quota.execute_bucket_warmup_at(chrono::Utc::now()) => result,
+            let cancellation = context.cancellation();
+            let Some(cron_result) = cancellation
+                .run_until_cancelled(self.run_cron_cycle())
+                .await
+            else {
+                return Ok(());
+            };
+            let Some(bucket_result) = cancellation
+                .run_until_cancelled(self.quota.execute_bucket_warmup_at(chrono::Utc::now()))
+                .await
+            else {
+                return Ok(());
             };
             if let Err(error) = bucket_result {
                 tracing::warn!(error = %error, "OpenAI quota bucket warmup cycle failed");
@@ -337,10 +350,7 @@ impl ScheduledTask for OpenAiWarmupTask {
 }
 
 impl OpenAiWarmupTask {
-    async fn run_cron_cycle(&self, context: &WorkerCycleContext) -> Result<(), WorkerTaskError> {
-        if context.cancellation().is_cancelled() {
-            return Ok(());
-        }
+    async fn run_cron_cycle(&self) -> Result<(), WorkerTaskError> {
         let Some(runtime_policy) = self.quota.runtime_policy() else {
             return Ok(());
         };
@@ -382,11 +392,7 @@ impl OpenAiWarmupTask {
             return Ok(());
         }
         tracing::info!(%slot, model, "OpenAI account warmup cycle started");
-        let outcome = tokio::select! {
-            () = context.cancellation().cancelled() => return Ok(()),
-            outcome = self.quota.execute_warmup(model) => outcome,
-        };
-        match outcome {
+        match self.quota.execute_warmup(model).await {
             Ok(summary) => {
                 tracing::info!(
                     warmed_up = summary.warmed_up,
@@ -410,7 +416,14 @@ impl ScheduledTask for OpenAiCatalogTask {
             if context.cancellation().is_cancelled() {
                 return Ok(());
             }
-            match self.catalog.refresh_catalogs().await {
+            let Some(catalogs) = context
+                .cancellation()
+                .run_until_cancelled(self.catalog.refresh_catalogs())
+                .await
+            else {
+                return Ok(());
+            };
+            match catalogs {
                 Ok(_) => {
                     let delay = random_duration(self.success_tail_jitter);
                     tokio::select! {

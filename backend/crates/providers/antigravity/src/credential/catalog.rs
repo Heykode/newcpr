@@ -295,6 +295,18 @@ impl CatalogService {
                 }
             }
         }
+        if !refresh
+            && matches!(
+                current.account.credential_state(),
+                gateway_core::account::CredentialState::Invalid
+                    | gateway_core::account::CredentialState::Banned
+            )
+        {
+            return Ok(ProviderModels {
+                models: Vec::new(),
+                observed_at: None,
+            });
+        }
         let material = self
             .credentials
             .material(&current)
@@ -303,15 +315,16 @@ impl CatalogService {
         let client = CloudCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
             .map_err(|e| error(AdminKind::Unavailable).with_source(e))?;
         let observed_at = SystemTime::now();
-        let catalog = client
-            .catalog(&material.access_token)
-            .await
-            .map_err(|e| match e.kind() {
-                Kind::Unauthorized => error(AdminKind::CredentialRefreshRequired).with_source(e),
-                _ => error(AdminKind::Unavailable)
-                    .with_public_message("Antigravity 项目或模型目录查询失败")
-                    .with_source(e),
-            })?;
+        let result = client.catalog(&material.access_token).await;
+        if let Err(error) = &result {
+            super::record_account_failure(self.accounts.as_ref(), &current.account, error).await;
+        }
+        let catalog = result.map_err(|e| match e.kind() {
+            Kind::Unauthorized => error(AdminKind::CredentialRefreshRequired).with_source(e),
+            _ => error(AdminKind::Unavailable)
+                .with_public_message("Antigravity 项目或模型目录查询失败")
+                .with_source(e),
+        })?;
         self.publish(
             &current.account,
             current.account.plan_type().map(str::to_owned),
@@ -447,6 +460,13 @@ impl CatalogService {
         &self,
         cancellation: &gateway_core::lifecycle::CancellationToken,
     ) -> Result<(), gateway_core::task::WorkerTaskError> {
+        cancellation
+            .run_until_cancelled(self.refresh_due_accounts())
+            .await
+            .unwrap_or(Ok(()))
+    }
+
+    async fn refresh_due_accounts(&self) -> Result<(), gateway_core::task::WorkerTaskError> {
         use futures::{StreamExt, stream};
         use gateway_core::task::WorkerTaskError;
         let catalogs = self
@@ -465,6 +485,11 @@ impl CatalogService {
             .map_err(|e| WorkerTaskError::safe("读取 Antigravity 账号失败").with_source(e))?;
         due.retain(|account| {
             account.authentication_kind() == "oauth"
+                && !matches!(
+                    account.credential_state(),
+                    gateway_core::account::CredentialState::Invalid
+                        | gateway_core::account::CredentialState::Banned
+                )
                 && observations.get(account.id()).is_none_or(|observation| {
                     observation.revision != account.revision()
                         || observation.observed_at.elapsed().unwrap_or_default()
@@ -479,9 +504,9 @@ impl CatalogService {
         let offset = self.refresh_cursor.fetch_add(32, Ordering::Relaxed) % due.len();
         due.rotate_left(offset);
         due.truncate(32);
-        let mut updates=stream::iter(due).map(|account|async move {
-            tokio::select! {biased;_=cancellation.cancelled()=>Ok(()),result=self.account_models(account.id(),true)=>result.map(|_|())}
-        }).buffer_unordered(4);
+        let mut updates = stream::iter(due)
+            .map(|account| async move { self.account_models(account.id(), true).await })
+            .buffer_unordered(4);
         let mut first_error = None;
         while let Some(result) = updates.next().await {
             if let Err(error) = result

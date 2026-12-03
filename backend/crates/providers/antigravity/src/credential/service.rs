@@ -266,6 +266,7 @@ impl CredentialService {
             Ok(grant) => grant,
         };
         self.rotation(&current.account, grant, guards)
+            .map(PreparedCredentialRotation::preserving_credential_state)
     }
 
     pub(super) fn rotation(
@@ -280,6 +281,7 @@ impl CredentialService {
             );
         }
         let facts = PreparedCredentialRotationFacts {
+            preserve_credential_state: false,
             account_id: account.id().clone(),
             provider_kind: self.kind.clone(),
             expected_credential_revision: Revision::new(account.revision().get())

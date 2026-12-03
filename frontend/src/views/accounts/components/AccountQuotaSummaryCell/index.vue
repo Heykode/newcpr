@@ -31,9 +31,12 @@ const recentUsageEntry = computed(() => recentlyUsedQuotaEntry(
 ))
 const tokenDisplay = computed(() => {
   const window = representativeQuotaWindow(recentUsageEntry.value) ?? recentUsageEntry.value?.windows[0]
-  if (window)
-    return quotaWindowTokens(window)?.display ?? '—'
-  return props.account.usage.windowKind === 'recent_week' ? props.account.usage.totalTokensDisplay : null
+  if (window) {
+    const tokens = quotaWindowTokens(window)
+    return tokens?.total === 0 ? null : tokens?.display ?? '—'
+  }
+  const usage = props.account.usage
+  return usage.totalTokens !== 0 && usage.windowKind === 'recent_week' ? usage.totalTokensDisplay : null
 })
 const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length - 1, 0))
 const usdCost = computed(() => props.account.usage.costs.find(cost => cost.currency.toUpperCase() === 'USD'))

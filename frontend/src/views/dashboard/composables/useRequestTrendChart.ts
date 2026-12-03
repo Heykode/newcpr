@@ -84,7 +84,7 @@ export function useRequestTrendChart(options: {
       ...getCoordinateSystem(times),
       series: getSeries(),
       animationDuration: preferredMotion.value === 'reduce' ? 0 : 420,
-      animationDurationUpdate: preferredMotion.value === 'reduce' ? 0 : 220,
+      animationDurationUpdate: preferredMotion.value === 'reduce' ? 0 : 420,
       animationEasing: 'cubicOut',
       animationEasingUpdate: 'cubicOut',
       tooltip: {

@@ -423,8 +423,19 @@ pub(in crate::openai) fn decode_request_with_headers_limit(
     headers: &HeaderMap,
     max_decompressed_bytes: usize,
 ) -> Result<DecodedResponsesRequest, RequestDecodeError> {
-    let body = decompress_request_body_limit(body, headers, max_decompressed_bytes)?;
-    decode_request_inner(&body, &OpenAiRequestHeaders::from_headers(headers))
+    let started = std::time::Instant::now();
+    let decompressed = decompress_request_body_limit(body, headers, max_decompressed_bytes);
+    tracing::info!(target: "request_trace", stage = "http.body.decompressed",
+        decompress_ms = started.elapsed().as_millis(),
+        decoded_bytes = decompressed.as_ref().ok().map(|body| body.len()),
+        accepted = decompressed.is_ok(), "HTTP request body decompressed");
+    let body = decompressed?;
+    let started = std::time::Instant::now();
+    let decoded = decode_request_inner(&body, &OpenAiRequestHeaders::from_headers(headers));
+    tracing::info!(target: "request_trace", stage = "http.body.decoded",
+        decode_ms = started.elapsed().as_millis(), accepted = decoded.is_ok(),
+        "HTTP request body decoded");
+    decoded
 }
 
 /// zstd 回溯窗口独立于输出上限，调大管理设置不能放大解码器内部分配。

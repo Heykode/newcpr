@@ -503,3 +503,84 @@ async fn renewal_does_not_rebind_a_stale_generation_or_changed_plan_or_principal
     }
     database.close().await;
 }
+
+#[tokio::test]
+async fn admin_token_refresh_preserves_resource_denial_recorded_after_preparation() {
+    let Some(database) = TestDatabase::create("admin_refresh_denial").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let id = ProviderAccountId::new("acct_refresh_denial").unwrap();
+    let scope = ProviderAccountAdminScope {
+        provider_kind: "antigravity".into(),
+    };
+    let mut seeded = account(id.as_str(), "synthetic-google-subject");
+    seeded.provider_kind = scope.provider_kind.clone();
+    repository
+        .import_provider_accounts(ImportProviderAccounts {
+            settings: None,
+            outbound_proxy: None,
+            scope: scope.clone(),
+            accounts: vec![seeded],
+            audit: audit("audit_denial_import", "import", id.as_str()),
+        })
+        .await
+        .unwrap();
+    let mut credential = credential_update(id.as_str(), 1, "synthetic-renewed-access");
+    credential.preserve_profile = true;
+    credential.preserve_credential_state = true;
+    // A resource denial can arrive after token refresh preparation without changing credential revision.
+    let observed_at = SystemTime::now();
+    repository
+        .apply_state_change(AccountStateChange {
+            account_id: id.clone(),
+            expected_revision: gateway_core::account::CredentialRevision::new(1).unwrap(),
+            credential_state: CredentialState::Invalid,
+            observed_at,
+            error_reason: Some(AccountErrorReason::AccountUnverified),
+            message: Some("verification required".into()),
+        })
+        .await
+        .unwrap();
+    repository
+        .rotate_provider_account(RotateProviderAccount {
+            relogin_operation_id: None,
+            scope: scope.clone(),
+            profile: profile(id.as_str(), "refreshed"),
+            replacement_identity: None,
+            credential,
+            audit: audit("audit_denial_rotate", "rotate", id.as_str()),
+        })
+        .await
+        .unwrap();
+    let state: (String, Option<String>, Option<String>, i64, String) = sqlx::query_as(
+        "select credential_state, last_error_reason, last_error_message, credential_revision, provider_credentials_json->>'access_token' from provider_accounts where id=$1"
+    ).bind(id.as_str()).fetch_one(&database.pool).await.unwrap();
+    assert_eq!(
+        state,
+        (
+            "invalid".into(),
+            Some("account_unverified".into()),
+            Some("verification required".into()),
+            2,
+            "synthetic-renewed-access".into()
+        )
+    );
+    // Explicit reauthorization retains the existing recovery behavior.
+    repository
+        .rotate_provider_account(RotateProviderAccount {
+            relogin_operation_id: None,
+            scope,
+            profile: profile(id.as_str(), "reauthorized"),
+            replacement_identity: None,
+            credential: credential_update(id.as_str(), 2, "synthetic-reauthorized-access"),
+            audit: audit("audit_denial_reauthorize", "rotate", id.as_str()),
+        })
+        .await
+        .unwrap();
+    let state: (String, Option<String>, Option<String>) = sqlx::query_as(
+        "select credential_state, last_error_reason, last_error_message from provider_accounts where id=$1"
+    ).bind(id.as_str()).fetch_one(&database.pool).await.unwrap();
+    assert_eq!(state, ("ready".into(), None, None));
+    database.close().await;
+}

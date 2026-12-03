@@ -422,6 +422,78 @@ async fn set_token_deadlines(
 }
 
 #[tokio::test]
+async fn shutdown_preserves_inflight_rotation_without_starting_more_accounts() {
+    use gateway_core::lifecycle::CancellationToken;
+
+    struct RotatingRefresher(CancellationToken);
+    #[async_trait]
+    impl GrokCredentialRefresher for RotatingRefresher {
+        async fn prepare_cycle(&self) -> Result<(), GrokRefreshFailure> {
+            assert!(!self.0.is_cancelled());
+            Ok(())
+        }
+
+        async fn refresh(&self, _: &SecretValue) -> Result<GrokRefreshTokens, GrokRefreshFailure> {
+            self.0.cancel();
+            tokio::task::yield_now().await;
+            Ok(success_tokens(Some("new-refresh")))
+        }
+    }
+
+    let inputs = [due_input("shutdown-a"), due_input("shutdown-b")];
+    let ids = inputs.each_ref().map(|input| input.account_id.clone());
+    let (store, repository, _, _) = fixture_many(inputs, [], true).await;
+    let cancellation = CancellationToken::new();
+    let catalog = Arc::new(crate::support::grok_catalog_service(
+        repository.clone(),
+        Arc::new(StaticCatalogTransport),
+        MemoryGrokCatalogCache::shared(),
+    ));
+    let service = GrokCredentialRefreshService::new(
+        repository,
+        Arc::new(RotatingRefresher(cancellation.clone())),
+        catalog,
+        Arc::new(TestRefreshLeases {
+            available: true,
+            calls: AtomicUsize::new(0),
+        }),
+        Arc::new(CountingCredentialState::default()),
+        Arc::new(MutableRuntimePolicy::new(
+            ProviderRefreshPolicy::try_new(Duration::from_secs(300), NonZeroU32::MIN).unwrap(),
+        )),
+    );
+    let already_cancelled = CancellationToken::new();
+    already_cancelled.cancel();
+    assert!(
+        service
+            .refresh_due_until(&already_cancelled)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        ids.iter()
+            .all(|id| store.account(id).unwrap().revision().get() == 1)
+    );
+
+    let outcomes = service.refresh_due_until(&cancellation).await.unwrap();
+    let [GrokCredentialRefreshOutcome::Refreshed { account_id, .. }] = outcomes.as_slice() else {
+        panic!("only the started exchange should finish");
+    };
+    assert!(cancellation.is_cancelled());
+    let credential = store.credential(account_id).unwrap();
+    let material = credential_object(&credential);
+    assert_eq!(material["access_token"], "new-access");
+    assert_eq!(material["refresh_token"], "new-refresh");
+    for id in &ids {
+        assert_eq!(
+            store.account(id).unwrap().revision().get(),
+            if id == account_id { 2 } else { 1 }
+        );
+    }
+}
+
+#[tokio::test]
 async fn scheduled_refresh_rotates_disabled_accounts_without_enabling_them() {
     let input = due_input("disabled-refresh");
     let id = input.account_id.clone();

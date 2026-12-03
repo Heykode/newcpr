@@ -331,6 +331,7 @@ pub struct ProviderAccountAdminRotation {
 
 #[derive(Clone)]
 pub struct ProviderCredentialUpdate {
+    pub preserve_credential_state: bool,
     pub preserve_profile: bool,
     pub preserve_access_token_expiry: bool,
     pub account_id: String,

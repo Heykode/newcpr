@@ -22,7 +22,7 @@ async fn setup() -> (CloudCodeClient, MockServer) {
     let client = CloudCodeClient::new(
         &server.uri().parse().unwrap(),
         None,
-        &Selection::default().resolve("2.34.0"),
+        &Selection::default().resolve("2.34.0", None),
     )
     .unwrap();
     (client, server)

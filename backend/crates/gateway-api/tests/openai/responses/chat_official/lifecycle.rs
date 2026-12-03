@@ -82,7 +82,13 @@ async fn chat_enters_execution_with_original_chat_body() {
         let mut body = chat_request(stream);
         body["use_websocket"] = json!(false);
         body["reasoning_effort"] = json!("low");
-        let response = fixture.post(body).await;
+        body["messages"] = json!([
+            {"role":"developer","content":"brief"},
+            {"role":"system","content":null},
+            {"role":"assistant","tool_calls":[]},
+            {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]}
+        ]);
+        let response = fixture.post(body.clone()).await;
         assert_eq!(response.status(), StatusCode::OK);
         let _ = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let captured = fixture.captured();
@@ -91,7 +97,7 @@ async fn chat_enters_execution_with_original_chat_body() {
             captured.transport,
             if stream { "HttpSse" } else { "HttpJson" }
         );
-        assert_eq!(captured.body["messages"][0]["role"], "user");
+        assert_eq!(captured.body, body);
         assert_eq!(captured.body["reasoning_effort"], "low");
         assert!(captured.body.get("store").is_none());
         assert!(captured.body.get("input").is_none());

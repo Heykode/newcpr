@@ -63,8 +63,9 @@ pub(super) fn request_body(
                 {
                     return mixed_tools::edit_config(value);
                 }
-                if (instruction.is_some()
-                    && matches!(name, "systemInstruction" | "system_instruction"))
+                if matches!(name, "hasFingerprintSet" | "has_fingerprint_set")
+                    || (instruction.is_some()
+                        && matches!(name, "systemInstruction" | "system_instruction"))
                     || (mode == BodyMode::Count
                         && matches!(
                             name,

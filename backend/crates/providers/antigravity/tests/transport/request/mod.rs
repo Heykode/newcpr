@@ -21,7 +21,7 @@ async fn oauth_identity_edits_preserve_remaining_json_bytes_and_duplicate_busine
     let client = CloudCodeClient::new(
         &server.uri().parse().unwrap(),
         None,
-        &selection.resolve("2.34.0"),
+        &selection.resolve("2.34.0", None),
     )
     .unwrap();
     let instruction = r#""systemInstruction":{"parts":[{"text":"OAuth fixture"}]}"#;
@@ -105,7 +105,7 @@ async fn generation_and_count_preserve_client_rules_and_instruction_metadata() {
     let client = CloudCodeClient::new(
         &server.uri().parse().unwrap(),
         None,
-        &selection.resolve("2.34.0"),
+        &selection.resolve("2.34.0", None),
     )
     .unwrap();
     // CLI 1.5.18 Gateway 请求把全局和项目规则放在系统指令中
@@ -146,6 +146,54 @@ async fn generation_and_count_preserve_client_rules_and_instruction_metadata() {
                 )
             );
             assert!(!body.contains_key("system_instruction"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn oauth_filters_local_fingerprint_state_without_changing_business_data() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"response":{},"totalTokens":1})),
+        )
+        .mount(&server)
+        .await;
+    let profile = profile::Selection::default().resolve("8.4.2", Some(1_234_567_890));
+    let oauth = CloudCodeClient::new(&server.uri().parse().unwrap(), None, &profile).unwrap();
+    for state in [
+        r#""hasFingerprintSet":true,"has_fingerprint_set":false,"hasFingerprintSet":false,"#,
+        r#""has_fingerprint_set":true,"hasFingerprintSet":false,"#,
+        "",
+    ] {
+        let body = format!(
+            r#"{{{state}"contents":[{{"parts":[{{"functionCall":{{"name":"tool","args":{{"hasFingerprintSet":true,"has_fingerprint_set":false}}}}}}]}}],"tools":[{{"functionDeclarations":[{{"name":"tool","parameters":{{"type":"OBJECT","properties":{{"hasFingerprintSet":{{"type":"BOOLEAN"}}}}}}}}]}}]}}"#
+        );
+        oauth
+            .generate(
+                "project",
+                "model",
+                "oauth-token",
+                body.as_bytes(),
+                false.into(),
+                &[],
+            )
+            .await
+            .unwrap();
+        oauth
+            .count_tokens("oauth-token", body.as_bytes(), &[])
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let original: serde_json::Value = serde_json::from_str(&body).unwrap();
+        for request in requests.iter().rev().take(2) {
+            let envelope: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let request_body = &envelope["request"];
+            assert!(request_body.get("hasFingerprintSet").is_none());
+            assert!(request_body.get("has_fingerprint_set").is_none());
+            assert_eq!(request_body["contents"], original["contents"]);
+            assert_eq!(request_body["tools"], original["tools"]);
+            assert_eq!(request.headers["authorization"], "Bearer oauth-token");
         }
     }
 }

@@ -33,7 +33,7 @@ async fn refuses_known_unrepresentable_features_before_starting_execution() {
 #[tokio::test]
 async fn rejects_unmapped_message_content_and_identity_fields() {
     for message in [
-        json!({"role":"tool","tool_call_id":"call-lookup","name":42,"content":"result"}),
+        json!({"role":"user","content":[{"type":"text","text":42}]}),
         json!({"role":"assistant","content":[{"type":"file","file":{"filename":"a.pdf","file_data":"data:application/pdf;base64,JVBERg=="}}]}),
         json!({"role":"tool","content":"unassociated output"}),
     ] {

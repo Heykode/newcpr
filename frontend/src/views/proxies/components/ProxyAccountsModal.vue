@@ -139,7 +139,6 @@ function clearRemove() {
             size="sm"
             :label="t('proxies.accounts.removeAction')"
             :disabled="removing"
-            :loading="removing && pendingRemove?.id === row.id"
             @click="requestRemove(row)"
           >
             <Unlink class="size-3.5 text-cp-error" />

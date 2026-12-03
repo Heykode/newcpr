@@ -740,12 +740,22 @@ async fn compile_runtime_snapshot(
             .with_excel_models(account.excel_models().clone());
     }
     let account_directory = Arc::new(
-        RuntimeAccountDirectory::new(accounts).with_group_model_access(
-            groups
-                .iter()
-                .map(|(id, group)| (id.clone(), group.model_access.clone()))
-                .collect(),
-        ),
+        RuntimeAccountDirectory::new(accounts)
+            .with_group_model_access(
+                groups
+                    .iter()
+                    .map(|(id, group)| (id.clone(), group.model_access.clone()))
+                    .collect(),
+            )
+            .with_group_fast_modes(
+                groups
+                    .iter()
+                    .filter(|(_, group)| {
+                        group.enabled && group.fast_mode != crate::account::FastMode::Default
+                    })
+                    .map(|(id, group)| (id.clone(), group.fast_mode))
+                    .collect(),
+            ),
     );
 
     let decompressed_body_limit =
@@ -826,7 +836,6 @@ async fn compile_runtime_snapshot(
     .with_openai_guardian_reserved_concurrency(facts.settings.openai_guardian_reserved_concurrency);
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {
-        let mut fast_mode = crate::account::FastMode::Default;
         let mut allow_image_generation = true;
         let mut allow_subagents = true;
         let account_scope = if policy.group_ids.is_empty() {
@@ -845,8 +854,6 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                // 禁用分组仅影响选号；Key 仍继承该分组的 Fast 限制。
-                fast_mode = fast_mode.merge(group.fast_mode);
                 allow_image_generation &= group.allow_image_generation;
                 allow_subagents &= group.allow_subagents;
                 bound_groups.push(RoutingGroupSnapshot::new(
@@ -881,7 +888,6 @@ async fn compile_runtime_snapshot(
                 Arc::new(
                     account_scope
                         .with_request_profiles(request_profiles)
-                        .with_fast_mode(fast_mode)
                         .with_image_generation(allow_image_generation)
                         .with_subagents(allow_subagents),
                 ),

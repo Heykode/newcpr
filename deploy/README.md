@@ -510,7 +510,7 @@ Compose 已显式装配正式发布构建所需的运行参数：
 - `CPR_UPDATE_EXE_PATH`、`CPR_WEB_DIST_DIR`：分别指向容器内二进制和前端静态目录。
 - 更新临时目录、状态文件和锁文件默认由 `host.runtime_data_dir` 派生；
   `CPR_UPDATE_TEMP_DIR`、`CPR_UPDATE_STATE_FILE`、`CPR_UPDATE_LOCK_FILE` 仅用于显式覆盖。
-- `CPR_ENABLE_SELF_RESTART=true`：更新或回滚完成后允许管理端请求重启；Docker 进程退出后由
+- `CPR_ENABLE_SELF_RESTART=true`：允许管理端确认后手动重启，也用于更新或回滚后的重启；Docker 进程退出后由
   Compose 的 `restart: unless-stopped` 拉起新进程。
 
 Release 必须提供当前 OS/架构的 `codex-proxy-rs_<version>_<os>_<arch>.tar.gz` 与
@@ -638,3 +638,5 @@ WS/WSS 分别匹配 HTTP/HTTPS；显式代理优先，不受 `NO_PROXY` 绕过�
 PostgreSQL 备份客户端与 Compose、CI 的 PostgreSQL 来源一致。从 v3.54.0 升级无新增 SQL 迁移。
 这些是仓库模板与构建环境的更新，不表示生产数据库或 Redis 已升级。现有实例的基础服务
 仍由受保护服务规则管理，应用部署不得顺带重建；基础服务升级需要单独计划和授权。
+
+在线重启前会提示在途请求可能中断；同版本重启也须确认新进程 instanceId 后才刷新页面。收尾超过预算时，以日志「后台任务收尾超时，强制终止」的 worker 字段定位任务。该按钮不替代经校验的镜像部署流程。

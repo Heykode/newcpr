@@ -336,7 +336,7 @@ fn local_provider_capacity_exhaustion_should_map_to_service_unavailable() {
         gateway_error_from_engine(&error),
         GatewayError::new(
             GatewayErrorKind::AccountCapacityUnavailable,
-            "The gateway account pool is busy.",
+            "No eligible account currently has capacity for this request.",
         ),
     );
 }
@@ -448,6 +448,7 @@ fn engine_provider_unsupported_capability_should_remain_unsupported() {
 
 #[test]
 fn engine_provider_credential_failures_should_not_impersonate_client_auth_failures() {
+    let mut messages = std::collections::HashSet::new();
     for kind in [
         ProviderErrorKind::Unauthorized,
         ProviderErrorKind::PermissionDenied,
@@ -456,11 +457,19 @@ fn engine_provider_credential_failures_should_not_impersonate_client_auth_failur
         let mapped = gateway_error_from_engine(&error);
 
         assert_eq!(mapped.kind(), GatewayErrorKind::UpstreamUnavailable);
-        assert_eq!(
-            mapped.safe_message(),
-            "The upstream account cannot access the service."
+        assert!(
+            mapped
+                .safe_message()
+                .to_lowercase()
+                .contains("upstream account")
         );
+        messages.insert(mapped.safe_message().to_owned());
     }
+    assert_eq!(
+        messages.len(),
+        2,
+        "authentication and permission failures must be distinguishable"
+    );
 }
 
 #[test]
@@ -497,23 +506,29 @@ fn engine_provider_timeout_and_cancellation_should_remain_distinct() {
 }
 
 #[test]
-fn engine_provider_runtime_failures_should_collapse_to_safe_unavailability() {
+fn engine_provider_runtime_failures_preserve_the_cause_without_exposing_internal_details() {
+    let mut messages = std::collections::HashSet::new();
     for kind in [
         ProviderErrorKind::Transport,
         ProviderErrorKind::Protocol,
         ProviderErrorKind::Unavailable,
         ProviderErrorKind::ProcessTerminated,
     ] {
-        let error = EngineError::Provider(ProviderError::new(kind, UpstreamSendState::Ambiguous));
-
-        assert_gateway_contract(
-            gateway_error_from_engine(&error),
-            GatewayError::new(
-                GatewayErrorKind::UpstreamUnavailable,
-                "Upstream service is unavailable.",
-            ),
+        let error = EngineError::Provider(
+            ProviderError::new(kind, UpstreamSendState::Ambiguous)
+                .with_source(std::io::Error::other("PRIVATE_ENDPOINT_AND_CREDENTIAL")),
         );
+
+        let projected = gateway_error_from_engine(&error);
+        assert_eq!(projected.kind(), GatewayErrorKind::UpstreamUnavailable);
+        assert!(!projected.client_message().contains("PRIVATE_"));
+        messages.insert(projected.client_message().to_owned());
     }
+    assert_eq!(
+        messages.len(),
+        4,
+        "different failure causes must remain distinguishable"
+    );
 }
 
 #[test]

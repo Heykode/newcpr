@@ -74,6 +74,9 @@ const showAccounts = shallowRef(false)
 const inspected = shallowRef<OutboundProxyRecord | null>(null)
 const showBatchCreate = ref(false)
 const selected = ref(new Map<string, OutboundProxyRecord>())
+function dialogActive(proxy: OutboundProxyRecord) {
+  return (showForm.value && editing.value?.id === proxy.id) || (showDisable.value && pendingDisable.value?.id === proxy.id)
+}
 function openTargetTest(proxy: OutboundProxyRecord) {
   targetProxy.value = proxy
   targetSelection.value = selected.value.has(proxy.id) && selected.value.size > 1 ? [...selected.value.values()] : []
@@ -403,13 +406,13 @@ onMounted(() => void query.execute())
             </template>
             <template #actions="{ row }">
               <div class="flex items-center gap-0.5">
-                <BaseIconButton size="sm" :label="t('proxies.actions.test')" :loading="testingIds.has(row.id)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="checkProxy(row)">
+                <BaseIconButton size="sm" :label="t('proxies.actions.test')" :loading="testingIds.has(row.id) && !batchTesting && !dialogActive(row)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="checkProxy(row)">
                   <Wifi class="size-3.5 text-cp-link" />
                 </BaseIconButton>
                 <BaseIconButton size="sm" :label="t('proxies.actions.edit')" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openForm(row)">
                   <Pencil class="size-3.5 text-cp-link" />
                 </BaseIconButton>
-                <RowActionMenu label="更多代理操作" menu-class="w-36 p-1.5" :loading="updatingIds.has(row.id)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)">
+                <RowActionMenu label="更多代理操作" menu-class="w-36 p-1.5" :loading="updatingIds.has(row.id) && !dialogActive(row)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)">
                   <BaseMenuItem :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openTargetTest(row)">
                     {{ t('proxies.targets.custom') }}
                   </BaseMenuItem>

@@ -172,13 +172,15 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 
 ### Chat 兼容边界
 
-采用官方 v3.57.0 固定目标 `db22550e6172e7a3537eb53441ae9ce73bc50cd5`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
+采用官方 v3.61.1-rc.3 固定目标 `99c5864914f7ead1303cc0f0726081f0ef05bc0c`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
 API 接收 Provider 返回的 Chat wire，并用官方累加器及交付校验器检查身份、工具、终态、usage 和 DONE。未知辅助事件按目标转换合同处理，终态后继续产生业务输出失败。缺少用量保持未知，结算不造数。
 HTTP 提交前保留可下发的上游状态、正文和头；转换/无效响应失败沿官方错误边界返回。提交后只发送 Chat error 和一次 DONE。成功 finish/usage 等待执行收尾，不在取消、提交失败或缺少终态时伪造成功。
 API 的旧 Chat→Responses 转换及旧拒绝字段清单已退役。原生 Responses 的独立恢复规则保持。具体接入与验证见 `docs/chat-official-parity.md`。
+
+Chat 中 system/developer/assistant 的缺省、null、空字符串正文及空工具调用列表按空占位处理；空数组仍保留有效工具调用和拒绝历史。全部为空占位时返回 400。文本块显式 `text:null` 作为空字符串，缺少 text 或其他非字符串仍拒绝；保留空白及缓存断点。函数 `parameters:null` 按省略处理。可选映射值为 null 不覆盖已有目标字段。`stop` 在 GenAI 映射为 `stopSequences`，Responses 继续忽略。
 
 ### 显式上下文压缩
 
@@ -206,6 +208,8 @@ multipart `/v1/images/edits` 在鉴权后解析 `image`、`image[]` 或 `image[�
 真实编辑、工具权限及压缩能力仍须有可用账号后验收。
 
 ### 入站与传输
+
+Responses HTTP 的 request_trace 分别记录收包、鉴权、解压、解码与执行准备耗时，不改动鉴权顺序。收包时间包含 extractor 开销，不能作为纯网络上传时间。响应请求 ID 按 x-request-id、x-oai-request-id、x-openai-request-id、x-ms-request-id 顺序选择合法非空值；最终错误头优先于旧 opening 身份，x-gateway-request-id 继续标识网关请求。
 
 `POST /v1/responses`、Chat 和 compact 在鉴权后按 `Content-Encoding` 解压，再解析 JSON；支持单一 `gzip`、
 `deflate`（zlib 封装）和 `zstd`，缺省、空值或 `identity` 直接使用原始正文。gzip 多成员与 zstd
@@ -275,7 +279,7 @@ Responses WebSocket 仅接受文本 `response.create`，同一连接串行执行
 Codex OAuth 的 SSE 客户端可以每轮提交完整历史。复用同一上游 WS 时，若同一 Client Key 的
 请求配置和历史前缀匹配上一轮已完成的输入、输出，网关使用 `previous_response_id` 和新增输入续接。
 换连接或历史不匹配时发送本次完整输入。此优化用于 `store=false` 的流式生成请求；显式续接、
-下游原生 WS 和启用隐私规则的请求沿用各自的传输合同，不自动裁剪历史。
+下游原生 WS 沿用各自的传输合同，不自动裁剪历史。启用隐私规则也允许该优化：先完成隐私改写，再比较实际出站历史；规则结果或配置不匹配时退回完整输入。
 
 携带 `anthropic-version` 时，模型列表返回 Messages 格式
 `{ data, first_id, last_id, has_more }`。支持 `after_id`、`before_id` 和 `limit`，默认 20、
@@ -654,6 +658,7 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 桶预热独立于全局 Cron。已观测窗口重置满 5 分钟后复查，只有本轮未使用的通用桶才预热；
 正常请求即使用量取整为 0% 也保留使用证据，主动刷新不会清除，具名桶不算作通用桶使用。
 同批到期窗口合并一次请求，持久 CAS 防止跨进程、重启重复领取；已领取请求超时或取消不自动重放。
+已登记周期曾有用量或触顶，而到期前的新观测归零且未触顶时，以观测时刻登记提前重置，五分钟后按原规则复查；实际使用过则不重复预热。边界、确认及使用时间均保留亚秒精度，兼容旧整秒记录。
 无重置时间则等待观测；停用、凭据不可用、额度耗尽、调度暂停或模型不允许时不执行。
 复查失败最多每 5 分钟重查。预热沿账号原有出口执行，不绕过账号的代理或固定 IPv6。
 
@@ -970,7 +975,7 @@ PostgreSQL 或 Redis。管理端只在用户打开弹窗或点击刷新时调用
 
 创建和更新支持 `fastMode: "default" | "enabled" | "disabled" | "ultrafast"`，分别为跟随客户端、
 开启 Fast、关闭和 Ultrafast。多分组优先级为关闭、Fast、Ultrafast、默认。
-Fast/Ultrafast 以实际选中账号的模型目录能力为准。
+只合并当前 Key 已绑定、仍启用、且同时授权实际所选账号与上游模型的分组；未绑定 Key 的其他分组、停用分组或拒绝该模型的分组不参与。无绑定分组的全账号 Key 保持默认。换号用同一请求快照按新账号重新计算，Fast/Ultrafast 仍以实际账号模型目录能力为准。
 旧 `disableFast` 字段继续兼容：创建时旧字段为 true 保留关闭意图；更新时显式
 `fastMode` 优先，否则旧 true/false 映射为关闭/默认，两字段均省略则保留原设置。
 
@@ -1141,6 +1146,10 @@ GenAI 列表和详情经 `ExecutionService::client_model_catalog` 读取当前 K
 分页默认 50 条，上限 1000；`pageSize=0` 使用默认值，`pageToken` 要求保持相同分页大小。列表和详情均重新鉴权并读取本地目录，不触发上游查询。目录读取失败或原生协议对象无效时，返回 HTTP `503`、Google RPC 状态 `UNAVAILABLE` 和消息 `Model catalog is unavailable.`。目录读取成功但找不到所请求的模型时，详情返回 `404 NOT_FOUND`。
 旧版持久目录仍可读取；刷新成功前无法补回曾被旧解析器丢弃的扩展字段和生图声明。旧 `agentModelOrder` 不替代新上游声明，刷新前按具体型号发现，刷新后按新目录排序。
 基础模型组的非流式独立搜索可以不指定思考档位：仅限 `generateContent`、唯一工具为 `googleSearch` 或 `google_search` 对象，且未提供 `thinkingConfig`。目录须声明搜索目标，同一账号及分组必须同时允许至少一个具体成员型号和搜索目标；不能拼接不同账号的权限。显式完整型号仍按该型号普通生成，混合工具、流式或显式无效档位不适用此例外。
+AGY 生成、计数、目录及额度共用结构化错误分类，保留状态、ErrorInfo.reason 和重试时间，HTTP 200 内 RPC 错误同样处理。验证链接与 metadata 仅进受控诊断，不向模型客户端发送。明确要求验证写入 invalid/account_unverified，停用写入 banned/account_banned；普通权限拒绝不推断封禁。后台目录与额度跳过失效/封禁账号，普通令牌续期保留提交时访问状态；完成验证后须显式恢复或重新授权。
+
+AGY 画像启动恢复有效制品缓存，每小时核对已使用平台的发布包版本与 CL，CLI 同时验证 SHA-512。版本和 CL 核验后一起生效，失败保留当前画像；无可用证据时使用内置版本并省略 CL。固定版本只使用与同一制品匹配的 CL。顶层 hasFingerprintSet/has_fingerprint_set 不向 OAuth 生成请求发送，工具参数中的同名字段保留。
+
 AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。原生 GenAI 生成和计数仍前置画像系统提示词；普通 Chat 转换只发送调用方系统指令及其改写结果，独立搜索保留专用提示词。客户端全局/项目规则、工具说明和元数据继续保留。
 Claude 原生生成仅在相邻 model/user 轮次的工具名各自唯一时补齐缺失 ID；一侧有 ID 则沿用，两侧均无 ID 则生成稳定且避碰撞的配对。歧义、冲突和畸形不猜测配对；Gemini、Chat、独立搜索和计数不进入补齐。
 生成请求根据已知原生封套识别 Claude/Gemini 签名来源，只清理已识别的异家族思考历史；同家族、未知格式和计数保持原样。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用 `skip_thought_signature_validator`。原生响应签名不改写；格式识别不证明签名真伪或跨账号可用，未知旧历史仍可能需要客户端新建会话。
@@ -1626,6 +1635,8 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 | `GET` | `/api/admin/system/update/status` | 无 | 查询当前更新或回滚状态 |
 | `POST` | `/api/admin/system/rollback` | 无 | 回滚到保留的上一版本 |
 | `POST` | `/api/admin/system/restart` | 无 | 请求进程重启 |
+
+版本接口另返回进程级 `instanceId` 和 `restartSupported`。启用在线重启时，即使无更新也可手动确认重启；未启用时按钮禁用。重启前重新读取实例，提交后须等到不同 instanceId 和目标版本才刷新页面；POST 响应丢失只探测、不重复提交。
 
 在线更新仅在当前部署模式、Release 资产和进程重启能力都满足要求时可用，且只在同一 major 版本内
 提供：跨大版本目标会以 `40901` 冲突拒绝，需按发布说明重新部署。

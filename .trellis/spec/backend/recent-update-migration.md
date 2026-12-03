@@ -53,9 +53,7 @@ jobs, cost accounting, log cleanup and existing template catalog.
 
 ## Data And Administration
 
-- Fast group policy is `default`, `enabled` or `disabled`. Disabled wins across
-  groups; global runtime disable is removed. Keep group legacy `disableFast` synchronized and accept
-  old requests. Explicit new-mode updates take precedence; omission preserves.
+- Fast group policy supports `default`, `enabled`, `disabled` and `ultrafast`, with precedence disabled > enabled > ultrafast > default. Freeze policies with the account directory; after selection merge only enabled groups bound to the current Key that authorize both the selected account and actual upstream model. An unrestricted Key has no implicit group policy. Retries recompute for the new account within the same frozen snapshot. Image/subagent denials still merge across all Key-bound groups. Keep legacy `disableFast` compatibility; explicit new-mode updates take precedence and omission preserves.
 - Import templates reuse the existing catalog and freeze the selected revision.
   Selected templates apply to both inserted and updated accounts. Omission keeps
   the original import semantics; no extra overwrite checkbox is required.

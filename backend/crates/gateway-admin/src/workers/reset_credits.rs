@@ -40,7 +40,11 @@ impl DaemonTask for ResetWorker {
                 loop {
                     tokio::select! { biased; () = cancellation.cancelled() => break,
                     () = tokio::time::sleep(Duration::from_secs(1)) => {} }
-                    let result = self.0.run_one().await;
+                    // 消费身份已由数据库登记；取消后过期 claim 进入 unknown，不能自动重新消费。
+                    let Some(result) = cancellation.run_until_cancelled(self.0.run_one()).await
+                    else {
+                        break;
+                    };
                     if result.is_ok() {
                         context.succeeded();
                     }
@@ -60,7 +64,13 @@ impl DaemonTask for ResetWorker {
                         if cancellation.is_cancelled() {
                             break;
                         }
-                        match self.0.check_auto_one().await {
+                        let Some(result) = cancellation
+                            .run_until_cancelled(self.0.check_auto_one())
+                            .await
+                        else {
+                            break;
+                        };
+                        match result {
                             Ok(true) => context.succeeded(),
                             Ok(false) => {
                                 context.succeeded();

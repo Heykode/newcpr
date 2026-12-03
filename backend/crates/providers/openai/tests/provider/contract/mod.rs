@@ -538,7 +538,7 @@ fn planned_request_with_fast_policy(
             )]))),
             ClientRoutingScope::all_accounts(),
         )
-        .with_disable_fast(disable_fast),
+        .with_fast_mode_override(disable_fast.then_some(gateway_core::account::FastMode::Disabled)),
     );
     let snapshot = RuntimeSnapshot::new(
         ConfigRevision::new(1).expect("revision"),
@@ -8741,12 +8741,23 @@ async fn assert_error_body_read_failure(image: bool) {
 
 #[tokio::test]
 async fn websocket_failure_headers_override_opening_id_without_changing_raw_events() {
-    assert_websocket_failure_headers(
-        json!({"X-Request-Id": "req-current-error", "authorization": "synthetic-private-token"}),
-        Some("req-current-error"),
-        false,
-    )
-    .await;
+    for (headers, expected) in [
+        (
+            json!({"X-Request-Id": "req-current-error", "authorization": "synthetic-private-token"}),
+            "req-current-error",
+        ),
+        (
+            json!({"x-request-id": "", "x-oai-request-id": "é", "X-OpenAI-Request-ID": "req-openai", "x-ms-request-id": "req-ms"}),
+            "req-openai",
+        ),
+        (
+            json!({"x-openai-request-id": " ", "X-Ms-Request-Id": "req-ms"}),
+            "req-ms",
+        ),
+        (json!({"x-ms-request-id": 123}), "123"),
+    ] {
+        assert_websocket_failure_headers(headers, Some(expected), false).await;
+    }
 }
 
 #[tokio::test]
@@ -8756,6 +8767,7 @@ async fn websocket_failure_without_valid_headers_does_not_claim_opening_request_
         json!({}),
         json!({"x-request-id": " "}),
         json!({"x-request-id": ["invalid"], "x-oai-request-id": "\r\ninvalid"}),
+        json!({"x-openai-request-id": {"invalid": true}, "x-ms-request-id": "é"}),
     ] {
         assert_websocket_failure_headers(headers, None, false).await;
     }
@@ -8763,12 +8775,14 @@ async fn websocket_failure_without_valid_headers_does_not_claim_opening_request_
 
 #[tokio::test]
 async fn reused_websocket_response_failed_uses_current_request_id() {
-    assert_websocket_failure_headers(
-        json!({"x-request-id": "", "X-Oai-Request-Id": "req-reused-error"}),
-        Some("req-reused-error"),
-        true,
-    )
-    .await;
+    for name in ["X-Oai-Request-Id", "X-OpenAI-Request-ID", "X-Ms-Request-Id"] {
+        assert_websocket_failure_headers(
+            json!({"x-request-id": "", (name): "req-reused-error"}),
+            Some("req-reused-error"),
+            true,
+        )
+        .await;
+    }
 }
 
 async fn assert_websocket_failure_headers(headers: Value, request_id: Option<&str>, reuse: bool) {

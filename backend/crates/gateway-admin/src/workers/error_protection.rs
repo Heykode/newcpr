@@ -46,7 +46,13 @@ impl DaemonTask for RecoveryWorker {
                         if cancellation.is_cancelled() {
                             break;
                         }
-                        match self.0.run_one(cancellation.clone()).await {
+                        let Some(result) = cancellation
+                            .run_until_cancelled(self.0.run_one(cancellation.clone()))
+                            .await
+                        else {
+                            break;
+                        };
+                        match result {
                             Ok(true) => context.succeeded(),
                             Ok(false) => {
                                 context.succeeded();

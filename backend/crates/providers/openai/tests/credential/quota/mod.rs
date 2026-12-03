@@ -1052,3 +1052,53 @@ async fn quota_background_operations_use_current_global_identity_and_recover_fro
         }
     }
 }
+
+#[tokio::test]
+async fn shutdown_interrupts_pending_usage_and_preserves_completed_observations() {
+    let store = Arc::new(MemoryAccountStore::default());
+    for id in ["acct_quota_a", "acct_quota_b", "acct_quota_c"] {
+        create_account(&store, id).await;
+    }
+    let server = MockServer::start().await;
+    let second = Arc::new(tokio::sync::Notify::new());
+    let received = second.clone();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let usage = json!({"rate_limit":{"allowed":true,"primary_window":{"used_percent":10,"limit_window_seconds":18000,"reset_at":2_000_000_000}}});
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(move |_: &wiremock::Request| {
+            let response = ResponseTemplate::new(200).set_body_json(&usage);
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                received.notify_one();
+                return response.set_delay(Duration::from_secs(60));
+            }
+            response
+        })
+        .mount(&server)
+        .await;
+    let service = quota_service_with_base_url(
+        &store,
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        server.uri(),
+    );
+    let cancellation = gateway_core::lifecycle::CancellationToken::new();
+    let cycle = service.synchronize_until(SystemTime::now(), &cancellation);
+    let stop = async {
+        second.notified().await;
+        cancellation.cancel();
+    };
+    let (summary, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(cycle, stop) })
+            .await
+            .expect("shutdown while upstream is pending");
+    assert_eq!(summary.unwrap().updated, 1);
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    let ids = ["acct_quota_a", "acct_quota_b", "acct_quota_c"]
+        .map(|id| store.account(id).unwrap().id().clone());
+    let observed = store.get_quotas(&ids).await.unwrap();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].account_id, ids[0]);
+    assert_eq!(service.synchronize().await.unwrap().updated, 2);
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    assert_eq!(store.get_quotas(&ids).await.unwrap().len(), 3);
+}

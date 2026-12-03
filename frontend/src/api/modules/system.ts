@@ -3,6 +3,8 @@ import request from '../request'
 
 export interface SystemVersion {
   version: string
+  instanceId: string
+  restartSupported: boolean
   gitSha: string
   buildTime: string
   deploymentMode: string

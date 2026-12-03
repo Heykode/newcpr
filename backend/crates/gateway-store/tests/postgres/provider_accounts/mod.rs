@@ -4087,6 +4087,7 @@ pub(super) fn credential_update(
     marker: &str,
 ) -> ProviderCredentialUpdate {
     ProviderCredentialUpdate {
+        preserve_credential_state: false,
         preserve_access_token_expiry: Default::default(),
 
         preserve_profile: false,

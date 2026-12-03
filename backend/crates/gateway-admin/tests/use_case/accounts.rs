@@ -274,6 +274,7 @@ impl FakeProviderAdmin {
     fn prepared_rotation(&self, account: &AccountRecord) -> PreparedCredentialRotation {
         PreparedCredentialRotation::new(
             PreparedCredentialRotationFacts {
+                preserve_credential_state: false,
                 preserve_access_token_expiry: Default::default(),
 
                 preserve_profile: false,

@@ -1262,12 +1262,13 @@ pub(crate) async fn rotate_provider_account_in_transaction(
              upstream_user_id = case when $11::boolean then $12::text else upstream_user_id end,
              upstream_account_id = case when $11::boolean then $13::text else upstream_account_id end,
              credential_state = case
+                 when $18 then credential_state
                  when coalesce($12::text, upstream_user_id) is not null then 'ready'
                  else 'unknown'
              end,
-             credential_observed_at = now(),
-             last_error_reason = null,
-             last_error_message = null,
+             credential_observed_at = case when $18 then credential_observed_at else now() end,
+             last_error_reason = case when $18 then last_error_reason else null end,
+             last_error_message = case when $18 then last_error_message else null end,
              updated_at = greatest(now(), updated_at)
          where id = $1 and provider_kind = $2
            and credential_revision = $3
@@ -1290,6 +1291,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
     .bind(reauthorization)
     .bind(update.preserve_access_token_expiry)
     .bind(preserve_quota)
+    .bind(update.preserve_credential_state)
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| {
