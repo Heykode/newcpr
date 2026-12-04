@@ -9,6 +9,7 @@ interface SystemUpdatePresentationInput {
   updating: boolean
   updateError: string
   updateSuccess: boolean
+  pendingVersion: string
   hasUpdate: boolean
   updateStreaming: boolean
   updateStreamError: string
@@ -57,7 +58,7 @@ function resolveStatus(input: SystemUpdatePresentationInput) {
   }
   if (input.updateSuccess || input.hasUpdate || input.updateInfo) {
     return {
-      label: input.updateSuccess ? '已更新' : input.hasUpdate ? '有新版本' : '已是最新',
+      label: input.updateSuccess ? input.pendingVersion ? `待生效 v${input.pendingVersion}` : '需要重启' : input.hasUpdate ? '有新版本' : '已是最新',
       icon: input.hasUpdate ? ArrowUpCircle : CheckCircle2,
       badge: 'bg-cp-success-container text-cp-success-on-container',
       iconClass: 'text-cp-success',

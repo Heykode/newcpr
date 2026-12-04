@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { AccountModelAccess, getAccounts } from '@/api'
+import type { Account, AccountModelAccess, getAccounts } from '@/api'
 import type { RequestOptions } from '@/api/request'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { batchUpdateAccounts } from '@/api'
@@ -37,7 +37,7 @@ export function useAccountBatchEditor(options: {
   const modelAccess = ref<AccountModelAccess | undefined>()
   const updateModelAccess = ref(false)
   const provider = shallowRef<string>()
-  const catalogAccountId = shallowRef<string>()
+  const catalogAccount = shallowRef<Pick<Account, 'id' | 'provider'>>()
   const proxyMode = shallowRef('preserve')
   const proxyId = shallowRef('')
   const selectedGroupIds = ref<string[]>([])
@@ -91,7 +91,7 @@ export function useAccountBatchEditor(options: {
     weight.value = sharedWeight(accounts)
     modelAccess.value = { mode: 'all', models: [] }
     provider.value = accounts.every(account => account.provider === accounts[0]?.provider) ? accounts[0]?.provider : undefined
-    catalogAccountId.value = accounts[0]?.id
+    catalogAccount.value = accounts[0]
     selectedGroupIds.value = sharedGroupIds(accounts)
     resetUpdateSelection()
     showBatchEditModal.value = true
@@ -193,7 +193,7 @@ export function useAccountBatchEditor(options: {
     concurrencyLimit.value = ''
     weight.value = '1'
     modelAccess.value = undefined
-    catalogAccountId.value = undefined
+    catalogAccount.value = undefined
     selectedGroupIds.value = []
     resetUpdateSelection()
   }
@@ -214,7 +214,7 @@ export function useAccountBatchEditor(options: {
     weight,
     modelAccess,
     updateModelAccess,
-    catalogAccountId,
+    catalogAccount,
     provider,
     proxyMode,
     proxyId,

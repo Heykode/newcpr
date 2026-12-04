@@ -170,42 +170,35 @@ async fn catalog_etag_failure_returns_to_supervisor_and_recovers_pending_refresh
         panic!("catalog ETag worker must be a daemon");
     };
 
-    for expected_requests in 1..=2 {
-        let context = WorkerDaemonContext::new(CancellationToken::new());
-        let result = timeout(Duration::from_secs(2), task.run(context.clone())).await;
-        let requests = server.received_requests().await.unwrap();
-        let paths: Vec<_> = requests.iter().map(|request| request.url.path()).collect();
-        assert!(
-            result.is_ok(),
-            "failed refresh must return control to the supervisor: {paths:?}, completed={}",
-            context.completed_cycles()
-        );
-        let error = result.unwrap().expect_err("catalog unavailable");
-        assert!(
-            error.error_details().is_some(),
-            "preserve the failure cause"
-        );
-        assert_eq!(context.completed_cycles(), 0);
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|request| request.url.path() == "/codex/models")
-                .count(),
-            expected_requests,
-            "each run must perform only one failed refresh"
-        );
-    }
-
     let context = WorkerDaemonContext::new(CancellationToken::new());
     let run = task.run(context.clone());
     tokio::pin!(run);
-    tokio::select! {
-        result = &mut run => panic!("daemon exited before recovery: {result:?}"),
-        result = timeout(Duration::from_secs(2), context.progress_since(0)) => {
-            result.expect("pending ETag must survive failed runs");
+    for (completed, delay_secs) in [0, 60, 120].into_iter().enumerate() {
+        if delay_secs > 0 {
+            tokio::time::pause();
+            tokio::select! {
+                result = &mut run => panic!("daemon exited during backoff: {result:?}"),
+                () = context.progress_since(completed as u64) => panic!("retried before deadline"),
+                () = tokio::time::sleep(Duration::from_secs(delay_secs - 1)) => {},
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::time::resume();
         }
+        tokio::select! {
+            result = &mut run => panic!("daemon exited before cancellation: {result:?}"),
+            result = timeout(Duration::from_secs(2), context.progress_since(completed as u64)) => {
+                result.expect("catalog refresh must run when due");
+            }
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r.url.path() == "/codex/models")
+                .count(),
+            completed + 1
+        );
     }
-    assert_eq!(context.completed_cycles(), 1);
     context.cancellation().cancel();
     timeout(Duration::from_secs(2), run)
         .await

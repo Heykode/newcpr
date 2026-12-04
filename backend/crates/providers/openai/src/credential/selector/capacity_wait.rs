@@ -1026,7 +1026,42 @@ impl CodexCredentialSelector {
                         )
                     });
                 let Some(selected) = selected else {
-                    return Err(if saw_full {
+                    let eligible = candidates
+                        .iter()
+                        .filter(|candidate| {
+                            !context.excluded_accounts.contains(candidate.account.id())
+                        })
+                        .filter(|candidate| {
+                            context
+                                .account_scope
+                                .as_ref()
+                                .is_none_or(|scope| scope.allows(candidate.account.id()))
+                        })
+                        .filter(|candidate| {
+                            candidate
+                                .account
+                                .status_projection(
+                                    context.now,
+                                    candidate.signals.rate_limited_until,
+                                )
+                                .status
+                                == AccountStatus::RateLimited
+                        })
+                        .map(|candidate| candidate.account.clone())
+                        .collect::<Vec<_>>();
+                    let (cooldowns, models) = control
+                        .run(async { Ok(self.scheduling_cooldowns(&eligible, request).await) })
+                        .await?;
+                    let retry = models
+                        .iter()
+                        .filter_map(|id| cooldowns.get(id))
+                        .filter_map(|until| until.duration_since(SystemTime::now()).ok())
+                        .min();
+                    return Err(if let Some(delay) = retry {
+                        CredentialSelectionError::CapacityUnavailable {
+                            retry_after: Some(delay),
+                        }
+                    } else if saw_full {
                         CredentialSelectionError::AccountWait(AccountWaitFailure::QueueFull)
                     } else if session_policy_excludes_all(
                         state.cyber_policy_scope.as_ref(),
@@ -1142,7 +1177,7 @@ impl CodexCredentialSelector {
             .collect::<Vec<_>>();
         self.retain_model_eligible(&mut accounts, request);
         self.quota.prepare_scheduling(&accounts).await;
-        let cooldowns = self.scheduling_cooldowns(&accounts, request).await;
+        let (cooldowns, _) = self.scheduling_cooldowns(&accounts, request).await;
         for account in accounts {
             let cooldown = cooldowns.get(account.id()).copied();
             let health = self

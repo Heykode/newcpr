@@ -79,6 +79,8 @@ function loadSource(filename) {
       }
       if (name === '@/components/base/BaseIconButton.vue')
         return defineComponent({ setup: (_, { slots }) => () => h('button', slots.default?.()) })
+      if (name === './useStatusClock')
+        return { useStatusClock: () => clock }
       if (name === '@/composables/useUiClock')
         return { useUiClock: () => clock }
       if (name === '@/components/base/BasePopover.vue')
@@ -240,4 +242,23 @@ test('centered status retains recovery details, error escaping and bounded raw f
   const backoff = await renderBadge({ status: 'error', align: 'center', nextRefreshAt: future })
   assert.ok(backoff.includes('OAuth \u5237\u65B0\u9000\u907F'), backoff)
   assert.ok(backoff.includes('\u4E0B\u6B21\u5C1D\u8BD5'), backoff)
+})
+
+test('model-only cooldown lists each model and never claims whole-account recovery', async () => {
+  popoverOpen.value = true
+  const quota = { modelRateLimits: [{ model: 'gpt-6-astra', until: new Date(now + 7000).toISOString(), untilDisplay: 'fixture recovery' }] }
+  const html = await renderBadge({ status: 'rate_limited', quota })
+  assert.match(html, /gpt-6-astra/)
+  assert.match(html, /7/)
+  assert.match(html, /fixture recovery/)
+  assert.doesNotMatch(html, /系统正在冷却该账号/)
+  clock.value = new Date(now + 8000)
+  try {
+    const expired = await renderBadge({ status: 'rate_limited', quota })
+    assert.match(expired, /冷却已结束/)
+    assert.match(expired, /限流中/)
+  }
+  finally {
+    clock.value = new Date(now)
+  }
 })

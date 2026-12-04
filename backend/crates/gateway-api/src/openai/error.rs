@@ -214,14 +214,8 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
     if let Some(request_id) = error.observed_request_id() {
         response = super::with_model_request_id(response, request_id);
     }
-    if let Some(delay) = error.retry_after()
-        && let Ok(value) = HeaderValue::from_str(
-            &delay
-                .as_secs()
-                .saturating_add(u64::from(delay.subsec_nanos() > 0))
-                .max(1)
-                .to_string(),
-        )
+    if let Some(seconds) = retry_after_seconds(error)
+        && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
     {
         response
             .headers_mut()
@@ -396,4 +390,13 @@ pub const fn gateway_error_contract(
             "internal_error",
         ),
     }
+}
+
+pub(crate) fn retry_after_seconds(error: &GatewayError) -> Option<u64> {
+    error.retry_after().map(|delay| {
+        delay
+            .as_secs()
+            .saturating_add(u64::from(delay.subsec_nanos() > 0))
+            .max(1)
+    })
 }

@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 /// Normalize only rejected reasoning replay fields on the selected OAuth copy.
 pub(crate) fn normalize_reasoning_replay(body: &mut Map<String, Value>) {
     let stateless = body.get("store") != Some(&Value::Bool(true));
+    super::search_tools::normalize_search_tool_aliases(body);
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return;
     };

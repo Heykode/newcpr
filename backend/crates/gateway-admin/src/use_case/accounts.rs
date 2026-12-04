@@ -703,6 +703,7 @@ impl DefaultAccountsService {
         }
         let default_concurrency = self.default_concurrency_limit().await?;
         Ok(AccountDirectoryItem {
+            model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
             capabilities: provider
                 .account_capabilities(account_id, &stored.account.authentication_kind),
@@ -914,6 +915,7 @@ impl AccountsService for DefaultAccountsService {
                     })
                     .unwrap_or_default();
                 AccountDirectoryItem {
+                    model_cooldowns: item.model_cooldowns,
                     platform_icon: item.platform_icon,
                     capabilities,
                     error_protection: protections.remove(&item.account.id).map(Into::into),

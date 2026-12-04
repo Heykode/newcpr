@@ -1192,6 +1192,11 @@ Correct: fixed UI options, provider-owned aliases, bound SQL before pagination.
 
 ### Shared controls and subpath hosting
 
+Full-height pages use the layout-owned `--page-height`. NewCPR keeps its `h-13`
+topbar, so deduct its height as well as the page padding and any PWA titlebar inset.
+Verify the rendered desktop panel bottom, including padding, at normal and short
+viewport heights; horizontal overflow checks alone do not cover this contract.
+
 Base controls resolve size from explicit prop, nearest form, config provider, then their existing
 fallback. Preserve local sm/md/lg, table column layout, multi-group wrapping and mobile cards.
 `validateEvent: false` disables event-triggered field validation, not explicit form validation.

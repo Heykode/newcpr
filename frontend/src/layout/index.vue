@@ -114,7 +114,7 @@ watch(
       </header>
       <!-- The opaque background belongs to the actual scrolling layer. -->
       <BaseScrollbar ref="pageScrollbarRef" class="min-h-0 flex-1 [&>div:first-child]:bg-cp-bg-layout">
-        <div class="page-slot flex min-h-full min-w-0 flex-col p-4 min-[961px]:p-7">
+        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">
           <RouterView v-slot="{ Component }">
             <component :is="Component" class="min-h-0 flex-1" />
           </RouterView>
@@ -151,6 +151,18 @@ watch(
 </template>
 
 <style scoped>
+.page-content {
+  --page-padding: calc(var(--spacing) * 4);
+  /* NewCPR 保留 h-13 导航栏；应用标题栏、导航栏和正文留白分别扣除 */
+  --page-height: calc(var(--app-height, 100dvh) - var(--spacing) * 13 - var(--page-padding) * 2);
+}
+
+@media (width >= 961px) {
+  .page-content {
+    --page-padding: calc(var(--spacing) * 6);
+  }
+}
+
 .mobile-sidebar-enter-active,
 .mobile-sidebar-leave-active {
   transition: opacity 180ms ease;

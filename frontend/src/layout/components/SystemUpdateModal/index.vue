@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import type { SystemUpdateChannel } from '@/api'
+import type { NativeRestartPlan } from '@/stores/modules/system-update'
 import {
   ArrowUpCircle,
   Circle,
+  Download,
   ExternalLink,
   Power,
   RefreshCw,
@@ -20,9 +22,10 @@ import BasePopover from '@/components/base/BasePopover.vue'
 import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import { toast } from '@/components/base/BaseToast'
 import TextDetail from '@/components/TextDetail.vue'
+import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
-import { useSystemUpdateStore } from '@/stores/modules/system-update'
+import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
 import { errorMessage } from '@/utils/async'
 import { formatTime } from '@/utils/date'
 import {
@@ -42,6 +45,7 @@ const {
   restarting,
   updateError,
   needRestart,
+  pendingVersion,
   updateLogs,
   updateStreaming,
   updateStreamError,
@@ -53,18 +57,24 @@ const {
   canChangeChannel,
   canUpdate,
 } = storeToRefs(systemUpdateStore)
-const { loadSystem, checkUpdates, changeChannel, updateNow, restartNow } = systemUpdateStore
+const { loadSystem, checkUpdates, changeChannel, updateNow, restartNow, prepareRestart } = systemUpdateStore
 
+const updateDialog = useTemplateRef<InstanceType<typeof BaseModal>>('updateDialog')
 const updateLogScrollbar = useTemplateRef<InstanceType<typeof BaseScrollbar>>('updateLogScrollbar')
 const restartConfirmOpen = shallowRef(false)
+const restartPlan = shallowRef<NativeRestartPlan>()
+const restartButton = useTemplateRef<InstanceType<typeof BaseButton>>('restartButton')
+const restartCheck = useRequestState(error => toast.error(errorMessage(error, t('systemUpdate.errors.preRestartCheck'))))
+const { loading: checkingRestart } = restartCheck
 const presentation = computed(() => resolveSystemUpdatePresentation({
   version: version.value,
   updateInfo: updateInfo.value,
   loading: loading.value,
-  restarting: restarting.value,
+  restarting: restarting.value && !restartConfirmOpen.value,
   updating: updating.value,
   updateError: updateError.value,
   updateSuccess: needRestart.value,
+  pendingVersion: pendingVersion.value,
   hasUpdate: hasUpdate.value,
   updateStreaming: updateStreaming.value,
   updateStreamError: updateStreamError.value,
@@ -122,23 +132,45 @@ function handleChannelChange(event: Event) {
   void changeChannel(value).catch(() => undefined)
 }
 
-function handleRestart() {
-  if (canRestart.value)
-    restartConfirmOpen.value = true
-}
-
 async function confirmRestart() {
   if (!canRestart.value)
     return
+  await restartNow(restartPlan.value).catch(() => undefined)
+  restartConfirmOpen.value = false
+}
+
+async function handleRestart() {
+  if (checkingRestart.value || restartConfirmOpen.value || !canRestart.value)
+    return
+  const activationVersion = pendingVersion.value
+  const requestId = restartCheck.start()
+  updateDialog.value?.focus()
+  let plan: NativeRestartPlan
   try {
-    await restartNow()
+    plan = await prepareRestart(restartCheck.signal)
   }
   catch (error: unknown) {
-    toast.error(errorMessage(error, '重启失败'))
+    restartCheck.fail(requestId, error)
+    return
   }
   finally {
-    restartConfirmOpen.value = false
+    restartCheck.finish(requestId)
   }
+  if (!open.value || !restartCheck.isCurrent(requestId) || !canRestart.value)
+    return
+  if (activationVersion && activationVersion === pendingVersion.value
+    && activationVersion === normalizeSystemVersion(plan.targetVersion)) {
+    await restartNow(plan).catch(() => undefined)
+    return
+  }
+  restartPlan.value = plan
+  await nextTick()
+  if (!open.value || !restartCheck.isCurrent(requestId)) {
+    return
+  }
+  const buttonElement = restartButton.value?.$el as HTMLElement | undefined
+  buttonElement?.focus()
+  restartConfirmOpen.value = true
 }
 
 watch(open, (visible) => {
@@ -146,6 +178,10 @@ watch(open, (visible) => {
     restartConfirmOpen.value = false
   if (visible) {
     void loadSystem(false).catch(() => undefined)
+  }
+  else {
+    restartCheck.invalidate()
+    restartConfirmOpen.value = false
   }
 })
 
@@ -163,6 +199,7 @@ watch(
 
 <template>
   <BaseModal
+    ref="updateDialog"
     v-model="open"
     :title="t('systemUpdate.title')"
     :description="t('systemUpdate.description')"
@@ -310,19 +347,29 @@ watch(
     <template #footer>
       <label for="system-update-channel" class="flex items-center gap-2 text-cp-sm">
         更新通道
-        <select id="system-update-channel" :value="selectedChannel" :disabled="!canChangeChannel" aria-label="更新通道" class="rounded-cp bg-cp-bg-container px-2 py-1" @change="handleChannelChange">
+        <select id="system-update-channel" :value="selectedChannel" :disabled="!canChangeChannel || checkingRestart" aria-label="更新通道" class="rounded-cp bg-cp-bg-container px-2 py-1" @change="handleChannelChange">
           <option v-for="channel in availableChannels" :key="channel" :value="channel">{{ systemUpdateChannelLabels[channel] }}</option>
         </select>
       </label>
       <BaseButton
+        v-if="!needRestart && !checking && (hasUpdate || updating)"
+        variant="primary"
+        :loading="updating"
+        :disabled="!canUpdate || checkingRestart"
+        @click="handleUpdateRequest"
+      >
+        <template #icon>
+          <Download class="size-4" />
+        </template>
+        {{ updating ? t('systemUpdate.status.updating') : t('systemUpdate.actions.install') }}
+      </BaseButton>
+      <BaseButton
+        v-else-if="!needRestart"
         variant="secondary"
         :loading="checking"
-        :disabled="loading || updating || restarting || changingChannel"
+        :disabled="loading || restarting || changingChannel || checkingRestart"
         @click="handleCheckUpdates(true)"
       >
-        <template #loading>
-          <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
-        </template>
         <template #icon>
           <RefreshCw class="size-3.5" />
         </template>
@@ -331,7 +378,7 @@ watch(
       <BasePopover :disabled="version?.restartSupported !== false" placement="top" trigger="hover-click" role="tooltip">
         <template #trigger>
           <span class="inline-flex" :tabindex="version?.restartSupported === false ? 0 : undefined">
-            <BaseButton :disabled="!canRestart" @click="handleRestart">
+            <BaseButton ref="restartButton" :variant="needRestart ? 'primary' : 'secondary'" :loading="checkingRestart || (restarting && !restartConfirmOpen)" :disabled="!canRestart" @click="handleRestart">
               <template #icon><Power class="size-4" /></template>
               {{ t('systemUpdate.actions.restart') }}
             </BaseButton>
@@ -341,17 +388,6 @@ watch(
           {{ t('systemUpdate.restart.unsupported') }}
         </p>
       </BasePopover>
-      <BaseButton
-        variant="primary"
-        :loading="updating"
-        :disabled="!canUpdate"
-        @click="handleUpdateRequest"
-      >
-        <template #icon>
-          <ArrowUpCircle class="size-4" />
-        </template>
-        立即更新
-      </BaseButton>
     </template>
   </BaseModal>
   <BaseConfirmModal

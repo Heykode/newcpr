@@ -24,7 +24,7 @@ function select() {
 <template>
   <BaseModal v-model="open" :title="t('keys.configuration.importTo')" :description="t('keys.configuration.selectImportTool')" size="sm" @after-leave="emit('afterLeave')">
     <BaseSegmented class="mb-4" :model-value="provider" label="客户端" :options="[{ label: 'Codex', value: 'openai' }, { label: 'Grok Build', value: 'xai' }, { label: 'Antigravity', value: 'antigravity' }]" @update:model-value="choose" />
-    <div class="flex items-center gap-2">
+    <div class="flex items-center gap-2 rounded-cp bg-cp-fill-quaternary pr-3 shadow-cp-tertiary">
       <button type="button" class="flex min-w-0 flex-1 items-center gap-3 rounded-cp p-3 text-left hover:bg-cp-fill-quaternary" @click="select">
         <AppWindow class="size-5 shrink-0" aria-hidden="true" />
         <span class="min-w-0">

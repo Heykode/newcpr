@@ -1,3 +1,4 @@
+mod model_cooldown;
 mod recent_load;
 mod scheduling_projection;
 use std::collections::{BTreeMap, BTreeSet};

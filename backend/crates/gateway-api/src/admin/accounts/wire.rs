@@ -507,6 +507,7 @@ pub struct AccountGroupRefView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountQuotaView {
+    pub model_rate_limits: Vec<AccountModelRateLimitView>,
     pub paused_windows: Vec<String>,
     pub refreshed_at_display: String,
     pub refreshed_at_relative: Option<crate::time::RelativeTimeView>,
@@ -1448,4 +1449,12 @@ impl AccountCapabilitiesView {
             consume_reset_credit: value.consume_reset_credit,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountModelRateLimitView {
+    pub model: String,
+    pub until: String,
+    pub until_display: String,
 }

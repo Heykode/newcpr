@@ -75,6 +75,7 @@ mod affinity_recovery;
 mod cache_diagnostics;
 mod cache_preference;
 mod chat;
+mod chat_tools;
 mod compact;
 mod fast_mode;
 mod freeze_recovery;

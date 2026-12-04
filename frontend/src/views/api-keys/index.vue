@@ -138,7 +138,7 @@ watch(
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <ApiKeyBatchEditModal v-model="showBatchEdit" :ids="[...selectedIds]" :groups="groups" :group-loading="loadingGroups" @saved="batchSaved" />
     <ApiKeyStatisticsModal v-if="statisticsKey" :api-key="statisticsKey" @close="statisticsKey = null" />
     <BaseModal v-model="showAlignment" title="对齐本期预算窗口" description="本期沿用参考账号的日或周窗口，到期恢复密钥自身周期" :dismissible="!alignmentBusy" @after-leave="!showAlignment && (alignmentKey = null)">
@@ -158,7 +158,7 @@ watch(
     />
 
     <BaseCard
-      class="mt-5 flex h-[calc(100dvh-196px)] min-h-125 flex-col"
+      class="mt-5 flex min-h-125 flex-1 basis-0 flex-col"
     >
       <template #header>
         <ApiKeyFilters

@@ -825,8 +825,8 @@ impl CodexCredentialSelector {
         if !diagnostic {
             self.quota.prepare_scheduling(&accounts).await;
         }
-        let rate_limits = if diagnostic {
-            HashMap::new()
+        let (rate_limits, model_rate_limited_accounts) = if diagnostic {
+            Default::default()
         } else {
             self.scheduling_cooldowns(&accounts, request).await
         };
@@ -1094,6 +1094,29 @@ impl CodexCredentialSelector {
                 return Err(CredentialSelectionError::AccountSnapshotChanged);
             }
             let Some(selection) = selection else {
+                let cooldown_retry = candidates
+                    .iter()
+                    .filter(|candidate| {
+                        model_rate_limited_accounts.contains(candidate.account.id())
+                    })
+                    .filter(|candidate| !context.excluded_accounts.contains(candidate.account.id()))
+                    .filter(|candidate| {
+                        context
+                            .account_scope
+                            .as_ref()
+                            .is_none_or(|scope| scope.allows(candidate.account.id()))
+                    })
+                    .filter(|candidate| {
+                        candidate
+                            .account
+                            .status_projection(context.now, candidate.signals.rate_limited_until)
+                            .status
+                            == AccountStatus::RateLimited
+                    })
+                    .filter_map(|candidate| candidate.signals.rate_limited_until)
+                    .filter_map(|until| until.duration_since(context.now).ok())
+                    .min();
+                shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
                 let quota_exhausted = !diagnostic
                     && !quality
                     && candidates
@@ -1123,7 +1146,7 @@ impl CodexCredentialSelector {
                                 .status
                                 == AccountStatus::QuotaExhausted
                         });
-                return if capacity_unavailable {
+                return if capacity_unavailable || shortest_retry.is_some() {
                     Err(CredentialSelectionError::CapacityUnavailable {
                         retry_after: shortest_retry,
                     })

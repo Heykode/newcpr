@@ -158,8 +158,6 @@ impl ClientAdmissionRequest {
             return Err(invalid("lease TTL must be positive"));
         }
         redis_duration_millis(self.lease_ttl)?;
-        redis_integer(self.limits.max_concurrency, "maximum concurrency")?;
-        redis_integer(self.limits.requests_per_minute, "requests per minute")?;
         Ok(())
     }
 }

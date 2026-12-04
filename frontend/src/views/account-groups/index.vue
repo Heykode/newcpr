@@ -53,14 +53,14 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <BasePageHeader
       :title="t('navigation.groups')"
       :description="t('groups.page.description')"
     />
 
     <BaseCard
-      class="mt-5 flex h-[calc(100dvh-196px)] min-h-125 flex-col"
+      class="mt-5 flex min-h-125 flex-1 basis-0 flex-col"
     >
       <template #header>
         <AccountGroupFilters

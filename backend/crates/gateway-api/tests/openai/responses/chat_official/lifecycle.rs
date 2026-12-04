@@ -86,7 +86,8 @@ async fn chat_enters_execution_with_original_chat_body() {
             {"role":"developer","content":"brief"},
             {"role":"system","content":null},
             {"role":"assistant","tool_calls":[]},
-            {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]}
+            {"role":"user","content":[{"type":"text","text":null},{"type":"text","text":"hello"}]},
+            {"role":"tool","name":"notifications","namespace":"agent","content":"notice"}
         ]);
         let response = fixture.post(body.clone()).await;
         assert_eq!(response.status(), StatusCode::OK);

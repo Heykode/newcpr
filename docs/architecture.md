@@ -348,6 +348,11 @@ Codex OAuth 的 HTTP 全量历史由独占租用的上游 WS 比较。连接只�
 绑定 Client Key 与请求属性的前缀摘要，随连接回收，不保存完整 transcript。增量只改写出站副本，
 本次完整请求仍可用于安全回退；实际发送帧用于大小检查与审计。账号和出口等池键隔离、
 按账号建连名额与既有空闲回收继续由原连接池管理。
+续接属性按固定官方实现比较 model、tools、tool_choice、parallel_tool_calls、reasoning、store、stream、
+include、service_tier、prompt_cache_key、prompt_cache_options 和 text；其他请求扩展不额外阻断增量。
+历史比较忽略指定采样 metadata 和可省略的空 reasoning content，但保留工具调用/结果配对及结果元数据。
+允许空增量及完整空输出；未完成、缺失输出项或前缀不匹配继续走完整请求。摘要仍绑定 Client Key 和物理连接。
+
 
 会话绑定由 Store 保存带代次的账号事实，Provider 在取得租约后、发送前执行 CAS；冲突释放租约并重读。
 响应完成只更新健康与 Guardian 观测，不写回主绑定。Strict 开启排队时满载保留绑定，关闭排队或获准错误重试后可迁移；

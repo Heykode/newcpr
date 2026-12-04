@@ -257,7 +257,7 @@ test('model restrictions are opt-in, validate only when checked and clear explic
   })
   const { state } = editor
   state.open()
-  assert.equal(state.catalogAccountId.value, 'account-a')
+  assert.equal(state.catalogAccount.value.id, 'account-a')
   state.modelAccess.value = { mode: 'allowlist', models: [] }
   state.updateModelAccess.value = true
   await state.save()
@@ -282,7 +282,7 @@ test('model restrictions are opt-in, validate only when checked and clear explic
   assert.deepEqual(JSON.parse(JSON.stringify(state.modelAccess.value)), { mode: 'denylist', models: ['model-b'] })
   state.clear()
   assert.equal(state.modelAccess.value, undefined)
-  assert.equal(state.catalogAccountId.value, undefined)
+  assert.equal(state.catalogAccount.value, undefined)
 })
 
 test('custom names require opt-in, support clear, and ignore unchecked invalid text', async (t) => {

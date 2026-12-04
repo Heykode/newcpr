@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountGroup, AccountModelAccess } from '@/api'
+import type { Account, AccountGroup, AccountModelAccess } from '@/api'
 import type { FormRules } from '@/components/base/BaseForm/types'
 import type { AccountEgressReadState } from '@/utils/account-egress'
 import { computed, useTemplateRef } from 'vue'
@@ -28,7 +28,7 @@ const props = withDefaults(defineProps<{
   currentProxyId?: string | null
   provider?: string
   accountId?: string
-  modelAccountId?: string
+  modelAccount?: Pick<Account, 'id' | 'provider'>
   preserveProxy?: boolean
   egressReadState?: AccountEgressReadState
   requestProxyAvailable?: boolean
@@ -169,7 +169,8 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
       v-model="modelAccess"
       class="sm:col-span-2"
       form-prop="modelAccess"
-      :account-id="modelAccountId ?? accountId"
+      :account-id="modelAccount?.id ?? accountId"
+      :provider="modelAccount?.provider ?? provider"
       :known-model-catalog="knownModelCatalog"
       :image-model-presets="provider === 'openai' ? commonImageModels : []"
       :disabled="disabled || (batch && !updateModelAccess)"

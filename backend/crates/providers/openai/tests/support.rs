@@ -69,6 +69,7 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) pause_account_read: AtomicBool,
     pub(crate) account_reads: AtomicUsize,
     pub(crate) fail_state_write: AtomicBool,
+    pub(crate) fail_catalog_write: AtomicBool,
     pub(crate) pause_state_write: AtomicBool,
     pub(crate) state_write_started: tokio::sync::Notify,
     pub(crate) state_write_gate: tokio::sync::Notify,
@@ -332,6 +333,9 @@ impl ProviderAccountStore for MemoryAccountStore {
         observation: &gateway_core::account::AccountCatalogObservation,
         document: &[u8],
     ) -> Result<bool, StoreError> {
+        if self.fail_catalog_write.load(Ordering::SeqCst) {
+            return Err(store_error(StoreErrorKind::Unavailable));
+        }
         let rows = self.accounts.lock().unwrap();
         if !rows.get(&observation.account_id).is_some_and(|a| {
             a.account.revision() == observation.revision
@@ -2182,11 +2186,21 @@ impl ProviderCooldownPort for MemoryCooldownPort {
 
     fn clear_scoped<'a>(
         &'a self,
-        _account_id: &'a ProviderAccountId,
-        _scope: &'a ProviderCooldownScope,
-        _through_revision: CredentialRevision,
+        account_id: &'a ProviderAccountId,
+        scope: &'a ProviderCooldownScope,
+        through_revision: CredentialRevision,
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
-        Box::pin(async { Ok(false) })
+        Box::pin(async move {
+            let mut scoped = self.scoped.lock().unwrap();
+            let key = (account_id.clone(), scope.clone());
+            if scoped
+                .get(&key)
+                .is_some_and(|cooldown| cooldown.credential_revision() > through_revision)
+            {
+                return Ok(false);
+            }
+            Ok(scoped.remove(&key).is_some())
+        })
     }
 
     fn clear_all<'a>(

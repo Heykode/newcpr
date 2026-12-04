@@ -1491,6 +1491,47 @@ mod response {
         }
     }
 
+    #[tokio::test]
+    async fn model_rate_limits_reach_list_detail_and_quota_refresh_without_account_cooldown() {
+        use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let mut item = account_fixture();
+        let until: DateTime<Utc> = "2026-12-04T12:00:00Z".parse().unwrap();
+        item.model_cooldowns.push(
+            ProviderScopedCooldown::new(
+                gateway_core::account::ProviderAccountId::new("acct_cost").unwrap(),
+                gateway_core::account::CredentialRevision::new(1).unwrap(),
+                ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("gpt-6-astra").unwrap(),
+                ),
+                until.into(),
+            )
+            .with_rate_limited_until(Some(until.into())),
+        );
+        *fixture.account.lock().unwrap() = Some(item);
+        for (method, path, is_list) in [
+            (Method::GET, "/api/admin/accounts", true),
+            (
+                Method::GET,
+                "/api/admin/accounts/detail?accountId=acct_cost",
+                false,
+            ),
+            (Method::POST, "/api/admin/accounts/quota/refresh", false),
+        ] {
+            let value = account_response(&fixture, method, path, is_list).await;
+            assert_eq!(
+                value["quota"]["modelRateLimits"],
+                json!([{
+                    "model": "gpt-6-astra", "until": "2026-12-04T20:00:00+08:00",
+                    "untilDisplay": "2026-12-04 20:00:00"
+                }]),
+                "{path}"
+            );
+            assert!(value["rateLimitedUntil"].is_null());
+        }
+    }
+
     async fn assert_account_concurrency(
         fixture: &AdminTestFixture,
         configured: Option<u32>,
@@ -1845,6 +1886,7 @@ mod response {
         let now = Utc::now();
         let quota = QuotaState::allowed(now.into());
         AccountDirectoryItem {
+            model_cooldowns: Default::default(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
                 quota_settings_supported: true,
