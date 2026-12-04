@@ -1170,7 +1170,7 @@ AGY 生成、计数、目录及额度共用结构化错误分类，保留状态�
 AGY 画像启动恢复有效制品缓存，每小时核对已使用平台的发布包版本与 CL，CLI 同时验证 SHA-512。版本和 CL 核验后一起生效，失败保留当前画像；无可用证据时使用内置版本并省略 CL。固定版本只使用与同一制品匹配的 CL。顶层 hasFingerprintSet/has_fingerprint_set 不向 OAuth 生成请求发送，工具参数中的同名字段保留。
 
 AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。原生 GenAI 生成和计数仍前置画像系统提示词；普通 Chat 转换只发送调用方系统指令及其改写结果，独立搜索保留专用提示词。客户端全局/项目规则、工具说明和元数据继续保留。
-Claude 原生生成仅在相邻 model/user 轮次的工具名各自唯一时补齐缺失 ID；一侧有 ID 则沿用，两侧均无 ID 则生成稳定且避碰撞的配对。歧义、冲突和畸形不猜测配对；Gemini、Chat、独立搜索和计数不进入补齐。
+Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同名调用和结果各一个时可沿用一侧已有 ID；同名并行调用与结果数量相等且全部缺 ID 时，按同名出现顺序生成稳定且避碰撞的配对。数量不等、同名并行混有 ID、冲突和畸形不猜测配对；保留参数、结果、签名与未知字段的原始 JSON 字节。Gemini、Chat、独立搜索和计数不进入补齐。
 生成请求根据已知原生封套识别 Claude/Gemini 签名来源，只清理已识别的异家族思考历史；同家族、未知格式和计数保持原样。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用 `skip_thought_signature_validator`。原生响应签名不改写；格式识别不证明签名真伪或跨账号可用，未知旧历史仍可能需要客户端新建会话。
 原生 GenAI SSE 不插入网关心跳，首帧前失败保留 HTTP 错误。搜索按目标原生工具和目录权限执行，不再提供旧 Responses web_search 独立转换入口。
 账号页展示 Google AI 点数及自动使用开关；默认不开启。套餐显示优先 Google 订阅描述，原始套餐 ID 继续用于策略；新用量/错误历史保存当时显示名，旧记录静态回退。
@@ -1269,6 +1269,12 @@ Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号
 Codex Responses 最终 HTTP/WS 请求按官方移除 `max_tokens`、`max_output_tokens`、
 `max_completion_tokens`，不再把这些值当输出上限传给上游；`temperature` 和 `prompt_cache_retention`
 继续移除。此规则不扩展到 xAI、Compact、Images 等其他入口。
+
+Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓存目录包含 `low` 且不包含
+`none`，则将顶层及 `input` 中 `configuration_update` 的显式 `reasoning.effort="none"`
+改为 `low`。缺目录、模型不匹配、目录含 `none` 或不含 `low` 时保留原值；不增加请求时
+目录查询。HTTP、WebSocket 及 Chat 转 Responses 共用此规则，换号重新按当次账号判断。
+本地既有 `minimal → none` 别名在该步骤之后执行，不继续改成 `low`，原入站正文和选号输入保持不变。
 
 两个 `minCodex*Version` 字段为 `string | null`，只设置最低版本，不存在最大版本字段。
 

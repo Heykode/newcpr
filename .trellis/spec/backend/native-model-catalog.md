@@ -12,6 +12,10 @@
 
 - 原生 scope 为账号 ID、credential revision、规范化套餐。相同套餐不能共享权限结论；
   套餐未知但账号自身成功目录存在时，同样以它作为资格证据。
+- 显式 `reasoning.effort=none` 的出站兼容也按该 scope 和实际上游模型读取缓存：只有
+  `supported_reasoning_levels` 含 `low` 且不含 `none` 才替换。缺失/不匹配时不借用同池
+  账号或客户端别名的能力，不触发联网查询；重登后旧 revision 的快照不适用。
+  具体字段范围、Chat 接入和本地 minimal 别名顺序见 protocol-compatibility 合同。
 - PostgreSQL `provider_account_model_catalogs` 保存原始文档、模型 ID、hash、观察时间和 ETag；
   保存和恢复检查当前账号 revision/套餐，晚到旧写入不能复活旧身份。
   同 document_hash 的写入复用原 document，但合格的 observed_at、ETag、revision/套餐仍更新；不能为了减少写入跳过观测更新。

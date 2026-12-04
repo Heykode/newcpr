@@ -4,6 +4,35 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
+/// Apply catalog-dependent effort compatibility only after selecting the OAuth account.
+pub(crate) fn normalize_none_effort(
+    body: &mut Map<String, Value>,
+    should_replace_none_with_low: impl FnOnce() -> bool,
+) {
+    // One cached decision per request, read only when an explicit none is encountered.
+    let replace_none = std::cell::LazyCell::new(should_replace_none_with_low);
+    let normalize_effort = |fields: &mut Map<String, Value>| {
+        if let Some(effort) = fields
+            .get_mut("reasoning")
+            .and_then(|reasoning| reasoning.get_mut("effort"))
+            && effort.as_str() == Some("none")
+            && *replace_none
+        {
+            *effort = Value::from("low");
+        }
+    };
+    normalize_effort(body);
+    if let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) {
+        for item in input {
+            if let Some(item) = item.as_object_mut()
+                && item.get("type").and_then(Value::as_str) == Some("configuration_update")
+            {
+                normalize_effort(item);
+            }
+        }
+    }
+}
+
 /// Normalize only rejected reasoning replay fields on the selected OAuth copy.
 pub(crate) fn normalize_reasoning_replay(body: &mut Map<String, Value>) {
     let stateless = body.get("store") != Some(&Value::Bool(true));

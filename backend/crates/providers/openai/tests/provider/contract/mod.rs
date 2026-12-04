@@ -95,6 +95,7 @@ mod quota_continuation;
 mod quota_observation;
 mod quota_usage;
 mod raw_identity;
+mod reasoning_effort;
 mod reasoning_replay;
 mod request_alignment;
 mod response_control_lifecycle;

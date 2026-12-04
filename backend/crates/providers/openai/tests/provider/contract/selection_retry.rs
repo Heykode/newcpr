@@ -13,6 +13,91 @@ use tokio::net::TcpSocket;
 
 struct NoopExecutionStore;
 
+#[tokio::test]
+async fn none_effort_is_recomputed_after_core_rotates_the_selected_account() {
+    use super::reasoning_effort::{model_catalog, save_catalog};
+    let store = Arc::new(MemoryAccountStore::default());
+    let upstream = MockServer::start().await;
+    for (id, weight, levels) in [
+        ("acct_provider_contract", 100, &["low"][..]),
+        ("acct_subagent_b", 1, &["low", "none"][..]),
+    ] {
+        create_account(&store, id).await;
+        store.set_scheduling(id, None, AccountWeight::new(weight).unwrap());
+        save_catalog(&store, id, model_catalog(levels)).await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(|request: &wiremock::Request| {
+            if request.headers["chatgpt-account-id"] == "chatgpt-acct_provider_contract" {
+                ResponseTemplate::new(429).set_body_json(json!({"error":{
+                    "type":"rate_limit_error","message":"fixture rate limit"
+                }}))
+            } else {
+                ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream")
+            }
+        })
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    let (provider, _, catalog) = provider_services_with_profile(
+        &store,
+        Arc::default(),
+        upstream.uri(),
+        Arc::default(),
+        0,
+        wire_profile(),
+    );
+    catalog.restore().await.unwrap();
+    let providers = ProviderRegistry::new([
+        Arc::new(provider) as Arc<dyn gateway_core::engine::provider::Provider>
+    ])
+    .unwrap();
+    let coordinator =
+        AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("openai", json!({
+            "model":"gpt-5.4","reasoning":{"effort":"none"},
+            "input":[{"type":"configuration_update","reasoning":{"effort":"none"}},{"role":"user","content":"hello"}]
+        }).as_object().unwrap().clone()).unwrap()
+        .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+    ));
+    let plan = execution_plan_with_settings(
+        &operation,
+        gateway_core::routing::RequestTuning {
+            max_account_switches: 1,
+            ..Default::default()
+        },
+    );
+    let mut session = coordinator
+        .start(
+            execution_request("req_effort_rotation", &operation, Duration::from_secs(15)),
+            operation,
+            plan,
+            None,
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    session.collect_uncommitted().await.unwrap();
+    let requests = upstream.received_requests().await.unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "no request-time catalog fetch or extra retries"
+    );
+    for (request, account, effort) in [
+        (&requests[0], "chatgpt-acct_provider_contract", "low"),
+        (&requests[1], "chatgpt-acct_subagent_b", "none"),
+    ] {
+        assert_eq!(request.headers["chatgpt-account-id"], account);
+        let sent = captured_request_body(request);
+        assert_eq!(sent["reasoning"]["effort"], effort);
+        assert_eq!(sent["input"][0]["reasoning"]["effort"], effort);
+    }
+}
+
 #[async_trait]
 impl ExecutionStore for NoopExecutionStore {
     async fn create_model_request(&self, _: NewModelRequest) -> Result<(), StoreError> {

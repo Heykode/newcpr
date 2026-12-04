@@ -68,8 +68,18 @@ wire payload; synthetic success is not proof of a particular production 500 caus
 
 ## Native Effort Alias And Invalid Encrypted History
 
+- Native OAuth Generate normalizes explicit string `none` to `low` only when the
+  selected account/revision/plan and actual upstream model's cached catalog contains
+  `low` but not `none` (official `8d4b0496e20c249b312ba61ef7b311d28c5619bb`).
+  Apply to the top level and input `configuration_update` entries, preserving other
+  fields and unknown item types. Missing/mismatched catalog leaves values intact.
+  Read the snapshot at most once, lazily upon explicit `none`; never fetch a catalog
+  during the request. Responses HTTP/WS and Chat conversion share the final selected
+  OAuth path. A new account attempt re-evaluates its own catalog from original input.
+  Account-free observation/pre-encoding must not apply this rule.
 - Native OAuth Generate maps trimmed `minimal` to `none` after selected-account
-  scoping, for HTTP and WS alike. This is an explicitly approved alias, not a
+  scoping and after the explicit-none rule, for HTTP and WS alike; do not chain this
+  alias into `low`. This is an explicitly approved alias, not a
   capability promise for all models. Preserve missing/other efforts, summaries,
   immutable ingress and account selection inputs.
   Persist requested/effective efforts through existing requestSummary fields.

@@ -1107,6 +1107,11 @@ impl Provider for CodexProvider {
                     &mut upstream_request,
                     context.request_id().as_str(),
                 );
+                // Evaluate explicit none before the local minimal -> none alias.
+                crate::compat::normalize_none_effort(upstream_request.body_mut(), || {
+                    self.catalog
+                        .should_replace_none_with_low(lease.account(), upstream_model)
+                });
                 crate::compat::normalize_minimal_effort(&mut upstream_request);
                 crate::transport::request::apply_request_country(
                     upstream_request.body_mut(),

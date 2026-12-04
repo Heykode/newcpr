@@ -632,6 +632,20 @@ impl CodexCredentialCatalogService {
         })
     }
 
+    pub(crate) fn should_replace_none_with_low(
+        &self,
+        account: &ProviderAccount,
+        model: &UpstreamModelId,
+    ) -> bool {
+        self.cached().ok().flatten().is_some_and(|snapshot| {
+            snapshot.account_model(account, model).is_some_and(|entry| {
+                let levels = entry.capabilities().reasoning_efforts();
+                levels.iter().any(|level| level == "low")
+                    && !levels.iter().any(|level| level == "none")
+            })
+        })
+    }
+
     pub async fn refresh_account_catalog(
         &self,
         account_id: &ProviderAccountId,
