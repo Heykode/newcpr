@@ -204,6 +204,7 @@ onBeforeUnmount(() => {
   releaseScrollLock()
   restorePreviousFocus()
 })
+defineExpose({ focus: () => panel.value?.focus() })
 </script>
 
 <template>

@@ -230,6 +230,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   let connectionTestController: AbortController | undefined
   let connectionTestGeneration = 0
   let connectionTestModelRequest = 0
+  let connectionTestModelController: AbortController | undefined
 
   const connectionTestStatusView = computed(() => {
     if (connectionTestStatus.value === 'running') {
@@ -451,10 +452,12 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     if (!account?.id)
       return
     const request = ++connectionTestModelRequest
+    connectionTestModelController?.abort()
+    connectionTestModelController = new AbortController()
     loadingConnectionTestModels.value = true
     connectionTestError.value = ''
     try {
-      const result = await getAccountModels({ accountId: account.id }, { silent: true })
+      const result = await getAccountModels({ accountId: account.id }, { silent: true, signal: connectionTestModelController.signal })
       if (request !== connectionTestModelRequest)
         return
       applyConnectionTestModels(result.models, account)
@@ -494,10 +497,12 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
     if (!account?.id || refreshingConnectionTestModels.value)
       return
     const request = ++connectionTestModelRequest
+    connectionTestModelController?.abort()
+    connectionTestModelController = new AbortController()
     refreshingConnectionTestModels.value = true
     connectionTestError.value = ''
     try {
-      const result = await refreshAccountModels({ accountId: account.id }, { silent: true })
+      const result = await refreshAccountModels({ accountId: account.id, provider: account.provider }, { silent: true, signal: connectionTestModelController.signal })
       if (request !== connectionTestModelRequest)
         return
       applyConnectionTestModels(result.models, account, true)
@@ -599,12 +604,14 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
   watch(showConnectionTestModal, (open) => {
     if (!open) {
       connectionTestModelRequest += 1
+      connectionTestModelController?.abort()
       abortConnectionTest()
     }
   }, { flush: 'sync' })
 
   onBeforeUnmount(() => {
     connectionTestModelRequest += 1
+    connectionTestModelController?.abort()
     abortConnectionTest()
   })
 

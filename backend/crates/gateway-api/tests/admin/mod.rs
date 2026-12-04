@@ -1142,6 +1142,7 @@ impl AccountStore for UnusedStore {
         Ok(AccountPage {
             config_revision: Revision::new(1).expect("revision"),
             items: vec![AccountPageItem {
+                model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
                 account: account.account,
                 projection: account.projection,
@@ -1173,6 +1174,7 @@ impl AccountStore for UnusedStore {
             .ok_or_else(|| unavailable("account"))?;
         Ok(
             (account.account.id == account_id).then_some(AccountPageItem {
+                model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
                 account: account.account,
                 projection: account.projection,
@@ -1372,6 +1374,7 @@ impl AccountStore for UnusedStore {
 impl AccountRuntimeStore for UnusedStore {
     async fn active_rate_limits(&self) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             error_protections: Default::default(),
             rate_limited_until: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),
@@ -1380,6 +1383,7 @@ impl AccountRuntimeStore for UnusedStore {
 
     async fn account_runtime(&self, _: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             error_protections: Default::default(),
             rate_limited_until: BTreeMap::new(),
             in_flight: Some(BTreeMap::new()),

@@ -87,6 +87,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
     };
     *fixture.account.lock().unwrap() = Some(
         gateway_admin::model::provider_credentials::AccountDirectoryItem {
+            model_cooldowns: Default::default(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
                 quota_settings_supported: true,

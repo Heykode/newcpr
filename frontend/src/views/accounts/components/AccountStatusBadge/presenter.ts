@@ -1,6 +1,7 @@
 import type { Component } from 'vue'
 import type { Account, AccountErrorReason, AccountStatus } from '@/api'
 import { AlertTriangle, CircleCheck, Gauge, Power, Timer } from '@lucide/vue'
+import { t } from '@/i18n'
 import { formatDateTime, parseTimestamp } from '@/utils/date'
 
 import { errorReasonLabels, quotaWindowLabel, statusLabels, statusTones } from '../../constants'
@@ -36,6 +37,7 @@ export interface AccountStatusPresentation {
   errorText: string | null
   nextRefreshDisplay: string | null
   rateLimitRecovery: string | null
+  modelRateLimits: { model: string, remaining: string, untilDisplay: string }[]
   triggerLabel: string
 }
 
@@ -142,6 +144,16 @@ const errorRecoveryHints: Record<AccountErrorReason, string> = {
 export function resolveAccountStatusPresentation(
   input: AccountStatusPresentationInput,
 ): AccountStatusPresentation {
+  const modelRateLimits = (input.quota?.modelRateLimits ?? []).map((limit) => {
+    const seconds = Math.max(0, Math.ceil((Date.parse(limit.until) - input.now) / 1000))
+    return {
+      model: limit.model,
+      remaining: seconds > 0
+        ? t('accounts.status.modelCooldownRemaining', { seconds })
+        : t('accounts.status.modelCooldownEnded'),
+      untilDisplay: limit.untilDisplay,
+    }
+  })
   if (input.errorProtection && input.status !== 'error') {
     const state = input.errorProtection
     const pending = state.requiresProbe && Date.parse(state.until) <= input.now
@@ -160,6 +172,7 @@ export function resolveAccountStatusPresentation(
       nextRefreshDisplay: null,
       rateLimitRecovery: pending ? '等待探测' : remainingTime(state.until, input.now),
       triggerLabel: label,
+      modelRateLimits,
     }
   }
   const nextRefreshTimestamp = input.nextRefreshAt === null
@@ -170,7 +183,9 @@ export function resolveAccountStatusPresentation(
     && nextRefreshTimestamp !== null
     && nextRefreshTimestamp > input.now
   const mode: AccountStatusDisplayMode = isBackoff && input.status !== 'quota_paused' ? 'refresh_backoff' : input.status
-  const definition = displayDefinitions[mode]
+  const definition = mode === 'rate_limited' && modelRateLimits.length && !input.rateLimitedUntil
+    ? { ...displayDefinitions.rate_limited, description: '' }
+    : displayDefinitions[mode]
   const paused = mode === 'quota_paused' ? input.quota?.pausedWindows.map(key => input.quota?.windows.find(window => window.key === key)).filter(window => window !== undefined) ?? [] : []
   const description = paused.length ? `已达到 ${paused.map(window => quotaWindowLabel(window)).join(' / ')} 使用上限。` : definition.description
   const nextRefreshDisplay = isBackoff ? formatDateTime(nextRefreshTimestamp) : null
@@ -184,9 +199,9 @@ export function resolveAccountStatusPresentation(
     && input.errorReason
     ? errorRecoveryHints[input.errorReason]
     : definition.recoveryHint
-  const hasDetail = mode === 'quota_paused' || input.status === 'error' || rateLimitRecovery !== null || isBackoff
+  const hasDetail = modelRateLimits.length > 0 || mode === 'quota_paused' || input.status === 'error' || rateLimitRecovery !== null || isBackoff
   const retry = nextRefreshDisplay ? ` 下次尝试：${nextRefreshDisplay}。` : ''
-  const triggerLabel = `${title}。${description}${retry} 点击或聚焦查看详情。`
+  const triggerLabel = `${title}。${description || modelRateLimits.map(limit => limit.model).join(' / ')}${retry} 点击或聚焦查看详情。`
 
   return {
     mode,
@@ -201,6 +216,7 @@ export function resolveAccountStatusPresentation(
     nextRefreshDisplay,
     rateLimitRecovery: mode === 'quota_paused' ? paused.map(window => `${quotaWindowLabel(window)}：${window.resetAtDisplay}`).join(' / ') || null : rateLimitRecovery,
     triggerLabel,
+    modelRateLimits,
   }
 }
 

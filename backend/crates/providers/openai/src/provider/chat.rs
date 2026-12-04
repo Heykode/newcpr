@@ -2,6 +2,7 @@
 use super::*;
 use gateway_core::engine::provider::NativeResponseTranslator;
 use gateway_protocol::chat_completions::{CHAT_PROTOCOL, ChatIdentity, responses};
+use std::collections::HashMap;
 
 pub(super) fn request_error() -> ProviderError {
     provider_error(
@@ -29,6 +30,7 @@ pub(super) fn prepare(
     ) {
         body.shift_remove("service_tier");
     }
+    let tool_names = crate::compat::normalize_translated_codex_tools(&mut body);
     let operation = Operation::Generate(generate.clone())
         .translate_protocol_wire(
             OPENAI_PROTOCOL,
@@ -64,6 +66,7 @@ pub(super) fn prepare(
             streaming,
             include_usage,
             complete: false,
+            tool_names,
         },
     ))
 }
@@ -73,11 +76,16 @@ pub(super) struct Translator {
     streaming: bool,
     include_usage: bool,
     complete: bool,
+    tool_names: HashMap<String, String>,
 }
-fn chunks(values: Vec<Value>) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
+fn chunks(
+    values: Vec<Value>,
+    names: &HashMap<String, String>,
+) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
     values
         .into_iter()
-        .map(|value| {
+        .map(|mut value| {
+            restore_tool_names(&mut value, names);
             ProtocolWireEvent::json(CHAT_PROTOCOL, None, value).map_err(|_| response_error())
         })
         .collect()
@@ -98,7 +106,7 @@ impl NativeResponseTranslator for Translator {
         }
         if let Some(raw) = event.raw_json_body() {
             let body = serde_json::from_slice(raw).map_err(|_| response_error())?;
-            let response = responses::project_response(&body, &self.identity)
+            let mut response = responses::project_response(&body, &self.identity)
                 .map_err(|e| response_error().with_source(e))?;
             self.complete = true;
             if self.streaming {
@@ -108,8 +116,10 @@ impl NativeResponseTranslator for Translator {
                         self.include_usage,
                     )
                     .map_err(|e| response_error().with_source(e))?,
+                    &self.tool_names,
                 );
             }
+            restore_tool_names(&mut response, &self.tool_names);
             return ProtocolWireEvent::raw_json(
                 CHAT_PROTOCOL,
                 serde_json::to_vec(&response)
@@ -126,6 +136,7 @@ impl NativeResponseTranslator for Translator {
             self.encoder
                 .push_event(event.event_type(), event.data())
                 .map_err(|e| response_error().with_source(e))?,
+            &self.tool_names,
         )
     }
     fn finish(&mut self) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
@@ -136,6 +147,36 @@ impl NativeResponseTranslator for Translator {
             self.encoder
                 .finish()
                 .map_err(|e| response_error().with_source(e))?,
+            &self.tool_names,
         )
+    }
+}
+
+fn restore_tool_names(response: &mut Value, names: &HashMap<String, String>) {
+    if names.is_empty() {
+        return;
+    }
+    let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for choice in choices {
+        for field in ["message", "delta"] {
+            let Some(calls) = choice
+                .get_mut(field)
+                .and_then(|message| message.get_mut("tool_calls"))
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for call in calls {
+                for kind in ["function", "custom"] {
+                    if let Some(name) = call.get_mut(kind).and_then(|tool| tool.get_mut("name"))
+                        && let Some(original) = name.as_str().and_then(|name| names.get(name))
+                    {
+                        *name = original.clone().into();
+                    }
+                }
+            }
+        }
     }
 }

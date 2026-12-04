@@ -172,7 +172,7 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 
 ### Chat 兼容边界
 
-采用官方 v3.61.1-rc.3 固定目标 `99c5864914f7ead1303cc0f0726081f0ef05bc0c`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
+采用官方 v3.61.1-rc.4 固定目标 `21cf139c968cd8a1600b51bde90692bf4ea0af03`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
@@ -181,6 +181,12 @@ HTTP 提交前保留可下发的上游状态、正文和头；转换/无效响�
 API 的旧 Chat→Responses 转换及旧拒绝字段清单已退役。原生 Responses 的独立恢复规则保持。具体接入与验证见 `docs/chat-official-parity.md`。
 
 Chat 中 system/developer/assistant 的缺省、null、空字符串正文及空工具调用列表按空占位处理；空数组仍保留有效工具调用和拒绝历史。全部为空占位时返回 400。文本块显式 `text:null` 作为空字符串，缺少 text 或其他非字符串仍拒绝；保留空白及缓存断点。函数 `parameters:null` 按省略处理。可选映射值为 null 不覆盖已有目标字段。`stop` 在 GenAI 映射为 `stopSequences`，Responses 继续忽略。
+
+Chat 工具结果允许省略 `tool_call_id`，但此时必须提供有效工具名称；支持 `namespace` 与独立结果。
+自定义 grammar 格式展开到目标支持的结构。Codex OAuth 出站将不合法或冲突的工具名映射为合法别名，
+超长历史 call ID 成对缩短，JSON/SSE 返回时恢复客户端工具名称；不改变客户端原始正文。
+`web_search_preview`、`web_search_preview_2025_03_11` 在顶层、历史工具声明和 allowed-tools 选择中归一为
+`web_search`，未知未来别名保留。此规则不承诺模型实际支持相应工具。
 
 ### 显式上下文压缩
 
@@ -396,6 +402,19 @@ HTTP 与 WS 新请求在明确未发送的瞬时建连失败下共享最多 4 �
 `observedAtDisplay` 按部署时区格式化；Provider 未提供观察时间时分别返回 `null` 和 `—`。
 `models` 只表示上游目录返回了这些模型 ID，不表示所有端点均已验证可用。
 连接测试仅验证所选模型在 Provider 测试路径上的请求；目录观察时间不改变路由或账号能力判断。
+
+OpenAI 后台目录发现保留 15 秒总预算；失败按账号、凭据版本和套餐独立退避，从 1 分钟倍增至最多 1 小时。
+手动刷新及到期重试的凭据读取限 15 秒，网络响应头和正文分别按 30 秒无进展判断超时，持续收到正文可超过 30 秒。
+前端手动刷新不额外设置总超时，关闭相关组件或更换目标会取消请求；其他平台保留原来的前端时限。
+
+账号列表、详情和额度响应的 `quota.modelRateLimits` 返回当前凭据版本仍有效的模型限流：
+`[{ model, until, untilDisplay }]`。只有部分模型受限时，目录可显示 `rate_limited`，但整账号的
+`rateLimitedUntil` 不因此伪造；其他模型仍按自身资格选择。到期后界面重新读取状态、筛选和统计。
+
+原生 Codex 的 `turn_rate_limit_exceeded` 只记录当前账号、凭据版本、上游模型的冷却，优先使用
+Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当前已发送失败不因记录冷却而透明重放。
+后续选号因模型限流无可用账号时提供重试提示；HTTP 的 Retry-After 向上取整为秒，WS 同时保留可用的错误头。
+严格绑定、固定账号及根/子线程归属继续生效，不能为回避冷却跨越账号授权范围。
 
 账号列表支持以下稳定值：
 
@@ -1151,7 +1170,7 @@ AGY 生成、计数、目录及额度共用结构化错误分类，保留状态�
 AGY 画像启动恢复有效制品缓存，每小时核对已使用平台的发布包版本与 CL，CLI 同时验证 SHA-512。版本和 CL 核验后一起生效，失败保留当前画像；无可用证据时使用内置版本并省略 CL。固定版本只使用与同一制品匹配的 CL。顶层 hasFingerprintSet/has_fingerprint_set 不向 OAuth 生成请求发送，工具参数中的同名字段保留。
 
 AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。原生 GenAI 生成和计数仍前置画像系统提示词；普通 Chat 转换只发送调用方系统指令及其改写结果，独立搜索保留专用提示词。客户端全局/项目规则、工具说明和元数据继续保留。
-Claude 原生生成仅在相邻 model/user 轮次的工具名各自唯一时补齐缺失 ID；一侧有 ID 则沿用，两侧均无 ID 则生成稳定且避碰撞的配对。歧义、冲突和畸形不猜测配对；Gemini、Chat、独立搜索和计数不进入补齐。
+Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同名调用和结果各一个时可沿用一侧已有 ID；同名并行调用与结果数量相等且全部缺 ID 时，按同名出现顺序生成稳定且避碰撞的配对。数量不等、同名并行混有 ID、冲突和畸形不猜测配对；保留参数、结果、签名与未知字段的原始 JSON 字节。Gemini、Chat、独立搜索和计数不进入补齐。
 生成请求根据已知原生封套识别 Claude/Gemini 签名来源，只清理已识别的异家族思考历史；同家族、未知格式和计数保持原样。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用 `skip_thought_signature_validator`。原生响应签名不改写；格式识别不证明签名真伪或跨账号可用，未知旧历史仍可能需要客户端新建会话。
 原生 GenAI SSE 不插入网关心跳，首帧前失败保留 HTTP 错误。搜索按目标原生工具和目录权限执行，不再提供旧 Responses web_search 独立转换入口。
 账号页展示 Google AI 点数及自动使用开关；默认不开启。套餐显示优先 Google 订阅描述，原始套餐 ID 继续用于策略；新用量/错误历史保存当时显示名，旧记录静态回退。
@@ -1250,6 +1269,12 @@ Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号
 Codex Responses 最终 HTTP/WS 请求按官方移除 `max_tokens`、`max_output_tokens`、
 `max_completion_tokens`，不再把这些值当输出上限传给上游；`temperature` 和 `prompt_cache_retention`
 继续移除。此规则不扩展到 xAI、Compact、Images 等其他入口。
+
+Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓存目录包含 `low` 且不包含
+`none`，则将顶层及 `input` 中 `configuration_update` 的显式 `reasoning.effort="none"`
+改为 `low`。缺目录、模型不匹配、目录含 `none` 或不含 `low` 时保留原值；不增加请求时
+目录查询。HTTP、WebSocket 及 Chat 转 Responses 共用此规则，换号重新按当次账号判断。
+本地既有 `minimal → none` 别名在该步骤之后执行，不继续改成 `low`，原入站正文和选号输入保持不变。
 
 两个 `minCodex*Version` 字段为 `string | null`，只设置最低版本，不存在最大版本字段。
 

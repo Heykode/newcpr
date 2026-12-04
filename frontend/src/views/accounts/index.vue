@@ -291,7 +291,7 @@ const {
   weight: batchWeight,
   modelAccess: batchModelAccess,
   updateModelAccess: batchUpdateModelAccess,
-  catalogAccountId: batchCatalogAccountId,
+  catalogAccount: batchCatalogAccount,
   provider: batchProvider,
   proxyMode: batchProxyMode,
   proxyId: batchProxyId,
@@ -398,7 +398,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
 </script>
 
 <template>
-  <div class="flex min-h-0 w-full flex-col xl:min-h-[calc(100dvh-7rem)] xl:flex-none!">
+  <div class="flex min-h-0 w-full flex-col xl:h-page xl:flex-none!">
     <p v-if="reloginActionError" role="alert" class="shrink-0 text-cp-sm text-cp-error">
       {{ reloginActionError }}
     </p>
@@ -811,7 +811,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:update-groups="batchUpdateGroups"
       v-model:update-proxy="batchUpdateProxy"
       v-model:egress-mode="batchEgressMode"
-      :catalog-account-id="batchCatalogAccountId"
+      :catalog-account="batchCatalogAccount"
       :provider="batchProvider"
       :has-updates="batchHasUpdates"
       :request-proxy-available="batchRequestProxyAvailable"

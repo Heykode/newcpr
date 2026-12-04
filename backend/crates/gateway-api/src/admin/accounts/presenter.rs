@@ -78,6 +78,7 @@ pub(super) fn account_view(
     timezone: DeploymentTimeZone,
 ) -> AccountView {
     let AccountDirectoryItem {
+        model_cooldowns,
         platform_icon,
         capabilities,
         error_protection,
@@ -109,6 +110,20 @@ pub(super) fn account_view(
         account_quota_view(quota, rate_limited_until, now, timezone);
     quota.overdraft =
         codex_quota_overdraft.map(|state| codex_quota_overdraft_view(state, timezone));
+    quota.model_rate_limits = model_cooldowns
+        .into_iter()
+        .map(|cooldown| {
+            let until: DateTime<Utc> = cooldown.until().into();
+            AccountModelRateLimitView {
+                model: cooldown.scope().value().to_owned(),
+                until: timezone.local(until).to_rfc3339(),
+                until_display: timezone
+                    .local(until)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string(),
+            }
+        })
+        .collect();
     AccountView {
         platform_icon,
         capabilities: AccountCapabilitiesView::for_account(capabilities, &account),
@@ -371,6 +386,7 @@ pub(super) fn account_quota_view(
     let rate_limited_until = rate_limited_until.map(|until| timezone_datetime(&until, timezone));
     (
         AccountQuotaView {
+            model_rate_limits: Vec::new(),
             paused_windows: quota.paused_windows,
             refreshed_at_display,
             refreshed_at_relative: quota

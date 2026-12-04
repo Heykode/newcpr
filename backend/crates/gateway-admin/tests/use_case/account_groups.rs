@@ -526,6 +526,7 @@ impl AccountRuntimeStore for FakeRuntimeStore {
             return Err(unused());
         }
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns: BTreeMap::new(),
             error_protections: Default::default(),
             rate_limited_until: BTreeMap::from([(
                 "acct_limited".to_owned(),

@@ -55,6 +55,11 @@ const UPDATE_BUSY_PHASES = new Set<SystemUpdatePhase['kind']>([
   'restarting',
 ])
 
+export interface NativeRestartPlan {
+  targetVersion: string
+  instanceId: string
+}
+
 export const useSystemUpdateStore = defineStore('system-update', () => {
   const version = shallowRef<Awaited<ReturnType<typeof getSystemVersion>> | null>(null)
   const updateInfo = shallowRef<Awaited<ReturnType<typeof getSystemUpdateDetail>> | null>(null)
@@ -107,6 +112,9 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   const needRestart = computed(() => Boolean(updateStatus.value?.needRestart))
+  const pendingVersion = computed(() => needRestart.value
+    ? normalizeSystemVersion(updateStatus.value?.currentVersion)
+    : '')
   const canRestart = computed(() => version.value?.restartSupported === true
     && statusAvailable.value && !UPDATE_BUSY_PHASES.has(phaseKind.value))
   const selectedChannel = computed(() => policy.value?.channel ?? 'stable')
@@ -446,6 +454,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
         updateStreamError.value = t('systemUpdate.status.confirmingStart')
         return null
       }
+      if (error instanceof ApiError && error.status === 409)
+        updateInfo.value = null
       updateError.value = errorMessage(error)
       setPhase({ kind: 'failed' })
       disconnectUpdateEvents()
@@ -489,7 +499,20 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     setPhase({ kind: 'failed' })
   }
 
-  async function restartNow() {
+  async function prepareRestart(signal?: AbortSignal): Promise<NativeRestartPlan> {
+    const [running, status] = await Promise.all([
+      getSystemVersion({ silent: true, signal }),
+      getSystemUpdateStatus({ silent: true, signal }),
+    ])
+    if (!running.restartSupported || status.operation.status === 'running')
+      throw new Error(t('systemUpdate.restart.unsupported'))
+    const targetVersion = normalizeSystemVersion(status.needRestart ? status.currentVersion : running.version)
+    if (!targetVersion)
+      throw new Error(t('systemUpdate.errors.activationTargetMissing'))
+    return { targetVersion, instanceId: running.instanceId }
+  }
+
+  async function restartNow(plan?: NativeRestartPlan) {
     if (!canRestart.value)
       return
 
@@ -501,10 +524,10 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
 
     try {
       // 先确认运行实例，避免将外部重启误判为本次完成。
-      const runningVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
-      const expectedVersion = normalizeSystemVersion(needRestart.value ? updateStatus.value?.currentVersion : runningVersion.version)
-      if (!expectedVersion)
-        throw new Error(t('systemUpdate.errors.activationTargetMissing'))
+      const currentPlan = await prepareRestart()
+      if (plan && (plan.targetVersion !== currentPlan.targetVersion || plan.instanceId !== currentPlan.instanceId))
+        throw new Error('重启目标已变化，请重新确认')
+      const expectedVersion = currentPlan.targetVersion
       try {
         await restartSystem({ silent: true })
       }
@@ -513,7 +536,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
         if (!(error instanceof ApiError) || error.status > 0)
           throw error
       }
-      await waitForServiceAndReload(expectedVersion, runningVersion.instanceId)
+      await waitForServiceAndReload(expectedVersion, currentPlan.instanceId)
     }
     catch (error: unknown) {
       setPhase({ kind: 'failed' })
@@ -537,6 +560,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     updateError,
     lastFailedOperation,
     needRestart,
+    pendingVersion,
     updateLogs,
     updateStreaming,
     updateStreamError,
@@ -550,6 +574,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     changeChannel,
     updateNow,
     restartNow,
+    prepareRestart,
     connectUpdateEvents,
     disconnectUpdateEvents,
     clearUpdateLogs,

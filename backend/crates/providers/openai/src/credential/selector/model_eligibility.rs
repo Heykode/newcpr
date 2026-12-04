@@ -5,14 +5,15 @@ use gateway_core::account::ResponsesUpstream;
 use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
 use gateway_core::routing::UpstreamModelId;
 
-const MODEL_UNSUPPORTED_COOLDOWN: Duration = Duration::from_secs(30 * 60);
-
 impl CodexCredentialSelector {
     pub(super) async fn scheduling_cooldowns(
         &self,
         accounts: &[ProviderAccount],
         request: &CredentialSelectionInput<'_>,
-    ) -> HashMap<ProviderAccountId, SystemTime> {
+    ) -> (
+        HashMap<ProviderAccountId, SystemTime>,
+        std::collections::BTreeSet<ProviderAccountId>,
+    ) {
         let ids = accounts
             .iter()
             .map(|account| account.id().clone())
@@ -46,6 +47,8 @@ impl CodexCredentialSelector {
         );
         let now = SystemTime::now();
         let mut limits = HashMap::with_capacity(accounts.len());
+        let mut protected_accounts = std::collections::BTreeSet::new();
+        let mut model_rate_limited = std::collections::BTreeSet::new();
         for ((id, cooldown), protection) in ids.iter().zip(cooldowns).zip(protections) {
             let until = cooldown
                 .ok()
@@ -56,6 +59,9 @@ impl CodexCredentialSelector {
                 .ok()
                 .flatten()
                 .map(|value| value.scheduling_until(now));
+            if protected.is_some() {
+                protected_accounts.insert(id.clone());
+            }
             if let Some(until) = until.max(protected) {
                 limits.insert(id.clone(), until);
             }
@@ -64,13 +70,18 @@ impl CodexCredentialSelector {
             if let Some(cooldown) = cooldown.ok().flatten().filter(|value| {
                 value.credential_revision() == account.revision() && value.until() > now
             }) {
+                if cooldown.rate_limited_until() == Some(cooldown.until())
+                    && !protected_accounts.contains(account.id())
+                {
+                    model_rate_limited.insert(account.id().clone());
+                }
                 limits
                     .entry(account.id().clone())
                     .and_modify(|until| *until = (*until).max(cooldown.until()))
                     .or_insert(cooldown.until());
             }
         }
-        limits
+        (limits, model_rate_limited)
     }
 
     fn native_model<'a>(
@@ -117,20 +128,11 @@ impl CodexCredentialSelector {
         }
     }
 
-    pub(crate) async fn record_model_unsupported(
+    pub(crate) async fn record_model_cooldown(
         &self,
-        account: &ProviderAccount,
-        model: &UpstreamModelId,
+        cooldown: ProviderScopedCooldown,
     ) -> Result<(), ProviderStoreError> {
-        let now = SystemTime::now();
-        self.cooldowns
-            .put_scoped_if_later(ProviderScopedCooldown::new(
-                account.id().clone(),
-                account.revision(),
-                ProviderCooldownScope::upstream_model(model.clone()),
-                now.checked_add(MODEL_UNSUPPORTED_COOLDOWN).unwrap_or(now),
-            ))
-            .await?;
+        self.cooldowns.put_scoped_if_later(cooldown).await?;
         Ok(())
     }
 }

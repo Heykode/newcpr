@@ -294,7 +294,7 @@ onMounted(() => void query.execute())
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col overflow-hidden">
+  <div class="flex h-page min-h-min! w-full flex-none! flex-col">
     <BasePageHeader
       class="h-17"
       :title="t('navigation.proxies')"

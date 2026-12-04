@@ -34,6 +34,10 @@ egress, affinity, Guardian, concurrency or request-spacing facts.
 - A passed state overrides only QuotaExhausted local availability. All other scheduling
   filters and ranking remain authoritative. Failed/inconclusive states create no second
   long cooldown and keep the original quota state.
+- Admin row/detail projections, status filtering and summary counts apply the same
+  passed-state override. Credential/disabled barriers, account/model cooldowns and
+  quota pauses still retain their priority. The override only derives the directory
+  status; it never changes persisted quota facts, percentages or request eligibility.
 - A new explicit QuotaExhausted / UsageLimitExhausted fact atomically reclaims any
   passed/recovered state to pending before the account can be selected again. A cycle key
   is an opaque exhausted-interval identifier, not a quota observation timestamp or reset

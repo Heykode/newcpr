@@ -1556,6 +1556,11 @@ impl GatewayError {
             None => gateway,
         };
         let mut gateway = gateway;
+        if gateway.kind() == GatewayErrorKind::AccountCapacityUnavailable
+            && let Some(delay) = error.retry_after()
+        {
+            gateway = gateway.with_retry_after(delay);
+        }
         if gateway.kind() == GatewayErrorKind::InvalidRequest
             && let Some(details) = error
                 .failure_observation

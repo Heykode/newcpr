@@ -43,7 +43,7 @@ function mountTest(storage, options = {}) {
     },
     '@/api': {
       getAccountModels: options.getAccountModels ?? (async () => ({ models: [{ id: 'test-model', label: 'Test Model' }] })),
-      refreshAccountModels: async () => ({ models: [{ id: 'test-model' }] }),
+      refreshAccountModels: options.refreshAccountModels ?? (async () => ({ models: [{ id: 'test-model' }] })),
     },
     '@/api/modules/account-connection-test': {
       streamAccountConnectionTest: (payload, signal, onMessage) => new Promise((resolve) => {
@@ -405,5 +405,37 @@ test('completion allows immediate same-account retest without accepting old even
     query.stop()
     for (const resolve of completions)
       resolve()
+  }
+})
+
+test('connection model refresh uses the selected platform and aborts on replacement, close and disposal', async () => {
+  const pending = []
+  const hold = (params, options) => new Promise((resolve) => {
+    pending.push({ params, signal: options.signal, resolve })
+  })
+  const query = mountTest(new Map(), { getAccountModels: hold, refreshAccountModels: hold })
+  try {
+    query.state.openConnectionTest({ id: 'account-a', provider: 'openai' })
+    assert.equal(pending[0].signal.aborted, false)
+    query.state.openConnectionTest({ id: 'account-b', provider: 'antigravity' })
+    assert.equal(pending[0].signal.aborted, true)
+    pending[1].resolve({ models: [{ id: 'model-b' }] })
+    await new Promise(resolve => setImmediate(resolve))
+    const refreshed = query.state.handleRefreshConnectionTestModels()
+    assert.equal(pending[2].params.accountId, 'account-b')
+    assert.equal(pending[2].params.provider, 'antigravity')
+    query.state.showConnectionTestModal.value = false
+    assert.equal(pending[2].signal.aborted, true)
+    pending[2].resolve({ models: [{ id: 'stale-model' }] })
+    await refreshed
+    assert.equal(query.state.connectionTestSelectedModel.value, 'model-b')
+    query.state.openConnectionTest({ id: 'account-a', provider: 'openai' })
+    query.stop()
+    assert.equal(pending[3].signal.aborted, true)
+  }
+  finally {
+    query.stop()
+    for (const request of pending)
+      request.resolve({ models: [] })
   }
 })

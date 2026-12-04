@@ -141,6 +141,20 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
         &self,
         account_ids: &[String],
     ) -> AdminStoreResult<AccountRuntimeSnapshot> {
+        let mut model_cooldowns = BTreeMap::new();
+        for batch in account_ids.chunks(super::ACCOUNT_STATE_READ_CONCURRENCY) {
+            for (account, models) in join_all(batch.iter().map(|account| async move {
+                (account, self.cooldowns.read_model_cooldowns(account).await)
+            }))
+            .await
+            {
+                let models = models
+                    .map_err(|error| crate::admin_store_error("account model cooldown", error))?;
+                if !models.is_empty() {
+                    model_cooldowns.insert(account.clone(), models);
+                }
+            }
+        }
         let mut rate_limited_until = BTreeMap::new();
         for ids in account_ids.chunks(super::ACCOUNT_STATE_READ_CONCURRENCY) {
             let reads = ids.iter().map(|account_id| async move {
@@ -187,6 +201,7 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
             }
         }
         Ok(AccountRuntimeSnapshot {
+            model_cooldowns,
             error_protections,
             rate_limited_until,
             in_flight,

@@ -2330,7 +2330,7 @@ fn map_catalog_error(error: CodexCredentialCatalogError) -> ProviderAdminError {
                 .with_public_message("OpenAI 模型查询的客户端画像不可用，请检查全局客户端配置")
                 .with_source(source);
         }
-        Error::Cache => (Kind::Unavailable, "OpenAI 模型目录缓存暂不可用"),
+        Error::Cache | Error::Store(_) => (Kind::Unavailable, "OpenAI 模型目录存储暂不可用"),
         Error::Upstream { status, .. } => {
             let message = match status {
                 Some(401 | 403) => {

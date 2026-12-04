@@ -328,6 +328,7 @@ async fn upstream_model_rejection_cools_only_that_model_across_requests_and_tran
             .err()
             .expect("model cooldown must survive the first request");
         assert_eq!(blocked.kind(), ProviderErrorKind::NoEligibleAccount);
+        assert!(blocked.retry_after().is_none());
         assert!(cooldowns.cooldowns.lock().unwrap().is_empty());
         server.reset().await;
         Mock::given(method("POST"))
@@ -821,7 +822,7 @@ async fn failed_native_catalog_leaves_unknown_models_for_upstream_validation() {
             Arc::default(),
             NonZeroU32::MIN,
         );
-        assert!(catalog.refresh_catalogs().await.is_err());
+        catalog.refresh_catalogs().await.unwrap();
         assert!(provider.query_model_capabilities().await.is_err());
         let mut stream = provider
             .execute(
@@ -1080,7 +1081,7 @@ async fn expired_native_catalog_keeps_exclusions_until_a_successful_refresh() {
             NonZeroU32::MIN,
         );
         catalog.restore().await.unwrap();
-        // A failed periodic refresh returns the last successful snapshot.
+        // A failed periodic refresh preserves the last successful snapshot.
         catalog.refresh_catalogs().await.unwrap();
         provider.query_model_capabilities().await.unwrap();
         let execute = || {
@@ -1104,6 +1105,9 @@ async fn expired_native_catalog_keeps_exclusions_until_a_successful_refresh() {
             .expect(1)
             .mount(&server)
             .await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_mins(1)).await;
+        tokio::time::resume();
         catalog.refresh_catalogs().await.unwrap();
         let mut stream = execute().await.unwrap();
         assert_eq!(
@@ -1114,5 +1118,122 @@ async fn expired_native_catalog_keeps_exclusions_until_a_successful_refresh() {
             event.unwrap();
         }
         server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn turn_rate_limit_is_model_scoped_across_http_sse_and_websocket() {
+    use gateway_core::provider_ports::{ProviderCooldownPort as _, ProviderCooldownScope};
+    for transport in ["http", "sse", "websocket"] {
+        for retry_seconds in [None, Some(7)] {
+            let store = Arc::new(MemoryAccountStore::default());
+            create_account(&store, "acct_scope_old").await;
+            let account = store.account("acct_scope_old").unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let leases = Arc::new(TestLeaseCoordinator::default());
+            let (provider, _, cooldowns) = super::scheduling::waiting_provider_with_catalog(
+                &store,
+                leases,
+                format!("http://{}", listener.local_addr().unwrap()),
+                Arc::default(),
+                Arc::default(),
+                NonZeroU32::MIN,
+            );
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut error = json!({"code":"turn_rate_limit_exceeded","type":"rate_limit_error","message":"Retry this turn later."});
+                if transport != "http"
+                    && let Some(seconds) = retry_seconds
+                {
+                    error["headers"] = json!({"retry-after": seconds.to_string()});
+                }
+                if transport == "websocket" {
+                    let mut socket = accept_codex_test_websocket(socket).await;
+                    socket.next().await.unwrap().unwrap();
+                    socket.send(Message::Text(json!({"type":"response.failed","response":{"id":"resp_model_limit","error":error}}).to_string().into())).await.unwrap();
+                } else {
+                    read_http_request(&mut socket).await;
+                    let (status, content_type, body) = if transport == "sse" {
+                        (
+                            "200 OK",
+                            "text/event-stream",
+                            format!(
+                                "event: response.failed\ndata: {}\n\n",
+                                json!({"type":"response.failed","response":{"id":"resp_model_limit","error":error}})
+                            ),
+                        )
+                    } else {
+                        (
+                            "429 Too Many Requests",
+                            "application/json",
+                            json!({"error":error}).to_string(),
+                        )
+                    };
+                    let retry = retry_seconds
+                        .filter(|_| transport == "http")
+                        .map_or(String::new(), |seconds| {
+                            format!("Retry-After: {seconds}\r\n")
+                        });
+                    socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{retry}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                }
+                // A terminal turn rejection cannot transparently replay to a second connection.
+                assert!(
+                    timeout(Duration::from_millis(100), listener.accept())
+                        .await
+                        .is_err()
+                );
+            });
+            let mut stream = provider
+                .execute(
+                    planned_request_with_model(
+                        "openai",
+                        operation("gpt-6-astra", transport == "websocket"),
+                        "gpt-6-astra",
+                    ),
+                    attempt(false),
+                )
+                .await
+                .unwrap();
+            let error = timeout(Duration::from_secs(3), async {
+                while let Some(event) = stream.next().await {
+                    if let Err(error) = event {
+                        return error;
+                    }
+                }
+                panic!("expected turn limit");
+            })
+            .await
+            .unwrap();
+            assert_eq!(error.kind(), ProviderErrorKind::RateLimited, "{transport}");
+            assert!(!error.replay_is_safe());
+            assert!(error.retry_is_prohibited());
+            assert!(error.pre_delivery_retry().is_none());
+            assert!(cooldowns.read(account.id()).await.unwrap().is_none());
+            let scope =
+                ProviderCooldownScope::upstream_model(UpstreamModelId::new("gpt-6-astra").unwrap());
+            let cooldown = cooldowns
+                .read_scoped(account.id(), &scope)
+                .await
+                .unwrap()
+                .expect("model cooldown");
+            assert_eq!(cooldown.credential_revision(), account.revision());
+            assert_eq!(cooldown.rate_limited_until(), Some(cooldown.until()));
+            let remaining = cooldown.until().duration_since(SystemTime::now()).unwrap();
+            let expected = Duration::from_secs(retry_seconds.unwrap_or(60));
+            assert!(remaining <= expected && remaining > expected - Duration::from_secs(3));
+            assert!(
+                cooldowns
+                    .read_scoped(
+                        account.id(),
+                        &ProviderCooldownScope::upstream_model(
+                            UpstreamModelId::new("gpt-5.4").unwrap()
+                        )
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            server.await.unwrap();
+        }
     }
 }

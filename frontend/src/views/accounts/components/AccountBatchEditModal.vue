@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountGroup, AccountModelAccess } from '@/api'
+import type { Account, AccountGroup, AccountModelAccess } from '@/api'
 
 import BaseButton from '@/components/base/BaseButton.vue'
 
@@ -16,7 +16,7 @@ defineProps<{
   hasUpdates: boolean
   requestProxyAvailable: boolean
   provider?: string
-  catalogAccountId?: string
+  catalogAccount?: Pick<Account, 'id' | 'provider'>
 }>()
 
 const emit = defineEmits<{
@@ -75,7 +75,7 @@ const egressMode = defineModel<string>('egressMode', { required: true })
       :provider="provider"
       name-available
       model-access-available
-      :model-account-id="catalogAccountId"
+      :model-account="catalogAccount"
       :groups="groups"
       :groups-loading="groupsLoading"
       :request-proxy-available="requestProxyAvailable"

@@ -432,7 +432,6 @@ impl ScheduledTask for OpenAiCatalogTask {
                     }
                     Ok(())
                 }
-                Err(CodexCredentialCatalogError::NoEligibleCredential) => Ok(()),
                 Err(error) => {
                     tracing::warn!(error = %error, "OpenAI model catalog refresh failed");
                     Err(
@@ -476,7 +475,7 @@ impl DaemonTask for OpenAiCatalogEtagTask {
                     result = self.catalog.refresh_catalogs() => result.map(|_| ()),
                 };
                 match result {
-                    Ok(_) | Err(CodexCredentialCatalogError::NoEligibleCredential) => {}
+                    Ok(()) => {}
                     Err(error) => {
                         self.catalog.schedule_refresh();
                         return Err(

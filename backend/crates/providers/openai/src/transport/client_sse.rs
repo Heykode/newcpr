@@ -946,8 +946,13 @@ impl CodexBackendClient {
         let endpoint = endpoint_url(&self.base_url, "codex/models");
         let profile = self.profile.snapshot();
         let headers = self.model_request_headers(&profile, context)?;
-        let response = self
-            .send_profiled(&profile, false, |client| {
+        const CATALOG_READ_IDLE: Duration = Duration::from_secs(30);
+        let idle_timeout = |_| CodexClientError::StreamIdleTimeout {
+            timeout: CATALOG_READ_IDLE,
+        };
+        let mut response = tokio::time::timeout(
+            CATALOG_READ_IDLE,
+            self.send_profiled(&profile, false, |client| {
                 client
                     .get(endpoint)
                     .query(&[(
@@ -955,8 +960,10 @@ impl CodexBackendClient {
                         client_version.unwrap_or(profile.codex_version.as_str()),
                     )])
                     .headers(headers)
-            })
-            .await?;
+            }),
+        )
+        .await
+        .map_err(idle_timeout)??;
         let status = response.status();
         let diagnostics = response_meta::diagnostics(Some(status.as_u16()), response.headers());
         let set_cookie_headers = response_meta::set_cookie_headers(response.headers());
@@ -966,7 +973,17 @@ impl CodexBackendClient {
             .then(|| catalog_etag(response.headers()))
             .transpose()?
             .flatten();
-        let body = response.bytes().await?;
+        let mut body = bytes::BytesMut::new();
+        let mut deadline = tokio::time::Instant::now() + CATALOG_READ_IDLE;
+        while let Some(chunk) = tokio::time::timeout_at(deadline, response.chunk())
+            .await
+            .map_err(idle_timeout)??
+        {
+            if !chunk.is_empty() {
+                body.extend_from_slice(&chunk);
+                deadline = tokio::time::Instant::now() + CATALOG_READ_IDLE;
+            }
+        }
         if !status.is_success() {
             let body = String::from_utf8_lossy(&body).into_owned();
             return Err(CodexClientError::Upstream {

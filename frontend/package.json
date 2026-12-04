@@ -27,7 +27,7 @@
     "@vueuse/integrations": "^15.1.0",
     "axios": "^1.21.1",
     "dayjs": "^1.11.23",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "echarts": "^6.1.0",
     "es-toolkit": "^1.53.2",
     "eventsource-parser": "4.1.0",

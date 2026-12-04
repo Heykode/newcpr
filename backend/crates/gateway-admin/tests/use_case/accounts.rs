@@ -924,6 +924,7 @@ impl FakeAccountStore {
             last_error_message: account.last_error_message.clone(),
         };
         AccountPageItem {
+            model_cooldowns: Vec::new(),
             platform_icon: None,
             account,
             projection: resolve_account_status(&facts, std::time::SystemTime::now()),

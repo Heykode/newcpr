@@ -12,6 +12,60 @@ use gateway_core::{
 
 use super::ProviderAccountSummary;
 
+pub(crate) fn account_directory_projection(
+    account: &ProviderAccountSummary,
+    now: SystemTime,
+    runtime: &gateway_admin::model::accounts::AccountRuntimeSnapshot,
+) -> (
+    AccountStatusProjection,
+    Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
+) {
+    let models = runtime
+        .model_cooldowns
+        .get(&account.id)
+        .into_iter()
+        .flatten()
+        .filter(|cooldown| {
+            cooldown.credential_revision().get() == account.credential_revision.get()
+                && cooldown.until() > now
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let protection = runtime
+        .error_protections
+        .get(&account.id)
+        .filter(|state| state.credential_revision.get() == account.credential_revision.get())
+        .map(|state| state.scheduling_until(now));
+    let mut projection = account_status_projection(
+        account,
+        now,
+        runtime
+            .rate_limited_until
+            .get(&account.id)
+            .copied()
+            .map(Into::into)
+            .max(protection),
+    );
+    if account.enabled
+        && projection.status != gateway_core::account::AccountStatus::Error
+        && let Some(until) = protection
+    {
+        projection.status = gateway_core::account::AccountStatus::RateLimited;
+        projection.rate_limited_until = Some(until);
+    }
+    // 目录汇总展示部分模型受限，不将其写入整账号 cooldown 或用于其他模型的调度
+    if !models.is_empty()
+        && matches!(
+            projection.status,
+            gateway_core::account::AccountStatus::Normal
+                | gateway_core::account::AccountStatus::QuotaPaused
+        )
+    {
+        projection.status = gateway_core::account::AccountStatus::RateLimited;
+    }
+    (projection, models)
+}
+
 #[must_use]
 pub(crate) fn account_status_projection(
     account: &ProviderAccountSummary,
@@ -24,7 +78,13 @@ pub(crate) fn account_status_projection(
             enabled: account.enabled,
             credential_state: account.credential_state,
             access_token_expires_at: account.access_token_expires_at.map(Into::into),
-            quota: account.quota,
+            // 仅目录状态应用已通过的透支资格；持久额度及请求调度事实保持原值。
+            // 限流与管理员暂停仍由统一解析器按优先级处理。
+            quota: if account.codex_quota_overdraft_passed && account.quota.is_exhausted() {
+                gateway_core::account::QuotaState::allowed(now)
+            } else {
+                account.quota
+            },
             rate_limited_until,
             last_error_reason: account.last_error_reason,
             last_error_message: account.last_error_message.clone(),

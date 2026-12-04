@@ -499,3 +499,101 @@ async fn scheduling_hint_preserves_persisted_local_identity_and_account_projecti
     }
     server.verify().await;
 }
+
+#[tokio::test]
+async fn chat_session_follows_the_bound_account_and_only_the_root_migrates_on_model_denial() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode};
+    use gateway_core::concurrency::ConcurrencyQueuePolicy;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    let mut accounts = BTreeMap::new();
+    for (id, denied) in [("acct_scope_old", "model-b"), ("acct_scope_new", "model-a")] {
+        create_account(&store, id).await;
+        let access =
+            AccountModelAccess::new(AccountModelAccessMode::Denylist, vec![denied.to_owned()])
+                .unwrap();
+        accounts.insert(
+            ProviderAccountId::new(id).unwrap(),
+            RuntimeAccount::new(ProviderKind::new("openai").unwrap(), BTreeSet::new())
+                .with_model_access(access),
+        );
+    }
+    let scope = Arc::new(FrozenAccountScope::new(
+        Arc::new(RuntimeAccountDirectory::new(accounts)),
+        ClientRoutingScope::all_accounts(),
+    ));
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    leases
+        .capacity
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let provider = super::scheduling::waiting_provider_with_affinity_and_limit(
+        &store,
+        leases,
+        server.uri(),
+        Arc::default(),
+        Arc::default(),
+        NonZeroU32::MIN,
+    );
+    let policy = account_policy().with_queue(ConcurrencyQueuePolicy {
+        max_waiting: 1,
+        timeout: Duration::from_millis(50),
+    });
+    for (thread, model, expected) in [
+        ("root", "model-a", Some("acct_scope_old")),
+        ("child", "model-b", None),
+        ("root", "model-b", Some("acct_scope_new")),
+        ("child", "shared-model", Some("acct_scope_new")),
+    ] {
+        let metadata = json!({"session_id":"root","thread_id":thread}).to_string();
+        let payload = ProtocolPayload::json_object(
+            gateway_protocol::chat_completions::CHAT_PROTOCOL,
+            json!({"model":model,"messages":[{"role":"user","content":"hello"}],"stream":true})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("turn_metadata".into(), json!(metadata))]));
+        let request = planned_request_with_model(
+            "openai",
+            Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            model,
+        );
+        let attempt = context_with_policy(
+            "req_chat_session",
+            CancellationToken::new(),
+            scope.clone(),
+            policy,
+        )
+        .with_transport(AttemptTransport::Fallback)
+        .with_request_tuning(gateway_core::routing::RequestTuning {
+            account_busy_wait_enabled: true,
+            ..Default::default()
+        });
+        let result = provider.execute(request, attempt).await;
+        if let Some(expected) = expected {
+            let mut stream = result.unwrap();
+            assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        } else {
+            let error = result
+                .err()
+                .expect("child must wait for the root to migrate");
+            assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        }
+    }
+    server.verify().await;
+}

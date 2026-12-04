@@ -565,6 +565,7 @@ mod provider {
             last_error_message: None,
         };
         AccountDirectoryItem {
+            model_cooldowns: Vec::new(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
                 quota_settings_supported: provider == "openai",

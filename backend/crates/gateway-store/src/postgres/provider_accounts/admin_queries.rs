@@ -17,8 +17,11 @@ pub(crate) async fn load_admin_account_page(
     query: &AdminAccountListQuery,
     now: DateTime<Utc>,
     active_rate_limited_ids: Vec<String>,
+    active_model_revisions: Vec<(String, i64)>,
     protections: &BTreeMap<String, gateway_core::provider_ports::AccountProtectionState>,
 ) -> AdminStoreResult<AdminAccountPageRows> {
+    let (model_account_ids, model_revisions): (Vec<_>, Vec<_>) =
+        active_model_revisions.into_iter().unzip();
     validate_group_filter(pool, query.group_filter.as_ref()).await?;
 
     let provider_kind = query
@@ -75,7 +78,7 @@ pub(crate) async fn load_admin_account_page(
                     when a.credential_state <> 'ready'
                       or a.access_token_expires_at <= $2 then 'error'
                     when ($11::jsonb ->> a.id)::bigint = a.credential_revision then 'rate_limited'
-                    when a.quota_access_state = 'exhausted' and exists(
+                    when a.quota_access_state = 'exhausted' and not exists(
                       select 1 from codex_quota_overdraft_states overdraft
                       join runtime_settings settings on settings.id=1
                         and settings.codex_quota_overdraft_enabled
@@ -84,9 +87,11 @@ pub(crate) async fn load_admin_account_page(
                         and overdraft.credential_revision=a.credential_revision
                         and overdraft.status='passed'
                         and a.quota_access_state='exhausted' and overdraft.account_subject=a.upstream_account_id
-                    ) then case when a.quota_paused then 'quota_paused' else 'normal' end
-                    when a.quota_access_state = 'exhausted' then 'quota_exhausted'
-                    when a.id = any($1::text[]) then 'rate_limited'
+                    ) then 'quota_exhausted'
+                    when a.id = any($1::text[]) or exists (
+                      select 1 from unnest($15::text[], $16::bigint[]) as limits(account_id, revision)
+                       where limits.account_id = a.id and limits.revision = a.credential_revision
+                    ) then 'rate_limited'
                     when a.quota_paused then 'quota_paused'
                     else 'normal'
                   end as admin_status
@@ -118,10 +123,10 @@ pub(crate) async fn load_admin_account_page(
                    lower(coalesce(a.upstream_account_id, '')) like $4 escape '\\' or
                    lower(coalesce(a.upstream_user_id, '')) like $4 escape '\\')
               and ($5::text is null or status.admin_status = $5)
-              and ($6::text[] is null or lower(case when $15::text is null
+              and ($6::text[] is null or lower(case when $17::text is null
                    then coalesce(a.plan_type, '') else trim(coalesce(a.plan_type, '')) end)
                    = any(select lower(raw_plan) from unnest($6::text[]) raw_plan))
-              and ($15::text is null or a.provider_kind = $15)
+              and ($17::text is null or a.provider_kind = $17)
               and ($7::smallint = 0 or
                    ($7 = 1 and exists (
                      select 1
@@ -219,6 +224,8 @@ pub(crate) async fn load_admin_account_page(
                     .bind(usage_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
+                    .bind(model_account_ids)
+                    .bind(model_revisions)
                     .bind(plan_provider)
                     .fetch_all(&mut *snapshot.tx)
                     .await

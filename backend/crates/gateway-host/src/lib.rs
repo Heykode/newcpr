@@ -89,6 +89,11 @@ pub async fn initialize_with_proxy_client_builder<E>(
 
 impl HostBundle {
     #[must_use]
+    pub fn runtime_data_dir(&self) -> &std::path::Path {
+        &self.config.runtime_data_dir
+    }
+
+    #[must_use]
     pub fn log_file_maintenance(
         &self,
     ) -> Arc<dyn gateway_admin::ports::log_cleanup::LogFileMaintenance> {

@@ -20,6 +20,7 @@ import AccountModelOption from './AccountModelOption.vue'
 
 const props = withDefaults(defineProps<{
   accountId?: string
+  provider?: string
   formProp?: string
   knownModelCatalog?: boolean
   groupCatalog?: boolean
@@ -211,10 +212,10 @@ async function load(refresh = false, append = false) {
       }
     }
     else if (accountId) {
-      const result = await (refresh ? refreshAccountModels : getAccountModels)(
-        { accountId },
-        { signal: request.signal, silent: true },
-      )
+      const options = { signal: request.signal, silent: true }
+      const result = refresh
+        ? await refreshAccountModels({ accountId, provider: props.provider }, options)
+        : await getAccountModels({ accountId }, options)
       if (request.isCurrent(requestId)) {
         catalog.value = result.models
         catalogObservedAtDisplay.value = result.observedAt ? result.observedAtDisplay : undefined

@@ -41,6 +41,7 @@ async function main() {
     switch (path) {
       case '/api/admin/auth/status': return fulfill(route, { authenticated: true })
       case '/api/admin/system/version': return fulfill(route, { version: 'local-sample', buildType: 'test' })
+      case '/api/admin/system/update/detail': return fulfill(route, { currentVersion: 'local-sample', latestVersion: 'local-sample', hasUpdate: false, updateSupported: false, policy: { channel: 'stable', availableChannels: ['stable'] } })
       case '/api/admin/accounts':
         return fulfill(route, {
           items: accounts,
@@ -87,6 +88,28 @@ async function main() {
     await page.goto(`http://127.0.0.1:${address.port}/accounts`)
     const row = page.locator('tr[data-row-key="acct_sample_0"]')
     await row.waitFor()
+    // NewCPR has a topbar in addition to the upstream page padding.
+    // Measure the rendered page: checking only horizontal overflow missed this regression.
+    for (const theme of ['light', 'dark']) {
+      await page.setViewportSize({ width: 1440, height: 1000 })
+      if (await page.evaluate(() => document.documentElement.dataset.theme) !== theme) {
+        await page.getByRole('button', { name: theme === 'dark' ? '切换暗黑模式' : '切换浅色模式', exact: true })
+          .evaluate(button => button.click())
+      }
+      await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, theme)
+      for (const [width, height] of [[1440, 1000], [1440, 600], [390, 900], [320, 900]]) {
+        await page.setViewportSize({ width, height })
+        const geometry = await page.locator('.page-content').evaluate((element) => {
+          const panel = element.firstElementChild.getBoundingClientRect()
+          const padding = Number.parseFloat(getComputedStyle(element).paddingBottom)
+          return { bottom: panel.bottom + padding, width: document.documentElement.scrollWidth }
+        })
+        assert.ok(geometry.width <= width + 1, `${theme} ${width}: page must not overflow horizontally`)
+        if (width >= 1280)
+          assert.ok(geometry.bottom <= height + 1, `${theme} ${width}x${height}: panel must fit below the topbar`)
+      }
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 })
     await row.getByRole('button', { name: '更多操作', exact: true }).click()
     const downloaded = page.waitForEvent('download')
     await page.getByRole('menuitem', { name: '导出模型目录', exact: true }).click()

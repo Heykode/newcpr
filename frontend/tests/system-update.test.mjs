@@ -250,3 +250,20 @@ test('disabled restarts and rejected submissions cannot trigger reload', async (
   assert.equal(h.store.restarting, false)
   assert.equal(h.network.reloads, 0)
 })
+
+test('restart precheck pins pending version and prevents submitting a changed target', async (t) => {
+  const h = harness(t, status('succeeded', 'updated-operation'))
+  await h.store.loadSystem()
+  assert.equal(h.store.pendingVersion, '3.2.0')
+  const plan = await h.store.prepareRestart()
+  assert.equal(plan.targetVersion, '3.2.0')
+  h.network.current = { ...h.network.current, currentVersion: '3.3.0' }
+  let posts = 0
+  h.network.restart = async () => {
+    posts++
+  }
+  await assert.rejects(h.store.restartNow(plan), /重启目标已变化/)
+  assert.equal(posts, 0)
+  assert.equal(h.network.reloads, 0)
+  assert.equal(h.store.restarting, false)
+})

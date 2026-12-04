@@ -44,7 +44,9 @@ options still follow the existing normalization; never accept this marker from J
 No existing tools means `tool_choice=none`; existing tools retain their choice,
 including required/function choices. Do not modify native previous-response
 continuations, malformed tool structures or already-declared search.
-Preserve original history/IDs and idempotence. HTTP/WS capture tests verify the
+Normalize the known web_search_preview aliases in top-level tools, historical declarations
+and allowed-tools choices; preserve unknown future aliases. Preserve original history/IDs
+and idempotence. HTTP/WS capture tests verify the
 wire payload; synthetic success is not proof of a particular production 500 cause.
 
 ## Ordered Request Field Removal
@@ -66,8 +68,18 @@ wire payload; synthetic success is not proof of a particular production 500 caus
 
 ## Native Effort Alias And Invalid Encrypted History
 
+- Native OAuth Generate normalizes explicit string `none` to `low` only when the
+  selected account/revision/plan and actual upstream model's cached catalog contains
+  `low` but not `none` (official `8d4b0496e20c249b312ba61ef7b311d28c5619bb`).
+  Apply to the top level and input `configuration_update` entries, preserving other
+  fields and unknown item types. Missing/mismatched catalog leaves values intact.
+  Read the snapshot at most once, lazily upon explicit `none`; never fetch a catalog
+  during the request. Responses HTTP/WS and Chat conversion share the final selected
+  OAuth path. A new account attempt re-evaluates its own catalog from original input.
+  Account-free observation/pre-encoding must not apply this rule.
 - Native OAuth Generate maps trimmed `minimal` to `none` after selected-account
-  scoping, for HTTP and WS alike. This is an explicitly approved alias, not a
+  scoping and after the explicit-none rule, for HTTP and WS alike; do not chain this
+  alias into `low`. This is an explicitly approved alias, not a
   capability promise for all models. Preserve missing/other efforts, summaries,
   immutable ingress and account selection inputs.
   Persist requested/effective efforts through existing requestSummary fields.
@@ -320,8 +332,9 @@ or multipart image editing. These contracts extend, not replace,
 
 ## Official Chat Parity
 
-The current fixed upstream is `db22550e6172e7a3537eb53441ae9ce73bc50cd5` (v3.57.0 plus
-release-channel metadata). `docs/chat-official-parity.md` records the current runtime bindings.
+The current fixed upstream is `21cf139c968cd8a1600b51bde90692bf4ea0af03` (v3.61.1-rc.4 plus
+slow catalog recovery). `docs/upstream-v3611-rc4-native-parity.md` records this increment;
+`docs/chat-official-parity.md` records the original runtime bindings.
 The former v3.35.1 API converter and its rejection list are historical, not current requirements.
 
 Keep the copied shared parser and per-target converters, target-specific parameter errors,

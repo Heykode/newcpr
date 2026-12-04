@@ -4,9 +4,9 @@ import { computed } from 'vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 
 import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
-import { useUiClock } from '@/composables/useUiClock'
 import { t } from '@/i18n'
 import { resolveAccountStatusPresentation } from './presenter'
+import { useStatusClock } from './useStatusClock'
 
 const props = withDefaults(
   defineProps<{
@@ -31,7 +31,7 @@ const props = withDefaults(
   },
 )
 
-const now = useUiClock()
+const now = useStatusClock()
 const presentation = computed(() =>
   resolveAccountStatusPresentation({
     errorProtection: props.errorProtection,
@@ -55,7 +55,8 @@ const presentation = computed(() =>
         :aria-label="presentation.hasDetail ? presentation.triggerLabel : undefined"
         :aria-expanded="presentation.hasDetail ? open : undefined"
         :aria-haspopup="presentation.hasDetail ? 'dialog' : undefined"
-        class="group inline-flex min-w-0 cursor-default border-0 bg-transparent p-0 text-left outline-none"
+        class="group inline-flex min-w-0 border-0 bg-transparent p-0 text-left outline-none"
+        :class="presentation.hasDetail ? 'cursor-pointer' : 'cursor-default'"
       >
         <span
           v-if="variant === 'pill'"
@@ -102,7 +103,7 @@ const presentation = computed(() =>
       </header>
 
       <div class="grid gap-3 px-4 py-3 text-cp-sm leading-5">
-        <p class="m-0 text-pretty font-emphasis text-cp-text-secondary">
+        <p v-if="presentation.description" class="m-0 text-pretty font-emphasis text-cp-text-secondary">
           {{ presentation.description }}
         </p>
 
@@ -114,6 +115,23 @@ const presentation = computed(() =>
           <span class="font-mono font-emphasis tabular-nums text-cp-text">
             {{ presentation.rateLimitRecovery }}
           </span>
+        </div>
+
+        <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
+          <span class="text-cp-xs font-emphasis text-cp-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
+          <BaseScrollbar max-height="192px">
+            <dl class="m-0 grid gap-2">
+              <div v-for="limit in presentation.modelRateLimits" :key="limit.model" class="rounded-cp bg-cp-fill-quaternary px-3 py-2">
+                <dt class="font-mono font-emphasis wrap-anywhere text-cp-text">
+                  {{ limit.model }}
+                </dt>
+                <dd class="m-0 mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1 text-cp-xs tabular-nums text-cp-text-secondary">
+                  <span>{{ limit.remaining }}</span>
+                  <span>{{ limit.untilDisplay }}</span>
+                </dd>
+              </div>
+            </dl>
+          </BaseScrollbar>
         </div>
 
         <div

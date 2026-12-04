@@ -9,6 +9,7 @@ mod auth_recovery;
 mod authorization;
 mod excel;
 mod model_access;
+mod model_cooldown;
 mod peer_sharing;
 mod plan_filters;
 mod platform_icons;
@@ -1436,6 +1437,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
         .execute(&database.pool).await.unwrap();
     let store = admin_account_store(&database.pool);
     let runtime = AccountRuntimeSnapshot {
+        model_cooldowns: Default::default(),
         error_protections: Default::default(),
         rate_limited_until: ["acct_limited", "acct_paused_limited"]
             .into_iter()
@@ -1976,6 +1978,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 sort: None,
             },
             AccountRuntimeSnapshot {
+                model_cooldowns: BTreeMap::new(),
                 error_protections: Default::default(),
                 rate_limited_until: BTreeMap::from([(
                     "acct_alpha".to_owned(),

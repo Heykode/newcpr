@@ -34,6 +34,7 @@ function accountResponse({ version = 1, page = 1, pageSize = 20, total = 1 } = {
     items: [{
       id: 'acct_test',
       status: 'normal',
+      quota: { modelRateLimits: [] },
       healthTimeline: [{ requestCount: version }],
       scheduling: { inFlight: version },
     }],
@@ -96,7 +97,7 @@ function createHarness(t) {
     '@/composables/useTableSort': tableSort,
     '../constants': constants,
     '@/utils/async': asyncUtils,
-  })
+  }, browser)
   const scope = vue.effectScope()
   t.after(() => {
     scope.stop()
@@ -633,7 +634,7 @@ test('complete quota rows replace only their own row without another list reques
   assert.equal(h.query.accountSummary.value, initial.summary)
   assert.equal(h.query.totalAccounts.value, 2)
   assert.equal(h.query.loading.value, false)
-  assert.equal(initial.items[0].quota, undefined, 'do not mutate the prior response')
+  assert.deepEqual(initial.items[0].quota, { modelRateLimits: [] }, 'do not mutate the prior response')
 })
 
 test('a complete row invalidates an older refresh without letting its stale response overwrite the row', async (t) => {
