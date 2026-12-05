@@ -32,7 +32,7 @@ Dir.mktmpdir('release-checks-') do |directory|
     git('config', 'user.name', 'Release test')
     files = %w[
       release/publish release/version.yaml release/notes.md release/platforms.yaml
-      release/toolchains.rb release/release-metadata.rb release/release-notes.rb
+      release/toolchains.rb release/release-metadata.rb
       backend/rust-toolchain.toml deploy/Dockerfile
     ]
     files.each do |path|

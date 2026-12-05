@@ -94,7 +94,12 @@ async fn model_cooldown_survives_success_and_only_blocks_the_matching_account_an
         cooldowns.clone(),
     );
     selector
-        .record_success(&account, SystemTime::now(), None, account.id())
+        .record_success(
+            &account,
+            account.revision(),
+            &store.authentication(account.id()),
+            SystemTime::now(),
+        )
         .await;
     let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
     let new_session = attempt(BTreeSet::new());
@@ -191,7 +196,12 @@ async fn pinned_model_cooldown_returns_retry_after_without_rotating_or_entering_
             session_affinity_key: None,
         };
         selector
-            .record_success(&account, SystemTime::now(), None, account.id())
+            .record_success(
+                &account,
+                account.revision(),
+                &store.authentication(account.id()),
+                SystemTime::now(),
+            )
             .await;
         let error = selector.select(&request).await.unwrap_err();
         let error = if waiting {

@@ -2,7 +2,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "open3"
-require_relative "../release-notes"
+require_relative "../release-metadata"
 
 class PublishTest < Minitest::Test
   SCRIPT = File.expand_path("../publish", __dir__)
@@ -39,7 +39,7 @@ class PublishTest < Minitest::Test
     File.write(File.join(@repo, "release/version.yaml"), "version: \"0.1.0\"\n")
     File.write(File.join(@repo, "release/notes.md"), "# v0.1.0\n\nInitial\n")
     File.write(File.join(@repo, "source.txt"), "unchanged\n")
-    %w[release/toolchains.rb release/release-metadata.rb release/release-notes.rb release/platforms.yaml backend/rust-toolchain.toml deploy/Dockerfile].each do |path|
+    %w[release/toolchains.rb release/release-metadata.rb release/platforms.yaml backend/rust-toolchain.toml deploy/Dockerfile].each do |path|
       FileUtils.mkdir_p(File.dirname(File.join(@repo, path)))
       FileUtils.cp(File.join(File.expand_path("../..", __dir__), path), File.join(@repo, path))
     end
@@ -62,11 +62,7 @@ class PublishTest < Minitest::Test
       output, status = publish(version)
       assert status.success?, output
       frozen = git("show", "v#{version}:release/notes.md")
-      assert_equal "Synthetic update", ReleaseNotes.manual_body(frozen)
-      assert_includes frozen, ReleaseNotes::START
-      assert_includes frozen, "ghcr.io/example/test:#{version}"
-      assert_includes frozen, "initial"
-      assert_includes output, frozen.strip
+      assert_equal notes, frozen
       assert_equal "version: \"#{version}\"\n", git("show", "v#{version}:release/version.yaml")
       assert_equal "", git("status", "--porcelain")
       assert_equal git("rev-parse", "HEAD"), git("rev-parse", "origin/main")
@@ -87,7 +83,8 @@ class PublishTest < Minitest::Test
 
   def test_rejects_clean_wrong_or_empty_notes_without_mutating_history
     initial = git("rev-parse", "HEAD")
-    [nil, "# v9.9.9\n\nWrong\n", "# v0.1.1\n\n"].each do |notes|
+    [nil, "# v9.9.9\n\nWrong\n", "# v0.1.1\n\n",
+     "# v0.1.1\n\n# v0.1.0\n\nHistorical notes\n"].each do |notes|
       File.write(File.join(@repo, "release/notes.md"), notes) if notes
       output, status = publish("0.1.1")
       refute status.success?, output
@@ -130,54 +127,58 @@ class PublishTest < Minitest::Test
     assert_equal "version: \"0.1.0\"\n", File.read(File.join(@repo, "release/version.yaml"))
   end
 
-  def test_release_baselines_follow_public_release_channels
-    tags = %w[v1.0.0 v1.1.0-rc.1 v1.1.0-rc.2 v1.1.0-exp.1 v1.1.0 v1.2.0-rc.1]
-    releases = tags.map { |tag| public_release(tag) }
-    releases << public_release("v1.2.0").merge("draft" => true)
-    reachable = tags + %w[v1.2.0 v1.1.1]
-    assert_equal "v1.0.0", ReleaseNotes.previous_tag("1.1.0", releases, reachable)
-    assert_equal "v1.1.0-rc.2", ReleaseNotes.previous_tag("1.1.0-rc.3", releases, reachable)
-    assert_equal "v1.1.0-exp.1", ReleaseNotes.previous_tag("1.1.0-exp.2", releases, reachable)
-    assert_equal "v1.1.0", ReleaseNotes.previous_tag("1.1.0-exp.1", releases, reachable)
-    assert_equal "v1.1.0", ReleaseNotes.previous_tag("1.2.0", releases, reachable)
-    assert_nil ReleaseNotes.previous_tag("1.0.0", releases, reachable)
-    assert_nil ReleaseNotes.previous_tag("1.2.0", releases, [])
+  def test_release_baselines_follow_public_reachable_channels
+    tags = %w[v1.0.0 v1.1.0-rc.1 v1.1.0-rc.2 v1.1.0 v1.2.0-beta.1]
+    tags.each { |tag| git("tag", tag) }
+    # Reachable tags without Releases and inconsistent prerelease metadata are excluded.
+    git("tag", "v1.1.1")
+    git("tag", "v1.1.9") # No published Release.
+    unrelated = git("commit-tree", "HEAD^{tree}", "-m", "unreachable release").strip
+    git("tag", "v1.1.8", unrelated)
+    releases = tags.map { |tag| "#{tag}\t#{ReleaseMetadata.prerelease?(tag)}" }
+    releases << "v1.1.1\ttrue"
+    releases << "v1.1.8\tfalse" # Published, but not reachable from HEAD.
+    File.write(File.join(@bin, "gh"), <<~RUBY)
+      #!/usr/bin/env ruby
+      expected = ['api', '--paginate', 'repos/example/test/releases?per_page=100', '--jq',
+        '.[] | select(.draft == false) | [.tag_name, .prerelease] | @tsv']
+      abort 'wrong release query or missing draft filter' unless ARGV == expected
+      puts #{releases.inspect}
+    RUBY
+    cases = { "1.1.0" => "v1.0.0", "1.1.0-rc.3" => "v1.1.0-rc.2",
+              "1.2.0-rc.1" => "v1.2.0-beta.1", "1.2.0" => "v1.1.0",
+              "1.0.0" => nil, "1.1.0-exp.2" => nil }
+    cases.each do |version, expected|
+      output, status = Open3.capture2e(@env.merge("GITHUB_REPOSITORY" => "example/test"),
+        "ruby", "-r", "./release/release-metadata", "-e",
+        "puts ReleaseMetadata.previous_tag(ARGV.fetch(0)).to_s", version, chdir: @repo)
+      assert status.success?, output
+      assert_equal expected.to_s, output.strip
+    end
   end
 
-  def test_generated_notes_include_missing_prs_and_direct_changes_once
-    git("tag", "v0.1.0")
-    File.write(File.join(@repo, "source.txt"), "first change\n")
-    git("commit", "-qam", "fix: native update (#7)")
-    File.write(File.join(@repo, "source.txt"), "direct change\n")
-    git("commit", "-qam", "fix: direct update")
-    File.write(File.join(@repo, "release/notes.md"), "# v0.1.1-rc.1\n\nRC notes\n")
-    git("commit", "-qam", "chore: metadata only")
-    File.write(File.join(@repo, "release/notes.md"), "# v0.1.1\n\nManual description\n")
-    generator = notes_generator([public_release("v0.1.0")])
-    body = Dir.chdir(@repo) { generator.prepare("0.1.1") }
-    assert_includes body, "Manual description"
-    assert_includes body, "Native improvement"
-    assert_includes body, "https://github.com/example/test/pull/7"
-    assert_includes body, "fix: direct update"
-    refute_includes body, "chore: metadata only"
-    assert_includes body, "compare/v0.1.0...v0.1.1"
-    assert_includes body, "keyless Cosign"
-    File.write(File.join(@repo, "release/notes.md"), body)
-    assert_equal body, Dir.chdir(@repo) { generator.prepare("0.1.1") }
-    assert_equal body.lines.drop(1).join.strip + "\n", Dir.chdir(@repo) { ReleaseNotes.body("0.1.1") }
-  end
-
-  def test_missing_published_tag_and_invalid_frozen_notes_fail_closed
-    File.write(File.join(@repo, "release/notes.md"), "# v0.1.1\n\nManual notes\n")
-    error = assert_raises(RuntimeError) do
-      Dir.chdir(@repo) { notes_generator([public_release("v0.1.0")]).prepare("0.1.1") }
+  def test_workflow_assembles_handwritten_notes_and_installation_at_publication
+    workflow = YAML.load_file(File.expand_path("../../.github/workflows/release.yml", __dir__))
+    steps = workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
+    step = steps.find { |entry| entry["name"] == "Prepare release description" }
+    File.write(File.join(@repo, "release/notes.md"), "# v1.1.0\n\n手写说明\n\n# v1.0.0\n\n旧版说明\n")
+    ["release", "experimental"].each do |build|
+      ["", "v1.0.0"].each do |previous|
+        env = @env.merge("BUILD_TYPE" => build, "PREVIOUS_TAG" => previous,
+          "RELEASE_TAG" => "v1.1.0", "GITHUB_REPOSITORY" => "example/test", "INSTALLATION_NOTES" => "安装说明")
+        output, status = Open3.capture2e(env, "bash", "-e", "-c", step.fetch("run"), chdir: @repo)
+        assert status.success?, output
+        body = File.read(File.join(@repo, "release-body.md"))
+        assert_includes body, "手写说明"
+        refute_includes body, "旧版说明"
+        refute_includes body, "# v1.0.0"
+        assert_equal build == "release", body.include?("安装说明")
+        assert_equal build == "release" && previous.empty?, body.include?("Full Changelog")
+      end
     end
-    assert_includes error.message, "missing locally"
-    assert_raises(RuntimeError) { Dir.chdir(@repo) { ReleaseNotes.body("0.1.1") } }
-    ["#{ReleaseNotes::START}\nincomplete", "#{ReleaseNotes::FINISH}\n#{ReleaseNotes::START}",
-     "#{ReleaseNotes::START}\n#{ReleaseNotes::FINISH}\ntrailing"].each do |invalid|
-      assert_raises(RuntimeError) { ReleaseNotes.manual_body("# v0.1.1\n\nManual\n#{invalid}") }
-    end
+    upload = steps.find { |entry| entry["name"] == "Upload GitHub Release assets" }.fetch("with")
+    assert_includes upload.fetch("generate_release_notes"), "previous_tag != ''"
+    assert_includes upload.fetch("previous_tag"), "release-info.outputs.previous_tag"
   end
 
   def test_backend_validation_summary_enforces_quality_and_reuse_evidence
@@ -195,23 +196,6 @@ class PublishTest < Minitest::Test
         end
       end
     end
-  end
-
-  def public_release(tag)
-    { "tag_name" => tag, "draft" => false, "prerelease" => ReleaseMetadata.prerelease?(tag) }
-  end
-
-  def notes_generator(releases)
-    generator = ReleaseNotes::Generator.new("example/test")
-    generator.define_singleton_method(:api) do |path, data: nil, paginate: false|
-      case path
-      when "releases?per_page=100" then releases
-      when "releases/generate-notes" then { "body" => "## What's Changed" }
-      when "pulls/7" then { "merged" => true, "title" => "Native improvement", "user" => { "login" => "contributor" } }
-      else raise "Unexpected GitHub read: #{path}"
-      end
-    end
-    generator
   end
 
   def publish(*arguments)

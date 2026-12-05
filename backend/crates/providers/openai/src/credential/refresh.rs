@@ -318,6 +318,14 @@ impl CodexCredentialRefreshService {
                 return Ok(CodexCredentialRefreshOutcome::LeaseUnavailable { account_id });
             }
         };
+        // The candidate predates the lease; never exchange a superseded refresh token.
+        match self.repository.load_complete_data(&due.account).await {
+            Ok(_) => {}
+            Err(CredentialRepositoryError::RevisionConflict(_)) => {
+                return Ok(CodexCredentialRefreshOutcome::Stale { account_id });
+            }
+            Err(error) => return Err(error.into()),
+        }
         let refresh_token = due
             .secret
             .refresh_token

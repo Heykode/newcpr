@@ -3222,7 +3222,7 @@ mod errors {
 
         config.config.auth.oauth_token_endpoint = "http://127.0.0.1:0/oauth/token".to_owned();
         let bundle =
-            provider_openai::initialize(config.config, refresh_ports(store.clone(), false))
+            provider_openai::initialize(config.config, refresh_ports(store.clone(), false, false))
                 .await
                 .unwrap();
         let error = bundle
@@ -3237,6 +3237,124 @@ mod errors {
             Some("令牌刷新服务暂不可用，请检查出站连接与依赖服务")
         );
         assert_eq!(store.account("acct_refresh_error").unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_keeps_connections_scoped_to_the_account() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+        let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let server = tokio::spawn(async move {
+            let mut connections = tokio::task::JoinSet::new();
+            let mut connection_id = 0;
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let sender = sender.clone();
+                let id = connection_id;
+                connection_id += 1;
+                connections.spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    loop {
+                        let mut line = String::new();
+                        if stream.read_line(&mut line).await.unwrap() == 0 { break; }
+                        assert!(line.starts_with("POST /oauth/token "));
+                        let mut length = 0;
+                        loop {
+                            line.clear();
+                            assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                            if line == "\r\n" { break; }
+                            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                                length = value.trim().parse::<usize>().unwrap();
+                            }
+                        }
+                        let mut body = vec![0; length];
+                        stream.read_exact(&mut body).await.unwrap();
+                        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["grant_type"], "refresh_token");
+                        sender.send(id).unwrap();
+                        let body = r#"{"access_token":"synthetic-scoped-access","refresh_token":"synthetic-scoped-refresh"}"#;
+                        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                        stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        let store = Arc::new(MemoryAccountStore::default());
+        for id in ["acct_scope_first", "acct_scope_second"] {
+            store
+                .seed_oauth_credential(ImportCodexOAuthCredential {
+                    account_id: id.into(),
+                    name: id.into(),
+                    secret: secret(id),
+                    verified_account: profile(id),
+                    next_refresh_at: None,
+                    enabled: true,
+                })
+                .await;
+        }
+        let mut config = valid_config();
+        config.config.auth.oauth_token_endpoint = endpoint;
+        let bundle =
+            provider_openai::initialize(config.config, refresh_ports(store.clone(), false, false))
+                .await
+                .unwrap();
+        let mut connections = Vec::new();
+        for id in ["acct_scope_first", "acct_scope_first", "acct_scope_second"] {
+            let prepared = tokio::time::timeout(
+                Duration::from_secs(5),
+                bundle
+                    .admin_provider()
+                    .prepare_refresh(PrepareCredentialRefresh {
+                        account: account_record(&store.account(id).unwrap()),
+                    }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            drop(prepared);
+            connections.push(requests.recv().await.unwrap());
+        }
+        server.abort();
+        let _ = server.await;
+        assert_eq!(
+            connections[0], connections[1],
+            "one account reuses its token client"
+        );
+        assert_ne!(
+            connections[0], connections[2],
+            "distinct accounts cannot share the token client"
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_rechecks_revision_after_acquiring_the_lease() {
+        let server = MockServer::start().await;
+        let (_, store, config) = refresh_fixture(&server, false, true).await;
+        let before = store.account("acct_refresh_error").unwrap();
+        let bundle =
+            provider_openai::initialize(config.config, refresh_ports(store.clone(), false, true))
+                .await
+                .unwrap();
+        let error = bundle
+            .admin_provider()
+            .prepare_refresh(PrepareCredentialRefresh {
+                account: account_record(&before),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), Kind::Conflict);
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let current = store.account("acct_refresh_error").unwrap();
+        let data = store
+            .repository()
+            .load_complete_data(&current)
+            .await
+            .unwrap();
+        assert_eq!(
+            data.oauth().unwrap().refresh_token.as_deref(),
+            Some("rt-concurrent-refresh")
+        );
     }
 
     async fn refresh_fixture(
@@ -3268,17 +3386,27 @@ mod errors {
         // Keep the process-wide token-client cache scoped to this fixture.
         config.config.auth.oauth_token_endpoint =
             format!("{}/oauth/token?fixture={}", server.uri(), Uuid::new_v4());
-        let bundle =
-            provider_openai::initialize(config.config.clone(), refresh_ports(store.clone(), busy))
-                .await
-                .unwrap();
+        let bundle = provider_openai::initialize(
+            config.config.clone(),
+            refresh_ports(store.clone(), busy, false),
+        )
+        .await
+        .unwrap();
         (bundle, store, config)
     }
 
-    fn refresh_ports(store: Arc<MemoryAccountStore>, busy: bool) -> ProviderStorePorts {
+    fn refresh_ports(
+        store: Arc<MemoryAccountStore>,
+        busy: bool,
+        rotate: bool,
+    ) -> ProviderStorePorts {
+        let rotate_before_acquire = rotate.then(|| store.clone());
         ProviderStorePorts::new(
             store,
-            Arc::new(RefreshLeases { busy }),
+            Arc::new(RefreshLeases {
+                busy,
+                rotate_before_acquire,
+            }),
             Arc::new(MemorySessionAffinity::default()),
             Arc::new(MemorySessionExclusions::default()),
             Arc::new(TestCatalogCache::default()),
@@ -3292,6 +3420,7 @@ mod errors {
 
     struct RefreshLeases {
         busy: bool,
+        rotate_before_acquire: Option<Arc<MemoryAccountStore>>,
     }
 
     impl ProviderLeasePort for RefreshLeases {
@@ -3313,6 +3442,21 @@ mod errors {
                 ProviderLeaseRequest::Refresh(_) | ProviderLeaseRequest::RefreshCapacity(_)
             ));
             Box::pin(async move {
+                if let (ProviderLeaseRequest::Refresh(request), Some(store)) =
+                    (&request, &self.rotate_before_acquire)
+                {
+                    let current = store.account(request.account_id().as_str()).unwrap();
+                    store
+                        .repository()
+                        .rotate_refreshed_oauth_secret(
+                            &current,
+                            secret("concurrent-refresh"),
+                            current.access_token_expires_at(),
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                }
                 Ok(if self.busy {
                     ProviderLeaseAcquisition::Busy { retry_after: None }
                 } else {

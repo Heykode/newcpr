@@ -7,6 +7,7 @@ mod cookie;
 mod oauth;
 mod profile_statistics;
 mod quota;
+mod recovery_feedback;
 mod recovery_log;
 mod refresh;
 pub(crate) mod relogin;

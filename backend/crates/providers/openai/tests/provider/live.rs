@@ -38,7 +38,7 @@ fn scope() -> Arc<FrozenAccountScope> {
     ))
 }
 
-fn live_request() -> ProviderRequest {
+pub(super) fn live_request() -> ProviderRequest {
     live_request_with_headers(Vec::new())
 }
 

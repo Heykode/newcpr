@@ -1874,7 +1874,6 @@ impl CodexCredentialSelector {
             diagnostic: false,
             allows_account_state_mutation: true,
             affinity_telemetry: state.affinity.telemetry(id, request.is_cache_preference()),
-            affinity_expected_binding: expected,
             guardian_parent_record_key: request
                 .session_affinity_observation
                 .and_then(CodexSessionAffinity::guardian_parent_record_key)

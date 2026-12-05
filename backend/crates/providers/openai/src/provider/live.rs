@@ -380,10 +380,12 @@ struct ColdLiveCall {
 
 fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
     Box::pin(async_stream::try_stream! {
+        let request_started_at = SystemTime::now();
         let profile = request.client.profile_state().snapshot();
         let client = request.client.with_request_profile(CodexWireProfileState::new(profile.clone()));
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
+            authentication: request.lease.authentication(),
             client: &client,
             image_endpoint: false,
             selector: &request.selector,
@@ -492,6 +494,13 @@ fn cold_live_call_stream(request: ColdLiveCall) -> EventStream {
             );
         }
 
+        if allows_account_state_mutation {
+            if request.lease.is_diagnostic() {
+                request.selector.record_diagnostic_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+            } else {
+                request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+            }
+        }
         let response_meta = ResponseMeta::for_provider_endpoint(&request_id);
         yield ProviderEvent::canonical(GatewayEvent::Started(response_meta.clone()));
         let wire = ProtocolWireEvent::raw_http_body(OPENAI_PROTOCOL, response.body).map_err(|_| {

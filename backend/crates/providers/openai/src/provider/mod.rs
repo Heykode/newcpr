@@ -1202,7 +1202,6 @@ impl Provider for CodexProvider {
         let session_affinity_key_hash = session_affinity
             .as_ref()
             .map(|affinity| affinity.key_hash().to_owned());
-        let session_affinity_key = session_affinity.and_then(CodexSessionAffinity::into_key);
         let request_tuning = context.request_tuning();
         let websocket_retry_count = match context.transport() {
             AttemptTransport::Retry(retry_index) => retry_index.get(),
@@ -1259,7 +1258,6 @@ impl Provider for CodexProvider {
             quota: Arc::clone(&self.quota),
             catalog: Arc::clone(&self.catalog),
             lease: Arc::clone(&lease),
-            session_affinity_key,
             session_affinity_key_hash,
             transport_affinity_key,
             session_transport_recovery: self.session_transport_recovery.clone(),

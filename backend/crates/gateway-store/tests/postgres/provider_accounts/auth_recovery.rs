@@ -1,6 +1,126 @@
 use super::*;
 
 #[tokio::test]
+async fn model_rejection_expiry_preserves_cookie_cas_and_fences_token_rotation() {
+    let Some(database) = TestDatabase::create("rejected_oauth_expiry").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let mut seed = account("acct_expiry_cas", "user-expiry-cas");
+    seed.has_refresh_token = true;
+    repository.insert_provider_account(seed).await.unwrap();
+    let id = ProviderAccountId::new("acct_expiry_cas").unwrap();
+    let sent = repository
+        .load_current_credential(&id)
+        .await
+        .unwrap()
+        .account;
+    let rejected_at = SystemTime::now();
+    assert!(
+        repository
+            .expire_access_token(&sent, rejected_at)
+            .await
+            .unwrap()
+    );
+    let expired = repository
+        .load_current_credential(&id)
+        .await
+        .unwrap()
+        .account;
+    assert_eq!(expired.revision(), sent.revision());
+    assert_eq!(expired.credential_state(), CredentialState::Ready);
+    assert!(expired.access_token_expires_at().unwrap() <= rejected_at);
+
+    let profile = |account: &gateway_core::account::ProviderAccount| ProviderAccountUpdate {
+        account_id: account.id().clone(),
+        name: account.name().to_owned(),
+        email: account.email().map(str::to_owned),
+        plan_type: account.plan_type().map(str::to_owned),
+    };
+    // A Cookie CAS prepared from the original snapshot must retain the forced expiry.
+    let cookie = CredentialCasUpdate::new(
+        id.clone(),
+        sent.revision(),
+        profile(&sent),
+        plaintext_credential("initial-secret"),
+        true,
+        sent.access_token_expires_at(),
+        None,
+    )
+    .unwrap()
+    .preserving_access_token_expiry()
+    .preserving_profile();
+    assert!(matches!(
+        repository
+            .compare_and_swap_credential(cookie)
+            .await
+            .unwrap(),
+        CredentialCasOutcome::Updated(_)
+    ));
+    let after_cookie = repository
+        .load_current_credential(&id)
+        .await
+        .unwrap()
+        .account;
+    assert_eq!(
+        after_cookie.access_token_expires_at(),
+        expired.access_token_expires_at()
+    );
+
+    let rotation = CredentialCasUpdate::new(
+        id.clone(),
+        after_cookie.revision(),
+        profile(&after_cookie),
+        plaintext_credential("synthetic-rotated-access"),
+        true,
+        Some(SystemTime::now() + Duration::from_secs(3600)),
+        None,
+    )
+    .unwrap()
+    .preserving_profile()
+    .with_account_state(CredentialState::Ready, SystemTime::now(), None, None);
+    assert!(matches!(
+        repository
+            .compare_and_swap_credential(rotation)
+            .await
+            .unwrap(),
+        CredentialCasOutcome::Updated(_)
+    ));
+    let rotated = repository
+        .load_current_credential(&id)
+        .await
+        .unwrap()
+        .account;
+    assert!(
+        !repository
+            .expire_access_token(&sent, SystemTime::now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repository
+            .expire_access_token(&after_cookie, SystemTime::now())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !repository
+            .expire_access_token(&rotated, rejected_at)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        repository
+            .load_current_credential(&id)
+            .await
+            .unwrap()
+            .account,
+        rotated
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn replacement_clears_old_authentication_failure_but_import_uses_explicit_enable_value() {
     let Some(database) = TestDatabase::create("replacement_manual_intent").await else {
         return;

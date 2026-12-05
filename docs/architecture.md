@@ -494,6 +494,12 @@ credential 与 quota 是两组独立事实：credential refresh 不等于 quota 
 - OpenAI 支持 OAuth、AT/RT 与 OAuth JSON，导入识别 camelCase 和官方 `auth.json` 的 snake_case token 字段；
   RT-only 导入先换取 AT，AT-only 导入没有
   自动续期能力。OAuth 身份只从官方 JWT claims 投影，不信任导入文档顶层身份字段。
+- OpenAI 手动与后台续期先取得账号刷新租约，再复核凭据版本，租约覆盖 RT 交换和提交。
+  响应 Cookie 捕获及风控清理共用该租约；占锁时跳过可再次捕获的 Cookie，401 反馈仍须按
+  revision 条件写入，遇到 Cookie 版本变化仅对同一出站 AT 有界重查。
+- 有 RT 且 AT 尚未到期的 OAuth 账号收到模型端 401 时先使 AT 到期交给续期；新 AT 首次成功前
+  再被拒则写入终态，防止本地恢复候选规则重复续期。成功在异步核查前固定失败观察边界，
+  仅清对应令牌的较早记录；核查期间新到的 401/风控记录保留，持久状态另保留请求开始时刻防线。
 - xAI使用OAuth session；Antigravity使用Google OAuth/PKCE并保留账号主身份与凭据版本。上游API Key不是受支持的账号credential。
 - Provider返回credentialRefresh/reauthorize/credentialExport等能力；管理端按能力显示并在执行前验证。导出采用label、createdAt、updatedAt、accessTokenExpiresAt和scopes，继续兼容旧输入。Antigravity本地用量为部署时区当天及前六日，独立于上游分组额度周期。
 - 新账号导入和 OAuth complete（包括重新授权）在 credential 提交后尽力读取一次额度；失败只留下观测，不回滚账号事务。

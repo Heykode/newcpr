@@ -46,6 +46,22 @@ jobs, cost accounting, log cleanup and existing template catalog.
 - Refresh-endpoint 401 and explicit terminal RT errors invalidate the credential;
   429, 5xx and transport failures retain bounded transient recovery. Do not apply
   the refresh classification to ordinary model or quota endpoint responses.
+- Model-endpoint 401 (including structured token_revoked) does not prove RT
+  revocation. For OAuth with RT and a known future expiry, conditionally expire
+  the sent AT and request one refresh. A newly rotated AT rejected before its
+  first confirmed success becomes terminal Expired + CredentialExpired, so the
+  existing Expired + AccessTokenExpired recovery query cannot loop. Naturally
+  expired tokens retain the official bounded recovery window; missing RT or
+  expiry cannot use the early-expiry path.
+- Cookie capture/risk cleanup share the account Refresh lease. Manual and
+  background refresh recheck revision after acquiring that lease, held through
+  token exchange and commit. A busy lease may skip opportunistic Cookie changes
+  but must not discard 401; retry only a bounded number of newer snapshots with
+  the same sent AT.
+- Success snapshots a feedback observation boundary before any await, verifies
+  the current token, and clears only older eligible feedback. Keep the local
+  request-start timestamp fence for persisted health, diagnostic mutation
+  permissions, independent quota observations and Guardian parent affinity.
 - Live bootstrap uses the existing authorization, account scope and admission
   path. Sideband/hangup retain the call owner and current account transport.
   Unsupported Realtime capabilities return explicit errors; they are not

@@ -313,7 +313,6 @@ pub(super) struct ColdResponse {
     pub(super) quota: Arc<CodexCredentialQuotaService>,
     pub(super) catalog: Arc<CodexCredentialCatalogService>,
     pub(super) lease: Arc<CodexCredentialLease>,
-    pub(super) session_affinity_key: Option<ProviderSessionAffinityKey>,
     pub(super) session_affinity_key_hash: Option<String>,
     pub(super) transport_affinity_key: Option<ProviderSessionAffinityKey>,
     pub(super) session_transport_recovery: CodexSessionTransportRecovery,
@@ -555,9 +554,11 @@ pub(super) async fn create_json_attempt(
 
 pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
     Box::pin(async_stream::try_stream! {
+        let request_started_at = SystemTime::now();
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let image_endpoint = matches!(request.endpoint_path, CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH);
         let failure_context = OpenAiFailureContext {
+            authentication: request.lease.authentication(),
             client: &request.client,
             selector: &request.selector,
             quota: &request.quota,
@@ -640,6 +641,11 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             yield ProviderEvent::observation(observation);
         }
         if allows_account_state_mutation {
+            if request.lease.is_diagnostic() {
+                request.selector.record_diagnostic_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+            } else {
+                request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+            }
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,
@@ -749,7 +755,6 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
         quota,
         catalog,
         lease,
-        session_affinity_key,
         session_affinity_key_hash,
         transport_affinity_key,
         session_transport_recovery,
@@ -762,6 +767,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
         let cyber_policy_scope = lease.cyber_policy_scope().cloned();
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
+            authentication: lease.authentication(),
             client: &client,
             image_endpoint: false,
             selector: &selector,
@@ -1219,14 +1225,14 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                 // 完成事件一旦交给下游，Core 可以立刻停止轮询 Provider stream；
                 // 在此之前持久化亲和关系，保证成功请求不会因流被提前 drop 而丢失绑定。
                 if lease.is_diagnostic() {
-                    selector.record_diagnostic_success(&active_account, request_started_at).await;
+                    selector.record_diagnostic_success(&active_account, lease.account().revision(), lease.authentication(), request_started_at).await;
                 } else {
                     selector
                         .record_success_with_parent_binding(
                             &active_account,
+                            lease.account().revision(),
+                            lease.authentication(),
                             request_started_at,
-                            session_affinity_key.as_ref().filter(|_| context.account_selection_policy().account_affinity() != gateway_core::account::AccountAffinity::Preferred),
-                            lease.affinity_expected_binding(),
                             lease.guardian_parent_record_key(),
                             lease.session_binding_ttl(),
                         )
@@ -1370,18 +1376,18 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
         if allows_account_state_mutation && completed && terminal_failure.is_none() {
             // 同上：尾部 finish() 也可能产出 completed，亲和记录必须先于任何下游 yield。
             if lease.is_diagnostic() {
-                selector.record_diagnostic_success(&active_account, request_started_at).await;
+                selector.record_diagnostic_success(&active_account, lease.account().revision(), lease.authentication(), request_started_at).await;
             } else {
                     selector
                         .record_success_with_parent_binding(
-                        &active_account,
-                        request_started_at,
-                        session_affinity_key.as_ref().filter(|_| context.account_selection_policy().account_affinity() != gateway_core::account::AccountAffinity::Preferred),
-                            lease.affinity_expected_binding(),
-                        lease.guardian_parent_record_key(),
-                        lease.session_binding_ttl(),
-                    )
-                    .await;
+                            &active_account,
+                            lease.account().revision(),
+                            lease.authentication(),
+                            request_started_at,
+                            lease.guardian_parent_record_key(),
+                            lease.session_binding_ttl(),
+                        )
+                        .await;
             }
             selector
                 .observe_cyber_policy_success(cyber_policy_scope.as_ref())

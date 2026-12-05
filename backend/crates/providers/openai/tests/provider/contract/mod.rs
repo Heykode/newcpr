@@ -88,6 +88,7 @@ mod messages;
 mod metadata_recovery;
 mod model_account_eligibility;
 mod native_encrypted_history;
+mod oauth_recovery;
 mod precommit;
 mod privacy;
 mod prompt_rewrite;

@@ -207,22 +207,29 @@ Release notes are part of the release input, not an after-the-fact summary.
 Following the release process introduced by upstream commit `9b19cf08`:
 
 - `release/notes.md` must be tracked, non-empty, and start with the exact target
-  heading `# vX.Y.Z`.
+  heading `# vX.Y.Z`. The file may retain older version sections; preflight and
+  publication use only the target section before the next version heading.
+  Historical sections cannot substitute for an empty target description.
 - Notes describe only behavior actually present in the tagged source, in
   Chinese, with upgrade and migration impact stated when applicable. Do not
   list unmerged branches, unverified fixes, or unsupported performance claims.
 - Before formal publishing, verify the version file, existing tags, complete
   commit range, clean tracked worktree and index, branch/upstream relationship,
   and remote tag availability.
-- Handwritten sections remain Chinese. `release/release-notes.rb` is shared by
-  `release/publish --check` and publication: preview the complete body, then commit
-  the generated installation/changelog block with the version. Workflows read the
-  tagged body and never append newly queried GitHub notes.
-- Stable notes start from the previous reachable, public stable Release and cover
-  intervening RCs. Prereleases prefer an earlier public release in the same version
-  and channel. Drafts and tags without a public Release are not baselines. Missing
-  published baseline tags fail with a fetch instruction; read-only preflight does
-  not fetch. Include omitted merged PRs and first-parent direct source commits.
+- Handwritten sections remain Chinese and are committed with the version. The release
+  workflow appends installation/documentation links and GitHub-generated notes at
+  publication time; experimental releases keep only the handwritten body.
+- Release metadata selects a reachable, public, non-draft Release baseline. Stable
+  releases compare with the previous stable Release, covering intervening RCs;
+  prereleases prefer a prior non-experimental prerelease of the same X.Y.Z, then
+  the previous stable Release. Tags without public Releases are not baselines.
+  No predecessor means a commits link; experimental releases omit automatic notes.
+- Recommend stable versions from the complete diff since the previous stable
+  Release: compatible user-facing features increment minor/reset patch, fixes only
+  increment patch. Do not use the last RC to hide intermediate changes.
+- Read-only preflight validates handwritten notes, refs and metadata without
+  generating a changelog or fetching tags. Preserve local published channels;
+  upstream releases do not prove NewCPR assets have been published.
 - `backend-validation` reports the checked source SHA and CI link. Its success is
   required for publication. Reused main evidence can point to its proven same-tree
   PR source; retain the existing full-backend evidence verifier and other gates.

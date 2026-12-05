@@ -28,6 +28,15 @@ class ReleasePlatformsTest < Minitest::Test
       File.write(File.join(dir, "release/platforms.yaml"), { "platforms" => platforms }.to_yaml)
       File.write(File.join(dir, "release/version.yaml"), { "version" => "1.0.0" }.to_yaml)
       File.write(File.join(dir, "release/notes.md"), "# v1.0.0\n\nSynthetic release notes.\n")
+      FileUtils.mkdir_p(File.join(dir, "bin"))
+      File.write(File.join(dir, "bin/gh"), <<~RUBY)
+        #!/usr/bin/env ruby
+        expected = ['api', '--paginate', 'repos/example/test/releases?per_page=100', '--jq',
+          '.[] | select(.draft == false) | [.tag_name, .prerelease] | @tsv']
+        abort 'unexpected release query' unless ARGV == expected
+        # This isolated repository has no published Releases.
+      RUBY
+      FileUtils.chmod(0755, File.join(dir, "bin/gh"))
       FileUtils.mkdir_p(File.join(dir, "deploy"))
       %w[config.example.yaml compose.yaml].each do |name|
         FileUtils.cp(File.join(ROOT, "deploy", name), File.join(dir, "deploy", name))
@@ -45,7 +54,8 @@ class ReleasePlatformsTest < Minitest::Test
 
   def metadata(dir)
     stdout, stderr, status = Open3.capture3(
-      { "RELEASE_TAG" => "v1.0.0" }, "ruby", "-e",
+      { "RELEASE_TAG" => "v1.0.0", "GITHUB_REPOSITORY" => "example/test",
+        "PATH" => "#{File.join(dir, 'bin')}:#{ENV.fetch('PATH')}" }, "ruby", "-e",
       script("release-info", "Read release metadata", "RUBY"), "outputs", "v1.0.0", chdir: dir
     )
     [stdout.lines.map { |line| line.strip.split("=", 2) }.to_h, stderr, status]
@@ -64,6 +74,7 @@ class ReleasePlatformsTest < Minitest::Test
       fixture(platforms) do |dir|
         output, error, status = metadata(dir)
         assert status.success?, error
+        assert_equal "", output["previous_tag"]
         native = platforms.reject { |platform| platform["docker"] }
         assert_equal (!native.empty?).to_s, output["has_non_docker"]
         assert_equal native.size, JSON.parse(output["non_docker_matrix"])["include"].size
