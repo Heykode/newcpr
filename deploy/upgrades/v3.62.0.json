@@ -1,0 +1,11 @@
+{
+  "from_version": "3.61.2",
+  "to_version": "3.62.0",
+  "from_migrations_tree": "bf5b0ef17b3d22299c7a488a3d35da439c94f974",
+  "to_migrations_tree": "92dede97870388cc53ac65d50b50a351f3ef6725",
+  "added": [],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}

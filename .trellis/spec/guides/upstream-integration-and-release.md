@@ -184,6 +184,13 @@ Before porting an upstream change:
 
 ## Migration, Backup, and Version Notes
 
+Migration directory documentation is still part of the verified image tree.
+Do not bypass the fast-path tree check or fabricate a freeze-list change when
+only its README changes. Use an exact-version reviewed upgrade with no SQL
+additions and only `modified_documentation: ["README.md"]`; all other directory
+changes must be rejected. SQL additions still require the freeze-list change.
+Keep before/after database checksum checks and the selected backup policy.
+
 Before applying a database migration:
 
 1. Identify the current schema and migration freeze digest.
