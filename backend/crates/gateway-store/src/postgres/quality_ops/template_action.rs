@@ -3,6 +3,22 @@
 use super::*;
 use gateway_admin::model::relogin_templates::ReloginTemplate;
 
+/// Catalog snapshots are display data; only their IDs belong to rule identity.
+/// Keep every other rule field in the equality fence, including the action and model.
+pub(super) fn same_rule_config(mut left: serde_json::Value, mut right: serde_json::Value) -> bool {
+    for config in [&mut left, &mut right] {
+        for key in ["failureTemplate", "recoveryTemplate"] {
+            if let Some(template) = config
+                .get_mut(key)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                template.retain(|key, _| key == "id");
+            }
+        }
+    }
+    left == right
+}
+
 pub(super) async fn resolve(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     selected: &ReloginTemplate,
@@ -16,15 +32,63 @@ pub(super) async fn resolve(
     let Some(row) = row else { return Ok(None) };
     let revision = u64::try_from(row.try_get::<i64, _>("revision").map_err(unavailable)?)
         .map_err(unavailable)?;
-    if revision != selected.revision {
-        return Ok(None);
-    }
     Ok(Some(ReloginTemplate {
         id: selected.id.clone(),
         revision,
         config: serde_json::from_value(row.try_get("config").map_err(unavailable)?)
             .map_err(unavailable)?,
     }))
+}
+
+/// ID is the live reference; caller snapshots are never authoritative.
+pub(super) async fn resolve_config(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    config: &mut QualityRuleConfig,
+) -> AdminStoreResult<()> {
+    if config.recovery_action.is_some() {
+        config.auto_restore = false;
+    }
+    for recovery in [false, true] {
+        let active = if recovery {
+            config.recovery_action == Some(QualityRecoveryAction::ApplyAccountTemplate)
+        } else {
+            config.failure_action == QualityFailureAction::ApplyAccountTemplate
+        };
+        let selected = if recovery {
+            &config.recovery_template
+        } else {
+            &config.failure_template
+        };
+        let latest = if active {
+            let selected = selected.as_ref().ok_or_else(conflict)?;
+            let latest = resolve(tx, selected).await?.ok_or_else(|| {
+                AdminStoreError::new(
+                    AdminStoreErrorKind::Conflict,
+                    "quality template",
+                    "账号模板已删除，请重新选择",
+                )
+            })?;
+            validate_for_save(tx, config, &latest).await?;
+            Some(latest)
+        } else {
+            None
+        };
+        if recovery {
+            config.recovery_template = latest;
+        } else {
+            config.failure_template = latest;
+        }
+    }
+    if let (Some(failure), Some(recovery)) = (&config.failure_template, &config.recovery_template)
+        && failure.id == recovery.id
+    {
+        return Err(AdminStoreError::new(
+            AdminStoreErrorKind::Invalid,
+            "quality template",
+            "恢复模板不能与异常处置模板相同",
+        ));
+    }
+    Ok(())
 }
 
 async fn references_valid(
@@ -40,7 +104,12 @@ async fn references_valid(
     if groups.len() != template.config.group_ids.len() {
         return Ok(false);
     }
-    if let Some(id) = &template.config.outbound_proxy_id {
+    for id in template
+        .config
+        .outbound_proxy_id
+        .iter()
+        .chain(template.config.credential_proxy_id.iter().flatten())
+    {
         let success: Option<Option<bool>> = sqlx::query_scalar(
             "select last_test_success from outbound_proxies where id=$1 for share",
         )
@@ -75,16 +144,34 @@ pub(super) async fn validate_for_save(
 pub(super) async fn apply(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     claim: &QualityClaim,
+    recovery: bool,
 ) -> AdminStoreResult<&'static str> {
-    let Some(selected) = &claim.rule.config.failure_template else {
+    let selected = if recovery {
+        &claim.rule.config.recovery_template
+    } else {
+        &claim.rule.config.failure_template
+    };
+    let Some(selected) = selected else {
         return Ok("template_unavailable");
     };
     let Some(template) = resolve(tx, selected).await? else {
         return Ok("template_unavailable");
     };
-    if template.config != selected.config {
-        return Ok("template_unavailable");
+    if template.config.settings().is_err() {
+        return Ok("template_blocked_settings");
     }
+    // History records the authoritative template used by this action, not a stale UI copy.
+    sqlx::query("update quality_runs set config=jsonb_set(config,$2,$3) where id=$1")
+        .bind(&claim.run_id)
+        .bind(vec![if recovery {
+            "recoveryTemplate"
+        } else {
+            "failureTemplate"
+        }])
+        .bind(serde_json::to_value(&template).map_err(unavailable)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(unavailable)?;
     if !references_valid(tx, &template).await? {
         return Ok("template_blocked_references");
     }
@@ -114,11 +201,10 @@ pub(super) async fn apply(
     if identity != claim.account_identity {
         return Ok("identity_changed");
     }
-    if !row.try_get::<bool, _>("enabled").map_err(unavailable)?
-        || row
-            .try_get::<String, _>("credential_state")
-            .map_err(unavailable)?
-            != "ready"
+    if row
+        .try_get::<String, _>("credential_state")
+        .map_err(unavailable)?
+        != "ready"
         || row
             .try_get::<String, _>("quota_access_state")
             .map_err(unavailable)?
@@ -134,12 +220,24 @@ pub(super) async fn apply(
     {
         return Ok("template_blocked_account");
     }
+    if super::template_match::matches(tx, &claim.rule.config.account_id, &template.config).await? {
+        return Ok(if recovery {
+            "recovery_template_unchanged"
+        } else {
+            "template_unchanged"
+        });
+    }
     let before = super::template_recovery::snapshot(
         tx,
         &claim.rule.config.account_id,
         template.config.platform_icon.is_some(),
     )
     .await?;
+    let before = if !recovery && claim.rule.config.recovery_action.is_none() {
+        super::template_recovery::baseline_for_reapply(tx, claim, before).await?
+    } else {
+        before
+    };
     // A settings conflict must still persist the quality result, without partial mutations.
     sqlx::query("savepoint quality_template_apply")
         .execute(&mut **tx)
@@ -184,7 +282,11 @@ pub(super) async fn apply(
                 actor: gateway_admin::model::MutationActor::System,
                 request_id: claim.run_id.clone(),
             },
-            "quality_rule.apply_account_template",
+            if recovery {
+                "quality_rule.apply_recovery_template"
+            } else {
+                "quality_rule.apply_account_template"
+            },
             "provider_account",
             &claim.rule.config.account_id,
             vec![
@@ -199,6 +301,61 @@ pub(super) async fn apply(
     )
     .await
     .map_err(unavailable)?;
-    super::template_recovery::record(tx, claim, before).await?;
-    Ok("template_applied")
+    if !recovery && claim.rule.config.recovery_action.is_none() {
+        super::template_recovery::record(tx, claim, before).await?;
+    }
+    Ok(if recovery {
+        "recovery_template_applied"
+    } else {
+        "template_applied"
+    })
+}
+
+/// Refresh current configuration views in one catalog query; historical runs stay frozen.
+pub(super) async fn refresh_views<'a>(
+    pool: &PgPool,
+    configs: impl Iterator<Item = &'a mut QualityRuleConfig>,
+) -> AdminStoreResult<()> {
+    let configs: Vec<_> = configs.collect();
+    let ids: Vec<_> = configs
+        .iter()
+        .flat_map(|config| {
+            config
+                .failure_template
+                .iter()
+                .chain(config.recovery_template.iter())
+                .map(|template| template.id.clone())
+        })
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows =
+        sqlx::query("select id,revision,config from account_relogin_templates where id=any($1)")
+            .bind(ids)
+            .fetch_all(pool)
+            .await
+            .map_err(unavailable)?;
+    let mut catalog = std::collections::HashMap::new();
+    for row in rows {
+        let template = ReloginTemplate {
+            id: row.try_get("id").map_err(unavailable)?,
+            revision: u64::try_from(row.try_get::<i64, _>("revision").map_err(unavailable)?)
+                .map_err(unavailable)?,
+            config: serde_json::from_value(row.try_get("config").map_err(unavailable)?)
+                .map_err(unavailable)?,
+        };
+        catalog.insert(template.id.clone(), template);
+    }
+    for config in configs {
+        for selected in [&mut config.failure_template, &mut config.recovery_template]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(latest) = catalog.get(&selected.id) {
+                *selected = latest.clone();
+            }
+        }
+    }
+    Ok(())
 }

@@ -644,6 +644,12 @@ concurrent proxy mutations return 409. OAuth commits still reject a deleted, cha
 }
 ```
 
+OAuth 模型请求收到 401 时，具有刷新令牌和已知未到期访问令牌的账号会先将访问令牌
+标为到期，交给后台按照既有周期和退避续期。
+新令牌首次成功请求前再次被拒，才停止此自动恢复并显示凭据过期；模型接口的
+`token_revoked` 不单独证明刷新令牌已失效。刷新接口确认的终态失败仍需重新授权。
+此规则不会批量重置历史失效账号，也不会绕过账号停用、额度或并发限制。
+
 RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token 写入日志、issue、fixture 或文档。
 
 账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds }`。

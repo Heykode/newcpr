@@ -10,16 +10,16 @@ use std::time::{Duration, SystemTime};
 use gateway_core::account::{
     AccountCandidate, AccountCapacitySnapshot, AccountEligibilityPolicy, AccountErrorReason,
     AccountFeedbackStats, AccountRuntimeSignals, AccountSchedulingBlocker, AccountSelectionContext,
-    AccountSelector, AccountStatus, CredentialState, PreferredAccountSelection, ProviderAccount,
-    ProviderAccountId, QuotaEvidence,
+    AccountSelector, AccountStatus, CredentialRevision, CredentialState, PreferredAccountSelection,
+    ProviderAccount, ProviderAccountId, QuotaEvidence,
 };
 use gateway_core::engine::{AttemptContext, ClientReplayTrigger, ContinuationAttempt};
 use gateway_core::provider_ports::{
     ProviderConcurrencyPool, ProviderCooldownPort, ProviderLeaseAcquisition, ProviderLeaseGuard,
-    ProviderLeasePort, ProviderLeaseRequest, ProviderSchedulingLeaseRequest,
-    ProviderSessionAffinityBinding, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
-    ProviderSessionAlias, ProviderSessionExclusionPort, ProviderSessionExclusions,
-    ProviderStoreError,
+    ProviderLeasePort, ProviderLeaseRequest, ProviderRefreshLeaseRequest,
+    ProviderSchedulingLeaseRequest, ProviderSessionAffinityBinding, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderSessionAlias, ProviderSessionExclusionPort,
+    ProviderSessionExclusions, ProviderStoreError,
 };
 use gateway_core::routing::ProviderKind;
 use gateway_core::runtime::AccountConcurrencyHandle;
@@ -31,6 +31,8 @@ use super::affinity::{CODEX_ROOT_SESSION_TTL, CodexSessionAffinity};
 use super::catalog::CodexCredentialCatalogService;
 use super::cookie::CodexCookiePolicy;
 use super::quota::CodexCredentialQuotaService;
+use super::recovery_feedback::RecoveryFeedback;
+use super::refresh::refresh_recovery_deadline;
 use super::repository::{
     CodexCredentialRepository, CredentialRepositoryError, only_quota_observation_advanced,
 };
@@ -46,14 +48,7 @@ mod projection;
 
 pub use capacity_wait::AccountWaitFailure;
 
-const CLOUDFLARE_RECOVERY_STALE_AFTER: Duration = Duration::from_secs(60 * 60);
-const CLOUDFLARE_CHALLENGE_BACKOFF: [Duration; 4] = [
-    Duration::from_secs(10),
-    Duration::from_secs(30),
-    Duration::from_secs(90),
-    Duration::from_secs(120),
-];
-const CLOUDFLARE_PATH_BLOCK_THRESHOLD: u32 = 3;
+const MAX_ACCOUNT_SNAPSHOT_RETRIES: usize = 3;
 // Binding must succeed before sending; tolerate brief storage jitter separately from policy hints.
 const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
 const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
@@ -65,8 +60,6 @@ pub enum CodexAccountFailure {
     SpendLimitExceeded,
     /// Access token 已被上游明确判定为过期或失效。
     CredentialExpired,
-    /// Explicit revocation cannot recover through automatic refresh.
-    CredentialRevoked,
     /// 账号需要完成身份验证后才能继续使用。
     IdentityVerificationRequired,
     /// 账号、workspace 或 organization 已被封禁或停用。
@@ -91,13 +84,6 @@ pub enum CodexAccountFailure {
     },
     /// Cloudflare 对当前上游路径返回空 404。
     CloudflarePathBlocked,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct RiskRecoveryState {
-    challenge_count: u32,
-    path_block_count: u32,
-    observed_at: SystemTime,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -243,7 +229,7 @@ pub struct CodexCredentialSelector {
     catalog: Arc<CodexCredentialCatalogService>,
     cooldowns: Arc<dyn ProviderCooldownPort>,
     cookie_policy: CodexCookiePolicy,
-    risk_recovery: Mutex<HashMap<String, RiskRecoveryState>>,
+    recovery_feedback: Mutex<RecoveryFeedback>,
     account_feedback: Arc<AccountFeedbackStats>,
     account_concurrency: AccountConcurrencyHandle,
     scheduling_projection: super::scheduling_projection::SchedulingProjectionCache,
@@ -424,7 +410,7 @@ impl CodexCredentialSelector {
             catalog,
             cooldowns,
             cookie_policy,
-            risk_recovery: Mutex::new(HashMap::new()),
+            recovery_feedback: Mutex::default(),
             account_feedback,
             account_concurrency: AccountConcurrencyHandle::default(),
             scheduling_projection: Default::default(),
@@ -1337,7 +1323,6 @@ impl CodexCredentialSelector {
                         diagnostic,
                         allows_account_state_mutation,
                         affinity_telemetry,
-                        affinity_expected_binding,
                         guardian_parent_record_key: request
                             .session_affinity_observation
                             .and_then(CodexSessionAffinity::guardian_parent_record_key)
@@ -1670,26 +1655,29 @@ impl CodexCredentialSelector {
     pub async fn record_failure(
         &self,
         account: &ProviderAccount,
+        authentication: &CodexRuntimeAuthentication,
         failure: CodexAccountFailure,
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
-        self.record_failure_inner(account, failure, message, false)
+        self.record_failure_inner(account, authentication, failure, message, false)
             .await
     }
 
     pub async fn record_diagnostic_failure(
         &self,
         account: &ProviderAccount,
+        authentication: &CodexRuntimeAuthentication,
         failure: CodexAccountFailure,
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
-        self.record_failure_inner(account, failure, message, true)
+        self.record_failure_inner(account, authentication, failure, message, true)
             .await
     }
 
     async fn record_failure_inner(
         &self,
         account: &ProviderAccount,
+        authentication: &CodexRuntimeAuthentication,
         failure: CodexAccountFailure,
         message: Option<String>,
         diagnostic: bool,
@@ -1698,32 +1686,8 @@ impl CodexCredentialSelector {
         let message = message.filter(|value| !value.trim().is_empty());
         match failure {
             CodexAccountFailure::CredentialExpired => {
-                let refreshable = account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                    && account.has_refresh_token();
-                self.apply_credential_state(
-                    account,
-                    CredentialState::Expired,
-                    if refreshable {
-                        AccountErrorReason::AccessTokenExpired
-                    } else {
-                        AccountErrorReason::CredentialExpired
-                    },
-                    now,
-                    message,
-                    diagnostic,
-                )
-                .await
-            }
-            CodexAccountFailure::CredentialRevoked => {
-                self.apply_credential_state(
-                    account,
-                    CredentialState::Expired,
-                    AccountErrorReason::CredentialExpired,
-                    now,
-                    message,
-                    diagnostic,
-                )
-                .await
+                self.record_credential_expiry(account, authentication, now, message, diagnostic)
+                    .await
             }
             CodexAccountFailure::IdentityVerificationRequired => {
                 self.apply_credential_state(
@@ -1797,7 +1761,9 @@ impl CodexCredentialSelector {
             }
             // Cloudflare 挑战：内存退避表（记录风险计数），不写账号事实。
             CodexAccountFailure::CloudflareChallenge { retry_after } => {
-                let delay = self.cloudflare_challenge_delay(account.id(), now, retry_after);
+                let delay = self
+                    .feedback()
+                    .challenge_delay(account.id(), now, retry_after);
                 let recovery = now
                     .checked_add(delay)
                     .map_or(CookieRecovery::Clear, CookieRecovery::ExpireAt);
@@ -1806,8 +1772,7 @@ impl CodexCredentialSelector {
             }
             // Cloudflare 路径被封：连续超阈值才置 Invalid；否则内存退避。
             CodexAccountFailure::CloudflarePathBlocked => {
-                let blocked = self.record_cloudflare_path_block(account.id(), now);
-                if blocked >= CLOUDFLARE_PATH_BLOCK_THRESHOLD {
+                if self.feedback().path_block_reached_limit(account.id(), now) {
                     self.apply_credential_state(
                         account,
                         CredentialState::Invalid,
@@ -1823,6 +1788,117 @@ impl CodexCredentialSelector {
                 Ok(())
             }
         }
+    }
+
+    async fn record_credential_expiry(
+        &self,
+        sent: &ProviderAccount,
+        authentication: &CodexRuntimeAuthentication,
+        now: SystemTime,
+        message: Option<String>,
+        diagnostic: bool,
+    ) -> Result<(), CredentialSelectionError> {
+        // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
+        let _guard = if sent.has_refresh_token() && authentication.oauth().is_some() {
+            self.credential_mutation_guard(sent).await?
+        } else {
+            None
+        };
+        let mut account = std::borrow::Cow::Borrowed(sent);
+        for _ in 0..=MAX_ACCOUNT_SNAPSHOT_RETRIES {
+            match self
+                .apply_credential_expiry(&account, now, message.clone(), diagnostic)
+                .await
+            {
+                Ok(true) => return Ok(()),
+                Ok(false) | Err(CredentialSelectionError::AccountSnapshotChanged) => (),
+                Err(error) => return Err(error),
+            }
+            // Cookie CAS 保留到期时间；若它先推进版本，只对仍是出站 AT 的新快照重试
+            let Some(latest) = self
+                .current_account_for_token(sent.id(), authentication, diagnostic)
+                .await?
+            else {
+                return Ok(());
+            };
+            if latest.revision() == account.revision() {
+                return Ok(());
+            }
+            account = std::borrow::Cow::Owned(latest);
+        }
+        Err(CredentialRepositoryError::RevisionConflict(None).into())
+    }
+
+    async fn apply_credential_expiry(
+        &self,
+        account: &ProviderAccount,
+        now: SystemTime,
+        message: Option<String>,
+        diagnostic: bool,
+    ) -> Result<bool, CredentialSelectionError> {
+        let expires_at = account.access_token_expires_at().filter(|_| {
+            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                && account.has_refresh_token()
+        });
+        let pending_refresh =
+            expires_at.and_then(|_| self.feedback().pending_refresh(account.id(), now));
+        if expires_at.is_some_and(|expiry| expiry > now)
+            && pending_refresh.is_none_or(|rejected| rejected >= account.revision())
+        {
+            // 资源服务拒绝未到期的访问令牌不能证明 refresh token 失效
+            // 让访问令牌到期并交给 OAuth 续期，条件写入不影响已轮换的凭据
+            let expired = self
+                .repository
+                .store()
+                .expire_access_token(account, now)
+                .await
+                .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?;
+            if !expired {
+                return Ok(false);
+            }
+            self.feedback()
+                .record_rejection(account.id(), account.revision(), now);
+            tracing::info!(
+                account_id = %account.id(),
+                "OpenAI access token rejected before expiry; deferring to OAuth refresh"
+            );
+            return Ok(true);
+        }
+        let state = if expires_at.is_some_and(|expiry| expiry <= now)
+            && refresh_recovery_deadline(expires_at).is_some_and(|deadline| deadline > now)
+        {
+            tracing::info!(
+                account_id = %account.id(),
+                access_token_expires_at = ?expires_at
+                    .map(chrono::DateTime::<chrono::Utc>::from),
+                recovery_deadline = ?refresh_recovery_deadline(expires_at)
+                    .map(chrono::DateTime::<chrono::Utc>::from),
+                "OpenAI access token expired; retaining account for bounded OAuth refresh recovery"
+            );
+            CredentialState::Ready
+        } else {
+            CredentialState::Expired
+        };
+        self.apply_credential_state(
+            account,
+            state,
+            // NewCPR also refreshes Expired + AccessTokenExpired candidates. A terminal
+            // second rejection must use the non-refreshable reason to stop that worker.
+            if state == CredentialState::Ready {
+                AccountErrorReason::AccessTokenExpired
+            } else {
+                AccountErrorReason::CredentialExpired
+            },
+            now,
+            message,
+            diagnostic,
+        )
+        .await?;
+        if let Some(rejected) = pending_refresh {
+            self.feedback()
+                .record_rejection(account.id(), rejected, now);
+        }
+        Ok(true)
     }
 
     async fn apply_credential_state(
@@ -1861,15 +1937,15 @@ impl CodexCredentialSelector {
     pub async fn record_success(
         &self,
         account: &ProviderAccount,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
         request_started_at: SystemTime,
-        session_affinity_key: Option<&ProviderSessionAffinityKey>,
-        expected_affinity_account_id: &ProviderAccountId,
     ) {
         self.record_success_with_parent_binding(
             account,
+            sent_revision,
+            authentication,
             request_started_at,
-            session_affinity_key,
-            &ProviderSessionAffinityBinding::legacy(expected_affinity_account_id.clone()),
             None,
             CODEX_ROOT_SESSION_TTL,
         )
@@ -1879,18 +1955,20 @@ impl CodexCredentialSelector {
     pub(crate) async fn record_success_with_parent_binding(
         &self,
         account: &ProviderAccount,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
         request_started_at: SystemTime,
-        _session_affinity_key: Option<&ProviderSessionAffinityKey>,
-        _expected_affinity_binding: &ProviderSessionAffinityBinding,
         guardian_parent_record_key: Option<&ProviderSessionAffinityKey>,
         session_binding_ttl: Duration,
     ) {
-        self.restore_recoverable_account_state(account, request_started_at, false)
-            .await;
-        self.risk_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(account.id().as_str());
+        self.record_success_feedback(
+            account,
+            sent_revision,
+            authentication,
+            request_started_at,
+            false,
+        )
+        .await;
         if let Some(parent_key) = guardian_parent_record_key {
             match tokio::time::timeout(
                 SESSION_AFFINITY_TIMEOUT,
@@ -1905,14 +1983,12 @@ impl CodexCredentialSelector {
             {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    tracing::warn!(error = %error, "OpenAI Guardian parent affinity write failed open");
+                    tracing::warn!(error = %error, "OpenAI Guardian parent affinity write failed open")
                 }
-                Err(_) => {
-                    tracing::warn!(
-                        timeout_ms = SESSION_AFFINITY_TIMEOUT.as_millis(),
-                        "OpenAI Guardian parent affinity write timed out"
-                    );
-                }
+                Err(_) => tracing::warn!(
+                    timeout_ms = SESSION_AFFINITY_TIMEOUT.as_millis(),
+                    "OpenAI Guardian parent affinity write timed out"
+                ),
             }
         }
     }
@@ -1920,14 +1996,79 @@ impl CodexCredentialSelector {
     pub async fn record_diagnostic_success(
         &self,
         account: &ProviderAccount,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
         request_started_at: SystemTime,
     ) {
-        self.restore_recoverable_account_state(account, request_started_at, true)
-            .await;
-        self.risk_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(account.id().as_str());
+        self.record_success_feedback(
+            account,
+            sent_revision,
+            authentication,
+            request_started_at,
+            true,
+        )
+        .await;
+    }
+
+    async fn record_success_feedback(
+        &self,
+        account: &ProviderAccount,
+        sent_revision: CredentialRevision,
+        authentication: &CodexRuntimeAuthentication,
+        request_started_at: SystemTime,
+        allow_disabled: bool,
+    ) {
+        let boundary = self
+            .feedback()
+            .success_boundary(account.id(), SystemTime::now());
+        let Ok(current) = self.current_account(account.id()).await else {
+            return;
+        };
+        if current.provider() != &self.provider_kind || (!allow_disabled && !current.enabled()) {
+            return;
+        }
+        let same_revision = current.revision() == account.revision();
+        if same_revision {
+            self.restore_recoverable_account_state(&current, request_started_at, allow_disabled)
+                .await;
+        }
+        let Some(through) = boundary else {
+            return;
+        };
+        if !same_revision
+            && !matches!(
+                self.current_account_for_token(account.id(), authentication, allow_disabled)
+                    .await,
+                Ok(Some(_))
+            )
+        {
+            return;
+        }
+        self.feedback()
+            .confirm_success(account.id(), through, sent_revision);
+    }
+
+    async fn current_account_for_token(
+        &self,
+        account_id: &ProviderAccountId,
+        authentication: &CodexRuntimeAuthentication,
+        allow_disabled: bool,
+    ) -> Result<Option<ProviderAccount>, CredentialSelectionError> {
+        let Some(sent) = authentication.oauth() else {
+            return Ok(None);
+        };
+        let loaded = self
+            .repository
+            .store()
+            .load_current_credential(account_id)
+            .await
+            .map_err(|error| CredentialSelectionError::Store(Some(error.into())))?;
+        let runtime = self.repository.decode_runtime_credential(&loaded)?;
+        Ok(((allow_disabled || loaded.account.enabled())
+            && runtime.authentication.oauth().is_some_and(|oauth| {
+                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
+            }))
+        .then_some(loaded.account))
     }
 
     async fn restore_recoverable_account_state(
@@ -1936,15 +2077,7 @@ impl CodexCredentialSelector {
         request_started_at: SystemTime,
         allow_disabled: bool,
     ) {
-        let Ok(current) = self.current_account(account.id()).await else {
-            return;
-        };
-        if current.provider() != &self.provider_kind
-            || current.revision() != account.revision()
-            || (!allow_disabled && !current.enabled())
-        {
-            return;
-        }
+        let current = account;
         // A successful response only proves the credential worked when this attempt
         // started. The store atomically rejects recovery over a later auth failure,
         // even if that failure arrives after the account reload above.
@@ -1953,7 +2086,7 @@ impl CodexCredentialSelector {
             && let Err(error) = if allow_disabled {
                 self.repository
                     .apply_diagnostic_state_with_reason(
-                        &current,
+                        current,
                         CredentialState::Ready,
                         observed_at,
                         None,
@@ -1962,7 +2095,7 @@ impl CodexCredentialSelector {
                     .await
             } else {
                 self.repository
-                    .apply_state(&current, CredentialState::Ready, observed_at)
+                    .apply_state(current, CredentialState::Ready, observed_at)
                     .await
             }
         {
@@ -1981,7 +2114,7 @@ impl CodexCredentialSelector {
         }
         if let Err(error) = self
             .quota
-            .record_successful_inference(&current, SystemTime::now())
+            .record_successful_inference(current, SystemTime::now())
             .await
         {
             tracing::warn!(
@@ -2023,6 +2156,12 @@ impl CodexCredentialSelector {
                 rejected: parsed.rejected,
             });
         }
+        let Some(_guard) = self.credential_mutation_guard(account).await? else {
+            return Ok(CodexCookieCaptureOutcome {
+                credential_revision: None,
+                rejected: parsed.rejected,
+            });
+        };
         let mut data = self.repository.load_complete_data(account).await?;
         let cookies = data.cookies_mut();
         let previous = cookies.clone();
@@ -2069,36 +2208,28 @@ impl CodexCredentialSelector {
         })
     }
 
-    fn cloudflare_challenge_delay(
-        &self,
-        account_id: &ProviderAccountId,
-        now: SystemTime,
-        retry_after: Option<Duration>,
-    ) -> Duration {
-        let mut recovery = self
-            .risk_recovery
+    fn feedback(&self) -> std::sync::MutexGuard<'_, RecoveryFeedback> {
+        self.recovery_feedback
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = active_risk_recovery(&mut recovery, account_id.as_str(), now);
-        state.challenge_count = state.challenge_count.saturating_add(1);
-        state.observed_at = now;
-        let index = usize::try_from(state.challenge_count.saturating_sub(1))
-            .unwrap_or(usize::MAX)
-            .min(CLOUDFLARE_CHALLENGE_BACKOFF.len() - 1);
-        retry_after
-            .unwrap_or_default()
-            .max(CLOUDFLARE_CHALLENGE_BACKOFF[index])
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn record_cloudflare_path_block(&self, account_id: &ProviderAccountId, now: SystemTime) -> u32 {
-        let mut recovery = self
-            .risk_recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let state = active_risk_recovery(&mut recovery, account_id.as_str(), now);
-        state.path_block_count = state.path_block_count.saturating_add(1);
-        state.observed_at = now;
-        state.path_block_count
+    /// Cookie 写回不能推进正在交换 RT 的凭据版本
+    async fn credential_mutation_guard(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CredentialSelectionError> {
+        match self
+            .leases
+            .try_acquire(ProviderLeaseRequest::Refresh(
+                ProviderRefreshLeaseRequest::new(account.id().clone(), account.revision()),
+            ))
+            .await
+            .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
+        {
+            ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
+            ProviderLeaseAcquisition::Busy { .. } => Ok(None),
+        }
     }
 
     async fn apply_cookie_recovery(
@@ -2106,6 +2237,9 @@ impl CodexCredentialSelector {
         account: &ProviderAccount,
         recovery: CookieRecovery,
     ) -> Result<(), CredentialSelectionError> {
+        let Some(_guard) = self.credential_mutation_guard(account).await? else {
+            return Ok(());
+        };
         let mut data = self.repository.load_complete_data(account).await?;
         if data.cookies().is_empty() {
             return Ok(());
@@ -2185,24 +2319,6 @@ fn affinity_unavailable_reason(
     }
 }
 
-fn active_risk_recovery<'a>(
-    recovery: &'a mut HashMap<String, RiskRecoveryState>,
-    account_id: &str,
-    now: SystemTime,
-) -> &'a mut RiskRecoveryState {
-    recovery.retain(|_, state| match now.duration_since(state.observed_at) {
-        Ok(elapsed) => elapsed <= CLOUDFLARE_RECOVERY_STALE_AFTER,
-        Err(_) => true,
-    });
-    recovery
-        .entry(account_id.to_owned())
-        .or_insert(RiskRecoveryState {
-            challenge_count: 0,
-            path_block_count: 0,
-            observed_at: now,
-        })
-}
-
 impl fmt::Debug for CodexCredentialSelector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -2225,7 +2341,6 @@ pub struct CodexCredentialLease {
     diagnostic: bool,
     allows_account_state_mutation: bool,
     affinity_telemetry: AffinityTelemetry,
-    affinity_expected_binding: ProviderSessionAffinityBinding,
     guardian_parent_record_key: Option<ProviderSessionAffinityKey>,
     capacity: Option<AccountCapacitySnapshot>,
     guard: Box<dyn ProviderLeaseGuard>,
@@ -2302,12 +2417,6 @@ impl CodexCredentialLease {
     #[must_use]
     pub const fn capacity_snapshot(&self) -> Option<AccountCapacitySnapshot> {
         self.capacity
-    }
-
-    /// 成功反馈只能从选择时观察到的绑定迁移，避免迟到请求覆盖较新 winner。
-    #[must_use]
-    pub(crate) const fn affinity_expected_binding(&self) -> &ProviderSessionAffinityBinding {
-        &self.affinity_expected_binding
     }
 
     #[must_use]

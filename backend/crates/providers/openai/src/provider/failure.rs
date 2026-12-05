@@ -262,6 +262,7 @@ impl ReplayBoundary {
 }
 
 pub(super) struct OpenAiFailureContext<'a> {
+    pub(super) authentication: &'a crate::credential::CodexRuntimeAuthentication,
     pub(super) client: &'a CodexBackendClient,
     pub(super) selector: &'a CodexCredentialSelector,
     pub(super) quota: &'a Arc<CodexCredentialQuotaService>,
@@ -475,12 +476,22 @@ pub(super) async fn apply_failure(
         let result = if context.is_diagnostic {
             context
                 .selector
-                .record_diagnostic_failure(account, account_failure, failure.error_message.clone())
+                .record_diagnostic_failure(
+                    account,
+                    context.authentication,
+                    account_failure,
+                    failure.error_message.clone(),
+                )
                 .await
         } else {
             context
                 .selector
-                .record_failure(account, account_failure, failure.error_message.clone())
+                .record_failure(
+                    account,
+                    context.authentication,
+                    account_failure,
+                    failure.error_message.clone(),
+                )
                 .await
         };
         if let Err(error) = result {
@@ -1797,7 +1808,7 @@ fn upstream_failure_summary(
         CodexFailureCategory::ModelUnsupported => {
             (ProviderErrorKind::Unsupported, "上游账号不支持此模型")
         }
-        CodexFailureCategory::CredentialExpired | CodexFailureCategory::CredentialRevoked => {
+        CodexFailureCategory::CredentialExpired => {
             (ProviderErrorKind::Unauthorized, "上游账号凭据无效")
         }
         CodexFailureCategory::IdentityVerificationRequired => {
@@ -1866,7 +1877,6 @@ fn account_failure(failure: &CodexUpstreamFailure) -> Option<CodexAccountFailure
     let retry_after_seconds = failure.retry_after_seconds;
     match failure.category() {
         CodexFailureCategory::CredentialExpired => Some(CodexAccountFailure::CredentialExpired),
-        CodexFailureCategory::CredentialRevoked => Some(CodexAccountFailure::CredentialRevoked),
         CodexFailureCategory::IdentityVerificationRequired => {
             Some(CodexAccountFailure::IdentityVerificationRequired)
         }

@@ -282,32 +282,32 @@ async fn streamed_404_preserves_explicit_account_failure_signals() {
         for (code, expected_state, expected_reason, expected_kind) in [
             (
                 "token_expired",
-                CredentialState::Expired,
-                AccountErrorReason::AccessTokenExpired,
+                CredentialState::Ready,
+                None,
                 ProviderErrorKind::Unauthorized,
             ),
             (
                 "token_revoked",
-                CredentialState::Expired,
-                AccountErrorReason::CredentialExpired,
+                CredentialState::Ready,
+                None,
                 ProviderErrorKind::Unauthorized,
             ),
             (
                 "account_banned",
                 CredentialState::Banned,
-                AccountErrorReason::AccountBanned,
+                Some(AccountErrorReason::AccountBanned),
                 ProviderErrorKind::PermissionDenied,
             ),
             (
                 "deactivated_workspace",
                 CredentialState::Banned,
-                AccountErrorReason::AccountBanned,
+                Some(AccountErrorReason::AccountBanned),
                 ProviderErrorKind::PermissionDenied,
             ),
             (
                 "identity_verification_required",
                 CredentialState::Invalid,
-                AccountErrorReason::AccountUnverified,
+                Some(AccountErrorReason::AccountUnverified),
                 ProviderErrorKind::PermissionDenied,
             ),
         ] {
@@ -323,7 +323,11 @@ async fn streamed_404_preserves_explicit_account_failure_signals() {
             let (errors, store, _) = exchange_errors(websocket, failure, 1).await;
             let account = store.account(ACCOUNT_ID).unwrap();
             assert_eq!(account.credential_state(), expected_state, "{code}");
-            assert_eq!(account.last_error_reason(), Some(expected_reason), "{code}");
+            assert_eq!(account.last_error_reason(), expected_reason, "{code}");
+            if expected_kind == ProviderErrorKind::Unauthorized {
+                // A model rejection of an unexpired AT now delegates to bounded OAuth recovery.
+                assert!(account.access_token_expires_at().unwrap() <= SystemTime::now());
+            }
             assert_eq!(errors[0].kind(), expected_kind, "{code}");
             assert_eq!(errors[0].upstream_status(), Some(404));
             assert_eq!(

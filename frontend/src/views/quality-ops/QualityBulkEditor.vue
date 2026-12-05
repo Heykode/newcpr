@@ -19,6 +19,7 @@ import { qualityEffortOptions } from './model-choices'
 import QualityCatalogPicker from './QualityCatalogPicker.vue'
 import QualityDrawer from './QualityDrawer.vue'
 import QualityModelPicker from './QualityModelPicker.vue'
+import QualityRecoveryAction from './QualityRecoveryAction.vue'
 import QualitySchedule from './QualitySchedule.vue'
 import { DEFAULT_QUALITY_INTERVAL_SECONDS } from './schedule'
 
@@ -56,7 +57,7 @@ const labels: Record<QualityEditableField, string> = {
   failureAction: '异常后的处理',
   failureTemplate: '异常处置账号模板（仅应用模板规则）',
   failureGroupIds: '处置分组（仅移出分组规则）',
-  autoRestore: '后续整轮通过后自动恢复',
+  recoveryAction: '后续恢复执行动作',
   excelFailureThreshold: '连续异常多少轮后执行处置',
 }
 const fields = ref<QualityEditableField[]>([])
@@ -88,7 +89,7 @@ watch(open, (value) => {
   if (!value)
     return
   const first = props.rules.find(rule => props.selectedIds.includes(rule.id))?.config ?? props.defaultConfig
-  draft.value = { ...props.defaultConfig, ...first, excelFailureThreshold: failureThreshold(first), intervalSeconds: first.intervalSeconds ?? DEFAULT_QUALITY_INTERVAL_SECONDS, failureGroupIds: [...first.failureGroupIds] }
+  draft.value = { ...props.defaultConfig, ...first, recoveryAction: first.recoveryAction, excelFailureThreshold: failureThreshold(first), intervalSeconds: first.intervalSeconds ?? DEFAULT_QUALITY_INTERVAL_SECONDS, failureGroupIds: [...first.failureGroupIds] }
   fields.value = []
   pending.value = [...props.selectedIds]
   names.value = Object.fromEntries(props.rules.map(rule => [rule.id, props.accountName(rule.config.accountId)]))
@@ -153,7 +154,7 @@ onBeforeUnmount(() => {
 <template>
   <QualityDrawer v-model="open" title="批量编辑检测规则" :busy="saving">
     <p class="mb-4 text-cp-sm text-cp-text-secondary">
-      仅修改勾选字段；其他配置保留各自的值。逐条保存，成功项不会重复提交。保存会清零所改规则的连续异常计数，不会立即检测。两种检测模式都将明确上游过载与异常累计 2 轮后执行处置；正常轮清零，此规则不受下方异常阈值影响。
+      仅修改勾选字段；其他配置保留。保存会清零所改规则的连续异常计数。
     </p>
     <p v-if="error" role="alert" class="mb-4 text-cp-error">
       {{ error }}
@@ -168,12 +169,13 @@ onBeforeUnmount(() => {
       <div v-for="field in qualityEditableFields" :key="field" class="grid min-w-0 gap-3 border-b border-cp-border pb-4">
         <BaseCheckbox :model-value="fields.includes(field)" :label="`修改${labels[field]}`" show-label @update:model-value="selectField(field, $event)" />
         <template v-if="fields.includes(field)">
-          <BaseSwitch v-if="field === 'enabled' || field === 'autoRestore'" v-model="draft[field]" :label="labels[field]" show-label />
+          <BaseSwitch v-if="field === 'enabled'" v-model="draft[field]" :label="labels[field]" show-label />
+          <QualityRecoveryAction v-else-if="field === 'recoveryAction'" v-model="draft" :disabled="saving" />
           <QualitySchedule v-else-if="field === 'intervalSeconds'" v-model="draft.intervalSeconds" />
           <BaseNumberInput v-else-if="field === 'repetitions' || field === 'excelFailureThreshold'" :model-value="draft[field] ?? 1" :label="labels[field]" :min="1" :max="field === 'repetitions' ? 8 : 100" @update:model-value="draft[field] = $event" />
           <QualityCatalogPicker v-else-if="field === 'judgeGroupId'" v-model="draft.judgeGroupId" label="判题分组" :load-page="groupPage" />
           <QualityCatalogPicker v-else-if="field === 'failureGroupIds'" v-model:selected-values="draft.failureGroupIds" label="处置分组" multiple :load-page="actionGroupPage" />
-          <AccountTemplatePicker v-else-if="field === 'failureTemplate'" v-model="selectedTemplate" label="异常处置账号模板" :disabled="saving" />
+          <AccountTemplatePicker v-else-if="field === 'failureTemplate'" v-model="selectedTemplate" label="异常处置账号模板" :disabled="saving" live :summary="false" compact />
           <FormItem v-else :label="labels[field]">
             <BaseSelect v-if="field === 'detectionMode'" v-model="draft.detectionMode" :options="[{ value: 'answer', label: '题目检测' }, { value: 'state_probe', label: '状态探针' }]" />
             <BaseSelect v-else-if="field === 'failureAction'" v-model="draft.failureAction" :options="failureActionOptions()" />

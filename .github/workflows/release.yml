@@ -48,6 +48,7 @@ jobs:
       docker_platforms: ${{ steps.version.outputs.docker_platforms }}
       rust: ${{ steps.toolchains.outputs.rust }}
       rust_image: ${{ steps.toolchains.outputs.rust_image }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       run_backend: ${{ steps.quality.outputs.run_backend }}
       backend_source_sha: ${{ steps.quality.outputs.backend_source_sha }}
@@ -70,17 +71,13 @@ jobs:
         id: version
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: ruby release/release-metadata.rb outputs "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
       - name: Read build toolchains
         id: toolchains
         run: ruby release/toolchains.rb >> "$GITHUB_OUTPUT"
-
-      - name: Verify committed release notes
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: ruby release/release-notes.rb body "$VERSION" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check reusable backend CI evidence
         id: quality
@@ -502,15 +499,44 @@ jobs:
         run: cosign sign --yes "${REGISTRY}/${IMAGE_NAME}@${DIGEST}"
 
       - name: Prepare release description
+        shell: bash
         env:
-          VERSION: ${{ needs.release-info.outputs.version }}
-        run: ruby release/release-notes.rb body "$VERSION" > release-body.md
+          PREVIOUS_TAG: ${{ needs.release-info.outputs.previous_tag }}
+          RELEASE_TAG: ${{ needs.release-info.outputs.tag }}
+          BUILD_TYPE: ${{ needs.release-info.outputs.build_type }}
+          INSTALLATION_NOTES: |
+            ## Linux 一键安装（Docker Compose）
+
+            ```bash
+            curl -fsSLO https://raw.githubusercontent.com/${{ github.repository }}/${{ needs.release-info.outputs.tag }}/deploy/install.sh && CPR_RELEASE_TAG=${{ needs.release-info.outputs.tag }} bash install.sh
+            ```
+
+            已有部署升级前核对数据库迁移和回退边界；镜像提供 keyless Cosign 签名及构建证明。
+
+            ## 📚 文档
+
+            - [GitHub 仓库](https://github.com/${{ github.repository }})
+            - [部署指南](https://github.com/${{ github.repository }}/blob/${{ needs.release-info.outputs.tag }}/deploy/README.md)
+        run: |
+          ruby -r ./release/release-metadata <<'RUBY'
+          notes = ReleaseMetadata.notes_body(ENV.fetch('RELEASE_TAG'))
+          unless ENV.fetch('BUILD_TYPE') == 'experimental'
+            notes += "\n\n#{ENV.fetch('INSTALLATION_NOTES').strip}"
+            if ENV.fetch('PREVIOUS_TAG').empty?
+              notes += "\n\n**Full Changelog**: https://github.com/#{ENV.fetch('GITHUB_REPOSITORY')}/commits/#{ENV.fetch('RELEASE_TAG')}"
+            end
+          end
+          output = 'release-body.md'
+          File.write(output, "#{notes}\n")
+          RUBY
 
       - name: Upload GitHub Release assets
         id: release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           tag_name: ${{ needs.release-info.outputs.tag }}
+          generate_release_notes: ${{ needs.release-info.outputs.build_type != 'experimental' && needs.release-info.outputs.previous_tag != '' }}
+          previous_tag: ${{ needs.release-info.outputs.previous_tag }}
           prerelease: ${{ needs.release-info.outputs.prerelease == 'true' }}
           draft: true
           make_latest: 'false'

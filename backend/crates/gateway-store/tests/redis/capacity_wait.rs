@@ -29,6 +29,69 @@ use tokio::task::{JoinHandle, JoinSet};
 use uuid::Uuid;
 
 #[tokio::test]
+async fn refresh_port_serializes_cookie_and_token_writes_across_revisions() {
+    use gateway_core::provider_ports::{ProviderLeaseRequest, ProviderRefreshLeaseRequest};
+
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let request = |id: &str, revision| {
+        ProviderLeaseRequest::Refresh(ProviderRefreshLeaseRequest::new(
+            account(id),
+            CredentialRevision::new(revision).unwrap(),
+        ))
+    };
+    let first = fast_acquired(
+        fixture
+            .port
+            .try_acquire(request("refresh", 1))
+            .await
+            .unwrap(),
+    );
+    for revision in [1, 2] {
+        assert!(matches!(
+            fixture
+                .port
+                .try_acquire(request("refresh", revision))
+                .await
+                .unwrap(),
+            ProviderLeaseAcquisition::Busy { .. }
+        ));
+    }
+    let other = fast_acquired(fixture.port.try_acquire(request("other", 2)).await.unwrap());
+    other.release().await.unwrap();
+    // Cancellation drops the account lease; a new revision must be able to acquire it.
+    drop(first);
+    let replacement = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ProviderLeaseAcquisition::Acquired(guard) = fixture
+                .port
+                .try_acquire(request("refresh", 2))
+                .await
+                .unwrap()
+            {
+                break guard;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("Drop releases the refresh lease");
+    replacement.release().await.unwrap();
+    fast_acquired(
+        fixture
+            .port
+            .try_acquire(request("refresh", 3))
+            .await
+            .unwrap(),
+    )
+    .release()
+    .await
+    .unwrap();
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn concurrency_details_follow_real_leases_and_preserve_legacy_occupancy() {
     use gateway_admin::{
         model::accounts::AccountConcurrencyPool, ports::store::AccountRuntimeStore,

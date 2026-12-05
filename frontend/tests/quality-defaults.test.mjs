@@ -31,7 +31,9 @@ test('new rules and templates share reference probe defaults without applying a 
 
 test('editing legacy rules or templates never adopts new mode schedule or recovery behavior', () => {
   const legacy = { model: 'old-model', cron: '17 8 * * *', timezone: 'UTC', failureGroupIds: ['old-group'] }
-  const draft = qualityConfigDraft(legacy, 'Asia/Shanghai')
+  const draft = qualityConfigDraft({ ...legacy, autoRestore: true }, 'Asia/Shanghai')
+  assert.equal(draft.autoRestore, true)
+  assert.equal(draft.recoveryAction, undefined)
   assert.equal(draft.detectionMode, 'answer')
   assert.equal(draft.model, 'old-model')
   assert.equal(draft.intervalSeconds, null)

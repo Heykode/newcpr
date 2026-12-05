@@ -1,15 +1,20 @@
 import type { QualityRuleConfig } from '@/api/modules/quality-ops'
 
 export const qualityActions: Record<string, string> = {
+  evidence_invalidated: '检测期间账号已变化，本次不计异常，等待新检测',
+  overload_confirmation_pending: '已安排快速过载确认',
+  template_unchanged: '账号已符合异常模板，未重复应用',
+  recovery_template_unchanged: '账号已符合恢复模板，未重复应用',
+  recovery_template_applied: '已应用恢复账号模板',
   template_restored: '已恢复应用模板前的账号配置',
   template_restore_blocked: '原配置暂不可恢复，将在后续通过时重试',
   template_recovery_released: '账号配置已变更，已放弃模板自动恢复',
   template_applied: '已应用账号模板',
   template_applied_probe_paused: '已应用账号模板并暂停状态探针',
-  template_unavailable: '模板已删除或版本变化，请重新选择',
+  template_unavailable: '模板已删除，请重新选择',
   template_blocked_references: '模板分组或代理不可用，未修改账号',
   template_blocked_settings: '模板代理或 IPv6 等设置冲突，未修改账号',
-  template_blocked_account: '账号当前不可用或已被独立暂停，未应用模板',
+  template_blocked_account: '账号凭据、额度或保护状态不允许处置，未应用模板',
   scheduling_paused: '已暂停账号调度',
   groups_removed: '已移出指定分组',
   restored: '已恢复质量检测前的状态',

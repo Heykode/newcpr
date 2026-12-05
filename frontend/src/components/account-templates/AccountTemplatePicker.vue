@@ -14,7 +14,7 @@ import { t } from '@/i18n'
 import { errorMessage } from '@/utils/async'
 import AccountTemplatesModal from './AccountTemplatesModal.vue'
 
-const props = withDefaults(defineProps<{ disabled: boolean, label?: string, manage?: boolean, summary?: boolean, compact?: boolean }>(), { label: '新增账号模板', manage: false, summary: true, compact: false })
+const props = withDefaults(defineProps<{ disabled: boolean, label?: string, manage?: boolean, summary?: boolean, compact?: boolean, live?: boolean, excludeIds?: string[] }>(), { label: '新增账号模板', manage: false, summary: true, compact: false, live: false, excludeIds: () => [] })
 const selected = defineModel<AccountTemplate | null>({ required: true })
 const managing = shallowRef(false)
 const rows = shallowRef<AccountTemplate[]>([])
@@ -23,16 +23,20 @@ const error = shallowRef('')
 let controller: AbortController | undefined
 const { groups } = useAccountGroupCatalog()
 const { proxies } = useProxyCatalog()
+const selectable = computed(() => rows.value.filter(row => !props.excludeIds.includes(row.id)))
+function keyFor(row: AccountTemplate) {
+  return props.live ? row.id : `${row.id}:${row.revision}`
+}
 const options = computed(() => [
   { value: '', label: '不使用模板' },
-  ...rows.value.map(row => ({ value: `${row.id}:${row.revision}`, label: row.config.name })),
+  ...selectable.value.map(row => ({ value: keyFor(row), label: row.config.name })),
 ])
 const staleSelection = computed(() => !loading.value && !error.value && selected.value !== null
-  && !rows.value.some(row => row.id === selected.value?.id && row.revision === selected.value?.revision))
+  && !selectable.value.some(row => row.id === selected.value?.id && (props.live || row.revision === selected.value?.revision)))
 const value = computed({
-  get: () => selected.value ? `${selected.value.id}:${selected.value.revision}` : '',
+  get: () => selected.value ? keyFor(selected.value) : '',
   set: (key: string) => {
-    const row = rows.value.find(row => `${row.id}:${row.revision}` === key)
+    const row = selectable.value.find(row => keyFor(row) === key)
     selected.value = row ? { ...row, config: { ...row.config, groupIds: [...row.config.groupIds] } } : null
   },
 })
@@ -71,6 +75,13 @@ async function load() {
       loading.value = false
   }
 }
+watch([rows, () => selected.value?.id], () => {
+  if (!props.live || !selected.value)
+    return
+  const current = rows.value.find(row => row.id === selected.value?.id)
+  if (current && current !== selected.value)
+    selected.value = current
+})
 onMounted(load)
 watch(managing, (open) => {
   if (!open)
@@ -96,7 +107,7 @@ onScopeDispose(() => controller?.abort())
       重试加载模板
     </BaseButton>
     <p v-if="staleSelection" class="mb-3 break-words text-cp-sm text-cp-error" role="alert">
-      所选模板已修改或删除，请重新选择并确认配置。
+      {{ props.live ? '所选模板已删除或与异常模板冲突，请重新选择。' : '所选模板已修改或删除，请重新选择并确认配置。' }}
     </p>
     <dl v-if="selected && summary" class="mb-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-cp-sm">
       <dt>模板版本</dt><dd>{{ selected.revision }}</dd>

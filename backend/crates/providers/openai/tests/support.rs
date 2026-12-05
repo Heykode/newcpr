@@ -57,6 +57,7 @@ pub(crate) struct MemoryAccountStore {
         >,
     >,
     accounts: Mutex<BTreeMap<ProviderAccountId, StoredAccount>>,
+    next_current_credential_read: Mutex<Option<oneshot::Receiver<()>>>,
     quota_reads: AtomicUsize,
     next_quota_read: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     fail_provider_listing: AtomicBool,
@@ -76,6 +77,24 @@ pub(crate) struct MemoryAccountStore {
 }
 
 impl MemoryAccountStore {
+    pub(crate) fn authentication(
+        &self,
+        account: &ProviderAccountId,
+    ) -> provider_openai::credential::CodexRuntimeAuthentication {
+        let accounts = self.accounts.lock().unwrap();
+        provider_openai::credential::CodexCredentialCodec::decode(
+            &accounts.get(account).unwrap().credential,
+        )
+        .unwrap()
+        .authentication
+    }
+
+    pub(crate) fn hold_next_current_credential_read(&self) -> oneshot::Sender<()> {
+        let (release, held) = oneshot::channel();
+        *self.next_current_credential_read.lock().unwrap() = Some(held);
+        release
+    }
+
     pub(crate) fn set_quota_paused(&self, id: &str, paused: bool) {
         let mut accounts = self.accounts.lock().unwrap();
         let stored = accounts
@@ -516,6 +535,10 @@ impl ProviderAccountStore for MemoryAccountStore {
         &self,
         account: &ProviderAccountId,
     ) -> Result<LoadedCredential, StoreError> {
+        let held = self.next_current_credential_read.lock().unwrap().take();
+        if let Some(held) = held {
+            held.await.expect("release current credential read");
+        }
         let accounts = self.accounts.lock().expect("account store lock");
         let stored = accounts
             .get(account)
@@ -936,8 +959,29 @@ pub(crate) struct TestLeaseCoordinator {
     pub(crate) busy: Mutex<bool>,
     pub(crate) busy_accounts: Mutex<BTreeSet<ProviderAccountId>>,
     round_robin_cursor: Mutex<u64>,
+    refresh_accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
     pub(crate) capacity: Arc<TestCapacityState>,
     pub(crate) reserved_capacity: Arc<TestCapacityState>,
+}
+
+struct TestRefreshGuard {
+    accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+    account: ProviderAccountId,
+}
+
+impl Drop for TestRefreshGuard {
+    fn drop(&mut self) {
+        self.accounts.lock().unwrap().remove(&self.account);
+    }
+}
+
+impl gateway_core::provider_ports::ProviderLeaseGuard for TestRefreshGuard {
+    fn release(self: Box<Self>) -> BoxFuture<'static, Result<(), ProviderStoreError>> {
+        Box::pin(async move {
+            drop(self);
+            Ok(())
+        })
+    }
 }
 
 impl TestLeaseCoordinator {
@@ -1288,6 +1332,27 @@ impl ProviderLeasePort for TestLeaseCoordinator {
         request: ProviderLeaseRequest,
     ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
         Box::pin(async move {
+            if let ProviderLeaseRequest::Refresh(request) = &request {
+                let account = request.account_id().clone();
+                return Ok(
+                    if self
+                        .refresh_accounts
+                        .lock()
+                        .unwrap()
+                        .insert(account.clone())
+                    {
+                        ProviderLeaseAcquisition::Acquired(Box::new(TestRefreshGuard {
+                            accounts: Arc::clone(&self.refresh_accounts),
+                            account,
+                        }))
+                    } else {
+                        ProviderLeaseAcquisition::Busy { retry_after: None }
+                    },
+                );
+            }
+            if matches!(request, ProviderLeaseRequest::RefreshCapacity(_)) {
+                return Ok(ProviderLeaseAcquisition::Acquired(Box::new(())));
+            }
             let ProviderLeaseRequest::Scheduling(request) = request else {
                 panic!("expected scheduling lease request");
             };

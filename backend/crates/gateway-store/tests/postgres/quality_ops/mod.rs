@@ -6,8 +6,10 @@ use gateway_admin::{
 };
 use gateway_store::postgres::quality_ops::PgQualityOpsStore;
 
+mod business_trigger;
 mod group_safety;
 mod groups;
+mod live_edges;
 mod overload;
 mod policy;
 mod retire_excel;
@@ -44,6 +46,8 @@ fn config(account: &str) -> QualityRuleConfig {
         failure_action: QualityFailureAction::None,
         failure_group_ids: Vec::new(),
         auto_restore: false,
+        recovery_action: None,
+        recovery_template: None,
         disable_excel_on_native_recovery: false,
     }
 }
@@ -404,10 +408,20 @@ async fn scheduled_round(
     rule: &QualityRule,
     verdicts: &[QualityVerdict],
 ) -> QualityRun {
-    store
-        .enqueue(&rule.id, rule.revision, &context())
+    if !store
+        .rules()
         .await
-        .unwrap();
+        .unwrap()
+        .iter()
+        .find(|current| current.id == rule.id)
+        .unwrap()
+        .pending
+    {
+        store
+            .enqueue(&rule.id, rule.revision, &context())
+            .await
+            .unwrap();
+    }
     let claim = store.claim().await.unwrap().unwrap();
     let answers = verdicts
         .iter()
@@ -739,7 +753,7 @@ async fn quality_replaced_identity_cannot_be_paused_by_an_old_answer() {
             .unwrap()
             .action
             .as_deref(),
-        Some("identity_changed")
+        Some("evidence_invalidated")
     );
     db.close().await;
 }

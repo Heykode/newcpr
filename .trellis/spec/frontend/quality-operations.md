@@ -156,16 +156,13 @@ Wrong: enforce predefined selection. Correct: suggestions assist the existing st
 
 ## Detection Rules
 
-- New remediation uses `apply_account_template` and the shared versioned
-  `AccountTemplatePicker`, with a full-settings summary. The backend normalizes retired
-  `enable_excel` rules to `none`; no Excel action or recovery control is offered.
-- Single/bulk edits reuse the existing threshold. `failureTemplate` is opt-in in
-  batch patches: preserve per-rule selections when unchecked, reject missing
-  templates for the selected action. Full-template autoRestore requires explicit opt-in
-  and restores only a still-owned before snapshot; do not infer it from Excel-only recovery.
-- Keep historical template names/revisions from `QualityRun.config`, not today's
-  template catalog. A changed/deleted selection remains explicit until reselected;
-  catalog failure has retry and aborts on unmount.
+- 质量界面的账号模板按 ID 动态关联，使用 AccountTemplatePicker 的 live 模式；普通导入/重登保持版本模式。
+  新版恢复字段由 QualityRecoveryAction 复用：不恢复（保持原样）/应用账号模板，后者显示恢复模板并排除异常模板。
+  缺 recoveryAction 且 autoRestore=true 的旧规则显示待选择，未明确选择仍保留旧行为，不擅自转换或选模板。
+- 单账号、规则模板、分组共用编辑器；批量恢复动作与恢复模板作为一个选择写入，未勾选字段保持原配置。
+  normalizeRecovery 校验缺失/相同模板，显式新动作将 autoRestore=false；保存失败保留编辑草稿。
+- 当前模板配置跟随目录更新；历史 QualityRun.config 保留实际执行版本，缺失模板与读取失败应明确提示。
+  不在模板保存时立即应用账号；不新增大段冗余解释。动作详情保留成功/无变化/保护/证据失效原因。
 - Reuse existing IPv6 fields and preserve omission versus null; strip retired template fields.
 
 - Keep a standalone sidebar route, compact overview, rule list, history table and
@@ -221,7 +218,7 @@ Wrong: enforce predefined selection. Correct: suggestions assist the existing st
   by default. Show persisted action/recovery outcomes, not inferred status changes.
 - New rules/templates/groups share `quality-ops/defaults.ts`: state probe,
   `gpt-6-astra`, one round, 120 seconds, two abnormal rounds before remediation
-  and two normal rounds before native restoration. Keep failure action `none`
+  with recoveryAction=none. Keep failure action `none`
   until the administrator explicitly chooses an action/template. Existing drafts
   use legacy-aware normalization; absent fields never adopt new defaults.
 - Detection mode is a dropdown: question or state probe. Probe mode hides judge,
@@ -244,25 +241,16 @@ Wrong: enforce predefined selection. Correct: suggestions assist the existing st
   selection so retries only save unfinished rules. Stopping or unmounting prevents
   subsequent saves but does not claim an in-flight mutation was cancelled.
 - Question-only fields do not overwrite probe drafts. Group removal and template
-  thresholds apply only to the matching final action. Auto-restore keeps explicit opt-in.
+  thresholds apply only to the matching final action. Recovery remains explicitly selected.
 - New template failure thresholds default to 2 and accept 1–100 rounds; legacy missing
   values retain 1. Preserve reset-on-save, correct-round reset, unknown/error holds and
-  the separate fixed-two-round overload rule. Do not add account-edit shortcuts.
+  two explicit overload tests counting as one failed round. Do not add account-edit shortcuts.
 
 
 ## Explicit Overload Presentation
 
-- Shared account/template/group editors and the bulk editor explain the fixed-two-round
-  overload exception separately from the configurable pure-incorrect threshold.
-  Overload/overload and overload/incorrect (either order) trigger; a healthy round clears
-  progress; other unknown/request errors hold it. Quota, generic 503, authentication and
-  independent judge errors do not qualify.
-- Wire `QualityAnswer.verdict` includes `overloaded`. Aggregate `overloaded` displays
-  `上游过载（待确认）` in warning color; promoted aggregate `incorrect` displays the
-  mode's abnormal label. Raw sample overload displays `上游服务器过载`, preserving its
-  reason even when the aggregate is already abnormal. Do not mislabel it as a wrong answer.
-- The server owns counters and actions. No frontend counting, synthetic promotion or
-  automatic configuration changes. Read old runs with their original mode snapshots.
-- `browser/quality-ops.mjs` covers both modes and both pending/promoted states at
-  1440/390/320px. Require the child fixture's ready output so an occupied port cannot
-  accidentally test another checkout. Synthetic fixtures never contact upstream models.
+- 首次明确过载显示上游过载（待确认），动作提示已安排快速确认。两次连续过载后才记一轮异常，使用配置阈值。
+  直接异常按原规则计一轮；业务503只是提前测试。不要把并行样本或不确定错误累加为两次确认。
+- 前端只展示服务器结果，不自行计数、晋级或修改账号。原始过载样本仍保留上游错误理由。
+- browser/quality-ops 覆盖单账号、批量、模板动态版本、恢复模板排除以及桌面/移动端布局。
+  规则模板、分组和账号管理入口保留独立回归，测试仅用合成夹具。

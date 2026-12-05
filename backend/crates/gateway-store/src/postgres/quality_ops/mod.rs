@@ -16,6 +16,7 @@ mod overload_streak;
 mod policy;
 mod rule_templates;
 mod template_action;
+mod template_match;
 mod template_recovery;
 pub(crate) use template_recovery::{capture_edit_owners, preserve_edit_owners};
 
@@ -234,23 +235,7 @@ impl PgQualityOpsStore {
         } else {
             None
         };
-        if config.failure_action == QualityFailureAction::ApplyAccountTemplate {
-            let selected = config.failure_template.as_ref().ok_or_else(conflict)?;
-            let template = template_action::resolve(&mut tx, selected)
-                .await?
-                .ok_or_else(|| {
-                    AdminStoreError::new(
-                        AdminStoreErrorKind::Conflict,
-                        "quality template",
-                        "模板已删除或版本变化，请重新选择",
-                    )
-                })?;
-            template_action::validate_for_save(&mut tx, &config, &template).await?;
-            // The catalog owns the snapshot; never persist client-supplied template fields.
-            config.failure_template = Some(template);
-        } else {
-            config.failure_template = None;
-        }
+        template_action::resolve_config(&mut tx, &mut config).await?;
         if config.detection_mode == QualityDetectionMode::StateProbe {
             let valid: bool = sqlx::query_scalar(
                 "select exists(select 1 from provider_accounts a where id=$1
@@ -284,8 +269,10 @@ impl PgQualityOpsStore {
                  recovery=case when config->>'model' is distinct from $3->>'model'
                     or config->>'detectionMode' is distinct from $3->>'detectionMode'
                     or config->>'failureAction' is distinct from $3->>'failureAction'
-                    or config->'failureTemplate' is distinct from $3->'failureTemplate'
-                    then recovery-'excel_streak'-'excel_owner'-'excel_pass_streak'-'template_owner'-'overload_streak' else recovery-'excel_streak'-'excel_pass_streak'-'overload_streak' end,
+                    or config#>>'{failureTemplate,id}' is distinct from $3#>>'{failureTemplate,id}'
+                    or config->'recoveryAction' is distinct from $3->'recoveryAction'
+                    or config#>>'{recoveryTemplate,id}' is distinct from $3#>>'{recoveryTemplate,id}'
+                    then recovery-'excel_streak'-'excel_owner'-'excel_pass_streak'-'template_owner'-'overload_streak'-'overload_confirmation' else recovery-'excel_streak'-'excel_pass_streak'-'overload_streak'-'overload_confirmation' end,
                  last_action=case when last_action in ('excel_threshold_pending','excel_streak_reset','excel_recovery_counted')
                     then null else last_action end,
                  last_status=case when coalesce(config->>'detectionMode','answer')<>
@@ -340,7 +327,13 @@ impl PgQualityOpsStore {
 #[async_trait]
 impl QualityOpsStore for PgQualityOpsStore {
     async fn group_rules(&self) -> AdminStoreResult<Vec<QualityGroupRule>> {
-        self.list_group_rules().await
+        let mut groups = self.list_group_rules().await?;
+        template_action::refresh_views(
+            &self.pool,
+            groups.iter_mut().map(|group| &mut group.config),
+        )
+        .await?;
+        Ok(groups)
     }
     async fn save_group_rule(
         &self,
@@ -517,7 +510,7 @@ impl QualityOpsStore for PgQualityOpsStore {
             "update quality_rules set enabled=false,
             config=jsonb_set(config,'{enabled}','false'), revision=revision+1,
             pending=false,lease_token=null,lease_until=null,updated_at=now(),
-            recovery=recovery-'excel_streak'-'excel_pass_streak'-'overload_streak'
+            recovery=recovery-'excel_streak'-'excel_pass_streak'-'overload_streak'-'overload_confirmation'
             where id=$1 and revision=$2 returning *",
         )
         .bind(id)
@@ -541,13 +534,16 @@ impl QualityOpsStore for PgQualityOpsStore {
     }
 
     async fn rules(&self) -> AdminStoreResult<Vec<QualityRule>> {
-        sqlx::query("select * from quality_rules order by updated_at desc")
+        let mut rules = sqlx::query("select * from quality_rules order by updated_at desc")
             .fetch_all(&self.pool)
             .await
             .map_err(unavailable)?
             .iter()
             .map(rule)
-            .collect()
+            .collect::<AdminStoreResult<Vec<_>>>()?;
+        template_action::refresh_views(&self.pool, rules.iter_mut().map(|rule| &mut rule.config))
+            .await?;
+        Ok(rules)
     }
     async fn save(
         &self,
@@ -614,10 +610,16 @@ impl QualityOpsStore for PgQualityOpsStore {
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
+        // An interrupted confirmation cannot bridge its old sample into a later round.
+        // Restart the requested test promptly, including a paused rule's manual test.
         sqlx::query(
-            "update quality_runs r set status='interrupted',finished_at=now()
+            "with interrupted as (update quality_runs r set status='interrupted',finished_at=now()
             where r.status='running' and exists(select 1 from quality_rules q
-              where q.id=r.rule_id and (q.lease_until is null or q.lease_until<now()))",
+              where q.id=r.rule_id and (q.lease_until is null or q.lease_until<now()))
+            returning rule_id)
+            update quality_rules q set pending=q.pending or (q.recovery ? 'overload_confirmation'),
+              recovery=q.recovery-'overload_confirmation'
+            where q.id in (select rule_id from interrupted)",
         )
         .execute(&mut *tx)
         .await
@@ -736,14 +738,27 @@ impl QualityOpsStore for PgQualityOpsStore {
             .bind(&claim.rule.id).bind(claim.rule.revision).bind(&claim.lease_token).bind(next).bind(status)
             .execute(&mut *tx).await.map_err(unavailable)?;
         if affected.rows_affected() == 1 {
-            let overload_trigger =
-                overload_streak::advance(&mut tx, claim, status, overloaded).await?;
-            let status = if overload_trigger {
-                "incorrect"
+            // Evidence must describe the current account, for every verdict and action.
+            // A later fresh test can act again; no permanent restoration veto is stored.
+            let valid =
+                action_scope(&mut tx, &claim.rule.config.account_id).await? == claim.action_scope;
+            let status = if valid { status } else { "unknown" };
+            let confirmed = overload_streak::advance(&mut tx, claim, status).await?;
+            let status = if confirmed { "incorrect" } else { status };
+            let action = if !valid {
+                sqlx::query(
+                    "update quality_rules set recovery=recovery-'excel_streak' where id=$1",
+                )
+                .bind(&claim.rule.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+                Some("evidence_invalidated")
+            } else if status == "overloaded" {
+                Some("overload_confirmation_pending")
             } else {
-                status
+                policy::apply(&mut tx, claim, status).await?
             };
-            let action = policy::apply(&mut tx, claim, status, overload_trigger).await?;
             sqlx::query("update quality_rules set last_action=$2,last_status=$3 where id=$1")
                 .bind(&claim.rule.id)
                 .bind(action)

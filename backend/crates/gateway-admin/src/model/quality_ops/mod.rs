@@ -95,6 +95,13 @@ pub enum QualityFailureAction {
     ApplyAccountTemplate,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QualityRecoveryAction {
+    None,
+    ApplyAccountTemplate,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct QualityRuleConfig {
@@ -128,6 +135,11 @@ pub struct QualityRuleConfig {
     pub failure_group_ids: Vec<String>,
     #[serde(default)]
     pub auto_restore: bool,
+    /// Omitted historical rules retain their original restoration contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_action: Option<QualityRecoveryAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_template: Option<super::relogin_templates::ReloginTemplate>,
     #[serde(
         default,
         skip_serializing,

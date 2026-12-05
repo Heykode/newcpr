@@ -1,5 +1,6 @@
 import type { QualityRule, QualityRuleConfig } from '@/api/modules/quality-ops'
 import { usesFailureThreshold } from './failure-actions'
+import { normalizeRecovery } from './recovery-actions'
 
 export const qualityEditableFields = [
   'enabled',
@@ -16,12 +17,12 @@ export const qualityEditableFields = [
   'failureAction',
   'failureTemplate',
   'failureGroupIds',
-  'autoRestore',
+  'recoveryAction',
   'excelFailureThreshold',
 ] as const satisfies readonly (keyof QualityRuleConfig)[]
 
 export type QualityEditableField = typeof qualityEditableFields[number]
-export type QualityPatch = Partial<Pick<QualityRuleConfig, QualityEditableField>>
+export type QualityPatch = Partial<Pick<QualityRuleConfig, QualityEditableField | 'recoveryTemplate' | 'autoRestore'>>
 
 const answerFields = new Set<QualityEditableField>([
   'reasoningEffort',
@@ -38,6 +39,11 @@ export function buildQualityPatch(fields: readonly QualityEditableField[], draft
   for (const field of qualityEditableFields) {
     if (fields.includes(field))
       Object.assign(patch, { [field]: Array.isArray(draft[field]) ? [...draft[field]] : draft[field] })
+  }
+  if (fields.includes('recoveryAction')) {
+    patch.recoveryAction = draft.recoveryAction ?? (draft.autoRestore ? undefined : 'none')
+    patch.recoveryTemplate = draft.recoveryTemplate
+    patch.autoRestore = false
   }
   return patch
 }
@@ -70,7 +76,13 @@ export function applyQualityPatch(source: QualityRuleConfig, patch: QualityPatch
     delete next.failureTemplate
   if (action === 'apply_account_template' && !next.failureTemplate)
     throw new Error('请选择异常处置账号模板')
-  return next
+  if (Object.hasOwn(patch, 'recoveryAction')) {
+    if (patch.recoveryAction == null)
+      throw new Error('请选择后续恢复执行动作')
+    next.recoveryTemplate = patch.recoveryTemplate
+    next.autoRestore = false
+  }
+  return normalizeRecovery(next)
 }
 
 export interface QualityBatchResult {

@@ -1,6 +1,8 @@
 # Scheduled Quality Checks
 
-## Account Controls And Template Recovery Baselines
+## Legacy Account Controls And Template Recovery Baselines
+
+本节的所有权恢复仅用于缺少 `recoveryAction` 的历史规则。新显式恢复动作见下文；检测期间账号变更的证据保护适用于所有规则。
 
 ### 1. Scope / Trigger
 Account-list switches, first activation from a monitoring template, and ordinary
@@ -68,10 +70,9 @@ already-valid owner's baseline after a proven irrelevant edit in the same transa
 - Reuse persisted `excel_streak` and its round/identity/action-scope fences, not a parallel
   counter. A correct round clears progress; unknown/request errors hold it. Repeated or stale
   finish calls cannot increment it. Configuration/identity/egress changes invalidate evidence.
-- Existing pause/group ownership, manual override and auto-restore semantics remain intact.
+- Legacy pause/group ownership, manual override and auto-restore semantics remain intact when recoveryAction is omitted.
   Single/group/template editors share the threshold field; bulk changes require explicit opt-in.
-- The explicit-overload sequence below satisfies the trigger after two abnormal rounds
-  independently of `failureThreshold`; pure incorrect rounds retain that setting.
+- Two consecutive explicit overload tests count as one incorrect round and use the same configured threshold.
 
 ## Read-Only Model Suggestions
 
@@ -336,13 +337,13 @@ never remove them because of their historical names.
   per-scan worker cap, CPR keeps a database-wide admission bound.
 - Quality-owned scheduling pauses have a separate owner marker for remediation and
   opt-in recovery, not target retest eligibility. Retesting an unavailable target
-  does not clear its manual pause; successful checks may undo only the rule's owned
+  does not clear its manual pause; successful checks use the configured recovery action; only legacy autoRestore requires owned
   mutations through the existing policy transaction. Ordinary traffic and judges
   cannot request target retest eligibility or select paused accounts.
 - Store action, recovery ownership, config revision and audit commit together. Lock
   runtime configuration before rule/account mutations. Rule/lease/identity fences
   reject stale actions. Same-identity credential rotation does not reset ownership.
-- Full-round pass plus opt-in auto_restore may undo only owned mutations. Explicit
+- For legacy rules without recoveryAction, full-round pass plus opt-in auto_restore may undo only owned mutations. Explicit
   scheduling commands relinquish pause ownership, including repeated false writes;
   full account forms echoing the unchanged flag do not. Renaming must not prevent recovery.
   Historical independent Excel HTTP 403 pauses supersede quality ownership even when the account
@@ -466,7 +467,7 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
   New UI drafts explicitly set it to 2 without migrating saved rules/templates.
   Count definite incorrect rounds, never individual parallel samples. A correct
   round resets progress; unknown/request errors neither increment nor reset it.
-  Explicit overload uses the separate fixed-two-round rule below.
+  Two confirmed overload tests count as one failed round under this threshold.
 - Persist progress in `quality_rules.recovery.excel_streak`, retaining unrelated
   recovery ownership. Count only after existing lease/revision fences within the
   finish transaction. Duplicate or stale completion cannot add evidence.
@@ -474,145 +475,49 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
   scope. A changed identity, UA, proxy or egress policy cannot inherit old progress.
   Saving any rule clears progress without queueing an immediate detection.
 - Reaching the threshold applies the ordinary account template with its existing
-  account/reference guards and audit. Only explicit auto_restore can reverse owned settings.
+  account/reference guards and audit. New recovery templates apply after a full healthy round; omitted recoveryAction retains legacy auto_restore.
 - No migration is required for the JSON addition, but old strict-config binaries
   still require stored-config reconciliation before a downgrade.
 
-## Account Template Remediation
+## 动态账号模板动作
 
-### 1. Scope / Trigger
-- `apply_account_template` is a quality failure action, not a new scheduler or
-  request path. It applies the existing full template only after the confirmed
-  incorrect-round threshold or the fixed-two-round explicit overload sequence.
-  Retired Excel fields are ignored when reading old templates.
+- `failureTemplate` 和新 `recoveryTemplate` 保持 `{id,revision,config}` 传输格式；实际关联依据 ID。
+  保存、执行均读取账号模板目录最新配置，客户端快照不具权威性；执行历史记录本次实际采用的模板。
+  列表批量读取最新引用；历史运行不能被今天的目录改写。监测规则模板的 sourceTemplate 仍只是来源，非动态配置关联。
+  分组应用/纯暂停的配置校验只按账号模板 ID 比较引用，其余规则字段、分组过滤器及 revision 仍完整校验；
+  不得把展示时刷新的模板快照误判成规则修改。处置模板版本变化或监测开关不得清除仍有效的旧恢复基线。
+- `recoveryAction` 为 `none` / `apply_account_template`。新配置明确选择；缺失时兼容旧 autoRestore，
+  不擅选恢复模板。异常与恢复不能选择同一模板。正常整轮即可应用恢复模板，不要求之前成功异常处置。
+- 业务调度 enabled 与监测 enabled 分离。停用账号可以检测和应用模板；模板 enabled=true 可重新启用。
+  人工修改后下一次新证据仍可动作；检测过程中 action_scope/身份变化则本次 unknown/evidence_invalidated，
+  清除受影响异常计数，不处置。暂停监测取消租约、待执行和确认；显式手动一次检测继续支持。
+- 凭据、到期、额度及历史独立保护仍阻止动作；模板不得更改认证、额度或封禁事实。
+- 比较模板实际控制字段：enabled/concurrency/weight/groups，显式 icon/credential proxy/State/request proxy/
+  model access/egress，以及未选择 preserve 的 outbound proxy。忽略模板名称/版本、未提供字段；
+  groups/model sets 顺序不影响相等。相同则 template_unchanged/recovery_template_unchanged，不写账号或发布配置。
+  幂等范围须与公共模板 helper 一致：直连/代理选择隐含的 IPv6 重置只控制 OpenAI，不能让其他平台每轮重复套模板。
+- 配置锁 → 模板共享锁 → egress → account；沿用普通模板 helper。保存点原子回滚设置冲突，
+  返回 template_blocked_settings；存储不可用回滚整个结果事务。成功动作、审计、配置发布和结果同事务。
+- 目录缺失 template_unavailable；分组/代理缺失 template_blocked_references；账号保护 template_blocked_account。
+  模板版本变化本身不是错误。旧 autoRestore 的 before/after 所有权恢复继续保留，但不能挡住新的失败模板比较。
+- 验证覆盖：真实 PG 动态修改、停用账号、首次正常恢复、编辑中证据作废、重复应用、部分字段、引用缺失、
+  事务冲突、全部 egress 模式和旧恢复兼容。普通导入/重登模板的版本选择合同不变。
 
-### 2. Signatures
-- `QualityRuleConfig.failure_template: Option<ReloginTemplate>` serializes as
-  optional `failureTemplate: { id, revision, config }`. Old rules omit it.
-- `apply_account_template_in_transaction(tx, account_id, config)` reuses the
-  ordinary account scheduling/egress and group-assignment helpers.
+## 明确过载快速确认与业务 503
 
-### 3. Contracts
-- Save resolves `id + revision` from `account_relogin_templates` under the
-  configuration transaction and replaces the submitted config with the catalog's
-  authoritative snapshot. Execution rechecks the version and snapshot. A catalog
-  edit must not silently change an existing scheduled action.
-- Preserve omitted / null / explicit `egressMode` semantics. Full templates also
-  control enabled, concurrency, weight, groups and proxy. No credential, fingerprint or transport edits.
-- A template that sets or clears `platformIcon` owns that field during automatic
-  recovery: capture its original value and include it in the existing comparison
-  before restoring. An omitted icon (including older recovery records) is not owned;
-  editing it alone must neither block restoration of other settings nor roll it back.
-- Retain rule/lease/action-scope/identity fences, unavailable-account guards and
-  independent 403 protection. Do not restore an independently paused account.
-- Lock configuration before egress and account mutation. Group/proxy references
-  are shared-locked; their normal mutation paths also take the configuration fence.
-  Template edits do not acquire that fence after locking the template catalog.
-- Apply account settings inside a savepoint. Validation/conflict failure rolls
-  back every account/egress/group change while preserving the quality result.
-  Storage-unavailable errors roll back the entire finish transaction. Successful
-  mutation, config publication, audit and result share one transaction.
-- Reuse `excel_streak` and `excelFailureThreshold` for pure incorrect rounds;
-  the shared overload sequence can satisfy the trigger independently. Successful
-  template application clears old recovery and records before/after
-  allowlisted settings in template_owner; an opted-in autoRestore can restore those
-  settings after a correct round only while scope/identity/model/after still match.
-  Preserve credentials, fingerprint and independent availability guards. Historic
-  Excel-only owners cannot reconstruct full settings. No automatic rule pause.
-- Historical `QualityRun.config` retains template name, version and settings.
-  A binary-only downgrade cannot read the new action; reconcile configs first.
-
-### 4. Validation / Error Matrix
-- Missing/stale/deleted template at save: reject, no rule write.
-- Missing/stale template at finish: `template_unavailable`, no account mutation.
-- Missing group or untested proxy: `template_blocked_references`.
-- Credential/expiry/quota/independent pause: `template_blocked_account`.
-- Historical Excel-only model/route settings are discarded; ordinary account and
-  template reference guards continue to apply.
-- Proxy/IPv6 conflict: `template_blocked_settings`, complete savepoint rollback.
-- Success: `template_applied`; retain historical paused-action labels for old runs.
-
-### 5. Good / Base / Bad Cases
-- Good: a confirmed degraded OAuth account receives the selected account/IPv6
-  template after three incorrect rounds, with all settings published together.
-- Base: old `enable_excel` becomes `none`; ordinary pause and remove-groups rules stay compatible.
-- Bad: a template with enabled=true revives a 403-paused or invalid account.
-
-### 6. Tests Required
-- `tests/postgres/quality_ops/templates.rs` runs against an isolated PostgreSQL:
-  forged snapshot replacement, thresholds, full settings, off template, probe
-  pause, references/versions, current availability, conflicts, egress values,
-  duplicate/stale completion and independent concurrent account actions.
-- Preserve ordinary template service, relogin/import, egress and legacy quality
-  regressions; missing database env is not evidence of a passing transaction test.
-
-### 7. Wrong vs Correct
-- Wrong: finish the quality result, then call the public account-template service
-  in a second transaction, or trust the browser's template config.
-- Correct: resolve the versioned catalog template and reuse account mutation
-  helpers in the caller's existing finish transaction.
-
-
-## Explicit Upstream Overload Sequence
-
-### 1. Scope / Trigger
-Both answer and state-probe modes treat explicit target upstream overload as abnormal
-evidence. This does not change background quota checks, retries or ordinary traffic.
-
-### 2. Signatures
-- `AccountProbeError::is_upstream_overloaded() -> bool` checks
-  `GatewayErrorKind::UpstreamUnavailable` and exact structured client code
-  `server_is_overloaded`, without matching messages or HTTP status alone.
-- `StateProbeReason::UpstreamOverloaded` serializes as `upstream_overloaded`;
-  Core keeps the raw probe verdict `inconclusive`.
-- `QualityVerdict::Overloaded` serializes as `overloaded`. Admin preserves this only
-  for tested-account failures; independent judge failures remain `unknown`.
-- `overload_streak::advance(tx, claim, status, overloaded) -> AdminStoreResult<bool>`
-  runs after the valid lease/revision update inside `finish`.
-
-### 3. Contracts
-Persist `recovery.overload_streak` with bounded `count` (1–2), `overloaded`, account
-identity, existing action scope, model and detection mode. Each completed round adds
-at most one; at least one of the two abnormal rounds must contain explicit overload.
-Correct rounds and rule saves clear it; other unknown/request errors hold it.
-Scope/identity changes start fresh. Duplicate, stale or cancelled completion cannot
-contribute. Existing healthy native-recovery progress resets on overload.
-
-Once reached, persist aggregate `status=incorrect` and call the original policy with
-`overload_trigger=true`, satisfying the template trigger without adding another
-`excelFailureThreshold` or pause/group `failureThreshold` wait. Pure incorrect rounds
-retain the configured threshold.
-Keep raw answers `overloaded` and count them in `requestErrors`, not incorrect answers.
-Reuse all account/template identity, quota, authentication, reference, ownership and
-auto-restore protections. `none` records the result without mutating the account.
-
-No SQL migration or new setting. Old strict binaries cannot decode the new answer or
-probe-reason enum: binary-only rollback requires compatibility handling of newly stored
-results first. Do not infer overload or backfill counters from old generic error text.
-
-### 4. Validation & Error Matrix
-| Sequence / condition | Result |
-| --- | --- |
-| Overload then overload | Second run is incorrect; apply configured action |
-| Overload then incorrect, or incorrect then overload | Second run satisfies overload trigger |
-| Overload then fully correct | Clear progress; next overload is first again |
-| Overload then unknown/request error | Hold progress, no action |
-| Multiple overloaded samples in one run | One abnormal round only |
-| Quota, authentication, generic 503, timeout or judge overload | No overload evidence |
-| Account changed during run | No overload promotion or stale action |
-
-### 5. Good / Base / Bad Cases
-Good: a threshold-five template still applies on the second overload round.
-Base: pure wrong answers keep their threshold; healthy results use existing recovery.
-Bad: two parallel samples or two completions of one lease trigger an action.
-
-### 6. Tests Required
-Core HTTP/stream errors through both modes; strict Admin classification and judge JSON
-rejection; real PostgreSQL two-round/mixed/normal/unknown sequences, store restart,
-lease/edit/identity/policy fencing, one-round parallel samples, account protection,
-record-only/pause/template actions and existing recovery. Test UI pending versus final
-aggregate states while preserving raw error reasons at desktop/mobile widths.
-
-### 7. Wrong vs Correct
-Wrong: classify all 503s or upstream messages as incorrect; reuse one sample as two rounds.
-Correct: retain exact structured evidence and promote only in the fenced finish transaction.
+- `AccountProbeError::is_upstream_overloaded()` 仅匹配结构化精确错误码 `server_is_overloaded`，
+  不按 HTTP 状态、GatewayErrorKind 或消息文本识别。独立判题失败不构成被测账号过载。
+- 第一次测试过载，在 finish 租约/revision/账号 scope 校验后保存 `recovery.overload_confirmation` 并设置 pending。
+  复用工作队列下一周期快速确认，不等待普通 interval/cron，遵守十任务全局准入及账号请求间隔。
+  两次连续同 scope/identity/model/mode 的明确过载，第二次记为一轮 incorrect，调用普通轮数阈值。
+  多个并行过载样本或 state probe 内部两次 HTTP 请求不能充当两次确认。
+- 正常、直接异常、其他错误都结束过载配对；直接异常自己计一轮。旧 overload_streak 不作为新证据。
+  正常整轮清零失败计数；unknown/request_error 不增加失败计数。保存/暂停取消确认；重复 finish 不累加。
+  分组原子暂停同样清除确认与异常计数，不依赖后续逐账号同步成功。快速确认租约中断时清除旧样本并重新排队，
+  新一轮不能沿用中断前的样本；已完成首测且尚未开始确认的 pending 可以跨进程重启保留。
+  原始答案仍保留 overloaded/requestErrors，不能伪装成错误答案。首次显示 overload_confirmation_pending。
+- 日常业务上游 503 在已有 request finalization / intermediate ops-event 持久化路径按 account_id 索引安排 pending。
+  排除 admin protocol、quality/connection/prewarm request kind 和过期事实。实际上游状态码独立于发送状态；本地503没有 upstream status，不触发。503 只是触发，不算检测样本。
+  pending/运行中/关闭监测合并或跳过；FOR UPDATE SKIP LOCKED 避免业务等待质量锁。无需全池扫描、配置发布或新无限任务。
+- 测试覆盖两次过载合一轮、阈值 1/N、错误中断、重登/编辑/取消、跨实例确认、业务中间/终态 503、
+  排除自触发、本地 503、去重和配置版本不变。所有验证使用隔离主机与合成请求。

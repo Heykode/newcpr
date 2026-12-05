@@ -1,75 +1,62 @@
-//! Two abnormal rounds with explicit overload evidence, scoped to the unchanged account.
+//! Persist one explicit overload sample for immediate, bounded confirmation.
 
 use super::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct OverloadStreak {
-    count: u8,
-    overloaded: bool,
+struct Confirmation {
     scope: serde_json::Value,
     identity: (Option<String>, Option<String>),
     model: String,
     mode: QualityDetectionMode,
 }
 
-/// Called only after the run's lease/revision fence, in the result transaction.
+/// Two consecutive tests count as one failed round. Unknown/error/correct/incorrect
+/// results break the pair; a regular incorrect result already counts on its own.
 pub(super) async fn advance(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     claim: &QualityClaim,
     status: &str,
-    overloaded: bool,
 ) -> AdminStoreResult<bool> {
-    if status == "correct" {
-        sqlx::query("update quality_rules set recovery=recovery-'overload_streak' where id=$1")
-            .bind(&claim.rule.id)
-            .execute(&mut **tx)
-            .await
-            .map_err(unavailable)?;
-        return Ok(false);
-    }
-    if status != "incorrect" && status != "overloaded" {
-        return Ok(false);
-    }
-    if action_scope(tx, &claim.rule.config.account_id).await? != claim.action_scope {
-        return Ok(false);
-    }
-    let value: Option<serde_json::Value> =
-        sqlx::query_scalar("select recovery->'overload_streak' from quality_rules where id=$1")
-            .bind(&claim.rule.id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(unavailable)?;
-    let previous = value
-        .map(serde_json::from_value::<OverloadStreak>)
-        .transpose()
-        .map_err(unavailable)?
-        .filter(|previous| {
-            previous.scope == claim.action_scope
-                && previous.identity == claim.account_identity
-                && previous.model == claim.rule.config.model
-                && previous.mode == claim.rule.config.detection_mode
-        });
-    let count = previous
-        .as_ref()
-        .map_or(0, |previous| previous.count)
-        .saturating_add(1)
-        .min(2);
-    let state = OverloadStreak {
-        count,
-        overloaded: overloaded || previous.is_some_and(|previous| previous.overloaded),
-        scope: claim.action_scope.clone(),
-        identity: claim.account_identity.clone(),
-        model: claim.rule.config.model.clone(),
-        mode: claim.rule.config.detection_mode,
-    };
-    let reached = state.count == 2 && state.overloaded;
-    // Overload is abnormal evidence, so it cannot bridge healthy recovery rounds.
-    sqlx::query("update quality_rules set recovery=jsonb_set(
-        case when recovery ? 'excel_pass_streak' then jsonb_set(recovery,'{excel_pass_streak}','0'::jsonb)
-        else recovery end,'{overload_streak}',$2) where id=$1")
+    let value: Option<serde_json::Value> = sqlx::query_scalar(
+        "select recovery->'overload_confirmation' from quality_rules where id=$1",
+    )
+    .bind(&claim.rule.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(unavailable)?;
+    let confirmed = status == "overloaded"
+        && value
+            .map(serde_json::from_value::<Confirmation>)
+            .transpose()
+            .map_err(unavailable)?
+            .is_some_and(|previous| {
+                previous.scope == claim.action_scope
+                    && previous.identity == claim.account_identity
+                    && previous.model == claim.rule.config.model
+                    && previous.mode == claim.rule.config.detection_mode
+            });
+    // Never consume historical mixed incorrect/overload sequences as new evidence.
+    sqlx::query("update quality_rules set recovery=recovery-'overload_streak'-'overload_confirmation' where id=$1")
+        .bind(&claim.rule.id).execute(&mut **tx).await.map_err(unavailable)?;
+    if status == "overloaded" && !confirmed {
+        let sample = Confirmation {
+            scope: claim.action_scope.clone(),
+            identity: claim.account_identity.clone(),
+            model: claim.rule.config.model.clone(),
+            mode: claim.rule.config.detection_mode,
+        };
+        // Reuse the shared queue and admission limit, including explicit one-shot tests.
+        // A rule edit or monitoring pause cancels this pending confirmation atomically.
+        sqlx::query(
+            "update quality_rules set pending=true,
+            recovery=jsonb_set(recovery,'{overload_confirmation}',$2) where id=$1",
+        )
         .bind(&claim.rule.id)
-        .bind(serde_json::to_value(state).map_err(unavailable)?)
-        .execute(&mut **tx).await.map_err(unavailable)?;
-    Ok(reached)
+        .bind(serde_json::to_value(sample).map_err(unavailable)?)
+        .execute(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+    }
+    Ok(confirmed)
 }

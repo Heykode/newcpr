@@ -314,3 +314,34 @@ pub(crate) async fn preserve_edit_owners(
     }
     Ok(())
 }
+
+/// A live template update must not replace a still-owned original baseline with
+/// the previous remediation's settings. Fresh manual edits still start a new owner.
+pub(super) async fn baseline_for_reapply(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    claim: &QualityClaim,
+    current: Value,
+) -> AdminStoreResult<Value> {
+    let value: Option<Value> =
+        sqlx::query_scalar("select recovery->'template_owner' from quality_rules where id=$1")
+            .bind(&claim.rule.id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(unavailable)?;
+    let Some(value) = value else {
+        return Ok(current);
+    };
+    let mut owner: Ownership = serde_json::from_value(value).map_err(unavailable)?;
+    if owner.scope != claim.action_scope
+        || owner.identity != claim.account_identity
+        || owner.model != claim.rule.config.model
+        || owner.after
+            != snapshot(tx, &claim.rule.config.account_id, owns_icon(&owner.after)).await?
+    {
+        return Ok(current);
+    }
+    if owns_icon(&current) && !owns_icon(&owner.before) {
+        owner.before["account"]["platform_icon"] = current["account"]["platform_icon"].clone();
+    }
+    Ok(owner.before)
+}

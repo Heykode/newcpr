@@ -28,8 +28,10 @@ import QualityBulkEditor from './QualityBulkEditor.vue'
 import QualityCatalogPicker from './QualityCatalogPicker.vue'
 import QualityDrawer from './QualityDrawer.vue'
 import QualityModelPicker from './QualityModelPicker.vue'
+import QualityRecoveryAction from './QualityRecoveryAction.vue'
 import QualitySchedule from './QualitySchedule.vue'
 import QualityTemplateCatalog from './QualityTemplateCatalog.vue'
+import { normalizeRecovery } from './recovery-actions'
 import { qualityScheduleSummary } from './schedule'
 
 const route = useRoute()
@@ -448,7 +450,7 @@ async function save() {
   if (busy.value)
     return
   busy.value = true
-  const config = { ...draft.value, failureGroupIds: [...draft.value.failureGroupIds] }
+  let config = { ...draft.value, failureGroupIds: [...draft.value.failureGroupIds] }
   if (config.detectionMode === 'state_probe') {
     config.repetitions = 1
     config.reasoningEffort = null
@@ -458,6 +460,7 @@ async function save() {
   const accountIds = editing.value ? [config.accountId] : [...selectedAccounts.value]
   const failures: string[] = []
   try {
+    config = normalizeRecovery(config)
     if (groupMode.value) {
       const { accountId: _accountId, ...groupConfig } = config
       const result = await saveQualityGroup({ id: editingGroup.value?.id ?? null, revision: editingGroup.value?.revision ?? null, name: groupName.value.trim(), filter: structuredClone(toRaw(groupFilter.value)), config: groupConfig })
@@ -1022,30 +1025,12 @@ onBeforeUnmount(() => {
             <BaseSelect v-model="draft.failureAction" :options="failureActionOptions()" />
           </FormItem>
           <QualityCatalogPicker v-if="draft.failureAction === 'remove_groups'" v-model:selected-values="draft.failureGroupIds" multiple label="处置分组" :load-page="actionGroupPage" />
-          <AccountTemplatePicker v-if="draft.failureAction === 'apply_account_template'" v-model="selectedTemplate" label="异常处置账号模板" :disabled="busy" />
-          <p v-if="draft.failureAction === 'apply_account_template'" class="text-xs text-cp-text-secondary">
-            达到阈值后完整应用模板，包含调度、并发、权重、分组、代理及所选 IPv6 设置。模板修改后需重新选择确认。
-          </p>
+          <AccountTemplatePicker v-if="draft.failureAction === 'apply_account_template'" v-model="selectedTemplate" label="异常处置账号模板" :disabled="busy" live :summary="false" compact />
           <div v-if="usesFailureThreshold(draft.failureAction)" class="grid gap-2 text-cp-sm">
             <span>连续异常多少轮后执行处置</span>
             <BaseNumberInput :model-value="failureThreshold(draft)" label="连续异常阈值" :min="1" :max="100" @update:model-value="setFailureThreshold(draft, $event)" />
-            <p class="text-xs text-cp-text-secondary">
-              明确异常按此阈值计数。明确上游过载与异常累计 2 轮即触发处置，不受此阈值影响。正常轮清零；其他无法判断或请求失败不累计也不清零。保存规则会清零计数。
-            </p>
           </div>
-          <p v-if="draft.failureAction === 'apply_account_template'" class="text-xs text-cp-text-secondary">
-            开启自动恢复后，后续整轮通过会恢复本规则应用前的账号配置；后续人工修改会终止本规则的恢复权限。旧处置未保存原配置时不会推测恢复。
-          </p>
-          <BaseSwitch v-model="draft.autoRestore" label="后续整轮通过后自动恢复" show-label />
-          <p class="text-xs text-cp-text-secondary">
-            探针和题目检测均适用：过载→过载、过载→异常或异常→过载，累计 2 轮归入异常并执行所选动作；过载→正常会清零。仅明确的上游服务器过载计入，额度耗尽、普通 503、认证或判题错误不计入。
-          </p>
-          <p v-if="isProbe" class="text-xs text-cp-text-secondary">
-            状态探针检测原生 Codex 通道。
-          </p>
-          <p class="text-xs text-cp-text-secondary">
-            {{ isProbe ? '其他无法判断结果不执行处置。换票和过载仅作为本规则的处置依据，不等于模型能力的完整评估。' : '明确答错或达到两轮的过载异常触发处置，其他网络或判题错误不计入。只撤销本规则的改动，不解除其他停用原因。' }}
-          </p>
+          <QualityRecoveryAction v-model="draft" :disabled="busy" />
         </div>
       </form>
       <template #footer>
@@ -1075,6 +1060,9 @@ onBeforeUnmount(() => {
           <span v-if="detail.action">{{ actions[detail.action] || detail.action }}</span>
           <span v-if="detail.config?.failureTemplate" class="break-words">
             本轮处置模板：{{ detail.config.failureTemplate.config.name }}（版本 {{ detail.config.failureTemplate.revision }}）
+          </span>
+          <span v-if="detail.config?.recoveryTemplate" class="break-words">
+            本轮恢复模板：{{ detail.config.recoveryTemplate.config.name }}（版本 {{ detail.config.recoveryTemplate.revision }}）
           </span>
         </div>
         <details v-if="detail.config && detail.detectionMode !== 'state_probe'" class="min-w-0 border-b border-cp-border pb-4 text-cp-sm">
