@@ -84,17 +84,20 @@ quota_reset_at 控制调度；只有当前配置、凭据和额度周期均匹�
 等待开关、Key 队列、重试、UA 和其他设置不变。旧二进制不识别新字段，
 回退须按迁移感知流程处理，不能仅替换镜像。
 
-`gateway-store` 的 PG/Redis 集成测试需要以下环境变量，未设置时在本地
-静默跳过（CI 缺失则直接失败）：
+`gateway-store` 的 PostgreSQL/Redis 集成测试使用专用实例；测试创建随机 schema、Redis key 和临时认证用户，不得连接生产实例。
+PostgreSQL 测试用户需要创建/删除 schema 和角色的权限，Redis 测试用户需要读写测试键、执行脚本和管理 ACL 用户的权限。
+备份恢复测试的 `pg_dump`、`psql` 必须与 PostgreSQL 服务端版本匹配。
 
 ```bash
 export CPR_TEST_DATABASE_URL='postgres://<user>:<password>@127.0.0.1:5432/<db>'
 export CPR_TEST_REDIS_URL='redis://:<password>@127.0.0.1:6379'
+unset CPR_DATABASE_URL CPR_REDIS_URL CPR_DATABASE_PASSWORD CPR_REDIS_PASSWORD
 ```
 
-测试自建随机 schema / key 前缀做隔离，但仍应使用专用开发或测试实例，不要连接生产库。
-凭据从自己的部署配置或 CI Secret 中读取，不要粘贴未脱敏的 `docker inspect` 输出。
-环境变量未设置导致的跳过不算数据库测试通过。
+两条测试 URL 均须携带符合 Store 密码规则的密码；清除部署环境变量，避免覆盖测试设置。
+测试服务未配置时部分本地用例提前返回，CI 则失败。提前返回可能仍显示通过，不能据此认定数据库已验证；已配置但连接失败时应失败。
+服务启动可用 `docker compose -f deploy/compose.yaml up -d --wait postgres redis` 等待健康，但本项目验证按用户指定的隔离主机进行。
+原始凭据和配置保留在仓库外，不分享未脱敏的容器检查输出。测试临时 schema 使用异步提交，只证明当前读写、迁移与事务行为；崩溃持久性另用隔离实例验证。
 
 `0087_account_relogin_history.sql` 新增逐次重登历史表，与资料表通过外键关联，删除资料
 时级联删除历史；不回填旧尝试，不改变号池成功次数、身份或调度。业务备份自动包含此表。
