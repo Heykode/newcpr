@@ -112,10 +112,13 @@ def reviewed_upgrade(name, old_labels, proof, commit):
         raise images.Unavailable("Deployment does not match the reviewed migration plan")
     changes = images.git("diff", "--name-status", source, commit, "--", "backend/migrations").splitlines()
     expected = {"A\tbackend/migrations/" + item for item in plan["added"]}
-    expected.add("M\tbackend/migrations/.frozen-sha256")
     documentation = plan.get("modified_documentation", [])
     if documentation not in ([], ["README.md"]):
         raise images.Unavailable("Only the migration README may be reviewed as documentation")
+    if plan["added"]:
+        expected.add("M\tbackend/migrations/.frozen-sha256")
+    elif documentation != ["README.md"]:
+        raise images.Unavailable("A documentation-only upgrade must declare the migration README")
     expected.update("M\tbackend/migrations/" + item for item in documentation)
     if set(changes) != expected:
         raise images.Unavailable("Migration changes differ from the reviewed additions")

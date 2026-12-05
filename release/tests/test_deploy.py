@@ -203,6 +203,22 @@ class DeployTests(unittest.TestCase):
         additions = "A\tbackend/migrations/0028_example.sql\nM\tbackend/migrations/.frozen-sha256"
         readme = "\nM\tbackend/migrations/README.md"
         cases = [
+            ({"added": [], "modified_documentation": ["README.md"]}, readme.strip(), True),
+            ({"added": []}, readme.strip(), False),
+            ({"added": [], "modified_documentation": []}, "", False),
+            ({"added": [], "modified_documentation": ["README.md"]}, "", False),
+            ({"added": [], "modified_documentation": ["README.md"]},
+             readme.strip() + "\nM\tbackend/migrations/.frozen-sha256", False),
+            ({"added": [], "modified_documentation": ["README.md"]},
+             readme.strip() + "\nM\tbackend/migrations/0001_example.sql", False),
+            ({"added": [], "modified_documentation": ["README.md"]},
+             readme.strip() + "\nD\tbackend/migrations/0001_example.sql", False),
+            ({"added": [], "modified_documentation": ["README.md"]},
+             readme.strip() + "\nA\tbackend/migrations/0028_example.sql", False),
+            ({"added": [], "modified_documentation": ["README.md"]},
+             "A\tbackend/migrations/README.md", False),
+            ({"modified_documentation": ["README.md"]},
+             "A\tbackend/migrations/0028_example.sql" + readme, False),
             ({}, additions, True),
             ({}, additions + readme, False),
             ({"modified_documentation": []}, additions, True),
