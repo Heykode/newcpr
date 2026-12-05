@@ -239,7 +239,7 @@ def release_evidence(repository):
         return None
     job = backend_job(repository, run["id"], run["run_attempt"])
     if job:
-        return job["html_url"]
+        return {"sha": parent, "url": job["html_url"]}
 
     # A successful merge run may have reused its identical-tree PR. Resolve the
     # existing immutable proof instead of treating a skipped backend as success.
@@ -248,7 +248,7 @@ def release_evidence(repository):
     if proof["run_id"] == run["id"]:
         return None
     job = backend_job(repository, proof["run_id"], proof["run_attempt"])
-    return job["html_url"] if job else None
+    return {"sha": proof["source_commit"], "url": job["html_url"]} if job else None
 
 
 def report_release_quality(repository):
@@ -258,8 +258,11 @@ def report_release_quality(repository):
         print("CI evidence unavailable; running full release checks.", file=sys.stderr)
         evidence = None
     print(f"run_backend={str(evidence is None).lower()}")
+    source = evidence["sha"] if evidence else git("rev-parse", "HEAD")
+    print(f"backend_source_sha={source}")
+    print(f"backend_evidence_url={evidence['url'] if evidence else ''}")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
-        message = (f"后端质量检查复用同源完整 [CI 结果]({evidence})；仅版本与发布说明不同"
+        message = (f"后端质量检查复用 `{source}` 的完整 [CI 结果]({evidence['url']})；仅版本与发布说明不同"
                    if evidence else "未找到可复用的完整后端 CI 结果，完整检查发行提交")
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
             summary.write(message + "\n")

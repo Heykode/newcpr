@@ -1094,12 +1094,29 @@ Store 统计使用同一只读重复读快照，每条 SQL 最多 2 秒。监控
 | `POST` | `/api/admin/client-keys/budget-alignment` | `{ id, accountId, windowKey, startsAt, endsAt, revision }` | 重验参考窗口，以独立预算版本一次性对齐本期日或周窗口 |
 | `POST` | `/api/admin/client-keys/reset-budget` | `{ id, period: "daily" | "weekly" | "all" }` | 清零指定日／周窗口的已用金额 |
 
+### 列表查询
+
+| 参数 | 默认值 | 约束 |
+| --- | --- | --- |
+| `limit` | `50` | 整数 `1`–`65535` |
+| `search` | 不筛选 | 去除首尾空白后最多 256 字节，不允许控制字符或被识别为密钥材料的搜索内容；空字符串等同未提供 |
+| `sortBy` | `createdAt` | `name`、`enabled`、`createdAt`、`lastUsedAt` |
+| `sortDirection` | `desc` | `asc`、`desc` |
+| `cursor` | 第一页 | 原样传入上一页 `nextCursor`；非空且最多 512 字节 |
+
+响应 `data` 为 `{ items, nextCursor, total }`，`total` 为符合搜索条件的总数，`nextCursor: null` 表示结束。
+翻页保持搜索与排序条件；可调整 `limit`，改变搜索或排序时重新从第一页查询。游标绑定排序字段与方向，无效参数返回 `400` / `40001`。
+搜索按名称和标签进行不区分大小写的字面包含匹配，不搜索密钥值或可见前缀；`%`、`_`、`\` 按普通字符处理。
+名称排序不区分大小写，`lastUsedAt` 空值始终排在末尾，排序值相同时按 Key ID 同方向排序。
+
+### 创建与更新
+
 创建字段为 `name`、可选 `label`、`groupIds`、`maxConcurrency`、`requestsPerMinute`、可选
-`dailyLimitUsd` 和 `weeklyLimitUsd`，更新请求再增加
-`id`。`groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生
-`routingScope: "groups"`。响应同时返回分组引用 `groups`，以及从当前有效账号池派生、仅供展示的
-`providerKinds`；Client Key 不再保存 `providerKind`。创建和 reveal 响应会返回完整明文 Key，调用方
-必须立即安全保存。
+`dailyLimitUsd`、`weeklyLimitUsd`、`customKey`、`providerRequestProfileOverrides`、`peerSharing` 和 `validity`。
+更新携带 `id`，不接受 `customKey`。`groupIds` 必须显式提交：空数组派生 `routingScope: "all"`，非空数组派生 `routingScope: "groups"`。
+列表返回 `groups` 和仅供展示的 `providerKinds`；Client Key 不保存 `providerKind`。
+创建成功为 `201`，`data` 为 `{ id, prefix, plaintextKey }`；reveal 为 `{ id, plaintextKey }`，调用方应安全保存明文 Key。
+更新、启用、禁用和删除返回 `{ id }`；完整配置通过列表读取。明文密钥不进入普通 Debug 或审计。
 
 金额字段为非负十进制字符串，最多 10 位整数与 10 位小数，`"0"` 表示不限额。
 创建时省略金额字段默认为零；更新时省略或 `null` 保留当前值，修改限额不会清空已用金额。

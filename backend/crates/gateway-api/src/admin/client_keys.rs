@@ -400,7 +400,6 @@ impl TryFrom<ClientKeyPage> for ClientKeyListData {
         let next_cursor = page
             .next_cursor
             .map(wire_cursor)
-            .transpose()?
             .as_ref()
             .map(encode_client_key_cursor)
             .transpose()?;
@@ -509,15 +508,16 @@ impl From<ClientKeyMutation> for MutatedClientKeyData {
     }
 }
 
-/// 解码后的 Client Key 游标字段。
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// 解码后的 Client Key 游标字段
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientKeyCursorData {
     pub sort: ClientKeySort,
     pub value: ClientKeyCursorValue,
     pub id: String,
 }
 
-/// 游标中与排序字段严格对应的最后一行值。
+/// 游标中与排序字段严格对应的最后一行值
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
 pub enum ClientKeyCursorValue {
@@ -527,29 +527,16 @@ pub enum ClientKeyCursorValue {
     LastUsedAt(Option<DateTime<Utc>>),
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CursorWire {
-    sort: ClientKeySort,
-    value: ClientKeyCursorValue,
-    id: String,
-}
-
-/// 把 owner 游标编码为不透明 wire 值。
+/// 把 owner 游标编码为不透明 wire 值
 pub fn encode_client_key_cursor(
     cursor: &ClientKeyCursorData,
 ) -> Result<String, WireValidationError> {
     validate_client_key_cursor(cursor)?;
-    let bytes = serde_json::to_vec(&CursorWire {
-        sort: cursor.sort,
-        value: cursor.value.clone(),
-        id: cursor.id.clone(),
-    })
-    .map_err(|_| WireValidationError::new("cursor"))?;
+    let bytes = serde_json::to_vec(cursor).map_err(|_| WireValidationError::new("cursor"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// 解码并严格校验 Client Key 游标。
+/// 解码并严格校验 Client Key 游标
 pub fn decode_client_key_cursor(encoded: &str) -> Result<ClientKeyCursorData, WireValidationError> {
     if encoded.is_empty() || encoded.len() > MAX_CURSOR_BYTES {
         return Err(WireValidationError::new("cursor"));
@@ -557,13 +544,8 @@ pub fn decode_client_key_cursor(encoded: &str) -> Result<ClientKeyCursorData, Wi
     let bytes = URL_SAFE_NO_PAD
         .decode(encoded)
         .map_err(|_| WireValidationError::new("cursor"))?;
-    let cursor: CursorWire =
+    let cursor: ClientKeyCursorData =
         serde_json::from_slice(&bytes).map_err(|_| WireValidationError::new("cursor"))?;
-    let cursor = ClientKeyCursorData {
-        sort: cursor.sort,
-        value: cursor.value,
-        id: cursor.id,
-    };
     validate_client_key_cursor(&cursor)?;
     Ok(cursor)
 }
@@ -637,20 +619,18 @@ fn domain_cursor(cursor: ClientKeyCursorData) -> Result<ClientKeyCursor, WireVal
     })
 }
 
-fn wire_cursor(cursor: ClientKeyCursor) -> Result<ClientKeyCursorData, WireValidationError> {
+fn wire_cursor(cursor: ClientKeyCursor) -> ClientKeyCursorData {
     let value = match cursor.value {
         DomainCursorValue::Name(value) => ClientKeyCursorValue::Name(value),
         DomainCursorValue::Enabled(value) => ClientKeyCursorValue::Enabled(value),
         DomainCursorValue::CreatedAt(value) => ClientKeyCursorValue::CreatedAt(value),
         DomainCursorValue::LastUsedAt(value) => ClientKeyCursorValue::LastUsedAt(value),
     };
-    let cursor = ClientKeyCursorData {
+    ClientKeyCursorData {
         sort: wire_sort(cursor.sort),
         value,
         id: cursor.id.to_string(),
-    };
-    validate_client_key_cursor(&cursor)?;
-    Ok(cursor)
+    }
 }
 
 fn client_key_id(

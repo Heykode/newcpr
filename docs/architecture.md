@@ -247,6 +247,15 @@ Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 ca
 - AGY 原生 GenAI 生成和计数前置平台系统提示词；普通 Chat 转换不前置画像提示词。客户端系统指令及改写结果、工具说明和元数据继续保留。内部转换错误保留 source，公开提示不泄露原始内容。
 - AGY quota worker 先读取轻量版本，再按成功生成完成时间查询活动；额度文档保存同次目录确认的模型组成员，Admin/PG 用明确型号集聚合窗口 Token，整号预测与恢复继续只接受 AccountWide。
 
+### 生成协议与转换
+
+`gateway-protocol` 拥有原生协议解析与 Chat 到 Responses、Messages、GenAI 的直接转换，不经另一平台协议中转。
+Core 冻结原始入口协议和能力约束，Provider 在选定账号后完成获准的转换；不能按转换后的正文或客户端头推断入口资格。
+转换器只保留本次响应身份、工具名称映射及流式状态，不保存账号、调度、连接或历史副本。
+正常 EOF 刷新最后内容并交付终态，尾部用量先于完成；错误或取消不能合成成功终态。
+Chat API 复用统一 generation 的提交、取消和终结生命周期，finish 与 usage 必须等待执行终态确认。
+GenAI 目录与原生 Cloud Code 传输仍由 Antigravity OAuth 及其原有目录、额度和权限合同管理。
+
 ### 账号出站代理
 
 出站代理属于账号配置，由各 Provider 在推理、OAuth 服务端交换/刷新、额度、目录和资料等请求中统一使用。
@@ -350,7 +359,9 @@ Codex OAuth 的 HTTP 全量历史由独占租用的上游 WS 比较。连接只�
 按账号建连名额与既有空闲回收继续由原连接池管理。
 续接属性按固定官方实现比较 model、tools、tool_choice、parallel_tool_calls、reasoning、store、stream、
 include、service_tier、prompt_cache_key、prompt_cache_options 和 text；其他请求扩展不额外阻断增量。
-历史比较忽略指定采样 metadata 和可省略的空 reasoning content，但保留工具调用/结果配对及结果元数据。
+历史项按 Codex ResponseItem 及嵌套回传结构计算只读摘要，统一缺省值、空 reasoning content 和别名；未知类型按原值比较。
+上游采样元数据和客户端内部分析字段不参与比较；客户端工具结果元数据及其调用位置、名称、参数必须保留。
+正文、工具参数、工具定义、schema、annotations 和 logprobs 不合并，也不改写或保存正文。
 允许空增量及完整空输出；未完成、缺失输出项或前缀不匹配继续走完整请求。摘要仍绑定 Client Key 和物理连接。
 
 

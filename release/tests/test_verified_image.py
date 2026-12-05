@@ -197,12 +197,12 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_direct_full_main_validation_is_reused(self):
         result, _, resolve = self.evidence(main_jobs=[self.job])
-        self.assertEqual(result, self.job["html_url"])
+        self.assertEqual(result, {"sha": PARENT, "url": self.job["html_url"]})
         resolve.assert_not_called()
 
     def test_merge_reuse_requires_the_proven_source_complete_backend(self):
         result, _, resolve = self.evidence(source_jobs=[self.job])
-        self.assertEqual(result, self.job["html_url"])
+        self.assertEqual(result, {"sha": SOURCE, "url": self.job["html_url"]})
         resolve.assert_called_once_with(REPOSITORY, PARENT)
 
     def test_partial_skipped_failed_or_missing_source_checks_are_not_reused(self):
@@ -251,7 +251,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
 
     def test_failed_job_rerun_retains_earlier_successful_backend(self):
         job = {**self.job, "run_attempt": 1}
-        self.assertEqual(self.evidence(source_jobs=[job])[0], job["html_url"])
+        self.assertEqual(self.evidence(source_jobs=[job])[0], {"sha": SOURCE, "url": job["html_url"]})
 
     def test_new_attempt_or_failure_during_evidence_resolution_is_rejected(self):
         run = fixtures()[0]
@@ -265,16 +265,17 @@ class ReleaseEvidenceTests(unittest.TestCase):
                       ValueError("invalid proof"), KeyError("missing identity")):
             with self.subTest(error=type(error).__name__), \
                     patch.object(images, "release_evidence", side_effect=error), \
+                    patch.object(images, "git", return_value=SOURCE), \
                     patch.dict(images.os.environ, {}, clear=True), \
                     redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
                 images.report_release_quality(REPOSITORY)
-                self.assertEqual(output.getvalue(), "run_backend=true\n")
+                self.assertEqual(output.getvalue(), f"run_backend=true\nbackend_source_sha={SOURCE}\nbackend_evidence_url=\n")
 
     def test_success_reports_reuse_without_requesting_release_or_deployment(self):
-        with patch.object(images, "release_evidence", return_value=self.job["html_url"]), \
+        with patch.object(images, "release_evidence", return_value={"sha": SOURCE, "url": self.job["html_url"]}), \
                 patch.dict(images.os.environ, {}, clear=True), redirect_stdout(io.StringIO()) as output:
             images.report_release_quality(REPOSITORY)
-            self.assertEqual(output.getvalue(), "run_backend=false\n")
+            self.assertEqual(output.getvalue(), f"run_backend=false\nbackend_source_sha={SOURCE}\nbackend_evidence_url={self.job['html_url']}\n")
 
 
 class ArtifactTests(unittest.TestCase):

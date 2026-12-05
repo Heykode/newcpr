@@ -207,6 +207,18 @@ Following the release process introduced by upstream commit `9b19cf08`:
 - Before formal publishing, verify the version file, existing tags, complete
   commit range, clean tracked worktree and index, branch/upstream relationship,
   and remote tag availability.
+- Handwritten sections remain Chinese. `release/release-notes.rb` is shared by
+  `release/publish --check` and publication: preview the complete body, then commit
+  the generated installation/changelog block with the version. Workflows read the
+  tagged body and never append newly queried GitHub notes.
+- Stable notes start from the previous reachable, public stable Release and cover
+  intervening RCs. Prereleases prefer an earlier public release in the same version
+  and channel. Drafts and tags without a public Release are not baselines. Missing
+  published baseline tags fail with a fetch instruction; read-only preflight does
+  not fetch. Include omitted merged PRs and first-parent direct source commits.
+- `backend-validation` reports the checked source SHA and CI link. Its success is
+  required for publication. Reused main evidence can point to its proven same-tree
+  PR source; retain the existing full-backend evidence verifier and other gates.
 - `release/publish` creates the version commit and annotated tag, atomically
   pushes them, and dispatches the existing release workflow. It is not a
   dry-run command. Run it only after explicit release authorization.

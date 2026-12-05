@@ -32,7 +32,7 @@ Dir.mktmpdir('release-checks-') do |directory|
     git('config', 'user.name', 'Release test')
     files = %w[
       release/publish release/version.yaml release/notes.md release/platforms.yaml
-      release/toolchains.rb release/release-metadata.rb
+      release/toolchains.rb release/release-metadata.rb release/release-notes.rb
       backend/rust-toolchain.toml deploy/Dockerfile
     ]
     files.each do |path|
@@ -52,6 +52,8 @@ Dir.mktmpdir('release-checks-') do |directory|
       when ['auth', 'status'] then exit 0
       when ['repo', 'view', #{remote.inspect}, '--json', 'nameWithOwner', '--jq', '.nameWithOwner']
         puts 'owner/repo'
+      when ['api', 'repos/owner/repo/releases?per_page=100', '--paginate', '--jq', '.[] | @json']
+        exit 0
       else
         abort "unexpected gh mutation: \#{ARGV.inspect}"
       end

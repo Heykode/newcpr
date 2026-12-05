@@ -54,10 +54,13 @@
 
 ### HTTP 全历史的连接内增量
 
-- 按官方 `99c5864914f7ead1303cc0f0726081f0ef05bc0c`，普通 HTTP/SSE
+- 普通 HTTP/SSE
   `store=false` 生成请求，在独占池化物理连接后比较历史；显式续接、下游 WS、非流式及预热旁路。
-- 请求属性（除 input/client_metadata）、已鉴权下游 Key 和上一轮完整输入/输出的顺序摘要共同
-  决定复用。无新增输入、历史变化、配置变化或输出不完整均不得误用旧 response ID。
+- 请求属性采用 Codex 的 model、tools、tool_choice、parallel_tool_calls、reasoning、store、stream、include、service_tier、prompt_cache_key、prompt_cache_options 和 text；每轮扩展不额外阻断续接。
+  已鉴权下游 Key 和上一轮完整输入/输出的顺序摘要共同决定复用；允许空增量和完整空输出，历史或上述属性变化、输出不完整时不得误用旧 response ID。
+- 历史摘要区分 Input/Output，按固定 Codex ResponseItem 及嵌套回传结构投影，统一省略/null、reasoning 空 content 和 compaction 别名；未知类型保留原值比较。
+  上游内部结果元数据与客户端分析字段不参与；客户端回传的工具结果元数据、调用位置/名称/参数参与。工具定义、schema、annotations、logprobs 和业务参数保留完整 JSON。
+  规范夹具来自固定官方 Codex serde，不能以本地摘要算法生成预期。
 - 摘要随 socket 生命周期回收；只裁剪出站副本。日志与大小检查使用实际出站帧，HTTP 回退
   和既有安全恢复使用未裁剪的请求。不得改变账号/出口隔离、建连名额释放或物理连接回收。
 - 新状态替代旧的仅 response ID 状态；所有池调用者、事件归约器及夹具同步使用新状态，

@@ -10,6 +10,7 @@ mod continuation;
 mod diagnostics;
 mod fingerprint;
 mod fixture;
+mod history;
 mod metadata;
 mod pool;
 
