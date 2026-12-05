@@ -218,7 +218,7 @@ async fn quality_probe_unknown_and_errors_never_change_route_or_pause_rule() {
         .unwrap();
     assert_eq!(
         store.detail(&claim.run_id).await.unwrap().unwrap().status,
-        "incorrect"
+        "unknown"
     );
     assert_eq!(
         store
@@ -228,7 +228,7 @@ async fn quality_probe_unknown_and_errors_never_change_route_or_pause_rule() {
             .unwrap()
             .action
             .as_deref(),
-        None
+        Some("evidence_invalidated")
     );
     assert_eq!(route(&db, "acct_quality_a").await, "excel");
     assert!(store.rules().await.unwrap()[0].config.enabled);

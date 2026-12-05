@@ -21,6 +21,8 @@ export interface QualityRuleConfig {
   failureTemplate?: AccountTemplate | null
   failureGroupIds: string[]
   autoRestore: boolean
+  recoveryAction?: 'none' | 'apply_account_template' | null
+  recoveryTemplate?: AccountTemplate | null
   excelFailureThreshold: number
   failureThreshold?: number | null
 }

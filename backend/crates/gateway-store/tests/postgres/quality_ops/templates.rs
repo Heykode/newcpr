@@ -305,22 +305,17 @@ async fn stale_templates_and_unavailable_accounts_never_partially_apply() {
         (
             "403 mode",
             "update provider_accounts set excel_mode_disabled_at=now() where id='acct_quality_a'",
-            "excel_blocked_configuration_changed",
+            "evidence_invalidated",
         ),
         (
             "paused",
             "update provider_accounts set enabled=false where id='acct_quality_a'",
-            "excel_blocked_configuration_changed",
+            "evidence_invalidated",
         ),
         (
             "identity",
             "update provider_accounts set upstream_user_id='replaced' where id='acct_quality_a'",
-            "excel_blocked_configuration_changed",
-        ),
-        (
-            "template edit",
-            "update account_relogin_templates set revision=2 where id='quality-template'",
-            "template_unavailable",
+            "evidence_invalidated",
         ),
         (
             "missing group",
@@ -549,7 +544,7 @@ async fn template_recovery_restores_complete_configuration_and_preserves_credent
                 .await
                 .action
                 .as_deref(),
-            Some("already_applied")
+            Some("template_unchanged")
         );
         for verdict in [QualityVerdict::Unknown, QualityVerdict::RequestError] {
             assert!(
@@ -832,7 +827,11 @@ async fn template_egress_modes_keep_preserve_inherit_and_explicit_semantics() {
                 .await
                 .action
                 .as_deref(),
-            Some("template_applied")
+            Some(if mode == Some(Some(EgressMode::RandomIpv6Reuse)) {
+                "template_unchanged"
+            } else {
+                "template_applied"
+            })
         );
         let value: Option<String> = sqlx::query_scalar("select mode from provider_egress_account_overrides where provider_account_id='acct_quality_a'").fetch_optional(&db.pool).await.unwrap();
         assert_eq!(value.as_deref(), expected);
@@ -1086,21 +1085,27 @@ async fn template_overload_triggers_after_two_rounds_in_both_modes_and_restores(
             cfg.detection_mode = mode;
             cfg.failure_action = QualityFailureAction::ApplyAccountTemplate;
             cfg.failure_template = Some(template);
-            cfg.excel_failure_threshold = 5;
+            cfg.excel_failure_threshold = 2;
             cfg.auto_restore = true;
             let rule = store
                 .save(None, None, cfg, Utc::now(), &context())
                 .await
                 .unwrap();
-            // Unknown errors hold evidence; a healthy round starts a new sequence.
+            // Other errors and healthy results break the overload pair.
             for verdict in [Overloaded, Unknown, RequestError, Correct, Overloaded] {
                 let run = scheduled_round(&store, &rule, &[verdict]).await;
-                assert!(run.action.is_none());
+                assert_eq!(
+                    run.action.as_deref(),
+                    (run.status == "overloaded").then_some("overload_confirmation_pending")
+                );
                 assert_eq!(snapshot(&db).await["account"]["weight"], 1);
             }
             let restarted = PgQualityOpsStore::new(db.pool.clone());
             let run = scheduled_round(&restarted, &rule, &[second]).await;
             assert_eq!(run.status, "incorrect");
+            assert_eq!(run.action.as_deref(), Some("excel_threshold_pending"));
+            assert_eq!(snapshot(&db).await["account"]["weight"], 1);
+            let run = scheduled_round(&restarted, &rule, &[Incorrect]).await;
             assert_eq!(run.action.as_deref(), Some("template_applied"));
             assert_eq!(snapshot(&db).await["account"]["weight"], 19);
             // Overload does not restore settings; an entirely healthy round does.
@@ -1134,7 +1139,10 @@ async fn template_overload_is_one_round_and_cannot_bypass_account_protection() {
     let first = scheduled_round(&store, &rule, &[Overloaded, Overloaded, Overloaded]).await;
     assert_eq!(first.status, "overloaded");
     assert_eq!(first.request_errors, 3);
-    assert!(first.action.is_none());
+    assert_eq!(
+        first.action.as_deref(),
+        Some("overload_confirmation_pending")
+    );
     assert_eq!(snapshot(&db).await["account"]["weight"], 1);
     sqlx::query(
         "update provider_accounts set quota_access_state='exhausted',quota_evidence='usage_limit_reached',
@@ -1344,5 +1352,205 @@ async fn quality_switch_cas_preserves_recovery() {
             .await
             .is_err()
     );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn quality_template_live_reference_applies_latest_to_disabled_account() {
+    let Some(db) = TestDatabase::create("quality_template_live").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    let selected = template(&db).await;
+    let rule = save(&store, &selected, 1).await;
+    sqlx::query("update provider_accounts set enabled=false where id='acct_quality_a'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("update account_relogin_templates set revision=revision+1,config=jsonb_set(config,'{weight}','23') where id=$1")
+        .bind(&selected.id).execute(&db.pool).await.unwrap();
+    let run = scheduled_round(&store, &rule, &[QualityVerdict::Incorrect]).await;
+    assert_eq!(run.action.as_deref(), Some("template_applied"));
+    assert!(enabled(&db).await);
+    assert_eq!(snapshot(&db).await["account"]["weight"], 23);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn quality_recovery_template_is_independent_live_and_idempotent() {
+    let Some(db) = TestDatabase::create("quality_recovery_live").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    let failure = template(&db).await;
+    let mut recovery = failure.clone();
+    recovery.id = "quality-recovery-template".into();
+    recovery.config.name = "Recovered account".into();
+    recovery.config.weight = 31;
+    sqlx::query(
+        "insert into account_relogin_templates(id,revision,name,config) values($1,1,$2,$3)",
+    )
+    .bind(&recovery.id)
+    .bind(&recovery.config.name)
+    .bind(json!(recovery.config))
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("update provider_accounts set enabled=false where id='acct_quality_a'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut cfg = config("acct_quality_a");
+    cfg.failure_action = QualityFailureAction::ApplyAccountTemplate;
+    cfg.failure_template = Some(failure.clone());
+    cfg.recovery_action = Some(QualityRecoveryAction::ApplyAccountTemplate);
+    cfg.recovery_template = Some(recovery.clone());
+    let rule = store
+        .save(None, None, cfg, Utc::now(), &context())
+        .await
+        .unwrap();
+    let normal = scheduled_round(&store, &rule, &[QualityVerdict::Correct]).await;
+    assert_eq!(normal.action.as_deref(), Some("recovery_template_applied"));
+    assert!(
+        enabled(&db).await,
+        "recovery works without prior remediation"
+    );
+    assert_eq!(snapshot(&db).await["account"]["weight"], 31);
+    let before = snapshot(&db).await;
+    sqlx::query("update account_relogin_templates set revision=revision+1,config=jsonb_set(config,'{name}','\"Renamed\"') where id=$1")
+        .bind(&recovery.id).execute(&db.pool).await.unwrap();
+    let no_change = scheduled_round(&store, &rule, &[QualityVerdict::Correct]).await;
+    assert_eq!(
+        no_change.action.as_deref(),
+        Some("recovery_template_unchanged")
+    );
+    assert_eq!(
+        snapshot(&db).await,
+        before,
+        "no timestamp/group churn from template rename"
+    );
+    sqlx::query("update provider_accounts set enabled=false,weight=12 where id='acct_quality_a'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Correct])
+            .await
+            .action
+            .as_deref(),
+        Some("recovery_template_applied")
+    );
+    sqlx::query("update account_relogin_templates set revision=revision+1,config=jsonb_set(config,'{weight}','37') where id=$1")
+        .bind(&recovery.id).execute(&db.pool).await.unwrap();
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Correct])
+            .await
+            .action
+            .as_deref(),
+        Some("recovery_template_applied")
+    );
+    assert_eq!(snapshot(&db).await["account"]["weight"], 37);
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Incorrect])
+            .await
+            .action
+            .as_deref(),
+        Some("template_applied")
+    );
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Incorrect])
+            .await
+            .action
+            .as_deref(),
+        Some("template_unchanged")
+    );
+    // Editing during a run invalidates even an otherwise healthy result.
+    store
+        .enqueue(&rule.id, rule.revision, &context())
+        .await
+        .unwrap();
+    let claim = store.claim().await.unwrap().unwrap();
+    sqlx::query("update provider_accounts set enabled=false where id='acct_quality_a'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    store
+        .finish(
+            &claim,
+            Utc::now() + Duration::hours(6),
+            vec![answer(QualityVerdict::Correct)],
+        )
+        .await
+        .unwrap();
+    let invalid = store.detail(&claim.run_id).await.unwrap().unwrap();
+    assert_eq!(invalid.status, "unknown");
+    assert_eq!(invalid.action.as_deref(), Some("evidence_invalidated"));
+    assert!(!enabled(&db).await);
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Correct])
+            .await
+            .action
+            .as_deref(),
+        Some("recovery_template_applied")
+    );
+    sqlx::query(
+        "update provider_accounts set credential_state='expired' where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Incorrect])
+            .await
+            .action
+            .as_deref(),
+        Some("template_blocked_account")
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn legacy_recovery_keeps_original_baseline_across_live_template_updates() {
+    let Some(db) = TestDatabase::create("quality_legacy_live_baseline").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    let template = template(&db).await;
+    let mut cfg = config("acct_quality_a");
+    cfg.failure_action = QualityFailureAction::ApplyAccountTemplate;
+    cfg.failure_template = Some(template.clone());
+    cfg.auto_restore = true;
+    let rule = store
+        .save(None, None, cfg, Utc::now(), &context())
+        .await
+        .unwrap();
+    let original = snapshot(&db).await;
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Incorrect])
+            .await
+            .action
+            .as_deref(),
+        Some("template_applied")
+    );
+    sqlx::query("update account_relogin_templates set revision=revision+1,config=jsonb_set(config,'{weight}','27') where id=$1")
+        .bind(&template.id).execute(&db.pool).await.unwrap();
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Incorrect])
+            .await
+            .action
+            .as_deref(),
+        Some("template_applied")
+    );
+    assert_eq!(snapshot(&db).await["account"]["weight"], 27);
+    assert_eq!(
+        scheduled_round(&store, &rule, &[QualityVerdict::Correct])
+            .await
+            .action
+            .as_deref(),
+        Some("template_restored")
+    );
+    let restored = snapshot(&db).await;
+    assert_eq!(restored["account"]["weight"], original["account"]["weight"]);
+    assert_eq!(restored["groups"], original["groups"]);
     db.close().await;
 }

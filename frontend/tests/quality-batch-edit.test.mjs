@@ -13,7 +13,11 @@ const actions = {}
 runInNewContext(ts.transpileModule(readFileSync(new URL('../src/views/quality-ops/failure-actions.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2024 },
 }).outputText, { exports: actions })
-runInNewContext(outputText, { exports, require: () => actions })
+const recovery = {}
+runInNewContext(ts.transpileModule(readFileSync(new URL('../src/views/quality-ops/recovery-actions.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2024 },
+}).outputText, { exports: recovery })
+runInNewContext(outputText, { exports, require: name => name === './recovery-actions' ? recovery : actions })
 const { applyQualityPatch, buildQualityPatch, saveQualityBatch } = exports
 const plain = value => JSON.parse(JSON.stringify(value))
 function base(overrides = {}) {
@@ -91,10 +95,10 @@ test('pause and remove thresholds are explicit while old hidden Excel values sta
 test('template action reuses threshold and preserves each unselected template', () => {
   const template = { id: 'template-a', revision: 3, config: { name: 'Excel', responsesUpstream: 'excel', egressMode: 'random_ipv6_reuse' } }
   const source = base({ failureAction: 'apply_account_template', failureTemplate: template })
-  const next = applyQualityPatch(source, { excelFailureThreshold: 6, autoRestore: true })
+  const next = applyQualityPatch(source, { excelFailureThreshold: 6, recoveryAction: 'none' })
   assert.deepEqual(plain(next.failureTemplate), template)
   assert.equal(next.excelFailureThreshold, 6)
-  assert.equal(next.autoRestore, true)
+  assert.equal(next.autoRestore, false)
   assert.throws(() => applyQualityPatch(base(), { failureAction: 'apply_account_template' }), /请选择/)
   assert.equal('failureTemplate' in applyQualityPatch(source, { failureAction: 'none' }), false)
   const replacement = { ...template, revision: 4 }
@@ -184,4 +188,21 @@ test('stop or unmount prevents subsequent requests after the in-flight save', as
     onResult: () => {},
   })
   assert.equal(writes, 1)
+})
+
+test('recovery selection is atomic and rejects same or missing templates per account', () => {
+  const failure = { id: 'failure', revision: 1, config: { name: 'Failure' } }
+  const restored = { id: 'restore', revision: 1, config: { name: 'Restore' } }
+  const source = base({ failureAction: 'apply_account_template', failureTemplate: failure, autoRestore: true })
+  assert.equal(applyQualityPatch(source, { model: 'fresh' }).autoRestore, true)
+  assert.equal(applyQualityPatch(source, { model: 'fresh' }).recoveryAction, undefined)
+  assert.throws(() => applyQualityPatch(source, buildQualityPatch(['recoveryAction'], source)), /请选择后续恢复执行动作/)
+  const patch = buildQualityPatch(['recoveryAction'], base({ recoveryAction: 'apply_account_template', recoveryTemplate: restored }))
+  const next = applyQualityPatch(source, patch)
+  assert.equal(next.recoveryTemplate.id, 'restore')
+  assert.equal(next.autoRestore, false)
+  assert.throws(() => applyQualityPatch(source, { ...patch, recoveryTemplate: failure }), /不能/)
+  assert.throws(() => applyQualityPatch(source, { recoveryAction: 'apply_account_template' }), /请选择/)
+  assert.equal(applyQualityPatch(next, { recoveryAction: 'none' }).recoveryTemplate, undefined)
+  assert.equal(buildQualityPatch(['model'], next).recoveryAction, undefined)
 })

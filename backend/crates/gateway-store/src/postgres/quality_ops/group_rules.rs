@@ -30,7 +30,8 @@ pub(super) async fn check_application(
     .map_err(unavailable)?;
     if !current.is_some_and(|(revision, config, filter)| {
         revision == expected.revision
-            && serde_json::to_value(&expected.config).is_ok_and(|expected| config == expected)
+            && serde_json::to_value(&expected.config)
+                .is_ok_and(|expected| template_action::same_rule_config(config, expected))
             && serde_json::to_value(&expected.filter).is_ok_and(|expected| filter == expected)
     }) {
         return Err(conflict());
@@ -87,7 +88,8 @@ impl PgQualityOpsStore {
         let pause_only = !config.enabled
             && old_config.is_some_and(|(mut old, old_filter)| {
                 old["enabled"] = serde_json::Value::Bool(false);
-                serde_json::to_value(&config).is_ok_and(|new| new == old)
+                serde_json::to_value(&config)
+                    .is_ok_and(|new| template_action::same_rule_config(new, old))
                     && serde_json::to_value(&filter).is_ok_and(|new| new == old_filter)
             });
         if !pause_only && !filter.group.is_empty() && filter.group != "ungrouped" {
@@ -101,12 +103,8 @@ impl PgQualityOpsStore {
                 return Err(conflict());
             }
         }
-        if let Some(selected) = config.failure_template.as_ref().filter(|_| !pause_only) {
-            config.failure_template = Some(
-                template_action::resolve(&mut tx, selected)
-                    .await?
-                    .ok_or_else(conflict)?,
-            );
+        if !pause_only {
+            template_action::resolve_config(&mut tx, &mut config).await?;
         }
         let filter = serde_json::to_value(filter).map_err(unavailable)?;
         let config = serde_json::to_value(config).map_err(unavailable)?;
@@ -132,7 +130,8 @@ impl PgQualityOpsStore {
         // Pause atomically, even if a subsequent per-account validation cannot be completed.
         if !saved.config.enabled {
             sqlx::query("update quality_rules q set enabled=false,config=jsonb_set(q.config,'{enabled}','false'),
-                pending=false,lease_token=null,lease_until=null,revision=q.revision+1,updated_at=now()
+                pending=false,lease_token=null,lease_until=null,revision=q.revision+1,updated_at=now(),
+                recovery=q.recovery-'excel_streak'-'excel_pass_streak'-'overload_streak'-'overload_confirmation'
                 from quality_group_members m where m.rule_id=q.id and m.group_rule_id=$1")
                 .bind(&saved.id).execute(&mut *tx).await.map_err(unavailable)?;
             sqlx::query("update quality_runs set status='cancelled',finished_at=now() where status='running'

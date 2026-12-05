@@ -23,6 +23,8 @@ export function newQualityConfig(timezone: string): QualityRuleConfig {
     failureTemplate: null,
     failureGroupIds: [],
     autoRestore: false,
+    recoveryAction: 'none',
+    recoveryTemplate: null,
     excelFailureThreshold: 2,
   }
 }
@@ -31,6 +33,8 @@ export function qualityConfigDraft(config: Partial<QualityRuleConfig>, timezone:
   return {
     ...newQualityConfig(timezone),
     ...config,
+    recoveryAction: config.recoveryAction,
+    recoveryTemplate: config.recoveryTemplate,
     detectionMode: config.detectionMode ?? 'answer',
     model: config.model ?? '',
     intervalSeconds: config.intervalSeconds ?? null,

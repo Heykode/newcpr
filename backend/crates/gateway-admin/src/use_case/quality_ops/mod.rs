@@ -142,10 +142,22 @@ fn validate_config(config: &QualityRuleConfig, require_account: bool) -> Result<
             .as_ref()
             .ok_or_else(|| AdminError::invalid("请选择异常处置账号模板"))?;
         crate::model::relogin_templates::validate_template_id(&template.id)?;
-        if template.revision == 0 || template.revision >= 9_007_199_254_740_991 {
-            return Err(AdminError::invalid("模板版本不合法，请重新选择"));
+        // The store validates the latest catalog settings; submitted snapshots may be stale.
+    }
+    if config.recovery_action == Some(QualityRecoveryAction::ApplyAccountTemplate) {
+        let template = config
+            .recovery_template
+            .as_ref()
+            .ok_or_else(|| AdminError::invalid("请选择恢复账号模板"))?;
+        crate::model::relogin_templates::validate_template_id(&template.id)?;
+        if config.failure_action == QualityFailureAction::ApplyAccountTemplate
+            && config
+                .failure_template
+                .as_ref()
+                .is_some_and(|failure| failure.id == template.id)
+        {
+            return Err(AdminError::invalid("恢复模板不能与异常处置模板相同"));
         }
-        template.config.settings()?;
     }
     if !(1..=100).contains(&config.excel_failure_threshold)
         || config
@@ -920,7 +932,7 @@ mod tests {
             (
                 Some("server_is_overloaded"),
                 GatewayErrorKind::Timeout,
-                false,
+                true,
             ),
         ] {
             let error = GatewayError::new(kind, "server_is_overloaded in text is not evidence")
@@ -1003,6 +1015,8 @@ mod tests {
             failure_action: QualityFailureAction::None,
             failure_group_ids: Vec::new(),
             auto_restore: false,
+            recovery_action: None,
+            recovery_template: None,
             disable_excel_on_native_recovery: false,
         };
         let now = DateTime::parse_from_rfc3339("2026-09-27T00:01:00Z")
@@ -1135,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn quality_template_requires_versioned_valid_settings_and_supports_auto_restore() {
+    fn quality_template_validates_live_reference_and_preserves_legacy_restore() {
         let value = serde_json::json!({
             "detectionMode": "state_probe", "accountId": "account", "model": "model",
             "enabled": true, "cron": "0 */6 * * *", "timezone": "UTC", "repetitions": 1,
@@ -1164,13 +1178,24 @@ mod tests {
         );
         config.disable_excel_on_native_recovery = false;
         config.auto_restore = false;
-        for revision in [0, 9_007_199_254_740_991, u64::MAX] {
-            config.failure_template.as_mut().unwrap().revision = revision;
-            assert!(validate(&config).is_err());
-        }
-        config.failure_template.as_mut().unwrap().revision = 1;
+        config.failure_template.as_mut().unwrap().revision = 0;
         config.failure_template.as_mut().unwrap().config.weight = 0;
-        assert!(validate(&config).is_err());
+        assert!(
+            validate(&config).is_ok(),
+            "catalog settings are validated by the store"
+        );
+        config.recovery_action = Some(QualityRecoveryAction::ApplyAccountTemplate);
+        assert!(
+            validate(&config).is_err(),
+            "recovery requires an explicit template"
+        );
+        config.recovery_template = config.failure_template.clone();
+        assert!(
+            validate(&config).is_err(),
+            "failure and recovery templates must differ"
+        );
+        config.recovery_template.as_mut().unwrap().id = "restore-template".into();
+        assert!(validate(&config).is_ok());
     }
 
     #[test]

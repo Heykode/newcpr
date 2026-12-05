@@ -230,8 +230,7 @@ impl AccountProbeError {
     /// Only a structured, explicit overload code qualifies; generic 503/429 do not.
     #[must_use]
     pub fn is_upstream_overloaded(&self) -> bool {
-        self.kind() == GatewayErrorKind::UpstreamUnavailable
-            && self.client_error_code() == Some("server_is_overloaded")
+        self.client_error_code() == Some("server_is_overloaded")
     }
 
     #[must_use]

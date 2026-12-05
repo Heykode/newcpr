@@ -51,13 +51,20 @@ async fn template_audit(
 
 impl PgQualityOpsStore {
     pub(super) async fn list_rule_templates(&self) -> AdminStoreResult<Vec<QualityRuleTemplate>> {
-        sqlx::query("select * from quality_rule_templates order by updated_at desc,id")
-            .fetch_all(&self.pool)
-            .await
-            .map_err(unavailable)?
-            .iter()
-            .map(template)
-            .collect()
+        let mut templates =
+            sqlx::query("select * from quality_rule_templates order by updated_at desc,id")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(unavailable)?
+                .iter()
+                .map(template)
+                .collect::<AdminStoreResult<Vec<_>>>()?;
+        template_action::refresh_views(
+            &self.pool,
+            templates.iter_mut().map(|template| &mut template.config),
+        )
+        .await?;
+        Ok(templates)
     }
 
     pub(super) async fn load_rule_template(
@@ -87,18 +94,7 @@ impl PgQualityOpsStore {
         }
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         lock_configuration(&mut tx).await?;
-        if config.failure_action == QualityFailureAction::ApplyAccountTemplate {
-            config.failure_template = Some(
-                template_action::resolve(
-                    &mut tx,
-                    config.failure_template.as_ref().ok_or_else(conflict)?,
-                )
-                .await?
-                .ok_or_else(conflict)?,
-            );
-        } else {
-            config.failure_template = None;
-        }
+        template_action::resolve_config(&mut tx, &mut config).await?;
         let config = serde_json::to_value(config).map_err(unavailable)?;
         let row = if let Some(id) = id {
             sqlx::query("update quality_rule_templates set name=$3,config=$4,revision=revision+1,updated_at=now() where id=$1 and revision=$2 returning *")

@@ -762,7 +762,18 @@ impl ModelRequestRepository for PgExecutionStore {
              where id = $1 and outcome = 'running'
              returning id, client_api_key_ref, continuation_affinity_hash,
                        continuation_requested, provider_kind, upstream_transport,
-                       outcome, started_at, completed_at
+                       outcome, started_at, completed_at, provider_account_ref,
+                       upstream_status_code, upstream_send_state, request_kind, protocol
+           ), quality_target as (
+             select q.id from finalized f join quality_rules q on q.account_id=f.provider_account_ref
+             where f.upstream_status_code=503
+               and f.protocol not like 'admin_%'
+               and coalesce(f.request_kind,'') not in ('account_quality_check','account_connection_test','prewarm')
+               and q.enabled and not q.pending and (q.lease_until is null or q.lease_until<now())
+               and f.completed_at>=q.updated_at and (q.last_run_at is null or f.completed_at>q.last_run_at)
+             for update of q skip locked
+           ), quality_trigger as (
+             update quality_rules q set pending=true from quality_target t where q.id=t.id returning q.id
            ), recovery_target as (
              select prior.id
              from model_requests prior
@@ -849,7 +860,8 @@ impl ModelRequestRepository for PgExecutionStore {
            )
            select (select count(*) from finalized)::bigint
                 + (select count(*) * 0 from recovery_update)::bigint
-                + (select count(*) * 0 from session_transport_recovery_update)::bigint",
+                + (select count(*) * 0 from session_transport_recovery_update)::bigint
+                + (select count(*) * 0 from quality_trigger)::bigint",
         )
         .bind(&finalization.model_request_id)
         .bind(finalization.outcome.as_str())

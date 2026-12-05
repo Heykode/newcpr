@@ -113,7 +113,7 @@ impl OpsEventRepository for PgOpsEventRepository {
     async fn append_ops_event(&self, event: OpsEvent) -> StoreResult<()> {
         event.validate()?;
         sqlx::query(
-            "insert into ops_events (
+            "with inserted as (insert into ops_events (
                id, model_request_id, attempt_index, level, component, operation,
                provider_kind, provider_account_id, provider_account_ref, upstream_model_id,
                provider_account_name_snapshot, provider_account_email_snapshot,
@@ -133,7 +133,17 @@ impl OpsEventRepository for PgOpsEventRepository {
                (select provider_account_plan_type_display_snapshot from model_requests
                  where id=$2 and provider_account_ref=$9 and attempt_count=$3),
                $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
-             )",
+             ) returning model_request_id,provider_account_ref,status_code,upstream_send_state,created_at
+             ), quality_target as (
+               select q.id from inserted e join model_requests m on m.id=e.model_request_id
+               join quality_rules q on q.account_id=e.provider_account_ref
+               where e.status_code=503
+                 and m.protocol not like 'admin_%'
+                 and coalesce(m.request_kind,'') not in ('account_quality_check','account_connection_test','prewarm')
+                 and q.enabled and not q.pending and (q.lease_until is null or q.lease_until<now())
+                 and e.created_at>=q.updated_at and (q.last_run_at is null or e.created_at>q.last_run_at)
+               for update of q skip locked
+             ) update quality_rules q set pending=true from quality_target t where q.id=t.id",
         )
         .bind(event.id)
         .bind(event.model_request_id)
