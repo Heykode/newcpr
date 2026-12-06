@@ -237,6 +237,10 @@ impl RequestTuningOverrides {
 pub use gateway_core::account::RotationStrategy;
 
 /// 完整运行设置事实。
+pub type ProviderSettings = std::collections::BTreeMap<
+    gateway_core::routing::ProviderKind,
+    gateway_core::account::OpaqueProviderData,
+>;
 pub type ProviderRequestProfiles = std::collections::BTreeMap<
     gateway_core::routing::ProviderKind,
     gateway_core::account::OpaqueProviderData,
@@ -248,6 +252,7 @@ pub type ProviderRequestProfileUpdates = std::collections::BTreeMap<
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
+    pub provider_settings: ProviderSettings,
     pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub request_profiles: ProviderRequestProfiles,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
@@ -298,6 +303,7 @@ impl RuntimeSettings {
 /// 原子替换运行设置的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplaceRuntimeSettings {
+    pub provider_settings: ProviderSettings,
     pub prompt_rewrite_rules:
         Option<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
     pub request_profile_updates: ProviderRequestProfileUpdates,

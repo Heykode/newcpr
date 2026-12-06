@@ -145,6 +145,7 @@ impl SettingsStore for AdminSettingsStoreAdapter {
         let replacement = postgres::ControlPlaneReplacement {
             expected_revision: store_revision(command.expected_revision)?,
             settings: postgres::RuntimeSettingsUpdate {
+                provider_settings: command.provider_settings,
                 prompt_rewrite_rules: command.prompt_rewrite_rules,
                 request_profile_updates: command.request_profile_updates,
                 codex_privacy_policy: command.codex_privacy_policy,
@@ -206,6 +207,7 @@ impl SettingsStore for AdminSettingsStoreAdapter {
                 "runtime_settings",
                 "1",
                 vec![
+                    "provider_settings_json".to_owned(),
                     "model_mappings_json".to_owned(),
                     "turn_state_injection_enabled".to_owned(),
                     "turn_state_models".to_owned(),
@@ -321,6 +323,7 @@ pub(crate) fn admin_runtime_settings(
         .collect::<AdminStoreResult<ModelMappings>>()?;
     Ok(AdminRuntimeSettings {
         prompt_rewrite_rules: settings.prompt_rewrite_rules,
+        provider_settings: settings.provider_settings,
         request_profiles: settings.request_profiles,
         codex_privacy_policy: settings.codex_privacy_policy,
         openai_request_settings: settings.openai_request_settings,

@@ -327,12 +327,14 @@ impl GrokBuildProvider {
                 session_id: upstream_request.session_id().map(str::to_owned),
             })?)
         };
-        let account_switch = context.account_state_owner().is_some_and(|owner| {
-            owner.provider().as_str() != XAI_PROVIDER_NAME
-                || owner.account() != selected.account_id()
-        }) || previous_session
-            .as_ref()
-            .is_some_and(|previous| previous.account_id != selected.account_id().as_str());
+        let account_switch = selected.affinity_account_switched
+            || context.account_state_owner().is_some_and(|owner| {
+                owner.provider().as_str() != XAI_PROVIDER_NAME
+                    || owner.account() != selected.account_id()
+            })
+            || previous_session
+                .as_ref()
+                .is_some_and(|previous| previous.account_id != selected.account_id().as_str());
         let selected = Arc::new(selected);
         let allows_account_state_mutation = selected.allows_account_state_mutation();
         let metadata = provider_call_metadata(candidate, &selected, account_selection_wait_ms)?;
@@ -376,8 +378,11 @@ async fn select_grok_session(
     operation_account: Option<ProviderAccountId>,
     affinity: Option<GrokSessionAffinityKey>,
 ) -> Result<SelectedGrokSession, ProviderError> {
-    let required_account = context.required_account().cloned().or(operation_account);
-    let selection = GrokSessionSelection::new(
+    let required_account = context
+        .required_account()
+        .cloned()
+        .or_else(|| operation_account.clone());
+    let mut selection = GrokSessionSelection::new(
         wire_upstream_model.clone(),
         context.excluded_accounts().clone(),
         required_account.clone(),
@@ -402,6 +407,7 @@ async fn select_grok_session(
     .with_excluded_proxy_endpoints(context.excluded_proxy_endpoints().to_vec())
     .with_affinity(affinity)
     .with_cancellation(context.cancellation().clone());
+    selection.continuation_owner = operation_account;
     if context.deadline().is_elapsed() {
         return Err(provider_error(
             ProviderErrorKind::Timeout,

@@ -65,7 +65,6 @@ fn resolved_ids_override_passthrough_without_mutating_body_or_continuation() {
     context.codex_window_id = Some("foreign:prefix:00042");
     let mut headers = HeaderMap::new();
     for name in [
-        "x-codex-installation-id",
         "session-id",
         "session_id",
         "thread-id",
@@ -76,6 +75,10 @@ fn resolved_ids_override_passthrough_without_mutating_body_or_continuation() {
         headers.append(name, HeaderValue::from_static("passthrough-a"));
         headers.append(name, HeaderValue::from_static("passthrough-b"));
     }
+    headers.insert(
+        "x-codex-installation-id",
+        HeaderValue::from_static(INSTALLATION),
+    );
     for (name, value) in [
         ("x-codex-turn-state", "opaque-state"),
         ("x-codex-turn-metadata", "{\"turn_id\":\"original-turn\"}"),
@@ -88,7 +91,7 @@ fn resolved_ids_override_passthrough_without_mutating_body_or_continuation() {
         headers.insert(name, HeaderValue::from_static(value));
     }
     apply_response_headers(&mut headers, &request, context).unwrap();
-    assert!(!headers.contains_key("x-codex-installation-id"));
+    assert_header(&headers, "x-codex-installation-id", INSTALLATION);
     for (name, expected) in [
         ("session-id", "cpr-session"),
         ("session_id", "cpr-session"),
@@ -165,7 +168,6 @@ fn absent_authority_removes_passthrough_ids_without_exporting_local_anchor() {
     context.installation_id = None;
     let mut headers = HeaderMap::new();
     let managed = [
-        "x-codex-installation-id",
         "session-id",
         "session_id",
         "thread-id",
@@ -266,10 +268,8 @@ fn invalid_installation_identity_cannot_inject_headers() {
     context.installation_id = Some("invalid\r\ninstallation");
     let mut headers = HeaderMap::new();
     headers.insert("x-custom", HeaderValue::from_static("preserve"));
-    headers.insert(
-        "x-codex-installation-id",
-        HeaderValue::from_static("downstream-device"),
-    );
+    // Installation filtering belongs to response_headers; projection must not
+    // introduce a malformed installation value from its context.
     let body_before = request.body().clone();
     apply_response_headers(&mut headers, &request, context).unwrap();
     assert!(!headers.contains_key("x-codex-installation-id"));

@@ -24,6 +24,7 @@ pub mod ports;
 mod use_case;
 mod workers;
 
+pub use use_case::account_schedules::AccountScheduleService;
 pub use use_case::account_templates::AccountTemplatesService;
 pub use use_case::group_monitor::GroupMonitorService;
 pub use use_case::import_tasks::ImportTasksService;
@@ -195,6 +196,7 @@ pub struct AdminServices {
     auth: Arc<dyn AuthService>,
     accounts: Arc<dyn AccountsService>,
     account_groups: Arc<dyn AccountGroupService>,
+    account_schedules: Arc<AccountScheduleService>,
     client_keys: Arc<dyn ClientKeyService>,
     client_distribution: Arc<dyn ClientDistributionService>,
     observability: Arc<dyn ObservabilityService>,
@@ -287,6 +289,11 @@ impl AdminServices {
     #[must_use]
     pub fn accounts(&self) -> &dyn AccountsService {
         self.accounts.as_ref()
+    }
+
+    #[must_use]
+    pub fn account_schedules(&self) -> &AccountScheduleService {
+        self.account_schedules.as_ref()
     }
 
     #[must_use]
@@ -461,6 +468,7 @@ pub async fn initialize_with_timezone(
             probe.clone(),
         )
         .with_timezone(timezone)
+        .with_published(published_snapshot.clone())
         .with_reset_store(store.reset_credits())
         .with_relogin_store(store.relogin()),
     );
@@ -560,6 +568,12 @@ pub async fn initialize_with_timezone(
         },
     );
     let services = AdminServices {
+        account_schedules: Arc::new(AccountScheduleService {
+            timezone,
+            providers: registry.clone(),
+            store: store.schedules(),
+            snapshot: snapshot.clone(),
+        }),
         mihomo: None,
         quality_ops: quality_ops.clone(),
         account_templates,

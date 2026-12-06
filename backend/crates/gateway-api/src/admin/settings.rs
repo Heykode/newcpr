@@ -33,6 +33,7 @@ pub type ModelMappings = BTreeMap<String, String>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeSettingsView {
+    pub provider_settings: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub provider_request_profiles: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub quota_reset_window_weights_defaults: gateway_core::account::ResetWindowWeights,
@@ -73,6 +74,8 @@ pub struct RuntimeSettingsView {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateRuntimeSettingsRequest {
+    #[serde(default)]
+    pub provider_settings: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub prompt_rewrite_rules:
         Option<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
     #[serde(default)]
@@ -262,6 +265,15 @@ impl UpdateRuntimeSettingsRequest {
     fn into_command(self) -> Result<ReplaceRuntimeSettings, WireValidationError> {
         self.validate()?;
         Ok(ReplaceRuntimeSettings {
+            provider_settings: self
+                .provider_settings
+                .into_iter()
+                .map(|(kind, value)| {
+                    let kind = gateway_core::routing::ProviderKind::new(kind)
+                        .map_err(|_| WireValidationError::new("providerSettings"))?;
+                    Ok((kind, gateway_core::account::OpaqueProviderData::new(value)))
+                })
+                .collect::<Result<_, WireValidationError>>()?,
             prompt_rewrite_rules: self.prompt_rewrite_rules,
             request_profile_updates: self
                 .provider_request_profiles
@@ -346,6 +358,11 @@ impl From<RuntimeSettings> for RuntimeSettingsView {
                 .map(|model| model.as_str().to_owned())
                 .collect(),
             responses_max_decompressed_body_bytes: settings.responses_max_decompressed_body_bytes,
+            provider_settings: settings
+                .provider_settings
+                .into_iter()
+                .map(|(kind, value)| (kind.as_str().to_owned(), value.into_inner()))
+                .collect(),
             provider_request_profiles: settings
                 .request_profiles
                 .into_iter()

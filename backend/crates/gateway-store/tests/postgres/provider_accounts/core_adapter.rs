@@ -17,6 +17,7 @@ async fn connected_quota_rejects_disabled_account_and_changed_effective_proxy() 
     let proxied = repo.get_account(&id).await.unwrap().unwrap();
     assert!(proxied.outbound_proxy().is_some());
     let observation = QuotaObservation {
+        merge_base: None,
         account_id: id.clone(),
         expected_revision: proxied.revision(),
         quota: OpaqueProviderData::new(Default::default()),
@@ -402,10 +403,10 @@ async fn quota_merge_can_only_replace_the_snapshot_it_read() {
     let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let later = start + Duration::from_secs(1);
     let observed = |base, observed_at, paused| QuotaObservation {
+        merge_base: Some(QuotaMergeBase { observed_at: base }),
         quota_pause: Some(QuotaPauseDecision {
             limits: limits.clone(),
             paused,
-            merge_base: Some(QuotaMergeBase { observed_at: base }),
         }),
         account_id: id.clone(),
         expected_revision: CredentialRevision::new(1).unwrap(),
@@ -451,4 +452,68 @@ async fn quota_merge_can_only_replace_the_snapshot_it_read() {
             .quota_paused()
     );
     database.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_quota_merges_require_the_current_document_even_without_pause_settings() {
+    use gateway_core::account::QuotaMergeBase;
+    let Some(db) = TestDatabase::create("quota_merge_concurrency").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    repo.insert_provider_account(account("acct_peer", "fixture"))
+        .await
+        .unwrap();
+    let id = ProviderAccountId::new("acct_peer").unwrap();
+    let current = repo.get_account(&id).await.unwrap().unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+    let observation = |base, at, value| QuotaObservation {
+        merge_base: Some(QuotaMergeBase { observed_at: base }),
+        quota_pause: None,
+        account_id: id.clone(),
+        expected_revision: current.revision(),
+        observed_at: at,
+        quota: OpaqueProviderData::new(json!({"groups":value}).as_object().unwrap().clone()),
+        plan_type: None,
+        state: QuotaState::allowed(at),
+    };
+    assert_eq!(
+        repo.compare_and_swap_quota(observation(None, now, 0))
+            .await
+            .unwrap(),
+        QuotaWriteOutcome::Updated
+    );
+    assert_eq!(
+        repo.compare_and_swap_quota(observation(Some(now), now, 3))
+            .await
+            .unwrap(),
+        QuotaWriteOutcome::Conflict
+    );
+    let later = now + Duration::from_micros(1);
+    let (a, b) = tokio::join!(
+        repo.compare_and_swap_quota(observation(Some(now), later, 1)),
+        repo.compare_and_swap_quota(observation(Some(now), later, 2))
+    );
+    assert!(matches!(
+        (a.unwrap(), b.unwrap()),
+        (QuotaWriteOutcome::Updated, QuotaWriteOutcome::Conflict)
+            | (QuotaWriteOutcome::Conflict, QuotaWriteOutcome::Updated)
+    ));
+    assert_eq!(
+        repo.compare_and_swap_quota(observation(
+            Some(later),
+            later + Duration::from_micros(1),
+            3
+        ))
+        .await
+        .unwrap(),
+        QuotaWriteOutcome::Updated
+    );
+    assert_eq!(
+        repo.get_quotas(&[id]).await.unwrap()[0]
+            .quota
+            .expose_to_provider()["groups"],
+        3
+    );
+    db.close().await;
 }

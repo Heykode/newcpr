@@ -11,74 +11,16 @@ pub(crate) struct AdminAccountPageRows {
     pub(crate) summary: AccountSummary,
 }
 
-pub(crate) async fn load_admin_account_page(
-    pool: &PgPool,
-    budget: &super::super::ObservabilityQueryBudget,
-    query: &AdminAccountListQuery,
-    now: DateTime<Utc>,
-    active_rate_limited_ids: Vec<String>,
-    active_model_revisions: Vec<(String, i64)>,
-    protections: &BTreeMap<String, gateway_core::provider_ports::AccountProtectionState>,
-) -> AdminStoreResult<AdminAccountPageRows> {
-    let (model_account_ids, model_revisions): (Vec<_>, Vec<_>) =
-        active_model_revisions.into_iter().unzip();
-    validate_group_filter(pool, query.group_filter.as_ref()).await?;
-
-    let provider_kind = query
-        .provider_kind
-        .as_ref()
-        .map(|provider| provider.as_str().to_owned());
-    let search_prefix = query.search.as_deref().map(literal_contains_pattern);
-    let status = query.status.map(|status| status.as_str().to_owned());
-    let (plan_provider, plan_types) = match &query.plan_type {
-        None => (None, None),
-        Some(AccountPlanFilter::Raw(plan)) => (None, Some(vec![plan.clone()])),
-        Some(AccountPlanFilter::ProviderPlans {
-            provider_kind,
-            plan_types,
-        }) => (Some(provider_kind.as_str()), Some(plan_types.clone())),
-    };
-    let (group_mode, group_id) = match query.group_filter.as_ref() {
-        None => (0_i16, None),
-        Some(AccountGroupFilter::Group(group_id)) => (1_i16, Some(group_id.as_str().to_owned())),
-        Some(AccountGroupFilter::Ungrouped) => (2_i16, None),
-    };
-    let page_size = i64::from(query.page_size.get());
-    let offset = i64::from(query.page - 1).saturating_mul(page_size);
-    let order_by = admin_account_order(query.sort);
-    let usage_join = query.sort.is_some_and(|sort| {
-        matches!(
-            sort.field,
-            AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt
-        )
-    });
-    let needs_usage = usage_join;
-    let usage_join = if needs_usage {
-        "left join unnest($12::text[], $13::bigint[], $14::timestamptz[]) usage(provider_account_ref,total_tokens,last_used_at) on usage.provider_account_ref=a.id"
-    } else {
-        ""
-    };
-
-    let protection_revisions = serde_json::Value::Object(
-        protections
-            .iter()
-            .map(|(id, state)| {
-                (
-                    id.clone(),
-                    serde_json::json!(state.credential_revision.get()),
-                )
-            })
-            .collect(),
-    );
-    let statement = format!(
-        "with usage_parameters as (select $12::text[], $13::bigint[], $14::timestamptz[]), account_statuses as (
+// 分页和用量排序候选使用同一筛选合同与数据库快照。
+const DIRECTORY_CTES: &str = "with page_parameters as (select $9::bigint, $10::bigint), usage_parameters as (select $12::text[], $13::bigint[], $14::timestamptz[]), account_statuses as (
            select a.id, a.enabled,
                   case
                     when not a.enabled then 'disabled'
                     when a.credential_state <> 'ready'
                       or a.access_token_expires_at <= $2 then 'error'
                     when ($11::jsonb ->> a.id)::bigint = a.credential_revision then 'rate_limited'
-                    when a.quota_access_state = 'exhausted' and not exists(
+                    when a.quota_access_state = 'exhausted'
+                      and (a.quota_exhaustion_deadline is null or a.quota_exhaustion_deadline > $2) and not exists(
                       select 1 from codex_quota_overdraft_states overdraft
                       join runtime_settings settings on settings.id=1
                         and settings.codex_quota_overdraft_enabled
@@ -139,7 +81,69 @@ pub(crate) async fn load_admin_account_page(
                        from account_group_accounts membership
                       where membership.provider_account_id = a.id
                    )))
-         ),
+         )";
+
+pub(crate) async fn load_admin_account_page(
+    pool: &PgPool,
+    budget: &super::super::ObservabilityQueryBudget,
+    query: &AdminAccountListQuery,
+    now: DateTime<Utc>,
+    active_rate_limited_ids: Vec<String>,
+    active_model_revisions: Vec<(String, i64)>,
+    protections: &BTreeMap<String, gateway_core::provider_ports::AccountProtectionState>,
+) -> AdminStoreResult<AdminAccountPageRows> {
+    let (model_account_ids, model_revisions): (Vec<_>, Vec<_>) =
+        active_model_revisions.into_iter().unzip();
+    validate_group_filter(pool, query.group_filter.as_ref()).await?;
+
+    let provider_kind = query
+        .provider_kind
+        .as_ref()
+        .map(|provider| provider.as_str().to_owned());
+    let search_prefix = query.search.as_deref().map(literal_contains_pattern);
+    let status = query.status.map(|status| status.as_str().to_owned());
+    let (plan_provider, plan_types) = match &query.plan_type {
+        None => (None, None),
+        Some(AccountPlanFilter::Raw(plan)) => (None, Some(vec![plan.clone()])),
+        Some(AccountPlanFilter::ProviderPlans {
+            provider_kind,
+            plan_types,
+        }) => (Some(provider_kind.as_str()), Some(plan_types.clone())),
+    };
+    let (group_mode, group_id) = match query.group_filter.as_ref() {
+        None => (0_i16, None),
+        Some(AccountGroupFilter::Group(group_id)) => (1_i16, Some(group_id.as_str().to_owned())),
+        Some(AccountGroupFilter::Ungrouped) => (2_i16, None),
+    };
+    let page_size = i64::from(query.page_size.get());
+    let offset = i64::from(query.page - 1).saturating_mul(page_size);
+    let order_by = admin_account_order(query.sort);
+    let usage_join = query.sort.is_some_and(|sort| {
+        matches!(
+            sort.field,
+            AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt
+        )
+    });
+    let needs_usage = usage_join;
+    let usage_join = if needs_usage {
+        "left join unnest($12::text[], $13::bigint[], $14::timestamptz[]) usage(provider_account_ref,total_tokens,last_used_at) on usage.provider_account_ref=a.id"
+    } else {
+        ""
+    };
+
+    let protection_revisions = serde_json::Value::Object(
+        protections
+            .iter()
+            .map(|(id, state)| {
+                (
+                    id.clone(),
+                    serde_json::json!(state.credential_revision.get()),
+                )
+            })
+            .collect(),
+    );
+    let statement = format!(
+        "{DIRECTORY_CTES},
          filtered_total as (
            select count(*)::bigint as filtered_total from filtered
          ),
@@ -164,7 +168,7 @@ pub(crate) async fn load_admin_account_page(
                 case when a.excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else a.excel_models end as effective_excel_models,
                 a.concurrency_limit, a.weight, a.model_access_json,
                 a.credential_state, a.quota_access_state, a.quota_evidence,
-                a.quota_access_observed_at, a.quota_reset_at, a.quota_limit_window_minutes, a.last_error_reason,
+                a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_limit_window_minutes, a.last_error_reason,
                 coalesce((select status = 'passed' and a.quota_access_state='exhausted' and account_subject=a.upstream_account_id from codex_quota_overdraft_states where account_id = a.id and credential_revision = a.credential_revision and config_revision = settings.config_revision and settings.codex_quota_overdraft_enabled), false) as codex_quota_overdraft_passed, a.auto_use_quota_credits, a.quota_settings, a.quota_paused,
                 a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at,
                 filtered_total.filtered_total,
@@ -200,33 +204,39 @@ pub(crate) async fn load_admin_account_page(
                         &mut connection,
                     )
                     .await?;
-                let (usage_ids, usage_tokens, usage_latest) = if needs_usage {
-                    super::super::observability::analytics::accounts::account_usage_sort_values(
-                        &mut snapshot,
-                        now,
-                    )
-                    .await?
-                } else {
-                    (Vec::new(), Vec::new(), Vec::new())
-                };
-                let rows = sqlx::query(sqlx::AssertSqlSafe(statement))
-                    .bind(active_rate_limited_ids)
+                let directory = |statement: String, usage_ids: Vec<String>, usage_tokens: Vec<i64>, usage_latest: Vec<Option<DateTime<Utc>>>| {
+                    sqlx::query(sqlx::AssertSqlSafe(statement))
+                    .bind(&active_rate_limited_ids)
                     .bind(now)
-                    .bind(provider_kind)
-                    .bind(search_prefix)
-                    .bind(status)
-                    .bind(plan_types)
+                    .bind(&provider_kind)
+                    .bind(&search_prefix)
+                    .bind(&status)
+                    .bind(&plan_types)
                     .bind(group_mode)
-                    .bind(group_id)
+                    .bind(&group_id)
                     .bind(page_size)
                     .bind(offset)
-                    .bind(protection_revisions)
+                    .bind(&protection_revisions)
                     .bind(usage_ids)
                     .bind(usage_tokens)
                     .bind(usage_latest)
-                    .bind(model_account_ids)
-                    .bind(model_revisions)
+                    .bind(&model_account_ids)
+                    .bind(&model_revisions)
                     .bind(plan_provider)
+                };
+                let (usage_ids, usage_tokens, usage_latest) = if needs_usage {
+                    let ids = directory(format!("{DIRECTORY_CTES} select id from filtered"), Vec::new(), Vec::new(), Vec::new())
+                        .try_map(|row| row.try_get::<String, _>("id"))
+                        .fetch_all(&mut *snapshot.tx).await
+                        .map_err(|error| postgres_unavailable("read account usage sort candidates").with_source(error))?;
+                    let (tokens, latest) = super::super::observability::analytics::accounts::account_usage_sort_values(
+                        &mut snapshot, now, &ids,
+                    ).await?;
+                    (ids, tokens, latest)
+                } else {
+                    (Vec::new(), Vec::new(), Vec::new())
+                };
+                let rows = directory(statement, usage_ids, usage_tokens, usage_latest)
                     .fetch_all(&mut *snapshot.tx)
                     .await
                     .map_err(|error| {

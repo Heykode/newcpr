@@ -196,6 +196,9 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         }),
         backup_ports(pool.clone(), &config)?,
     )
+    .with_schedules(Arc::new(postgres::account_schedules::PgScheduleStore(
+        pool.clone(),
+    )))
     .with_log_cleanup(log_cleanup.clone())
     .with_reset_credits(Arc::new(postgres::PgResetCreditsStore(pool.clone())))
     .with_quality_ops(Arc::new(postgres::quality_ops::PgQualityOpsStore::new(
@@ -251,7 +254,10 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         Arc::new(circuits),
         continuation,
         (
-            Arc::new(postgres::PgRuntimeSnapshotRepository::new(pool.clone())),
+            Arc::new(
+                postgres::PgRuntimeSnapshotRepository::new(pool.clone())
+                    .with_timezone(config.timezone),
+            ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
                 redis_client,
                 REDIS_NAMESPACE,

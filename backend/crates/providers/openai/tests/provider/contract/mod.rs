@@ -1231,36 +1231,13 @@ fn captured_header_values(request: &wiremock::Request, name: &str) -> Vec<Vec<u8
         .collect()
 }
 
-fn assert_account_installation_body(request: &wiremock::Request) {
-    assert!(captured_header_values(request, "x-codex-installation-id").is_empty());
-    let body = captured_request_body(request);
-    let mut installation = None;
-    for pointer in [
-        "/installation_id",
-        "/client_metadata/installation_id",
-        "/client_metadata/x-codex-installation-id",
-    ] {
-        if let Some(value) = body.pointer(pointer) {
-            let value = value.as_str().expect("selected account installation");
-            uuid::Uuid::parse_str(value).expect("selected account installation");
-            if let Some(expected) = installation {
-                assert_eq!(value, expected, "{pointer}");
-            }
-            installation = Some(value);
-        }
-    }
-    assert!(
-        installation.is_some(),
-        "body preserves an installation identity"
-    );
-}
-
-fn assert_auxiliary_installation_header(request: &wiremock::Request) {
+fn assert_account_installation_identity(request: &wiremock::Request) {
     let headers = captured_header_values(request, "x-codex-installation-id");
     assert_eq!(headers.len(), 1);
     let installation = std::str::from_utf8(&headers[0]).unwrap();
     uuid::Uuid::parse_str(installation).expect("selected account installation");
     let body = captured_request_body(request);
+    let mut present = false;
     for pointer in [
         "/installation_id",
         "/client_metadata/installation_id",
@@ -1268,8 +1245,10 @@ fn assert_auxiliary_installation_header(request: &wiremock::Request) {
     ] {
         if let Some(value) = body.pointer(pointer) {
             assert_eq!(value, installation, "{pointer}");
+            present = true;
         }
     }
+    assert!(present, "body preserves an installation identity");
 }
 
 fn captured_request_body(request: &wiremock::Request) -> serde_json::Value {
@@ -4307,7 +4286,7 @@ async fn same_account_scope_preserves_future_protocol_shapes() {
     );
     assert!(body.pointer("/client_metadata/installation_id").is_none());
     assert!(body["client_metadata"]["x-codex-installation-id"].is_string());
-    assert_account_installation_body(&request);
+    assert_account_installation_identity(&request);
 }
 
 #[tokio::test]
@@ -4883,7 +4862,7 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
     );
     assert_eq!(body.get("future_field"), Some(&json!({"keep": true})));
     assert!(body["installation_id"].is_string());
-    assert_account_installation_body(&request);
+    assert_account_installation_identity(&request);
     assert_ne!(
         body.get("installation_id"),
         Some(&json!("client-installation"))
@@ -4891,7 +4870,7 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
 }
 
 #[tokio::test]
-async fn cross_account_body_uses_stored_identity_without_a_standalone_device_header() {
+async fn cross_account_body_and_header_use_the_selected_account_identity() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account_with_enabled(&store, "acct_scope_old", false).await;
     create_account(&store, "acct_scope_new").await;
@@ -4959,7 +4938,7 @@ async fn cross_account_body_uses_stored_identity_without_a_standalone_device_hea
     assert_eq!(requests.len(), 1);
     let request = &requests[0];
     let body = captured_request_body(request);
-    assert_account_installation_body(request);
+    assert_account_installation_identity(request);
     for pointer in [
         "/installation_id",
         "/client_metadata/installation_id",
@@ -5877,6 +5856,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: Default::default(),
             plan_type: None,
             account_id: first_account.id().clone(),
@@ -6543,6 +6523,7 @@ async fn official_usage_limit_failure_persists_fact_without_fabricating_usage() 
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: Default::default(),
             plan_type: None,
             account_id: account.id().clone(),
@@ -7799,6 +7780,7 @@ async fn diagnostic_quota_failures_do_not_schedule_authoritative_usage_refresh()
         });
         store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: Default::default(),
                 plan_type: None,
                 account_id: account.id().clone(),
@@ -7938,6 +7920,7 @@ async fn quota_limited_account_diagnostic_uses_upstream() {
     let observed_at = SystemTime::now();
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: Default::default(),
             plan_type: None,
             account_id: account.id().clone(),
@@ -9605,4 +9588,164 @@ async fn exhausted_pinned_account_keeps_quota_cause_for_native_continuation_reco
     };
     assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
     assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+}
+
+#[tokio::test]
+async fn http_account_scoping_matches_installation_header_and_metadata() {
+    for owner in ["acct_scope_same", "acct_scope_old"] {
+        let raw = r#"{"installation_id":"client-installation","future":true}"#;
+        let request = capture_scoped_http_request(
+            "req_installation_http",
+            "acct_scope_same",
+            owner,
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), json!("hello")),
+                ("installation_id".to_owned(), json!("client-installation")),
+                (
+                    "client_metadata".to_owned(),
+                    json!({
+                        "x-codex-installation-id": "client-installation",
+                        "x-codex-turn-metadata": raw
+                    }),
+                ),
+            ]),
+            Map::from_iter([
+                ("turn_metadata".to_owned(), json!(raw)),
+                (
+                    "opaque_request_headers".to_owned(),
+                    json!([
+                        [
+                            "x-codex-installation-id",
+                            STANDARD.encode(b"client-installation")
+                        ],
+                        ["x-codex-turn-metadata", STANDARD.encode(raw)]
+                    ]),
+                ),
+            ]),
+        )
+        .await;
+        let body = captured_request_body(&request);
+        let installation_id = body["client_metadata"]["x-codex-installation-id"]
+            .as_str()
+            .expect("account installation ID");
+        assert_ne!(installation_id, "client-installation");
+        assert!(uuid::Uuid::parse_str(installation_id).is_ok());
+        assert_eq!(body["installation_id"], installation_id);
+        assert_eq!(
+            captured_header_values(&request, "x-codex-installation-id"),
+            [installation_id.as_bytes()]
+        );
+        let headers = captured_header_values(&request, "x-codex-turn-metadata");
+        assert_eq!(headers.len(), 1);
+        for encoded in [
+            std::str::from_utf8(&headers[0]).expect("header metadata"),
+            body["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .expect("body metadata"),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Value>(encoded).expect("turn metadata JSON"),
+                json!({"installation_id": installation_id, "future": true}),
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_account_scoping_matches_installation_header_and_metadata() {
+    for owner in ["acct_scope_same", "acct_scope_old"] {
+        let raw = r#"{"installation_id":"client-installation","future":true}"#;
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_scope_same").await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let base_url = format!("http://{}", listener.local_addr().expect("address"));
+        let server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.expect("accept websocket");
+            let mut received_headers = None;
+            let mut socket =
+                crate::transport::accept_codex_test_websocket_with(socket, |request, _| {
+                    received_headers = Some(request.headers().clone());
+                })
+                .await;
+            let message = socket.next().await.expect("request").expect("valid frame");
+            let body: Value = serde_json::from_str(message.to_text().expect("text")).expect("JSON");
+            socket
+                .send(Message::Text(
+                    json!({
+                        "type": "response.completed",
+                        "response": {"id": "resp_installation", "model": "gpt-5.4", "status": "completed", "output": []}
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .expect("complete response");
+            (received_headers.expect("opening headers"), body)
+        });
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), json!("hello")),
+                ("installation_id".to_owned(), json!("client-installation")),
+                (
+                    "client_metadata".to_owned(),
+                    json!({
+                        "x-codex-installation-id": "client-installation",
+                        "x-codex-turn-metadata": raw
+                    }),
+                ),
+            ]),
+        )
+        .expect("payload")
+        .with_context(Map::from_iter([
+            ("turn_metadata".to_owned(), json!(raw)),
+            (
+                "opaque_request_headers".to_owned(),
+                json!([
+                    [
+                        "x-codex-installation-id",
+                        STANDARD.encode(b"client-installation")
+                    ],
+                    ["x-codex-turn-metadata", STANDARD.encode(raw)]
+                ]),
+            ),
+        ]));
+        let provider = provider_with_base_url(&store, base_url);
+        let mut stream = provider
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                ),
+                context_with_state_owner("req_installation_ws", owner),
+            )
+            .await
+            .expect("provider stream");
+        while let Some(event) = stream.next().await {
+            event.expect("successful websocket response");
+        }
+        let (header, body) = server.await.expect("server");
+        let installation_id = body["client_metadata"]["x-codex-installation-id"]
+            .as_str()
+            .expect("account installation ID");
+        assert_ne!(installation_id, "client-installation");
+        assert!(uuid::Uuid::parse_str(installation_id).is_ok());
+        assert_eq!(body["installation_id"], installation_id);
+        assert_eq!(header["x-codex-installation-id"], installation_id);
+        for encoded in [
+            header["x-codex-turn-metadata"]
+                .to_str()
+                .expect("header metadata"),
+            body["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .expect("body metadata"),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Value>(encoded).expect("turn metadata JSON"),
+                json!({"installation_id": installation_id, "future": true}),
+            );
+        }
+    }
 }

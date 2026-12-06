@@ -24,6 +24,7 @@ async fn reauthorization_preserves_disabled_quota_warmup_and_window_hint() {
         let observed_at = SystemTime::from(Utc::now());
         let document = json!({"rate_limit":{"allowed":false,"secondary_window":{"used_percent":42,"limit_window_seconds":604800}}});
         let observation = QuotaObservation {
+            merge_base: None,
             account_id: id.clone(),
             expected_revision: CredentialRevision::new(1).unwrap(),
             quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
@@ -131,6 +132,7 @@ async fn newer_quota_window_hint_survives_older_snapshot_and_clears_on_success()
         .unwrap();
     repository
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             account_id: id.clone(),
             expected_revision: revision,
             quota: OpaqueProviderData::new(

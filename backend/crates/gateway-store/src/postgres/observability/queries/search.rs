@@ -164,9 +164,9 @@ pub(crate) fn push_request_search(
     }
     if let Some(group) = &filter.group_id {
         query
-            .push(" and ")
+            .push(format!(" and {request}.routing_group_refs @> array["))
             .push_bind(group.clone())
-            .push(format!(" = any({request}.routing_group_refs)"));
+            .push("]::text[]");
     }
     equality(
         query,

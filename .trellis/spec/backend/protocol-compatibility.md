@@ -424,8 +424,9 @@ events, then use the existing encoder and single execution finalization.
   Only missing/null/empty ciphertext permits this conversion. An unreferenced `rs_`
   ID is removed in stateless mode to avoid an impossible store lookup; explicit
   store=true retains it. Never alter the encrypted reasoning ID or ciphertext.
-- Create only client_metadata["x-codex-installation-id"]. Replace existing
-  installation_id/installationId aliases but never create missing aliases.
+- Ordinary requests create client_metadata["x-codex-installation-id"]. Guardian
+  sampler only replaces an existing installation key and never creates it. Replace
+  existing installation_id/installationId aliases but never create missing aliases.
   Keep the selected durable installation, credential version and all session,
   cache and pool algorithms unchanged.
 - Retain same-account opaque metadata mirror scoping and ASCII serialization

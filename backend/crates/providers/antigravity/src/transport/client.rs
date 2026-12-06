@@ -87,6 +87,16 @@ impl Model {
             .filter(|n| *n > 0)
     }
 
+    pub(crate) fn supports_method(&self, method: &str) -> bool {
+        self.0
+            .get("supportedGenerationMethods")
+            .is_none_or(|methods| {
+                methods.as_array().is_some_and(|methods| {
+                    methods.iter().any(|value| value.as_str() == Some(method))
+                })
+            })
+    }
+
     pub(crate) fn quota(&self) -> Result<Option<super::account::ModelQuota>, serde_json::Error> {
         self.0
             .get("quotaInfo")

@@ -97,7 +97,7 @@ function changeSort(key: string | undefined) {
         class="min-w-0 rounded-lg border border-l-[3px] border-cp-border-secondary bg-cp-bg-container px-3 py-2"
         :class="[tones[derivedAccountStatus(row)], selectedRowKeys.includes(row.id) ? 'ring-2 ring-cp-primary' : undefined]"
       >
-        <AccountIdentityCell :account="row" :has-totp="hasTotp?.(row)" mobile>
+        <AccountIdentityCell :schedule-duty="row.scheduleDuty" :account="row" :has-totp="hasTotp?.(row)" mobile>
           <template #selection>
             <slot name="selection" :row="row" />
           </template>

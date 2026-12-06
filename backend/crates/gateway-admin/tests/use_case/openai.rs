@@ -66,6 +66,7 @@ async fn openai_import_should_prepare_before_atomic_store_commit() {
             "provider.prepare_import",
             "store.commit_import",
             "provider.account_facts_changed",
+            "store.credential_export_scopes",
             "provider.quota",
         ]
     );
@@ -234,6 +235,7 @@ async fn openai_authorization_create_should_observe_initial_quota() {
             "provider.complete_authorization",
             "store.commit_authorization",
             "provider.account_facts_changed",
+            "store.credential_export_scopes",
             "provider.quota",
         ]
     );
@@ -338,6 +340,7 @@ async fn openai_authorization_store_failure_should_release_claim_for_retry() {
             "store.commit_authorization",
             "authorization_guard.commit",
             "provider.account_facts_changed",
+            "store.credential_export_scopes",
             "provider.quota",
         ]
     );
@@ -423,6 +426,7 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
             "store.commit_authorization",
             "guard.finish",
             "provider.account_facts_changed",
+            "store.credential_export_scopes",
             "provider.quota",
         ]
     );
@@ -684,5 +688,64 @@ async fn google_initial_quota_does_not_block_import_or_authorization() {
         await_quota_requests(&provider, 1).await;
         release.notify_one();
         tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn native_import_observes_only_capable_accounts_owned_by_the_provider() {
+    for (kind, capable) in [
+        ("openai", true),
+        ("xai", true),
+        ("antigravity", true),
+        ("openai", false),
+    ] {
+        let events = events();
+        let provider = FakeProviderAdmin::new(kind, events.clone());
+        provider.capabilities.lock().unwrap().quota_refresh = capable;
+        provider.set_import_account_ids(&["acct_foreign", "acct_native"]);
+        let store = FakeAccountStore::new(kind, events);
+        let mut foreign = super::accounts::account_record("other");
+        foreign.id = "acct_foreign".into();
+        let mut native = super::accounts::account_record(kind);
+        native.id = "acct_native".into();
+        native.enabled = false;
+        store.set_accounts(vec![foreign, native]);
+        let services = service(provider.clone(), store).await;
+        let command = ImportCredentials {
+            outbound_proxy_id: None,
+            settings: None,
+            context: context("native-import-capabilities"),
+            document: document(),
+        };
+        match kind {
+            "openai" => services.openai().import_document(command).await,
+            "xai" => services.xai().import_document(command).await,
+            _ => {
+                services
+                    .antigravity()
+                    .unwrap()
+                    .import_document(command)
+                    .await
+            }
+        }
+        .unwrap();
+        // The fake store and quota calls complete without I/O; let the spawned observer finish.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        let observed = provider
+            .quota_requests()
+            .into_iter()
+            .map(|q| q.account_id.as_str().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            if capable {
+                vec!["acct_native".to_owned()]
+            } else {
+                vec![]
+            },
+            "provider {kind}"
+        );
     }
 }

@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod account_groups;
+pub(crate) mod account_schedules;
 mod admin_security_audit;
 mod admission_recovery;
 mod backup;

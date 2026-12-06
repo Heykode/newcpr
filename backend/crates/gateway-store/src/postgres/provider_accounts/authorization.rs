@@ -2,7 +2,7 @@
 
 use gateway_admin::model::provider_credentials::{
     AuthorizationCommitResult, AuthorizationMutationTarget, AuthorizationReceiptKey,
-    CredentialMutationResult,
+    CredentialChange, CredentialMutationResult,
 };
 use serde::{Deserialize, Serialize};
 
@@ -90,10 +90,10 @@ async fn commit_authorization_in_transaction(
     if let Some(result) = load_receipt(&mut **transaction, key).await? {
         return Ok(AuthorizationCommitResult {
             result,
-            newly_committed: false,
+            change: None,
         });
     }
-    let result = match (command.pending.target(), command.credential) {
+    let (result, change) = match (command.pending.target(), command.credential) {
         (
             AuthorizationMutationTarget::Create { .. },
             AuthorizationCredentialCommit::Create(credential),
@@ -124,6 +124,11 @@ async fn commit_authorization_in_transaction(
                 .import_in_transaction(transaction, prepared, false)
                 .await
                 .map_err(|error| admin_store_error(ENTITY, error))?;
+            let change = if result.created_ids.is_empty() {
+                CredentialChange::Updated
+            } else {
+                CredentialChange::Created
+            };
             let [id]: [String; 1] = result
                 .account_ids
                 .try_into()
@@ -134,18 +139,21 @@ async fn commit_authorization_in_transaction(
                     .fetch_one(&mut **transaction)
                     .await
                     .map_err(|source| unavailable_receipt().with_source(source))?;
-            CredentialMutationResult {
-                config_revision: admin_revision(result.config_revision)?,
-                account_id: CoreProviderAccountId::new(id)
-                    .map_err(|source| unavailable_receipt().with_source(source))?,
-                credential_revision: Some(
-                    AdminRevision::new(
-                        u64::try_from(revision)
-                            .map_err(|source| unavailable_receipt().with_source(source))?,
-                    )
-                    .map_err(|source| unavailable_receipt().with_source(source))?,
-                ),
-            }
+            (
+                CredentialMutationResult {
+                    config_revision: admin_revision(result.config_revision)?,
+                    account_id: CoreProviderAccountId::new(id)
+                        .map_err(|source| unavailable_receipt().with_source(source))?,
+                    credential_revision: Some(
+                        AdminRevision::new(
+                            u64::try_from(revision)
+                                .map_err(|source| unavailable_receipt().with_source(source))?,
+                        )
+                        .map_err(|source| unavailable_receipt().with_source(source))?,
+                    ),
+                },
+                change,
+            )
         }
         (
             AuthorizationMutationTarget::Reauthorize { account_id },
@@ -162,11 +170,14 @@ async fn commit_authorization_in_transaction(
                 .rotate_in_transaction(transaction, prepared, false, true)
                 .await
                 .map_err(|error| admin_store_error(ENTITY, error))?;
-            CredentialMutationResult {
-                config_revision: admin_revision(result.config_revision)?,
-                account_id: account_id.clone(),
-                credential_revision: Some(admin_revision(result.credential_revision)?),
-            }
+            (
+                CredentialMutationResult {
+                    config_revision: admin_revision(result.config_revision)?,
+                    account_id: account_id.clone(),
+                    credential_revision: Some(admin_revision(result.credential_revision)?),
+                },
+                CredentialChange::Updated,
+            )
         }
         _ => return Err(invalid_receipt()),
     };
@@ -184,7 +195,7 @@ async fn commit_authorization_in_transaction(
             .execute(&mut **transaction).await.map_err(|source| unavailable_receipt().with_source(source))?;
     Ok(AuthorizationCommitResult {
         result,
-        newly_committed: true,
+        change: Some(change),
     })
 }
 

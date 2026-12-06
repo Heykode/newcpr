@@ -493,7 +493,16 @@ fn provider_endpoint_plan_should_still_respect_circuit_filtering() {
 #[test]
 fn live_endpoint_carries_its_voice_model_without_using_the_text_catalog() {
     use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload};
-    let snapshot = snapshot();
+    // OpenAI publishes a non-exhaustive catalog; an unknown voice model remains routable.
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        scheduling(),
+        vec![ProviderKind::new("openai").unwrap()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap()
+    .with_account_directory(account_directory());
     let provider = ProviderKind::new("openai").unwrap();
     let voice_model = UpstreamModelId::new("voice-model").unwrap();
     let operation = Operation::ProviderHttp(
@@ -518,10 +527,7 @@ fn live_endpoint_carries_its_voice_model_without_using_the_text_catalog() {
     assert_eq!(plan.operation(), OperationKind::ProviderHttp);
     assert_eq!(plan.candidates()[0].upstream_model(), Some(&voice_model));
     assert!(plan.candidates()[0].model_presentation().is_none());
-    assert!(!snapshot.contains_public_model_for_provider(
-        &PublicModelId::new("voice-model").unwrap(),
-        &provider
-    ));
+    assert!(snapshot.public_models_for_provider(&provider).is_empty());
 }
 
 #[test]
@@ -888,5 +894,135 @@ fn native_count_catalog_and_execution_do_not_fall_back_to_another_protocol() {
         snapshot
             .public_models_for_operation(&restricted, &operation)
             .is_empty()
+    );
+}
+
+#[test]
+fn provider_http_endpoint_should_carry_the_model_into_account_permissions() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode};
+    use gateway_core::error::RoutingError;
+    use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload};
+
+    let provider = ProviderKind::new("openai").expect("provider");
+    let operation = Operation::ProviderHttp(
+        ProviderHttpRequest::new(
+            "models",
+            ProviderHttpMethod::Get,
+            None,
+            Vec::new(),
+            RawHttpPayload::new("provider-http", Bytes::new()).expect("HTTP payload"),
+        )
+        .expect("provider HTTP operation"),
+    );
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).expect("revision"),
+        scheduling(),
+        vec![provider.clone()],
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("snapshot")
+    .with_account_directory(account_directory());
+    let model = UpstreamModelId::new("gpt-live-1-codex").expect("model");
+    let plan = snapshot
+        .plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &operation,
+            snapshot.all_account_scope(),
+            &RoutingContext::default(),
+        )
+        .expect("provider endpoint with a permitted model");
+    assert_eq!(plan.candidates()[0].provider(), &provider);
+    assert_eq!(plan.candidates()[0].upstream_model(), Some(&model));
+    // 账号范围整体禁止该模型时在路由层拒绝，而不是交给未授权账号服务。
+    let denied_directory = Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
+        ProviderAccountId::new("acct_openai").expect("account"),
+        RuntimeAccount::new(provider.clone(), BTreeSet::new()).with_model_access(
+            AccountModelAccess::new(
+                AccountModelAccessMode::Denylist,
+                vec!["gpt-live-1-codex".to_owned()],
+            )
+            .expect("model access"),
+        ),
+    )])));
+    let denied_scope = Arc::new(FrozenAccountScope::new(
+        denied_directory,
+        ClientRoutingScope::all_accounts(),
+    ));
+    assert!(matches!(
+        snapshot.plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &operation,
+            denied_scope,
+            &RoutingContext::default(),
+        ),
+        Err(RoutingError::NoCapableProviderEndpoint { .. })
+    ));
+}
+
+#[test]
+fn token_count_endpoint_should_require_exact_model_capability_and_scope() {
+    use gateway_core::operation::TokenCountRequest;
+    let provider = ProviderKind::new("openai").expect("provider");
+    let model = UpstreamModelId::new("gpt-5.5").expect("model");
+    let operation = Operation::CountTokens(TokenCountRequest::from_raw_json(
+        RawJsonPayload::new("token-count", Bytes::from_static(br#"{"input":"hello"}"#))
+            .expect("token count payload"),
+    ));
+    let unsupported = snapshot()
+        .plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &operation,
+            account_scope(),
+            &RoutingContext::default(),
+        )
+        .expect_err("generate-only model cannot count tokens");
+    assert!(matches!(
+        unsupported,
+        gateway_core::error::RoutingError::UnsupportedProviderEndpoint { .. }
+    ));
+
+    let capabilities = ModelCapabilities::new(
+        BTreeSet::from([OperationKind::Generate, OperationKind::CountTokens]),
+        Some(16_000),
+    );
+    let capable = RuntimeSnapshot::new(
+        ConfigRevision::new(1).expect("revision"),
+        scheduling(),
+        vec![provider.clone()],
+        vec![ProviderModel::new(
+            provider.clone(),
+            model.clone(),
+            capabilities,
+        )],
+        Vec::new(),
+    )
+    .expect("snapshot")
+    .with_account_directory(account_directory());
+    let plan = capable
+        .plan_provider_endpoint(
+            &provider,
+            Some(&model),
+            &operation,
+            capable.all_account_scope(),
+            &RoutingContext::default(),
+        )
+        .expect("declared token counter");
+    assert_eq!(plan.operation(), OperationKind::CountTokens);
+    assert_eq!(plan.candidates()[0].upstream_model(), Some(&model));
+    assert!(
+        capable
+            .plan_provider_endpoint(
+                &provider,
+                None,
+                &operation,
+                capable.all_account_scope(),
+                &RoutingContext::default(),
+            )
+            .is_err(),
+        "token counting cannot drop the model binding"
     );
 }

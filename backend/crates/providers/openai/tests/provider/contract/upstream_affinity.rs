@@ -95,6 +95,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
                 leases.capacity.signals.lock().unwrap().insert(
                     primary.clone(),
                     AccountRuntimeSignals {
+                        daily_used_percent: None,
                         in_flight: 2,
                         recent_requests: 0,
                         last_started_at: None,
@@ -222,6 +223,7 @@ async fn preferred_spillover_stays_stable_and_concurrent_migration_claims_one_pr
     leases.capacity.signals.lock().unwrap().insert(
         primary.clone(),
         AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight: 100,
             recent_requests: 0,
             last_started_at: None,

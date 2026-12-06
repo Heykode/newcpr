@@ -668,6 +668,7 @@ impl RedisProviderLeaseCoordinator {
                 Ok((
                     account,
                     AccountRuntimeSignals {
+                        daily_used_percent: None,
                         in_flight: signal.in_flight,
                         recent_requests: 0,
                         last_started_at: signal.last_started_at.map(Into::into),

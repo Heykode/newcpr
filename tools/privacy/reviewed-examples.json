@@ -3750,5 +3750,45 @@
     "file_sha256": "3a1e868fc6f6265ae08d9ab6aeea1514b5bb21a4586aa121ab190f338c8b2095",
     "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
     "reason": "Manually re-reviewed for v3.61.0: unchanged documentation and unique-local IPv6 acceptance fixtures; only recent_requests was added elsewhere. Local parsing only, no server destination."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 109,
+    "file_sha256": "6ac98dd670556379c6ddb952d4c5e81df9989164e6688419c7252262a7707868",
+    "line_sha256": "05d89b4df3a4f65f2e9099ae7ccd18b0f07bc27a3581c139da0ef893ab85b149",
+    "reason": "Re-reviewed unchanged mapped documentation IPv4 fixture in IPv6 source validation after adding the daily quota signal; parsed locally, no network request."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 110,
+    "file_sha256": "6ac98dd670556379c6ddb952d4c5e81df9989164e6688419c7252262a7707868",
+    "line_sha256": "126f7e34cdcf2e64e4165af6d03bceb76dc979de37bd316e3032c0b0164d7fcb",
+    "reason": "Re-reviewed unchanged link-local IPv6 negative source-validation fixture; parsed locally, no deployment endpoint."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 111,
+    "file_sha256": "6ac98dd670556379c6ddb952d4c5e81df9989164e6688419c7252262a7707868",
+    "line_sha256": "abf54a266f9141c37476c644e9c9a11de98856acf1241ba8b563d7d7e6b5c838",
+    "reason": "Re-reviewed unchanged multicast IPv6 negative source-validation fixture; parsed locally, no deployment endpoint."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 112,
+    "file_sha256": "6ac98dd670556379c6ddb952d4c5e81df9989164e6688419c7252262a7707868",
+    "line_sha256": "3205b3a46a19d6eb2fea5855b6f7792ada9cf87e5ceb7af955077f4a4b8a5e3d",
+    "reason": "Re-reviewed unchanged deprecated site-local IPv6 negative source-validation fixture; parsed locally, no deployment endpoint."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 119,
+    "file_sha256": "6ac98dd670556379c6ddb952d4c5e81df9989164e6688419c7252262a7707868",
+    "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
+    "reason": "Re-reviewed unchanged documentation and unique-local IPv6 positive source-validation fixtures; parsed locally, no deployment endpoint."
   }
 ]

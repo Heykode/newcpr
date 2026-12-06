@@ -177,12 +177,12 @@ editing prior entries.
 - Preserve valid active installation IDs. Ambiguous existing archives fail
   validation instead of silently changing devices. Deployment preflight must
   detect this condition before restarting production.
-- Official v3.48.0 removes `x-codex-installation-id` from Responses HTTP/WS and
-  model catalog requests, including downstream passthrough copies. The durable
-  selected installation still scopes account correlations and body metadata.
-  Independent JSON and Live endpoints explicitly retain the account installation
-  header; their absent/empty/invalid header-value rules remain unchanged.
-  Account and OAuth headers retain separate builders.
+- Official `ad7ed6ba` adds the nonempty valid scoped installation header to
+  authenticated Responses HTTP/WS, including configured upstreams. Guardian
+  sampler does not synthesize this header. Model catalog, independent JSON/Images
+  and Live endpoints do not emit it; downstream copies remain untrusted.
+  Include installation identity in the hashed WS connection profile because
+  opening headers are immutable. Keep durable identity and account/Key scoping.
 - Account/import/delete and affinity mutations share transactions. Acquire the
   egress settings fence before device/account locks; preserve existing managed
   proxy/config revision lock order.
@@ -510,8 +510,9 @@ App `loopback_reauthorization_rebinds_selected_account_and_rejects_incomplete_id
   must use the existing ASCII JSON representation. Escaped Unicode is wire
   representation only; parsing it upstream must retain the original Unicode
   values.
-- Responses HTTP/WS omit the installation header under v3.48.0; independent JSON
-  and Live retain it. Existing WS openings do not change per frame. Test both
+- Authenticated Responses HTTP/WS send the valid account/Key-scoped installation
+  header; Guardian sampler roles do not synthesize it. Independent JSON/Images
+  and Live omit it. Existing WS openings do not change per frame. Test both
   header absence/presence and preserved body identity at the real Provider path.
 - Auxiliary service factories must use `profile.frozen()`, not
   `CodexWireProfileState::new(profile.snapshot())`: the latter turns the selected

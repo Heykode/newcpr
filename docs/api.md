@@ -238,8 +238,9 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 按官方 v3.39.1 保留 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 及对应
 `ws_request_header_*` 副本，包含重复头、client metadata 和对象/字符串 turn metadata。
 `x-openai-fedramp` 按业务头透传；地域及账号路由头仍以部署配置为准。
-按官方 v3.48.0，Responses HTTP/WS 和模型目录请求不发送 `x-codex-installation-id`；
-独立 JSON、Live 端点仍显式使用账号的有效安装身份，不接受下游伪造值。
+按官方 `ad7ed6ba`，已认证 Responses HTTP/WS 使用经过账号/Key 隔离的有效非空
+`x-codex-installation-id`，配置的 Responses 上游同样适用。Guardian sampler 不补该头；
+模型目录与独立 Images/JSON、Live 不发送安装头，也不接受下游伪造值。
 正文设备身份和账号/Key 隔离保留。真实 UUIDv7 关联标识保留创建时间，其他值使用稳定 UUIDv4；
 合法 UUID 加规范 u64 的窗口保留后缀，context window 独立映射。显式缓存键独立于线程，
 同 scope 的相同原值映射相同；没有传缓存键时不补造。turn 引用和加密内容保持原值。
@@ -387,6 +388,8 @@ HTTP 与 WS 新请求在明确未发送的瞬时建连失败下共享最多 4 �
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
 | `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次事务统一更新所选账号的调度字段、完整分组集合与可选代理 |
 | `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
+| `POST` | `/api/admin/accounts/schedules/query` | `{ scope, page, pageSize, revision?, search?, groupId?, targets?, clear?, summaryMinute?, includeSummary? }` | 查询排班目录、草稿投影及覆盖统计 |
+| `POST` | `/api/admin/accounts/schedules/update` | `{ revision, policy?, targets, clear? }` | 按配置版本原子保存排班，返回新版本 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 访问 Provider 并刷新额度，同时同步额度所属状态 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 OpenAI/Codex 官方个人资料、累计活动与订阅信息，不更新额度或 credential |
@@ -581,6 +584,29 @@ and four concurrent tests per process. Provider access still requires the accoun
 Imports accept a top-level `outboundProxyId` as the default exit before token exchange; explicit per-account
 settings in the document take precedence. Credential imports reserve their selected proxy until commit;
 concurrent proxy mutations return 409. OAuth commits still reject a deleted, changed or failed proxy.
+
+### 每日排班
+
+排班接口需要管理员鉴权。查询 `scope` 为 `roster`、`account` 或 `group`，页码从 1 开始，
+`pageSize` 为 1–100。响应含 `revision`、`policy`、`items`、`total`；首次查询可返回 `groups`，
+`includeSummary=true` 返回覆盖人数与时间段统计 `summary`，以及按部署时区计算的 `clock`。
+查询中的 `targets`、`clear` 只预览草稿，不写入数据库。
+
+保存的每个 target 为 `{kind:"account"|"group", id, action}`；
+`action` 使用 `{"set":[{"id":"UUID","start":1200,"end":480}]}` 或字符串 `"remove"`。
+分钟范围为 0–1439，结束小于开始表示跨夜，相同表示全天；同一对象班次不能重叠。
+`set:[]` 表示该对象已加入排班但没有班次，`remove` 移出排班，`clear:true` 先清空所有班表。
+个人与所属分组班次取并集；没有任何班表的账号沿用原调度。
+
+策略为 `{enabled,offShiftSession,earlyFinish,limitPercent}`，默认
+`{enabled:true,offShiftSession:"keep",earlyFinish:false,limitPercent:80}`。
+`keep` 允许已有会话保留原账号，`rebind` 按正常选号规则重新分配；仍受账号资格与容量约束。
+`earlyFinish` 开启后按已知每日额度使用比例和 1–100 的阈值提前下班。
+账号列表的可选 `scheduleDuty` 为 `onDuty`、`offDuty`、`quotaReached`。
+固定账号的质量复测和连接诊断不受排班限制；普通账号请求并发与 WS 建连名额合同不变。
+
+保存和带版本查询均校验 `revision`；版本或对象冲突返回 409，前端保留草稿供重新核对。
+成功保存同时发布调度快照，不需要重启。
 
 ### 账号连接测试 SSE
 
@@ -1239,7 +1265,7 @@ maxConcurrentPerAccount
 openaiGuardianReservedConcurrency
 sessionAffinityTtlHours
 accountAffinity
-providerRequestProfiles
+providerRequestProfiles, providerSettings
 codexPrivacyPolicy
 promptRewriteRules
 openaiRequestSettings
@@ -1464,6 +1490,11 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 `accountAffinity`（strict/preferred/relaxed）与 `sessionAffinityTtlHours` 现为三平台通用设置。
 更新时兼容旧 `openaiAccountAffinity`、`openaiSessionBindingTtlHours` 和
 `openaiSessionAffinityTtlHours` 名称，响应统一使用新名称。原生续接的固定账号归属仍优先。
+`providerSettings` 保存各平台的业务策略；省略某个平台保留原配置，对该平台显式提交空对象恢复默认。
+当前 Antigravity 支持 `{"antigravity":{"backgroundRefresh":false}}`，默认 `true`。
+关闭时停止定时主动额度/模型目录查询，保留新增账号首查和手动刷新，不停止 OAuth 凭据续期。
+只校验实际变化的平台设置，未变化的未知平台配置不会阻止其他运行设置保存。
+
 `providerRequestProfiles` 按 `openai`、`xai`、`antigravity` 保存全局画像；管理端后台操作使用全局画像，
 下游 Key 可按平台独立覆盖推理画像。未知平台的配置或清空操作均拒绝，不能静默写入。
 

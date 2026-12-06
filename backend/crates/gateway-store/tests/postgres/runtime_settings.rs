@@ -557,6 +557,7 @@ async fn warmup_cursor_is_atomic_durable_and_monotonic_across_configuration_upda
 
 pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettingsUpdate {
     RuntimeSettingsUpdate {
+        provider_settings: Default::default(),
         prompt_rewrite_rules: None,
         request_profile_updates: Default::default(),
         codex_privacy_policy: None,
@@ -2032,5 +2033,69 @@ async fn openai_request_defaults_migration_preserves_explicit_policies_and_advan
         OpenAiRequestCountry::Default {}
     );
     assert!(settings.openai_request_settings.residency.is_none());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn provider_settings_replace_only_submitted_providers() {
+    use gateway_core::{
+        account::OpaqueProviderData, provider_ports::ProviderRuntimePolicyPort,
+        routing::ProviderKind,
+    };
+    let Some(database) = TestDatabase::create("provider_settings").await else {
+        return;
+    };
+    let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
+    let provider = ProviderKind::new("antigravity").unwrap();
+    assert!(
+        repository
+            .load_provider_settings(&provider)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let mut update = settings_with_margin(3600);
+    update.provider_settings.insert(
+        provider.clone(),
+        OpaqueProviderData::new(
+            json!({"backgroundRefresh":false})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    );
+    repository.update_runtime_settings(update).await.unwrap();
+    repository
+        .update_runtime_settings(settings_with_margin(7200))
+        .await
+        .unwrap();
+    let saved = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        saved.provider_settings[&provider].expose_to_provider()["backgroundRefresh"],
+        false
+    );
+    assert_eq!(
+        repository
+            .load_provider_settings(&provider)
+            .await
+            .unwrap()
+            .as_ref(),
+        saved.provider_settings.get(&provider)
+    );
+    let mut update = settings_with_margin(7200);
+    update.provider_settings.insert(
+        provider.clone(),
+        OpaqueProviderData::new(Default::default()),
+    );
+    repository.update_runtime_settings(update).await.unwrap();
+    assert!(
+        repository
+            .load_provider_settings(&provider)
+            .await
+            .unwrap()
+            .unwrap()
+            .expose_to_provider()
+            .is_empty()
+    );
     database.close().await;
 }

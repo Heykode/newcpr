@@ -54,6 +54,7 @@ pub(crate) struct MemoryPorts {
             ),
         >,
     >,
+    pub(crate) background_refresh: std::sync::atomic::AtomicBool,
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
     pub(crate) claims: AtomicUsize,
     pub(crate) scheduling_reads: AtomicUsize,
@@ -120,6 +121,23 @@ pub(crate) struct Fixture {
     pub(crate) store: Arc<MemoryPorts>,
     pub(crate) feedback: Arc<gateway_core::account::AccountFeedbackStats>,
     pub(crate) quota: Arc<crate::credential::quota::QuotaService>,
+}
+
+impl MemoryPorts {
+    pub(crate) fn ports(self: &Arc<Self>) -> ProviderStorePorts {
+        ProviderStorePorts::new(
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            profile::cache(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+            self.clone(),
+        )
+    }
 }
 
 impl Fixture {
@@ -197,6 +215,7 @@ impl Fixture {
             .collect();
         let store = Arc::new(MemoryPorts {
             bindings: Mutex::new(BTreeMap::new()),
+            background_refresh: true.into(),
             reject_next_claim: Default::default(),
             claims: AtomicUsize::new(0),
             scheduling_reads: AtomicUsize::new(0),
@@ -281,6 +300,10 @@ fn primary_scope() -> Arc<FrozenAccountScope> {
 }
 
 pub(crate) fn request(stream: bool) -> ProviderRequest {
+    model_request(stream, "fixture-model")
+}
+
+pub(crate) fn model_request(stream: bool, model_id: &str) -> ProviderRequest {
     let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             GENAI_PROTOCOL,
@@ -295,7 +318,7 @@ pub(crate) fn request(stream: bool) -> ProviderRequest {
     let kind = ProviderKind::new("antigravity").unwrap();
     let model = ProviderModel::new(
         kind.clone(),
-        UpstreamModelId::new("fixture-model").unwrap(),
+        UpstreamModelId::new(model_id).unwrap(),
         ModelCapabilities::new(BTreeSet::from([operation.kind()]), None)
             .with_upstream_feature_validation(),
     );
@@ -313,7 +336,7 @@ pub(crate) fn request(stream: bool) -> ProviderRequest {
     .unwrap();
     let plan = snapshot
         .plan(
-            &PublicModelId::new("fixture-model").unwrap(),
+            &PublicModelId::new(model_id).unwrap(),
             &operation,
             primary_scope(),
             &RoutingContext::default(),

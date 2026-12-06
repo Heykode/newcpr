@@ -1064,7 +1064,11 @@ fn websocket_connection_profile(headers: &HeaderMap) -> String {
     // A renewed Token may retain State, but a new chain must authenticate again.
     // Keep secrets out of the pool key/Debug; exact owners still resolve normally.
     let mut auth = Sha256::new();
-    for name in ["authorization", "chatgpt-account-id"] {
+    for name in [
+        "authorization",
+        "chatgpt-account-id",
+        "x-codex-installation-id",
+    ] {
         let value = headers.get(name).map_or(&[][..], HeaderValue::as_bytes);
         auth.update((value.len() as u64).to_be_bytes());
         auth.update(value);

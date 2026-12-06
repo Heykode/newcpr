@@ -359,6 +359,7 @@ pub struct QuotaState {
     evidence: Option<QuotaEvidence>,
     observed_at: Option<SystemTime>,
     reset_at: Option<SystemTime>,
+    exhaustion_deadline: Option<SystemTime>,
     limit_window_minutes: Option<u16>,
 }
 
@@ -376,6 +377,7 @@ impl QuotaState {
             evidence: None,
             observed_at: None,
             reset_at: None,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -387,6 +389,7 @@ impl QuotaState {
             evidence: None,
             observed_at: Some(observed_at),
             reset_at: None,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -398,6 +401,7 @@ impl QuotaState {
             evidence: None,
             observed_at: Some(observed_at),
             reset_at: None,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -413,6 +417,7 @@ impl QuotaState {
             evidence: Some(evidence),
             observed_at: Some(observed_at),
             reset_at,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -425,6 +430,7 @@ impl QuotaState {
             evidence: Some(QuotaEvidence::CreditsAvailable),
             observed_at: Some(observed_at),
             reset_at,
+            exhaustion_deadline: None,
             limit_window_minutes: None,
         }
     }
@@ -453,6 +459,7 @@ impl QuotaState {
                 evidence,
                 observed_at,
                 reset_at,
+                exhaustion_deadline: None,
                 limit_window_minutes: None,
             })
         } else {
@@ -480,6 +487,28 @@ impl QuotaState {
         self.reset_at
     }
 
+    /// 耗尽观测阻止调度的截止时间；上游重置时间仍独立保留
+    #[must_use]
+    pub const fn exhaustion_deadline(self) -> Option<SystemTime> {
+        self.exhaustion_deadline
+    }
+
+    #[must_use]
+    pub fn with_exhaustion_deadline(mut self, deadline: Option<SystemTime>) -> Self {
+        if self.is_exhausted() || self.evidence == Some(QuotaEvidence::CreditsAvailable) {
+            self.exhaustion_deadline = deadline;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn is_exhausted_at(self, now: SystemTime) -> bool {
+        self.is_exhausted()
+            && self
+                .exhaustion_deadline
+                .is_none_or(|deadline| now < deadline)
+    }
+
     /// 本次上游用量拒绝明确指出的窗口时长
     #[must_use]
     pub const fn limit_window_minutes(self) -> Option<u16> {
@@ -494,9 +523,7 @@ impl QuotaState {
         self
     }
 
-    /// 返回当前已确认的额度耗尽结论。
-    ///
-    /// `reset_at` 只表示何时应重新向 Provider 求证；时间到期本身不是额度恢复证据。
+    /// 返回最近观测的耗尽结论，选号使用带时间判断的有效状态
     #[must_use]
     pub fn is_exhausted(self) -> bool {
         self.access == QuotaAccessState::Exhausted
@@ -504,13 +531,13 @@ impl QuotaState {
 
     /// 判断已耗尽额度是否到达 Provider 的下一次复核时间。
     ///
-    /// 有明确 `reset_at` 时严格等待该时刻；没有时由 Provider 传入自己的保守复核周期。
+    /// 优先使用耗尽截止时间，其次使用上游重置时间，缺省时按观测时间和复核周期计算
     #[must_use]
     pub fn exhaustion_refresh_due(self, now: SystemTime, fallback_interval: Duration) -> bool {
         if !self.is_exhausted() {
             return false;
         }
-        let due_at = self.reset_at.or_else(|| {
+        let due_at = self.exhaustion_deadline.or(self.reset_at).or_else(|| {
             self.observed_at
                 .and_then(|observed_at| observed_at.checked_add(fallback_interval))
         });
@@ -671,7 +698,7 @@ pub fn resolve_account_operational_status(
             rate_limited_until: None,
         };
     }
-    if facts.quota.is_exhausted() {
+    if facts.quota.is_exhausted_at(now) {
         return status_projection(AccountStatus::QuotaExhausted);
     }
     if facts
@@ -1369,6 +1396,7 @@ pub struct CredentialCasUpdateParts {
     pub profile: ProviderAccountUpdate,
     pub preserve_profile: bool,
     pub preserve_turn_state_binding: bool,
+    pub preserve_catalog_etag: Option<String>,
     pub preserve_access_token_expiry: bool,
     pub credential: PlaintextCredential,
     pub has_refresh_token: bool,
@@ -1385,6 +1413,7 @@ pub struct CredentialCasUpdate {
     profile: ProviderAccountUpdate,
     preserve_profile: bool,
     preserve_turn_state_binding: bool,
+    preserve_catalog_etag: Option<String>,
     preserve_access_token_expiry: bool,
     credential: PlaintextCredential,
     has_refresh_token: bool,
@@ -1445,6 +1474,7 @@ impl CredentialCasUpdate {
             profile,
             preserve_profile: false,
             preserve_turn_state_binding: false,
+            preserve_catalog_etag: None,
             preserve_access_token_expiry: false,
             credential,
             has_refresh_token,
@@ -1463,6 +1493,13 @@ impl CredentialCasUpdate {
 
     /// Only a provider-verified non-identity material update may use this.
     /// The ordinary credential CAS and device checks remain mandatory.
+    #[must_use]
+    pub fn with_preserved_catalog_etag(mut self, etag: Option<String>) -> Self {
+        self.preserve_catalog_etag = etag;
+        self
+    }
+
+    /// Only provider-verified material updates may preserve turn-state binding.
     #[must_use]
     pub const fn preserving_turn_state_binding(mut self) -> Self {
         self.preserve_turn_state_binding = true;
@@ -1543,6 +1580,7 @@ impl CredentialCasUpdate {
             profile: self.profile,
             preserve_profile: self.preserve_profile,
             preserve_turn_state_binding: self.preserve_turn_state_binding,
+            preserve_catalog_etag: self.preserve_catalog_etag,
             preserve_access_token_expiry: self.preserve_access_token_expiry,
             credential: self.credential,
             has_refresh_token: self.has_refresh_token,
@@ -1571,7 +1609,9 @@ pub struct QuotaObservationVersion {
 /// Provider quota 的一次完整观察结果。
 #[derive(Clone, PartialEq)]
 pub struct QuotaObservation {
-    /// Persist the local threshold decision with its observation and policy fence.
+    /// 合并旧快照时校验读取的版本，独立观测不需要基准版本
+    pub merge_base: Option<super::QuotaMergeBase>,
+    /// 本地阈值决策与观测一起写入，策略已变时拒绝旧结论
     pub quota_pause: Option<super::QuotaPauseDecision>,
     pub account_id: ProviderAccountId,
     pub expected_revision: CredentialRevision,

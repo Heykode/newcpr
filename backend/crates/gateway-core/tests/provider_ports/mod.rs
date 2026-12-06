@@ -244,6 +244,7 @@ fn scheduling_state_preserves_provider_neutral_signals() {
     let signals = BTreeMap::from([(
         account.clone(),
         AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight: 2,
             recent_requests: 0,
             last_started_at: None,

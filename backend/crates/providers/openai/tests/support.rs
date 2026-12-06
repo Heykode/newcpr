@@ -554,6 +554,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         update: CredentialCasUpdate,
     ) -> Result<CredentialCasOutcome, StoreError> {
         let CredentialCasUpdateParts {
+            preserve_catalog_etag: _,
             account_id,
             expected_revision,
             profile,
@@ -662,12 +663,15 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let current_version = stored.quota.as_ref().map(|quota| quota.observed_at);
+        if observation
+            .merge_base
+            .is_some_and(|base| base.observed_at != current_version)
+        {
+            return Ok(QuotaWriteOutcome::Conflict);
+        }
         if observation.quota_pause.as_ref().is_some_and(|decision| {
             &decision.limits != stored.account.quota_settings()
                 || current_version == Some(observation.observed_at)
-                || decision
-                    .merge_base
-                    .is_some_and(|base| base.observed_at != current_version)
         }) {
             return Ok(QuotaWriteOutcome::Conflict);
         }
@@ -1063,6 +1067,7 @@ impl TestCapacityState {
 
 fn empty_capacity_signals() -> AccountRuntimeSignals {
     AccountRuntimeSignals {
+        daily_used_percent: None,
         in_flight: 0,
         recent_requests: 0,
         last_started_at: None,
@@ -1208,6 +1213,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                             .get(account)
                             .cloned()
                             .unwrap_or(AccountRuntimeSignals {
+                                daily_used_percent: None,
                                 in_flight: 0,
                                 recent_requests: 0,
                                 last_started_at: None,

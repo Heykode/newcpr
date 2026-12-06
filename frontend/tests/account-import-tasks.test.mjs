@@ -636,12 +636,14 @@ function mountTasks(t, api = {}) {
 
 test('account task APIs match upstream methods, body/query fields and read cancellation', async () => {
   const requests = []
+  const request = async (config) => {
+    requests.push(config)
+    return {}
+  }
   const load = loader({
     '../constants': { API_BASE_URL: '' },
-    '../request': async (config) => {
-      requests.push(config)
-      return {}
-    },
+    '../request': request,
+    '../../request': request,
   })
   const api = load('api/modules/accounts.ts')
   const signal = new AbortController().signal

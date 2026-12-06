@@ -173,59 +173,7 @@ impl GrokAccountSessionSelector {
             {
                 accounts.push(account);
             }
-            let accounts = if diagnostic {
-                accounts
-            } else {
-                accounts
-                    .into_iter()
-                    .filter(|account| {
-                        request
-                            .account_scope()
-                            .allows_model(account.id(), request.upstream_model().as_str())
-                    })
-                    .collect()
-            };
-            let accounts = accounts
-                .into_iter()
-                .filter(|account| !request.excludes_proxy(account.outbound_proxy()))
-                .collect::<Vec<_>>();
-            let catalog_eligible = if diagnostic {
-                accounts
-            } else {
-                // 目录支持度按套餐 scope 去重后并发批量读取，避免逐账号串行往返。
-                let account_scopes = accounts
-                    .iter()
-                    .map(|account| {
-                        GrokCatalogScope::for_account(account)
-                            .ok()
-                            .filter(|scope| scope.as_str() != "plan:unknown")
-                    })
-                    .collect::<Vec<_>>();
-                let unique_scopes = account_scopes
-                    .iter()
-                    .flatten()
-                    .cloned()
-                    .collect::<std::collections::BTreeSet<_>>();
-                let support_reads = futures::future::join_all(unique_scopes.iter().map(|scope| {
-                    self.catalog_cache
-                        .observed_model_support(scope, request.upstream_model().as_str())
-                }))
-                .await;
-                let support_by_scope = unique_scopes
-                    .into_iter()
-                    .zip(support_reads)
-                    .collect::<std::collections::BTreeMap<_, _>>();
-                accounts
-                    .into_iter()
-                    .zip(account_scopes)
-                    .filter_map(|(account, scope)| {
-                        let unsupported = scope.is_some_and(|scope| {
-                            matches!(support_by_scope.get(&scope), Some(Ok(Some(false))))
-                        });
-                        (!unsupported).then_some(account)
-                    })
-                    .collect()
-            };
+            let catalog_eligible = self.eligible_upstreams(request, accounts).await;
             if catalog_eligible.is_empty() {
                 return Err(GrokSessionSelectorError::NoEligibleSession);
             }
@@ -301,6 +249,7 @@ impl GrokAccountSessionSelector {
                 now: SystemTime::now(),
                 excluded_accounts: request.excluded_accounts().clone(),
                 preferred_account: request.required_account().cloned(),
+                bound_session_account: request.continuation_owner.clone(),
                 preferred_account_overrides_weight: false,
                 round_robin_cursor: scheduling.round_robin_cursor(),
                 eligibility: if diagnostic {
@@ -316,6 +265,16 @@ impl GrokAccountSessionSelector {
             };
             if let Some(affinity) = &affinity {
                 affinity.apply_preference(&mut context);
+            }
+            context.prefer_retained_shift_owner(&candidates);
+            if !diagnostic
+                && request.continuation_owner.as_ref().is_some_and(|owner| {
+                    candidates
+                        .iter()
+                        .any(|c| c.account.id() == owner && !context.allows_shift(c))
+                })
+            {
+                return Err(GrokSessionSelectorError::OffDutyContinuation);
             }
             let binding_eligible = affinity
                 .as_ref()
@@ -455,7 +414,7 @@ impl GrokAccountSessionSelector {
                     }
                     _ => claim.map(ProviderAccountAdmission::Session),
                 };
-                let session = SelectedGrokSession::new(
+                let mut session = SelectedGrokSession::new(
                     selected_id,
                     selected_revision,
                     loaded.access_token,
@@ -485,6 +444,10 @@ impl GrokAccountSessionSelector {
                     tokio::task::yield_now().await;
                     continue 'refresh;
                 }
+                session.affinity_account_switched = affinity
+                    .as_ref()
+                    .and_then(|a| a.bound_account())
+                    .is_some_and(|bound| bound != session.account_id());
                 let session = session.with_lease_guard(guard);
                 return Ok(if allows_account_state_mutation {
                     session
@@ -553,6 +516,59 @@ impl GrokAccountSessionSelector {
             }
             return Err(GrokSessionSelectorError::NoEligibleSession);
         }
+    }
+
+    async fn eligible_upstreams(
+        &self,
+        request: &GrokSessionSelection,
+        accounts: Vec<ProviderAccount>,
+    ) -> Vec<ProviderAccount> {
+        let diagnostic = request.eligibility().bypasses_local_eligibility();
+        let model = request.upstream_model();
+        let mut candidates = Vec::with_capacity(accounts.len());
+        let mut scopes = std::collections::BTreeSet::new();
+        for account in accounts {
+            if !diagnostic
+                && !request
+                    .account_scope()
+                    .allows_model(account.id(), model.as_str())
+            {
+                continue;
+            }
+            if request.excludes_proxy(account.outbound_proxy()) {
+                continue;
+            }
+            let scope = if diagnostic {
+                None
+            } else {
+                GrokCatalogScope::for_account(&account)
+                    .ok()
+                    .filter(|scope| scope.as_str() != "plan:unknown")
+            };
+            if let Some(scope) = &scope {
+                scopes.insert(scope.clone());
+            }
+            candidates.push((account, scope));
+        }
+        // 目录支持度按套餐 scope 去重后并发读取，避免逐账号串行往返
+        let support = futures::future::join_all(scopes.iter().map(|scope| {
+            self.catalog_cache
+                .observed_model_support(scope, model.as_str())
+        }))
+        .await;
+        let unsupported = scopes
+            .into_iter()
+            .zip(support)
+            .filter_map(|(scope, result)| matches!(result, Ok(Some(false))).then_some(scope))
+            .collect::<std::collections::BTreeSet<_>>();
+        candidates
+            .into_iter()
+            .filter_map(|(account, scope)| {
+                scope
+                    .is_none_or(|scope| !unsupported.contains(&scope))
+                    .then_some(account)
+            })
+            .collect()
     }
 
     async fn runtime_cooldowns(

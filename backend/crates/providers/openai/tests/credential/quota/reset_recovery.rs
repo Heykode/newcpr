@@ -69,6 +69,7 @@ async fn allowed_refresh_recovers_full_windows_only_after_the_confirmed_resets()
             let old_usage = usage(now, &resets, Some(false));
             store
                 .compare_and_swap_quota(QuotaObservation {
+                    merge_base: None,
                     quota_pause: Default::default(),
                     plan_type: None,
                     account_id: account.id().clone(),
@@ -170,6 +171,7 @@ async fn seed_exhaustion(
     let account = store.account(id).expect("account");
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             plan_type: None,
             account_id: account.id().clone(),

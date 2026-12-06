@@ -23,8 +23,9 @@ Desktop 自定义 UA 的辅助桌面请求使用配套 Desktop 身份；CLI 的�
 默认 Desktop 身份。自定义始终固定，恢复默认后才继续自动更新。`verified` 只描述
 默认制品 UA 的选择，不表示 TLS、客户端仿真或风控核验。
 
-v3.48.0 起，Responses HTTP/WS 及模型目录不发送 `x-codex-installation-id`；正文
-设备身份保留，独立 JSON/Live 请求仍使用其安装头。真实 UUIDv7 保留时间部分，其他
+按官方 `ad7ed6ba`，已认证 Responses HTTP/WS 使用账号/Key 隔离后的有效非空
+`x-codex-installation-id`；Guardian sampler 不补该头，模型目录和独立 JSON/Live
+不发送安装头。正文设备身份保留。真实 UUIDv7 保留时间部分，其他
 关联标识稳定映射为 UUIDv4；仅官方窗口字段的 `UUID:规范u64` 保留复合结构。
 后台模型目录、预热和连接诊断采用当前全局画像，不借用单个 Key 的覆盖。
 当前画像完整配置以 [API 说明](api.md#openai-出站画像) 和客户端连续性规范为准；

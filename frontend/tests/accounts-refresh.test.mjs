@@ -86,9 +86,10 @@ function createHarness(t) {
   const constants = loadModule(new URL('../src/views/accounts/constants.ts', import.meta.url), {
     '@/components/base/BaseTable/columns': columns,
   })
+  const visibility = vue.shallowRef('visible')
   const accounts = loadModule(new URL('../src/views/accounts/composables/useAccountsQuery.ts', import.meta.url), {
     'vue': { ...vue, onMounted: callback => mounted.push(callback) },
-    '@vueuse/core': vueUse,
+    '@vueuse/core': { ...vueUse, useDocumentVisibility: () => visibility },
     '@/api': {
       getAccounts: (params, options) => new Promise((resolve, reject) => requests.push({ params, options, resolve, reject })),
     },
@@ -121,6 +122,7 @@ function createHarness(t) {
 
   return {
     query,
+    visibility,
     scope,
     requests,
     errors,

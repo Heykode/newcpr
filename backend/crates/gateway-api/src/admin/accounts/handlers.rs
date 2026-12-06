@@ -8,7 +8,8 @@ where
     S: AdminSessionState + Clone + Send + Sync + 'static,
 {
     Router::new()
-        .merge(import_tasks::router::<S>())
+        .merge(super::schedules::router::<S>())
+        .merge(super::import_tasks::router::<S>())
         .route("/api/admin/accounts", get(list_accounts::<S>))
         .route(
             "/api/admin/accounts/concurrency",

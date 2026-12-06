@@ -14,7 +14,9 @@ function load(path, dependencies = {}) {
   const { outputText } = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2024, esModuleInterop: true },
   })
-  runInNewContext(outputText, { exports, AbortController, URLSearchParams, require: name => dependencies[name] ?? require(name) })
+  runInNewContext(outputText, { exports, AbortController, URLSearchParams, require: name => dependencies[name] ?? (name === './accounts/schedules'
+    ? load('../src/api/modules/accounts/schedules.ts', { '../../request': dependencies['../request'] })
+    : require(name)) })
   return exports
 }
 

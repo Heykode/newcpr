@@ -1,6 +1,7 @@
 mod handlers;
 mod import_tasks;
 mod presenter;
+pub(super) mod schedules;
 
 mod purchase_costs {
     use gateway_api::admin::accounts::{
@@ -1886,6 +1887,7 @@ mod response {
         let now = Utc::now();
         let quota = QuotaState::allowed(now.into());
         AccountDirectoryItem {
+            schedule_duty: None,
             model_cooldowns: Default::default(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
@@ -1987,6 +1989,7 @@ mod response {
                 models: vec![],
             }),
             quota: ProviderQuota {
+                daily_used_percent: None,
                 paused_windows: Default::default(),
                 credits: None,
                 plan_type_display: None,
@@ -2294,16 +2297,18 @@ mod actions {
     }
 
     #[test]
-    fn oauth_complete_rejects_unknown_fields() {
-        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([7_u8; 32]);
+    fn oauth_complete_accepts_provider_issued_flow_ids_and_rejects_unknown_fields() {
+        let flow_id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0xff; 32]);
         let mut payload = json!({
-            "provider": "openai",
             "flowId": flow_id,
             "callbackUrl": "http://localhost/callback?code=ok"
         });
-        let request: CompleteAccountAuthorizationRequest =
-            serde_json::from_value(payload.clone()).expect("decode OAuth completion");
-        assert!(request.validate().is_ok());
+        for provider in ["openai", "xai", "antigravity"] {
+            payload["provider"] = json!(provider);
+            let request: CompleteAccountAuthorizationRequest =
+                serde_json::from_value(payload.clone()).expect("decode OAuth completion");
+            request.validate().expect(provider);
+        }
         payload["unknownField"] = json!(true);
         assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(payload).is_err());
     }
@@ -2363,6 +2368,7 @@ mod actions {
     #[test]
     fn account_import_response_should_emit_account_ids() {
         let response = AccountImportData::from_result(CredentialImportResult {
+            created_ids: Default::default(),
             config_revision: Revision::new(8).expect("revision"),
             credential_ids: vec![ProviderAccountId::new("acct_imported").expect("account ID")],
             credential_emails: Default::default(),

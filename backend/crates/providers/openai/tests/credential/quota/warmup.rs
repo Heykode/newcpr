@@ -173,7 +173,10 @@ async fn warmup_uses_selected_pool_preserves_identity_and_releases_lease() {
                 request.headers["user-agent"],
                 wire_profile().snapshot().user_agent()
             );
-            assert!(!request.headers.contains_key("x-codex-installation-id"));
+            assert_eq!(
+                request.headers["x-codex-installation-id"],
+                credential.installation_id
+            );
             assert!(!request.headers.contains_key("x-codex-turn-state"));
             assert!(!request.headers.contains_key("cookie"));
             let decoded = zstd::stream::decode_all(request.body.as_slice()).unwrap();
@@ -327,6 +330,7 @@ async fn seed_quota(
     assert_eq!(
         store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 plan_type: None,
                 account_id: account.id().clone(),
@@ -426,6 +430,7 @@ async fn warmup_skips_exhausted_account_windows_without_refreshing_quota() {
         }}});
         store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: None,
                 plan_type: None,
                 account_id: account.id().clone(),

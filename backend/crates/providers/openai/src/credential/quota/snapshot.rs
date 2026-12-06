@@ -149,13 +149,15 @@ pub struct CodexAccountQuotaSnapshot {
 }
 
 impl CodexAccountQuotaSnapshot {
+    pub(crate) fn daily_used_percent(&self) -> Option<u8> {
+        quota_scheduling_signals(self)?.daily_used_percent()
+    }
+
     pub(super) fn pause_decision(
         &self,
         limits: &gateway_core::account::AccountQuotaSettings,
-        merge_base: Option<super::QuotaMergeBase>,
     ) -> gateway_core::account::QuotaPauseDecision {
         gateway_core::account::QuotaPauseDecision {
-            merge_base,
             limits: limits.clone(),
             paused: self
                 .limit_usage()
@@ -401,6 +403,7 @@ pub(crate) fn quota_scheduling_signals(
     snapshot: &CodexAccountQuotaSnapshot,
 ) -> Option<AccountQuotaSignals> {
     let now = SystemTime::now();
+    let mut daily_used = None::<u8>;
     let mut remaining_rank: Option<u64> = None;
     let mut reset_at: Option<SystemTime> = None;
     let mut reset_windows = Vec::new();
@@ -413,6 +416,10 @@ pub(crate) fn quota_scheduling_signals(
             .used_percent()
             .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))
         {
+            if window.is_account_wide() && window.window_seconds() == Some(86_400) {
+                let percent = used.floor() as u8;
+                daily_used = Some(daily_used.unwrap_or(0).max(percent));
+            }
             let rank = ((100.0 - used) * 100.0).round() as u64;
             remaining_rank = Some(remaining_rank.map_or(rank, |current| current.min(rank)));
         }
@@ -433,7 +440,11 @@ pub(crate) fn quota_scheduling_signals(
         }
     }
     if remaining_rank.is_some() || reset_at.is_some() {
-        Some(AccountQuotaSignals::new(reset_at, remaining_rank).with_reset_windows(reset_windows))
+        Some(
+            AccountQuotaSignals::new(reset_at, remaining_rank)
+                .with_daily_used_percent(daily_used)
+                .with_reset_windows(reset_windows),
+        )
     } else {
         None
     }

@@ -18,7 +18,9 @@ function loadModule(filename, dependencies = {}) {
   })
   runInNewContext(outputText, {
     exports,
-    require: name => dependencies[name] ?? (require(name)),
+    require: name => dependencies[name] ?? (name === './accounts/schedules'
+      ? loadModule(new URL('../src/api/modules/accounts/schedules.ts', import.meta.url), { '../../request': dependencies['../request'] })
+      : require(name)),
     TextEncoder,
     Blob,
   }, { filename: String(filename) })

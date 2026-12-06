@@ -100,6 +100,7 @@ export function previewPromptRewrite(rule: PromptRewriteRule, text: string, opti
 }
 
 export interface RuntimeSettings {
+  providerSettings: Record<string, Record<string, unknown>>
   promptRewriteRules: PromptRewriteRule[]
   providerRequestProfiles: ProviderRequestProfiles
   codexPrivacyPolicy: CodexPrivacyPolicy

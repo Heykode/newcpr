@@ -122,12 +122,19 @@ impl NativeCredentialService for DefaultNativeCredentialService {
             .map_err(|error| map_store_error(error, "native credential import"))?;
         drop(proxy_reservation);
         self.provider
-            .account_facts_changed(&result.credential_ids)
+            .account_facts_changed(crate::ports::provider::AccountFactsChange {
+                ids: &result.credential_ids,
+                created_ids: &result.created_ids,
+            })
             .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        super::openai::observe_account_quotas(
+        super::openai::observe_changed_account_quotas(
             &self.provider,
-            &result.credential_ids,
+            &self.accounts,
+            crate::ports::provider::AccountFactsChange {
+                ids: &result.credential_ids,
+                created_ids: &result.created_ids,
+            },
             &context.request_id,
         );
         Ok(result)
@@ -193,16 +200,27 @@ impl NativeCredentialService for DefaultNativeCredentialService {
         )
         .await?;
         let result = outcome.result;
-        if outcome.newly_committed {
-            self.provider
-                .account_facts_changed(std::slice::from_ref(&result.account_id))
-                .await;
+        let ids = std::slice::from_ref(&result.account_id);
+        let created_ids = if outcome.change
+            == Some(crate::model::provider_credentials::CredentialChange::Created)
+        {
+            ids.iter().cloned().collect()
+        } else {
+            Default::default()
+        };
+        let change = crate::ports::provider::AccountFactsChange {
+            ids,
+            created_ids: &created_ids,
+        };
+        if outcome.change.is_some() {
+            self.provider.account_facts_changed(change).await;
         }
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        if outcome.newly_committed {
-            super::openai::observe_account_quotas(
+        if outcome.change.is_some() {
+            super::openai::observe_changed_account_quotas(
                 &self.provider,
-                std::slice::from_ref(&result.account_id),
+                &self.accounts,
+                change,
                 &context.request_id,
             );
         }

@@ -3,6 +3,7 @@
 mod affinity;
 mod candidates;
 mod chat;
+mod chat_replay;
 mod count;
 mod execution;
 mod feedback;
@@ -43,6 +44,7 @@ pub(crate) struct AntigravityProvider {
     release: Arc<ReleaseService>,
     origin: url::Url,
     clients: Arc<crate::transport::ClientPool>,
+    replay: Arc<chat_replay::ReplayCache>,
     feedback: Arc<AccountFeedbackStats>,
 }
 
@@ -69,6 +71,7 @@ impl AntigravityProvider {
             release,
             origin,
             clients: Default::default(),
+            replay: Default::default(),
             feedback: ports.account_feedback(),
         }
     }

@@ -49,6 +49,7 @@ fn update_body() -> Value {
             "gpt-5.4": "gpt-5.5",
             "grok-latest": "grok-4.5"
         },
+        "providerSettings": {},
         "refreshMarginSeconds": 1800,
         "refreshConcurrency": 4,
         "maxConcurrentPerAccount": 5,
@@ -432,6 +433,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     use gateway_core::routing::{PublicModelId, UpstreamModelId};
 
     let settings = RuntimeSettings {
+        provider_settings: Default::default(),
         prompt_rewrite_rules: Vec::new(),
         request_profiles: Default::default(),
 
@@ -560,6 +562,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     expected["configRevision"] = json!(7);
     expected["promptRewriteRules"] = json!([]);
     expected["providerRequestProfiles"] = json!({});
+    expected["providerSettings"] = json!({});
     expected["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
     expected["accountAffinity"] = json!("strict");
     expected["sessionAffinityTtlHours"] = json!(24);
@@ -596,6 +599,7 @@ fn settings_request_and_response_fields_should_stay_in_lockstep() {
         .cloned()
         .collect();
     let settings = RuntimeSettings {
+        provider_settings: Default::default(),
         prompt_rewrite_rules: Vec::new(),
         request_profiles: Default::default(),
         codex_privacy_policy: Default::default(),
@@ -1520,4 +1524,108 @@ async fn prompt_rewrite_preview_is_authenticated_and_settings_preserve_omitted_r
             rules
         );
     }
+}
+
+#[tokio::test]
+async fn saving_shared_settings_preserves_unchanged_platform_settings() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let saved = json!({"retired.fixture":{"enabled":false}});
+    fixture.settings.settings.lock().unwrap().provider_settings = [(
+        gateway_core::routing::ProviderKind::new("retired.fixture").unwrap(),
+        gateway_core::account::OpaqueProviderData::new(
+            json!({"enabled":false}).as_object().unwrap().clone(),
+        ),
+    )]
+    .into();
+    let mut update = update_body();
+    update["providerSettings"] = saved.clone();
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(update),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response_json(response).await["data"]["providerSettings"],
+        saved
+    );
+}
+
+#[tokio::test]
+async fn settings_update_rejects_unregistered_providers_and_unsupported_settings() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let mut body = update_body();
+    body["providerRequestProfiles"] = json!({
+        "unregistered":{"preset":"new"}
+    });
+
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(body.clone()),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    for settings in [
+        json!({"unregistered":{}}),
+        json!({"openai":{"unexpected":true}}),
+    ] {
+        let mut update = update_body();
+        update["providerSettings"] = settings;
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(update),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    body["providerRequestProfiles"] = json!({"unregistered":null});
+    let response = app(fixture.state())
+        .oneshot(request(
+            Method::POST,
+            "/api/admin/settings/update",
+            Some(body),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn settings_update_rejects_incomplete_and_unknown_fields_without_writing() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let initial = fixture.settings.settings.lock().unwrap().clone();
+    let mut unknown = update_body();
+    unknown["unknownSetting"] = json!(true);
+    let mut incomplete = update_body();
+    incomplete
+        .as_object_mut()
+        .unwrap()
+        .remove("refreshMarginSeconds");
+    for body in [unknown, incomplete] {
+        let response = app(fixture.state())
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(*fixture.settings.settings.lock().unwrap(), initial);
 }

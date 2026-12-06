@@ -20,6 +20,8 @@ const props = withDefaults(
     tone?: ModalTone
     bodyScrollable?: boolean
     dismissible?: boolean
+    closeOnEscape?: boolean
+    maxWidth?: string
     draggable?: boolean
     role?: 'dialog' | 'alertdialog'
   }>(),
@@ -29,6 +31,8 @@ const props = withDefaults(
     tone: 'neutral',
     bodyScrollable: true,
     dismissible: true,
+    closeOnEscape: true,
+    maxWidth: undefined,
     draggable: true,
     role: 'dialog',
   },
@@ -126,6 +130,8 @@ function focusableElements() {
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (!props.closeOnEscape)
+      return
     event.preventDefault()
     closeModal()
     return
@@ -233,6 +239,7 @@ defineExpose({ focus: () => panel.value?.focus() })
             $slots.default ? 'grid-rows-[auto_minmax(0,1fr)_auto]' : 'grid-rows-[auto_auto]',
             isDragging ? 'cp-modal-panel--dragging' : undefined,
           ]"
+          :style="maxWidth ? { maxWidth } : undefined"
           :role="role"
           aria-modal="true"
           :aria-labelledby="titleId"

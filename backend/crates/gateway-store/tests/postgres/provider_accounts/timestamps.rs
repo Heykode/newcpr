@@ -382,6 +382,7 @@ async fn independent_observation_updates_keep_time_and_reject_stale_observations
     assert!(
         repository
             .compare_and_swap_provider_quota(QuotaObservation {
+                merge_base: None,
                 account_id: ProviderAccountId::new(id).unwrap(),
                 expected_revision: CredentialRevision::new(revision.get()).unwrap(),
                 quota: OpaqueProviderData::new(credential_json("synthetic-quota").fields().clone()),
@@ -402,6 +403,7 @@ async fn independent_observation_updates_keep_time_and_reject_stale_observations
     assert!(
         !repository
             .compare_and_swap_provider_quota(QuotaObservation {
+                merge_base: None,
                 account_id: ProviderAccountId::new(id).unwrap(),
                 expected_revision: CredentialRevision::new(revision.get()).unwrap(),
                 quota: OpaqueProviderData::new(credential_json("stale-quota").fields().clone()),
@@ -441,6 +443,7 @@ async fn independent_observation_updates_keep_time_and_reject_stale_observations
     assert!(
         repository
             .compare_and_swap_provider_quota(QuotaObservation {
+                merge_base: None,
                 account_id: ProviderAccountId::new(id).unwrap(),
                 expected_revision: CredentialRevision::new(revision.get()).unwrap(),
                 quota: OpaqueProviderData::new(credential_json("newer-quota").fields().clone()),
@@ -466,6 +469,7 @@ async fn independent_observation_updates_keep_time_and_reject_stale_observations
     assert!(
         repository
             .compare_and_swap_provider_quota(QuotaObservation {
+                merge_base: None,
                 account_id: ProviderAccountId::new(id).unwrap(),
                 expected_revision: CredentialRevision::new(revision.get()).unwrap(),
                 quota: OpaqueProviderData::new(

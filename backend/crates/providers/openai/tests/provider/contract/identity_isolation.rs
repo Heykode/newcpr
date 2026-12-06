@@ -260,7 +260,12 @@ async fn frozen_request_profile_survives_publication_without_reusing_account_ide
             "acct_profile_second",
             "acct_profile_second",
         ]) {
-            assert!(!headers.contains_key("x-codex-installation-id"));
+            assert_eq!(
+                headers["x-codex-installation-id"].to_str().unwrap(),
+                body["client_metadata"]["x-codex-installation-id"]
+                    .as_str()
+                    .unwrap()
+            );
             assert_eq!(headers["traceparent"], "synthetic-trace");
             assert_eq!(headers["tracestate"], "vendor=synthetic");
             assert_eq!(headers["sentry-trace"], "synthetic-trace");
@@ -417,7 +422,7 @@ async fn proxy_location_precedence_preserves_fallback_identity_on_http_and_ws() 
             } else {
                 let requests = http.received_requests().await.unwrap();
                 let body = captured_request_body(&requests[0]);
-                assert_account_installation_body(&requests[0]);
+                assert_account_installation_identity(&requests[0]);
                 body
             };
             let selected = store
@@ -821,7 +826,7 @@ async fn qx_provider_projects_http_identity_after_account_selection_with_trusted
         assert_eq!(request.headers["x-client-request-id"], thread);
         assert_eq!(request.headers["x-codex-window-id"], format!("{thread}:0"));
         assert_eq!(body["input"][0]["content"][0]["text"], "hello");
-        assert_account_installation_body(request);
+        assert_account_installation_identity(request);
         let selected = store
             .repository()
             .load_runtime_credential(&store.account(account).unwrap())
@@ -989,7 +994,7 @@ async fn qx_saved_seed_survives_location_change_without_accepting_a_foreign_key(
         next["client_metadata"]["x-codex-installation-id"]
     );
     for request in &requests {
-        assert_account_installation_body(request);
+        assert_account_installation_identity(request);
     }
     for header in ["thread-id", "session-id"] {
         assert_eq!(
@@ -1099,7 +1104,12 @@ async fn provider_websocket_pool_isolates_keys_in_native_and_qx_policies() {
             .unwrap();
         assert_eq!(captures.len(), 2);
         let (opening, frames) = &captures[0];
-        assert!(!opening.contains_key("x-codex-installation-id"));
+        assert_eq!(
+            opening["x-codex-installation-id"].to_str().unwrap(),
+            frames[0]["client_metadata"]["x-codex-installation-id"]
+                .as_str()
+                .unwrap()
+        );
         assert_eq!(
             frames.len(),
             2,
@@ -1115,7 +1125,12 @@ async fn provider_websocket_pool_isolates_keys_in_native_and_qx_policies() {
             .await
             .unwrap();
         for (index, (headers, bodies)) in captures.iter().enumerate() {
-            assert!(!headers.contains_key("x-codex-installation-id"));
+            assert_eq!(
+                headers["x-codex-installation-id"].to_str().unwrap(),
+                bodies[0]["client_metadata"]["x-codex-installation-id"]
+                    .as_str()
+                    .unwrap()
+            );
             if index == 0 {
                 assert_eq!(headers["sentry-trace"], "synthetic-trace-0");
                 assert_eq!(headers["baggage"], "sentry-trace_id=synthetic-0");
@@ -1318,8 +1333,13 @@ async fn installation_seed_inherits_global_profile_without_changing_account() {
         .iter()
         .map(captured_request_body)
         .collect::<Vec<_>>();
-    for request in &requests {
-        assert!(!request.headers.contains_key("x-codex-installation-id"));
+    for (request, body) in requests.iter().zip(&bodies) {
+        assert_eq!(
+            request.headers["x-codex-installation-id"].to_str().unwrap(),
+            body["client_metadata"]["x-codex-installation-id"]
+                .as_str()
+                .unwrap()
+        );
     }
     let id = |i: usize| &bodies[i]["client_metadata"]["x-codex-installation-id"];
     assert_ne!(id(0), KEY_INSTALLATION_SEED);
@@ -1418,7 +1438,7 @@ async fn websocket_account_scoping_replaces_downstream_installation_header() {
         assert_ne!(installation_id, KEY_INSTALLATION_SEED);
         assert!(uuid::Uuid::parse_str(installation_id).is_ok());
         assert_eq!(body["installation_id"], installation_id);
-        assert!(!header.contains_key("x-codex-installation-id"));
+        assert_eq!(header["x-codex-installation-id"], installation_id);
         for encoded in [
             header["x-codex-turn-metadata"]
                 .to_str()
@@ -1571,7 +1591,12 @@ async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
         .iter()
         .zip(&bodies)
         .map(|(request, body)| {
-            assert!(!request.headers.contains_key("x-codex-installation-id"));
+            assert_eq!(
+                request.headers["x-codex-installation-id"].to_str().unwrap(),
+                body["client_metadata"]["x-codex-installation-id"]
+                    .as_str()
+                    .unwrap()
+            );
             let id = body["client_metadata"]["x-codex-installation-id"]
                 .as_str()
                 .unwrap();
@@ -1603,4 +1628,122 @@ async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
             .len(),
         6
     );
+}
+
+#[tokio::test]
+async fn native_responses_installation_identity_respects_core_version_and_guardian_role() {
+    // Official outbound cases, using real native HTTP/WS transports instead of plugin middleware.
+    const ID: &str = "x-codex-installation-id";
+    for version in ["0.174.0", "0.176.0"] {
+        for role in [
+            None,
+            Some("classifier"),
+            Some("housekeeper"),
+            Some("reviewer"),
+        ] {
+            for websocket in [false, true] {
+                let store = Arc::new(MemoryAccountStore::default());
+                create_account(&store, "acct_installation_role").await;
+                let http = MockServer::start().await;
+                let (url, ws_server) = if websocket {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let url = format!("http://{}", listener.local_addr().unwrap());
+                    let task = tokio::spawn(async move {
+                        let (socket, _) = listener.accept().await.unwrap();
+                        let mut headers = None;
+                        let mut socket = crate::transport::accept_codex_test_websocket_with(
+                            socket,
+                            |request, _| {
+                                headers = Some(request.headers().clone());
+                            },
+                        )
+                        .await;
+                        let frame = socket.next().await.unwrap().unwrap();
+                        let body: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+                        socket.send(Message::Text(json!({
+                            "type":"response.completed", "response":{"id":"resp_role", "model":"gpt-5.4", "status":"completed", "output":[]}
+                        }).to_string().into())).await.unwrap();
+                        (headers.unwrap(), body)
+                    });
+                    (url, Some(task))
+                } else {
+                    Mock::given(method("POST"))
+                        .respond_with(
+                            ResponseTemplate::new(200)
+                                .insert_header("content-type", "text/event-stream")
+                                .set_body_string(CAPTURE_COMPLETED_SSE),
+                        )
+                        .expect(1)
+                        .mount(&http)
+                        .await;
+                    (http.uri(), None)
+                };
+                let provider = provider_with_base_url(&store, url);
+                let mut profile = wire_profile().snapshot();
+                profile.codex_version = version.into();
+                let profile = Arc::new(
+                    CodexWireProfileState::new(profile)
+                        .request_snapshot()
+                        .unwrap(),
+                );
+                let mut body = json!({"model":"gpt-5.4", "input":"hello"});
+                let mut incoming = vec![json!([ID, STANDARD.encode("foreign-installation")])];
+                match role {
+                    Some("housekeeper") => {
+                        body["client_metadata"] = json!({
+                            "x-openai-subagent":"guardian",
+                            "x-codex-turn-metadata":r#"{"turn_trigger":"guardian_housekeeper"}"#
+                        })
+                    }
+                    Some(value) => {
+                        incoming.push(json!(["x-codex-guardian", STANDARD.encode(value)]))
+                    }
+                    None => body["client_metadata"] = json!({(ID):"foreign-installation"}),
+                }
+                let payload =
+                    ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+                        .unwrap()
+                        .with_context(Map::from_iter([
+                            ("use_websocket".into(), json!(websocket)),
+                            ("opaque_request_headers".into(), json!(incoming)),
+                        ]));
+                consume_identity_request(
+                    &provider,
+                    GenerateRequest::from_protocol_payload(payload),
+                    scoped_context_with_profile(
+                        "installation-role",
+                        "key-role",
+                        "acct_installation_role",
+                        Some(profile),
+                    ),
+                )
+                .await;
+                let (headers, body) = if let Some(server) = ws_server {
+                    timeout(Duration::from_secs(5), server)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                } else {
+                    let requests = http.received_requests().await.unwrap();
+                    (
+                        requests[0].headers.clone(),
+                        captured_request_body(&requests[0]),
+                    )
+                };
+                assert_eq!(headers["version"], version);
+                let id = body["client_metadata"].get(ID).and_then(Value::as_str);
+                if matches!(role, Some("classifier" | "housekeeper")) {
+                    assert!(id.is_none(), "{role:?}");
+                } else {
+                    uuid::Uuid::parse_str(id.expect("selected installation ID")).unwrap();
+                    assert_ne!(id, Some("foreign-installation"));
+                }
+                assert_eq!(
+                    headers.get(ID).map(|value| value.to_str().unwrap()),
+                    id,
+                    "version={version}, role={role:?}, websocket={websocket}"
+                );
+            }
+        }
+    }
 }

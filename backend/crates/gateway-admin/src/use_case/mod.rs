@@ -1,6 +1,7 @@
 //! 管理控制面的用例实现。
 
 pub mod account_groups;
+pub mod account_schedules;
 pub mod account_templates;
 pub mod accounts;
 pub mod auth;
@@ -304,7 +305,7 @@ async fn commit_authorization(
     match accounts.commit_authorization(command, context).await {
         Ok(result) => {
             if let Some(guard) = credential_guard
-                && result.newly_committed
+                && result.change.is_some()
             {
                 guard.finish();
             }
@@ -417,7 +418,11 @@ async fn delete_credentials(
     for account_id in &account_ids {
         provider.account_unavailable(account_id).await;
     }
-    provider.account_facts_changed(&account_ids).await;
+    provider
+        .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+            &account_ids,
+        ))
+        .await;
     Ok(CredentialDeletionResult {
         config_revision: revision,
         account_ids,

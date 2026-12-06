@@ -1,0 +1,10 @@
+{
+  "from_version": "3.63.0",
+  "to_version": "3.64.0",
+  "from_migrations_tree": "92dede97870388cc53ac65d50b50a351f3ef6725",
+  "to_migrations_tree": "28f07e60bdcb2b887f1c2f1c6c8d542773f68dde",
+  "added": [
+    "0114_account_schedules_and_provider_settings.sql"
+  ],
+  "recovery": "manual"
+}
