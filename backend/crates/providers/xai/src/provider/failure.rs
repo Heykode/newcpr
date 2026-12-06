@@ -393,6 +393,9 @@ pub(super) fn map_request_error(error: GrokRequestEncodeError) -> ProviderError 
 /// 将选择阶段失败映射为带结构化 code 与 retry_after 的 Provider 错误。
 pub(super) fn map_selection_error(error: GrokSessionSelectorError) -> ProviderError {
     let (kind, retry_after, message, code) = match error {
+        GrokSessionSelectorError::OffDutyContinuation => {
+            return super::continuation::invalid_continuation();
+        }
         GrokSessionSelectorError::Cancelled => {
             return provider_error(ProviderErrorKind::Cancelled, UpstreamSendState::NotSent);
         }

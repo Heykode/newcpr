@@ -810,6 +810,7 @@ impl ProviderLeasePort for TestLeases {
                     (
                         account,
                         AccountRuntimeSignals {
+                            daily_used_percent: None,
                             in_flight: 0,
                             recent_requests: 0,
                             last_started_at: None,

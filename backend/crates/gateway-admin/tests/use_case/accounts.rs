@@ -70,7 +70,7 @@ pub(super) type EventLog = Arc<Mutex<Vec<&'static str>>>;
 
 pub(super) struct FakeProviderAdmin {
     kind: ProviderKind,
-    capabilities: Mutex<gateway_admin::model::accounts::ProviderAccountCapabilities>,
+    pub(super) capabilities: Mutex<gateway_admin::model::accounts::ProviderAccountCapabilities>,
     usage_lookback: Mutex<gateway_admin::model::provider_credentials::AccountUsageLookback>,
     events: EventLog,
     failure: Mutex<Option<ProviderAdminError>>,
@@ -121,6 +121,7 @@ impl FakeProviderAdmin {
             capabilities: Mutex::new(
                 gateway_admin::model::accounts::ProviderAccountCapabilities {
                     credential_export: true,
+                    quota_refresh: true,
                     ..Default::default()
                 },
             ),
@@ -274,6 +275,7 @@ impl FakeProviderAdmin {
     fn prepared_rotation(&self, account: &AccountRecord) -> PreparedCredentialRotation {
         PreparedCredentialRotation::new(
             PreparedCredentialRotationFacts {
+                preserve_catalog_etag: None,
                 preserve_credential_state: false,
                 preserve_access_token_expiry: Default::default(),
 
@@ -437,7 +439,10 @@ impl ProviderAdmin for FakeProviderAdmin {
         self.record("provider.account_unavailable");
     }
 
-    async fn account_facts_changed(&self, _: &[ProviderAccountId]) {
+    async fn account_facts_changed(
+        &self,
+        _: gateway_admin::ports::provider::AccountFactsChange<'_>,
+    ) {
         self.record("provider.account_facts_changed");
     }
 
@@ -550,7 +555,7 @@ impl ProviderAdmin for FakeProviderAdmin {
                 PreparedAuthorizationCredential::Create(prepared_create(self.kind.clone(), name))
             }
             AuthorizationMutationTarget::Reauthorize { account_id } => {
-                let mut account = account_record(self.kind.as_str());
+                let mut account = account_record(pending.provider_kind().as_str());
                 account.id = account_id.as_str().to_owned();
                 PreparedAuthorizationCredential::Reauthorize(self.prepared_rotation(&account))
             }
@@ -1172,18 +1177,43 @@ impl AccountStore for FakeAccountStore {
         }))
     }
 
+    async fn credential_export_scopes(
+        &self,
+        ids: &[ProviderAccountId],
+    ) -> AdminStoreResult<
+        BTreeMap<String, gateway_admin::model::provider_credentials::CredentialExportScope>,
+    > {
+        self.record("store.credential_export_scopes");
+        Ok(self
+            .accounts
+            .lock()
+            .expect("accounts")
+            .iter()
+            .filter(|account| ids.iter().any(|id| id.as_str() == account.id))
+            .map(|account| {
+                (
+                    account.id.clone(),
+                    gateway_admin::model::provider_credentials::CredentialExportScope {
+                        provider_kind: account.provider_kind.clone(),
+                        authentication_kind: account.authentication_kind.clone(),
+                    },
+                )
+            })
+            .collect())
+    }
+
     async fn load_credentials_for_export(
         &self,
         provider_kind: &ProviderKind,
-        account_ids: &[ProviderAccountId],
+        account_ids: &[(ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>> {
         self.record("store.load_credentials_for_export");
         let accounts = self.accounts.lock().expect("accounts").clone();
         if accounts.iter().any(|account| {
             &account.provider_kind != provider_kind
-                || !account_ids
-                    .iter()
-                    .any(|account_id| account_id.as_str() == account.id)
+                || !account_ids.iter().any(|(account_id, auth)| {
+                    account_id.as_str() == account.id && auth == &account.authentication_kind
+                })
         }) {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::NotFound,
@@ -1212,7 +1242,22 @@ impl AccountStore for FakeAccountStore {
         self.record("store.commit_import");
         self.record_context(context);
         self.require_commit()?;
+        {
+            let mut accounts = self.accounts.lock().unwrap();
+            for credential in &command.prepared.credentials {
+                if !accounts
+                    .iter()
+                    .any(|a| a.id == credential.account_id.as_str())
+                {
+                    let mut account = account_record(credential.provider_kind.as_str());
+                    account.id = credential.account_id.as_str().to_owned();
+                    account.authentication_kind = credential.authentication_kind.clone();
+                    accounts.push(account);
+                }
+            }
+        }
         Ok(CredentialImportResult {
+            created_ids: Default::default(),
             config_revision: revision(2),
             credential_emails: command
                 .prepared
@@ -1257,7 +1302,11 @@ impl AccountStore for FakeAccountStore {
             })
             .collect();
         let result = self.commit_credential_import(command, context).await?;
-        self.accounts.lock().unwrap().extend(additions);
+        let mut accounts = self.accounts.lock().unwrap();
+        for account in additions {
+            accounts.retain(|existing| existing.id != account.id);
+            accounts.push(account);
+        }
         Ok(result)
     }
 
@@ -1269,7 +1318,7 @@ impl AccountStore for FakeAccountStore {
         if let Some(result) = self.receipts.lock().unwrap().get(&command.key).cloned() {
             return Ok(AuthorizationCommitResult {
                 result,
-                newly_committed: false,
+                change: None,
             });
         }
         self.import_settings
@@ -1286,6 +1335,14 @@ impl AccountStore for FakeAccountStore {
                 Some(revision(credential.expected_credential_revision.get() + 1)),
             ),
         };
+        {
+            let mut accounts = self.accounts.lock().unwrap();
+            if !accounts.iter().any(|a| a.id == account_id.as_str()) {
+                let mut account = account_record(command.pending.provider_kind().as_str());
+                account.id = account_id.as_str().to_owned();
+                accounts.push(account);
+            }
+        }
         let result = CredentialMutationResult {
             config_revision: revision(2),
             account_id,
@@ -1297,7 +1354,7 @@ impl AccountStore for FakeAccountStore {
             .insert(command.key, result.clone());
         Ok(AuthorizationCommitResult {
             result,
-            newly_committed: true,
+            change: Some(gateway_admin::model::provider_credentials::CredentialChange::Created),
         })
     }
 
@@ -1503,6 +1560,7 @@ pub(super) struct StaticSettingsStore;
 impl SettingsStore for StaticSettingsStore {
     async fn load_runtime_settings(&self) -> AdminStoreResult<RuntimeSettings> {
         Ok(RuntimeSettings {
+            provider_settings: Default::default(),
             prompt_rewrite_rules: Vec::new(),
             request_profiles: Default::default(),
             openai_request_settings: Default::default(),
@@ -2589,6 +2647,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     let events = events();
     let openai = FakeProviderAdmin::new("openai", events.clone());
     openai.set_quota(ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -2891,6 +2950,7 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
 async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -3007,6 +3067,7 @@ async fn retired_state_metadata_is_absent_from_account_list_and_detail_in_every_
 async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -3996,6 +4057,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::hours(1);
     provider.set_quota(ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4158,6 +4220,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::days(7);
     let mut quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4472,6 +4535,7 @@ pub(super) fn document() -> ProviderDocument {
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4604,6 +4668,7 @@ fn prepared_create_with_id(
 ) -> PreparedCredentialCreate {
     let now = Utc::now();
     PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         model_access: Default::default(),
         outbound_proxy: None,
         account_id: ProviderAccountId::new(account_id).expect("prepared account ID"),

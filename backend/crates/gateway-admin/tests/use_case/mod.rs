@@ -515,10 +515,19 @@ impl AccountStore for UnavailableStore {
         Err(unavailable("credential"))
     }
 
+    async fn credential_export_scopes(
+        &self,
+        _: &[ProviderAccountId],
+    ) -> AdminStoreResult<
+        BTreeMap<String, gateway_admin::model::provider_credentials::CredentialExportScope>,
+    > {
+        Err(unavailable("credential export"))
+    }
+
     async fn load_credentials_for_export(
         &self,
         _: &ProviderKind,
-        _: &[ProviderAccountId],
+        _: &[(ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>> {
         Err(unavailable("credential export"))
     }
@@ -836,6 +845,7 @@ impl SettingsStore for UnavailableStore {
 }
 
 struct UnavailableProvider {
+    pricing_policy: gateway_admin::ports::pricing::PricingSourcePolicy,
     pricing_bands: &'static [&'static str],
     pricing_references: BTreeMap<String, (String, String)>,
     kind: ProviderKind,
@@ -847,6 +857,7 @@ impl UnavailableProvider {
     fn new(kind: &str) -> Self {
         Self {
             kind: ProviderKind::new(kind).expect("provider kind"),
+            pricing_policy: Default::default(),
             pricing_bands: &["standard"],
             pricing_references: BTreeMap::new(),
             dashboard_profile: None,
@@ -863,7 +874,7 @@ impl ProviderAdmin for UnavailableProvider {
     fn pricing_source(&self) -> gateway_admin::ports::pricing::PricingCatalogSource {
         use gateway_admin::ports::pricing::{PricingCatalogSource, PricingSourceModel};
         if self.pricing_references.is_empty() {
-            PricingCatalogSource::Direct
+            PricingCatalogSource::Direct(self.pricing_policy)
         } else {
             PricingCatalogSource::References(
                 self.pricing_references
@@ -872,6 +883,7 @@ impl ProviderAdmin for UnavailableProvider {
                         (
                             model.clone(),
                             PricingSourceModel {
+                                policy: self.pricing_policy,
                                 provider: provider.clone(),
                                 model: source.clone(),
                             },
@@ -970,6 +982,7 @@ impl ProviderAdmin for UnavailableProvider {
 
 pub(super) fn dashboard_profile_provider() -> Arc<dyn ProviderAdmin> {
     Arc::new(UnavailableProvider {
+        pricing_policy: Default::default(),
         pricing_bands: &["standard"],
         pricing_references: std::collections::BTreeMap::new(),
         kind: ProviderKind::new("openai").expect("provider kind"),
@@ -1016,6 +1029,7 @@ pub(super) fn calculated_billing_provider() -> Arc<dyn ProviderAdmin> {
             .expect("test billing amount"),
     };
     Arc::new(UnavailableProvider {
+        pricing_policy: Default::default(),
         pricing_bands: &["standard"],
         pricing_references: std::collections::BTreeMap::new(),
         kind: ProviderKind::new("openai").expect("provider kind"),
@@ -1133,7 +1147,7 @@ impl gateway_admin::ports::pricing::PricingSource for OfflinePricing {
     async fn fetch(
         &self,
         _scope: &gateway_admin::ports::pricing::PricingSourceScope,
-    ) -> Result<gateway_admin::model::pricing::PricingSyncPreview, gateway_admin::model::AdminError>
+    ) -> Result<gateway_admin::ports::pricing::ExternalPrices, gateway_admin::model::AdminError>
     {
         Err(gateway_admin::model::AdminError::invalid(
             "offline pricing source",

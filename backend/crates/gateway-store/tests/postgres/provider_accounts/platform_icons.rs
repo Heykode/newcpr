@@ -182,8 +182,18 @@ async fn icon_and_storage_upgrade_preserves_existing_data_and_exact_pending_vers
             .fetch_one(&db.pool)
             .await
             .unwrap();
+    // Freeze this historical upgrade at its original endpoint. Migration 0114 has its own preservation test.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 113)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
     for _ in 0..2 {
-        super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+        target.run(&db.pool).await.unwrap();
         let mut after: serde_json::Value =
             sqlx::query_scalar("select to_jsonb(a) from provider_accounts a")
                 .fetch_one(&db.pool)

@@ -170,7 +170,7 @@ async fn concurrent_authorization_retries_share_one_account_write_and_one_receip
     );
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(first.result, second.result);
-    assert_ne!(first.newly_committed, second.newly_committed);
+    assert_ne!(first.change.is_some(), second.change.is_some());
     assert_eq!(first.result.credential_revision.unwrap().get(), 1);
     let counts: (i64, i64, i64) = sqlx::query_as("select (select count(*) from provider_accounts), (select count(*) from admin_audit_events where action='authorize'), (select count(*) from provider_authorization_receipts)")
         .fetch_one(&database.pool).await.unwrap();
@@ -241,7 +241,8 @@ async fn a_receipt_failure_rolls_back_accounts_audit_and_config_revision() {
             .commit_authorization(command, &context)
             .await
             .unwrap()
-            .newly_committed
+            .change
+            .is_some()
     );
     database.close().await;
 }
@@ -276,6 +277,7 @@ async fn expired_receipts_are_unreadable_and_reclaimed_without_removing_accounts
 
 pub(super) fn credential(id: &str, user: &str) -> PreparedCredentialCreate {
     PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         account_id: ProviderAccountId::new(id).unwrap(),
         provider_kind: ProviderKind::new("openai").unwrap(),
         name: "login account".into(),
@@ -391,7 +393,7 @@ async fn google_authorization_cost_and_receipt_commit_together() {
         .unwrap();
     let replay = store.commit_authorization(command, &context).await.unwrap();
     assert_eq!(committed.result, replay.result);
-    assert!(!replay.newly_committed);
+    assert!(!replay.change.is_some());
     let cost = store
         .load_account_purchase_costs(&[committed.result.account_id.to_string()])
         .await
@@ -401,4 +403,99 @@ async fn google_authorization_cost_and_receipt_commit_together() {
         Some("25.0000000000")
     );
     db.close().await;
+}
+
+fn reauthorization(
+    id: &ProviderAccountId,
+    context: &MutationContext,
+    flow_id: &str,
+    replacement_identity: Option<ProviderAccountIdentity>,
+) -> AuthorizationCommit {
+    AuthorizationCommit {
+        key: gateway_admin::model::provider_credentials::AuthorizationReceiptKey::new(
+            ProviderKind::new("openai").unwrap(),
+            flow_id,
+            context,
+        )
+        .unwrap(),
+        pending: PendingAuthorizationMutation::new(
+            ProviderKind::new("openai").unwrap(),
+            AuthorizationMutationTarget::Reauthorize {
+                account_id: id.clone(),
+            },
+            AuthorizationOwnerBinding::from_context(context),
+        ),
+        settings: None,
+        credential: AuthorizationCredentialCommit::Reauthorize(
+            gateway_admin::model::provider_credentials::PreparedCredentialRotationFacts {
+                account_id: id.clone(),
+                provider_kind: ProviderKind::new("openai").unwrap(),
+                expected_credential_revision: gateway_admin::model::Revision::new(1).unwrap(),
+                replacement_identity,
+                name: "remote profile".into(),
+                email: Some("new@example.com".into()),
+                plan_type: Some("plus".into()),
+                preserve_profile: false,
+                preserve_catalog_etag: None,
+                preserve_credential_state: false,
+                preserve_access_token_expiry: false,
+                provider_material: ProviderDocument::new(OpaqueProviderData::new(
+                    json!({"access_token":"rotated-test-only"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                )),
+                has_refresh_token: false,
+                access_token_expires_at: None,
+                next_refresh_at: None,
+            },
+        ),
+    }
+}
+
+#[tokio::test]
+async fn reauthorization_carries_a_verified_catalog_to_the_new_revision() {
+    let Some(database) = TestDatabase::create("reauthorize_catalog").await else {
+        return;
+    };
+    let store = admin_account_store(&database.pool);
+    let repo = PgProviderAccountRepository::new(database.pool.clone());
+    let (seed, context) = command(credential("acct_reauthorize", "verified-user"));
+    let id = store
+        .commit_authorization(seed, &context)
+        .await
+        .unwrap()
+        .result
+        .account_id;
+    let original = repo.get_account(&id).await.unwrap().unwrap();
+    let catalog = gateway_core::account::AccountCatalogObservation {
+        account_id: id.clone(),
+        revision: original.revision(),
+        plan: original.plan_type().map(str::to_owned),
+        etag: Some("registration".into()),
+        observed_at: SystemTime::UNIX_EPOCH,
+    };
+    assert!(
+        repo.save_account_catalog(&catalog, b"models")
+            .await
+            .unwrap()
+    );
+    let mut authorization = reauthorization(&id, &context, "verified-flow", None);
+    let AuthorizationCredentialCommit::Reauthorize(facts) = &mut authorization.credential else {
+        unreachable!()
+    };
+    facts.preserve_catalog_etag = catalog.etag.clone();
+    facts.preserve_profile = true;
+    store
+        .commit_authorization(authorization, &context)
+        .await
+        .unwrap();
+    let catalogs = repo
+        .load_account_catalogs(original.provider())
+        .await
+        .unwrap();
+    assert_eq!(catalogs[0].accounts[0].revision.get(), 2);
+    assert_eq!(catalogs[0].accounts[0].observed_at, catalog.observed_at);
+    assert_eq!(catalogs[0].document.as_ref(), b"models");
+    database.close().await;
 }

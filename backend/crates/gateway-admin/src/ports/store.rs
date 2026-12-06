@@ -44,7 +44,7 @@ use crate::model::{
     },
     provider_credentials::{
         AuthorizationCommit, AuthorizationCommitResult, AuthorizationReceiptKey, CredentialDetails,
-        CredentialImportCommit, CredentialImportResult, CredentialListQuery,
+        CredentialExportScope, CredentialImportCommit, CredentialImportResult, CredentialListQuery,
         CredentialMutationResult, CredentialPage, CredentialRotationCommit,
         ProviderExportCredentialInput,
     },
@@ -289,10 +289,17 @@ pub trait AccountStore: Send + Sync {
         account_id: &gateway_core::account::ProviderAccountId,
     ) -> AdminStoreResult<Option<CredentialDetails>>;
 
+    /// 只读取所选账号的 Provider 和认证方式，缺失的 ID 不在结果中
+    async fn credential_export_scopes(
+        &self,
+        account_ids: &[gateway_core::account::ProviderAccountId],
+    ) -> AdminStoreResult<BTreeMap<String, CredentialExportScope>>;
+
+    /// 按请求顺序读取凭据，同时复核每个账号仍属于获准的 Provider 和认证方式
     async fn load_credentials_for_export(
         &self,
         provider_kind: &gateway_core::routing::ProviderKind,
-        account_ids: &[gateway_core::account::ProviderAccountId],
+        accounts: &[(gateway_core::account::ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>>;
 
     async fn commit_credential_import(
@@ -1040,6 +1047,7 @@ impl AdminAccountStorePorts {
 /// 字段保持私有，每个 getter 只交出一种明确能力。该类型不提供通用拆包入口。
 #[derive(Clone)]
 pub struct AdminStorePorts {
+    account_schedules: Option<Arc<dyn super::account_schedules::AccountScheduleStore>>,
     accounts: AdminAccountStorePorts,
     auth: Arc<dyn AuthStore>,
     client_keys: Arc<dyn ClientKeyStore>,
@@ -1056,6 +1064,17 @@ pub struct AdminStorePorts {
 }
 
 impl AdminStorePorts {
+    pub fn with_schedules(
+        mut self,
+        store: Arc<dyn super::account_schedules::AccountScheduleStore>,
+    ) -> Self {
+        self.account_schedules = Some(store);
+        self
+    }
+    pub fn schedules(&self) -> Option<Arc<dyn super::account_schedules::AccountScheduleStore>> {
+        self.account_schedules.clone()
+    }
+
     #[must_use]
     pub fn with_reset_credits(
         mut self,
@@ -1097,6 +1116,7 @@ impl AdminStorePorts {
             observability,
             settings,
             backup,
+            account_schedules: None,
             egress: None,
             google_profiles: None,
             relogin: None,

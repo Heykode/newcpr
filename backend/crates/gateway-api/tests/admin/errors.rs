@@ -565,6 +565,7 @@ mod provider {
             last_error_message: None,
         };
         AccountDirectoryItem {
+            schedule_duty: None,
             model_cooldowns: Vec::new(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
@@ -635,6 +636,7 @@ mod provider {
             in_flight: None,
             health_timeline: Vec::new(),
             quota: ProviderQuota {
+                daily_used_percent: None,
                 paused_windows: Default::default(),
                 credits: None,
                 plan_type_display: None,

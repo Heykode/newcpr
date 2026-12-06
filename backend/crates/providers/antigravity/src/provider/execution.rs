@@ -15,7 +15,7 @@ use gateway_core::{
     operation::Operation,
     upstream::{UpstreamSendState, UpstreamTransport},
 };
-use gateway_protocol::genai::GENAI_PROTOCOL;
+use gateway_protocol::{chat_completions::CHAT_PROTOCOL, genai::GENAI_PROTOCOL};
 use std::{sync::Arc, time::Instant};
 
 impl AntigravityProvider {
@@ -28,7 +28,7 @@ impl AntigravityProvider {
             Operation::Generate(_)
                 if matches!(
                     request.operation().protocol(),
-                    GENAI_PROTOCOL | gateway_protocol::chat_completions::CHAT_PROTOCOL
+                    GENAI_PROTOCOL | CHAT_PROTOCOL
                 ) => {}
             Operation::CountTokens(count)
                 if matches!(count.payload().protocol(), GENAI_PROTOCOL | "token-count") => {}
@@ -83,6 +83,7 @@ impl AntigravityProvider {
                 .get(self.kind.as_str())
                 .and_then(|models| models.get(model.as_str())),
         );
+        let operation_model = model.clone();
         let mut operation = request.operation().clone();
         ctx.rewrite_generation_prompt(&mut operation);
         let (operation, translator, count_translator) =
@@ -90,8 +91,23 @@ impl AntigravityProvider {
                 let (operation, translator) = super::count::prepare(operation, &ctx)?;
                 (operation, None, translator)
             } else {
-                let (operation, translator) =
-                    super::chat::prepare(operation, &ctx, affinity.as_ref())?;
+                let (operation, translator) = super::chat::prepare(
+                    operation,
+                    &ctx,
+                    affinity.as_ref(),
+                    affinity
+                        .as_ref()
+                        .filter(|_| operation_model.as_str().starts_with("gemini-") && !search)
+                        .and_then(|session| match &selected.project {
+                            Project::Catalog(project) => Some(super::chat_replay::Replay::new(
+                                feedback.replay.clone(),
+                                session,
+                                &selected.account,
+                                project,
+                            )),
+                            Project::Discover => None,
+                        }),
+                )?;
                 (operation, translator, None)
             };
         let headers =

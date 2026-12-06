@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AccountRow } from './constants'
-import { ChevronDown, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
+import { CalendarClock, ChevronDown, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
 import { useLocalStorage, useMediaQuery } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
@@ -23,6 +23,7 @@ import QualityTemplateApplyMenu from '@/components/quality-ops/QualityTemplateAp
 import ReloginCountCell from '@/components/ReloginCountCell.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { t } from '@/i18n'
+import AccountSchedule from './components/account-schedule/index.vue'
 import AccountBatchEditModal from './components/AccountBatchEditModal.vue'
 import AccountCapacityCell from './components/AccountCapacityCell.vue'
 import AccountConnectionTestModal from './components/AccountConnectionTestModal.vue'
@@ -63,6 +64,7 @@ import { useBatchResetCredits } from './composables/useBatchResetCredits'
 import { accountColumnOptions, accountColumns, codexPlanFilterOptions, derivedAccountStatus, readAccountColumnKeys, writeAccountColumnKeys } from './constants'
 import { accountHasReloginTotp, reloginTotpEmailSet } from './relogin-availability'
 
+const showSchedule = shallowRef(false)
 const selectedIds = ref<Set<string>>(new Set())
 const isMobile = useMediaQuery('(max-width: 767px)')
 const applyingTemplate = shallowRef(false)
@@ -456,6 +458,9 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
         @toggle-column="toggleColumn"
       >
         <template #account-templates>
+          <BaseButton variant="secondary" @click="showSchedule = true">
+            <CalendarClock class="size-4" />{{ t('accounts.schedule.entry') }}
+          </BaseButton>
           <BaseButton v-if="selectedIds.size" variant="secondary" :disabled="resetBusy" @click="resetCredits.prepare(false)">
             <RotateCcw class="size-4" />
             使用重置次数
@@ -546,7 +551,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
             </template>
 
             <template #identity="{ row }">
-              <AccountIdentityCell :account="row" :has-totp="hasReloginTotp(row)" />
+              <AccountIdentityCell :schedule-duty="row.scheduleDuty" :account="row" :has-totp="hasReloginTotp(row)" />
             </template>
 
             <template #status="{ row }">
@@ -687,6 +692,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       @account-updated="void applyForecastAccount($event)"
     />
 
+    <AccountSchedule v-if="showSchedule" v-model="showSchedule" @saved="refreshAccountsSilently" />
     <Teleport to="body">
       <div
         v-if="isDragging && overlayStyle"

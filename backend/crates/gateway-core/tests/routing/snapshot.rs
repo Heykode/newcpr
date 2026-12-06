@@ -1873,14 +1873,16 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
         )
         .unwrap(),
     ));
+    let genai = |caps: ModelCapabilities| {
+        caps.with_generation_protocol("genai")
+            .with_translated_generation_protocols(["openai"])
+            .with_upstream_feature_validation()
+    };
     let caps = || {
-        ModelCapabilities::new(
+        genai(ModelCapabilities::new(
             BTreeSet::from([OperationKind::Generate, OperationKind::CountTokens]),
             None,
-        )
-        .with_generation_protocol("genai")
-        .with_translated_generation_protocols(["openai"])
-        .with_upstream_feature_validation()
+        ))
     };
     let variants = BTreeMap::from_iter(["medium", "high"].map(|level| {
         (
@@ -1940,7 +1942,17 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
             ProviderModel::new(
                 provider.clone(),
                 UpstreamModelId::new("family-high").unwrap(),
-                caps().with_account_metadata(BTreeMap::from([
+                genai(ModelCapabilities::from_operation_accounts(
+                    BTreeMap::from([
+                        (
+                            OperationKind::Generate,
+                            [declared.clone(), high_only.clone()].into(),
+                        ),
+                        (OperationKind::CountTokens, [declared.clone()].into()),
+                    ]),
+                    None,
+                ))
+                .with_account_metadata(BTreeMap::from([
                     (
                         declared.clone(),
                         AccountModelMetadata {
@@ -2100,12 +2112,36 @@ fn reasoning_groups_resolve_before_account_and_group_model_policies() {
     assert!(target.account_scope().allows(&declared));
     assert!(!target.account_scope().allows(&other));
     assert!(!target.account_scope().allows(&high_only));
-    let only_high_scope = all.restricted_to_accounts(&BTreeSet::from([high_only]));
+    let only_high_scope = Arc::new(all.restricted_to_accounts(&BTreeSet::from([high_only])));
+    let high_model = UpstreamModelId::new("family-high").unwrap();
+    for (count, supported) in [(false, true), (true, false)] {
+        let request = operation("", count);
+        let listed = snapshot.public_models_for_operation(&only_high_scope, &request);
+        for name in ["family", "family-high", "alias"] {
+            assert_eq!(
+                listed.contains(&PublicModelId::new(name).unwrap()),
+                supported,
+                "{name} {count}"
+            );
+        }
+        assert_eq!(
+            snapshot
+                .plan_provider_endpoint(
+                    &provider,
+                    Some(&high_model),
+                    &request,
+                    only_high_scope.clone(),
+                    &Default::default()
+                )
+                .is_ok(),
+            supported
+        );
+    }
     assert!(matches!(
         snapshot.plan(
             &base,
             &native_search,
-            Arc::new(only_high_scope.clone()),
+            only_high_scope.clone(),
             &RoutingContext::default()
         ),
         Err(RoutingError::WebSearchUnavailable)
@@ -2518,7 +2554,15 @@ fn native_search_helper_routes_only_to_each_authorized_accounts_own_target() {
                 ProviderModel::new(
                     provider.clone(),
                     UpstreamModelId::new("search-helper").unwrap(),
-                    caps().with_generation_protocol(same_name_protocol),
+                    ModelCapabilities::from_operation_accounts(
+                        [(
+                            OperationKind::Generate,
+                            [ProviderAccountId::new("acct_first").unwrap()].into(),
+                        )]
+                        .into(),
+                        None,
+                    )
+                    .with_generation_protocol(same_name_protocol),
                 ),
             ],
             vec![],
@@ -2560,6 +2604,14 @@ fn native_search_helper_routes_only_to_each_authorized_accounts_own_target() {
         route("openai", BTreeMap::new(), scope.clone()),
         Err(RoutingError::WebSearchUnavailable)
     ));
+    let second_only = Arc::new(
+        scope.restricted_to_accounts(&[ProviderAccountId::new("acct_second").unwrap()].into()),
+    );
+    let next = route("genai", targets.clone(), second_only).unwrap();
+    assert_eq!(
+        next.candidates()[0].upstream_model().unwrap().as_str(),
+        "search-b"
+    );
     assert!(matches!(
         route("genai", targets, scope),
         Err(RoutingError::GroupModelDenied)

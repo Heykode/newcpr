@@ -101,6 +101,7 @@ mod system;
 mod wire;
 
 pub(super) struct AdminTestFixture {
+    pub schedules: Arc<accounts::schedules::MemorySchedules>,
     pub client_key: Arc<Mutex<Option<ClientKeyRecord>>>,
     pub provider_quota: Arc<Mutex<Option<ProviderQuota>>>,
     pub provider_quota_gate: Arc<Mutex<Option<Arc<ProviderQuotaGate>>>>,
@@ -187,6 +188,7 @@ impl AdminTestFixture {
             dashboard_observation: Arc::clone(&dashboard_observation),
             dashboard_summary_range: Arc::clone(&dashboard_summary_range),
         });
+        let schedules = Arc::new(accounts::schedules::MemorySchedules::default());
         let stores = AdminStorePorts::new(
             AdminAccountStorePorts::new(
                 unused.clone(),
@@ -200,6 +202,7 @@ impl AdminTestFixture {
             settings.clone(),
             gateway_admin::ports::backup::BackupStorePorts::disabled(),
         );
+        let stores = stores.with_schedules(schedules.clone());
         let stores = match egress {
             Some(egress) => stores.with_egress(egress),
             None => stores,
@@ -248,6 +251,7 @@ impl AdminTestFixture {
         .await
         .expect("initialize test admin services");
         Self {
+            schedules,
             client_key,
             provider_quota,
             provider_quota_gate,
@@ -524,7 +528,10 @@ impl SettingsStore for MemorySettingsStore {
                 request_profiles.remove(provider);
             }
         }
+        let mut provider_settings = settings.provider_settings.clone();
+        provider_settings.extend(command.provider_settings.clone());
         let updated = RuntimeSettings {
+            provider_settings,
             prompt_rewrite_rules: command
                 .prompt_rewrite_rules
                 .unwrap_or_else(|| settings.prompt_rewrite_rules.clone()),
@@ -1280,10 +1287,19 @@ impl AccountStore for UnusedStore {
         Err(unavailable("credential"))
     }
 
+    async fn credential_export_scopes(
+        &self,
+        _: &[ProviderAccountId],
+    ) -> AdminStoreResult<
+        BTreeMap<String, gateway_admin::model::provider_credentials::CredentialExportScope>,
+    > {
+        Err(unavailable("credential export"))
+    }
+
     async fn load_credentials_for_export(
         &self,
         _: &ProviderKind,
-        _: &[ProviderAccountId],
+        _: &[(ProviderAccountId, String)],
     ) -> AdminStoreResult<Vec<ProviderExportCredentialInput>> {
         Err(unavailable("credential export"))
     }
@@ -1902,6 +1918,7 @@ fn test_runtime_settings() -> RuntimeSettings {
         ),
     ]);
     RuntimeSettings {
+        provider_settings: Default::default(),
         prompt_rewrite_rules: Vec::new(),
         request_profiles: Default::default(),
         codex_privacy_policy: Default::default(),
@@ -2002,7 +2019,7 @@ impl gateway_admin::ports::pricing::PricingSource for OfflinePricing {
     async fn fetch(
         &self,
         _scope: &gateway_admin::ports::pricing::PricingSourceScope,
-    ) -> Result<gateway_admin::model::pricing::PricingSyncPreview, gateway_admin::model::AdminError>
+    ) -> Result<gateway_admin::ports::pricing::ExternalPrices, gateway_admin::model::AdminError>
     {
         Err(gateway_admin::model::AdminError::invalid(
             "offline pricing source",

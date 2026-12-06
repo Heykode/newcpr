@@ -165,6 +165,7 @@ impl CodexCredentialSelector {
         account: &ProviderAccountId,
         pinned: bool,
         image_primary: Option<&ProviderAccountId>,
+        binding_off_shift: bool,
         queue_rejection: Option<gateway_core::concurrency::QueueRejection>,
         assignment_cursor: Option<u64>,
     ) -> Result<Option<ProviderSessionAffinityBinding>, CredentialSelectionError> {
@@ -189,6 +190,7 @@ impl CodexCredentialSelector {
         let policy = request.attempt.account_selection_policy();
         let mut binding_account = image_primary.unwrap_or(account);
         if policy.account_affinity() == AccountAffinity::Preferred
+            && !binding_off_shift
             && let Some(primary) = expected
             && (primary.account_id() == account
                 || pinned

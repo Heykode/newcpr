@@ -20,6 +20,7 @@ use gateway_admin::model::settings::RequestTuningOverrides;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
+    pub provider_settings: gateway_admin::model::settings::ProviderSettings,
     pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub request_profiles: gateway_admin::model::settings::ProviderRequestProfiles,
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
@@ -109,6 +110,7 @@ impl fmt::Debug for RuntimeSettings {
 
 #[derive(Clone)]
 pub struct RuntimeSettingsUpdate {
+    pub provider_settings: gateway_admin::model::settings::ProviderSettings,
     pub prompt_rewrite_rules:
         Option<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
     pub request_profile_updates: gateway_admin::model::settings::ProviderRequestProfileUpdates,
@@ -293,7 +295,7 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
 
 pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResult<RuntimeSettings> {
     let row = sqlx::query_as::<_, RuntimeSettingsRow>(
-            "select coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles_json, prompt_rewrite_rules_json, codex_privacy_policy_json, settings_revision, config_revision, admin_api_key, turn_state_injection_enabled, excel_default_models, turn_state_models, turn_state_probe_proxy_id, responses_max_decompressed_body_bytes, refresh_margin_seconds,
+            "select provider_settings_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles_json, prompt_rewrite_rules_json, codex_privacy_policy_json, settings_revision, config_revision, admin_api_key, turn_state_injection_enabled, excel_default_models, turn_state_models, turn_state_probe_proxy_id, responses_max_decompressed_body_bytes, refresh_margin_seconds,
                     refresh_concurrency, max_concurrent_per_account, request_interval_ms,
                     rotation_strategy, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                     audit_retention_days, min_codex_desktop_version,
@@ -313,6 +315,28 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
 }
 
 impl ProviderRuntimePolicyPort for PgRuntimeSettingsRepository {
+    fn load_provider_settings<'a>(
+        &'a self,
+        provider: &'a gateway_core::routing::ProviderKind,
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Option<gateway_core::account::OpaqueProviderData>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            let settings = sqlx::query_scalar::<
+                _,
+                Option<sqlx::types::Json<serde_json::Map<String, serde_json::Value>>>,
+            >(
+                "select provider_settings_json -> $1::text from runtime_settings where id = 1",
+            )
+            .bind(provider.as_str())
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|source| provider_unavailable("load provider settings").with_source(source))?;
+            Ok(settings.map(|value| gateway_core::account::OpaqueProviderData::new(value.0)))
+        })
+    }
+
     fn load_openai_request_settings(
         &self,
     ) -> futures::future::BoxFuture<
@@ -437,7 +461,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
 ) -> StoreResult<RuntimeSettings> {
     let row = sqlx::query_as::<_, RuntimeSettingsRow>(
-        "select coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles_json, prompt_rewrite_rules_json, codex_privacy_policy_json, settings_revision, config_revision, admin_api_key, turn_state_injection_enabled, excel_default_models, turn_state_models, turn_state_probe_proxy_id, responses_max_decompressed_body_bytes, refresh_margin_seconds,
+        "select provider_settings_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles_json, prompt_rewrite_rules_json, codex_privacy_policy_json, settings_revision, config_revision, admin_api_key, turn_state_injection_enabled, excel_default_models, turn_state_models, turn_state_probe_proxy_id, responses_max_decompressed_body_bytes, refresh_margin_seconds,
                 refresh_concurrency, max_concurrent_per_account, request_interval_ms,
                 rotation_strategy, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                 audit_retention_days, min_codex_desktop_version,
@@ -530,6 +554,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                  openai_runtime_settings_imported = true,
                  codex_privacy_policy_json = coalesce($31, codex_privacy_policy_json),
                  prompt_rewrite_rules_json = coalesce($32, prompt_rewrite_rules_json),
+                 provider_settings_json = provider_settings_json || $33::jsonb,
                  updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -569,6 +594,8 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(sqlx::types::Json(&update.openai_websocket_pool))
     .bind(update.codex_privacy_policy.as_ref().map(sqlx::types::Json))
     .bind(update.prompt_rewrite_rules.as_ref().map(sqlx::types::Json))
+    .bind(sqlx::types::Json(update.provider_settings.iter()
+        .map(|(kind, value)| (kind.as_str(), value.expose_to_provider())).collect::<BTreeMap<_, _>>()))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| postgres_unavailable("update runtime settings in transaction").with_source(error))?
@@ -641,6 +668,8 @@ pub(crate) async fn update_admin_api_key_in_transaction(
 
 #[derive(sqlx::FromRow)]
 struct RuntimeSettingsRow {
+    provider_settings_json:
+        sqlx::types::Json<BTreeMap<String, serde_json::Map<String, serde_json::Value>>>,
     prompt_rewrite_rules_json:
         sqlx::types::Json<Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>>,
     request_profiles_json:
@@ -685,6 +714,20 @@ struct RuntimeSettingsRow {
 
 fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSettings> {
     Ok(RuntimeSettings {
+        provider_settings: row
+            .provider_settings_json
+            .0
+            .into_iter()
+            .map(|(kind, value)| {
+                let kind = gateway_core::routing::ProviderKind::new(kind).map_err(|_| {
+                    StoreError::InvalidData {
+                        entity: "provider settings",
+                        message: "invalid provider identifier".to_owned(),
+                    }
+                })?;
+                Ok((kind, gateway_core::account::OpaqueProviderData::new(value)))
+            })
+            .collect::<StoreResult<_>>()?,
         prompt_rewrite_rules: row.prompt_rewrite_rules_json.0,
         request_profiles: super::client_keys::decode_request_profiles(row.request_profiles_json.0)?,
         codex_privacy_policy: row.codex_privacy_policy_json.0,

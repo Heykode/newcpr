@@ -78,6 +78,7 @@ pub(super) fn account_view(
     timezone: DeploymentTimeZone,
 ) -> AccountView {
     let AccountDirectoryItem {
+        schedule_duty,
         model_cooldowns,
         platform_icon,
         capabilities,
@@ -125,6 +126,7 @@ pub(super) fn account_view(
         })
         .collect();
     AccountView {
+        schedule_duty,
         platform_icon,
         capabilities: AccountCapabilitiesView::for_account(capabilities, &account),
         quota_settings: account.quota_settings,

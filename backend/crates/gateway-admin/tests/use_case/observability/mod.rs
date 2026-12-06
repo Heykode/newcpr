@@ -1098,6 +1098,7 @@ struct FixtureSettingsStore;
 impl SettingsStore for FixtureSettingsStore {
     async fn load_runtime_settings(&self) -> AdminStoreResult<RuntimeSettings> {
         Ok(RuntimeSettings {
+            provider_settings: Default::default(),
             prompt_rewrite_rules: Vec::new(),
             request_profiles: Default::default(),
             openai_request_settings: Default::default(),

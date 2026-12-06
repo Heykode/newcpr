@@ -148,6 +148,7 @@ async fn oauth_reauthorization_rebinds_device_preserves_local_settings_and_rolls
             AuthorizationOwnerBinding::from_context(&context),
         ),
         credential: AuthorizationCredentialCommit::Reauthorize(PreparedCredentialRotationFacts {
+            preserve_catalog_etag: None,
             preserve_credential_state: false,
             preserve_access_token_expiry: Default::default(),
 
@@ -1065,6 +1066,7 @@ async fn shared_admin_store_applies_device_registry_to_create_delete_and_import(
         request_id: "device_admin_shared".to_owned(),
     };
     let prepare = |id: &str, device: &str, token: &str| PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         model_access: Default::default(),
         outbound_proxy: None,
         account_id: ProviderAccountId::new(id).expect("account ID"),

@@ -61,8 +61,10 @@ export function useSettingsForm() {
   const error = shallowRef('')
   const configRevision = shallowRef(0)
   const mappings = ref<Array<{ requestedModel: string, upstreamModel: string }>>([])
+  const savedAntigravityRefresh = shallowRef(true)
   const savedProfiles = shallowRef<ProviderRequestProfiles>({})
   const form = reactive({
+    antigravityBackgroundRefresh: true,
     promptRewriteRules: [] as PromptRewriteRule[],
     codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] } as CodexPrivacyPolicy,
     providerRequestProfiles: {} as ProviderRequestProfiles,
@@ -144,6 +146,8 @@ export function useSettingsForm() {
   function applySettings(data: Awaited<ReturnType<typeof getSettings>>) {
     form.promptRewriteRules = cloneDeep(data.promptRewriteRules ?? [])
     configRevision.value = data.configRevision
+    form.antigravityBackgroundRefresh = data.providerSettings?.antigravity?.backgroundRefresh !== false
+    savedAntigravityRefresh.value = form.antigravityBackgroundRefresh
     form.codexPrivacyPolicy = cloneDeep(data.codexPrivacyPolicy ?? { enabled: false, onError: 'skip_rule', rules: [] })
     form.providerRequestProfiles = cloneDeep(data.providerRequestProfiles ?? {})
     savedProfiles.value = cloneDeep(form.providerRequestProfiles)
@@ -358,6 +362,7 @@ export function useSettingsForm() {
     await saveAction.run(async () => {
       const result = await updateSettings({
         configRevision: configRevision.value,
+        providerSettings: form.antigravityBackgroundRefresh === savedAntigravityRefresh.value ? {} : { antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh } },
         promptRewriteRules: cloneDeep(form.promptRewriteRules),
         codexPrivacyPolicy: cloneDeep(form.codexPrivacyPolicy),
         providerRequestProfiles: requestProfileChanges(savedProfiles.value, form.providerRequestProfiles),

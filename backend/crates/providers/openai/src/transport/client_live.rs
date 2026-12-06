@@ -18,7 +18,7 @@ use super::{
     },
     diagnostics::{CodexUpstreamDiagnostics, CodexUpstreamSendPhase},
     endpoints::endpoint_url,
-    headers::{insert_optional_header, is_managed_model_header},
+    headers::is_managed_model_header,
     response_meta,
     websocket::CodexWebSocketConnection,
 };
@@ -32,11 +32,6 @@ impl CodexBackendClient {
     ) -> CodexClientResult<HeaderMap> {
         let profile = self.profile.snapshot();
         let mut headers = self.model_request_headers(&profile, context)?;
-        insert_optional_header(
-            &mut headers,
-            "x-codex-installation-id",
-            context.installation_id,
-        )?;
         for header in extra_protocol_headers {
             let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())?;
             if is_managed_model_header(&name, self.fedramp_routing)
@@ -369,7 +364,7 @@ mod tests {
         assert_eq!(headers["authorization"], "Bearer current-token");
         assert_eq!(headers["chatgpt-account-id"], "current-account");
         assert_eq!(headers["user-agent"], frozen.user_agent());
-        assert_eq!(headers["x-codex-installation-id"], "fixed-device");
+        assert!(!headers.contains_key("x-codex-installation-id"));
         assert_eq!(headers["x-client-turn-id"], "turn_test");
         assert_eq!(headers["x-session-id"], "voice-business");
         assert_eq!(headers["voice-session-id"], "voice-ref");

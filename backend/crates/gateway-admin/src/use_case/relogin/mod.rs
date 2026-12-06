@@ -650,7 +650,9 @@ impl DefaultReloginService {
                 .rotate_existing(entry, current.clone(), document, context, switch_workspace)
                 .await?;
             self.provider
-                .account_facts_changed(std::slice::from_ref(&result.account_id))
+                .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+                    std::slice::from_ref(&result.account_id),
+                ))
                 .await;
             publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
             let updated = self

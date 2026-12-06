@@ -1,3 +1,4 @@
+mod duty;
 mod location;
 mod model_access;
 mod proxy;
@@ -72,6 +73,7 @@ fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandida
     AccountCandidate {
         account: account(id),
         signals: AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight,
             recent_requests: 0,
             last_started_at: None,
@@ -124,6 +126,7 @@ fn account_scheduling_should_default_and_resolve_concurrency_override() {
 
 fn context(strategy: RotationStrategy) -> AccountSelectionContext {
     AccountSelectionContext {
+        bound_session_account: None,
         waiting_counts: Default::default(),
         policy: AccountSelectionPolicy::new(
             strategy,
@@ -157,6 +160,7 @@ fn passed_overdraft_only_overrides_quota_exhaustion_when_request_allows_it() {
     let mut candidates = vec![AccountCandidate {
         account: exhausted,
         signals: AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
@@ -406,6 +410,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             None,
         ),
         signals: AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
@@ -426,6 +431,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             None,
         ),
         signals: AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
@@ -820,6 +826,7 @@ fn provider_quota_overlay_should_preserve_store_concurrency_facts() {
     let reset_at = SystemTime::now() + Duration::from_secs(60);
     let last_started_at = SystemTime::now();
     let signals = AccountRuntimeSignals {
+        daily_used_percent: None,
         in_flight: 2,
         recent_requests: 0,
         last_started_at: Some(last_started_at),
@@ -1275,3 +1282,38 @@ mod fast_mode;
 mod smart_scheduling;
 
 mod error_protection;
+
+#[test]
+fn quota_deadline_releases_status_and_selection_at_the_same_instant() {
+    let mut selection = context(RotationStrategy::Smart);
+    let deadline = selection.now;
+    let state = QuotaState::exhausted(
+        QuotaEvidence::UsageLimitReached,
+        deadline - Duration::from_secs(300),
+        None,
+    )
+    .with_exhaustion_deadline(Some(deadline));
+    let mut account = candidate("acct_window", 0, Some(100));
+    account.account =
+        account
+            .account
+            .with_account_facts(true, CredentialState::Ready, state, None, None);
+    let candidates = [account];
+    for (time, status) in [
+        (
+            deadline - Duration::from_nanos(1),
+            AccountStatus::QuotaExhausted,
+        ),
+        (deadline, AccountStatus::Normal),
+    ] {
+        selection.now = time;
+        assert_eq!(
+            candidates[0].account.status_projection(time, None).status,
+            status
+        );
+        assert_eq!(
+            AccountSelector.select(&candidates, &selection).is_some(),
+            status == AccountStatus::Normal
+        );
+    }
+}

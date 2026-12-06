@@ -49,6 +49,7 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
         session_id: Some("session-fingerprint"),
         thread_id: Some("thread-fingerprint"),
         client_request_id: Some("request-fingerprint"),
+        installation_id: Some("3b11bc82-c666-417d-b9ff-2a34fd040385"),
         ..request_context("req_wire_fingerprint", Some("account-fingerprint"))
     };
     let (opening, frames) = capture_response_create(&request, context, true).await;
@@ -62,6 +63,9 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
     );
     // The real encoder supplies the conversation anchor from prompt_cache_key;
     // the selected thread owns the emitted conversation header.
+    // Keep the native conversation_id/session_id aliases. With those additional
+    // entries, HeaderMap emits a different order than the upstream-only fixture,
+    // even though business header insertion follows the same official order.
     assert_eq!(
         read_header_names(&opening),
         vec![
@@ -84,6 +88,7 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             "x-codex-turn-metadata",
             "x-codex-routing-hint",
             "openai-beta",
+            "x-codex-installation-id",
             "originator",
             "sec-websocket-extensions",
         ]

@@ -1717,6 +1717,7 @@ dependencies = [
  "gateway-admin",
  "gateway-core",
  "gateway-egress",
+ "gateway-protocol",
  "hex",
  "lettre",
  "reqwest",

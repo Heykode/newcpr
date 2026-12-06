@@ -327,17 +327,6 @@ impl CompleteAccountAuthorizationRequest {
         {
             return Err(WireValidationError::new("turnStateInjectionEnabled"));
         }
-        match provider {
-            AccountProvider::OpenAi | AccountProvider::Antigravity => {
-                if !URL_SAFE_NO_PAD
-                    .decode(&self.flow_id)
-                    .is_ok_and(|decoded| decoded.len() == 32)
-                {
-                    return Err(WireValidationError::new("flowId"));
-                }
-            }
-            AccountProvider::Xai => require_wire_id(&self.flow_id, "flowId")?,
-        }
         require_text(&self.callback_url, MAX_CALLBACK_URL_BYTES, "callbackUrl")
     }
 

@@ -617,6 +617,7 @@ pub(crate) fn scope_request_to_account(
     installation_id: &str,
     account_scope: RequestAccountScope,
 ) {
+    let guardian = request.oauth_guardian_role();
     if account_scope == RequestAccountScope::Different {
         clear_turn_state(request);
         // 明确换号时同步清理各 wire 副本，避免把原账号的追踪与合规上下文带给新账号
@@ -705,10 +706,15 @@ pub(crate) fn scope_request_to_account(
                 }
                 metadata.remove("parent_response_id");
             }
-            metadata.insert(
-                "x-codex-installation-id".to_owned(),
-                Value::String(installation_id.to_owned()),
-            );
+            if !guardian
+                .is_some_and(gateway_protocol::openai::CodexGuardianRole::uses_sampler_transport)
+                || metadata.contains_key("x-codex-installation-id")
+            {
+                metadata.insert(
+                    "x-codex-installation-id".to_owned(),
+                    Value::String(installation_id.to_owned()),
+                );
+            }
             replace_existing_metadata_field(
                 &mut metadata,
                 "installation_id",

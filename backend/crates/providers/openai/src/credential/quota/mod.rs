@@ -1678,9 +1678,9 @@ impl CodexCredentialQuotaService {
             let outcome = self
                 .store
                 .compare_and_swap_quota(QuotaObservation {
-                    quota_pause: has_quota_facts.then(|| {
-                        snapshot.pause_decision(account.quota_settings(), Some(merge_base))
-                    }),
+                    merge_base: Some(merge_base),
+                    quota_pause: has_quota_facts
+                        .then(|| snapshot.pause_decision(account.quota_settings())),
                     plan_type,
                     account_id: account.id().clone(),
                     expected_revision: account.revision(),
@@ -1990,9 +1990,8 @@ impl CodexCredentialQuotaService {
             if self
                 .store
                 .compare_and_swap_quota(QuotaObservation {
-                    quota_pause: Some(
-                        snapshot.pause_decision(account.quota_settings(), merge_base),
-                    ),
+                    merge_base,
+                    quota_pause: Some(snapshot.pause_decision(account.quota_settings())),
                     plan_type: observed_account_plan(account.plan_type(), snapshot.plan_type()),
                     account_id: account.id().clone(),
                     expected_revision: account.revision(),

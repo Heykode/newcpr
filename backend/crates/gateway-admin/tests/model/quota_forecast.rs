@@ -59,6 +59,7 @@ pub(super) fn window(key: &str, days: u64) -> ProviderQuotaWindow {
 
 pub(super) fn quota(windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
     ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,

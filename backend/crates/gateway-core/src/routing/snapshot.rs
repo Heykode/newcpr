@@ -8,7 +8,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 
 use crate::account::{AccountSelectionPolicy, ProviderAccountId, RotationStrategy};
-use crate::operation::Operation;
+use crate::operation::{Operation, OperationKind};
 use crate::policy::{
     ClientApiKeyId, ClientPolicy, CodexClientMinVersions, CodexClientVersion,
     PlaintextClientApiKey, RateLimits,
@@ -420,6 +420,7 @@ impl SnapshotAccountGroupMemberFacts {
 /// 一次一致性读取产生的全部 RuntimeSnapshot 持久事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotFacts {
+    schedules: crate::account::duty::AccountSchedules,
     config_revision: ConfigRevision,
     observed_current_revision: ConfigRevision,
     settings: SnapshotSettingsFacts,
@@ -443,6 +444,7 @@ impl SnapshotFacts {
         Self {
             config_revision,
             observed_current_revision,
+            schedules: Default::default(),
             settings,
             client_policies,
             account_groups,
@@ -454,6 +456,12 @@ impl SnapshotFacts {
     #[must_use]
     pub const fn config_revision(&self) -> ConfigRevision {
         self.config_revision
+    }
+
+    #[must_use]
+    pub fn with_schedules(mut self, schedules: crate::account::duty::AccountSchedules) -> Self {
+        self.schedules = schedules;
+        self
     }
 
     #[must_use]
@@ -741,6 +749,7 @@ async fn compile_runtime_snapshot(
     }
     let account_directory = Arc::new(
         RuntimeAccountDirectory::new(accounts)
+            .with_schedules(facts.schedules)
             .with_group_model_access(
                 groups
                     .iter()
@@ -1317,6 +1326,21 @@ impl RuntimeSnapshot {
     }
 
     #[must_use]
+    pub fn account_schedule_duty(
+        &self,
+        id: &ProviderAccountId,
+        now: std::time::SystemTime,
+        daily_used_percent: Option<u8>,
+    ) -> Option<crate::account::duty::ScheduleDuty> {
+        self.account_directory.schedules.duty(
+            id,
+            self.account_directory.account(id)?,
+            now,
+            daily_used_percent,
+        )
+    }
+
+    #[must_use]
     pub fn all_account_scope(&self) -> Arc<FrozenAccountScope> {
         Arc::new(FrozenAccountScope::new(
             Arc::clone(&self.account_directory),
@@ -1426,45 +1450,47 @@ impl RuntimeSnapshot {
         scope: &Arc<FrozenAccountScope>,
         operation: &Operation,
     ) -> Vec<PublicModelId> {
+        let requirements = operation.capability_requirements();
         self.public_models_for_scope(scope)
             .into_iter()
             .filter(|model| {
-                self.plan(
-                    model,
-                    operation,
-                    Arc::clone(scope),
-                    &RoutingContext::default(),
-                )
-                .is_ok()
-                    || scope.provider_kinds().iter().any(|provider| {
-                        self.contains_public_model_for_provider(model, provider)
-                            && self
-                                .model_group(provider, &self.mapped_model(model.as_str()))
-                                .is_some_and(|group| {
-                                    group
-                                        .match_operation(
-                                            operation,
-                                            &operation.capability_requirements(),
-                                        )
-                                        .is_some()
-                                        && group.reasoning_variants.values().any(|variant| {
-                                            self.variant_allowed(provider, variant, scope)
-                                                && self
-                                                    .provider_models
-                                                    .get(provider)
-                                                    .and_then(|models| models.get(&variant.model))
-                                                    .is_some_and(|target| {
-                                                        target
-                                                            .match_operation(
-                                                                operation,
-                                                                &operation
-                                                                    .capability_requirements(),
-                                                            )
-                                                            .is_some()
-                                                    })
-                                        })
-                                })
+                if self
+                    .plan(
+                        model,
+                        operation,
+                        Arc::clone(scope),
+                        &RoutingContext::default(),
+                    )
+                    .is_ok()
+                {
+                    return true;
+                }
+                // 目录查询没有指定档位，只需一个获准的成员账号支持该操作
+                let target = self.mapped_model(model.as_str());
+                scope.provider_kinds().iter().any(|provider| {
+                    let Some(group) = self.model_group(provider, &target) else {
+                        return false;
+                    };
+                    if !self.contains_public_model_for_provider(model, provider)
+                        || group.match_operation(operation, &requirements).is_none()
+                    {
+                        return false;
+                    }
+                    group.reasoning_variants.values().any(|variant| {
+                        let Some(member) = self
+                            .provider_models
+                            .get(provider)
+                            .and_then(|models| models.get(&variant.model))
+                        else {
+                            return false;
+                        };
+                        let accounts = member.operation_accounts(operation.kind());
+                        member.match_operation(operation, &requirements).is_some()
+                            && Self::variant_accounts(provider, variant, scope).any(|account| {
+                                accounts.is_none_or(|allowed| allowed.contains(account))
+                            })
                     })
+                })
             })
             .collect()
     }
@@ -1639,7 +1665,14 @@ impl RuntimeSnapshot {
                 self.provider_models
                     .get(provider)
                     .and_then(|models| models.get(target.as_str()))
-                    .is_some_and(|model| model.supports_generation_protocol(protocol))
+                    .is_some_and(|model| {
+                        model.supports_generation_protocol(protocol)
+                            && model
+                                .operation_accounts(OperationKind::Generate)
+                                .is_none_or(|accounts| {
+                                    accounts.iter().any(|id| scope.allows_model(id, &target))
+                                })
+                    })
             });
         }
         profiles.retain_mut(|profile| {
@@ -2041,6 +2074,16 @@ impl RuntimeSnapshot {
                 if direct_model.is_some() && capabilities.is_none() {
                     continue;
                 }
+                if enforce_account_model_policy
+                    && let Some(accounts) =
+                        capabilities.and_then(|model| model.operation_accounts(operation.kind()))
+                {
+                    let narrowed = candidate_scope.restricted_to_accounts(accounts);
+                    if !narrowed.allows_provider_model(provider, upstream_model.as_str()) {
+                        continue;
+                    }
+                    candidate_scope = Arc::new(narrowed);
+                }
                 let emulated_features = match capabilities {
                     Some(capabilities) => {
                         let Some(emulated) = capabilities.match_operation(operation, &requirements)
@@ -2231,10 +2274,13 @@ impl RuntimeSnapshot {
                 continue;
             };
             // 当前范围已有原生型号时仍走普通路由，其他协议的同名模型不能接管 GenAI
-            if models
-                .get(requested_model)
-                .is_some_and(|model| model.generation_protocol == Some(protocol))
-            {
+            if models.get(requested_model).is_some_and(|model| {
+                model.generation_protocol == Some(protocol)
+                    && model.operations.contains_key(&OperationKind::Generate)
+                    && model
+                        .operation_accounts(OperationKind::Generate)
+                        .is_none_or(|accounts| accounts.iter().any(|account| scope.allows(account)))
+            }) {
                 return None;
             }
             let Some(targets) = models.values().find_map(|model| {
@@ -2321,8 +2367,9 @@ impl RuntimeSnapshot {
 
     /// 为 Provider 自有、且不属于文本模型目录的端点冻结请求计划。
     ///
-    /// 端点 adapter 已经确定 Provider，因此这里只执行账号范围、circuit 和注册
-    /// 状态检查；不会读取业务正文、构造模型或查询 Provider 文本模型目录。
+    /// 端点 adapter 已经确定 Provider
+    /// 非模型 HTTP 端点不读取文本模型目录；Token
+    /// 计数端点仍必须匹配冻结账号范围及该模型声明的计数能力
     pub fn plan_provider_endpoint(
         &self,
         provider: &ProviderKind,
@@ -2331,10 +2378,7 @@ impl RuntimeSnapshot {
         account_scope: Arc<FrozenAccountScope>,
         context: &RoutingContext,
     ) -> Result<RoutingPlan, RoutingError> {
-        if account_scope.groups_deny_model(upstream_model.map(UpstreamModelId::as_str)) {
-            return Err(RoutingError::GroupModelDenied);
-        }
-        let allowed = !account_scope.provider_kinds().is_empty()
+        let available = !account_scope.provider_kinds().is_empty()
             && account_scope.provider_kinds().contains(provider)
             && self.providers.contains(provider)
             && context
@@ -2342,9 +2386,52 @@ impl RuntimeSnapshot {
                 .as_ref()
                 .is_none_or(|required| required == provider)
             && !context.blocked_providers.contains(provider);
-        if !allowed {
+        if available
+            && upstream_model
+                .is_some_and(|model| account_scope.groups_deny_model(Some(model.as_str())))
+        {
+            return Err(RoutingError::GroupModelDenied);
+        }
+        if !available
+            || upstream_model
+                .is_some_and(|model| !account_scope.allows_provider_model(provider, model.as_str()))
+        {
             return Err(RoutingError::NoCapableProviderEndpoint {
                 provider: provider.as_str().to_owned(),
+            });
+        }
+        // CountTokens 必须绑定目标模型；其余端点可选携带上游模型——Provider 原生
+        // 端点（如 live 语音）借此让账号模型权限参与路由检查。
+        let model_binding_valid = if matches!(operation.kind(), OperationKind::CountTokens) {
+            upstream_model.is_some()
+        } else {
+            true
+        };
+        let mut candidate_scope = Arc::clone(&account_scope);
+        let model_capable = upstream_model.is_none_or(|model| {
+            let Some(capabilities) = self
+                .provider_models
+                .get(provider)
+                .and_then(|models| models.get(model))
+            else {
+                return !self.exhaustive_provider_catalogs.contains(provider);
+            };
+            if capabilities
+                .match_operation(operation, &operation.capability_requirements())
+                .is_none()
+            {
+                return false;
+            }
+            if let Some(accounts) = capabilities.operation_accounts(operation.kind()) {
+                candidate_scope = Arc::new(account_scope.restricted_to_accounts(accounts));
+                return candidate_scope.allows_provider_model(provider, model.as_str());
+            }
+            true
+        });
+        if !model_binding_valid || !model_capable {
+            return Err(RoutingError::UnsupportedProviderEndpoint {
+                provider: provider.as_str().to_owned(),
+                operation: operation.kind().as_str(),
             });
         }
         let candidate = ProviderCandidate {
@@ -2354,7 +2441,7 @@ impl RuntimeSnapshot {
             model_presentation: None,
             upstream_model: upstream_model.cloned(),
             emulated_features: BTreeSet::new(),
-            account_scope: Arc::clone(&account_scope),
+            account_scope: candidate_scope,
         };
         Ok(RoutingPlan {
             pricing: Arc::clone(&self.pricing),

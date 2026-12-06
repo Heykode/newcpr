@@ -448,6 +448,12 @@ impl CodexCredentialSelector {
             universe,
             invalid_credentials: BTreeSet::new(),
             context: AccountSelectionContext {
+                bound_session_account: continuation.clone().or_else(|| {
+                    observed_affinity_binding
+                        .as_ref()
+                        .filter(|_| !request.is_cache_preference())
+                        .map(|b| b.account_id().clone())
+                }),
                 waiting_counts: Default::default(),
                 policy: request.attempt.account_selection_policy(),
                 now: SystemTime::now(),
@@ -598,6 +604,23 @@ impl CodexCredentialSelector {
                     .then(|| state.affinity.preferred_account().cloned())
                     .flatten()
             });
+            state.context.bound_session_account = continuation.clone().or_else(|| {
+                state
+                    .observed_affinity_binding
+                    .as_ref()
+                    .filter(|_| !request.is_cache_preference())
+                    .map(|binding| binding.account_id().clone())
+            });
+            state.context.prefer_retained_shift_owner(&candidates);
+            if !request.attempt.is_quality_check()
+                && continuation.as_ref().is_some_and(|owner| {
+                    candidates.iter().any(|candidate| {
+                        candidate.account.id() == owner && !state.context.allows_shift(candidate)
+                    })
+                })
+            {
+                return Err(CredentialSelectionError::ContinuationOwnerChanged);
+            }
             state.assignment_cursor = control
                 .run(self.assignment_cursor(
                     request,
@@ -767,6 +790,7 @@ impl CodexCredentialSelector {
             loop {
                 let mut context = state.context.clone();
                 context.now = SystemTime::now();
+                context.prefer_retained_shift_owner(&candidates);
                 let limits = self.wait_limits()?;
                 if request.attempt.is_quality_check()
                     && let Some((id, delay)) = candidates.iter().find_map(|candidate| {
@@ -1826,6 +1850,16 @@ impl CodexCredentialSelector {
                 id,
                 state.pinned.is_some(),
                 state.image_primary.as_ref(),
+                !request.attempt.is_quality_check()
+                    && state
+                        .observed_affinity_binding
+                        .as_ref()
+                        .is_some_and(|binding| {
+                            current.iter().any(|candidate| {
+                                candidate.account.id() == binding.account_id()
+                                    && !acquired_context.allows_shift(candidate)
+                            })
+                        }),
                 request
                     .probes_after_queue_timeout()
                     .then_some(gateway_core::concurrency::QueueRejection::Timeout),

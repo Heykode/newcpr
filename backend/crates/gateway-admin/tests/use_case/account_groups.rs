@@ -382,6 +382,7 @@ async fn monitor_reuses_persisted_reference_after_peer_deletion_without_ratio_ta
     store.set_accounts(vec![account_record("openai"), donor]);
     let provider = FakeProviderAdmin::new("openai", events.clone());
     let quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -689,6 +690,7 @@ async fn monitor_updates_unused_fraction_without_relearning_from_unaligned_list_
     let events = Arc::new(Mutex::new(Vec::new()));
     let provider = FakeProviderAdmin::new("openai", events.clone());
     let mut quota = ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,

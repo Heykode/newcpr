@@ -212,6 +212,7 @@ impl SelectorFixture {
                     recent_requests: 0,
                     last_started_at: None,
                     quota_reset_at: None,
+                    daily_used_percent: None,
                     quota_reset_windows: None,
                     quota_remaining_rank: None,
                     rate_limited_until: None,
@@ -440,6 +441,7 @@ impl SelectorFixture {
         let outcome = self
             .store
             .compare_and_swap_quota(QuotaObservation {
+                merge_base: None,
                 quota_pause: Default::default(),
                 plan_type: None,
                 account_id: id.clone(),
@@ -2364,4 +2366,138 @@ async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
             .load(std::sync::atomic::Ordering::SeqCst),
         3
     );
+}
+
+#[tokio::test]
+async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_changes() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use futures::StreamExt;
+    use provider_xai::{
+        GrokInferenceRequest, GrokInferenceResponse, GrokInferenceTransport,
+        GrokInferenceTransportFuture,
+    };
+    use serde_json::json;
+    #[derive(Default)]
+    struct Transport(Mutex<Vec<GrokInferenceRequest>>);
+    impl GrokInferenceTransport for Transport {
+        fn execute(&self, request: GrokInferenceRequest) -> GrokInferenceTransportFuture<'_> {
+            self.0.lock().unwrap().push(request);
+            Box::pin(async {
+                const RESPONSE: &[u8] = concat!(
+                    "event: response.created\n",
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_affinity\",\"model\":\"grok-4.5\"}}\n\n",
+                    "event: response.completed\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_affinity\",\"model\":\"grok-4.5\",\"status\":\"completed\",\"output\":[]}}\n\n",
+                ).as_bytes();
+                Ok(GrokInferenceResponse::new(
+                    Box::pin(futures::stream::iter([Ok(bytes::Bytes::from_static(
+                        RESPONSE,
+                    ))])),
+                    gateway_core::event::UpstreamHttpVersion::Http2,
+                    200,
+                    None,
+                ))
+            })
+        }
+    }
+    let fixture = SelectorFixture::new(&["affinity-a", "affinity-b"]).await;
+    let scope = fixture.request(BTreeSet::new()).account_scope().clone();
+    let transport = Arc::new(Transport::default());
+    let provider = provider_xai::GrokBuildProvider::new(
+        Arc::new(fixture.selector),
+        transport.clone(),
+        Arc::new(crate::support::grok_catalog_service(
+            GrokCredentialRepository::new(fixture.store.clone()),
+            Arc::new(NoDiagnosticUpstream),
+            fixture.cache,
+        )),
+        Arc::new(NoDiagnosticUpstream),
+        fixture.feedback,
+        crate::support::xai_wire_profile(),
+    )
+    .unwrap();
+    let kind = gateway_core::routing::ProviderKind::new("xai").unwrap();
+    let policy = AccountSelectionPolicy::new(
+        RotationStrategy::Smart,
+        std::num::NonZeroU32::new(2).unwrap(),
+        Duration::ZERO,
+    )
+    .with_account_affinity(gateway_core::account::AccountAffinity::Preferred);
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        policy,
+        vec![kind.clone()],
+        vec![ProviderModel::new(
+            kind,
+            UpstreamModelId::new("grok-4.5").unwrap(),
+            ModelCapabilities::new([OperationKind::Generate].into(), None),
+        )],
+        vec![],
+    )
+    .unwrap();
+    let mut primary = None;
+    for (index, deny_primary) in [false, true, false].into_iter().enumerate() {
+        *fixture.coordinator.denied.lock().unwrap() = if deny_primary {
+            [primary.clone().unwrap()].into()
+        } else {
+            BTreeSet::new()
+        };
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object("openai", json!({"model":"grok-4.5", "input":format!("turn {index}"), "prompt_cache_key":"shared-session"}).as_object().unwrap().clone()).unwrap()
+                .with_context(json!({"opaque_request_headers":[
+                    ["traceparent", STANDARD.encode(b"trace")],
+                    ["baggage", STANDARD.encode(b"account")],
+                    ["x-compactions-remaining", STANDARD.encode(b"1")]
+                ]}).as_object().unwrap().clone()),
+        ));
+        let plan = snapshot
+            .plan(
+                &PublicModelId::new("grok-4.5").unwrap(),
+                &operation,
+                scope.clone(),
+                &RoutingContext::default(),
+            )
+            .unwrap();
+        let attempt = AttemptContext::new(
+            RequestAttemptContext::new(
+                ModelRequestId::new(format!("req_affinity_{index}")).unwrap(),
+                ClientApiKeyId::new("key_affinity").unwrap(),
+            ),
+            std::num::NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(5),
+            policy,
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(scope.clone()),
+            None,
+            CancellationToken::new(),
+        );
+        let stream = provider
+            .execute(
+                ProviderRequest::new(operation, plan.candidates()[0].clone()),
+                attempt,
+            )
+            .await
+            .unwrap();
+        let selected = stream.metadata().provider_account_id();
+        assert_eq!(
+            selected == primary.get_or_insert_with(|| selected.clone()),
+            !deny_primary
+        );
+        for event in stream.collect::<Vec<_>>().await {
+            event.unwrap_or_else(|error| panic!("affinity turn {index}: {error:?}"));
+        }
+        let requests = transport.0.lock().unwrap();
+        for name in ["traceparent", "baggage"] {
+            assert_eq!(
+                requests[index].headers().iter().any(|h| h.name() == name),
+                !deny_primary
+            );
+        }
+        assert!(
+            requests[index]
+                .headers()
+                .iter()
+                .any(|h| h.name() == "x-compactions-remaining" && h.value().as_ref() == b"1")
+        );
+    }
 }

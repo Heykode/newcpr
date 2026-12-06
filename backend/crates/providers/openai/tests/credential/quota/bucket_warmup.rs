@@ -39,6 +39,7 @@ async fn setup_window(
     );
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             plan_type: None,
             account_id: account.id().clone(),
@@ -279,6 +280,7 @@ async fn pre_reset_usage_and_arbitrary_general_window_still_warm_up() {
     let observed_at = SystemTime::from(Utc.timestamp_opt(reset - 1, 0).unwrap());
     store
         .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
             quota_pause: None,
             plan_type: None,
             account_id: account.id().clone(),
@@ -360,6 +362,7 @@ async fn rounded_request_in_the_natural_reset_second_skips_warmup() {
             quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
             observed_at,
             state: QuotaState::allowed(observed_at),
+            merge_base: None,
             quota_pause: None,
             plan_type: None,
         })
@@ -566,6 +569,7 @@ async fn early_reset_after_first_usage_snapshot_warms_once_after_restart() {
             quota: OpaqueProviderData::new(usage(reset, 0).as_object().unwrap().clone()),
             observed_at,
             state: QuotaState::allowed(observed_at),
+            merge_base: None,
             quota_pause: None,
             plan_type: None,
         })
@@ -625,6 +629,7 @@ async fn early_reset_distinguishes_usage_within_the_same_second() {
                         quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
                         observed_at,
                         state: QuotaState::allowed(observed_at),
+                        merge_base: None,
                         quota_pause: None,
                         plan_type: None,
                     })

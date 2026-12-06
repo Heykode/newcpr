@@ -182,7 +182,6 @@ pub fn apply_response_headers(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexClientResult<()> {
-    headers.remove("x-codex-installation-id");
     let conversation = protocol_value(request.client_conversation_id.as_deref());
     let ids = wire_identity(request, context);
     let session = ids

@@ -54,6 +54,7 @@ fn signal(in_flight: u32) -> AccountRuntimeSignals {
         recent_requests: 0,
         last_started_at: None,
         quota_reset_at: None,
+        daily_used_percent: None,
         quota_reset_windows: None,
         quota_remaining_rank: None,
         rate_limited_until: None,
@@ -771,5 +772,90 @@ async fn projection_refresh_rediscovers_an_authorized_account_absent_from_the_ca
             store.provider_list_reads() > initial_reads,
             "invalidated projection reloads the authorized pool"
         );
+    }
+}
+
+#[tokio::test]
+async fn off_shift_session_policy_reaches_direct_and_capacity_admission() {
+    use gateway_core::account::duty::{AccountSchedules, OffShiftSession, SchedulePolicy};
+    for waiting in [false, true] {
+        for mode in [
+            AccountAffinity::Strict,
+            AccountAffinity::Preferred,
+            AccountAffinity::Relaxed,
+        ] {
+            for action in [OffShiftSession::Keep, OffShiftSession::Rebind] {
+                let store = Arc::new(MemoryAccountStore::default());
+                create_account(&store, "acct_first", "fixture-first");
+                create_account(&store, "acct_second", "fixture-second");
+                let first = ProviderAccountId::new("acct_first").unwrap();
+                let second = ProviderAccountId::new("acct_second").unwrap();
+                let provider = ProviderKind::new("openai").unwrap();
+                let affinity = Arc::new(MemorySessionAffinity::default());
+                let key = ProviderSessionAffinityKey::try_new("schedule-binding").unwrap();
+                affinity.seed_binding(&provider, "schedule-binding", first.clone());
+                let leases = Arc::new(TestLeaseCoordinator::default());
+                let selector = selector_with_affinity(&store, leases.clone(), affinity.clone())
+                    .with_account_concurrency(capacity_handle(&["acct_first", "acct_second"], 2));
+                let mut directory = contract_account_scope().directory().as_ref().clone();
+                directory = directory.with_schedules(AccountSchedules {
+                    accounts: [(first.as_str().to_owned(), Vec::new())].into(),
+                    policy: SchedulePolicy {
+                        off_shift_session: action,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                let scope = Arc::new(FrozenAccountScope::new(
+                    Arc::new(directory),
+                    ClientRoutingScope::all_accounts(),
+                ));
+                let mut request = projection_attempt(
+                    "key_codex_contract",
+                    scope,
+                    account_policy().with_account_affinity(mode),
+                );
+                if waiting {
+                    request = request.with_request_tuning(capacity_tuning());
+                }
+                if waiting {
+                    leases.capacity.enabled.store(true, Ordering::SeqCst);
+                    for id in [&first, &second] {
+                        leases
+                            .capacity
+                            .signals
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), signal(100));
+                    }
+                }
+                let mut pending = Box::pin(select(&selector, &request, &key, "gpt-5.4"));
+                if waiting {
+                    assert!(
+                        pending.as_mut().now_or_never().is_none(),
+                        "busy accounts must actually wait"
+                    );
+                    leases.capacity.signals.lock().unwrap().clear();
+                }
+                let selected = tokio::time::timeout(Duration::from_secs(3), pending)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let expected = if action == OffShiftSession::Keep {
+                    &first
+                } else {
+                    &second
+                };
+                assert_eq!(
+                    selected.account_id(),
+                    expected,
+                    "waiting={waiting} mode={mode:?} action={action:?}"
+                );
+                assert_eq!(
+                    affinity.load(&provider, &key).await.unwrap().as_ref(),
+                    Some(expected)
+                );
+            }
+        }
     }
 }

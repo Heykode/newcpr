@@ -119,6 +119,7 @@ impl AntigravityProvider {
             if let Some(affinity) = &affinity {
                 affinity.apply_preference(&mut selection);
             }
+            selection.prefer_retained_shift_owner(&accounts);
             let binding_eligible = affinity
                 .as_ref()
                 .is_some_and(|affinity| affinity.binding_eligible(&accounts, &selection));

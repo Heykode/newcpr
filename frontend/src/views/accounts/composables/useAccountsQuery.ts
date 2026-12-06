@@ -1,5 +1,5 @@
 import type { BaseTableSort } from '@/components/base/BaseTable/columns'
-import { useIntervalFn, watchDebounced } from '@vueuse/core'
+import { useDocumentVisibility, useIntervalFn, watchDebounced } from '@vueuse/core'
 
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
@@ -114,9 +114,17 @@ export function useAccountsQuery() {
     if (!Number.isFinite(delay) || delay > 2_147_483_647)
       return
     // 到期回读同时校准状态、筛选和统计；不在前端推测账号是否已恢复
-    const timer = setTimeout(() => void query.execute({ background: true, silent: true }), Math.max(0, delay))
+    const timer = setTimeout(() => void query.execute({ silent: true }), Math.max(0, delay))
     onCleanup(() => clearTimeout(timer))
   })
+
+  const visibility = useDocumentVisibility()
+  const hasScheduledAccounts = computed(() => query.items.value.some(account => account.scheduleDuty))
+  function refreshDuty() {
+    if (visibility.value === 'visible' && hasScheduledAccounts.value && !query.loading.value)
+      void query.execute({ silent: true })
+  }
+  watch(visibility, refreshDuty)
 
   function handlePageChange(page: number) {
     void query.execute({ page })

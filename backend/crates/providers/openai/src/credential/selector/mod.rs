@@ -841,6 +841,7 @@ impl CodexCredentialSelector {
                     .get(account.id())
                     .cloned()
                     .unwrap_or(AccountRuntimeSignals {
+                        daily_used_percent: None,
                         in_flight: 0,
                         recent_requests: 0,
                         last_started_at: None,
@@ -1041,12 +1042,21 @@ impl CodexCredentialSelector {
                     .then(|| affinity.preferred_account().cloned())
                     .flatten()
             });
-            let context = AccountSelectionContext {
+            let mut context = AccountSelectionContext {
                 waiting_counts: Default::default(),
                 policy,
                 now: SystemTime::now(),
                 excluded_accounts: excluded.clone(),
                 preferred_account: preferred.clone(),
+                bound_session_account: continuation_account.clone().or_else(|| {
+                    (!request.is_cache_preference())
+                        .then(|| {
+                            observed_affinity_binding
+                                .as_ref()
+                                .map(|b| b.account_id().clone())
+                        })
+                        .flatten()
+                }),
                 preferred_account_overrides_weight: true,
                 round_robin_cursor: Self::session_round_robin_cursor(
                     request,
@@ -1064,6 +1074,18 @@ impl CodexCredentialSelector {
                 account_scope: request.attempt.account_scope().cloned(),
                 reserved_concurrency: request.reserved_concurrency(),
             };
+            context.prefer_retained_shift_owner(&candidates);
+            if !diagnostic
+                && !quality
+                && continuation_account.as_ref().is_some_and(|id| {
+                    candidates
+                        .iter()
+                        .find(|c| c.account.id() == id)
+                        .is_some_and(|c| !context.allows_shift(c))
+                })
+            {
+                return Err(CredentialSelectionError::ContinuationOwnerChanged);
+            }
             let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
             capacity_unavailable |= AccountSelector.has_busy_candidate(&candidates, &context);
             let selection = AccountSelector.select(&candidates, &context);
@@ -1222,6 +1244,14 @@ impl CodexCredentialSelector {
                             account.id(),
                             pinned_account.is_some(),
                             image_primary.as_ref(),
+                            !diagnostic
+                                && !quality
+                                && observed_affinity_binding.as_ref().is_some_and(|binding| {
+                                    candidates.iter().any(|candidate| {
+                                        candidate.account.id() == binding.account_id()
+                                            && !context.allows_shift(candidate)
+                                    })
+                                }),
                             queue_rejection,
                             assignment_cursor.filter(|_| {
                                 selection.preferred() != PreferredAccountSelection::Hit
@@ -2591,6 +2621,7 @@ mod tests {
     fn quality_selection_bypasses_only_business_concurrency() {
         let last_started_at = SystemTime::now();
         let ordinary = AccountRuntimeSignals {
+            daily_used_percent: None,
             in_flight: 7,
             recent_requests: 0,
             last_started_at: Some(last_started_at),

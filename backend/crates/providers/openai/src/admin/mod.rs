@@ -393,7 +393,11 @@ impl ProviderAdmin for OpenAiAdminProvider {
         }
     }
 
-    async fn account_facts_changed(&self, account_ids: &[ProviderAccountId]) {
+    async fn account_facts_changed(
+        &self,
+        change: gateway_admin::ports::provider::AccountFactsChange<'_>,
+    ) {
+        let account_ids = change.ids;
         if account_ids.is_empty() {
             return;
         }
@@ -1175,6 +1179,7 @@ fn prepared_create(
         credential,
     } = prepared;
     Ok(PreparedCredentialCreate {
+        preserve_catalog_etag: None,
         model_access,
         outbound_proxy: account.outbound_proxy().cloned(),
         account_id: account.id().clone(),
@@ -1201,6 +1206,7 @@ fn prepared_rotation(
 ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
     let (profile, credential, replacement_identity, guard) = prepared.into_parts();
     let CredentialCasUpdateParts {
+        preserve_catalog_etag,
         account_id,
         expected_revision,
         profile: credential_profile,
@@ -1220,6 +1226,7 @@ fn prepared_rotation(
         .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;
     Ok(PreparedCredentialRotation::new(
         PreparedCredentialRotationFacts {
+            preserve_catalog_etag,
             preserve_credential_state: false,
             preserve_profile,
             preserve_access_token_expiry,
@@ -1386,6 +1393,7 @@ fn account_matches_record(account: &ProviderAccount, record: &AccountRecord) -> 
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         plan_type_display: None,
         plan_type: None,
@@ -1461,6 +1469,7 @@ fn project_quota_snapshot(snapshot: CodexAccountQuotaSnapshot) -> ProviderQuota 
     // 在窗口全部过期后继续维持限流。
     let limit_reached = quota_windows_limit_reached(&windows);
     ProviderQuota {
+        daily_used_percent: snapshot.daily_used_percent(),
         paused_windows: Vec::new(),
         plan_type_display: None,
         plan_type: snapshot.plan_type().map(str::to_owned),

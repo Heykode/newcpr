@@ -1,7 +1,8 @@
 //! 各官方调用链的请求头契约；版本与平台信息统一来自运行时画像快照。
 
 use gateway_protocol::openai::{
-    X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER, X_OPENAI_MEMGEN_REQUEST_HEADER,
+    CodexGuardianRole, X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
+    X_OPENAI_MEMGEN_REQUEST_HEADER,
 };
 use reqwest::header::{
     ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT,
@@ -201,7 +202,16 @@ impl CodexBackendClient {
         if let Some(subagent) = openai_subagent_from_metadata(request.client_metadata()) {
             insert_optional_protocol_header(&mut headers, "x-openai-subagent", Some(&subagent));
         }
-        if let Some(role) = request.oauth_guardian_role() {
+        let guardian = request.oauth_guardian_role();
+        if !guardian.is_some_and(CodexGuardianRole::uses_sampler_transport)
+            && !context.authorization.is_empty()
+            && let Some(id) = context.installation_id.filter(|id| !id.is_empty())
+            && let Ok(mut value) = HeaderValue::from_str(id)
+        {
+            value.set_sensitive(true);
+            headers.insert("x-codex-installation-id", value);
+        }
+        if let Some(role) = guardian {
             insert_optional_protocol_header(&mut headers, "x-codex-guardian", role.header());
         } else {
             let routing_hint = match request.service_tier().map(generate_upstream_service_tier) {
@@ -306,6 +316,8 @@ fn websocket_header_order(name: &str) -> usize {
         "x-codex-turn-metadata",
         "x-codex-routing-hint",
         "openai-beta",
+        "x-responsesapi-include-timing-metrics",
+        "x-codex-installation-id",
         "originator",
         "user-agent",
         "authorization",

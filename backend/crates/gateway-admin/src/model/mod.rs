@@ -4,6 +4,7 @@ use std::num::{NonZeroU16, NonZeroU64};
 
 pub mod account_groups;
 pub mod account_purchase;
+pub mod account_schedules;
 pub mod accounts;
 pub mod auth;
 pub mod backup;

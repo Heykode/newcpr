@@ -273,6 +273,7 @@ async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_aud
     };
     fn command(s: RuntimeSettings) -> ReplaceRuntimeSettings {
         ReplaceRuntimeSettings {
+            provider_settings: Default::default(),
             prompt_rewrite_rules: None,
             request_profile_updates: Default::default(),
             codex_privacy_policy: None,
@@ -360,5 +361,83 @@ async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_aud
     }
     drop(settings);
     drop(bundle);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlines() {
+    let old = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 113)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDatabase::create_with_migrator("schedule_upgrade", &old).await else {
+        return;
+    };
+    sqlx::query("update runtime_settings set account_affinity='preferred',session_affinity_ttl_hours=37,request_interval_ms=180")
+        .execute(&db.pool).await.unwrap();
+    for (id, provider) in [("upgrade_codex", "openai"), ("upgrade_agy", "antigravity")] {
+        sqlx::query("insert into provider_accounts(id,provider_kind,name,upstream_user_id,authentication_kind,provider_credentials_json,has_refresh_token,credential_observed_at,created_at,updated_at,quota_access_state,quota_evidence,quota_access_observed_at) values($1,$2,$1,$1,'oauth','{}',false,now(),now(),now(),'exhausted','usage_limit_reached',now())")
+            .bind(id).bind(provider).execute(&db.pool).await.unwrap();
+    }
+    let settings_before: Value =
+        sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let accounts_before: Value =
+        sqlx::query_scalar("select jsonb_agg(to_jsonb(a) order by id) from provider_accounts a")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    let mut settings_after: Value =
+        sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        settings_after
+            .as_object_mut()
+            .unwrap()
+            .remove("provider_settings_json"),
+        Some(json!({}))
+    );
+    assert_eq!(
+        settings_after
+            .as_object_mut()
+            .unwrap()
+            .remove("account_schedule_policy"),
+        Some(
+            json!({"enabled":true,"offShiftSession":"keep","earlyFinish":false,"limitPercent":80})
+        )
+    );
+    assert_eq!(settings_after, settings_before);
+    let accounts_after: Value = sqlx::query_scalar("select jsonb_agg(to_jsonb(a)-'quota_exhaustion_deadline' order by id) from provider_accounts a").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(accounts_after, accounts_before);
+    let deadlines: Vec<(String,bool)> = sqlx::query_as("select id,case when provider_kind='antigravity' then quota_exhaustion_deadline=quota_access_observed_at+interval '5 minutes' else quota_exhaustion_deadline is null end from provider_accounts order by id").fetch_all(&db.pool).await.unwrap();
+    assert_eq!(
+        deadlines,
+        vec![("upgrade_agy".into(), true), ("upgrade_codex".into(), true)]
+    );
+    let schedules: i64 = sqlx::query_scalar("select count(*) from account_schedules")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        schedules, 0,
+        "existing accounts keep their scheduling until explicitly enrolled"
+    );
+    let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    assert_eq!(snapshot.settings.account_affinity.as_str(), "preferred");
+    assert_eq!(snapshot.settings.session_affinity_ttl_hours, 37);
     db.close().await;
 }

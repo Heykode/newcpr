@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import type { getAccounts } from '@/api'
-import { KeyRound } from '@lucide/vue'
+import { KeyRound, Moon, Sun } from '@lucide/vue'
 import { computed } from 'vue'
-
+import BaseIconButton from '@/components/base/BaseIconButton.vue'
+import BasePopover from '@/components/base/BasePopover.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+
 import AccountQualityMonitorBadge from '@/components/quality-ops/AccountQualityMonitorBadge.vue'
+import { t } from '@/i18n'
 import { stablePresetVisualToneClass } from '../utils/visualTone'
 import AccountPlanBadge from './AccountPlanBadge.vue'
 import AccountSecondaryText from './AccountSecondaryText.vue'
@@ -23,6 +26,7 @@ const props = withDefaults(
     hasTotp?: boolean
     mobile?: boolean
     size?: 'md' | 'lg'
+    scheduleDuty?: AccountRow['scheduleDuty']
     showPlan?: boolean
     titleMode?: 'local-part' | 'email'
     metaPosition?: 'title' | 'secondary'
@@ -38,6 +42,7 @@ const props = withDefaults(
   },
 )
 
+const dutyLabel = computed(() => props.scheduleDuty ? t(`accounts.schedule.duty.${props.scheduleDuty}`) : '')
 const emailText = computed(() => {
   const email = props.account.email?.trim()
   if (email)
@@ -92,6 +97,14 @@ const avatarToneClass = computed(() => {
         />
         <span v-else class="font-extrabold">{{ displayTitle.slice(0, 1).toUpperCase() }}</span>
       </span>
+      <BasePopover v-if="scheduleDuty" class="absolute! -right-0.5 -bottom-0.5 rounded-full bg-cp-bg-container" trigger="hover-click" placement="top" role="tooltip" :hover-delay="180">
+        <template #trigger="{ id, open }">
+          <BaseIconButton variant="link" size="sm" class="size-4! rounded-full!" :label="dutyLabel" :aria-expanded="open" :aria-describedby="open ? id : undefined">
+            <component :is="scheduleDuty === 'onDuty' ? Sun : Moon" class="size-3" :class="scheduleDuty === 'onDuty' ? 'text-cp-orange-on-container' : 'text-cp-purple-on-container'" aria-hidden="true" />
+          </BaseIconButton>
+        </template>
+        <div class="px-3 py-2 text-cp-xs text-cp-text">{{ dutyLabel }}</div>
+      </BasePopover>
       <span
         v-if="hasTotp"
         data-account-totp-mark

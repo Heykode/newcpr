@@ -48,6 +48,7 @@ pub struct SnapshotRuntimeSettings {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSnapshotData {
+    pub schedules: gateway_core::account::duty::AccountSchedules,
     pub config_revision: Revision,
     pub observed_current_revision: Revision,
     pub settings: SnapshotRuntimeSettings,
@@ -93,12 +94,22 @@ pub trait RuntimeSnapshotRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgRuntimeSnapshotRepository {
     pool: PgPool,
+    timezone: gateway_core::time::DeploymentTimeZone,
 }
 
 impl PgRuntimeSnapshotRepository {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool,
+            timezone: Default::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_timezone(mut self, timezone: gateway_core::time::DeploymentTimeZone) -> Self {
+        self.timezone = timezone;
+        self
     }
 }
 
@@ -120,6 +131,8 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let client_api_keys = load_client_keys(&mut transaction).await?;
         let account_groups = load_account_groups(&mut transaction).await?;
         let provider_accounts = load_provider_accounts(&mut transaction).await?;
+        let mut schedules = super::account_schedules::load_schedules(&mut transaction).await?;
+        schedules.timezone = self.timezone;
         let group_memberships = load_group_memberships(&mut transaction).await?;
         transaction
             .commit()
@@ -129,6 +142,7 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
         let observed_current_revision =
             RuntimeSnapshotRepository::current_config_revision(self).await?;
         Ok(RuntimeSnapshotData {
+            schedules,
             config_revision,
             observed_current_revision,
             settings,
@@ -266,7 +280,8 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 account_groups,
                 provider_accounts,
                 group_memberships,
-            ))
+            )
+            .with_schedules(data.schedules))
         })
     }
 

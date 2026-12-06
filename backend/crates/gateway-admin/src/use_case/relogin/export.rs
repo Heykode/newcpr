@@ -73,7 +73,10 @@ impl DefaultReloginService {
                             .map_err(|_| AdminError::internal("账号 ID 无效"))?;
                         let credentials = self
                             .accounts
-                            .load_credentials_for_export(self.provider.provider_kind(), &[id])
+                            .load_credentials_for_export(
+                                self.provider.provider_kind(),
+                                &[(id, "oauth".to_owned())],
+                            )
                             .await
                             .map_err(store_error)?;
                         if credentials.len() != 1

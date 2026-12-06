@@ -627,6 +627,7 @@ async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
                 let candidates = [AccountCandidate {
                     account: account.clone(),
                     signals: AccountRuntimeSignals {
+                        daily_used_percent: None,
                         in_flight: signal.in_flight,
                         recent_requests: 0,
                         last_started_at: signal.last_started_at.map(Into::into),
@@ -639,6 +640,7 @@ async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
                     },
                 }];
                 let ctx = AccountSelectionContext {
+                    bound_session_account: None,
                     policy: AccountSelectionPolicy::new(
                         RotationStrategy::Sticky,
                         NonZeroU32::new(30).unwrap(),

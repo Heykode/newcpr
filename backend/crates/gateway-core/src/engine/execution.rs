@@ -2013,6 +2013,10 @@ fn map_routing_error(error: crate::validation::RoutingError) -> GatewayError {
             GatewayErrorKind::NoAvailableProvider,
             "No eligible provider is available for the requested API endpoint.",
         ),
+        crate::validation::RoutingError::UnsupportedProviderEndpoint { .. } => GatewayError::new(
+            GatewayErrorKind::Unsupported,
+            "The selected provider does not support this operation.",
+        ),
         crate::validation::RoutingError::EmptyAccountScope => GatewayError::new(
             GatewayErrorKind::NoAvailableProvider,
             "This API key has no accounts in its scope. Add accounts or check its enabled account groups.",

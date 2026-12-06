@@ -105,6 +105,7 @@ pub struct SelectedGrokSession {
     user_id: SecretValue,
     email: Option<SecretValue>,
     binding: GrokSessionBinding,
+    pub(crate) affinity_account_switched: bool,
     allows_account_state_mutation: bool,
     capacity: Option<AccountCapacitySnapshot>,
     _guard: Box<dyn GrokSessionLeaseGuard>,
@@ -145,6 +146,7 @@ impl SelectedGrokSession {
             user_id,
             email,
             binding,
+            affinity_account_switched: false,
             allows_account_state_mutation: true,
             capacity: None,
             _guard: Box::new(guard),
@@ -236,6 +238,7 @@ impl fmt::Debug for SelectedGrokSession {
 /// 单次 selector 调用的入参，持有冻结且不含密钥的尝试视图。
 #[derive(Debug, Clone)]
 pub struct GrokSessionSelection {
+    pub(crate) continuation_owner: Option<ProviderAccountId>,
     excluded_proxy_endpoints: Vec<gateway_core::upstream::ProxyEndpoint>,
     concurrency_wait_budget: gateway_core::concurrency::ConcurrencyWaitBudget,
     upstream_model: UpstreamModelId,
@@ -313,6 +316,7 @@ impl GrokSessionSelection {
         client_api_key_id: ClientApiKeyId,
     ) -> Self {
         Self {
+            continuation_owner: None,
             excluded_proxy_endpoints: Vec::new(),
             concurrency_wait_budget: Default::default(),
             upstream_model,
@@ -483,7 +487,9 @@ pub enum GrokSessionSelectorError {
     /// 没有会话同时满足模型、状态与排除约束。
     #[error("no eligible Grok Build session is available")]
     NoEligibleSession,
-    /// 所有可用会话当前均被租出或处于限速间隔。
+    #[error("native continuation owner is off duty")]
+    OffDutyContinuation,
+    /// 所有可用会话当前均被租出或处于限速间隔
     #[error("Grok Build session capacity is unavailable")]
     CapacityUnavailable {
         /// 选择器推导出的可选延迟。

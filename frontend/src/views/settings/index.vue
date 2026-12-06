@@ -14,6 +14,7 @@ import { t } from '@/i18n'
 import AccountWarmupCard from './components/AccountWarmupCard.vue'
 import AdminApiKeyCard from './components/AdminApiKeyCard.vue'
 import AdminPasswordCard from './components/AdminPasswordCard.vue'
+import AntigravityQueryCard from './components/AntigravityQueryCard.vue'
 import SettingsBackupSection from './components/backup/SettingsBackupSection.vue'
 
 import SettingsCleanupSection from './components/cleanup/SettingsCleanupSection.vue'
@@ -226,6 +227,7 @@ watch(
 
         <section class="grid min-w-0 gap-4" aria-label="平台客户端身份">
           <ProviderSelect v-model="provider" class="justify-self-end" :disabled="loading || saving" />
+          <AntigravityQueryCard v-if="provider === 'antigravity'" v-model="form.antigravityBackgroundRefresh" :disabled="loading || saving" />
           <OutboundUserAgentCard v-if="provider === 'openai'" />
           <RequestProfileCard v-else v-model="form.providerRequestProfiles" :provider="provider" :active="section === 'runtime' && configurationScope === 'common' && !loading" :disabled="loading || saving" />
         </section>

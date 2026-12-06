@@ -154,6 +154,7 @@ impl AntigravityProvider {
             waiting_counts: Default::default(),
             allow_codex_quota_overdraft: false,
             preferred_account: required.cloned(),
+            bound_session_account: None,
             preferred_account_overrides_weight: false,
             round_robin_cursor: scheduling.round_robin_cursor(),
             eligibility: ctx.account_eligibility(),

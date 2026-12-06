@@ -698,7 +698,7 @@ Codex 异步压缩配置与帮助布局沿上述现有调用链接入；不新�
 Responses 的流式交付在普通、错误和终态的背压等待中响应下游取消和 pool shutdown。
 成功终态先保存续接/归还 socket，失败先丢弃，再交付终态；本地代理会话 hold 同步释放。
 关联标识仅在出站副本映射，保留 UUIDv7 时间和合法窗口结构，显式缓存键不强制等于线程，
-缺失键不补造；HTTP/WS 与模型目录不发送安装标识头，独立 JSON/Live 仍保留。
+缺失键不补造；已认证 Responses HTTP/WS 发送有效的账号/下游 Key 隔离安装标识头，Guardian sampler 不新增该头。模型目录、独立 JSON/Images 和 Live 不发送安装标识头；下游同名头不能覆盖账号身份。
 
 目录整轮刷新、单账号刷新/导出和预热通过 `ProviderRuntimePolicyPort::load_request_profile`
 读取持久化全局配置；本地 owner 为 `provider_outbound_user_agents`。诊断使用 Core

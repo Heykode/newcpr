@@ -241,6 +241,7 @@ export interface AccountCapabilities {
 }
 
 export interface Account {
+  scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null
   capabilities?: AccountCapabilities
   credentialProxyId?: string | null
@@ -874,3 +875,6 @@ export function completeAccountOAuth(data: AccountOAuthCompleteParam, options: R
     ...options,
   })
 }
+
+export { queryAccountSchedules, updateAccountSchedules } from './accounts/schedules'
+export type { AccountDailyShift, AccountSchedulePolicy, AccountScheduleTargetChange, ScheduleAccount, ScheduleGroup, ScheduleItem, SchedulePageQuery, ScheduleScope, ScheduleSummary } from './accounts/schedules'

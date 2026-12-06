@@ -207,7 +207,7 @@ async fn direct_http_accounts_share_the_pool_without_sharing_request_headers() {
             headers["x-codex-turn-state"],
             format!("synthetic-state-{id}")
         );
-        assert!(!headers.contains_key("x-codex-installation-id"));
+        assert_eq!(headers["x-codex-installation-id"], id);
     }
     let last = &connection_ids[3].1;
     assert_eq!(last["chatgpt-account-id"], "direct-b");
@@ -879,7 +879,10 @@ async fn admin_client_cache_invalidation_preserves_unchanged_ua_and_other_accoun
             .unwrap();
     }
     admin
-        .account_facts_changed(std::slice::from_ref(&first))
+        .account_facts_changed(gateway_admin::ports::provider::AccountFactsChange {
+            ids: std::slice::from_ref(&first),
+            created_ids: &Default::default(),
+        })
         .await;
     for id in [&second, &first] {
         build_account_http_client(id.as_str(), None, "profile")

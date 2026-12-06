@@ -140,7 +140,7 @@ fn assert_identity_header(name: &str, value: Option<&str>, qx: bool) {
         "thread-id" => Some("existing-thread"),
         "x-client-request-id" => Some("existing-thread"),
         "x-codex-turn-metadata" => Some(TURN_METADATA),
-        "x-codex-installation-id" => None,
+        "x-codex-installation-id" => Some(INSTALLATION_ID),
         "session_id" => Some("existing-session"),
         _ => panic!("unexpected fixture header"),
     };
@@ -406,6 +406,9 @@ async fn both_profiles_use_selected_installation_headers_over_http_and_ws() {
                 let body_before = request.body().clone();
                 let mut context = identity_context("selected-device");
                 context.installation_id = installation;
+                let expected_installation = installation
+                    .filter(|id| !id.is_empty() && !id.contains(['\r', '\n']))
+                    .map(str::trim);
                 let server = async {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     if websocket {
@@ -416,7 +419,7 @@ async fn both_profiles_use_selected_installation_headers_over_http_and_ws() {
                                         .headers()
                                         .get("x-codex-installation-id")
                                         .map(|value| value.to_str().unwrap()),
-                                    None
+                                    expected_installation
                                 );
                                 assert!(!request.headers().contains_key("x-injected"));
                                 response.headers_mut().insert(
@@ -430,7 +433,10 @@ async fn both_profiles_use_selected_installation_headers_over_http_and_ws() {
                         let raw = read_http_request_with_body(&mut stream).await;
                         let end = raw.windows(4).position(|part| part == b"\r\n\r\n").unwrap();
                         let head = std::str::from_utf8(&raw[..end]).unwrap();
-                        assert_eq!(read_header_value(head, "x-codex-installation-id"), None);
+                        assert_eq!(
+                            read_header_value(head, "x-codex-installation-id"),
+                            expected_installation
+                        );
                         assert_eq!(read_header_value(head, "x-injected"), None);
                         assert_eq!(
                             head.lines()
@@ -438,7 +444,7 @@ async fn both_profiles_use_selected_installation_headers_over_http_and_ws() {
                                     .to_ascii_lowercase()
                                     .starts_with("x-codex-installation-id:"))
                                 .count(),
-                            0
+                            usize::from(expected_installation.is_some())
                         );
                         assert_eq!(read_header_value(head, "content-encoding"), Some("zstd"));
                         assert_body(

@@ -82,9 +82,6 @@ impl DefaultOpenAiService {
         }
     }
 
-    fn observe_initial_quotas(&self, account_ids: &[ProviderAccountId], request_id: &str) {
-        observe_account_quotas(&self.provider, account_ids, request_id);
-    }
     async fn import(
         &self,
         command: ImportCredentials,
@@ -156,11 +153,22 @@ impl DefaultOpenAiService {
         .map_err(|error| map_store_error(error, "OpenAI credential import"))?;
         drop(proxy_reservation);
         self.provider
-            .account_facts_changed(&result.credential_ids)
+            .account_facts_changed(crate::ports::provider::AccountFactsChange {
+                ids: &result.credential_ids,
+                created_ids: &result.created_ids,
+            })
             .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
         // 导入完成后立即做一次观察；失败不回滚已经提交的 credential。
-        self.observe_initial_quotas(&result.credential_ids, &context.request_id);
+        observe_changed_account_quotas(
+            &self.provider,
+            &self.accounts,
+            crate::ports::provider::AccountFactsChange {
+                ids: &result.credential_ids,
+                created_ids: &result.created_ids,
+            },
+            &context.request_id,
+        );
         Ok(result)
     }
 }
@@ -261,16 +269,27 @@ impl OpenAiService for DefaultOpenAiService {
         )
         .await?;
         let result = outcome.result;
-        if outcome.newly_committed {
-            self.provider
-                .account_facts_changed(std::slice::from_ref(&result.account_id))
-                .await;
+        let ids = std::slice::from_ref(&result.account_id);
+        let created_ids = if outcome.change
+            == Some(crate::model::provider_credentials::CredentialChange::Created)
+        {
+            ids.iter().cloned().collect()
+        } else {
+            Default::default()
+        };
+        let change = crate::ports::provider::AccountFactsChange {
+            ids,
+            created_ids: &created_ids,
+        };
+        if outcome.change.is_some() {
+            self.provider.account_facts_changed(change).await;
         }
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
-        if outcome.newly_committed {
-            super::openai::observe_account_quotas(
+        if outcome.change.is_some() {
+            super::openai::observe_changed_account_quotas(
                 &self.provider,
-                std::slice::from_ref(&result.account_id),
+                &self.accounts,
+                change,
                 &context.request_id,
             );
         }
@@ -309,7 +328,9 @@ impl OpenAiService for DefaultOpenAiService {
         )
         .await?;
         self.provider
-            .account_facts_changed(std::slice::from_ref(&result.account_id))
+            .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+                std::slice::from_ref(&result.account_id),
+            ))
             .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
         Ok(result)
@@ -333,14 +354,63 @@ impl OpenAiService for DefaultOpenAiService {
 
 pub(super) fn observe_account_quotas(
     provider: &Arc<dyn ProviderAdmin>,
+    accounts: &Arc<dyn AccountStore>,
     account_ids: &[ProviderAccountId],
     request_id: &str,
 ) {
+    observe_changed_account_quotas(
+        provider,
+        accounts,
+        crate::ports::provider::AccountFactsChange::updated(account_ids),
+        request_id,
+    );
+}
+
+pub(super) fn observe_changed_account_quotas(
+    provider: &Arc<dyn ProviderAdmin>,
+    accounts: &Arc<dyn AccountStore>,
+    change: crate::ports::provider::AccountFactsChange<'_>,
+    request_id: &str,
+) {
     let provider = Arc::clone(provider);
-    let account_ids = account_ids.to_vec();
+    let accounts = Arc::clone(accounts);
+    let account_ids = change.ids.to_vec();
+    let created_ids = change.created_ids.clone();
     let request_id = request_id.to_owned();
     tokio::spawn(async move {
-        for account_id in account_ids {
+        let targets = provider
+            .quota_observation_targets(crate::ports::provider::AccountFactsChange {
+                ids: &account_ids,
+                created_ids: &created_ids,
+            })
+            .await;
+        if targets.is_empty() {
+            return;
+        }
+        // Native observation needs only Provider/authentication facts, not credential
+        // plaintext or the expensive account-list projection. Reuse the batch scope read.
+        let scopes = match accounts.credential_export_scopes(&targets).await {
+            Ok(scopes) => scopes,
+            Err(error) => {
+                tracing::warn!(request_id, error = %error, "quota observation account lookup failed");
+                return;
+            }
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for account_id in targets {
+            if !seen.insert(account_id.clone()) {
+                continue;
+            }
+            let Some(scope) = scopes.get(account_id.as_str()) else {
+                continue;
+            };
+            if &scope.provider_kind != provider.provider_kind()
+                || !provider
+                    .account_capabilities(&account_id, &scope.authentication_kind)
+                    .quota_refresh
+            {
+                continue;
+            }
             if let Err(error) = provider
                 .quota(ProviderQuotaRequest {
                     account_id: account_id.clone(),

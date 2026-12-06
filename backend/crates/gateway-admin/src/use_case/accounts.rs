@@ -260,6 +260,7 @@ pub trait AccountsService: Send + Sync {
 }
 
 pub(crate) struct DefaultAccountsService {
+    published: Option<gateway_core::runtime::RuntimeSnapshotHandle>,
     timezone: gateway_core::time::DeploymentTimeZone,
     accounts: Arc<dyn AccountStore>,
     account_runtime: Arc<dyn AccountRuntimeStore>,
@@ -280,6 +281,14 @@ struct MonitorQuotaSample {
 }
 
 impl DefaultAccountsService {
+    pub fn with_published(
+        mut self,
+        published: gateway_core::runtime::RuntimeSnapshotHandle,
+    ) -> Self {
+        self.published = Some(published);
+        self
+    }
+
     #[must_use]
     pub(crate) fn new(
         accounts: Arc<dyn AccountStore>,
@@ -290,6 +299,7 @@ impl DefaultAccountsService {
         probe: Arc<dyn AccountProbe>,
     ) -> Self {
         Self {
+            published: None,
             timezone: Default::default(),
             accounts,
             account_runtime,
@@ -703,6 +713,13 @@ impl DefaultAccountsService {
         }
         let default_concurrency = self.default_concurrency_limit().await?;
         Ok(AccountDirectoryItem {
+            schedule_duty: self
+                .published
+                .as_ref()
+                .and_then(|p| p.acquire().ok())
+                .and_then(|snapshot| {
+                    snapshot.account_schedule_duty(account_id, now.into(), quota.daily_used_percent)
+                }),
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
             capabilities: provider
@@ -857,6 +874,7 @@ impl AccountsService for DefaultAccountsService {
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
         let default_concurrency = self.default_concurrency_limit().await?;
+        let published = self.published.as_ref().and_then(|p| p.acquire().ok());
         let items = page
             .items
             .into_iter()
@@ -915,6 +933,17 @@ impl AccountsService for DefaultAccountsService {
                     })
                     .unwrap_or_default();
                 AccountDirectoryItem {
+                    schedule_duty: published.as_ref().and_then(|snapshot| {
+                        ProviderAccountId::new(item.account.id.clone())
+                            .ok()
+                            .and_then(|id| {
+                                snapshot.account_schedule_duty(
+                                    &id,
+                                    now.into(),
+                                    quota.daily_used_percent,
+                                )
+                            })
+                    }),
                     model_cooldowns: item.model_cooldowns,
                     platform_icon: item.platform_icon,
                     capabilities,
@@ -961,32 +990,35 @@ impl AccountsService for DefaultAccountsService {
             return Err(AdminError::invalid("账号导出数量必须在 1 到 200 之间"));
         }
         let exported_ids = account_ids.clone();
-        let mut grouped = BTreeMap::<ProviderKind, Vec<ProviderAccountId>>::new();
+        let scopes = self
+            .accounts
+            .credential_export_scopes(&account_ids)
+            .await
+            .map_err(|error| map_store_error(error, "credential export scope"))?;
+        let mut grouped = BTreeMap::<ProviderKind, Vec<(ProviderAccountId, String)>>::new();
         let mut relogin_candidates = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
         for account_id in account_ids {
-            let (account, provider) = self.provider_for_account(&account_id).await?;
+            if !seen.insert(account_id.clone()) {
+                return Err(AdminError::invalid("账号导出列表包含重复 ID"));
+            }
+            let scope = scopes
+                .get(account_id.as_str())
+                .ok_or_else(|| AdminError::not_found("部分账号不存在"))?;
+            let provider = self
+                .providers
+                .require(&scope.provider_kind)
+                .map_err(|error| map_provider_error(error, "provider account export"))?;
             if !provider
-                .account_capabilities(&account_id, &account.account.authentication_kind)
+                .account_capabilities(&account_id, &scope.authentication_kind)
                 .credential_export
             {
                 return Err(AdminError::invalid("所选账号不支持导出"));
             }
-            if account.account.provider_kind.as_str() == "openai"
-                && account.account.authentication_kind == "oauth"
-                && let Some(email) = account.account.email.clone()
-            {
-                relogin_candidates.push((account_id.clone(), email));
-            }
             grouped
-                .entry(account.account.provider_kind)
+                .entry(scope.provider_kind.clone())
                 .or_default()
-                .push(account_id);
-        }
-        if grouped.values().any(|ids| {
-            let unique = ids.iter().collect::<std::collections::BTreeSet<_>>();
-            unique.len() != ids.len()
-        }) {
-            return Err(AdminError::invalid("账号导出列表包含重复 ID"));
+                .push((account_id, scope.authentication_kind.clone()));
         }
         let mut documents = Vec::with_capacity(grouped.len());
         for (provider_kind, ids) in grouped {
@@ -999,6 +1031,16 @@ impl AccountsService for DefaultAccountsService {
                 .load_credentials_for_export(&provider_kind, &ids)
                 .await
                 .map_err(|error| map_store_error(error, "provider account export"))?;
+            for input in &credentials {
+                if input.account.provider_kind.as_str() == "openai"
+                    && input.account.authentication_kind == "oauth"
+                    && let Some(email) = &input.account.email
+                {
+                    let id = ProviderAccountId::new(input.account.id.clone())
+                        .map_err(|_| AdminError::internal("账号 ID 无效"))?;
+                    relogin_candidates.push((id, email.clone()));
+                }
+            }
             documents.push(
                 provider
                     .export_credentials(credentials)
@@ -1077,7 +1119,9 @@ impl AccountsService for DefaultAccountsService {
         )
         .await?;
         provider
-            .account_facts_changed(std::slice::from_ref(&result.account_id))
+            .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+                std::slice::from_ref(&result.account_id),
+            ))
             .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
         let account = self.load_directory_item(&result.account_id, false).await?;
@@ -1133,7 +1177,9 @@ impl AccountsService for DefaultAccountsService {
                 .config_revision
         };
         provider
-            .account_facts_changed(std::slice::from_ref(&account_id))
+            .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+                std::slice::from_ref(&account_id),
+            ))
             .await;
         publish_committed(self.snapshot.as_ref(), config_revision).await?;
         let account = self.load_directory_item(&account_id, false).await?;
@@ -1174,7 +1220,9 @@ impl AccountsService for DefaultAccountsService {
             provider.account_unavailable(&account_id).await;
         }
         provider
-            .account_facts_changed(std::slice::from_ref(&account_id))
+            .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+                std::slice::from_ref(&account_id),
+            ))
             .await;
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
         Ok(result)
@@ -1300,13 +1348,18 @@ impl AccountsService for DefaultAccountsService {
                     provider.account_unavailable(account_id).await;
                 }
             }
-            provider.account_facts_changed(provider_ids).await;
+            provider
+                .account_facts_changed(crate::ports::provider::AccountFactsChange::updated(
+                    provider_ids,
+                ))
+                .await;
         }
         publish_committed(self.snapshot.as_ref(), result.config_revision).await?;
         for (provider, _, exhausted) in providers.into_values() {
             if !exhausted.is_empty() {
                 super::openai::observe_account_quotas(
                     &provider,
+                    &self.accounts,
                     &exhausted,
                     context.request_id.as_str(),
                 );
@@ -1849,6 +1902,7 @@ fn map_reset_credits_error_after_refresh(
 /// 账号目录中单个账号 quota 读取失败时使用的空额度投影。
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,

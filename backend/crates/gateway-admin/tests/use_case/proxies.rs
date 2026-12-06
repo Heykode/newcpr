@@ -311,6 +311,7 @@ async fn linked_accounts_share_plan_resolution_and_only_read_cached_quota() {
     ] {
         let provider = FakeProviderAdmin::new("openai", events());
         provider.set_quota(ProviderQuota {
+            daily_used_percent: None,
             paused_windows: Default::default(),
             credits: None,
             plan_type_display: None,
@@ -429,6 +430,7 @@ async fn linked_antigravity_accounts_preserve_google_subscription_description() 
     use std::sync::Arc;
     let provider = FakeProviderAdmin::new("antigravity", events());
     provider.set_quota(ProviderQuota {
+        daily_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type: Some("google-ai-pro".to_owned()),
