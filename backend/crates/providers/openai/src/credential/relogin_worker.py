@@ -41,6 +41,12 @@ class LoginError(Exception):
     pass
 
 
+class OAuthLoginRequired(LoginError):
+    def __init__(self):
+        # Preserve the public error when a fresh login cannot be attempted.
+        super().__init__("interaction_required")
+
+
 class WorkspaceSelectionRequired(LoginError):
     def __init__(self, choices):
         super().__init__("workspace_ambiguous")
@@ -346,7 +352,7 @@ class Login:
             "Referer": AUTH + "/email-verification",
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         }
-        for _ in range(32):
+        for step in range(32):
             body = self.body(response)
             location = response.headers.get("location")
             page = body.get("page") or {}
@@ -372,6 +378,15 @@ class Login:
                 continue
             if not oauth and str(response.url).startswith(WEB) and response.status_code == 200:
                 return None
+            # A usable ChatGPT session need not be usable for Codex authorization.
+            # Only the initial, explicit OAuth login-start response permits recovery;
+            # later interactions and generic redirects keep their existing handling.
+            if (oauth and step == 0 and response.status_code == 200
+                    and str(response.url).split("?", 1)[0] == AUTH + "/oauth/authorize"
+                    and page_type == "login_start" and page.get("payload") in (None, {})
+                    and body.get("method") == "GET" and not body.get("error")
+                    and body.get("continue_url") == AUTH + "/log-in"):
+                raise OAuthLoginRequired()
             path = urlparse(str(response.url)).path
             if not page_type:
                 page_type = {
@@ -587,20 +602,19 @@ class Login:
         self.stage = "workspace_directory"
         return self.body(self.web_api("GET", "/accounts/check/v4-2023-04-27")).get("accounts")
 
-    def authorize(self):
-        try:
-            accounts = self.memberships()
-        except LoginError as error:
-            if (str(error) != "session_expired" or not self.request.get("web_session")
-                    or self.web_login_performed or self.request.get("action") == "force_login"):
-                raise
-            # Only a definitively expired saved Web session permits one fresh login.
-            # Keep the requested workspace and stop if its replacement also fails.
-            self.session.cookies.clear()
-            self.verified_session = None
-            self.fresh_web_login()
-            accounts = self.memberships()
-        self.selected = select_workspace(accounts, self.request.get("workspace_id"))
+    def recover_saved_web_session(self):
+        if (not self.request.get("web_session") or self.web_login_performed
+                or self.request.get("action") == "force_login"):
+            return False
+        # Share the one fresh-login budget with Web-session and directory recovery.
+        # Reuse this worker's egress, deadline and identity checks, but not its cookies.
+        self.session.cookies.clear()
+        self.verified_session = None
+        self.web_token = None
+        self.fresh_web_login()
+        return True
+
+    def authorization_code(self):
         self.stage = "oauth_authorize"
         verifier = secrets.token_urlsafe(64)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -611,7 +625,25 @@ class Login:
             "code_challenge": challenge, "code_challenge_method": "S256",
             "id_token_add_organizations": "true", "codex_cli_simplified_flow": "true",
         })
-        code = self.flow(authorize, oauth=True, state=state)
+        return self.flow(authorize, oauth=True, state=state), verifier
+
+    def authorize(self):
+        try:
+            accounts = self.memberships()
+        except LoginError as error:
+            if str(error) != "session_expired" or not self.recover_saved_web_session():
+                raise
+            accounts = self.memberships()
+        self.selected = select_workspace(accounts, self.request.get("workspace_id"))
+        try:
+            code, verifier = self.authorization_code()
+        except OAuthLoginRequired:
+            workspace_id = self.selected["id"]
+            if not self.recover_saved_web_session():
+                raise
+            # Never silently choose a different workspace after reauthentication.
+            self.selected = select_workspace(self.memberships(), workspace_id)
+            code, verifier = self.authorization_code()
         self.stage = "token_exchange"
         tokens = self.body(self.fetch("POST", AUTH + "/oauth/token", data={
             "grant_type": "authorization_code", "client_id": CLIENT, "code": code,

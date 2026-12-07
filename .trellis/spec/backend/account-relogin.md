@@ -583,14 +583,26 @@ A completed Web stage can survive later OAuth failure or workspace ambiguity.
 Session checking is distinct from OAuth authorization. Authorization always makes fresh
 state/PKCE and exchanges an authorization code; it never labels a cached export as relogin.
 Token string inequality and revocation of all older grants are not guaranteed contracts.
-Fresh login is a separate explicit action. HTML, malformed session JSON, transport errors
-and identity mismatch must not silently trigger a password login; only explicit expiration
-may fall back. Web navigation can skip a denied membership; final OAuth stays target-locked.
+Force-login is a separate explicit action. HTML, malformed session JSON, transport errors
+and identity mismatch must not silently trigger a password login. Automatic fallback is
+limited to explicit expiration or the precise initial OAuth login-start response below.
+Web navigation can skip a denied membership; final OAuth stays target-locked.
 An accounts-backend `401 token_revoked/token_expired` invalidates the earlier Web snapshot
 even if `/api/auth/session` returned a token. A rejected mutation has no unknown effect;
 a read failure after an accepted mutation still does. Explicit authorization may rebuild
 an expired saved Web session once before rereading memberships, preserving its target.
 Do not apply this Web-session classification to the separately verified OAuth usage token.
+A saved Web session may still pass session and membership checks while the initial
+Codex `/oauth/authorize` response explicitly returns HTTP 200 with `page.type=login_start`,
+an absent/empty payload, `method=GET`, and the exact auth-origin `/log-in` continuation.
+Only that response (without an error) permits one complete Web password/TOTP login
+before retrying OAuth. Clear the old cookies, Web token and verified snapshot, retain
+the worker's egress/deadline, revalidate the original workspace, and generate fresh
+PKCE/state. Share the existing fresh-login budget: first login, force-login, prior
+session/directory recovery, or a second login-start response must not restart again.
+Other pages, redirects, HTTP errors and later challenges keep their existing behavior;
+an ineligible/repeated login-start remains `interaction_required`. This compatibility
+branch does not prevent subsequent upstream credential revocation or change pool settings.
 The MFA enroll/disable endpoints can explicitly reject a POST with HTTP 401 and
 `detail: User must re-authenticate to enroll/disable a factor`. Classify that
 as `reauthentication_required`, with no uncertain mutation effect. Preserve the
