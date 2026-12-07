@@ -53,14 +53,17 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                 {"type":"custom","custom":{"name":"mcp/server/tool"}}
             ]}},
             "messages":[
+                {"role":"tool","content":"orphan heartbeat"},
                 {"role":"assistant","tool_calls":[
                     {"type":"function","id":long_id,"function":{"name":"mcp.server/tool","arguments":arguments}},
                     {"type":"function","id":collision_id,"function":{"name":"mcp_server_tool","arguments":"{}"}},
                     {"type":"custom","id":long_custom_id,"custom":{"name":"mcp/server/tool","input":"raw history"}}
                 ]},
-                {"role":"tool","tool_call_id":long_id,"content":"first"},
+                {"role":"tool","content":"first"},
                 {"role":"tool","tool_call_id":collision_id,"content":"second"},
-                {"role":"tool","tool_call_id":long_custom_id,"content":"third"},
+                {"role":"tool","tool_call_id":null,"name":null,"content":"third"},
+                {"role":"tool","tool_call_id":long_id,"content":"duplicate result"},
+                {"role":"tool","content":"extra heartbeat"},
                 {"role":"tool","name":"mcp.server/tool","namespace":"agent","content":"independent"},
                 {"role":"user","content":"continue"}
             ]
@@ -105,6 +108,10 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
         );
         let requests = server.received_requests().await.unwrap();
         let sent = captured_request_body(&requests[0]);
+        assert_eq!(sent["input"].as_array().unwrap().len(), 8);
+        for (index, output) in [(3, "first"), (4, "second"), (5, "third")] {
+            assert_eq!(sent["input"][index]["output"], output);
+        }
         assert_eq!(sent["tools"][0]["parameters"], schema);
         assert_eq!(sent["input"][0]["arguments"], arguments);
         assert_eq!(sent["input"][6]["namespace"], "agent");

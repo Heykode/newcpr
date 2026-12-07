@@ -21,8 +21,10 @@ async fn chat_uses_actual_responses_and_restores_custom_arguments_only_for_chat(
     let provider = provider(StubSelector::success(), transport.clone()).await;
     let body = object(json!({
         "model":"public-grok", "messages":[
+            {"role":"tool","content":"orphan heartbeat"},
             {"role":"assistant","tool_calls":[{"id":"prior","type":"custom","custom":{"name":"execute","input":"pwd"}}]},
-            {"role":"tool","tool_call_id":"prior","content":"/tmp"},
+            {"role":"tool","content":"/tmp"},
+            {"role":"tool","tool_call_id":"prior","content":"duplicate result"},
             {"role":"user","content":"now echo"}
         ],
         "tools":[{"type":"custom","custom":{"name":"execute","description":"Run text"}}],
@@ -80,6 +82,9 @@ async fn chat_uses_actual_responses_and_restores_custom_arguments_only_for_chat(
         json!({"input":"pwd"})
     );
     assert_eq!(sent["input"][1]["type"], "function_call_output");
+    assert_eq!(sent["input"][1]["call_id"], "prior");
+    assert_eq!(sent["input"][1]["output"], "/tmp");
+    assert_eq!(sent["input"].as_array().unwrap().len(), 3);
     assert_eq!(sent["tools"].as_array().unwrap().len(), 1);
 }
 
