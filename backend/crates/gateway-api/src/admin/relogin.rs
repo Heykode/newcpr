@@ -56,6 +56,7 @@ struct EnrollmentPlanRequest {
     when: Option<chrono::DateTime<chrono::Utc>>,
     new_account: Option<NewAccountForm>,
     template: Option<ReloginTemplateSelection>,
+    quota_rule: Option<gateway_admin::model::relogin::EnrollmentQuotaRule>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +67,7 @@ struct ImportedPlansRequest {
     when: Option<chrono::DateTime<chrono::Utc>>,
     new_account: NewAccountForm,
     template: Option<ReloginTemplateSelection>,
+    quota_rule: Option<gateway_admin::model::relogin::EnrollmentQuotaRule>,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +277,7 @@ where
                 revision: request.revision,
                 mode: request.mode,
                 when: request.when,
+                quota_rule: request.quota_rule,
                 enrollment,
                 template: request.template,
             },
@@ -330,6 +333,7 @@ where
                 revisions: request.revisions,
                 mode: request.mode,
                 when: request.when,
+                quota_rule: request.quota_rule,
                 enrollment: request.new_account.enrollment(&context)?,
                 template: request.template,
             },

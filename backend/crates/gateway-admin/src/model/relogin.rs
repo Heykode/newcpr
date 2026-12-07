@@ -521,6 +521,8 @@ impl ReloginEntry {
 pub enum EnrollmentPlanState {
     Draft,
     Scheduled,
+    WaitingQuota,
+    QuotaTriggered,
     Running,
     Failed,
     Done,
@@ -533,7 +535,34 @@ pub enum EnrollmentPlanMode {
     Draft,
     Now,
     Scheduled,
+    Quota,
     Cancel,
+}
+
+/// Only the administrator-selected account and percentage cross the API boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnrollmentQuotaRule {
+    pub account_id: String,
+    pub used_percent: u8,
+}
+
+/// Stable identity binding; credential rotation alone does not invalidate a rule.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct EnrollmentQuotaTrigger {
+    pub rule: EnrollmentQuotaRule,
+    pub user_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub triggered_at: Option<DateTime<Utc>>,
+}
+
+impl EnrollmentPlanState {
+    pub fn waiting(self) -> bool {
+        matches!(
+            self,
+            Self::Scheduled | Self::WaitingQuota | Self::QuotaTriggered
+        )
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -542,6 +571,8 @@ pub struct ReloginEnrollmentPlan {
     pub state: EnrollmentPlanState,
     pub when: Option<DateTime<Utc>>,
     pub enrollment: ReloginEnrollment,
+    #[serde(default)]
+    pub quota_trigger: Option<EnrollmentQuotaTrigger>,
 }
 
 /// Safe plan projection; never expose the stored administrator context or login material.
@@ -551,6 +582,9 @@ pub struct ReloginEnrollmentPlanView {
     pub template: Option<super::relogin_templates::ReloginTemplateSelection>,
     pub state: &'static str,
     pub when: Option<DateTime<Utc>>,
+    pub quota_rule: Option<EnrollmentQuotaRule>,
+    pub quota_account_label: Option<String>,
+    pub quota_triggered_at: Option<DateTime<Utc>>,
     pub config: super::relogin_templates::ReloginTemplateConfig,
     pub custom_name: Option<String>,
     pub purchase_cost: Option<super::account_purchase::AccountPurchaseUpdate>,
@@ -732,6 +766,7 @@ pub struct EnrollmentPlanCommand {
     pub when: Option<DateTime<Utc>>,
     pub enrollment: Option<ReloginEnrollment>,
     pub template: Option<super::relogin_templates::ReloginTemplateSelection>,
+    pub quota_rule: Option<EnrollmentQuotaRule>,
 }
 
 pub struct ImportedEnrollmentPlanCommand {
@@ -740,4 +775,5 @@ pub struct ImportedEnrollmentPlanCommand {
     pub when: Option<DateTime<Utc>>,
     pub enrollment: ReloginEnrollment,
     pub template: Option<super::relogin_templates::ReloginTemplateSelection>,
+    pub quota_rule: Option<EnrollmentQuotaRule>,
 }
