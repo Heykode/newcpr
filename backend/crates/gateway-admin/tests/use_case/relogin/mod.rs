@@ -31,6 +31,7 @@ use std::{
 
 mod enrollment;
 mod enrollment_plan;
+mod enrollment_quota;
 mod maintenance;
 mod recovery;
 mod workspace;

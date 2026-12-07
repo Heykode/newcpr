@@ -32,10 +32,11 @@ impl DefaultReloginService {
             when,
             mut enrollment,
             template,
+            quota_rule,
         } = command;
         validate_ids(&revisions.keys().cloned().collect::<Vec<_>>())?;
         if mode == EnrollmentPlanMode::Cancel {
-            return Err(AdminError::invalid("请在对应账号的安排中取消定时"));
+            return Err(AdminError::invalid("请在对应账号的安排中取消计划"));
         }
         self.validate_plan_timing(mode, when).await?;
         self.resolve_plan_settings(&mut enrollment, template.as_ref())
@@ -48,6 +49,7 @@ impl DefaultReloginService {
             .map(|e| (e.id.clone(), e))
             .collect();
         let pool = self.pool().await?;
+        let quota_trigger = quota_trigger(mode, quota_rule, &pool)?;
         let mut results = Vec::with_capacity(revisions.len());
         for (id, revision) in revisions {
             let outcome = async {
@@ -71,6 +73,7 @@ impl DefaultReloginService {
                     when,
                     enrollment.clone(),
                     template.clone(),
+                    quota_trigger.clone(),
                     &pool,
                 )?;
                 entry.revision = revision
@@ -116,15 +119,21 @@ impl DefaultReloginService {
                 "账号已在号池中，请通过账号维护更新凭据",
             ));
         }
+        let quota_trigger = quota_trigger(command.mode, command.quota_rule, &pool)?;
         if command.mode == EnrollmentPlanMode::Cancel {
             let plan = entry
                 .enrollment_plan
                 .as_mut()
-                .filter(|plan| plan.state == EnrollmentPlanState::Scheduled)
-                .ok_or_else(|| AdminError::conflict("当前没有待执行的定时安排"))?;
+                .filter(|plan| plan.state.waiting())
+                .ok_or_else(|| AdminError::conflict("当前没有待执行的安排"))?;
             plan.state = EnrollmentPlanState::Draft;
             plan.when = None;
-            entry.message = "已取消定时，保留入池设置".to_owned();
+            plan.quota_trigger = None;
+            // An early attempt can retain its own pending push or retry intent.
+            // Cancelling the plan must also disarm that enrollment, keeping settings.
+            entry.clear_enrollment();
+            entry.next_attempt_at = None;
+            entry.message = "已取消安排，保留入池设置".to_owned();
         } else {
             entry.validate_totp()?;
             self.validate_plan_timing(command.mode, command.when)
@@ -140,6 +149,7 @@ impl DefaultReloginService {
                 command.when,
                 enrollment,
                 command.template,
+                quota_trigger,
                 &pool,
             )?;
         }
@@ -181,6 +191,7 @@ impl DefaultReloginService {
         when: Option<DateTime<Utc>>,
         enrollment: ReloginEnrollment,
         template: Option<ReloginTemplateSelection>,
+        quota_trigger: Option<EnrollmentQuotaTrigger>,
         pool: &[AccountRecord],
     ) -> Result<(), AdminError> {
         entry.clear_enrollment();
@@ -202,22 +213,27 @@ impl DefaultReloginService {
             entry
                 .enrollment_plan
                 .take()
-                .filter(|plan| plan.state == EnrollmentPlanState::Scheduled)
+                .filter(|plan| plan.state.waiting())
         } else {
             None
         };
         entry.enrollment_plan = Some(ReloginEnrollmentPlan {
             state: if mode == EnrollmentPlanMode::Scheduled {
                 EnrollmentPlanState::Scheduled
+            } else if mode == EnrollmentPlanMode::Quota {
+                EnrollmentPlanState::WaitingQuota
             } else {
                 EnrollmentPlanState::Draft
             },
             when,
             enrollment,
             template,
+            quota_trigger,
         });
         entry.message = if mode == EnrollmentPlanMode::Scheduled {
             "已安排定时入池"
+        } else if mode == EnrollmentPlanMode::Quota {
+            "等待周额度达到阈值"
         } else {
             "入池设置已保存"
         }
@@ -263,6 +279,7 @@ pub(super) fn view(
     entry: &ReloginEntry,
     exit_label: &str,
     credential_exit_label: &str,
+    pool: &[AccountRecord],
 ) -> Option<ReloginEnrollmentPlanView> {
     // Existing immediate imports already persist their complete enrollment settings.
     let legacy = entry
@@ -273,11 +290,14 @@ pub(super) fn view(
             when: None,
             enrollment: enrollment.clone(),
             template: None,
+            quota_trigger: None,
         });
     let plan = entry.enrollment_plan.as_ref().or(legacy.as_ref())?;
     let state = match plan.state {
         EnrollmentPlanState::Draft => "draft",
         EnrollmentPlanState::Scheduled => "scheduled",
+        EnrollmentPlanState::WaitingQuota => "waiting_quota",
+        EnrollmentPlanState::QuotaTriggered => "quota_triggered",
         EnrollmentPlanState::Done => "done",
         EnrollmentPlanState::CompletedEarly => "completed_early",
         EnrollmentPlanState::Failed => "failed",
@@ -300,6 +320,26 @@ pub(super) fn view(
     Some(ReloginEnrollmentPlanView {
         state,
         when: plan.when,
+        quota_rule: plan
+            .quota_trigger
+            .as_ref()
+            .map(|trigger| trigger.rule.clone()),
+        quota_account_label: plan.quota_trigger.as_ref().and_then(|trigger| {
+            pool.iter()
+                .find(|account| account.id == trigger.rule.account_id)
+                .map(|account| {
+                    account
+                        .custom_name
+                        .as_ref()
+                        .or(account.email.as_ref())
+                        .unwrap_or(&account.name)
+                        .clone()
+                })
+        }),
+        quota_triggered_at: plan
+            .quota_trigger
+            .as_ref()
+            .and_then(|trigger| trigger.triggered_at),
         config,
         custom_name: plan.enrollment.custom_name.clone(),
         purchase_cost: plan.enrollment.purchase_cost.clone(),
@@ -308,4 +348,35 @@ pub(super) fn view(
         exit_label: exit_label.to_owned(),
         credential_exit_label: credential_exit_label.to_owned(),
     })
+}
+
+fn quota_trigger(
+    mode: EnrollmentPlanMode,
+    rule: Option<EnrollmentQuotaRule>,
+    pool: &[AccountRecord],
+) -> Result<Option<EnrollmentQuotaTrigger>, AdminError> {
+    if mode != EnrollmentPlanMode::Quota {
+        if rule.is_some() {
+            return Err(AdminError::invalid("仅按额度触发可指定额度规则"));
+        }
+        return Ok(None);
+    }
+    let rule = rule.ok_or_else(|| AdminError::invalid("请选择监控账号及周额度阈值"))?;
+    if !(1..=100).contains(&rule.used_percent) {
+        return Err(AdminError::invalid("周额度已使用比例必须为 1 至 100%"));
+    }
+    let account = pool
+        .iter()
+        .find(|account| {
+            account.id == rule.account_id
+                && account.provider_kind.as_str() == "openai"
+                && account.authentication_kind == "oauth"
+        })
+        .ok_or_else(|| AdminError::invalid("请选择号池中的 Codex 账号"))?;
+    Ok(Some(EnrollmentQuotaTrigger {
+        rule,
+        user_id: account.upstream_user_id.clone(),
+        workspace_id: account.upstream_account_id.clone(),
+        triggered_at: None,
+    }))
 }

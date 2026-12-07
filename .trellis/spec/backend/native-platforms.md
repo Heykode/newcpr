@@ -23,6 +23,7 @@
 - 短间隔不使 Preferred 主绑定失格；Strict 普通根请求仅间隔阻塞时仍可选择其他 Ready 账号，并发满时按既有严格等待规则处理。required/native 固定归属不通过队列失败换号绕过；cooldown、失效、停用、模型及权限限制不进入普通容量等待。差异和验证见 `docs/native-request-interval-wait.md`。
 - 三平台共享strict/preferred/relaxed及TTL；临时分流不抢占主绑定，原生续接优先。只有从未绑定的WS不发失效提示；已绑定owner释放须通知空闲下游。
 - 原生隐私四步骤为project/user/git remote/commit metadata。编译结果冻结到请求快照，在原生HTTP、WS最终出站执行；禁用不执行。按账号/Key/会话隔离，换号/会话轮换别名，不保留已删除组合动作。
+- HTTP 库升级后，隐私预览按原始字节接收 UTF-8 样本；未命中规则的 metadata 请求头不重新编码。命中后仍使用既有 ASCII JSON 编码，普通请求头替换继续执行 ASCII 校验，错误及 SkipRule 保留原值的行为一致。
 
 ## 设置、价目与只读共享
 

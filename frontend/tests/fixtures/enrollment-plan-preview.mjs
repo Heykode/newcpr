@@ -123,12 +123,12 @@ export function enrollmentExample(library, accounts, groups, templates, settings
     if (!row || row.poolAccountIds.length || row.revision !== body.revision || row.enrollmentPlan?.state === 'running')
       throw new Error('账号状态已变化，请关闭后重新查看')
     if (body.mode === 'cancel') {
-      if (row.enrollmentPlan?.state !== 'scheduled')
+      if (!['scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan?.state))
         throw new Error('没有可取消的定时安排')
-      Object.assign(row.enrollmentPlan, { state: 'draft', when: null })
+      Object.assign(row.enrollmentPlan, { state: 'draft', when: null, quotaRule: null, quotaTriggeredAt: null })
     }
     else {
-      if (!['draft', 'now', 'scheduled'].includes(body.mode) || !body.settings || !body.exit)
+      if (!['draft', 'now', 'scheduled', 'quota'].includes(body.mode) || !body.settings || !body.exit)
         throw new Error('安排无效')
       if (body.mode === 'now' && settings.paused)
         throw new Error('队列已暂停')
@@ -141,13 +141,16 @@ export function enrollmentExample(library, accounts, groups, templates, settings
       const credentialProxy = proxyFor(body.settings.credentialProxyId)
       if (body.settings.credentialProxyId && !credentialProxy)
         throw new Error('凭据维护出口不存在，请重新选择')
-      row.enrollmentPlan = { state: body.mode === 'now' ? 'queued' : body.mode, settings: body.settings, exit: body.exit, exitLabel, credentialExitLabel: credentialProxy?.name, when: body.when, startedAt: Date.now() }
+      row.enrollmentPlan = { state: body.mode === 'now' ? 'queued' : body.mode === 'quota' ? 'waiting_quota' : body.mode, settings: body.settings, exit: body.exit, exitLabel, credentialExitLabel: credentialProxy?.name, when: body.when, startedAt: Date.now() }
       Object.assign(row.enrollmentPlan, {
         config: body.config || { ...body.settings, name: '入池设置', outboundProxyId: body.exit.outboundProxyId || null },
         customName: body.settings.customName || null,
         purchaseCost: body.settings.purchaseCost || null,
         qualityTemplate: body.qualityTemplate || null,
         template: body.template || null,
+        quotaRule: body.quotaRule || null,
+        quotaTriggeredAt: null,
+        quotaAccountLabel: accounts.find(account => account.id === body.quotaRule?.accountId)?.email ?? null,
       })
       row.egress = { kind: proxy ? 'proxy' : 'default', source: 'import', label: exitLabel }
       row.credentialEgress = { kind: credentialProxy ? 'proxy' : row.egress.kind, source: credentialProxy ? 'credential' : 'import', label: credentialProxy?.name || exitLabel }
@@ -172,7 +175,7 @@ export function enrollmentExample(library, accounts, groups, templates, settings
       if (!row || row.enrollmentPlan || row.poolAccountIds.length || row.revision !== revision)
         return { id, success: false, message: '资料已变化、已有安排或已入池' }
       try {
-        command({ id, revision, mode: body.mode, when: body.when, newAccount: body.newAccount, template: body.template })
+        command({ id, revision, mode: body.mode, when: body.when, newAccount: body.newAccount, template: body.template, quotaRule: body.quotaRule })
         return { id, success: true, message: '完成' }
       }
       catch (error) {

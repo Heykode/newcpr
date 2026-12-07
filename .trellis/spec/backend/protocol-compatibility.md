@@ -7,6 +7,16 @@ Move the exact private-test owner entries in `apps/gateway/tests/main.rs` with
 the source; never leave a deleted owner or widen the inline-test allowlist.
 This module cannot acquire account, egress, session or socket ownership.
 
+JSON dependency security upgrades must compile the actual `provider-openai`
+consumer with its `jsonschema/arbitrary-precision` feature. Protocol/admin-only
+tests do not exercise that graph. Preserve the native Draft202012, 1 MiB,
+format-validation and denied external retrieval contracts. `serde_json` 1.0.155+
+removed a test-only Number constructor used by jsonschema 0.64.1; use the pinned
+upstream #2088 fix until a reviewed release contains it. Do not import a testing
+trait, disable precision, or downgrade below the security-fixed JSON version to
+silence this compile error. Review the complete pinned dependency range and
+rerun HTTP/WS schema compatibility plus workspace checks after changing it.
+
 ## Native Error Boundaries
 
 - Follow upstream 958e13c3: administrator-owned errors use actionable Chinese;
@@ -120,6 +130,13 @@ parsers and converters. API ingress keeps the Chat protocol and raw request; the
 selected Provider converts directly to its native target and returns Chat wire.
 Do not restore the retired API-owned Responses converter or use its old tests as
 the current request contract. Keep native Responses normalization independent.
+
+Official rc.5 (`6159837a`) permits anonymous Chat tool results at ingress without
+rewriting the original payload. In Chat-to-Responses conversion only, explicit IDs
+consume matching pending calls, anonymous results consume the next pending call,
+and each call accepts one result. A non-tool message ends the previous batch.
+Named ID-less results remain independent; unmatched/duplicate results are omitted
+and an empty final input is rejected. GenAI/Messages retain their own ID checks.
 
 Chat ingress must retain validated supplemental scheduling hints through
 `OpenAiRequestHeaders::session_context`, without forwarding those local headers.
@@ -332,9 +349,10 @@ or multipart image editing. These contracts extend, not replace,
 
 ## Official Chat Parity
 
-The current fixed upstream is `21cf139c968cd8a1600b51bde90692bf4ea0af03` (v3.61.1-rc.4 plus
-slow catalog recovery). `docs/upstream-v3611-rc4-native-parity.md` records this increment;
-`docs/chat-official-parity.md` records the original runtime bindings.
+The current fixed upstream is `6159837a9005768c891c629f287c6a12c6bd3090` (v3.62.1-rc.5).
+`docs/upstream-v3621-rc5-native-parity.md` records this increment;
+`docs/chat-official-parity.md` records the current runtime bindings.
+The v3.61.1-rc.4 difference ledger is evidence for its historical baseline only.
 The former v3.35.1 API converter and its rejection list are historical, not current requirements.
 
 Keep the copied shared parser and per-target converters, target-specific parameter errors,

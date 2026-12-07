@@ -172,7 +172,7 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 
 ### Chat 兼容边界
 
-采用官方 v3.61.1-rc.4 固定目标 `21cf139c968cd8a1600b51bde90692bf4ea0af03`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
+采用官方 v3.62.1-rc.5 固定目标 `6159837a9005768c891c629f287c6a12c6bd3090`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
@@ -182,7 +182,10 @@ API 的旧 Chat→Responses 转换及旧拒绝字段清单已退役。原生 Res
 
 Chat 中 system/developer/assistant 的缺省、null、空字符串正文及空工具调用列表按空占位处理；空数组仍保留有效工具调用和拒绝历史。全部为空占位时返回 400。文本块显式 `text:null` 作为空字符串，缺少 text 或其他非字符串仍拒绝；保留空白及缓存断点。函数 `parameters:null` 按省略处理。可选映射值为 null 不覆盖已有目标字段。`stop` 在 GenAI 映射为 `stopSequences`，Responses 继续忽略。
 
-Chat 工具结果允许省略 `tool_call_id`，但此时必须提供有效工具名称；支持 `namespace` 与独立结果。
+Chat 转 Responses 时，紧随 assistant 工具调用的结果按 `tool_call_id` 配对，每个调用只接收一次结果。
+ID 缺省或为 `null` 时，具名结果作为独立输出并保留 `namespace`，匿名结果按当前批次的调用顺序配对。
+重复或无法配对的结果省略；遇到非 tool 消息即结束当前待配对批次，最终无有效输入返回 400。
+显式空 ID 仍返回字段错误。公共入口保留原始历史，由选中 Provider 转换；Messages 和 GenAI 仍要求有效 ID 及匹配历史。
 自定义 grammar 格式展开到目标支持的结构。Codex OAuth 出站将不合法或冲突的工具名映射为合法别名，
 超长历史 call ID 成对缩短，JSON/SSE 返回时恢复客户端工具名称；不改变客户端原始正文。
 `web_search_preview`、`web_search_preview_2025_03_11` 在顶层、历史工具声明和 allowed-tools 选择中归一为
@@ -689,6 +692,9 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 账号列表的每个 item 返回轻量 `groups: [{ id, name, enabled }]`。
 
 ### 通用额度桶设置
+
+账号额度窗口的 `resetAt` 返回 RFC3339 时间，未知时为 `null`；`resetAtDisplay` 是按部署时区生成的显示文本。
+客户端用 `resetAt` 计算倒计时，倒计时结束后显示待确认，实际恢复仍以新额度观测为准。
 
 OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 `/api/admin/accounts/batch-update` 的 `quotaSettings` 配置通用桶，例如

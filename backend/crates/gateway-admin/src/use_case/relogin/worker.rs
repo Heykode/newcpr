@@ -186,6 +186,9 @@ impl DefaultReloginService {
                     self.save(entry).await?;
                 }
             }
+            if !shutdown.is_cancelled() {
+                self.observe_enrollment_quotas(&mut entries, &pool).await?;
+            }
             if settings.paused || shutdown.is_cancelled() {
                 return Ok(Vec::new());
             }
@@ -211,27 +214,32 @@ impl DefaultReloginService {
                 if entry
                     .enrollment_plan
                     .as_ref()
-                    .is_some_and(|plan| plan.state == EnrollmentPlanState::Scheduled)
+                    .is_some_and(|plan| plan.state.waiting())
                     && !matches!(
                         entry.status,
                         ReloginStatus::Queued | ReloginStatus::AwaitingWorkspace
                     )
                     && !(entry.status == ReloginStatus::Ready && entry.enrollment.is_some())
                 {
-                    if entry
-                        .enrollment_plan
-                        .as_ref()
-                        .and_then(|plan| plan.when)
-                        .is_none_or(|time| time > Utc::now())
+                    let plan = entry.enrollment_plan.as_ref().expect("waiting plan");
+                    if plan.quota_trigger.is_some() && entry.automatic_stop_reason().is_some() {
+                        // A quota observation cannot authorize retrying a terminal
+                        // failure from an earlier manual attempt. Keep its evidence
+                        // and saved rule for an explicit administrator decision.
+                        entry.enrollment_plan.as_mut().expect("waiting plan").state =
+                            EnrollmentPlanState::Failed;
+                        self.save(&mut entry).await?;
+                        continue;
+                    }
+                    if plan.state == EnrollmentPlanState::WaitingQuota
+                        || (plan.state == EnrollmentPlanState::Scheduled
+                            && plan.when.is_none_or(|time| time > Utc::now()))
                     {
                         continue;
                     }
                     if let Err(error) = Self::activate_enrollment_plan(&mut entry, &pool) {
-                        entry
-                            .enrollment_plan
-                            .as_mut()
-                            .expect("scheduled plan")
-                            .state = EnrollmentPlanState::Failed;
+                        entry.enrollment_plan.as_mut().expect("waiting plan").state =
+                            EnrollmentPlanState::Failed;
                         entry.message = error.message().to_owned();
                         self.save(&mut entry).await?;
                         continue;

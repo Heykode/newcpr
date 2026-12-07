@@ -25,7 +25,8 @@ gateway-core = { path = "../../gateway-core" }
 gateway-protocol = { path = "../../gateway-protocol" }
 getrandom = "0.4.3"
 hex = "0.4.3"
-jsonschema = { version = "=0.63.2", default-features = false, features = ["arbitrary-precision"] }
+# Official #2088 preserves arbitrary precision with serde_json's security release.
+jsonschema = { git = "https://github.com/Stranger6667/jsonschema", rev = "e163ba157df4e70e7f23ffb4e8206520fd150ef9", version = "=0.64.1", default-features = false, features = ["arbitrary-precision"] }
 # TLS 依赖按官方 Core 锁文件固定，包含用于约束传递依赖的直接声明。
 # 升级前须重复采样 ClientHello，核对算法、扩展集合及排序约束、key_share 与 ALPN。
 aws-lc-rs = "=1.18.1"

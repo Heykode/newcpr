@@ -18,6 +18,26 @@ use gateway_store::postgres::{
 
 #[tokio::test]
 async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_update() {
+    verify_enrollment_plan_persistence(
+        gateway_admin::model::relogin::EnrollmentPlanState::Scheduled,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn quota_enrollment_settles_atomically_and_cannot_be_rearmed_by_deletion_or_late_worker() {
+    use gateway_admin::model::relogin::EnrollmentPlanState;
+    for state in [
+        EnrollmentPlanState::WaitingQuota,
+        EnrollmentPlanState::QuotaTriggered,
+    ] {
+        verify_enrollment_plan_persistence(state).await;
+    }
+}
+
+async fn verify_enrollment_plan_persistence(
+    state: gateway_admin::model::relogin::EnrollmentPlanState,
+) {
     use gateway_admin::model::{
         MutationActor, MutationContext,
         relogin::{EnrollmentPlanState, ReloginEnrollment, ReloginEnrollmentPlan},
@@ -39,8 +59,20 @@ async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_up
     let mut settings = config.settings().unwrap();
     settings.custom_name = Some("Scheduled account".into());
     row.enrollment_plan = Some(ReloginEnrollmentPlan {
-        state: EnrollmentPlanState::Scheduled,
-        when: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+        quota_trigger: state.ne(&EnrollmentPlanState::Scheduled).then(|| {
+            gateway_admin::model::relogin::EnrollmentQuotaTrigger {
+                rule: gateway_admin::model::relogin::EnrollmentQuotaRule {
+                    account_id: "monitor-fixture".into(),
+                    used_percent: 80,
+                },
+                user_id: Some("monitor-user".into()),
+                workspace_id: Some("monitor-workspace".into()),
+                triggered_at: (state == EnrollmentPlanState::QuotaTriggered).then(chrono::Utc::now),
+            }
+        }),
+        state,
+        when: (state == EnrollmentPlanState::Scheduled)
+            .then(|| chrono::Utc::now() + chrono::Duration::hours(2)),
         enrollment: ReloginEnrollment::new(settings, None, context.clone()).unwrap(),
         template: None,
     });
@@ -53,7 +85,13 @@ async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_up
     let reopened = PgReloginStore::new(database.pool.clone());
     let restored = reopened.entries().await.unwrap().pop().unwrap();
     let plan = restored.enrollment_plan.unwrap();
-    assert_eq!(plan.state, EnrollmentPlanState::Scheduled);
+    assert_eq!(plan.state, state);
+    assert_eq!(
+        plan.quota_trigger
+            .as_ref()
+            .map(|trigger| trigger.rule.used_percent),
+        (state != EnrollmentPlanState::Scheduled).then_some(80)
+    );
     assert_eq!(
         plan.enrollment.config.credential_proxy_id,
         Some(Some("maintenance-proxy".into()))
@@ -82,7 +120,7 @@ async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_up
             .as_ref()
             .unwrap()
             .state,
-        EnrollmentPlanState::Scheduled
+        state
     );
     let audit_count: i64 = sqlx::query_scalar(
         "select count(*) from admin_audit_events where action='arrange_relogin_enrollment'",
@@ -109,7 +147,7 @@ async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_up
             .as_ref()
             .unwrap()
             .state,
-        EnrollmentPlanState::Scheduled
+        state
     );
     let pool_command = |invalid: bool| {
         let mut intended = account("plan-matched", "matched-user");
@@ -150,7 +188,7 @@ async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_up
             .as_ref()
             .unwrap()
             .state,
-        EnrollmentPlanState::Scheduled
+        state
     );
     repo.import_provider_accounts(pool_command(false))
         .await
