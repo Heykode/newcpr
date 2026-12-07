@@ -52,6 +52,14 @@ Chat 配对修复属于官方旧版缺陷的后续修复，不归因为上次漏
 
 ## 全部官方变化文件处置
 
+发布前安全扫描发现基线已有的 `serde_json 1.0.154` 命中 2026-12-06
+公布的 `RUSTSEC-2026-0649`、`RUSTSEC-2026-0650`。根据 RustSec 公告及
+serde_json 官方 `v1.0.157` 修复，额外将锁文件更新到 `1.0.157`，修复
+RawValue 反序列化校验与嵌套栈溢出；不改变依赖特性、其他依赖版本或安全门禁。
+这是发布检查发现的原生依赖修复，不属于上述固定官方 CPR 终点的增量。
+更新后的 `gateway-protocol`、`gateway-admin` 全目标/全特性锁定依赖回归共
+720 项通过；最终完整 CI 和安全扫描以 PR 的当前提交结果为准。
+
 | 官方文件 | 处置 | 本地落点与原因 |
 | --- | --- | --- |
 | `.github/workflows/_quality.yml` | 必要接入 | 现有同类 CI/发布 action 及 build-cache、build-frontend；security.yml 对应 security-scan.yml |
