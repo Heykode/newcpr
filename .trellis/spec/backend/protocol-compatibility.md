@@ -7,6 +7,16 @@ Move the exact private-test owner entries in `apps/gateway/tests/main.rs` with
 the source; never leave a deleted owner or widen the inline-test allowlist.
 This module cannot acquire account, egress, session or socket ownership.
 
+JSON dependency security upgrades must compile the actual `provider-openai`
+consumer with its `jsonschema/arbitrary-precision` feature. Protocol/admin-only
+tests do not exercise that graph. Preserve the native Draft202012, 1 MiB,
+format-validation and denied external retrieval contracts. `serde_json` 1.0.155+
+removed a test-only Number constructor used by jsonschema 0.64.1; use the pinned
+upstream #2088 fix until a reviewed release contains it. Do not import a testing
+trait, disable precision, or downgrade below the security-fixed JSON version to
+silence this compile error. Review the complete pinned dependency range and
+rerun HTTP/WS schema compatibility plus workspace checks after changing it.
+
 ## Native Error Boundaries
 
 - Follow upstream 958e13c3: administrator-owned errors use actionable Chinese;
