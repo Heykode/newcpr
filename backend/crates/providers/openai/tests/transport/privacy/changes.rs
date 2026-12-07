@@ -5,6 +5,34 @@ use gateway_core::settings::privacy::*;
 use provider_openai::transport::privacy::{compile, preview};
 use serde_json::{Value, json};
 
+#[test]
+fn utf8_metadata_preview_preserves_unmatched_bytes_and_duplicate_headers() {
+    let matched = json!({"workspaces":{"/workspace/项目":{}},"request_kind":"primary"}).to_string();
+    let unmatched = r#"{ "path" : "/workspace/项目", "request_kind" : "secondary" }"#;
+    let mut request = sample(
+        vec![rule(
+            PrivacyScope::TurnMetadata,
+            "$.workspaces",
+            PrivacyAction::RemoveField,
+        )],
+        json!({}),
+    );
+    request.headers.insert(
+        "x-codex-turn-metadata".into(),
+        vec![matched.clone(), matched, unmatched.into()],
+    );
+    let output = preview(request).unwrap();
+    assert_eq!(output.outcomes[0].matches, 2);
+    assert_eq!(
+        output.headers["x-codex-turn-metadata"],
+        [
+            r#"{"request_kind":"primary"}"#,
+            r#"{"request_kind":"primary"}"#,
+            unmatched,
+        ]
+    );
+}
+
 fn git_item(value: Value) -> Value {
     json!({"role":"user","content":[{"type":"input_text","text":format!(
         "<external_codex_git_state><environment_context><git>{value}</git></environment_context></external_codex_git_state>"

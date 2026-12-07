@@ -36,6 +36,7 @@ use tokio::sync::Mutex;
 mod egress;
 mod enrollment;
 mod enrollment_plan;
+mod enrollment_quota;
 mod export;
 mod history;
 mod maintenance;
@@ -843,7 +844,7 @@ impl DefaultReloginService {
         };
         entry.synced_at = Some(Utc::now());
         if let Some(plan) = entry.enrollment_plan.as_mut()
-            && plan.state == EnrollmentPlanState::Scheduled
+            && plan.state.waiting()
         {
             plan.state = EnrollmentPlanState::CompletedEarly;
             plan.when = None;
@@ -1186,7 +1187,7 @@ impl ReloginService for DefaultReloginService {
                     )
             };
             let enrollment_plan =
-                enrollment_plan::view(&entry, &egress.label, &credential_egress.label);
+                enrollment_plan::view(&entry, &egress.label, &credential_egress.label, &pool);
             items.push(ReloginView {
                 enrollment_plan,
                 credential_egress,

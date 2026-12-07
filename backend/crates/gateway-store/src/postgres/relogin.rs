@@ -46,7 +46,7 @@ pub(super) async fn settle_pool_enrollment(
                r.material->>'enrollment' is not null and r.material->>'status' not in ('pushing','uncertain') as stop_job
            from account_relogin_entries r
            where lower(r.email) in (select lower(email) from provider_accounts where id=any($1))
-           and (r.material#>>'{enrollment_plan,state}' = 'scheduled' or
+           and (r.material#>>'{enrollment_plan,state}' in ('scheduled','waiting_quota','quota_triggered') or
                 (r.material#>>'{enrollment_plan,state}'='running' and r.material->>'status'<>'pushing'))
            and exists (select 1 from provider_accounts a where a.id = any($1)
               and a.provider_kind='openai' and a.authentication_kind='oauth'

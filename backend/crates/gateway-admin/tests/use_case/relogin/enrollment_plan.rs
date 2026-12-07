@@ -31,6 +31,7 @@ async fn imported_drafts_skip_existing_pool_plans_and_stale_versions_and_never_e
         .relogin()
         .arrange_imports(
             ImportedEnrollmentPlanCommand {
+                quota_rule: None,
                 revisions,
                 mode: EnrollmentPlanMode::Draft,
                 when: None,
@@ -85,6 +86,7 @@ async fn arrange(
         .relogin()
         .arrange(
             EnrollmentPlanCommand {
+                quota_rule: None,
                 id: id.to_owned(),
                 revision: h.row(id).await.revision,
                 mode,
@@ -150,6 +152,7 @@ async fn reschedule_and_cancel_are_revision_fenced_and_cancel_keeps_draft() {
             .relogin()
             .arrange(
                 EnrollmentPlanCommand {
+                    quota_rule: None,
                     id: id.clone(),
                     revision: stale,
                     mode: EnrollmentPlanMode::Cancel,
@@ -338,6 +341,7 @@ async fn new_enrollment_uses_maintenance_proxy_and_persists_separate_business_se
         .relogin()
         .arrange(
             EnrollmentPlanCommand {
+                quota_rule: None,
                 id: id.clone(),
                 revision: h.row(&id).await.revision,
                 mode: EnrollmentPlanMode::Now,
@@ -431,6 +435,7 @@ async fn imported_plans_execute_through_shared_queue_with_saved_settings_and_con
             .relogin()
             .arrange_imports(
                 ImportedEnrollmentPlanCommand {
+                    quota_rule: None,
                     revisions: revisions.clone(),
                     mode,
                     when,
@@ -524,6 +529,7 @@ async fn imported_plan_batch_rejects_invalid_timing_and_pause_before_any_write()
                 .relogin()
                 .arrange_imports(
                     ImportedEnrollmentPlanCommand {
+                        quota_rule: None,
                         revisions: BTreeMap::from([(id.clone(), revision)]),
                         mode,
                         when,
@@ -578,6 +584,7 @@ async fn imported_execution_skips_existing_stale_and_scheduled_rows_and_reports_
             .relogin()
             .arrange_imports(
                 ImportedEnrollmentPlanCommand {
+                    quota_rule: None,
                     revisions: revisions.clone(),
                     mode,
                     when: (mode == EnrollmentPlanMode::Scheduled)
@@ -598,6 +605,7 @@ async fn imported_execution_skips_existing_stale_and_scheduled_rows_and_reports_
             .relogin()
             .arrange_imports(
                 ImportedEnrollmentPlanCommand {
+                    quota_rule: None,
                     revisions: BTreeMap::from([(row.id.clone(), row.revision)]),
                     mode,
                     when: (mode == EnrollmentPlanMode::Scheduled)

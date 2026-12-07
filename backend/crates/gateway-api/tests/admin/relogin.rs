@@ -402,3 +402,46 @@ async fn relogin_icon_validation_covers_templates_enrollment_plans_and_push() {
         assert_eq!(body["message"], "platformIcon 字段不合法");
     }
 }
+
+#[tokio::test]
+async fn quota_enrollment_rules_reach_the_service_and_reject_internal_trigger_fields() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for path in [
+        "/api/admin/relogin/enrollment-plan",
+        "/api/admin/relogin/import/plans",
+    ] {
+        let mut body = json!({
+            "mode": "quota", "quotaRule": {"accountId":"monitor-fixture", "usedPercent":80},
+            "newAccount": {"settings":{"enabled":true,"concurrencyLimit":null,"weight":1,"groupIds":[]}}
+        });
+        if path.ends_with("import/plans") {
+            body["revisions"] = json!({"entry-fixture":1});
+        } else {
+            body["id"] = json!("entry-fixture");
+            body["revision"] = json!(1);
+        }
+        assert_eq!(
+            request(&fixture, path, Some(body.clone()), false).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        // No configured store: a correctly decoded DTO reaches the service boundary.
+        assert_eq!(
+            request(&fixture, path, Some(body.clone()), true).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for rule in [
+            json!({"accountId":"monitor-fixture","usedPercent":80,"triggeredAt":"2099-01-01T00:00:00Z"}),
+            json!({"accountId":"monitor-fixture","usedPercent":80,"userId":"invented"}),
+            json!({"accountId":"monitor-fixture","usedPercent":80.5}),
+            json!({"accountId":"monitor-fixture","usedPercent":-1}),
+            json!({"accountId":"monitor-fixture"}),
+        ] {
+            body["quotaRule"] = rule;
+            assert_eq!(
+                request(&fixture, path, Some(body.clone()), true).await.0,
+                StatusCode::UNPROCESSABLE_ENTITY
+            );
+        }
+    }
+}

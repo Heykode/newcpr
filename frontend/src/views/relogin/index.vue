@@ -713,7 +713,7 @@ onBeforeUnmount(() => {
         </template>
         <template #status="{ row }">
           <EnrollmentPlanStatus v-if="row.enrollmentPlan" :row="row" />
-          <template v-if="row.status !== 'pending' || recentOperationAt(row) || !row.enrollmentPlan || !['draft', 'scheduled'].includes(row.enrollmentPlan.state)">
+          <template v-if="row.status !== 'pending' || recentOperationAt(row) || !row.enrollmentPlan || !['draft', 'scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan.state)">
             <button type="button" class="mb-1 block text-left font-medium text-cp-link hover:underline" @click="historyEntry = row; historyOpen = true">
               {{ recentOperation(row) }}
             </button>
@@ -759,7 +759,7 @@ onBeforeUnmount(() => {
                   <BaseMenuItem v-if="canArrange(row) && canPush(row)" :disabled="busy" @click="close(); confirm('push', [row.id])">
                     推送已有凭据
                   </BaseMenuItem>
-                  <BaseMenuItem v-if="canArrange(row)" :disabled="!!queueDisabledReason(row, busy, paused) || row.enrollmentPlan?.state === 'scheduled'" @click="close(); queue([row.id])">
+                  <BaseMenuItem v-if="canArrange(row)" :disabled="!!queueDisabledReason(row, busy, paused) || ['scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan?.state ?? '')" @click="close(); queue([row.id])">
                     仅重登，不推送
                   </BaseMenuItem>
                   <BaseMenuItem @click="close(); openMaintenance(row)">

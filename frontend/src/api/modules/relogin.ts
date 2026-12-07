@@ -126,7 +126,7 @@ export function getRelogin(options: RequestOptions = {}) {
 export function importRelogin(text: string, replaceExisting: boolean) {
   return request<{ imported: number, revisions?: Record<string, number> }>({ url: '/api/admin/relogin/import', method: 'POST', data: { text, replaceExisting } })
 }
-export function saveImportedPlans(data: { revisions: Record<string, number>, mode: 'draft' | 'now' | 'scheduled', when?: string | null, newAccount: ReloginNewAccountForm, template?: AccountTemplateSelection }) {
+export function saveImportedPlans(data: { revisions: Record<string, number>, mode: 'draft' | 'now' | 'scheduled' | 'quota', when?: string | null, quotaRule?: EnrollmentQuotaRule, newAccount: ReloginNewAccountForm, template?: AccountTemplateSelection }) {
   return request<ReloginBatchResult[]>({ url: '/api/admin/relogin/import/plans', method: 'POST', data })
 }
 export function enrollRelogin(data: { text: string, replaceExisting: boolean, settings: import('./accounts').AccountImportSettings, outboundProxyId?: string, qualityTemplate?: Pick<import('./quality-ops').QualityRuleTemplate, 'id' | 'revision'> }) {
@@ -203,9 +203,17 @@ export function updateReloginMaterial(data: { id: string, revision: number, pass
   return request<void>({ url: '/api/admin/relogin/material/update', method: 'POST', data, silent: true })
 }
 
+export interface EnrollmentQuotaRule {
+  accountId: string
+  usedPercent: number
+}
+
 export interface ReloginEnrollmentPlan {
-  state: 'draft' | 'scheduled' | 'queued' | 'running' | 'failed' | 'verification' | 'uncertain' | 'done' | 'completed_early'
+  state: 'draft' | 'scheduled' | 'waiting_quota' | 'quota_triggered' | 'queued' | 'running' | 'failed' | 'verification' | 'uncertain' | 'done' | 'completed_early'
   when: string | null
+  quotaRule: EnrollmentQuotaRule | null
+  quotaTriggeredAt: string | null
+  quotaAccountLabel: string | null
   config: import('./account-templates').AccountTemplateConfig
   template: AccountTemplateSelection | null
   customName: string | null
@@ -217,8 +225,9 @@ export interface ReloginEnrollmentPlan {
 export function saveEnrollmentPlan(data: {
   id: string
   revision: number
-  mode: 'draft' | 'now' | 'scheduled' | 'cancel'
+  mode: 'draft' | 'now' | 'scheduled' | 'quota' | 'cancel'
   when?: string | null
+  quotaRule?: EnrollmentQuotaRule
   newAccount?: ReloginNewAccountForm
   template?: AccountTemplateSelection
 }) {
