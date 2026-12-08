@@ -1268,3 +1268,20 @@ shared UI clock and account table layout. No new request-side work is introduced
 - An unmounted profile editor releases its parent's busy state even if its write response has not arrived. Verify a delayed list read that removes the active editor during a save. Long emails in deletion confirmation belong in wrapping body content, not an unbroken modal description.
 - On narrow screens, profile details occupy their own row above actions; buttons must not squeeze the email into a narrow column. Check readable bounds as well as overflow, and switch the real runtime theme when verifying light/dark layouts.
 - The Google profile list's same-email pool flag is informational, not credential or purchase identity. Deleting a profile must not delete or update any pool account. Verify the real import, copy, edit, delete and OAuth flow at desktop and narrow mobile widths.
+
+## Daily Schedule Editor
+
+- The policy dialog edits off-shift session handling and daily-quota cutoff only.
+  Its removed availability preview must not reintroduce minute-based server queries.
+  Derive the current planned count from coverage bands and the sampled server clock;
+  refresh when that clock expires, preserving the existing background/draft guards.
+- Project editable cohorts to targetCount/visible/bands without changing the server
+  summary contract. Initial/page loading uses the empty-state component; background
+  refresh keeps the timeline. Preserve revision checks, cancellation and pending edits.
+- The compact remove icon means removal from the schedule, through the existing
+  confirmation and save flow. Use BaseIconButton.label and the right-sticky actions
+  column; verify pointer/keyboard hints, translations and mobile coverage alignment.
+- The timeline and coverage strip share fixed account/action widths and 12px
+  horizontal content padding. Use the table's content layout with growth only on
+  the timeline column; proportional columns misalign desktop bands even when the
+  two scrollLeft values match. Assert rendered origins/scales as well as scrolling.
