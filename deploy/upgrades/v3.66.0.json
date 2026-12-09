@@ -1,0 +1,10 @@
+{
+  "from_version": "3.65.0",
+  "to_version": "3.66.0",
+  "from_migrations_tree": "28f07e60bdcb2b887f1c2f1c6c8d542773f68dde",
+  "to_migrations_tree": "2d12fdbd3d4c7b73f45cf6bfa60410d13aa42675",
+  "added": [
+    "0115_account_quality_summary.sql"
+  ],
+  "recovery": "manual"
+}
