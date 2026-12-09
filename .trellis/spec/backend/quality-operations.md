@@ -293,15 +293,17 @@ never remove them because of their historical names.
 
 - Optional `exceptionIntervalSeconds` uses the same 5–31536000 integer bounds and
   is stored in the rule/template JSON. After a completed round, use this delay when
-  the final quality status is anything other than `correct` or the account has an
-  effective exhausted quota; only `correct` plus non-exhausted quota returns to the
-  normal schedule. Effective exhaustion follows the account directory contract:
+  the final quality status is `incorrect` or the account has an effective exhausted
+  quota. Unknown/request errors, including invalidated evidence after account edits,
+  use the normal schedule when quota is available; they do not establish recovery,
+  clear definitive degradation, increment failure counts or execute recovery actions.
+  Effective exhaustion follows the account directory contract:
   an unexpired (or unbounded) exhausted observation without a current credential,
   subject and settings-revision-passing Codex overdraft result. On rule edits, retain
   the last verdict only when detection mode is unchanged. New activation remains due
   immediately. Missing/null exception cadence falls back to the normal seconds or
   legacy Cron schedule without querying quota or depending on newer quota columns.
-  Already abnormal quality needs no quota query. Existing pending overload confirmations
+  Definite incorrect quality needs no quota query. Existing pending overload confirmations
   and business-error triggers retain priority over periodic cadence. Do not change quota
   state or request/account scheduling here.
 
@@ -592,6 +594,7 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
 - 仅当前租约完成后，将该轮的 **开始时间** 记入 `quality_rules.quota_probe_checked_at`。旧数据回退到 last_run_at / updated_at。
   领取记录使用取得配置/准入锁后的 `clock_timestamp()`，不能沿用事务启动时的 `now()`；否则等锁期间的恢复会在完成后被重复触发。
   同一过去时间点不重复触发，跨进程与历史清理仍去重。运行中出现的更晚恢复会在完成后复测；中断、取消或过期 finish 不吞掉待验证事件。
-- 复测后继续使用原 cadence selector：质量非正常或有效额度耗尽采用异常频率，只有正常且额度可用才采用正常频率。
-  普通过载双测、异常轮数阈值、处置/恢复模板、身份与编辑栅栏均保持原规则。
+- 复测后由统一 cadence selector 选频率：本轮明确 `incorrect` 或有效额度耗尽采用异常频率；其他无法判断/请求错误且额度可用时采用正常频率。
+  改为正常频率不代表质量已恢复，不清除已有明确降质记录，也不执行恢复动作。普通过载双测、异常轮数阈值、处置/恢复模板、身份与编辑栅栏均保持原规则。
+- 规则保存与质量模板同步使用同一判定。额度恢复触发只消费一次，即使复测仍无法判断，也不能循环立即重测；后续沿正常间隔。
 - 回归：真实隔离 PostgreSQL 覆盖两个写入口、双时钟旧观测、并发规则锁、定时重置、租约中断、监测暂停、运行中恢复、重启/历史清理、迁移全行保留及业务 HTTP/SSE 过载码触发。

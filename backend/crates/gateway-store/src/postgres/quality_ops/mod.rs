@@ -208,7 +208,10 @@ async fn schedule_next(
     if exception_next == normal_next {
         return Ok(normal_next);
     }
-    if quality_status.is_some_and(|status| status != "correct") {
+    // Inconclusive evidence is not degradation. Retry it on the normal schedule
+    // unless the account's current quota is effectively exhausted. Explicit
+    // overload confirmation remains pending and takes priority over this delay.
+    if quality_status == Some("incorrect") {
         return Ok(exception_next);
     }
     let quota_exhausted: bool = sqlx::query_scalar(

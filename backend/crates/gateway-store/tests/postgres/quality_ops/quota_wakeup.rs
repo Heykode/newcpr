@@ -149,6 +149,57 @@ async fn quality_wakeup_quota_recovery_uses_both_writers_and_retains_cadence() {
 }
 
 #[tokio::test]
+async fn quality_wakeup_recovered_unknown_uses_normal_cadence_and_keeps_overload_confirmation() {
+    let Some(db) = TestDatabase::create("quality_wakeup_unknown").await else {
+        return;
+    };
+    let (store, repository, rule) = prepared(&db).await;
+    assert!(access(&repository, exhausted(Utc::now())).await);
+    store
+        .enqueue(&rule.id, rule.revision, &context())
+        .await
+        .unwrap();
+    let claim = store.claim().await.unwrap().unwrap();
+    finish(&store, &claim, QualityVerdict::Unknown).await;
+    assert!(store.rules().await.unwrap()[0].next_run_at > Utc::now() + Duration::seconds(550));
+
+    assert!(access(&repository, QuotaState::allowed(Utc::now().into())).await);
+    let recovered = store
+        .claim()
+        .await
+        .unwrap()
+        .expect("recovery must not wait for the exception interval");
+    finish(&store, &recovered, QualityVerdict::Unknown).await;
+    assert!(store.rules().await.unwrap()[0].next_run_at < Utc::now() + Duration::seconds(60));
+    assert!(
+        store.claim().await.unwrap().is_none(),
+        "same recovery must not spin on unknown results"
+    );
+
+    store
+        .enqueue(&rule.id, rule.revision, &context())
+        .await
+        .unwrap();
+    let first = store.claim().await.unwrap().unwrap();
+    finish(&store, &first, QualityVerdict::Overloaded).await;
+    assert_eq!(
+        store.rules().await.unwrap()[0].last_status.as_deref(),
+        Some("overloaded")
+    );
+    let confirmation = store
+        .claim()
+        .await
+        .unwrap()
+        .expect("explicit overload still confirms immediately");
+    finish(&store, &confirmation, QualityVerdict::Overloaded).await;
+    let confirmed = &store.rules().await.unwrap()[0];
+    assert_eq!(confirmed.last_status.as_deref(), Some("incorrect"));
+    assert!(confirmed.next_run_at > Utc::now() + Duration::seconds(550));
+    assert!(store.claim().await.unwrap().is_none());
+    db.close().await;
+}
+
+#[tokio::test]
 async fn quality_wakeup_rejects_stale_quota_and_does_not_wait_on_rule_lock() {
     let Some(db) = TestDatabase::create("quality_wakeup_fences").await else {
         return;
@@ -259,7 +310,12 @@ async fn quality_wakeup_deadlines_deduplicate_across_restart_and_history_cleanup
             "one reset cannot create overlapping checks"
         );
         finish(&store, &claims[0], QualityVerdict::RequestError).await;
-        assert!(store.rules().await.unwrap()[0].next_run_at > Utc::now() + Duration::seconds(550));
+        let next = store.rules().await.unwrap()[0].next_run_at;
+        if deadline {
+            assert!(next < Utc::now() + Duration::seconds(60));
+        } else {
+            assert!(next > Utc::now() + Duration::seconds(550));
+        }
         assert!(
             store.claim().await.unwrap().is_none(),
             "old reset must not bypass cadence again"
