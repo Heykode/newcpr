@@ -16,12 +16,13 @@ export const maintenanceLabels: Record<MaintenanceAction, string> = {
   prepare_totp: '准备新 2FA',
   activate_totp: '激活新 2FA',
   disable_totp: '停用旧 2FA',
+  rotate_totp: '更换 2FA',
 }
 export function sessionLabel(row: ReloginEntry) {
   return ({ valid: '有效', expired: '已失效', absent: '未建立' } as Record<string, string>)[row.maintenance?.sessionState ?? ''] ?? '未检测'
 }
 export function maintenanceBusy(row: ReloginEntry) {
-  return row.maintenance?.state === 'running' || ['queued', 'running', 'pushing'].includes(row.status)
+  return ['queued', 'running'].includes(row.maintenance?.state ?? '') || ['queued', 'running', 'pushing'].includes(row.status)
 }
 export function recentOperationAt(row: ReloginEntry) {
   return [row.lastAttemptAt || row.lastReloginAt, row.maintenance?.checkedAt, row.lastActivity?.startedAt]
@@ -40,6 +41,8 @@ export function recentOperation(row: ReloginEntry) {
 export function matchesMaintenanceStatus(row: ReloginEntry, status: string) {
   if (!status)
     return true
+  if (status === 'queued' && row.maintenance?.state === 'queued')
+    return true
   if (status === 'active')
     return row.maintenance?.state === 'running' || ['running', 'pushing'].includes(row.status)
   if (status === 'needs_attention')
@@ -50,6 +53,8 @@ export function matchesMaintenanceStatus(row: ReloginEntry, status: string) {
 }
 
 export function maintenanceResult(row: ReloginEntry) {
+  if (['queued', 'running'].includes(row.maintenance?.state ?? ''))
+    return { label: row.maintenance?.state === 'queued' ? '维护排队中' : '维护执行中', tone: 'text-cp-primary' }
   if (['queued', 'running', 'pushing'].includes(row.status))
     return processingStatus(row)
   if (row.lastActivity && recentOperationAt(row) === row.lastActivity.startedAt)
@@ -79,12 +84,12 @@ export function queueDisabledReason(row: ReloginEntry, busy: boolean, paused: bo
     return '正在提交操作，请稍候'
   if (paused)
     return '重登队列已暂停，可在维护设置中恢复'
-  if (row.maintenance?.state === 'running')
+  if (['queued', 'running'].includes(row.maintenance?.state ?? ''))
     return '账号维护正在执行，请等待完成或取消任务'
   return ({ queued: '已在重登队列中，等待执行', running: '正在重登，请等待完成或取消任务', pushing: '正在推送凭据，请等待完成' } as Record<string, string>)[row.status]
 }
 export function queueButtonLabel(row: ReloginEntry, paused: boolean) {
-  if (row.maintenance?.state === 'running')
+  if (['queued', 'running'].includes(row.maintenance?.state ?? ''))
     return '维护中'
   return ({ queued: '排队中', running: '重登中', pushing: '推送中' } as Record<string, string>)[row.status] ?? (paused ? '队列已暂停' : '立即重登')
 }

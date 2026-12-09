@@ -171,3 +171,63 @@ test('material saves the revision of the sensitive snapshot and discards late re
   assert.equal(h.state.secret.value, '')
   assert.equal(h.timers.size, 0)
 })
+
+function batchModal(t, api) {
+  const props = vue.reactive({ ids: ['first', 'second'], entries: [
+    { id: 'first', revision: 3, status: 'ready' },
+    { id: 'second', revision: 7, status: 'ready' },
+  ] })
+  const events = []
+  const scope = vue.effectScope()
+  const { descriptor } = parse(readFileSync(new URL('../src/views/relogin/components/ReloginBatchMaintenanceModal.vue', import.meta.url), 'utf8'))
+  const state = scope.run(() => evaluate(`${descriptor.scriptSetup.content}\nexport { choose, run, pending, busy, results, failure, rows }`, {
+    'vue': vue,
+    '@/api/modules/relogin': api,
+    '@/utils/async': { errorMessage: error => error.message },
+    '../maintenance': maintenance,
+  }, { defineProps: () => props, defineEmits: () => event => events.push(event) }))
+  t.after(() => scope.stop())
+  return { props, state, events }
+}
+
+test('batch destructive confirmation freezes selected identities and revisions', async (t) => {
+  const writes = []
+  const h = batchModal(t, { maintainReloginBatch: async (data) => {
+    writes.push(data)
+    return []
+  } })
+  h.state.choose('rotate_totp')
+  h.props.entries = [{ id: 'first', revision: 99, status: 'ready' }, { id: 'second', revision: 8, status: 'ready' }, { id: 'third', revision: 1, status: 'ready' }]
+  await h.state.run()
+  assert.deepEqual(JSON.parse(JSON.stringify(writes)), [{ action: 'rotate_totp', revisions: { first: 3, second: 7 }, confirm: 'maintain_account' }])
+  assert.ok(h.events.includes('changed'))
+})
+
+test('batch submission blocks double clicks and never retries an ambiguous response', async (t) => {
+  const response = Promise.withResolvers()
+  let writes = 0
+  const h = batchModal(t, { maintainReloginBatch: () => {
+    writes++
+    return response.promise
+  } })
+  h.state.choose('logout_all')
+  const running = h.state.run()
+  h.state.choose('rotate_totp')
+  await h.state.run()
+  assert.equal(writes, 1)
+  response.reject(new Error('response lost'))
+  await running
+  assert.equal(h.state.pending.value, null)
+  assert.equal(h.state.failure.value, 'response lost')
+  assert.equal(writes, 1)
+  assert.ok(h.events.includes('changed'))
+})
+
+test('queued maintenance blocks login UI and displays its own progress without changing login status', () => {
+  const row = { status: 'ready', maintenance: { state: 'queued', action: 'rotate_totp' } }
+  assert.equal(maintenance.maintenanceBusy(row), true)
+  assert.equal(maintenance.matchesMaintenanceStatus(row, 'queued'), true)
+  assert.equal(maintenance.maintenanceResult(row).label, '维护排队中')
+  assert.match(maintenance.queueDisabledReason(row, false, false), /维护/)
+  assert.equal(row.status, 'ready')
+})

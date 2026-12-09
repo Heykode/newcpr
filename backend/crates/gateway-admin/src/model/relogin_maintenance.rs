@@ -46,6 +46,7 @@ pub enum MaintenanceAction {
     PrepareTotp,
     ActivateTotp,
     DisableTotp,
+    RotateTotp,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -89,6 +90,7 @@ impl MaintenanceAction {
                 | Self::PrepareTotp
                 | Self::ActivateTotp
                 | Self::DisableTotp
+                | Self::RotateTotp
         )
     }
     pub fn authorizes(self) -> bool {
@@ -113,6 +115,7 @@ impl MaintenanceAction {
             Self::PrepareTotp => "准备 2FA",
             Self::ActivateTotp => "激活 2FA",
             Self::DisableTotp => "停用旧 2FA",
+            Self::RotateTotp => "更换 2FA",
         }
     }
 }
@@ -143,6 +146,23 @@ pub struct MaintenanceCommand {
     pub target: Option<String>,
     pub device_id_hash: Option<String>,
     pub confirm: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatchMaintenanceCommand {
+    pub revisions: std::collections::BTreeMap<String, u64>,
+    pub action: MaintenanceAction,
+    pub confirm: Option<String>,
+}
+
+/// Durable intent only. Candidate keys remain in the private material fields.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MaintenanceJob {
+    pub action: MaintenanceAction,
+    pub step: MaintenanceAction,
+    #[serde(default)]
+    pub route: Option<super::relogin::ReloginTarget>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -199,6 +219,8 @@ pub struct MaterialVersion {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct MaintenanceState {
     #[serde(default)]
+    pub job: Option<MaintenanceJob>,
+    #[serde(default)]
     pub queued_login: Option<QueuedLogin>,
     #[serde(default)]
     pub import_egress: Option<ReloginImportEgress>,
@@ -218,9 +240,13 @@ pub struct MaintenanceState {
     pub material_history: Vec<MaterialVersion>,
 }
 impl MaintenanceState {
+    pub fn busy(&self) -> bool {
+        self.job.is_some() || self.view.state == "running"
+    }
     /// Shared precondition for automatic recovery and every explicit queue entry point.
     pub fn blocks_login(&self) -> bool {
-        self.uncertain
+        self.busy()
+            || self.uncertain
             || matches!(self.view.state.as_str(), "running" | "uncertain")
             || self.pending_totp.is_some()
             || self.view.totp_enabled == Some(false)

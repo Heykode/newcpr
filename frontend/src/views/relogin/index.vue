@@ -49,6 +49,7 @@ import AccountPlanBadge from '../accounts/components/AccountPlanBadge.vue'
 import { useAccountSwipeSelect } from '../accounts/composables/useAccountSwipeSelect'
 import EnrollmentPlanModal from './components/EnrollmentPlanModal.vue'
 import EnrollmentPlanStatus from './components/EnrollmentPlanStatus.vue'
+import ReloginBatchMaintenanceModal from './components/ReloginBatchMaintenanceModal.vue'
 import ReloginColumnFilter from './components/ReloginColumnFilter.vue'
 import ReloginCredentialsModal from './components/ReloginCredentialsModal.vue'
 import ReloginEgress from './components/ReloginEgress.vue'
@@ -67,6 +68,7 @@ const entries = shallowRef<EnrollmentEntry[]>([])
 const arranging = shallowRef<EnrollmentEntry | null>(null)
 const importedPlans = shallowRef<Record<string, number> | null>(null)
 const batchPlanRows = shallowRef<EnrollmentEntry[] | null>(null)
+const batchMaintenanceIds = shallowRef<string[] | null>(null)
 const maintenanceId = shallowRef('')
 const maintenanceOpen = shallowRef(false)
 const maintenanceTab = shallowRef('session')
@@ -518,6 +520,8 @@ const workspaceOptions = computed(() => [
 const workspaceKnown = computed(() => workspaceOptions.value.some(option => option.value === workspace.value))
 const selectedWorkspace = computed(() => editRow.value?.workspaceChoices?.find(choice => choice.id === workspace.value))
 function edit(row: ReloginEntry) {
+  if (maintenanceBusy(row))
+    return
   editRow.value = row
   workspaceError.value = ''
   workspace.value = row.status === 'awaiting_workspace' ? '' : row.preferredWorkspaceId ?? ''
@@ -527,7 +531,7 @@ function saveWorkspace() {
   const row = editRow.value
   if (!row)
     return
-  if (!workspaceKnown.value || workspaceStale.value)
+  if (maintenanceBusy(row) || !workspaceKnown.value || workspaceStale.value)
     return
   return action(async () => {
     workspaceError.value = ''
@@ -626,6 +630,9 @@ onBeforeUnmount(() => {
         <BaseIconButton :label="t('settings.pricing.deselect')" :disabled="busy || !selected.size" @click="selected = new Set()">
           <X class="size-4" />
         </BaseIconButton>
+        <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="batchMaintenanceIds = [...selected]">
+          账号维护
+        </BaseButton>
         <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="arrangeSelected">
           <template #icon>
             <CalendarClock class="size-4" />
@@ -672,6 +679,7 @@ onBeforeUnmount(() => {
     <ReloginHistoryModal v-model="historyOpen" :entry="historyEntry" @after-leave="!historyOpen && (historyEntry = null)" />
     <EnrollmentPlanModal v-if="arranging" :key="arranging.id" :row="arranging" :paused="paused" @close="arranging = null" @changed="reload(true)" />
     <EnrollmentPlanModal v-if="importedPlans" :revisions="importedPlans" :paused="paused" @close="importedPlans = null" @changed="reload(true)" />
+    <ReloginBatchMaintenanceModal v-if="batchMaintenanceIds" :ids="batchMaintenanceIds" :entries="entries" @close="batchMaintenanceIds = null" @changed="reload(true)" @maintain="(row, tab) => { batchMaintenanceIds = null; openMaintenance(row, tab) }" />
     <EnrollmentPlanModal v-if="batchPlanRows" :batch-rows="batchPlanRows" :paused="paused" @close="batchPlanRows = null" @changed="batchPlansChanged" />
     <ReloginCredentialsModal v-model="credentialsOpen" :entry="credentialsEntry" @changed="reload(true)" @after-leave="!credentialsOpen && (credentialsEntry = null)" />
     <section v-if="!mobile" class="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-cp-card border border-cp-border-secondary bg-cp-bg-container">
@@ -735,7 +743,7 @@ onBeforeUnmount(() => {
             <button type="button" class="mb-1 block text-left font-medium text-cp-link hover:underline" @click="historyEntry = row; historyOpen = true">
               {{ recentOperation(row) }}
             </button>
-            <button v-if="row.status === 'awaiting_workspace'" type="button" class="block cursor-pointer border-0 bg-transparent p-0 text-left text-cp-sm text-cp-warning underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-50" :disabled="busy || paused" @click="edit(row)">
+            <button v-if="row.status === 'awaiting_workspace'" type="button" class="block cursor-pointer border-0 bg-transparent p-0 text-left text-cp-sm text-cp-warning underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-50" :disabled="busy || paused || maintenanceBusy(row)" @click="edit(row)">
               待选择工作区
             </button>
             <span v-else class="block whitespace-normal break-words" :class="maintenanceResult(row).tone" :title="row.maintenance?.message || processingStatus(row).detail">{{ maintenanceResult(row).label }}</span>

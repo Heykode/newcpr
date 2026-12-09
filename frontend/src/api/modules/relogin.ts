@@ -167,7 +167,7 @@ export function configureRelogin(data: ReloginSettingsUpdate) {
   return request<void>({ url: '/api/admin/relogin/settings', method: 'POST', data })
 }
 
-export type MaintenanceAction = 'edit_material' | 'check_session' | 'devices' | 'workspaces' | 'security' | 'revoke_device' | 'logout_all' | 'logout_and_relogin' | 'authorize' | 'force_login' | 'switch_workspace' | 'prepare_totp' | 'activate_totp' | 'disable_totp'
+export type MaintenanceAction = 'edit_material' | 'check_session' | 'devices' | 'workspaces' | 'security' | 'revoke_device' | 'logout_all' | 'logout_and_relogin' | 'authorize' | 'force_login' | 'switch_workspace' | 'prepare_totp' | 'activate_totp' | 'disable_totp' | 'rotate_totp'
 export interface MaintenanceDevice { id: string, sessionId: string | null, deviceIdHash: string | null, name: string, platform: string, current: boolean, trusted: boolean, lastActiveAt: number | null }
 export interface MaintenanceWorkspace { id: string, name: string, planType: string | null, available: boolean }
 export interface MaintenanceView {
@@ -195,6 +195,10 @@ export interface MaintenanceMaterial {
 }
 export function maintainRelogin(data: { id: string, revision: number, action: MaintenanceAction, target?: string, deviceIdHash?: string, confirm?: string }) {
   return request<MaintenanceView>({ url: '/api/admin/relogin/maintain', method: 'POST', data, timeout: 310000, silent: true })
+}
+export type BatchMaintenanceAction = 'check_session' | 'devices' | 'workspaces' | 'security' | 'logout_all' | 'logout_and_relogin' | 'authorize' | 'force_login' | 'rotate_totp'
+export function maintainReloginBatch(data: { revisions: Record<string, number>, action: BatchMaintenanceAction, confirm?: string }) {
+  return request<ReloginBatchResult[]>({ url: '/api/admin/relogin/maintain/batch', method: 'POST', data, silent: true })
 }
 export function cancelRelogin(id: string, revision: number) {
   return request<void>({ url: '/api/admin/relogin/cancel', method: 'POST', data: { id, revision } })

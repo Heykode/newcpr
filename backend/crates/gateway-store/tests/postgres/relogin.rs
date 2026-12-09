@@ -1445,3 +1445,56 @@ async fn relogin_maintenance_private_snapshot_and_unknown_state_survive_reopen()
     assert!(reopened.save(&row, Some(1)).await.is_err());
     database.close().await;
 }
+
+#[tokio::test]
+async fn maintenance_queue_and_candidate_roundtrip_preserve_credentials_and_reject_stale_writes() {
+    use gateway_admin::model::relogin_maintenance::{
+        MaintenanceAction, MaintenanceJob, PendingTotp,
+    };
+    let Some(database) = TestDatabase::create("maintenance_queue").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let mut row = entry("queued-material", "queued@example.invalid");
+    let old_secret = row.mfa_secret.clone();
+    row.maintenance.job = Some(MaintenanceJob {
+        action: MaintenanceAction::RotateTotp,
+        step: MaintenanceAction::Security,
+        route: None,
+    });
+    row.maintenance.view.action = Some(MaintenanceAction::RotateTotp);
+    row.maintenance.view.state = "queued".into();
+    store.save(&row, None).await.unwrap();
+    let reopened = PgReloginStore::new(database.pool.clone());
+    let mut staged = reopened.entries().await.unwrap().remove(0);
+    assert_eq!(
+        staged.maintenance.job.as_ref().unwrap().action,
+        MaintenanceAction::RotateTotp
+    );
+    staged.revision += 1;
+    staged.maintenance.view.state = "running".into();
+    staged.maintenance.job.as_mut().unwrap().step = MaintenanceAction::ActivateTotp;
+    staged.maintenance.pending_totp = Some(PendingTotp {
+        secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+        session_id: "test-enrollment".into(),
+        created_at: chrono::Utc::now(),
+    });
+    store.save(&staged, Some(row.revision)).await.unwrap();
+    assert!(store.save(&row, Some(row.revision)).await.is_err());
+    let saved = reopened.entries().await.unwrap().remove(0);
+    assert_eq!(saved.mfa_secret, old_secret);
+    assert_eq!(saved.status, row.status);
+    assert_eq!(
+        serde_json::to_value(&saved.credential).unwrap(),
+        serde_json::to_value(&row.credential).unwrap()
+    );
+    assert_eq!(
+        saved.maintenance.job.unwrap().step,
+        MaintenanceAction::ActivateTotp
+    );
+    assert_eq!(
+        saved.maintenance.pending_totp.unwrap().session_id,
+        "test-enrollment"
+    );
+    database.close().await;
+}

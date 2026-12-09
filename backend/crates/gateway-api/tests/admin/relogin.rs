@@ -49,6 +49,10 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
             "/api/admin/relogin/cancel",
             Some(json!({"id":"a","revision":1})),
         ),
+        (
+            "/api/admin/relogin/maintain/batch",
+            Some(json!({"revisions":{"a":1},"action":"rotate_totp","confirm":"maintain_account"})),
+        ),
         ("/api/admin/relogin/material", Some(json!({"id":"a"}))),
         (
             "/api/admin/relogin/material/update",
@@ -483,4 +487,43 @@ async fn quota_enrollment_rules_reach_the_service_and_reject_internal_trigger_fi
             );
         }
     }
+}
+
+#[tokio::test]
+async fn batch_maintenance_rejects_unconfirmed_or_account_specific_commands() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for action in [
+        "rotate_totp",
+        "logout_all",
+        "logout_and_relogin",
+        "switch_workspace",
+        "revoke_device",
+        "prepare_totp",
+    ] {
+        let (status, _) = request(
+            &fixture,
+            "/api/admin/relogin/maintain/batch",
+            Some(json!({"revisions":{"a":1},"action":action})),
+            true,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{action}");
+    }
+    let (status, _) = request(
+        &fixture,
+        "/api/admin/relogin/maintain/batch",
+        Some(json!({"revisions":{},"action":"devices"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = request(
+        &fixture,
+        "/api/admin/relogin/maintain/batch",
+        Some(json!({"revisions":{"a":1},"action":"devices","target":"foreign-device"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

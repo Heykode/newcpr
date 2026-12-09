@@ -76,7 +76,7 @@ defineEmits<{
           </span>
           <ChevronRight class="size-4 shrink-0 text-cp-text-tertiary" />
         </button>
-        <BaseButton v-if="row.status === 'awaiting_workspace'" class="mt-1 min-h-11 w-full" variant="soft" :disabled="busy || paused" @click="$emit('workspace')">
+        <BaseButton v-if="row.status === 'awaiting_workspace'" class="mt-1 min-h-11 w-full" variant="soft" :disabled="busy || paused || maintenanceBusy(row)" @click="$emit('workspace')">
           选择工作区并继续
         </BaseButton>
         <span v-if="retryProgress(row)" class="mt-1 block text-cp-xs text-cp-text-tertiary">{{ retryProgress(row) }}</span>

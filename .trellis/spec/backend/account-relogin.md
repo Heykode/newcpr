@@ -770,3 +770,51 @@ Email matching against Antigravity OAuth pool accounts is display-only. Profiles
 - The pool-write transaction settles Scheduled, WaitingQuota, QuotaTriggered and applicable Running plans. Rollback must preserve the plan; late worker writes and deleting an enrolled account must never resurrect it. Optional JSONB fields deserialize old records without a migration; old binaries cannot read new states and need a reviewed downgrade plan.
 - A quota plan cannot clear AccountBanned or WorkspaceUnavailable from an early attempt. Mark the plan Failed, retaining its saved rule and failure evidence, rather than activating it or resetting the stop reason. Explicit rule replacement or immediate execution remains available after administrator review; ordinary transient failures keep the existing retry behavior.
 - Validate service transitions, shared capacity, pause/restart/reset, absence/identity changes, finite retry, safe projections, real PostgreSQL rollback/settlement and both API endpoints. Browser validation covers single/bulk selection, modification/cancellation/early execution and narrow mobile themes. Run verification only on the approved isolated host.
+
+## Queued Batch Maintenance And TOTP Rotation
+
+- Admin-authenticated `POST /api/admin/relogin/maintain/batch` accepts 1–500 frozen
+  `revisions` plus an allowlisted action. Destructive batches require the existing
+  `confirm: maintain_account` intent. Return one acceptance result per entry; do not
+  describe queue acceptance as upstream success. A stale/active/missing entry cannot
+  mutate another entry or stop independent valid entries. Workspace and device IDs
+  remain single-account operations; batch workspace maintenance only refreshes.
+- Login/authorization batches reuse the existing login queue. Other batch actions
+  and single `rotate_totp` persist `maintenance.job` in private JSONB and use the
+  same worker capacity, account gate and cancellation owner. Preserve cached OAuth
+  credentials, login history, enrollment and retries for non-authorization actions.
+  Waiting/running maintenance blocks conflicting edits, push and enrollment. A
+  deliberate cancel/import/workspace edit interrupts the job through `stop`.
+  Batch logout-and-relogin retains the original maintenance route target before
+  authorization preparation clears workspace selection; recheck its identity at
+  worker claim instead of choosing another workspace's exit.
+- Resuming a workspace selection is another login entry point: reject queued or
+  running maintenance, unresolved effects, pending TOTP candidates and disabled
+  TOTP before mutating the row. A completed maintenance query preserves valid
+  workspace choices. Both layouts disable selection while maintenance owns the row.
+- Cancelling ordinary maintenance preserves the login/enrollment state. Explicit
+  replacement import, workspace edits and automatic-mode changes still clear the
+  old enrollment and manual push intent through `clear_enrollment`, including its
+  running-plan and retained-egress transitions; a maintenance job must not bypass
+  those existing edit semantics.
+- Rotation performs Security -> optional DisableTotp -> PrepareTotp -> ActivateTotp.
+  Resolve the account's maintenance route once per execution; all phases share that
+  route and identity. Persist each next phase and returned session before proceeding;
+  candidate and enrollment ID must be committed before activation. Retain occupancy
+  across all phases. Only explicit success for the saved candidate replaces current
+  material; failures, foreign candidates or generic enabled status cannot do so.
+- Keep the old material in protected history; never expose secrets in batch DTOs,
+  progress, errors or audits. The existing material/2FA export reads the committed
+  new key. Restart/cancel/timeout/failed persistence never automatically replays a
+  possibly submitted phase. Preserve pending material and mark ambiguous effects
+  for manual resolution. Merely checking security cannot resolve that ambiguity.
+- Existing single step controls remain available under the security panel. A pending
+  candidate refuses a fresh rotation; use activation or explicit verified material
+  correction. Old JSONB defaults a missing job to None. No schema migration, but
+  old binaries do not understand new rotation enums: do not blindly downgrade while
+  rotation jobs or their history remain.
+- Validate real worker transitions, full old-material preservation, shared capacity,
+  phase failures/cancellation/restart/persistence failure, and PostgreSQL CAS/roundtrip.
+  Browser tests must cover frozen confirmation scope, account-isolated workspaces,
+  single-dialog navigation, desktop/mobile themes and no automatic ambiguous retry.
+  All tests use synthetic accounts on the approved isolated validation host.

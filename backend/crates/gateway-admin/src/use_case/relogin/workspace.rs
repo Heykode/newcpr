@@ -151,6 +151,9 @@ impl DefaultReloginService {
         if entry.revision != revision || entry.status != ReloginStatus::AwaitingWorkspace {
             return Err(AdminError::conflict("工作区候选已变化，请刷新后重新选择"));
         }
+        if entry.maintenance.blocks_login() {
+            return Err(AdminError::conflict("请先完成或核实账号维护，再继续登录"));
+        }
         if gate.active.contains_key(&entry.email)
             || self.store()?.settings().await.map_err(store_error)?.paused
         {

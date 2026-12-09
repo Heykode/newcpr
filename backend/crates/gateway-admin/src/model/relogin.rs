@@ -748,6 +748,7 @@ pub fn validate_ids(ids: &[String]) -> Result<(), AdminError> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct ReloginRequest {
     pub source_ip: Option<std::net::Ipv6Addr>,
     pub egress_mode: Option<gateway_core::provider_ports::egress::EgressMode>,

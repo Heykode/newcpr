@@ -182,21 +182,31 @@ function afterLeave() {
         </BaseButton>
       </div>
       <div class="maintenance-choice">
-        <div><strong>2FA 密钥</strong><p>{{ view?.pendingTotp ? '候选密钥已保存，待激活' : '轮换按停用、准备、激活分步确认' }}</p></div><BaseButton :disabled="busy" @click="showCredentials">
+        <div><strong>2FA 密钥</strong><p>{{ view?.pendingTotp ? '候选密钥已保存，待激活' : '激活成功后自动更新账号资料' }}</p></div><BaseButton :disabled="busy" @click="showCredentials">
           查看资料
         </BaseButton>
       </div>
-      <div class="flex flex-wrap gap-2">
-        <BaseButton :disabled="taskBusy || view?.uncertain || view?.totpEnabled !== true" @click="ask('disable_totp')">
-          停用旧 2FA
-        </BaseButton>
-        <BaseButton :disabled="taskBusy || view?.uncertain || view?.totpEnabled !== false || view?.pendingTotp" @click="ask('prepare_totp')">
-          准备新 2FA
-        </BaseButton>
-        <BaseButton variant="primary" :disabled="taskBusy || view?.uncertain || !view?.pendingTotp" @click="ask('activate_totp')">
-          激活新 2FA
+      <div>
+        <BaseButton variant="primary" :disabled="taskBusy || view?.uncertain || view?.pendingTotp" @click="ask('rotate_totp')">
+          更换 2FA
         </BaseButton>
       </div>
+      <details>
+        <summary class="cursor-pointer text-cp-sm text-cp-text-secondary">
+          分步维护
+        </summary>
+        <div class="mt-3 flex flex-wrap gap-2">
+          <BaseButton :disabled="taskBusy || view?.uncertain || view?.totpEnabled !== true" @click="ask('disable_totp')">
+            停用旧 2FA
+          </BaseButton>
+          <BaseButton :disabled="taskBusy || view?.uncertain || view?.totpEnabled !== false || view?.pendingTotp" @click="ask('prepare_totp')">
+            准备新 2FA
+          </BaseButton>
+          <BaseButton variant="primary" :disabled="taskBusy || view?.uncertain || !view?.pendingTotp" @click="ask('activate_totp')">
+            激活新 2FA
+          </BaseButton>
+        </div>
+      </details>
       <p class="m-0 text-cp-xs text-cp-text-secondary">
         远端改密需要官方安全验证，完成后在资料弹窗更新本地密码
       </p>
@@ -204,6 +214,9 @@ function afterLeave() {
     <BaseConfirmModal v-model="confirmation" :title="pending ? maintenanceLabels[pending.action] : '确认维护'" :loading="busy" @confirm="pending && run(pending.action, pending.target, pending.deviceIdHash, true, pending.revision)">
       <p v-if="pending?.action === 'switch_workspace'">
         将排队为所选工作区获取凭据，完成后待确认推送
+      </p>
+      <p v-else-if="pending?.action === 'rotate_totp'">
+        将自动核对状态、停用旧 2FA、准备并激活新密钥，成功后更新账号资料。中途失败或结果不确定时停止并保留当前进度。
       </p>
       <p v-else-if="pending?.action === 'disable_totp'">
         此操作会关闭上游当前 2FA，完成后需继续准备并激活新密钥

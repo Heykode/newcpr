@@ -39,7 +39,7 @@ impl DefaultReloginService {
             if entry.revision != command.revision {
                 return Err(AdminError::conflict("资料已变化，请刷新后重试"));
             }
-            if entry.maintenance.view.state == "running"
+            if entry.maintenance.busy()
                 || entry.status.active()
                 || entry.status == ReloginStatus::Uncertain
                 || gate.active.contains_key(&entry.email)
@@ -67,41 +67,7 @@ impl DefaultReloginService {
             }
             let pool = self.pool().await?;
             let route_entry = entry.clone();
-            if command.action.authorizes() {
-                if entry.maintenance.blocks_login() {
-                    return Err(AdminError::conflict("请先核实并完成安全维护"));
-                }
-                entry.maintenance.login_paused = false;
-                entry.validate_totp()?;
-                let mode = if command.action == MaintenanceAction::SwitchWorkspace {
-                    ReloginWorkspaceMode::Highest
-                } else {
-                    entry.workspace_mode
-                };
-                workspace::prepare_queue(&mut entry, &pool, mode)?;
-                if command.action == MaintenanceAction::SwitchWorkspace {
-                    let target = command
-                        .target
-                        .as_ref()
-                        .ok_or_else(|| AdminError::invalid("请选择工作区"))?;
-                    if !entry
-                        .maintenance
-                        .view
-                        .workspaces
-                        .iter()
-                        .any(|w| &w.id == target && w.available)
-                    {
-                        return Err(AdminError::conflict("请重新获取可用工作区"));
-                    }
-                    entry.selected_workspace_id = Some(target.clone());
-                }
-                entry.automatic_job = false;
-                entry.manual_push_context = None;
-                entry.clear_enrollment();
-                entry.credential = None;
-                entry.synced_at = None;
-                entry.status = ReloginStatus::Pending;
-            }
+            prepare_authorization(&mut entry, &pool, &command)?;
             self.store()?
                 .record_maintenance(&entry.id, Some(command.action), context)
                 .await
@@ -181,6 +147,7 @@ impl DefaultReloginService {
         };
         self.finish_maintenance(&entry, command.action, &cancellation, outcome)
             .await?
+            .map(|entry| entry.maintenance.view)
             .ok_or_else(|| AdminError::conflict("资料已变化或维护已取消，已丢弃迟到结果"))
     }
 
@@ -190,23 +157,25 @@ impl DefaultReloginService {
         action: MaintenanceAction,
         cancellation: &CancellationToken,
         outcome: Result<MaintenanceOutcome, AdminError>,
-    ) -> Result<Option<MaintenanceView>, AdminError> {
+    ) -> Result<Option<ReloginEntry>, AdminError> {
         let mut gate = self.gate.lock().await;
-        gate.active.remove(&entry.email);
         let Some(mut current) = self
             .entries()
             .await?
             .into_iter()
             .find(|row| row.id == entry.id)
         else {
+            gate.active.remove(&entry.email);
             return Ok(None);
         };
         if current.revision != entry.revision || cancellation.is_cancelled() {
+            gate.active.remove(&entry.email);
             return Ok(None);
         }
         // Validate before applying any part of a provider result; failed identity checks
         // still finish the durable attempt instead of leaving it running.
         let outcome = outcome.and_then(|outcome| {
+            maintenance_queue::validate_result(&current, action, &outcome)?;
             if action.queued_login().is_some()
                 && outcome.view.state == "succeeded"
                 && outcome.credential.is_none()
@@ -358,27 +327,36 @@ impl DefaultReloginService {
             current.status = ReloginStatus::Failed;
             current.message = current.maintenance.view.message.clone();
         }
+        let continuing = maintenance_queue::advance(&mut current);
         let attempt = if action.authorizes() {
             &mut current.last_attempt
         } else {
             &mut current.maintenance.last_activity
         };
         if let Some(attempt) = attempt {
-            attempt.result = if current.maintenance.view.state == "awaiting_workspace" {
+            attempt.result = if continuing {
+                ReloginAttemptResult::Running
+            } else if current.maintenance.view.state == "awaiting_workspace" {
                 ReloginAttemptResult::AwaitingWorkspace
             } else if current.maintenance.view.state == "succeeded" {
                 ReloginAttemptResult::Succeeded
             } else {
                 ReloginAttemptResult::Failed
             };
-            attempt.finished_at = Some(Utc::now());
+            attempt.finished_at = if continuing { None } else { Some(Utc::now()) };
             attempt.message = current.maintenance.view.message.clone();
         }
         current.maintenance.view.uncertain = current.maintenance.uncertain;
         current.maintenance.view.login_paused = current.maintenance.login_paused;
         current.maintenance.queued_login = None;
-        self.save(&mut current).await?;
-        Ok(Some(current.maintenance.view))
+        if let Err(error) = self.save(&mut current).await {
+            gate.active.remove(&entry.email);
+            return Err(error);
+        }
+        if !continuing {
+            gate.active.remove(&entry.email);
+        }
+        Ok(Some(current))
     }
 
     pub(super) async fn cancel_maintenance(
@@ -455,6 +433,7 @@ impl DefaultReloginService {
             .find(|entry| entry.id == command.id)
             .ok_or_else(|| AdminError::not_found("资料不存在"))?;
         if entry.revision != command.revision
+            || entry.maintenance.busy()
             || entry.status.active()
             || entry.status == ReloginStatus::Uncertain
             || gate.active.contains_key(&entry.email)
@@ -510,4 +489,47 @@ impl DefaultReloginService {
         entry.last_attempt = login_attempt;
         self.save(&mut entry).await
     }
+}
+
+pub(super) fn prepare_authorization(
+    entry: &mut ReloginEntry,
+    pool: &[AccountRecord],
+    command: &MaintenanceCommand,
+) -> Result<(), AdminError> {
+    if command.action.authorizes() {
+        if entry.maintenance.blocks_login() {
+            return Err(AdminError::conflict("请先核实并完成安全维护"));
+        }
+        entry.maintenance.login_paused = false;
+        entry.validate_totp()?;
+        let mode = if command.action == MaintenanceAction::SwitchWorkspace {
+            ReloginWorkspaceMode::Highest
+        } else {
+            entry.workspace_mode
+        };
+        workspace::prepare_queue(entry, pool, mode)?;
+        if command.action == MaintenanceAction::SwitchWorkspace {
+            let target = command
+                .target
+                .as_ref()
+                .ok_or_else(|| AdminError::invalid("请选择工作区"))?;
+            if !entry
+                .maintenance
+                .view
+                .workspaces
+                .iter()
+                .any(|w| &w.id == target && w.available)
+            {
+                return Err(AdminError::conflict("请重新获取可用工作区"));
+            }
+            entry.selected_workspace_id = Some(target.clone());
+        }
+        entry.automatic_job = false;
+        entry.manual_push_context = None;
+        entry.clear_enrollment();
+        entry.credential = None;
+        entry.synced_at = None;
+        entry.status = ReloginStatus::Pending;
+    }
+    Ok(())
 }
