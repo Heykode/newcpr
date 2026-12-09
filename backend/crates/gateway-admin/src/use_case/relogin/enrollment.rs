@@ -58,6 +58,10 @@ impl DefaultReloginService {
             if let Some(old) = existing.get(&input.email) {
                 let mut entry = old.clone();
                 Self::stop(&gate, &mut entry);
+                // Replacing login material cancels the old enrollment intent, even
+                // when stop only interrupted an unrelated maintenance job.
+                entry.manual_push_context = None;
+                entry.clear_enrollment();
                 entry.password = input.password;
                 entry.mfa_secret = input.mfa_secret;
                 entry.automatic_attempts = 0;

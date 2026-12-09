@@ -133,11 +133,11 @@ impl OpsEventRepository for PgOpsEventRepository {
                (select provider_account_plan_type_display_snapshot from model_requests
                  where id=$2 and provider_account_ref=$9 and attempt_count=$3),
                $11, $12, $13, $14, $15, $16, $17, $18, $19, $20
-             ) returning model_request_id,provider_account_ref,status_code,upstream_send_state,created_at
+             ) returning model_request_id,provider_account_ref,status_code,provider_error_code,upstream_send_state,created_at
              ), quality_target as (
                select q.id from inserted e join model_requests m on m.id=e.model_request_id
                join quality_rules q on q.account_id=e.provider_account_ref
-               where e.status_code=503
+               where (e.status_code=503 or e.provider_error_code='server_is_overloaded')
                  and m.protocol not like 'admin_%'
                  and coalesce(m.request_kind,'') not in ('account_quality_check','account_connection_test','prewarm')
                  and q.enabled and not q.pending and (q.lease_until is null or q.lease_until<now())

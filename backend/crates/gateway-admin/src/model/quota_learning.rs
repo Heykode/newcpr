@@ -3,8 +3,8 @@ use chrono::{DateTime, Utc};
 /// Separates monitor dimensions from retired, incompatible learning records.
 pub const MONITOR_LEARNING_PREFIX: &str = "monitor-v3:";
 
-pub const MONITOR_MIN_PERCENT_DELTA: f64 = 80.0;
-pub const MONITOR_MAX_BASELINE_PERCENT: f64 = 20.0;
+pub const MONITOR_MIN_PERCENT_DELTA: f64 = 20.0;
+pub const MONITOR_MAX_BASELINE_PERCENT: f64 = 80.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaLearningObservation {

@@ -40,6 +40,7 @@ mod enrollment_quota;
 mod export;
 mod history;
 mod maintenance;
+mod maintenance_queue;
 mod recovery;
 mod worker;
 mod workspace;
@@ -150,6 +151,11 @@ pub trait ReloginService: Send + Sync {
         command: crate::model::relogin_maintenance::MaterialUpdate,
         context: &MutationContext,
     ) -> Result<(), AdminError>;
+    async fn maintain_batch(
+        &self,
+        command: crate::model::relogin_maintenance::BatchMaintenanceCommand,
+        context: &MutationContext,
+    ) -> Result<Vec<ReloginBatchResult>, AdminError>;
     async fn maintain(
         &self,
         command: crate::model::relogin_maintenance::MaintenanceCommand,
@@ -334,6 +340,13 @@ impl DefaultReloginService {
     }
 
     fn stop(gate: &Gate, entry: &mut ReloginEntry) {
+        if entry.maintenance.job.is_some() {
+            maintenance_queue::interrupt(entry, "任务已取消，请核对执行结果");
+            if let Some(active) = gate.active.get(&entry.email) {
+                active.cancellation.cancel();
+            }
+            return;
+        }
         if entry.status == ReloginStatus::Queued {
             entry.maintenance.view.action = entry
                 .maintenance
@@ -976,11 +989,40 @@ impl ReloginService for DefaultReloginService {
     ) -> Result<(), AdminError> {
         self.edit_maintenance_material(command, context).await
     }
+    async fn maintain_batch(
+        &self,
+        command: crate::model::relogin_maintenance::BatchMaintenanceCommand,
+        context: &MutationContext,
+    ) -> Result<Vec<ReloginBatchResult>, AdminError> {
+        self.queue_maintenance_batch(command, context).await
+    }
     async fn maintain(
         &self,
         command: crate::model::relogin_maintenance::MaintenanceCommand,
         context: &MutationContext,
     ) -> Result<crate::model::relogin_maintenance::MaintenanceView, AdminError> {
+        if command.action == crate::model::relogin_maintenance::MaintenanceAction::RotateTotp {
+            let results = self
+                .queue_maintenance_batch(
+                    crate::model::relogin_maintenance::BatchMaintenanceCommand {
+                        revisions: BTreeMap::from([(command.id.clone(), command.revision)]),
+                        action: command.action,
+                        confirm: command.confirm,
+                    },
+                    context,
+                )
+                .await?;
+            if let Some(result) = results.into_iter().find(|result| !result.success) {
+                return Err(AdminError::conflict(result.message));
+            }
+            return self
+                .entries()
+                .await?
+                .into_iter()
+                .find(|entry| entry.id == command.id)
+                .map(|entry| entry.maintenance.view)
+                .ok_or_else(|| AdminError::not_found("账号资料不存在"));
+        }
         self.maintain_entry(command, context).await
     }
     async fn cancel(&self, id: &str, revision: u64) -> Result<(), AdminError> {
@@ -1013,7 +1055,9 @@ impl ReloginService for DefaultReloginService {
             .filter_map(|account| {
                 let entry = by_email.get(&account.email.as_ref()?.to_ascii_lowercase())?;
                 let target = ReloginTarget::from_account(account);
-                let busy = entry.status.active() || gate.active.contains_key(&entry.email);
+                let busy = entry.maintenance.busy()
+                    || entry.status.active()
+                    || gate.active.contains_key(&entry.email);
                 let blocked_reason = if settings.paused {
                     Some("重登队列已暂停".to_owned())
                 } else if busy {
@@ -1443,9 +1487,7 @@ impl ReloginService for DefaultReloginService {
         let mut results = Vec::new();
         for id in ids {
             let outcome = match entries.iter().find(|entry| &entry.id == id) {
-                Some(entry)
-                    if entry.maintenance.view.state == "running" || entry.maintenance.uncertain =>
-                {
+                Some(entry) if entry.maintenance.busy() || entry.maintenance.uncertain => {
                     Err(AdminError::conflict("请先完成账号维护，再推送凭据"))
                 }
                 Some(entry) if revisions.get(id) == Some(&entry.revision) => {
@@ -1547,6 +1589,8 @@ impl ReloginService for DefaultReloginService {
                 continue;
             }
             Self::stop(&gate, &mut entry);
+            entry.manual_push_context = None;
+            entry.clear_enrollment();
             entry.automatic = enabled;
             self.save(&mut entry).await?;
         }
@@ -1580,6 +1624,8 @@ impl ReloginService for DefaultReloginService {
             }
         }
         Self::stop(&gate, &mut entry);
+        entry.manual_push_context = None;
+        entry.clear_enrollment();
         entry.preferred_workspace_id = workspace;
         entry.credential = None;
         entry.target = None;
@@ -1622,12 +1668,11 @@ impl ReloginService for DefaultReloginService {
             .await
             .map_err(store_error)?;
         if settings.paused {
-            for mut entry in self
-                .entries()
-                .await?
-                .into_iter()
-                .filter(|entry| entry.status == ReloginStatus::Running)
-            {
+            for mut entry in self.entries().await?.into_iter().filter(|entry| {
+                entry.status == ReloginStatus::Running
+                    || (entry.maintenance.job.is_some()
+                        && entry.maintenance.view.state == "running")
+            }) {
                 Self::stop(&gate, &mut entry);
                 self.save(&mut entry).await?;
             }

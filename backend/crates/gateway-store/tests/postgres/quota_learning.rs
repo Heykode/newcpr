@@ -9,15 +9,15 @@ use gateway_admin::{
 use super::{TestDatabase, admin_account_store};
 
 #[tokio::test]
-async fn quota_learning_waits_for_eighty_points_and_has_no_minimum_dollar_cost() {
-    let Some(database) = TestDatabase::create("learning_eighty_points").await else {
+async fn quota_learning_waits_for_twenty_points_and_has_no_minimum_dollar_cost() {
+    let Some(database) = TestDatabase::create("learning_twenty_points").await else {
         return;
     };
-    let id = "acct_eighty";
+    let id = "acct_twenty";
     seed_account(&database.pool, id).await;
     let store = admin_account_store(&database.pool);
     let reset = Utc::now() + Duration::days(6);
-    for (percent, cost) in [(0.0, 0.0), (10.0, 6.0), (79.99, 6.0)] {
+    for (percent, cost) in [(0.0, 0.0), (10.0, 1.0), (19.99, 1.5)] {
         let result = store
             .record_quota_learning(&[observation(id, reset, percent, cost)])
             .await
@@ -25,22 +25,84 @@ async fn quota_learning_waits_for_eighty_points_and_has_no_minimum_dollar_cost()
         assert_eq!(result[0].source, QuotaLearningSource::Learning);
     }
     let result = store
-        .record_quota_learning(&[observation(id, reset, 80.0, 8.0)])
+        .record_quota_learning(&[observation(id, reset, 20.0, 2.0)])
         .await
         .unwrap();
     assert_eq!(result[0].effective_limit_usd, Some(10.0));
     let id = "acct_small_cost";
     seed_account(&database.pool, id).await;
     store
-        .record_quota_learning(&[observation(id, reset, 20.0, 0.0)])
+        .record_quota_learning(&[observation(id, reset, 80.0, 0.0)])
         .await
         .unwrap();
     let result = store
-        .record_quota_learning(&[observation(id, reset, 100.0, 0.8)])
+        .record_quota_learning(&[observation(id, reset, 100.0, 0.2)])
         .await
         .unwrap();
     assert_eq!(result[0].source, QuotaLearningSource::Personal);
     assert_eq!(result[0].effective_limit_usd, Some(1.0));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn quota_learning_updates_the_same_sample_continuously_after_twenty_points() {
+    let Some(database) = TestDatabase::create("learning_continuous_twenty").await else {
+        return;
+    };
+    let store = admin_account_store(&database.pool);
+    let reset = Utc::now() + Duration::days(6);
+    for id in ["acct_continuous", "acct_reference"] {
+        seed_account(&database.pool, id).await;
+    }
+    store
+        .record_quota_learning(&[observation("acct_continuous", reset, 0.0, 10.0)])
+        .await
+        .unwrap();
+    for (percent, cost, expected) in [
+        (20.0, 30.0, 100.0),
+        (40.0, 70.0, 150.0),
+        (80.0, 170.0, 200.0),
+        (90.0, 235.0, 250.0),
+    ] {
+        let input = observation("acct_continuous", reset, percent, cost);
+        let result = store
+            .record_quota_learning(std::slice::from_ref(&input))
+            .await
+            .unwrap();
+        assert_eq!(result[0].source, QuotaLearningSource::Personal);
+        assert_eq!(result[0].effective_limit_usd, Some(expected));
+        assert_eq!(result[0].sample_count, 1);
+        let reference = store
+            .load_quota_learning_plan_estimates(&[observation_without_cost(
+                "acct_reference",
+                reset,
+                10.0,
+            )])
+            .await
+            .unwrap();
+        assert_eq!(reference[0].effective_limit_usd, Some(expected));
+        assert_eq!(reference[0].source, QuotaLearningSource::PlanAverage);
+        let before: serde_json::Value = sqlx::query_scalar(
+            "select jsonb_agg(to_jsonb(s) order by id) from quota_learning_plan_samples s",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        store
+            .record_quota_learning(std::slice::from_ref(&input))
+            .await
+            .unwrap();
+        let mut unchanged = input;
+        unchanged.observed_at = Utc::now();
+        store.record_quota_learning(&[unchanged]).await.unwrap();
+        let after: serde_json::Value = sqlx::query_scalar(
+            "select jsonb_agg(to_jsonb(s) order by id) from quota_learning_plan_samples s",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(before, after, "unchanged samples must not be rewritten");
+    }
     database.close().await;
 }
 
@@ -291,14 +353,14 @@ async fn quota_learning_uses_increment_since_baseline_and_deduplicates_concurren
     seed_account(&database.pool, id).await;
     let store = admin_account_store(&database.pool);
     let reset = Utc::now() + Duration::days(6);
-    for (percent, cost) in [(20.0, 0.0), (80.0, 4.0), (99.99, 5.0)] {
+    for (percent, cost) in [(80.0, 0.0), (90.0, 4.0), (99.99, 5.0)] {
         let estimate = store
             .record_quota_learning(&[observation(id, reset, percent, cost)])
             .await
             .unwrap();
         assert_eq!(estimate[0].source, QuotaLearningSource::Learning);
     }
-    let observations = [observation(id, reset, 100.0, 160.0)];
+    let observations = [observation(id, reset, 100.0, 40.0)];
     let (first, second) = tokio::join!(
         store.record_quota_learning(&observations),
         store.record_quota_learning(&observations),
@@ -567,7 +629,7 @@ async fn quota_learning_excludes_late_imports_but_allows_references_and_next_cyc
         observation
     };
     for input in [
-        historical("acct_late", 20.01, 10.0, 5),
+        historical("acct_late", 80.01, 10.0, 5),
         historical("acct_late", 100.0, 90.0, 4),
     ] {
         let result = store.record_quota_learning(&[input]).await.unwrap();
@@ -712,13 +774,13 @@ async fn quota_learning_selects_greater_progress_with_separate_window_costs_and_
         .await
         .unwrap();
     let result = store
-        .record_quota_learning(&windows(40.0, 80.0, 150.0, 16.0, 3))
+        .record_quota_learning(&windows(10.0, 20.0, 75.0, 4.0, 3))
         .await
         .unwrap();
     assert_eq!(result[0].source, QuotaLearningSource::Learning);
     assert_eq!(result[1].effective_limit_usd, Some(20.0));
     let result = store
-        .record_quota_learning(&windows(80.0, 90.0, 250.0, 27.0, 2))
+        .record_quota_learning(&windows(20.0, 30.0, 100.0, 9.0, 2))
         .await
         .unwrap();
     assert_eq!(
@@ -727,7 +789,7 @@ async fn quota_learning_selects_greater_progress_with_separate_window_costs_and_
         "only the larger eligible delta learns this time"
     );
     assert_eq!(result[1].effective_limit_usd, Some(30.0));
-    let mut current = windows(80.0, 0.0, 250.0, 0.0, 0)[1].clone();
+    let mut current = windows(20.0, 0.0, 100.0, 0.0, 0)[1].clone();
     current.reset_at = short_reset + Duration::hours(5);
     let result = store.record_quota_learning(&[current]).await.unwrap();
     assert_eq!(result[0].source, QuotaLearningSource::Personal);
@@ -746,18 +808,35 @@ async fn quota_learning_unknown_or_zero_cost_does_not_create_capacity() {
     for id in ["acct_unknown", "acct_zero"] {
         seed_account(&database.pool, id).await;
     }
-    for (percent, cost) in [(0.0, None), (80.0, Some(1.0)), (100.0, Some(2.0))] {
+    for (percent, cost) in [(0.0, None), (80.0, Some(1.0)), (99.99, Some(2.0))] {
         let mut input = observation_without_cost("acct_unknown", reset, percent);
         input.observed_cost_usd = cost;
         let result = store.record_quota_learning(&[input]).await.unwrap();
         assert_eq!(result[0].source, QuotaLearningSource::Learning);
     }
+    // Missing initial cost delays the baseline until 80%, then a full 20pp is required.
+    let result = store
+        .record_quota_learning(&[observation("acct_unknown", reset, 100.0, 3.0)])
+        .await
+        .unwrap();
+    assert_eq!(result[0].source, QuotaLearningSource::Personal);
+    assert_eq!(result[0].effective_limit_usd, Some(10.0));
     for percent in [0.0, 80.0, 100.0] {
         let result = store
             .record_quota_learning(&[observation("acct_zero", reset, percent, 0.0)])
             .await
             .unwrap();
-        assert_eq!(result[0].source, QuotaLearningSource::Learning);
+        assert_ne!(result[0].source, QuotaLearningSource::Personal);
     }
+    let zero_samples: i64 = sqlx::query_scalar(
+        "select count(*) from quota_learning_plan_samples where source_account_id = 'acct_zero'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        zero_samples, 0,
+        "zero cost must never produce a learning sample"
+    );
     database.close().await;
 }

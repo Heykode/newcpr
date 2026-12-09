@@ -175,6 +175,10 @@ where
             post(update_material::<S>),
         )
         .route("/api/admin/relogin/maintain", post(maintain::<S>))
+        .route(
+            "/api/admin/relogin/maintain/batch",
+            post(maintain_batch::<S>),
+        )
         .route("/api/admin/relogin/cancel", post(cancel::<S>))
         .route("/api/admin/relogin/history", post(history::<S>))
         .route("/api/admin/relogin/totp", post(totp::<S>))
@@ -769,6 +773,31 @@ where
         .await
         .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+}
+
+async fn maintain_batch<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(command): AdminJson<
+        gateway_admin::model::relogin_maintenance::BatchMaintenanceCommand,
+    >,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let result = state
+        .admin_services()
+        .relogin()
+        .maintain_batch(command, &auth.context().mutation_context())
+        .await
+        .map_err(map_admin_service_error)?;
+    let mut response =
+        AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(result)).into_response();
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
 }
 
 async fn maintain<S>(

@@ -3790,5 +3790,29 @@
     "file_sha256": "6ac98dd670556379c6ddb952d4c5e81df9989164e6688419c7252262a7707868",
     "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
     "reason": "Re-reviewed unchanged documentation and unique-local IPv6 positive source-validation fixtures; parsed locally, no deployment endpoint."
+  },
+  {
+    "path": "frontend/tests/relogin-maintenance.test.mjs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 33,
+    "file_sha256": "247bbf677ac9bd91243258b6d7e7e9fadf10a6e09a5227b278e81f9e374fdd55",
+    "line_sha256": "ffc67ec5efec89d80303616b56837ce989723744a6083039c35aa38541dc0626",
+    "reason": "Re-reviewed unchanged RFC 6238 SHA-1 public numeric seed after adding batch maintenance tests; deterministic TOTP vectors only, not account material."
+  },
+  {
+    "path": "frontend/tests/relogin-maintenance.test.mjs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 156,
+    "file_sha256": "247bbf677ac9bd91243258b6d7e7e9fadf10a6e09a5227b278e81f9e374fdd55",
+    "line_sha256": "3a7f30ef3e0e710d99cd2bfda482f4d47e415715ddd81c091a6ef0ffd385575d",
+    "reason": "Re-reviewed unchanged mocked material response using the RFC 6238 SHA-1 public seed and fixture password after adding batch maintenance tests; no real account or credential."
+  },
+  {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1478,
+    "file_sha256": "eaaedac8a8775d857f1b7922ee86545e30dea86fc6493c3e0eb61b006983aae4",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Manually reviewed RFC 6238 SHA-1 public numeric seed used as a synthetic pending enrollment in the isolated PostgreSQL CAS and restart test; no upstream account is contacted."
   }
 ]

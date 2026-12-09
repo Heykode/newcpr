@@ -93,6 +93,9 @@ pub(super) struct FakeProviderAdmin {
     subscription_result: Mutex<Result<Option<ProviderSubscription>, ProviderAdminErrorKind>>,
     personal_info_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     pub(super) relogin_result: Mutex<Option<gateway_admin::model::relogin::ReloginCredential>>,
+    pub(super) maintenance_script: Mutex<
+        std::collections::VecDeque<gateway_admin::model::relogin_maintenance::MaintenanceOutcome>,
+    >,
     pub(super) maintenance_result:
         Mutex<Option<gateway_admin::model::relogin_maintenance::MaintenanceOutcome>>,
     pub(super) maintenance_routes: Mutex<
@@ -148,6 +151,7 @@ impl FakeProviderAdmin {
             personal_info_barrier: Mutex::new(None),
             relogin_result: Mutex::new(None),
             maintenance_result: Mutex::new(None),
+            maintenance_script: Mutex::new(std::collections::VecDeque::new()),
             maintenance_routes: Mutex::new(Vec::new()),
             relogin_egress: Mutex::new(None),
             maintenance_calls: Mutex::new(Vec::new()),
@@ -332,6 +336,16 @@ impl ProviderAdmin for FakeProviderAdmin {
         request: gateway_admin::model::relogin_maintenance::MaintenanceRequest,
     ) -> Result<gateway_admin::model::relogin_maintenance::MaintenanceOutcome, ProviderAdminError>
     {
+        use std::sync::atomic::Ordering;
+        let active = self.relogin_active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.relogin_peak.fetch_max(active, Ordering::SeqCst);
+        struct Active<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for Active<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let _active = Active(&self.relogin_active);
         self.maintenance_calls.lock().unwrap().push(request.action);
         self.maintenance_workspaces
             .lock()
@@ -343,6 +357,9 @@ impl ProviderAdmin for FakeProviderAdmin {
             .push((request.login.outbound_proxy, request.login.source_ip));
         let delay = *self.relogin_delay.lock().unwrap();
         tokio::time::sleep(delay).await;
+        if let Some(result) = self.maintenance_script.lock().unwrap().pop_front() {
+            return Ok(result);
+        }
         self.maintenance_result
             .lock()
             .unwrap()

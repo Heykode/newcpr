@@ -258,8 +258,18 @@ async fn codex_quality_summary_upgrade_uses_only_existing_conclusive_evidence() 
             .fetch_one(&db.pool)
             .await
             .unwrap();
-    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
-    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    // Compare the exact migration under test before unrelated later schema additions.
+    let target = sqlx::migrate::Migrator {
+        migrations: super::super::TEST_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version <= 115)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    target.run(&db.pool).await.unwrap();
+    target.run(&db.pool).await.unwrap();
     for (suffix, expected) in [
         ('a', Some("incorrect")),
         ('b', Some("correct")),
@@ -278,6 +288,7 @@ async fn codex_quality_summary_upgrade_uses_only_existing_conclusive_evidence() 
         assert_eq!(status.as_deref(), expected);
     }
     assert_eq!(account_facts(&db).await, before);
+    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
     assert_eq!(page(&db, None, 1).await.summary.codex_quality_normal, 9);
     db.close().await;
 }

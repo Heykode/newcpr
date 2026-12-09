@@ -313,13 +313,16 @@ Correct: classify new prewarm requests from the provider's actual
   them with a generic quota Plan. Arbitrary non-empty Plan names are accepted;
   `unknown` is not a Plan. No manual templates or second billing ledger.
 - Persist an account/window/cycle baseline. Only a first valid observation at
-  <=20% qualifies for learning; imports above 20% use a personal prior estimate
-  or matching references for that cycle. Require >=80 *additional percentage
+  <=80% qualifies for learning; imports above 80% use a personal prior estimate
+  or matching references for that cycle. Require >=20 *additional percentage
   points* and positive known cost growth, without a minimum dollar amount or an
   early-exhaustion exception: `cost_delta / (percent_delta / 100)`.
   Among eligible windows, update only the greatest-progress window per account
   (ties choose shorter duration, then stable key). Continue recomputing on new
-  observations after learning. Same-observation repeats do not rewrite state.
+  observations after learning, including below and above 80% usage. The existing
+  ten-second sampler reads cached quota and aligned costs; no new upstream poll
+  or second calibration threshold is introduced. Same-observation repeats do not
+  rewrite state; newer timestamps with unchanged learning data do not rewrite samples.
   Never generate requests to reach a threshold.
 - Read only settled inference costs completed no later than quota `observed_at`,
   starting at max(window start, account creation). In-flight work is excluded,
@@ -328,7 +331,10 @@ Correct: classify new prewarm requests from the provider's actual
   fees; unknown zero is not a baseline. Database errors fail sampling.
 - `monitor-v3:` keys encode `[key, group, limit_id, role]` as JSON, with exact
   duration separate. Invalidation and stale-observation fencing are confined to
-  the same key namespace. Never seed v3 from v2 or retired unversioned bindings: their 3pp estimates do not satisfy the 80pp contract. Old rows stay intact; the first v3 observation starts a new baseline. No migration or deletion is required.
+  the same key namespace. Never seed v3 from v2 or retired unversioned bindings:
+  their 3pp estimates do not satisfy the 20pp contract. Existing v3 baselines and
+  estimates remain valid when lowering the learning threshold; continue from
+  their saved evidence without clearing samples. No migration or deletion is required.
 - Use the account's bound limit first, otherwise the arithmetic mean of the
   latest at most three distinct-account samples for Provider + case-insensitive Plan +
   window key + window minutes. One or two samples are usable but low-sample.

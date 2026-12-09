@@ -136,6 +136,14 @@ impl DefaultReloginService {
                 if entry.maintenance.view.state == "running"
                     && !gate.active.contains_key(&entry.email)
                 {
+                    if entry.maintenance.job.is_some() {
+                        maintenance_queue::interrupt(
+                            entry,
+                            "上次维护中断，请核对当前步骤，未自动重复执行",
+                        );
+                        self.save(entry).await?;
+                        continue;
+                    }
                     entry.maintenance.uncertain |= entry.maintenance.view.action.is_some_and(
                         crate::model::relogin_maintenance::MaintenanceAction::destructive,
                     );
@@ -194,6 +202,18 @@ impl DefaultReloginService {
             }
             let mut jobs = Vec::new();
             for mut entry in entries {
+                if entry.maintenance.job.is_some() {
+                    if gate.active.len() + jobs.len() >= settings.concurrency {
+                        break;
+                    }
+                    if gate.active.contains_key(&entry.email) {
+                        continue;
+                    }
+                    if let Some(request) = self.claim_maintenance_job(&mut entry, &pool).await? {
+                        jobs.push((entry, request, CancellationToken::new()));
+                    }
+                    continue;
+                }
                 if entry.maintenance.blocks_login() || entry.maintenance.login_paused {
                     continue;
                 }
@@ -441,6 +461,11 @@ impl DefaultReloginService {
         cancellation: CancellationToken,
         shutdown: &CancellationToken,
     ) -> Result<(), AdminError> {
+        if entry.maintenance.job.is_some() {
+            return self
+                .execute_maintenance_job(entry, request, cancellation, shutdown)
+                .await;
+        }
         if let Some(queued) = &entry.maintenance.queued_login {
             let action = queued.action.action();
             let request = crate::model::relogin_maintenance::MaintenanceRequest {

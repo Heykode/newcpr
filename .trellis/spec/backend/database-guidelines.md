@@ -57,7 +57,9 @@ Whole-row upgrade comparisons that run through the latest migration must explici
 include newly added columns and verify their expected defaults or backfilled values.
 Keep the comparison of every pre-existing field; do not drop arbitrary new fields
 to make an old snapshot pass. For example, an account without quality history gains
-`quality_last_definitive_status: null` after 0115 while its existing fields remain intact.
+`quality_last_definitive_status: null` after 0115 and `quality_quota_recovered_at: null`
+after 0116 while its existing fields remain intact. Include the historical upgrade
+regressions whenever extending the migration chain, even for nullable metadata columns.
 
 ---
 

@@ -208,7 +208,10 @@ async fn schedule_next(
     if exception_next == normal_next {
         return Ok(normal_next);
     }
-    if quality_status.is_some_and(|status| status != "correct") {
+    // Inconclusive evidence is not degradation. Retry it on the normal schedule
+    // unless the account's current quota is effectively exhausted. Explicit
+    // overload confirmation remains pending and takes priority over this delay.
+    if quality_status == Some("incorrect") {
         return Ok(exception_next);
     }
     let quota_exhausted: bool = sqlx::query_scalar(
@@ -729,6 +732,29 @@ impl QualityOpsStore for PgQualityOpsStore {
         .execute(&mut *tx)
         .await
         .map_err(unavailable)?;
+        // Quota writers only record a timestamp on their own account row. The
+        // quality worker owns queue changes, avoiding account -> rule lock inversion.
+        // Only completed checks consume events, using their START time so a recovery
+        // during an older in-flight check still gets its own follow-up.
+        sqlx::query(
+            "with due as (
+               select q.id from quality_rules q
+               join provider_accounts a on a.id=q.account_id
+               where q.enabled and not q.pending
+                 and (q.lease_until is null or q.lease_until<now())
+                 and (
+                   a.quality_quota_recovered_at > coalesce(q.quota_probe_checked_at,q.last_run_at,q.updated_at)
+                   or (a.quota_access_state='exhausted' and (
+                     (a.quota_reset_at<=now() and a.quota_reset_at>coalesce(q.quota_probe_checked_at,q.last_run_at,q.updated_at))
+                     or (a.quota_exhaustion_deadline<=now() and a.quota_exhaustion_deadline>coalesce(q.quota_probe_checked_at,q.last_run_at,q.updated_at))
+                   ))
+                 )
+               order by q.id limit 100 for update of q skip locked
+             ) update quality_rules q set pending=true from due where q.id=due.id",
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
         let active: i64 =
             sqlx::query_scalar("select count(*) from quality_rules where lease_until>now()")
                 .fetch_one(&mut *tx)
@@ -776,7 +802,9 @@ impl QualityOpsStore for PgQualityOpsStore {
         sqlx::query("update quality_rules set pending=false,lease_token=$2,lease_until=now()+interval '5 minutes'
             where id=$1")
             .bind(&rule.id).bind(&lease_token).execute(&mut *tx).await.map_err(unavailable)?;
-        sqlx::query("insert into quality_runs(id,rule_id,rule_revision,account_id,model,config) values($1,$2,$3,$4,$5,$6)")
+        // A transaction may have waited for configuration/admission locks while
+        // quota recovered. Record actual admission, not the earlier transaction time.
+        sqlx::query("insert into quality_runs(id,rule_id,rule_revision,account_id,model,config,started_at) values($1,$2,$3,$4,$5,$6,clock_timestamp())")
             .bind(&run_id).bind(&rule.id).bind(rule.revision).bind(&rule.config.account_id)
             .bind(&rule.config.model)
             .bind(serde_json::to_value(&rule.config).map_err(unavailable)?)
@@ -842,9 +870,10 @@ impl QualityOpsStore for PgQualityOpsStore {
             "correct"
         };
         let affected = sqlx::query(
-            "update quality_rules set lease_token=null,lease_until=null,next_run_at=$4,last_status=$5,last_run_at=now()
+            "update quality_rules set lease_token=null,lease_until=null,next_run_at=$4,last_status=$5,last_run_at=now(),
+               quota_probe_checked_at=(select started_at from quality_runs where id=$6)
              where id=$1 and revision=$2 and lease_token=$3 and lease_until>now()")
-            .bind(&claim.rule.id).bind(claim.rule.revision).bind(&claim.lease_token).bind(next).bind(status)
+            .bind(&claim.rule.id).bind(claim.rule.revision).bind(&claim.lease_token).bind(next).bind(status).bind(&claim.run_id)
             .execute(&mut *tx).await.map_err(unavailable)?;
         if affected.rows_affected() == 1 {
             // Evidence must describe the current account, for every verdict and action.

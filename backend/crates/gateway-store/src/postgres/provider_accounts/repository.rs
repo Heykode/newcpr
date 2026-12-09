@@ -198,6 +198,11 @@ impl PgProviderAccountRepository {
         let result = sqlx::query(
             "update provider_accounts
              set provider_quota_json = $3, quota_observed_at = $4,
+                 quality_quota_recovered_at = case
+                   when quota_access_state='exhausted' and $5='allowed'
+                     and $7::timestamptz is not null
+                     and (quota_access_observed_at is null or quota_access_observed_at <= $7)
+                   then clock_timestamp() else quality_quota_recovered_at end,
                  quota_paused = coalesce($10::boolean, quota_paused),
                  plan_type = coalesce($9, plan_type),
                  quota_access_state = case
@@ -679,6 +684,9 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         let result = sqlx::query(
             "update provider_accounts
              set quota_access_observed_at = $3, quota_access_state = $4,
+                 quality_quota_recovered_at = case
+                   when quota_access_state='exhausted' and $4='allowed'
+                   then clock_timestamp() else quality_quota_recovered_at end,
                  quota_evidence = $5, quota_reset_at = $6, quota_limit_window_minutes = $7, quota_exhaustion_deadline = $8,
                  updated_at = greatest(now(), updated_at, $3)
              where id = $1 and credential_revision = $2

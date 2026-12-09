@@ -293,16 +293,18 @@ never remove them because of their historical names.
 
 - Optional `exceptionIntervalSeconds` uses the same 5–31536000 integer bounds and
   is stored in the rule/template JSON. After a completed round, use this delay when
-  the final quality status is anything other than `correct` or the account has an
-  effective exhausted quota; only `correct` plus non-exhausted quota returns to the
-  normal schedule. Effective exhaustion follows the account directory contract:
+  the final quality status is `incorrect` or the account has an effective exhausted
+  quota. Unknown/request errors, including invalidated evidence after account edits,
+  use the normal schedule when quota is available; they do not establish recovery,
+  clear definitive degradation, increment failure counts or execute recovery actions.
+  Effective exhaustion follows the account directory contract:
   an unexpired (or unbounded) exhausted observation without a current credential,
   subject and settings-revision-passing Codex overdraft result. On rule edits, retain
   the last verdict only when detection mode is unchanged. New activation remains due
   immediately. Missing/null exception cadence falls back to the normal seconds or
   legacy Cron schedule without querying quota or depending on newer quota columns.
-  Already abnormal quality needs no quota query. Existing pending overload confirmations
-  and business-503 triggers retain priority over periodic cadence. Do not change quota
+  Definite incorrect quality needs no quota query. Existing pending overload confirmations
+  and business-error triggers retain priority over periodic cadence. Do not change quota
   state or request/account scheduling here.
 
 - `AccountProbe::quality_retest` (target) and `quality_check` (judge) are separate
@@ -562,7 +564,7 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
 - 验证覆盖：真实 PG 动态修改、停用账号、首次正常恢复、编辑中证据作废、重复应用、部分字段、引用缺失、
   事务冲突、全部 egress 模式和旧恢复兼容。普通导入/重登模板的版本选择合同不变。
 
-## 明确过载快速确认与业务 503
+## 明确过载快速确认与业务错误触发
 
 - `AccountProbeError::is_upstream_overloaded()` 仅匹配结构化精确错误码 `server_is_overloaded`，
   不按 HTTP 状态、GatewayErrorKind 或消息文本识别。独立判题失败不构成被测账号过载。
@@ -575,8 +577,24 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
   分组原子暂停同样清除确认与异常计数，不依赖后续逐账号同步成功。快速确认租约中断时清除旧样本并重新排队，
   新一轮不能沿用中断前的样本；已完成首测且尚未开始确认的 pending 可以跨进程重启保留。
   原始答案仍保留 overloaded/requestErrors，不能伪装成错误答案。首次显示 overload_confirmation_pending。
-- 日常业务上游 503 在已有 request finalization / intermediate ops-event 持久化路径按 account_id 索引安排 pending。
-  排除 admin protocol、quality/connection/prewarm request kind 和过期事实。实际上游状态码独立于发送状态；本地503没有 upstream status，不触发。503 只是触发，不算检测样本。
+- 日常业务上游 HTTP 503 **或**结构化精确错误码 `server_is_overloaded` 在已有 request finalization / intermediate ops-event 持久化路径按 account_id 索引安排 pending；HTTP 200、无 HTTP 状态的流内错误也适用。
+  排除 admin protocol、quality/connection/prewarm request kind 和过期事实。实际上游状态码独立于发送状态；本地 503 没有上游状态或明确过载码，不触发。触发事件本身不算检测样本，也不增加异常轮数；消息文本不作为错误码证据。
   pending/运行中/关闭监测合并或跳过；FOR UPDATE SKIP LOCKED 避免业务等待质量锁。无需全池扫描、配置发布或新无限任务。
 - 测试覆盖两次过载合一轮、阈值 1/N、错误中断、重登/编辑/取消、跨实例确认、业务中间/终态 503、
   排除自触发、本地 503、去重和配置版本不变。所有验证使用隔离主机与合成请求。
+
+## 额度恢复即时复测
+
+- 新增迁移 `0116_quality_quota_recheck.sql` 仅添加两个可空内部时间戳；不回写账号或规则配置、额度事实、身份与历史。
+- `write_observed_quota` / `apply_provider_quota_access` 在原 CAS 写入里记录真正的 exhausted → allowed 转换时间到 `provider_accounts.quality_quota_recovered_at`。
+  重复 allowed、旧凭据版本、旧额度文档和旧访问状态不能制造恢复事件；额度文档与访问状态各自的时间栅栏保持独立。
+  不新增业务路径数据库往返，不在账号写入中获取质量规则锁。
+- 既有五秒质量 worker 在 claim 时把恢复事件、已到达的 `quota_reset_at` 或 `quota_exhaustion_deadline` 转为 pending；每次最多 100 条，沿用全局十任务准入及租约。
+  只对开启监测的规则触发；不会解除账号调度停用，不刷新上游、不修改额度状态，也不把推测的重置当作质量正常。
+- 仅当前租约完成后，将该轮的 **开始时间** 记入 `quality_rules.quota_probe_checked_at`。旧数据回退到 last_run_at / updated_at。
+  领取记录使用取得配置/准入锁后的 `clock_timestamp()`，不能沿用事务启动时的 `now()`；否则等锁期间的恢复会在完成后被重复触发。
+  同一过去时间点不重复触发，跨进程与历史清理仍去重。运行中出现的更晚恢复会在完成后复测；中断、取消或过期 finish 不吞掉待验证事件。
+- 复测后由统一 cadence selector 选频率：本轮明确 `incorrect` 或有效额度耗尽采用异常频率；其他无法判断/请求错误且额度可用时采用正常频率。
+  改为正常频率不代表质量已恢复，不清除已有明确降质记录，也不执行恢复动作。普通过载双测、异常轮数阈值、处置/恢复模板、身份与编辑栅栏均保持原规则。
+- 规则保存与质量模板同步使用同一判定。额度恢复触发只消费一次，即使复测仍无法判断，也不能循环立即重测；后续沿正常间隔。
+- 回归：真实隔离 PostgreSQL 覆盖两个写入口、双时钟旧观测、并发规则锁、定时重置、租约中断、监测暂停、运行中恢复、重启/历史清理、迁移全行保留及业务 HTTP/SSE 过载码触发。

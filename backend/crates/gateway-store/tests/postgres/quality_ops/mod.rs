@@ -7,11 +7,13 @@ use gateway_admin::{
 use gateway_store::postgres::quality_ops::PgQualityOpsStore;
 
 mod business_trigger;
+mod cadence;
 mod group_safety;
 mod groups;
 mod live_edges;
 mod overload;
 mod policy;
+mod quota_wakeup;
 mod retire_excel;
 mod rule_template_sync;
 mod rule_templates;
@@ -206,7 +208,7 @@ async fn quality_initial_activation_is_due_now_but_edits_and_completion_use_the_
 }
 
 #[tokio::test]
-async fn exception_cadence_requires_both_quality_and_quota_to_be_healthy() {
+async fn exception_cadence_requires_definite_degradation_or_effective_quota_exhaustion() {
     let Some(db) = TestDatabase::create("quality_exception_cadence").await else {
         return;
     };
@@ -257,6 +259,10 @@ async fn exception_cadence_requires_both_quality_and_quota_to_be_healthy() {
     assert!(both_abnormal > Utc::now() && both_abnormal < Utc::now() + Duration::seconds(60));
     let second = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
     assert!(second > Utc::now() && second < Utc::now() + Duration::seconds(60));
+    for verdict in [QualityVerdict::Unknown, QualityVerdict::RequestError] {
+        let exhausted = finish_exception_round(&store, &db, &rule.id, verdict).await;
+        assert!(exhausted > Utc::now() && exhausted < Utc::now() + Duration::seconds(60));
+    }
 
     sqlx::query(
         "update provider_accounts set quota_access_state='allowed',quota_evidence=null,
@@ -283,6 +289,9 @@ async fn exception_cadence_requires_both_quality_and_quota_to_be_healthy() {
     .unwrap();
     let expired = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
     assert!(expired > Utc::now() + Duration::seconds(500));
+    let expired_unknown =
+        finish_exception_round(&store, &db, &rule.id, QualityVerdict::Unknown).await;
+    assert!(expired_unknown > Utc::now() + Duration::seconds(500));
 
     sqlx::query(
         "update provider_accounts set upstream_account_id='workspace-quality',
@@ -317,6 +326,9 @@ async fn exception_cadence_requires_both_quality_and_quota_to_be_healthy() {
     let overdraft_passed =
         finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
     assert!(overdraft_passed > Utc::now() + Duration::seconds(500));
+    let overdraft_unknown =
+        finish_exception_round(&store, &db, &rule.id, QualityVerdict::Unknown).await;
+    assert!(overdraft_unknown > Utc::now() + Duration::seconds(500));
 
     sqlx::query("update runtime_settings set config_revision=config_revision+1 where id=1")
         .execute(&db.pool)
@@ -335,12 +347,11 @@ async fn exception_cadence_requires_both_quality_and_quota_to_be_healthy() {
     .await
     .unwrap();
     let unresolved = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Unknown).await;
-    assert!(unresolved > Utc::now() && unresolved < Utc::now() + Duration::seconds(60));
+    assert!(unresolved > Utc::now() + Duration::seconds(500));
 
     let request_error =
         finish_exception_round(&store, &db, &rule.id, QualityVerdict::RequestError).await;
-    assert!(request_error > Utc::now());
-    assert!(request_error < Utc::now() + Duration::seconds(60));
+    assert!(request_error > Utc::now() + Duration::seconds(500));
 
     let mut legacy = config("acct_quality_b");
     legacy.exception_interval_seconds = None;
