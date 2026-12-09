@@ -332,6 +332,8 @@ async fn monitor_new_member_inherits_reference_completed_by_later_peer_in_same_s
         effective_limit_usd: None,
         source: QuotaLearningSource::Learning,
         sample_count: 0,
+        learning_progress_percent: None,
+        learned_at: None,
     };
     store.set_learning_estimates(vec![estimate.clone()]);
     estimate.effective_limit_usd = Some(120.0);
@@ -417,6 +419,8 @@ async fn monitor_reuses_persisted_reference_after_peer_deletion_without_ratio_ta
         effective_limit_usd: Some(100.0),
         source: QuotaLearningSource::PlanAverage,
         sample_count: 3,
+        learning_progress_percent: None,
+        learned_at: None,
     }]);
     provider.set_quota(quota.clone());
     let services = AdminHarness::new()
@@ -749,6 +753,8 @@ async fn monitor_updates_unused_fraction_without_relearning_from_unaligned_list_
         effective_limit_usd: Some(200.0),
         source: QuotaLearningSource::Personal,
         sample_count: 3,
+        learning_progress_percent: None,
+        learned_at: None,
     }]);
     let services = AdminHarness::new()
         .account_groups(Arc::new(FakeGroupStore::default()))

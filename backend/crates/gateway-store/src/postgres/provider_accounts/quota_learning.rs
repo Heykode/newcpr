@@ -1,17 +1,15 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Duration, Utc};
 use gateway_admin::{
     model::quota_learning::{
-        MONITOR_LEARNING_PREFIX, QuotaLearningEstimate, QuotaLearningObservation,
-        QuotaLearningSource,
+        MONITOR_LEARNING_PREFIX, MONITOR_MAX_BASELINE_PERCENT, MONITOR_MIN_PERCENT_DELTA,
+        QuotaLearningEstimate, QuotaLearningObservation, QuotaLearningSource,
     },
     ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-const MIN_COST_DELTA_USD: f64 = 5.0;
-const MIN_PERCENT_DELTA: f64 = 3.0;
 const RESET_JITTER_SECONDS: i64 = 2;
 const RETAINED_SAMPLES: i64 = 3;
 
@@ -49,6 +47,8 @@ pub(super) async fn load_plan_estimates(
                 QuotaLearningSource::Learning
             },
             sample_count,
+            learning_progress_percent: None,
+            learned_at: None,
         });
     }
     transaction.commit().await.map_err(unavailable)?;
@@ -118,88 +118,169 @@ async fn record_in_transaction(
         .map_err(unavailable)?;
     }
     let observations = invalidate_changed_accounts(transaction, &observations).await?;
-    let mut estimates = Vec::with_capacity(observations.len());
+    let mut states = Vec::with_capacity(observations.len());
     for observation in observations {
-        let observed_cost_usd = observation.observed_cost_usd;
-        let existing = sqlx::query(
-            "select provider_kind, plan_type, baseline_cost_usd,
-                    baseline_percent, baseline_reset_at,
-                    bound_usd, bound_at, last_observed_at, last_percent
-               from quota_learning_accounts
-              where provider_account_id = $1 and window_key = $2 and window_minutes = $3
-              for update",
-        )
-        .bind(&observation.account_id)
-        .bind(&observation.window_key)
-        .bind(observation.window_minutes)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(unavailable)?;
-
-        let mut baseline_cost = observed_cost_usd;
-        let mut baseline_percent = observation.used_percent;
-        let mut baseline_reset = Some(observation.reset_at);
-        let mut bound_usd = None;
-        let mut bound_at = None;
-        let mut stale = false;
-        if let Some(row) = existing {
-            let provider: String = row.try_get("provider_kind").map_err(invalid)?;
-            let plan: String = row.try_get("plan_type").map_err(invalid)?;
-            baseline_cost = row.try_get("baseline_cost_usd").map_err(invalid)?;
-            baseline_percent = row.try_get("baseline_percent").map_err(invalid)?;
-            baseline_reset = row.try_get("baseline_reset_at").map_err(invalid)?;
-            bound_usd = row.try_get("bound_usd").map_err(invalid)?;
-            bound_at = row.try_get("bound_at").map_err(invalid)?;
-            let last_observed: DateTime<Utc> = row.try_get("last_observed_at").map_err(invalid)?;
-            let last_percent: f64 = row.try_get("last_percent").map_err(invalid)?;
-            stale = observation.observed_at.timestamp_micros() <= last_observed.timestamp_micros();
-            if provider != observation.provider_kind
-                || !plan.eq_ignore_ascii_case(observation.plan_type.trim())
-            {
-                // An out-of-order snapshot must not borrow or overwrite a
-                // binding from the account's newer Plan.
-                bound_usd = None;
-                bound_at = None;
-                stale = true;
-            }
-            let rebuild_baseline = baseline_reset
-                .map(|value| {
-                    (value - observation.reset_at).abs() > Duration::seconds(RESET_JITTER_SECONDS)
-                })
-                .unwrap_or(false)
-                || baseline_cost.is_none()
-                || observed_cost_usd
-                    .zip(baseline_cost)
-                    .is_some_and(|(current, baseline)| current < baseline)
-                || observation.used_percent < last_percent - 1.0;
-            if !stale && rebuild_baseline {
-                baseline_cost = observed_cost_usd;
-                baseline_percent = observation.used_percent;
-                baseline_reset = Some(observation.reset_at);
+        states.push(load_window_state(transaction, observation).await?);
+    }
+    // One learned window per account/observation. Each window has its own aligned
+    // cost baseline; comparing progress never mixes short-window and weekly costs.
+    let mut selected = BTreeMap::<&str, usize>::new();
+    for (index, state) in states.iter().enumerate() {
+        if state.candidate().is_some() && !state.stale {
+            let previous = selected.get(state.observation.account_id.as_str()).copied();
+            if previous.is_none_or(|previous| state.precedes(&states[previous])) {
+                selected.insert(&state.observation.account_id, index);
             }
         }
+    }
+    let mut estimates = Vec::with_capacity(states.len());
+    for (index, state) in states.iter().enumerate() {
+        let learn = selected.get(state.observation.account_id.as_str()) == Some(&index);
+        estimates.push(save_window_state(transaction, state, learn).await?);
+    }
+    Ok(estimates)
+}
 
-        if bound_usd.is_none()
-            && !stale
-            && let Some((observed_cost, baseline_cost)) = observed_cost_usd.zip(baseline_cost)
+struct WindowState<'a> {
+    observation: &'a QuotaLearningObservation,
+    baseline_cost: Option<f64>,
+    baseline_percent: f64,
+    baseline_reset: Option<DateTime<Utc>>,
+    bound_usd: Option<f64>,
+    bound_at: Option<DateTime<Utc>>,
+    last_percent: Option<f64>,
+    stale: bool,
+}
+
+impl WindowState<'_> {
+    fn progress(&self) -> Option<f64> {
+        (self.baseline_percent <= MONITOR_MAX_BASELINE_PERCENT && self.baseline_cost.is_some())
+            .then_some((self.observation.used_percent - self.baseline_percent).max(0.0))
+    }
+
+    fn candidate(&self) -> Option<f64> {
+        let progress = self
+            .progress()
+            .filter(|value| *value >= MONITOR_MIN_PERCENT_DELTA)?;
+        let cost = self.observation.observed_cost_usd? - self.baseline_cost?;
+        let limit = cost / (progress / 100.0);
+        (cost > 0.0 && limit.is_finite() && limit > 0.0).then_some(limit)
+    }
+
+    fn has_new_learning(&self) -> bool {
+        self.candidate() != self.bound_usd
+            || self.last_percent != Some(self.observation.used_percent)
+            || self.bound_at.is_none_or(|time| {
+                time < self.observation.reset_at
+                    - Duration::minutes(i64::from(self.observation.window_minutes))
+            })
+    }
+
+    fn precedes(&self, other: &Self) -> bool {
+        self.progress()
+            .unwrap_or(0.0)
+            .total_cmp(&other.progress().unwrap_or(0.0))
+            .then_with(|| {
+                other
+                    .observation
+                    .window_minutes
+                    .cmp(&self.observation.window_minutes)
+            })
+            .then_with(|| {
+                other
+                    .observation
+                    .window_key
+                    .cmp(&self.observation.window_key)
+            })
+            .is_gt()
+    }
+}
+
+async fn load_window_state<'a>(
+    transaction: &mut Transaction<'_, Postgres>,
+    observation: &'a QuotaLearningObservation,
+) -> AdminStoreResult<WindowState<'a>> {
+    let mut state = WindowState {
+        observation,
+        baseline_cost: observation.observed_cost_usd,
+        baseline_percent: observation.used_percent,
+        baseline_reset: Some(observation.reset_at),
+        bound_usd: None,
+        bound_at: None,
+        last_percent: None,
+        stale: false,
+    };
+    let existing = sqlx::query(
+        "select provider_kind, plan_type, baseline_cost_usd, baseline_percent,
+                baseline_reset_at, bound_usd, bound_at, last_observed_at, last_percent
+           from quota_learning_accounts
+          where provider_account_id = $1 and window_key = $2 and window_minutes = $3
+          for update",
+    )
+    .bind(&observation.account_id)
+    .bind(&observation.window_key)
+    .bind(observation.window_minutes)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(unavailable)?;
+    if let Some(row) = existing {
+        let provider: String = row.try_get("provider_kind").map_err(invalid)?;
+        let plan: String = row.try_get("plan_type").map_err(invalid)?;
+        state.baseline_cost = row.try_get("baseline_cost_usd").map_err(invalid)?;
+        state.baseline_percent = row.try_get("baseline_percent").map_err(invalid)?;
+        state.baseline_reset = row.try_get("baseline_reset_at").map_err(invalid)?;
+        state.bound_usd = row.try_get("bound_usd").map_err(invalid)?;
+        state.bound_at = row.try_get("bound_at").map_err(invalid)?;
+        let last_observed: DateTime<Utc> = row.try_get("last_observed_at").map_err(invalid)?;
+        let last_percent: f64 = row.try_get("last_percent").map_err(invalid)?;
+        state.last_percent = Some(last_percent);
+        state.stale =
+            observation.observed_at.timestamp_micros() <= last_observed.timestamp_micros();
+        if provider != observation.provider_kind
+            || !plan.eq_ignore_ascii_case(observation.plan_type.trim())
         {
-            let cost_delta = observed_cost - baseline_cost;
-            let percent_delta = observation.used_percent - baseline_percent;
-            if cost_delta >= MIN_COST_DELTA_USD && percent_delta >= MIN_PERCENT_DELTA {
-                let estimate = cost_delta / (percent_delta / 100.0);
-                if estimate.is_finite() && estimate > 0.0 {
-                    bound_usd = Some(estimate);
-                }
-            }
+            state.bound_usd = None;
+            state.bound_at = None;
+            state.stale = true;
         }
+        let rebuild = state.baseline_reset.is_none_or(|reset| {
+            (reset - observation.reset_at).abs() > Duration::seconds(RESET_JITTER_SECONDS)
+        }) || state.baseline_cost.is_none()
+            || observation
+                .observed_cost_usd
+                .zip(state.baseline_cost)
+                .is_some_and(|(current, baseline)| current < baseline)
+            || observation.used_percent < last_percent - 1.0;
+        if !state.stale && rebuild {
+            state.baseline_cost = observation.observed_cost_usd;
+            state.baseline_percent = observation.used_percent;
+            state.baseline_reset = Some(observation.reset_at);
+        }
+    }
+    Ok(state)
+}
 
-        let newly_bound = bound_usd.is_some() && bound_at.is_none();
-        if newly_bound {
-            bound_at = Some(Utc::now());
-        }
-        if !stale {
-            sqlx::query(
-                "insert into quota_learning_accounts (
+async fn save_window_state(
+    transaction: &mut Transaction<'_, Postgres>,
+    state: &WindowState<'_>,
+    learn: bool,
+) -> AdminStoreResult<QuotaLearningEstimate> {
+    let observation = state.observation;
+    // A refreshed timestamp alone is not new evidence and must not reorder donors.
+    let learn = learn && state.has_new_learning();
+    let bound_usd = if learn {
+        state.candidate()
+    } else {
+        state.bound_usd
+    };
+    let bound_at = if learn {
+        Some(observation.observed_at)
+    } else {
+        state.bound_at
+    };
+    if !state.stale {
+        sqlx::query(
+            "insert into quota_learning_accounts (
                 provider_account_id, provider_kind, plan_type, window_key,
                 window_minutes, baseline_cost_usd, baseline_percent,
                 baseline_reset_at, bound_usd, bound_at, last_percent,
@@ -208,7 +289,6 @@ async fn record_in_transaction(
              on conflict (provider_account_id, window_key, window_minutes) do update set
                 provider_kind = excluded.provider_kind,
                 plan_type = excluded.plan_type,
-                window_minutes = excluded.window_minutes,
                 baseline_cost_usd = excluded.baseline_cost_usd,
                 baseline_percent = excluded.baseline_percent,
                 baseline_reset_at = excluded.baseline_reset_at,
@@ -218,83 +298,79 @@ async fn record_in_transaction(
                 last_reset_at = excluded.last_reset_at,
                 last_observed_at = excluded.last_observed_at,
                 updated_at = now()",
-            )
-            .bind(&observation.account_id)
-            .bind(&observation.provider_kind)
-            .bind(observation.plan_type.trim())
-            .bind(&observation.window_key)
-            .bind(observation.window_minutes)
-            .bind(baseline_cost)
-            .bind(baseline_percent)
-            .bind(baseline_reset)
-            .bind(bound_usd)
-            .bind(bound_at)
-            .bind(observation.used_percent)
-            .bind(observation.reset_at)
-            .bind(observation.observed_at)
-            .execute(&mut **transaction)
-            .await
-            .map_err(unavailable)?;
-        }
-
-        if newly_bound {
-            let bound_usd = bound_usd.expect("newly_bound implies a bound value");
-            sqlx::query(
-                "insert into quota_learning_plan_samples (
-                    provider_kind, plan_type, window_key, window_minutes,
-                    bound_usd, source_account_id, bound_at
-                 ) values ($1, $2, $3, $4, $5, $6, $7)
-                 on conflict (provider_kind, source_account_id, window_key, window_minutes)
-                 do update set
-                    plan_type = excluded.plan_type,
-                    window_minutes = excluded.window_minutes,
-                    bound_usd = excluded.bound_usd,
-                    bound_at = excluded.bound_at",
-            )
-            .bind(&observation.provider_kind)
-            .bind(observation.plan_type.trim())
-            .bind(&observation.window_key)
-            .bind(observation.window_minutes)
-            .bind(bound_usd)
-            .bind(&observation.account_id)
-            .bind(bound_at)
-            .execute(&mut **transaction)
-            .await
-            .map_err(unavailable)?;
-            sqlx::query(
-                "delete from quota_learning_plan_samples where id in (
-                    select id from quota_learning_plan_samples
-                     where provider_kind = $1 and lower(plan_type) = lower($2)
-                       and window_key = $3 and window_minutes = $4
-                     order by bound_at desc, id desc offset $5
-                 )",
-            )
-            .bind(&observation.provider_kind)
-            .bind(observation.plan_type.trim())
-            .bind(&observation.window_key)
-            .bind(observation.window_minutes)
-            .bind(RETAINED_SAMPLES)
-            .execute(&mut **transaction)
-            .await
-            .map_err(unavailable)?;
-        }
-
-        let (plan_average, sample_count) = load_plan_average(transaction, observation).await?;
-        let (effective_limit_usd, source) = match bound_usd.or(plan_average) {
-            Some(limit) if bound_usd.is_some() => (Some(limit), QuotaLearningSource::Personal),
-            Some(limit) => (Some(limit), QuotaLearningSource::PlanAverage),
-            None => (None, QuotaLearningSource::Learning),
-        };
-        estimates.push(QuotaLearningEstimate {
-            account_id: observation.account_id.clone(),
-            window_key: observation.window_key.clone(),
-            window_minutes: observation.window_minutes,
-            effective_limit_usd,
-            source,
-            sample_count,
-        });
+        )
+        .bind(&observation.account_id)
+        .bind(&observation.provider_kind)
+        .bind(observation.plan_type.trim())
+        .bind(&observation.window_key)
+        .bind(observation.window_minutes)
+        .bind(state.baseline_cost)
+        .bind(state.baseline_percent)
+        .bind(state.baseline_reset)
+        .bind(bound_usd)
+        .bind(bound_at)
+        .bind(observation.used_percent)
+        .bind(observation.reset_at)
+        .bind(observation.observed_at)
+        .execute(&mut **transaction)
+        .await
+        .map_err(unavailable)?;
     }
-    Ok(estimates)
+    if learn {
+        sqlx::query(
+            "insert into quota_learning_plan_samples (
+                provider_kind, plan_type, window_key, window_minutes,
+                bound_usd, source_account_id, bound_at
+             ) values ($1, $2, $3, $4, $5, $6, $7)
+             on conflict (provider_kind, source_account_id, window_key, window_minutes)
+             do update set plan_type = excluded.plan_type,
+                bound_usd = excluded.bound_usd, bound_at = excluded.bound_at",
+        )
+        .bind(&observation.provider_kind)
+        .bind(observation.plan_type.trim())
+        .bind(&observation.window_key)
+        .bind(observation.window_minutes)
+        .bind(bound_usd)
+        .bind(&observation.account_id)
+        .bind(bound_at)
+        .execute(&mut **transaction)
+        .await
+        .map_err(unavailable)?;
+        sqlx::query(
+            "delete from quota_learning_plan_samples where id in (
+                select id from quota_learning_plan_samples
+                 where provider_kind = $1 and lower(plan_type) = lower($2)
+                   and window_key = $3 and window_minutes = $4
+                 order by bound_at desc, id desc offset $5
+             )",
+        )
+        .bind(&observation.provider_kind)
+        .bind(observation.plan_type.trim())
+        .bind(&observation.window_key)
+        .bind(observation.window_minutes)
+        .bind(RETAINED_SAMPLES)
+        .execute(&mut **transaction)
+        .await
+        .map_err(unavailable)?;
+    }
+    let (plan_average, sample_count) = load_plan_average(transaction, observation).await?;
+    let effective_limit_usd = bound_usd.or(plan_average);
+    Ok(QuotaLearningEstimate {
+        account_id: observation.account_id.clone(),
+        window_key: observation.window_key.clone(),
+        window_minutes: observation.window_minutes,
+        effective_limit_usd,
+        source: if bound_usd.is_some() {
+            QuotaLearningSource::Personal
+        } else if plan_average.is_some() {
+            QuotaLearningSource::PlanAverage
+        } else {
+            QuotaLearningSource::Learning
+        },
+        sample_count,
+        learning_progress_percent: state.progress(),
+        learned_at: bound_at,
+    })
 }
 
 async fn invalidate_changed_accounts<'a>(

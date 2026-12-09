@@ -109,7 +109,7 @@ test('pin parsing rejects malformed data and sorting leaves source order untouch
   assert.deepEqual([...presentation.orderMonitorGroups(groups, ['grp_2'])].map(g => g.id), ['grp_2', 'grp_1', 'grp_3'])
   assert.deepEqual(groups.map(g => g.id), ['grp_3', 'grp_2', 'grp_1'])
   assert.equal(presentation.monitorMoney(Infinity), '未知')
-  assert.equal(presentation.monitorMoney(null, 'learning'), '暂无估值')
+  assert.equal(presentation.monitorMoney(null, 'learning'), '学习中')
   assert.equal(presentation.monitorMoney(0), '$0.00')
   assert.equal(presentation.monitorMoney(null, 'lifespan_learning'), '寿命学习中')
   assert.equal(presentation.monitorMoney(null, 'rate_sampling'), '消耗采样中')

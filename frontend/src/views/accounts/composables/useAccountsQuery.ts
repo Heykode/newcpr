@@ -188,7 +188,7 @@ export function useAccountsQuery() {
     if (refreshing.value)
       return
     await query.execute({ silent: true })
-  }, 30_000)
+  }, 10_000)
 
   return {
     page: query.page,

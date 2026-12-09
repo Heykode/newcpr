@@ -115,7 +115,7 @@ function createHarness(t) {
   function timer() {
     assert.equal(timers.size, 1, 'the automatic refresh timer must actually start')
     const active = [...timers.values()][0]
-    assert.equal(active.delay, 30_000)
+    assert.equal(active.delay, 10_000)
     return active
   }
   const initialTimer = timer()
@@ -256,7 +256,7 @@ test('retired State collection never accelerates the existing list timer', async
     assert.equal(h.timers.size, 1)
     return [...h.timers.values()][0].delay
   }
-  assert.equal(delay(), 30_000)
+  assert.equal(delay(), 10_000)
   const activeTimer = [...h.timers.values()][0]
   const refresh = activeTimer.callback()
   assert.equal(h.requests.length, 2)
@@ -266,7 +266,7 @@ test('retired State collection never accelerates the existing list timer', async
   updated.items[0].turnState.models[0].refreshStatus = 'ready'
   await h.settle(updated)
   await refresh
-  assert.equal(delay(), 30_000)
+  assert.equal(delay(), 10_000)
   for (const changes of [
     { enabled: false },
     { status: 'error' },
@@ -276,7 +276,7 @@ test('retired State collection never accelerates the existing list timer', async
     const request = h.query.refreshAccounts()
     await h.settle({ ...result, items: [{ ...result.items[0], ...changes }] })
     await request
-    assert.equal(delay(), 30_000)
+    assert.equal(delay(), 10_000)
   }
 })
 
@@ -918,7 +918,7 @@ for (const enabled of [false, true]) {
     })
     writes[0].resolve({})
     await flushRequests()
-    assert.equal(h.requests.length, count + 1, 'no 30-second timer tick is needed')
+    assert.equal(h.requests.length, count + 1, 'no 10-second timer tick is needed')
     assert.equal(h.requests.at(-1).params.status, row.status)
     assert.ok(selectedIds.value.has(row.id), 'retain selection until authoritative reread')
     const result = { ...accountResponse({ total: 0 }), items: [] }

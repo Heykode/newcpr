@@ -30,7 +30,7 @@ export function monitorMoney(value: number | null | undefined, status: MonitorSt
     return '消耗采样中'
   if (status === 'all_accounts_outlived_average')
     return '已超平均寿命'
-  return status === 'learning' ? '暂无估值' : '未知'
+  return status === 'learning' ? '学习中' : '未知'
 }
 
 export function monitorExpiryHint(status: MonitorStatus | undefined) {

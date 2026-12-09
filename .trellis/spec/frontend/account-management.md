@@ -416,7 +416,7 @@ pagination.
 
 - Refresh the current account page and summary through `GET /api/admin/accounts`;
   retain filters, sort, page size, page and selected IDs. Neither the top-right
-  manual refresh nor the 30-second timer triggers OAuth, models or upstream quota
+  manual refresh nor the 10-second timer triggers OAuth, models or upstream quota
   refresh. Use the existing query's non-silent error path for manual refresh.
 - Track actual pending list requests, including diagnostic silent reloads.
   Disable and animate the manual button while requests are pending; manual
@@ -515,7 +515,7 @@ pagination.
   Switch mutations immediately reread the current query and summary. Remove the
   toggled ID from selection only after an accepted reread excludes it; preserve
   other cross-page selections and keep selection on failed/superseded reads.
-  The 30-second timer, Dashboard availability and group lifespan logic stay unchanged.
+  The 10-second timer, Dashboard availability and group lifespan logic stay unchanged.
 - Pair each quota reset countdown with its own window key and duration label,
   never the group's highest-use or representative window. Preserve per-window
   progress percentages and the existing recorded window costs. Forecasts are
@@ -599,7 +599,7 @@ pagination.
 
 | Input / event | Required result |
 | --- | --- |
-| Manual refresh / 30-second tick while a list request is pending | No duplicate request; button remains busy |
+| Manual refresh / 10-second tick while a list request is pending | No duplicate request; button remains busy |
 | Manual refresh fails | Keep data and selection, show error, re-enable retry |
 | Automatic refresh fails | Keep data without a toast; next refresh can proceed |
 | Same reset instant expressed as UTC / UTC+8 / UTC-4 | Same countdown in every browser timezone |
@@ -689,7 +689,7 @@ pagination.
   There is no 5% threshold or historical/Plan fallback. List data updates
   immediately; the modal uses the same backend calculation.
   Browser checks all four row columns for fit/alignment, advance the shared
-  clock, preserve one list request per 30 seconds, and prohibit upstream/mutation calls.
+  clock, preserve one list request per 10 seconds, and prohibit upstream/mutation calls.
 - Backend account-route regressions exercise list/detail/quota/refresh
   presenters and serialization, preserving each nullable UTC timestamp,
   subsecond precision, legacy display text and expired limit state.
@@ -940,8 +940,8 @@ real row and checks both themes at 1440/390/320px for clipping and overflow.
 - Query only visible IDs. Cancel older requests on page/visibility changes and
   scope disposal; guard publication by generation. Keep per-group sample times:
   a recent page-two reply must not make old page-one records look fresh.
-- Monitor polling is independent at 10 seconds; account-list polling stays at
-  30 seconds. One refresh icon in the last visible card's header controls the
+- Monitor polling is independent at 10 seconds; account-list polling is also
+  10 seconds. One refresh icon in the last visible card's header controls the
   entire visible monitor page without increasing card height. Disable it while
   loading and guard repeated calls. Initial load, automatic polling and
   page/visibility changes read shared server snapshots without a refresh flag.
@@ -951,6 +951,7 @@ real row and checks both themes at 1440/390/320px for clipping and overflow.
   so repeated reads of an old snapshot still become stale after 45 seconds.
   Preserve page, pins and existing values on failure, without refreshing the
   account list or its separate quota cache.
+- A wholly unestimated remaining balance displays “学习中”; mixed groups display the known subtotal.
 - Unknown data and failed reads are not zero. Retain stale values with a warning;
   hide balances when their source reset expires. Idle rate never implies infinite ETA.
 - `tests/group-monitor-preview.mjs` is an opt-in local-only fixture server using

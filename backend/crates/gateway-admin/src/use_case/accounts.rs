@@ -1593,7 +1593,8 @@ impl AccountsService for DefaultAccountsService {
                         }) {
                             estimate.sample_count = reference.sample_count;
                             if estimate.source != QuotaLearningSource::Personal {
-                                *estimate = reference.clone();
+                                estimate.effective_limit_usd = reference.effective_limit_usd;
+                                estimate.source = reference.source;
                             }
                         }
                     }
