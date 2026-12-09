@@ -53,6 +53,12 @@ migration may advance `settings_revision`, and `runtime_settings_edit_revision_c
 requires `1 <= settings_revision <= config_revision`. Assert the exact published
 revision and its next increment without weakening that database constraint.
 
+Whole-row upgrade comparisons that run through the latest migration must explicitly
+include newly added columns and verify their expected defaults or backfilled values.
+Keep the comparison of every pre-existing field; do not drop arbitrary new fields
+to make an old snapshot pass. For example, an account without quality history gains
+`quality_last_definitive_status: null` after 0115 while its existing fields remain intact.
+
 ---
 
 ## Naming Conventions
