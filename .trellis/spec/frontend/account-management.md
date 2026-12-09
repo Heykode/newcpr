@@ -430,6 +430,8 @@ pagination.
   retain filters, sort, page size, page and selected IDs. Neither the top-right
   manual refresh nor the 10-second timer triggers OAuth, models or upstream quota
   refresh. Use the existing query's non-silent error path for manual refresh.
+- Initialize the account list at 100 rows per page. Explicit page-size selections
+  remain authoritative and continue to reset pagination to the first page.
 - Track actual pending list requests, including diagnostic silent reloads.
   Disable and animate the manual button while requests are pending; manual
   clicks and timer ticks must not start another list request then. Preserve
