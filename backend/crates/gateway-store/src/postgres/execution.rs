@@ -763,10 +763,11 @@ impl ModelRequestRepository for PgExecutionStore {
              returning id, client_api_key_ref, continuation_affinity_hash,
                        continuation_requested, provider_kind, upstream_transport,
                        outcome, started_at, completed_at, provider_account_ref,
-                       upstream_status_code, upstream_send_state, request_kind, protocol
+                       upstream_status_code, upstream_send_state, request_kind, protocol,
+                       provider_error_code
            ), quality_target as (
              select q.id from finalized f join quality_rules q on q.account_id=f.provider_account_ref
-             where f.upstream_status_code=503
+             where (f.upstream_status_code=503 or f.provider_error_code='server_is_overloaded')
                and f.protocol not like 'admin_%'
                and coalesce(f.request_kind,'') not in ('account_quality_check','account_connection_test','prewarm')
                and q.enabled and not q.pending and (q.lease_until is null or q.lease_until<now())

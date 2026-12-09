@@ -12,6 +12,7 @@ mod groups;
 mod live_edges;
 mod overload;
 mod policy;
+mod quota_wakeup;
 mod retire_excel;
 mod rule_template_sync;
 mod rule_templates;

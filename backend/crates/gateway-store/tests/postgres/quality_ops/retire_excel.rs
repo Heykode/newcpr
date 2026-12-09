@@ -98,7 +98,19 @@ async fn retirement_migration_preserves_native_accounts_templates_and_references
         .bind(json!({"maxAccountSwitches":7,"websocketMaxRetries":3,"excelImageTransport":{"mode":"native"},"excelImageRelayBytes":123}))
         .execute(&db.pool).await.unwrap();
     let before = all_accounts(&db).await;
-    let run = scheduled_round(&store, &rule, &[QualityVerdict::Unknown]).await;
+    // Seed a historical run directly: the current worker requires the current
+    // schema, while this test intentionally isolates migration 0105.
+    let run_id = "retirement-history";
+    sqlx::query(
+        "insert into quality_runs(id,rule_id,rule_revision,account_id,model,config,status,finished_at,unknown)
+         select $1,id,revision,account_id,config->>'model',config,'unknown',now(),1
+         from quality_rules where id=$2",
+    )
+    .bind(run_id)
+    .bind(&rule.id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
     // A pre-upgrade run keeps the settings in force at the time, independently
     // of what the live rule is allowed to do after the upgrade.
     let mut recorded = clean_quality.clone();
@@ -115,7 +127,7 @@ async fn retirement_migration_preserves_native_accounts_templates_and_references
         json!({"enabled":true,"intervalMinutes":10});
     sqlx::query("update quality_runs set config=$1 where id=$2")
         .bind(&recorded)
-        .bind(&run.id)
+        .bind(run_id)
         .execute(&db.pool)
         .await
         .unwrap();
@@ -125,11 +137,11 @@ async fn retirement_migration_preserves_native_accounts_templates_and_references
         select 'retired-action-history',id,revision,account_id,config->>'model',$2,'correct' from quality_rules where id=$1")
         .bind(&retired_rule.id).bind(&recorded_action).execute(&db.pool).await.unwrap();
     let history: Value = sqlx::query_scalar("select to_jsonb(r) from quality_runs r where id=$1")
-        .bind(&run.id)
+        .bind(run_id)
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    // Restore a valid shared threshold owner after the non-mutating evidence round.
+    // Keep a valid shared threshold owner in the pre-upgrade fixture.
     sqlx::query("update quality_rules set recovery=$1 where id=$2")
         .bind(&ownership)
         .bind(&rule.id)
@@ -227,7 +239,7 @@ async fn retirement_migration_preserves_native_accounts_templates_and_references
         .fetch_one(&db.pool).await.unwrap();
     assert_eq!(count, 0);
     let retained: Value = sqlx::query_scalar("select to_jsonb(r) from quality_runs r where id=$1")
-        .bind(&run.id)
+        .bind(run_id)
         .fetch_one(&db.pool)
         .await
         .unwrap();
@@ -241,7 +253,7 @@ async fn retirement_migration_preserves_native_accounts_templates_and_references
         serde_json::to_value(historical.config.unwrap()).unwrap(),
         recorded_action
     );
-    let detail = store.detail(&run.id).await.unwrap().unwrap();
+    let detail = store.detail(run_id).await.unwrap().unwrap();
     assert_eq!(
         serde_json::to_value(detail.config.unwrap()).unwrap(),
         recorded
