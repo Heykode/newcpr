@@ -596,6 +596,15 @@ a read failure after an accepted mutation still does. Explicit authorization may
 an expired saved Web session once before rereading memberships, preserving its target.
 Do not apply this Web-session classification to the separately verified OAuth usage token.
 A saved Web session may still pass session and membership checks while the initial
+Codex authorization cannot identify the account. Every Codex `/oauth/authorize`
+request includes the requested email as URL-encoded `login_hint`, including fresh
+login, saved-session reuse, forced login and workspace switching. The hint only
+selects the login account: retain password/TOTP, state/PKCE, token email and
+workspace verification. It must not create another recovery attempt or extend
+the existing deadline. Synthetic replay covers the otherwise repeating
+`login_start` response, password/TOTP completion, email aliases and both attempts
+of the existing saved-session recovery.
+A saved Web session may still pass session and membership checks while the initial
 Codex `/oauth/authorize` response explicitly returns HTTP 200 with `page.type=login_start`,
 an absent/empty payload, `method=GET`, and the exact auth-origin `/log-in` continuation.
 Only that response (without an error) permits one complete Web password/TOTP login
