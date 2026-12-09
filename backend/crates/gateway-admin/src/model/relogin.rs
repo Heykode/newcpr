@@ -777,3 +777,13 @@ pub struct ImportedEnrollmentPlanCommand {
     pub template: Option<super::relogin_templates::ReloginTemplateSelection>,
     pub quota_rule: Option<EnrollmentQuotaRule>,
 }
+
+pub struct BatchEnrollmentPlanCommand {
+    pub revisions: std::collections::BTreeMap<String, u64>,
+    pub mode: EnrollmentPlanMode,
+    pub when: Option<DateTime<Utc>>,
+    pub enrollment: Option<ReloginEnrollment>,
+    pub template: Option<super::relogin_templates::ReloginTemplateSelection>,
+    pub quota_rule: Option<EnrollmentQuotaRule>,
+    pub keep_existing_settings: bool,
+}

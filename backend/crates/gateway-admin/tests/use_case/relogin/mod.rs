@@ -29,6 +29,7 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
 };
 
+mod batch_plans;
 mod enrollment;
 mod enrollment_plan;
 mod enrollment_quota;

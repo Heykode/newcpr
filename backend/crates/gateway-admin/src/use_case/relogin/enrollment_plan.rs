@@ -97,12 +97,73 @@ impl DefaultReloginService {
         context: &MutationContext,
     ) -> Result<(), AdminError> {
         let gate = self.gate.lock().await;
-        let mut entry = self
+        let entry = self
             .entries()
             .await?
             .into_iter()
             .find(|row| row.id == command.id)
             .ok_or_else(|| AdminError::not_found("账号资料不存在"))?;
+        let pool = self.pool().await?;
+        self.edit_enrollment_plan(entry, command, &gate, &pool, context, false)
+            .await
+    }
+
+    pub(super) async fn arrange_enrollment_batch(
+        &self,
+        command: BatchEnrollmentPlanCommand,
+        context: &MutationContext,
+    ) -> Result<Vec<ReloginBatchResult>, AdminError> {
+        validate_ids(&command.revisions.keys().cloned().collect::<Vec<_>>())?;
+        self.validate_plan_timing(command.mode, command.when)
+            .await?;
+        let gate = self.gate.lock().await;
+        let mut entries: BTreeMap<_, _> = self
+            .entries()
+            .await?
+            .into_iter()
+            .map(|entry| (entry.id.clone(), entry))
+            .collect();
+        let pool = self.pool().await?;
+        // Reject an invalid shared rule before committing any member of the batch.
+        quota_trigger(command.mode, command.quota_rule.clone(), &pool)?;
+        let mut results = Vec::with_capacity(command.revisions.len());
+        for (id, revision) in command.revisions {
+            let outcome = match entries.remove(&id) {
+                Some(entry) => {
+                    self.edit_enrollment_plan(
+                        entry,
+                        EnrollmentPlanCommand {
+                            id: id.clone(),
+                            revision,
+                            mode: command.mode,
+                            when: command.when,
+                            enrollment: command.enrollment.clone(),
+                            template: command.template.clone(),
+                            quota_rule: command.quota_rule.clone(),
+                        },
+                        &gate,
+                        &pool,
+                        context,
+                        command.keep_existing_settings,
+                    )
+                    .await
+                }
+                None => Err(AdminError::not_found("账号资料不存在")),
+            };
+            results.push(result(id, outcome));
+        }
+        Ok(results)
+    }
+
+    async fn edit_enrollment_plan(
+        &self,
+        mut entry: ReloginEntry,
+        mut command: EnrollmentPlanCommand,
+        gate: &Gate,
+        pool: &[AccountRecord],
+        context: &MutationContext,
+        keep_existing_settings: bool,
+    ) -> Result<(), AdminError> {
         if entry.revision != command.revision {
             return Err(AdminError::conflict("资料已变化，请刷新后重新确认"));
         }
@@ -113,13 +174,12 @@ impl DefaultReloginService {
         {
             return Err(AdminError::conflict("请先完成或取消当前账号任务"));
         }
-        let pool = self.pool().await?;
-        if !matching_accounts(&entry, &pool).is_empty() {
+        if !matching_accounts(&entry, pool).is_empty() {
             return Err(AdminError::conflict(
                 "账号已在号池中，请通过账号维护更新凭据",
             ));
         }
-        let quota_trigger = quota_trigger(command.mode, command.quota_rule, &pool)?;
+        let quota_trigger = quota_trigger(command.mode, command.quota_rule, pool)?;
         if command.mode == EnrollmentPlanMode::Cancel {
             let plan = entry
                 .enrollment_plan
@@ -138,11 +198,41 @@ impl DefaultReloginService {
             entry.validate_totp()?;
             self.validate_plan_timing(command.mode, command.when)
                 .await?;
-            let mut enrollment = command
-                .enrollment
-                .ok_or_else(|| AdminError::invalid("缺少入池设置"))?;
-            self.resolve_plan_settings(&mut enrollment, command.template.as_ref())
-                .await?;
+            let saved = keep_existing_settings
+                .then(|| {
+                    entry
+                        .enrollment_plan
+                        .as_ref()
+                        .map(|plan| (plan.enrollment.clone(), plan.template.clone()))
+                        .or_else(|| {
+                            entry
+                                .enrollment
+                                .clone()
+                                .map(|enrollment| (enrollment, None))
+                        })
+                })
+                .flatten();
+            let preserving = saved.is_some();
+            let mut enrollment = if let Some((mut enrollment, template)) = saved {
+                // Rescheduling preserves frozen account settings, but this administrator
+                // owns the new execution intent and its subsequent audit context.
+                enrollment.context = context.clone();
+                command.template = template;
+                enrollment
+            } else {
+                command
+                    .enrollment
+                    .ok_or_else(|| AdminError::invalid("缺少入池设置"))?
+            };
+            self.resolve_plan_settings(
+                &mut enrollment,
+                if preserving {
+                    None
+                } else {
+                    command.template.as_ref()
+                },
+            )
+            .await?;
             Self::apply_enrollment_plan(
                 &mut entry,
                 command.mode,
@@ -150,7 +240,7 @@ impl DefaultReloginService {
                 enrollment,
                 command.template,
                 quota_trigger,
-                &pool,
+                pool,
             )?;
         }
         let expected = entry.revision;

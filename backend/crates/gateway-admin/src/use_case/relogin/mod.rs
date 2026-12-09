@@ -130,6 +130,11 @@ pub struct AccountReloginAction {
 
 #[async_trait]
 pub trait ReloginService: Send + Sync {
+    async fn arrange_batch(
+        &self,
+        command: BatchEnrollmentPlanCommand,
+        context: &MutationContext,
+    ) -> Result<Vec<ReloginBatchResult>, AdminError>;
     async fn arrange(
         &self,
         command: EnrollmentPlanCommand,
@@ -943,6 +948,13 @@ fn result(id: String, outcome: Result<(), AdminError>) -> ReloginBatchResult {
 
 #[async_trait]
 impl ReloginService for DefaultReloginService {
+    async fn arrange_batch(
+        &self,
+        command: BatchEnrollmentPlanCommand,
+        context: &MutationContext,
+    ) -> Result<Vec<ReloginBatchResult>, AdminError> {
+        self.arrange_enrollment_batch(command, context).await
+    }
     async fn arrange(
         &self,
         command: EnrollmentPlanCommand,

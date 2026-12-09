@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { EnrollmentEntry } from './enrollment-plan'
 import type { ReloginBatchResult, ReloginEntry, ReloginPushSelection, ReloginWorkspaceMode } from '@/api/modules/relogin'
-import { CheckCheck, Download, Funnel, GripVertical, MoreHorizontal, Pause, Play, RefreshCw, Save, Search, Settings2, Trash2, Upload, X } from '@lucide/vue'
+import { CalendarClock, CheckCheck, Download, Funnel, GripVertical, MoreHorizontal, Pause, Play, RefreshCw, Save, Search, Settings2, Trash2, Upload, X } from '@lucide/vue'
 import { useIntervalFn, useMediaQuery, useNow } from '@vueuse/core'
 
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -66,6 +66,7 @@ import { matchesPool, processingStatus, recoveryCountdown, recoveryLabels, relog
 const entries = shallowRef<EnrollmentEntry[]>([])
 const arranging = shallowRef<EnrollmentEntry | null>(null)
 const importedPlans = shallowRef<Record<string, number> | null>(null)
+const batchPlanRows = shallowRef<EnrollmentEntry[] | null>(null)
 const maintenanceId = shallowRef('')
 const maintenanceOpen = shallowRef(false)
 const maintenanceTab = shallowRef('session')
@@ -102,6 +103,17 @@ const busy = shallowRef(false)
 const failure = shallowRef('')
 const loadFailure = shallowRef('')
 const selected = ref(new Set<string>())
+function arrangeSelected() {
+  if (busy.value || !selected.value.size || selected.value.size > 500)
+    return
+  // Polling replaces rows; keep the reviewed IDs and revisions for this dialog.
+  batchPlanRows.value = entries.value.filter(row => selected.value.has(row.id))
+}
+async function batchPlansChanged(results?: ReloginBatchResult[]) {
+  const completed = new Set(results?.filter(row => row.success).map(row => row.id))
+  selected.value = new Set([...selected.value].filter(id => !completed.has(id)))
+  await reload(true)
+}
 const exportOpen = shallowRef(false)
 const exportFormat = shallowRef<'json' | 'two_fa'>('json')
 const exportIds = shallowRef<string[]>([])
@@ -614,6 +626,11 @@ onBeforeUnmount(() => {
         <BaseIconButton :label="t('settings.pricing.deselect')" :disabled="busy || !selected.size" @click="selected = new Set()">
           <X class="size-4" />
         </BaseIconButton>
+        <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="arrangeSelected">
+          <template #icon>
+            <CalendarClock class="size-4" />
+          </template>批量安排
+        </BaseButton>
         <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="queue([...selected])">
           <template #icon>
             <RefreshCw class="size-4" />
@@ -655,6 +672,7 @@ onBeforeUnmount(() => {
     <ReloginHistoryModal v-model="historyOpen" :entry="historyEntry" @after-leave="!historyOpen && (historyEntry = null)" />
     <EnrollmentPlanModal v-if="arranging" :key="arranging.id" :row="arranging" :paused="paused" @close="arranging = null" @changed="reload(true)" />
     <EnrollmentPlanModal v-if="importedPlans" :revisions="importedPlans" :paused="paused" @close="importedPlans = null" @changed="reload(true)" />
+    <EnrollmentPlanModal v-if="batchPlanRows" :batch-rows="batchPlanRows" :paused="paused" @close="batchPlanRows = null" @changed="batchPlansChanged" />
     <ReloginCredentialsModal v-model="credentialsOpen" :entry="credentialsEntry" @changed="reload(true)" @after-leave="!credentialsOpen && (credentialsEntry = null)" />
     <section v-if="!mobile" class="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-cp-card border border-cp-border-secondary bg-cp-bg-container">
       <BaseTable ref="table" class="relogin-table min-h-0 flex-1" :columns="columns" :rows="visible" :selected-row-keys="[...selected]" :loading="loading && !entries.length" column-layout="proportional" :empty-text="t('appearance.preview.components.noMatchingAccountYet')" @mousedown="onMouseDown">

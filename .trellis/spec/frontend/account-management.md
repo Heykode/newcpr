@@ -744,6 +744,17 @@ existing account selection Set as the only selection owner.
 
 ## 8. Relogin Table Selection
 
+The shared desktop/mobile selection toolbar includes batch enrollment planning.
+Capture selected row IDs and revisions when opening the dialog; background polling
+must not upgrade them. Support new and existing plans, all four execution modes,
+and cancellation of waiting plans. Default to preserving each account's saved
+settings; show the setup form only for new entries or explicit batch replacement.
+Shared execution settings may be prefilled, but never copy the first account's
+nickname, groups or proxies over other accounts. Successful rows are deselected;
+partial failures remain selected and are individually displayed in the dialog.
+Do not automatically retry with fresh revisions after partial success or a network
+error. Keep the import-only plan dialog and endpoint's strict preconditions.
+
 The relogin page reuses `useAccountSwipeSelect`. Keep its batch toolbar mounted,
 with disabled controls when nothing is selected: inserting a toolbar during a drag
 moves the row geometry and changes which rows the pointer reaches.

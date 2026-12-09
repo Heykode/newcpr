@@ -129,6 +129,9 @@ export function importRelogin(text: string, replaceExisting: boolean) {
 export function saveImportedPlans(data: { revisions: Record<string, number>, mode: 'draft' | 'now' | 'scheduled' | 'quota', when?: string | null, quotaRule?: EnrollmentQuotaRule, newAccount: ReloginNewAccountForm, template?: AccountTemplateSelection }) {
   return request<ReloginBatchResult[]>({ url: '/api/admin/relogin/import/plans', method: 'POST', data })
 }
+export function saveBatchEnrollmentPlans(data: { revisions: Record<string, number>, mode: 'draft' | 'now' | 'scheduled' | 'quota' | 'cancel', when?: string | null, quotaRule?: EnrollmentQuotaRule, newAccount?: ReloginNewAccountForm, template?: AccountTemplateSelection, keepExistingSettings: boolean }) {
+  return request<ReloginBatchResult[]>({ url: '/api/admin/relogin/enrollment-plan/batch', method: 'POST', data })
+}
 export function enrollRelogin(data: { text: string, replaceExisting: boolean, settings: import('./accounts').AccountImportSettings, outboundProxyId?: string, qualityTemplate?: Pick<import('./quality-ops').QualityRuleTemplate, 'id' | 'revision'> }) {
   return request<{ ids: string[] }>({ url: '/api/admin/relogin/enroll', method: 'POST', data })
 }

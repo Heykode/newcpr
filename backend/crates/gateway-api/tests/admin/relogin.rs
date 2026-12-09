@@ -62,6 +62,7 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
             Some(json!({"text":"test-only-private-material"})),
         ),
         ("/api/admin/relogin/enrollment-plan", Some(json!({}))),
+        ("/api/admin/relogin/enrollment-plan/batch", Some(json!({}))),
         ("/api/admin/relogin/import/plans", Some(json!({}))),
         ("/api/admin/relogin/export", Some(json!({}))),
         ("/api/admin/relogin/templates/save", Some(json!({}))),
@@ -363,6 +364,44 @@ async fn imported_plan_modes_and_time_are_explicit_and_typed() {
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
+}
+
+#[tokio::test]
+async fn batch_plan_modes_require_frozen_revisions_and_explicit_settings_policy() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let path = "/api/admin/relogin/enrollment-plan/batch";
+    let base = json!({"revisions":{"entry-a":1,"entry-b":2},"keepExistingSettings":true});
+    for mode in ["draft", "now", "scheduled", "quota", "cancel"] {
+        let mut body = base.clone();
+        body["mode"] = json!(mode);
+        if mode == "scheduled" {
+            body["when"] = json!("2099-01-01T00:00:00Z");
+        }
+        if mode == "quota" {
+            body["quotaRule"] = json!({"accountId":"account-fixture","usedPercent":80});
+        }
+        assert_eq!(
+            request(&fixture, path, Some(body), true).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    for body in [
+        json!({"revisions":{"a":1},"mode":"draft"}),
+        json!({"revisions":{"a":-1},"mode":"draft","keepExistingSettings":true}),
+        json!({"revisions":{"a":1},"mode":"draft","keepExistingSettings":true,"unexpected":true}),
+        json!({"mode":"draft","keepExistingSettings":true}),
+    ] {
+        assert_eq!(
+            request(&fixture, path, Some(body), true).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    let body = json!({"revisions":{},"mode":"draft","keepExistingSettings":true});
+    assert_eq!(
+        request(&fixture, path, Some(body), true).await.0,
+        StatusCode::BAD_REQUEST
+    );
 }
 
 #[tokio::test]
