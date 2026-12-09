@@ -27,12 +27,13 @@ import { qualityEffortOptions } from './model-choices'
 import QualityBulkEditor from './QualityBulkEditor.vue'
 import QualityCatalogPicker from './QualityCatalogPicker.vue'
 import QualityDrawer from './QualityDrawer.vue'
+import QualityExceptionSchedule from './QualityExceptionSchedule.vue'
 import QualityModelPicker from './QualityModelPicker.vue'
 import QualityRecoveryAction from './QualityRecoveryAction.vue'
 import QualitySchedule from './QualitySchedule.vue'
 import QualityTemplateCatalog from './QualityTemplateCatalog.vue'
 import { normalizeRecovery } from './recovery-actions'
-import { qualityScheduleSummary } from './schedule'
+import { qualityExceptionScheduleSummary, qualityScheduleSummary } from './schedule'
 
 const route = useRoute()
 const activeTab = ref<'rules' | 'templates' | 'groups'>(route.query.tab === 'groups' ? 'groups' : route.query.tab === 'templates' ? 'templates' : 'rules')
@@ -693,7 +694,7 @@ onBeforeUnmount(() => {
             {{ group.config.enabled ? '启用' : '暂停' }} · 已纳入 {{ group.ruleCount }} · 手动排除 {{ group.excludedCount }}
           </p>
           <p class="break-words text-cp-xs text-cp-text-secondary">
-            {{ group.config.model }} · {{ qualityScheduleSummary(group.config) }}
+            {{ group.config.model }} · {{ qualityScheduleSummary(group.config) }} · {{ qualityExceptionScheduleSummary(group.config) }}
           </p>
           <p class="text-cp-xs text-cp-text-secondary">
             最近同步：{{ group.lastSyncedAt ? formatDateTime(group.lastSyncedAt) : '尚未同步' }}
@@ -821,7 +822,7 @@ onBeforeUnmount(() => {
                 定时计划
               </dt>
               <dd class="mt-1 break-words">
-                {{ qualityScheduleSummary(selected.config) }}
+                {{ qualityScheduleSummary(selected.config) }} · {{ qualityExceptionScheduleSummary(selected.config) }}
               </dd>
             </div>
             <div class="col-span-2 min-w-0 sm:col-span-1">
@@ -985,6 +986,7 @@ onBeforeUnmount(() => {
             <BaseSelect v-model="effort" :options="effortOptions" />
           </FormItem>
           <QualitySchedule v-model="draft.intervalSeconds" :cron="draft.cron" :timezone="draft.timezone" />
+          <QualityExceptionSchedule v-model="draft.exceptionIntervalSeconds" />
           <div v-if="!isProbe" class="grid gap-2 text-cp-sm">
             <span>每轮并行答题次数</span><BaseNumberInput v-model="draft.repetitions" label="每轮并行答题次数" :min="1" :max="8" />
             <span class="text-xs text-cp-text-secondary">每轮并行检测 {{ draft.repetitions }} 次，不受业务并发上限限制，仍遵守账号请求间隔及安全策略。</span>

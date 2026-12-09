@@ -8,6 +8,7 @@ export interface QualityRuleConfig {
   model: string
   enabled: boolean
   intervalSeconds?: number | null
+  exceptionIntervalSeconds?: number | null
   cron: string
   timezone: string
   repetitions: number

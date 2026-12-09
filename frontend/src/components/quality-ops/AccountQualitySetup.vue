@@ -8,7 +8,7 @@ import { t } from '@/i18n'
 import { errorMessage } from '@/utils/async'
 import QualityDrawer from '@/views/quality-ops/QualityDrawer.vue'
 import { recoverySummary } from '@/views/quality-ops/recovery-actions'
-import { qualityScheduleSummary } from '@/views/quality-ops/schedule'
+import { qualityExceptionScheduleSummary, qualityScheduleSummary } from '@/views/quality-ops/schedule'
 
 const props = defineProps<{ accountId: string, accountName: string }>()
 const emit = defineEmits<{ applied: [] }>()
@@ -108,7 +108,7 @@ onScopeDispose(() => {
         <BaseButton v-for="template in templates" :key="template.id" :disabled="busy || uncertain" :aria-pressed="selected?.id === template.id" :variant="selected?.id === template.id ? 'primary' : 'secondary'" class="h-auto! justify-start! whitespace-normal! py-3 text-left" @click="selected = template">
           <span class="min-w-0 break-words">
             <span class="block">{{ template.name }}</span>
-            <span class="block text-cp-xs">{{ template.config.model }} · {{ qualityScheduleSummary(template.config) }}</span>
+            <span class="block text-cp-xs">{{ template.config.model }} · {{ qualityScheduleSummary(template.config) }} · {{ qualityExceptionScheduleSummary(template.config) }}</span>
           </span>
         </BaseButton>
         <p v-if="!templates.length && !error">

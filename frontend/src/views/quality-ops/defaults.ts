@@ -9,6 +9,7 @@ export function newQualityConfig(timezone: string): QualityRuleConfig {
     model: 'gpt-6-astra',
     enabled: true,
     intervalSeconds: DEFAULT_QUALITY_INTERVAL_SECONDS,
+    exceptionIntervalSeconds: null,
     cron: '',
     timezone,
     repetitions: 1,

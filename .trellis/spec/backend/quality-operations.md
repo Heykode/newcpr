@@ -246,6 +246,20 @@ never remove them because of their historical names.
   may be later. Old strict-deserialization binaries cannot read seconds configs;
   reconcile configs before downgrade. No schema migration is required.
 
+- Optional `exceptionIntervalSeconds` uses the same 5–31536000 integer bounds and
+  is stored in the rule/template JSON. After a completed round, use this delay when
+  the final quality status is anything other than `correct` or the account has an
+  effective exhausted quota; only `correct` plus non-exhausted quota returns to the
+  normal schedule. Effective exhaustion follows the account directory contract:
+  an unexpired (or unbounded) exhausted observation without a current credential,
+  subject and settings-revision-passing Codex overdraft result. On rule edits, retain
+  the last verdict only when detection mode is unchanged. New activation remains due
+  immediately. Missing/null exception cadence falls back to the normal seconds or
+  legacy Cron schedule without querying quota or depending on newer quota columns.
+  Already abnormal quality needs no quota query. Existing pending overload confirmations
+  and business-503 triggers retain priority over periodic cadence. Do not change quota
+  state or request/account scheduling here.
+
 - `AccountProbe::quality_retest` (target) and `quality_check` (judge) are separate
   from diagnostic `probe`. Both MUST use
   the persistent ordinary coordinator with its fixed-account quality selection. Never

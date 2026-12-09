@@ -105,6 +105,22 @@ pub fn next_run(
         .ok_or_else(|| AdminError::invalid("Cron 没有后续执行时间"))
 }
 
+pub fn exception_next_run(
+    config: &QualityRuleConfig,
+    now: DateTime<Utc>,
+) -> Result<DateTime<Utc>, AdminError> {
+    let Some(seconds) = config.exception_interval_seconds else {
+        return next_run(config, now);
+    };
+    if !(5..=31_536_000).contains(&seconds) {
+        return Err(AdminError::invalid(
+            "异常后检测间隔必须为 5 至 31536000 秒的整数",
+        ));
+    }
+    now.checked_add_signed(chrono::Duration::seconds(i64::from(seconds)))
+        .ok_or_else(|| AdminError::invalid("异常后下次检测时间超出范围"))
+}
+
 fn validate(config: &QualityRuleConfig) -> Result<(), AdminError> {
     validate_config(config, true)
 }
@@ -185,6 +201,7 @@ fn validate_config(config: &QualityRuleConfig, require_account: bool) -> Result<
         return Err(AdminError::invalid("推理强度不合法"));
     }
     next_run(config, Utc::now())?;
+    exception_next_run(config, Utc::now())?;
     Ok(())
 }
 
@@ -1003,6 +1020,7 @@ mod tests {
             model: "test-model".into(),
             enabled: true,
             interval_seconds: None,
+            exception_interval_seconds: None,
             cron: "0 8 * * *".into(),
             timezone: "Asia/Shanghai".into(),
             repetitions: 1,
@@ -1043,6 +1061,23 @@ mod tests {
             config.interval_seconds = Some(seconds);
             assert!(next_run(&config, now).is_err());
         }
+        config.interval_seconds = Some(120);
+        for seconds in [5, 17, 60, 31_536_000] {
+            config.exception_interval_seconds = Some(seconds);
+            assert_eq!(
+                exception_next_run(&config, now).unwrap(),
+                now + chrono::Duration::seconds(i64::from(seconds))
+            );
+        }
+        for seconds in [0, 4, 31_536_001, u32::MAX] {
+            config.exception_interval_seconds = Some(seconds);
+            assert!(exception_next_run(&config, now).is_err());
+        }
+        config.exception_interval_seconds = None;
+        assert_eq!(
+            exception_next_run(&config, now).unwrap(),
+            next_run(&config, now).unwrap()
+        );
         config.interval_seconds = Some(60);
         config.cron.clear();
         config.timezone = "unused-for-interval".into();
@@ -1066,10 +1101,17 @@ mod tests {
         });
         let mut config: QualityRuleConfig = serde_json::from_value(legacy).unwrap();
         assert_eq!(config.interval_seconds, None);
+        assert_eq!(config.exception_interval_seconds, None);
         assert!(
             serde_json::to_value(&config)
                 .unwrap()
                 .get("intervalSeconds")
+                .is_none()
+        );
+        assert!(
+            serde_json::to_value(&config)
+                .unwrap()
+                .get("exceptionIntervalSeconds")
                 .is_none()
         );
         assert_eq!(config.detection_mode, QualityDetectionMode::Answer);

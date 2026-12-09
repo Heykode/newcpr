@@ -5,6 +5,7 @@ import { normalizeRecovery } from './recovery-actions'
 export const qualityEditableFields = [
   'enabled',
   'intervalSeconds',
+  'exceptionIntervalSeconds',
   'detectionMode',
   'model',
   'reasoningEffort',

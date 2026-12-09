@@ -37,6 +37,7 @@ async fn seconds_templates_round_trip_without_changing_legacy_schedules() {
     let legacy = catalog(&store).await;
     let mut seconds = config("");
     seconds.interval_seconds = Some(17);
+    seconds.exception_interval_seconds = Some(29);
     let template = store
         .save_template(None, None, "Seconds".into(), seconds, &context())
         .await
@@ -47,9 +48,11 @@ async fn seconds_templates_round_trip_without_changing_legacy_schedules() {
         .await
         .unwrap();
     assert_eq!(rule.config.interval_seconds, Some(17));
+    assert_eq!(rule.config.exception_interval_seconds, Some(29));
     assert!(!rule.pending);
     let loaded = store.rules().await.unwrap();
     assert_eq!(loaded[0].config.interval_seconds, Some(17));
+    assert_eq!(loaded[0].config.exception_interval_seconds, Some(29));
     assert!(loaded[0].next_run_at <= Utc::now());
     let claim = store.claim().await.unwrap().unwrap();
     store

@@ -1,5 +1,5 @@
 use super::TestDatabase;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use gateway_admin::{
     model::{MutationActor, MutationContext, quality_ops::*},
     ports::quality_ops::QualityOpsStore,
@@ -34,6 +34,7 @@ fn config(account: &str) -> QualityRuleConfig {
         model: "fixture-model".into(),
         enabled: true,
         interval_seconds: None,
+        exception_interval_seconds: None,
         cron: "0 */6 * * *".into(),
         timezone: "UTC".into(),
         repetitions: 1,
@@ -78,6 +79,34 @@ fn answer(verdict: QualityVerdict) -> QualityAnswer {
         elapsed_ms: 20,
         judge_account_id: Some("acct_quality_b".into()),
     }
+}
+
+async fn finish_exception_round(
+    store: &PgQualityOpsStore,
+    db: &TestDatabase,
+    rule_id: &str,
+    verdict: QualityVerdict,
+) -> DateTime<Utc> {
+    sqlx::query("update quality_rules set next_run_at=now() where id=$1")
+        .bind(rule_id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let claim = store.claim().await.unwrap().unwrap();
+    assert_eq!(claim.rule.id, rule_id);
+    store
+        .finish(
+            &claim,
+            Utc::now() + Duration::seconds(600),
+            vec![answer(verdict)],
+        )
+        .await
+        .unwrap();
+    sqlx::query_scalar("select next_run_at from quality_rules where id=$1")
+        .bind(rule_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -171,6 +200,162 @@ async fn quality_initial_activation_is_due_now_but_edits_and_completion_use_the_
         .unwrap();
     let claim = store.claim().await.unwrap().unwrap();
     assert_eq!(claim.rule.id, enabled.id);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn exception_cadence_requires_both_quality_and_quota_to_be_healthy() {
+    let Some(db) = TestDatabase::create("quality_exception_cadence").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    let mut cfg = config("acct_quality_a");
+    cfg.interval_seconds = Some(600);
+    cfg.exception_interval_seconds = Some(17);
+    let rule = store
+        .save(
+            None,
+            None,
+            cfg,
+            Utc::now() + Duration::seconds(600),
+            &context(),
+        )
+        .await
+        .unwrap();
+
+    let now = Utc::now();
+    assert!(rule.next_run_at <= now);
+    let first = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Incorrect).await;
+    assert!(first > now && first < now + Duration::seconds(60));
+
+    let edited = store
+        .save(
+            Some(&rule.id),
+            Some(rule.revision),
+            rule.config.clone(),
+            Utc::now() + Duration::seconds(600),
+            &context(),
+        )
+        .await
+        .unwrap();
+    assert!(edited.next_run_at > Utc::now());
+    assert!(edited.next_run_at < Utc::now() + Duration::seconds(60));
+
+    sqlx::query(
+        "update provider_accounts set quota_access_state='exhausted',
+         quota_evidence='usage_limit_reached',quota_access_observed_at=now(),
+         quota_exhaustion_deadline=now()+interval '1 hour',updated_at=now()
+         where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let both_abnormal =
+        finish_exception_round(&store, &db, &rule.id, QualityVerdict::Incorrect).await;
+    assert!(both_abnormal > Utc::now() && both_abnormal < Utc::now() + Duration::seconds(60));
+    let second = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
+    assert!(second > Utc::now() && second < Utc::now() + Duration::seconds(60));
+
+    sqlx::query(
+        "update provider_accounts set quota_access_state='allowed',quota_evidence=null,
+         quota_access_observed_at=now(),quota_reset_at=null,quota_exhaustion_deadline=null,
+         updated_at=now() where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let third = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Incorrect).await;
+    assert!(third > Utc::now() && third < Utc::now() + Duration::seconds(60));
+
+    let fourth = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
+    assert!(fourth > Utc::now() + Duration::seconds(500));
+
+    sqlx::query(
+        "update provider_accounts set quota_access_state='exhausted',
+         quota_evidence='usage_limit_reached',quota_access_observed_at=now(),
+         quota_exhaustion_deadline=now()-interval '1 second',updated_at=now()
+         where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let expired = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
+    assert!(expired > Utc::now() + Duration::seconds(500));
+
+    sqlx::query(
+        "update provider_accounts set upstream_account_id='workspace-quality',
+         quota_access_state='exhausted',quota_evidence='usage_limit_reached',
+         quota_access_observed_at=now(),quota_exhaustion_deadline=null,updated_at=now()
+         where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let config_revision: i64 = sqlx::query_scalar(
+        "update runtime_settings set codex_quota_overdraft_enabled=true,
+         config_revision=config_revision+1 where id=1 returning config_revision",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into codex_quota_overdraft_states(
+            account_id,credential_revision,account_subject,config_revision,status,
+            quota_window,cycle_key,generation,probe_model,attempts,attempt_limit,
+            started_at,tested_at,updated_at
+         ) values(
+            'acct_quality_a',1,'workspace-quality',$1,'passed','7d','quality-cycle',
+            1,'fixture-model',1,5,now(),now(),now()
+         )",
+    )
+    .bind(config_revision)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let overdraft_passed =
+        finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
+    assert!(overdraft_passed > Utc::now() + Duration::seconds(500));
+
+    sqlx::query("update runtime_settings set config_revision=config_revision+1 where id=1")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let stale_overdraft =
+        finish_exception_round(&store, &db, &rule.id, QualityVerdict::Correct).await;
+    assert!(stale_overdraft > Utc::now() && stale_overdraft < Utc::now() + Duration::seconds(60));
+
+    sqlx::query(
+        "update provider_accounts set quota_access_state='allowed',quota_evidence=null,
+         quota_access_observed_at=now(),quota_exhaustion_deadline=null,updated_at=now()
+         where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let unresolved = finish_exception_round(&store, &db, &rule.id, QualityVerdict::Unknown).await;
+    assert!(unresolved > Utc::now() && unresolved < Utc::now() + Duration::seconds(60));
+
+    let request_error =
+        finish_exception_round(&store, &db, &rule.id, QualityVerdict::RequestError).await;
+    assert!(request_error > Utc::now());
+    assert!(request_error < Utc::now() + Duration::seconds(60));
+
+    let mut legacy = config("acct_quality_b");
+    legacy.exception_interval_seconds = None;
+    let legacy_rule = store
+        .save(
+            None,
+            None,
+            legacy,
+            Utc::now() + Duration::seconds(600),
+            &context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(legacy_rule.config.exception_interval_seconds, None);
+    let legacy_next =
+        finish_exception_round(&store, &db, &legacy_rule.id, QualityVerdict::Incorrect).await;
+    assert!(legacy_next > Utc::now() + Duration::seconds(500));
     db.close().await;
 }
 
