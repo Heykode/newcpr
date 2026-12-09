@@ -1,0 +1,13 @@
+{
+  "from_version": "3.66.1",
+  "to_version": "3.67.0",
+  "from_migrations_tree": "2d12fdbd3d4c7b73f45cf6bfa60410d13aa42675",
+  "to_migrations_tree": "10ae6748336de042bdb9870185120c7c09689be9",
+  "added": [
+    "0116_quality_quota_recheck.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}
