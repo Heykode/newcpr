@@ -360,6 +360,7 @@ export interface AccountSummary {
   quotaPaused: number
   total: number
   normal: number
+  codexQualityNormal: number
   quotaExhausted: number
   rateLimited: number
   disabled: number

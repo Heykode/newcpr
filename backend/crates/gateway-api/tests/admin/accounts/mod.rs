@@ -885,6 +885,31 @@ mod response {
     }
 
     #[tokio::test]
+    async fn account_list_exposes_quality_count_separately_from_scheduling_count() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        *fixture.account.lock().unwrap() = Some(account_fixture());
+        let response = gateway_api::admin::accounts::router::<AdminTestState>()
+            .with_state(fixture.state())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/admin/accounts")
+                    .header(header::COOKIE, "cpr_admin_session=valid-session")
+                    .header("x-request-id", "quality-summary")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["data"]["summary"]["total"], 1);
+        assert_eq!(body["data"]["summary"]["normal"], 1);
+        assert_eq!(body["data"]["summary"]["codexQualityNormal"], 0);
+    }
+
+    #[tokio::test]
     async fn manual_state_probe_returns_only_safe_queue_status() {
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");

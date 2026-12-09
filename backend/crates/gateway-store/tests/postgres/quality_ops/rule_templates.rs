@@ -160,7 +160,7 @@ async fn rule_template_application_preserves_accounts_and_history_and_survives_c
         return;
     };
     let store = setup(&db).await;
-    let before = accounts_snapshot(&db).await;
+    let mut before = accounts_snapshot(&db).await;
     let template = catalog(&store).await;
     assert_eq!(store.templates().await.unwrap().len(), 1);
     assert!(
@@ -193,6 +193,12 @@ async fn rule_template_application_preserves_accounts_and_history_and_survives_c
     assert!(second.next_run_at <= Utc::now());
     assert_eq!(accounts_snapshot(&db).await, before);
     let old_run = scheduled_round(&store, &original, &[QualityVerdict::Correct]).await;
+    before
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|account| account["id"] == "acct_quality_a")
+        .unwrap()["quality_last_definitive_status"] = serde_json::json!("correct");
     let mut changed = template.config.clone();
     changed.enabled = false;
     changed.prompt = "new question".into();

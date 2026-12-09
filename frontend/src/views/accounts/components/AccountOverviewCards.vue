@@ -48,7 +48,7 @@ const {
 
 <template>
   <div ref="root" class="monitor-overview mt-3 shrink-0" :style="{ '--monitor-columns': Math.max(1, visible.length) }">
-    <BaseCard as="article" padding="none" class="monitor-summary" aria-label="账号总数和正常账号">
+    <BaseCard as="article" padding="none" class="monitor-summary" :aria-label="`${t('accounts.overview.totalAccounts')} / ${t('accounts.overview.codexQualityNormal')}`">
       <div>
         <div class="flex items-center justify-between gap-1">
           <p class="m-0 text-cp-xs font-emphasis text-cp-text-secondary">
@@ -83,7 +83,7 @@ const {
         <strong class="block font-mono text-[22px] leading-7 font-heavy text-cp-text">{{ formatInteger(summary.total) }}</strong>
       </div>
       <p class="m-0 text-cp-xs text-cp-success-text">
-        {{ t('common.status.healthy') }} <strong class="ml-1 font-mono">{{ formatInteger(summary.normal) }}</strong>
+        {{ t('accounts.overview.codexQualityNormal') }} <strong class="ml-1 font-mono">{{ formatInteger(summary.codexQualityNormal) }}</strong>
         <span v-if="summary.quotaPaused" class="ml-2 text-cp-warning-text">额度暂停 {{ formatInteger(summary.quotaPaused) }}</span>
       </p>
       <div class="mt-auto flex flex-wrap items-center justify-between gap-1 border-t border-cp-border-secondary pt-1">

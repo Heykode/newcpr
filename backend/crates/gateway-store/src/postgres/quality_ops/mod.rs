@@ -830,6 +830,20 @@ impl QualityOpsStore for PgQualityOpsStore {
             let status = if valid { status } else { "unknown" };
             let confirmed = overload_streak::advance(&mut tx, claim, status).await?;
             let status = if confirmed { "incorrect" } else { status };
+            // Only current, conclusive evidence changes the overview's quality count.
+            // Unknown/errors and account/rule edits cannot imply recovery.
+            if matches!(status, "correct" | "incorrect") {
+                sqlx::query(
+                    "update provider_accounts set quality_last_definitive_status=$2
+                     where id=$1 and provider_kind='openai' and authentication_kind='oauth'
+                       and quality_last_definitive_status is distinct from $2",
+                )
+                .bind(&claim.rule.config.account_id)
+                .bind(status)
+                .execute(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+            }
             let action = if !valid {
                 sqlx::query(
                     "update quality_rules set recovery=recovery-'excel_streak' where id=$1",

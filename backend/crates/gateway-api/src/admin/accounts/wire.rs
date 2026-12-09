@@ -330,6 +330,7 @@ pub struct AccountPageData {
 pub struct AccountSummaryView {
     pub total: u64,
     pub normal: u64,
+    pub codex_quality_normal: u64,
     pub quota_paused: u64,
     pub quota_exhausted: u64,
     pub rate_limited: u64,

@@ -14,6 +14,7 @@ mod overload;
 mod policy;
 mod retire_excel;
 mod rule_templates;
+mod summary;
 mod templates;
 
 fn context() -> MutationContext {

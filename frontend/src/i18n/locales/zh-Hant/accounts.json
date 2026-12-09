@@ -232,6 +232,7 @@
     },
     "overview": {
       "totalAccounts": "總賬號",
+      "codexQualityNormal": "Codex 正常",
       "accountPoolSize": "賬號池規模",
       "availableAccounts": "可用賬號",
       "availableHelp": "可參與調度",

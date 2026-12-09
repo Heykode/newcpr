@@ -54,7 +54,9 @@ pub(super) async fn save(
 }
 
 async fn snapshot(db: &TestDatabase) -> Value {
-    sqlx::query_scalar("select jsonb_build_object('account',to_jsonb(a),
+    // Compare every account policy/credential field; diagnostic quality conclusions
+    // have their own lifecycle assertions in summary.rs and do not belong to templates.
+    sqlx::query_scalar("select jsonb_build_object('account',to_jsonb(a)-'quality_last_definitive_status',
         'groups',(select coalesce(jsonb_agg(g order by g.account_group_id),'[]') from account_group_accounts g where g.provider_account_id=a.id),
         'egress',(select to_jsonb(o) from provider_egress_account_overrides o where o.provider_account_id=a.id)) from provider_accounts a where a.id='acct_quality_a'")
         .fetch_one(&db.pool).await.unwrap()

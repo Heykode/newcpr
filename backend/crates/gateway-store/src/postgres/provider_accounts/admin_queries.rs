@@ -13,7 +13,8 @@ pub(crate) struct AdminAccountPageRows {
 
 // 分页和用量排序候选使用同一筛选合同与数据库快照。
 const DIRECTORY_CTES: &str = "with page_parameters as (select $9::bigint, $10::bigint), usage_parameters as (select $12::text[], $13::bigint[], $14::timestamptz[]), account_statuses as (
-           select a.id, a.enabled,
+           select a.id, a.enabled, a.provider_kind, a.authentication_kind,
+                  a.quality_last_definitive_status,
                   case
                     when not a.enabled then 'disabled'
                     when a.credential_state <> 'ready'
@@ -43,6 +44,9 @@ const DIRECTORY_CTES: &str = "with page_parameters as (select $9::bigint, $10::b
            select count(*)::bigint as summary_total,
                   count(*) filter (where admin_status = 'quota_paused')::bigint as summary_quota_paused,
                   count(*) filter (where admin_status = 'normal')::bigint as summary_normal,
+                  count(*) filter (where provider_kind = 'openai' and authentication_kind = 'oauth'
+                    and quality_last_definitive_status is distinct from 'incorrect')::bigint
+                    as summary_codex_quality_normal,
                   count(*) filter (where admin_status = 'quota_exhausted')::bigint
                     as summary_quota_exhausted,
                   count(*) filter (where admin_status = 'rate_limited')::bigint
@@ -173,6 +177,7 @@ pub(crate) async fn load_admin_account_page(
                 a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at,
                 filtered_total.filtered_total,
                 global_summary.summary_total, global_summary.summary_quota_paused, global_summary.summary_normal,
+                global_summary.summary_codex_quality_normal,
                 global_summary.summary_quota_exhausted, global_summary.summary_rate_limited,
                 global_summary.summary_disabled, global_summary.summary_error,
                 settings.config_revision
@@ -260,6 +265,7 @@ pub(crate) async fn load_admin_account_page(
     let summary = AccountSummary {
         total: unsigned_metadata(metadata, "summary_total")?,
         normal: unsigned_metadata(metadata, "summary_normal")?,
+        codex_quality_normal: unsigned_metadata(metadata, "summary_codex_quality_normal")?,
         quota_paused: unsigned_metadata(metadata, "summary_quota_paused")?,
         quota_exhausted: unsigned_metadata(metadata, "summary_quota_exhausted")?,
         rate_limited: unsigned_metadata(metadata, "summary_rate_limited")?,

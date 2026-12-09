@@ -1,5 +1,14 @@
 # Account Management Contracts
 
+## Overview Codex quality count
+
+The overview summary shows `Codex 正常` using `summary.codexQualityNormal`, supplied by
+the account directory for the whole pool. Do not derive it from the current page,
+`summary.normal`, quota state or the latest inconclusive monitoring result. Preserve
+the total, quota-paused count and existing account refresh lifecycle. This display
+counts unknown/untested Codex accounts unless an earlier definitive failure remains
+unrecovered; it does not represent currently schedulable accounts.
+
 ## Account Deletion And Shared 2FA Material
 
 - Single/batch confirmation dialogs offer “同步删除 2FA”, reset to unchecked on every

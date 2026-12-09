@@ -1160,6 +1160,7 @@ impl AccountStore for UnusedStore {
                 quota_paused: Default::default(),
                 total: 1,
                 normal: 1,
+                codex_quality_normal: 0,
                 quota_exhausted: 0,
                 rate_limited: 0,
                 disabled: 0,

@@ -204,6 +204,25 @@ function assertResult(query, result) {
   })
 }
 
+test('the existing 10-second refresh updates the global Codex quality count with the rows', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse({ total: 20 })
+  initial.summary.codexQualityNormal = 17
+  await mountLoaded(h, initial)
+  assert.equal(h.query.accountSummary.value.codexQualityNormal, 17)
+  const refresh = h.tick()
+  const recovered = accountResponse({ version: 2, total: 20 })
+  recovered.summary.codexQualityNormal = 18
+  await h.settle(recovered)
+  await refresh
+  assertResult(h.query, recovered)
+  assert.equal(h.query.accountSummary.value.codexQualityNormal, 18)
+  const failed = h.tick()
+  h.requests.at(-1).reject(new Error('temporary read failure'))
+  await failed
+  assertResult(h.query, recovered)
+})
+
 test('initial and ordinary list loads block manual and automatic refresh until settled', async (t) => {
   const h = createHarness(t)
   const { query, requests } = h

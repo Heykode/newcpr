@@ -1,5 +1,23 @@
 # Scheduled Quality Checks
 
+## Account overview quality count
+
+- `AccountSummary.codex_quality_normal` counts all OpenAI OAuth accounts except those
+  whose last definitive quality result is `incorrect`. It is independent of account
+  availability, quota, enabled state, filters and pagination; retain `normal` and the
+  existing mutually exclusive scheduling counters unchanged.
+- Migration 0115 adds `provider_accounts.quality_last_definitive_status`. Backfill from
+  the rule's conclusive last status or latest surviving conclusive run. Missing historical
+  evidence remains unknown and counts as normal for this display, not as proof of quality.
+- Only fenced quality completion changes this value: a valid `correct` round restores,
+  and `incorrect` (including the existing confirmed overload pair) excludes. Unknown,
+  request errors, invalidated evidence, rule/account edits and expiring history cannot
+  restore it. The field survives rule deletion; deleting the account removes it.
+- Write only on a changed conclusive result inside the existing finish transaction.
+  Do not update account configuration revisions, timestamps, scheduling, quota, cadence,
+  action thresholds or inference paths for this read model. Business backups include it
+  with the account row. Test upgrade, cleanup, stale claims and full-account preservation.
+
 ## Legacy Account Controls And Template Recovery Baselines
 
 本节的所有权恢复仅用于缺少 `recoveryAction` 的历史规则。新显式恢复动作见下文；检测期间账号变更的证据保护适用于所有规则。

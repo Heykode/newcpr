@@ -232,6 +232,7 @@
     },
     "overview": {
       "totalAccounts": "Total accounts",
+      "codexQualityNormal": "Codex normal",
       "accountPoolSize": "Account pool size",
       "availableAccounts": "Available accounts",
       "availableHelp": "Available for scheduling",

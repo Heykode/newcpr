@@ -457,6 +457,9 @@ pub struct AccountSummary {
     pub quota_paused: u64,
     pub total: u64,
     pub normal: u64,
+    /// Codex OAuth accounts without an unrecovered definitive quality failure.
+    /// Independent of the mutually exclusive scheduling status counts.
+    pub codex_quality_normal: u64,
     pub quota_exhausted: u64,
     pub rate_limited: u64,
     pub disabled: u64,

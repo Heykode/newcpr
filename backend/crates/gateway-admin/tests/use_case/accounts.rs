@@ -981,6 +981,7 @@ impl AccountStore for FakeAccountStore {
                 quota_paused: Default::default(),
                 total,
                 normal: 1,
+                codex_quality_normal: 0,
                 quota_exhausted: 0,
                 rate_limited: 0,
                 disabled: 0,
