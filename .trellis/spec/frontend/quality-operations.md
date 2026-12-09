@@ -144,8 +144,9 @@ Wrong: enforce predefined selection. Correct: suggestions assist the existing st
   disabled -> monitoring paused, running -> detecting, pending -> queued, otherwise
   monitoring. No rule means no badge. The badge links by accountId/ruleId to history.
   Preserve ordinary account status independently from quality verdicts.
-- Template editing/deletion is not live propagation. Label source snapshots as
-  source templates, distinctly from failure-remediation account templates.
+- Quality rule-template edits propagate to linked rules; refresh both the catalog
+  and rules after saving. Deletion keeps the last applied rules and source snapshot.
+  Ordinary account templates remain explicitly applied, not propagated on save.
 - Cancel/fence reads on close/unmount, keep mutation baselines isolated from polling,
   and never execute probes in the browser/save handler. Applying an enabled rule
   for the first time or enabling a disabled rule makes it immediately due for the

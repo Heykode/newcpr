@@ -386,6 +386,19 @@ impl QualityOpsService {
             return Err(AdminError::invalid("编辑模板必须提供有效版本"));
         }
         validate_config(&config, false)?;
+        if let Some(id) = id {
+            for rule in self.rules().await? {
+                if rule
+                    .source_template
+                    .as_ref()
+                    .is_some_and(|source| source.id == id)
+                {
+                    let mut target = config.clone();
+                    target.account_id = rule.config.account_id;
+                    self.validate_target(&target).await?;
+                }
+            }
+        }
         self.store()?
             .save_template(id, revision, name, config, context)
             .await
@@ -896,6 +909,19 @@ impl QualityOpsService {
                 .cleanup()
                 .await
                 .map_err(|error| map_store_error(error, "quality retention"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn sync_rule_templates(&self) -> Result<(), AdminError> {
+        if let Some(store) = &self.store {
+            store
+                .sync_rule_templates(&MutationContext {
+                    actor: crate::model::MutationActor::System,
+                    request_id: "quality-template-sync".into(),
+                })
+                .await
+                .map_err(|error| map_store_error(error, "quality template sync"))?;
         }
         Ok(())
     }
