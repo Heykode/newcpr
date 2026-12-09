@@ -9,3 +9,9 @@ export function qualityScheduleSummary(config: Pick<QualityRuleConfig, 'interval
     ? `每 ${config.intervalSeconds} 秒`
     : `原定时：${config.cron}（${config.timezone}）`
 }
+
+export function qualityExceptionScheduleSummary(config: Pick<QualityRuleConfig, 'intervalSeconds' | 'exceptionIntervalSeconds' | 'cron' | 'timezone'>): string {
+  return config.exceptionIntervalSeconds != null
+    ? `异常时每 ${config.exceptionIntervalSeconds} 秒`
+    : `异常时沿用${qualityScheduleSummary(config)}`
+}

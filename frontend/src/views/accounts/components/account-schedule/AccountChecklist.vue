@@ -75,7 +75,7 @@ const { allSelected, indeterminate, toggleSelection, toggleAll } = usePageSelect
                 <span class="block text-cp-sm leading-snug wrap-anywhere">{{ account.name }}</span>
                 <span v-if="account.subscription" class="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                   <span v-if="account.group" class="min-w-0 text-cp-xs leading-tight font-normal wrap-anywhere text-cp-text-secondary">{{ account.group }}</span>
-                  <AccountPlanBadge size="xs" v-bind="account.subscription" :plan-type-display="account.subscription.planTypeDisplay ?? t('accounts.schedule.unknownPlan')" />
+                  <AccountPlanBadge size="xs" class="h-3.5! px-1! text-[9px]!" v-bind="account.subscription" :plan-type-display="account.subscription.planTypeDisplay ?? t('accounts.schedule.unknownPlan')" />
                 </span>
               </span>
               <span v-if="memberIds.has(account.id)" class="shrink-0 text-cp-xs font-normal text-cp-text-secondary">{{ t('accounts.schedule.enrolled') }}</span>

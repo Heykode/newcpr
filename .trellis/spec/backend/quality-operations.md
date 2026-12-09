@@ -1,5 +1,23 @@
 # Scheduled Quality Checks
 
+## Account overview quality count
+
+- `AccountSummary.codex_quality_normal` counts all OpenAI OAuth accounts except those
+  whose last definitive quality result is `incorrect`. It is independent of account
+  availability, quota, enabled state, filters and pagination; retain `normal` and the
+  existing mutually exclusive scheduling counters unchanged.
+- Migration 0115 adds `provider_accounts.quality_last_definitive_status`. Backfill from
+  the rule's conclusive last status or latest surviving conclusive run. Missing historical
+  evidence remains unknown and counts as normal for this display, not as proof of quality.
+- Only fenced quality completion changes this value: a valid `correct` round restores,
+  and `incorrect` (including the existing confirmed overload pair) excludes. Unknown,
+  request errors, invalidated evidence, rule/account edits and expiring history cannot
+  restore it. The field survives rule deletion; deleting the account removes it.
+- Write only on a changed conclusive result inside the existing finish transaction.
+  Do not update account configuration revisions, timestamps, scheduling, quota, cadence,
+  action thresholds or inference paths for this read model. Business backups include it
+  with the account row. Test upgrade, cleanup, stale claims and full-account preservation.
+
 ## Legacy Account Controls And Template Recovery Baselines
 
 本节的所有权恢复仅用于缺少 `recoveryAction` 的历史规则。新显式恢复动作见下文；检测期间账号变更的证据保护适用于所有规则。
@@ -245,6 +263,20 @@ never remove them because of their historical names.
   scans, global admission, no-overlap and revision fences unchanged; actual starts
   may be later. Old strict-deserialization binaries cannot read seconds configs;
   reconcile configs before downgrade. No schema migration is required.
+
+- Optional `exceptionIntervalSeconds` uses the same 5–31536000 integer bounds and
+  is stored in the rule/template JSON. After a completed round, use this delay when
+  the final quality status is anything other than `correct` or the account has an
+  effective exhausted quota; only `correct` plus non-exhausted quota returns to the
+  normal schedule. Effective exhaustion follows the account directory contract:
+  an unexpired (or unbounded) exhausted observation without a current credential,
+  subject and settings-revision-passing Codex overdraft result. On rule edits, retain
+  the last verdict only when detection mode is unchanged. New activation remains due
+  immediately. Missing/null exception cadence falls back to the normal seconds or
+  legacy Cron schedule without querying quota or depending on newer quota columns.
+  Already abnormal quality needs no quota query. Existing pending overload confirmations
+  and business-503 triggers retain priority over periodic cadence. Do not change quota
+  state or request/account scheduling here.
 
 - `AccountProbe::quality_retest` (target) and `quality_check` (judge) are separate
   from diagnostic `probe`. Both MUST use

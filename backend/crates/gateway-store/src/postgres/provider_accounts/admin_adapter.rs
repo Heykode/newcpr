@@ -1376,7 +1376,7 @@ pub(super) fn prepare_import(
         if settings.platform_icon.is_some() {
             changed_fields.push("platform_icon".to_owned());
         }
-        if accounts.len() == 1 && settings.custom_name.is_some() {
+        if settings.custom_name.is_some() {
             changed_fields.push("custom_name".to_owned());
         }
     }

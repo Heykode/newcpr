@@ -113,6 +113,9 @@ pub struct QualityRuleConfig {
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interval_seconds: Option<u32>,
+    /// Optional cadence while a quality result is unresolved or quota is exhausted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception_interval_seconds: Option<u32>,
     pub cron: String,
     pub timezone: String,
     pub repetitions: u8,

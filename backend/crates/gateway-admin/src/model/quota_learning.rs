@@ -1,7 +1,10 @@
 use chrono::{DateTime, Utc};
 
 /// Separates monitor dimensions from retired, incompatible learning records.
-pub const MONITOR_LEARNING_PREFIX: &str = "monitor-v2:";
+pub const MONITOR_LEARNING_PREFIX: &str = "monitor-v3:";
+
+pub const MONITOR_MIN_PERCENT_DELTA: f64 = 80.0;
+pub const MONITOR_MAX_BASELINE_PERCENT: f64 = 20.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuotaLearningObservation {
@@ -24,6 +27,10 @@ pub struct QuotaLearningEstimate {
     pub effective_limit_usd: Option<f64>,
     pub source: QuotaLearningSource,
     pub sample_count: u32,
+    /// Eligible progress in this cycle; never borrowed from a Plan donor.
+    pub learning_progress_percent: Option<f64>,
+    /// Last successful personal learning observation; survives ordinary resets.
+    pub learned_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

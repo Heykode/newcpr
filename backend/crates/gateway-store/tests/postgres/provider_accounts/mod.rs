@@ -104,8 +104,11 @@ async fn account_import_and_rotation_validate_before_acquiring_a_database_connec
 }
 
 #[tokio::test]
-async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names() {
+async fn optional_oauth_names_persist_and_bulk_import_applies_explicit_names() {
     use gateway_admin::model::accounts::AccountImportSettings;
+    use gateway_admin::model::provider_credentials::{
+        CredentialImportCommit, PreparedCredentialImport,
+    };
     let Some(database) = TestDatabase::create("optional_oauth_names").await else {
         return;
     };
@@ -140,7 +143,7 @@ async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names
         clear_outbound_proxy: false,
         egress_mode: None,
         model_access: None,
-        custom_name: Some("Single only".into()),
+        custom_name: Some("  Import batch  ".into()),
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
@@ -170,9 +173,9 @@ async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names
             .summary
             .custom_name
             .as_deref(),
-        Some("Keep individual")
+        Some("Import batch")
     );
-    assert!(
+    assert_eq!(
         repository
             .load_provider_account("acct_bulk_second")
             .await
@@ -180,11 +183,89 @@ async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names
             .unwrap()
             .summary
             .custom_name
+            .as_deref(),
+        Some("Import batch")
+    );
+    sqlx::query(
+        "update provider_accounts set custom_name='Keep individual' where id='acct_bulk_second'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    for (index, name) in [None, Some("   ")].into_iter().enumerate() {
+        let mut unnamed_settings = settings.clone();
+        unnamed_settings.custom_name = name.map(str::to_owned);
+        repository
+            .import_provider_accounts(ImportProviderAccounts {
+                settings: Some(unnamed_settings),
+                outbound_proxy: None,
+                scope: scope.clone(),
+                accounts: vec![unnamed.clone(), account("acct_bulk_second", "owner-second")],
+                audit: audit(
+                    &format!("audit_bulk_unnamed_{index}"),
+                    "import",
+                    "acct_unnamed",
+                ),
+            })
+            .await
+            .unwrap();
+        for (id, expected) in [
+            ("acct_unnamed", "Import batch"),
+            ("acct_bulk_second", "Keep individual"),
+        ] {
+            assert_eq!(
+                repository
+                    .load_provider_account(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .summary
+                    .custom_name
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+    let mut invalid_settings = settings.clone();
+    invalid_settings.custom_name = Some("invalid\nname".into());
+    assert!(
+        repository
+            .import_provider_accounts(ImportProviderAccounts {
+                settings: Some(invalid_settings),
+                outbound_proxy: None,
+                scope: scope.clone(),
+                accounts: vec![
+                    unnamed.clone(),
+                    account("acct_rejected_name", "rejected-owner")
+                ],
+                audit: audit("audit_invalid_bulk_name", "import", "acct_unnamed"),
+            })
+            .await
+            .is_err()
+    );
+    assert!(
+        repository
+            .load_provider_account("acct_rejected_name")
+            .await
+            .unwrap()
             .is_none()
     );
+    assert_eq!(
+        repository
+            .load_provider_account("acct_unnamed")
+            .await
+            .unwrap()
+            .unwrap()
+            .summary
+            .custom_name
+            .as_deref(),
+        Some("Import batch")
+    );
+    let mut settings = settings;
+    settings.custom_name = Some("Single only".into());
     repository
         .import_provider_accounts(ImportProviderAccounts {
-            settings: Some(settings),
+            settings: Some(settings.clone()),
             outbound_proxy: None,
             scope,
             accounts: vec![unnamed],
@@ -203,6 +284,34 @@ async fn optional_oauth_names_persist_and_bulk_import_preserves_individual_names
             .as_deref(),
         Some("Single only")
     );
+    let imported = admin_account_store(&database.pool)
+        .commit_credential_import(
+            CredentialImportCommit {
+                outbound_proxy: None,
+                settings: Some(settings),
+                prepared: PreparedCredentialImport {
+                    provider_kind: ProviderKind::new("openai").unwrap(),
+                    credentials: vec![
+                        authorization::credential("acct_named_audit_a", "named-audit-a"),
+                        authorization::credential("acct_named_audit_b", "named-audit-b"),
+                    ],
+                },
+            },
+            &MutationContext {
+                actor: MutationActor::System,
+                request_id: "request_named_batch".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(imported.credential_ids.len(), 2);
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where admin_request_id='request_named_batch'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(fields.iter().any(|field| field == "custom_name"));
     database.close().await;
 }
 

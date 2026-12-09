@@ -313,7 +313,7 @@ async function main() {
     await editor.getByRole('button', { name: '保存', exact: true }).click()
     await editor.waitFor({ state: 'hidden' })
     assert.equal(rules[0].config.intervalSeconds, 17)
-    await page.getByText('每 17 秒', { exact: true }).waitFor()
+    await page.getByText('每 17 秒 · 异常时沿用每 17 秒', { exact: true }).waitFor()
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 1000 })
       await page.mouse.move(0, 0)
@@ -579,6 +579,7 @@ async function main() {
     assert.equal(await bulk.locator('input[type=checkbox]:checked').count(), 0)
     assert.equal(await bulk.getByRole('button', { name: '保存所选字段', exact: true }).isDisabled(), true)
     await bulk.getByRole('checkbox', { name: '修改检测频率', exact: true }).locator('..').click()
+    assert.equal(await bulk.getByRole('spinbutton', { name: '异常后的检测频率', exact: true }).count(), 0)
     await bulk.getByRole('spinbutton', { name: '检测频率', exact: true }).fill('75')
     for (const width of [1440, 390, 320]) {
       await page.setViewportSize({ width, height: 1000 })
@@ -588,6 +589,8 @@ async function main() {
       await page.screenshot({ path: `${output}/quality-bulk-${width}.png`, fullPage: true, animations: 'disabled' })
     }
     const beforeBulk = editRequests.length
+    rules[0].config.exceptionIntervalSeconds = 45
+    rules[1].config.exceptionIntervalSeconds = 90
     failRules = true
     await bulk.getByRole('button', { name: '保存所选字段', exact: true }).click()
     await bulk.getByRole('alert').getByText('fixture rules unavailable', { exact: true }).waitFor()
@@ -608,6 +611,8 @@ async function main() {
     assert.equal(editRequests.length, beforeBulk + 3)
     assert.equal(editRequests.at(-1).id, rules[1].id)
     assert.equal(rules[1].config.intervalSeconds, 75)
+    assert.equal(rules[0].config.exceptionIntervalSeconds, 45)
+    assert.equal(rules[1].config.exceptionIntervalSeconds, 90)
     assert.equal(rules[1].config.failureAction, 'remove_groups')
     assert.equal(rules[1].config.recoveryAction, 'apply_account_template')
     assert.equal(rules[1].config.recoveryTemplate.id, recoveryTemplate.id)
@@ -616,6 +621,11 @@ async function main() {
     await page.getByRole('checkbox', { name: '选择规则 sample-02@example.test', exact: true }).locator('..').click()
     await page.getByRole('button', { name: '批量编辑（1）', exact: true }).click()
     assert.equal(await bulk.locator('input[type=checkbox]:checked').count(), 0)
+    await bulk.getByRole('checkbox', { name: '修改异常后的检测频率', exact: true }).locator('..').click()
+    assert.equal(await bulk.getByRole('spinbutton', { name: '异常后的检测频率', exact: true }).count(), 1)
+    assert.equal(await bulk.getByRole('spinbutton', { name: '检测频率', exact: true }).count(), 0)
+    await bulk.getByRole('spinbutton', { name: '异常后的检测频率', exact: true }).fill('37')
+    const previousNormalInterval = rules[2].config.intervalSeconds
     await bulk.getByRole('checkbox', { name: '修改连续异常多少轮后执行处置', exact: true }).locator('..').click()
     await bulk.getByRole('spinbutton', { name: '连续异常多少轮后执行处置', exact: true }).fill('5')
     await bulk.getByRole('checkbox', { name: '修改后续恢复执行动作', exact: true }).locator('..').click()
@@ -635,6 +645,8 @@ async function main() {
     await bulk.getByRole('button', { name: '保存所选字段', exact: true }).click()
     await bulk.getByText(/待处理 0 条/).waitFor()
     assert.equal(rules[2].config.excelFailureThreshold, 5)
+    assert.equal(rules[2].config.exceptionIntervalSeconds, 37)
+    assert.equal(rules[2].config.intervalSeconds, previousNormalInterval)
     assert.equal('excelRecoveryThreshold' in rules[2].config, false)
     assert.equal(rules[2].config.recoveryAction, 'apply_account_template')
     assert.equal(rules[2].config.autoRestore, false)

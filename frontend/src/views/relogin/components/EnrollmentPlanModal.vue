@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { EnrollmentEntry } from '../enrollment-plan'
+import type { ReloginBatchResult } from '@/api/modules/relogin'
 import { CalendarClock, Gauge, Play, Save } from '@lucide/vue'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { getQualityTemplates } from '@/api/modules/quality-ops'
-import { saveEnrollmentPlan, saveImportedPlans } from '@/api/modules/relogin'
+import { saveBatchEnrollmentPlans, saveEnrollmentPlan, saveImportedPlans } from '@/api/modules/relogin'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import BaseSelect from '@/components/base/BaseSelect.vue'
 import { toast } from '@/components/base/BaseToast'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { errorMessage } from '@/utils/async'
@@ -17,10 +19,31 @@ import { prefillAccountTemplate } from '../../accounts/components/AccountCreateM
 import EnrollmentQuotaRuleFields from './EnrollmentQuotaRuleFields.vue'
 import EnrollmentTimePicker from './EnrollmentTimePicker.vue'
 
-const props = defineProps<{ row?: EnrollmentEntry, revisions?: Record<string, number>, paused: boolean }>()
-const emit = defineEmits<{ close: [], changed: [] }>()
+const props = defineProps<{ row?: EnrollmentEntry, revisions?: Record<string, number>, batchRows?: EnrollmentEntry[], paused: boolean }>()
+const emit = defineEmits<{ close: [], changed: [results?: ReloginBatchResult[]] }>()
 const open = ref(true)
 const plan = props.row?.enrollmentPlan
+const firstPlan = props.batchRows?.[0]?.enrollmentPlan
+const executionPlan = plan ?? (firstPlan && props.batchRows?.every(row =>
+  row.enrollmentPlan?.state === firstPlan.state
+  && row.enrollmentPlan?.when === firstPlan.when
+  && row.enrollmentPlan?.quotaRule?.accountId === firstPlan.quotaRule?.accountId
+  && row.enrollmentPlan?.quotaRule?.usedPercent === firstPlan.quotaRule?.usedPercent,
+)
+  ? firstPlan
+  : undefined)
+const batchRevisions = props.batchRows ? Object.fromEntries(props.batchRows.map(row => [row.id, row.revision])) : null
+const settingsMode = ref<'keep' | 'replace'>('keep')
+const settingsOptions = [{ value: 'keep', label: '保留各账号已有设置' }, { value: 'replace', label: '统一修改入池设置' }]
+const needsNewSettings = props.batchRows?.some(row => !row.enrollmentPlan && row.poolStatus === 'absent' && row.poolAccountIds.length === 0) ?? false
+const showSettings = computed(() => !batchRevisions || settingsMode.value === 'replace' || needsNewSettings)
+const batchResults = shallowRef<ReloginBatchResult[] | null>(null)
+const batchFailures = computed(() => batchResults.value?.filter(row => !row.success) ?? [])
+const canCancel = props.batchRows?.some(row => ['scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan?.state ?? '')) ?? false
+function resultLabel(id: string) {
+  const row = props.batchRows?.find(row => row.id === id)
+  return row?.displayName || row?.email || id
+}
 const initialForm = { ...emptyAccountCreateForm(), provider: 'openai' as const }
 const restored = plan ? prefillAccountTemplate(initialForm, { id: plan.template?.id ?? '', revision: plan.template?.revision ?? 0, config: plan.config }) : initialForm
 if (plan) {
@@ -43,12 +66,12 @@ onMounted(async () => {
   }
   catch { /* Keep the saved selection if the catalog cannot be read. */ }
 })
-const waitingQuota = plan?.state === 'waiting_quota' || plan?.state === 'quota_triggered'
-const mode = ref<'draft' | 'now' | 'scheduled' | 'quota'>(waitingQuota ? 'quota' : plan?.state === 'scheduled' ? 'scheduled' : 'draft')
-const quotaAccountId = ref(plan?.quotaRule?.accountId)
-const quotaUsedPercent = ref(plan?.quotaRule?.usedPercent ?? 80)
+const waitingQuota = executionPlan?.state === 'waiting_quota' || executionPlan?.state === 'quota_triggered'
+const mode = ref<'draft' | 'now' | 'scheduled' | 'quota'>(waitingQuota ? 'quota' : executionPlan?.state === 'scheduled' ? 'scheduled' : 'draft')
+const quotaAccountId = ref(executionPlan?.quotaRule?.accountId)
+const quotaUsedPercent = ref(executionPlan?.quotaRule?.usedPercent ?? 80)
 const modes = [{ value: 'draft', label: '仅保存', icon: Save }, { value: 'now', label: '立即执行', icon: Play }, { value: 'scheduled', label: '定时执行', icon: CalendarClock }, { value: 'quota', label: '按额度触发', icon: Gauge }]
-const initialWhen = plan?.state === 'scheduled' && plan.when ? formatDateTime(plan.when).slice(0, 16).replace(' ', 'T') : ''
+const initialWhen = executionPlan?.state === 'scheduled' && executionPlan.when ? formatDateTime(executionPlan.when).slice(0, 16).replace(' ', 'T') : ''
 const when = ref(initialWhen)
 const fields = ref<InstanceType<typeof AccountSetupFields>>()
 const { groups, loading } = useAccountGroupCatalog()
@@ -58,38 +81,46 @@ watch([mode, when, quotaAccountId, quotaUsedPercent], () => {
   error.value = ''
 })
 const proxyError = computed(() => accountProxyError(form.value))
-const submitLabel = computed(() => mode.value === 'quota' ? '保存额度规则' : mode.value === 'scheduled' ? (plan?.state === 'scheduled' ? '保存改期' : '确认定时') : mode.value === 'now' ? '立即执行' : '保存草稿')
+const submitLabel = computed(() => mode.value === 'quota' ? '保存额度规则' : mode.value === 'scheduled' ? (executionPlan?.state === 'scheduled' ? '保存改期' : '确认定时') : mode.value === 'now' ? '立即执行' : '保存草稿')
 
 async function submit(cancel = false) {
-  if (busy.value)
+  if (busy.value || batchResults.value)
     return
   busy.value = true
   error.value = ''
   try {
     if (cancel) {
+      if (batchRevisions) {
+        await submitBatch({ revisions: batchRevisions, mode: 'cancel', keepExistingSettings: true })
+        return
+      }
       if (!props.row)
         return
       await saveEnrollmentPlan({ id: props.row.id, revision: props.row.revision, mode: 'cancel' })
     }
     else {
-      const time = mode.value === 'scheduled' ? new Date(initialWhen === when.value && plan?.when ? plan.when : when.value).getTime() : null
+      const time = mode.value === 'scheduled' ? new Date(initialWhen === when.value && executionPlan?.when ? executionPlan.when : when.value).getTime() : null
       if (time !== null && (!Number.isFinite(time) || time <= Date.now() || formatDateTime(time).slice(0, 16).replace(' ', 'T') !== when.value))
         throw new Error('请选择晚于现在的执行时间')
       if (mode.value === 'quota' && (!quotaAccountId.value || !Number.isInteger(quotaUsedPercent.value) || quotaUsedPercent.value < 1 || quotaUsedPercent.value > 100))
         throw new Error('请选择监控账号，并设置 1 至 100% 的周额度阈值')
-      if (proxyError.value || await fields.value?.validate() === false)
+      if (showSettings.value && (proxyError.value || await fields.value?.validate() === false))
         throw new Error(proxyError.value || '请检查账号设置')
-      const config = {
+      const config = () => ({
         ...(form.value.importTemplate ? { template: { id: form.value.importTemplate.id, revision: form.value.importTemplate.revision } } : {}),
         newAccount: {
           settings: accountImportSettings(form.value),
           outboundProxyId: accountCreateEgress(form.value, true).outboundProxyId || undefined,
           qualityTemplate: accountImportQualityTemplate(form.value),
         },
-      }
+      })
       const execution = { mode: mode.value, when: time === null ? null : new Date(time).toISOString(), ...(mode.value === 'quota' ? { quotaRule: { accountId: quotaAccountId.value!, usedPercent: quotaUsedPercent.value } } : {}) }
-      if (props.revisions) {
-        const results = await saveImportedPlans({ revisions: props.revisions, ...execution, ...config })
+      if (batchRevisions) {
+        await submitBatch({ revisions: batchRevisions, ...execution, ...(showSettings.value ? config() : {}), keepExistingSettings: settingsMode.value === 'keep' })
+        return
+      }
+      else if (props.revisions) {
+        const results = await saveImportedPlans({ revisions: props.revisions, ...execution, ...config() })
         const saved = results.filter(row => row.success).length
         const firstError = results.find(row => !row.success)?.message
         const action = { draft: '已保存草稿', now: '已加入重登队列', scheduled: '已安排定时入池', quota: '已保存额度触发规则' }[mode.value]
@@ -100,7 +131,7 @@ async function submit(cancel = false) {
           toast.success(summary)
       }
       else if (props.row) {
-        await saveEnrollmentPlan({ id: props.row.id, revision: props.row.revision, ...execution, ...config })
+        await saveEnrollmentPlan({ id: props.row.id, revision: props.row.revision, ...execution, ...config() })
       }
     }
     emit('changed')
@@ -109,33 +140,65 @@ async function submit(cancel = false) {
   catch (cause) { error.value = errorMessage(cause) }
   finally { busy.value = false }
 }
+
+async function submitBatch(command: Parameters<typeof saveBatchEnrollmentPlans>[0]) {
+  const results = await saveBatchEnrollmentPlans(command)
+  batchResults.value = results
+  const saved = results.filter(row => row.success).length
+  const failed = results.length - saved
+  const summary = `${saved} 个账号已${command.mode === 'cancel' ? '取消安排' : '更新安排'}${failed ? `，${failed} 个未完成` : ''}`
+  if (failed)
+    toast.warning(summary)
+  else
+    toast.success(summary)
+  emit('changed', results)
+  if (!failed)
+    open.value = false
+}
 </script>
 
 <template>
-  <BaseModal v-model="open" :title="revisions ? `安排入池 · ${Object.keys(revisions).length} 个账号` : '安排入池'" :description="row?.email" size="lg" :dismissible="!busy" @after-leave="emit('close')">
-    <section class="mb-5 grid min-w-0 gap-3 border-b border-cp-border-secondary pb-5">
+  <BaseModal v-model="open" :title="batchRows ? `批量安排 · ${batchRows.length} 个账号` : revisions ? `安排入池 · ${Object.keys(revisions).length} 个账号` : '安排入池'" :description="row?.email" size="lg" :dismissible="!busy" @after-leave="emit('close')">
+    <section v-if="!batchResults" class="mb-5 grid min-w-0 gap-3 border-b border-cp-border-secondary pb-5">
       <h3 class="m-0 text-cp-sm font-semibold">
         执行方式
       </h3>
       <div class="min-w-0 overflow-x-auto">
         <BaseSegmented v-model="mode" class="[&_svg]:hidden sm:[&_svg]:block" label="执行方式" :options="modes" :disabled="busy" size="sm" />
       </div>
-      <EnrollmentQuotaRuleFields v-if="mode === 'quota'" v-model:account-id="quotaAccountId" v-model:used-percent="quotaUsedPercent" :initial-label="quotaAccountId === plan?.quotaRule?.accountId ? plan?.quotaAccountLabel ?? undefined : undefined" :disabled="busy" />
+      <EnrollmentQuotaRuleFields v-if="mode === 'quota'" v-model:account-id="quotaAccountId" v-model:used-percent="quotaUsedPercent" :initial-label="quotaAccountId === executionPlan?.quotaRule?.accountId ? executionPlan?.quotaAccountLabel ?? undefined : undefined" :disabled="busy" />
       <EnrollmentTimePicker v-if="mode === 'scheduled'" v-model="when" :disabled="busy" />
     </section>
-    <AccountSetupFields ref="fields" v-model="form" hide-provider :groups="groups" :groups-loading="loading" :disabled="busy" :proxy-error="proxyError" />
+    <div v-if="batchRows && !batchResults" class="mb-4 grid gap-2">
+      <span id="batch-plan-settings-label" class="text-cp-sm font-semibold">入池设置</span>
+      <BaseSelect v-model="settingsMode" :options="settingsOptions" :disabled="busy" aria-labelledby="batch-plan-settings-label" />
+      <p v-if="settingsMode === 'keep' && needsNewSettings" class="m-0 text-cp-sm text-cp-text-secondary">
+        下方设置仅用于尚未保存入池设置的账号。
+      </p>
+    </div>
+    <AccountSetupFields v-if="showSettings && !batchResults" ref="fields" v-model="form" hide-provider :groups="groups" :groups-loading="loading" :disabled="busy" :proxy-error="proxyError" />
+    <div v-if="batchFailures.length" class="grid gap-3" role="alert">
+      <p class="m-0 text-cp-sm">
+        已完成的账号已取消勾选。以下账号未完成，请关闭窗口核对后重新安排。
+      </p>
+      <ul class="m-0 max-h-72 list-none space-y-2 overflow-y-auto p-0 text-cp-sm">
+        <li v-for="result in batchFailures" :key="result.id" class="break-words">
+          <span class="font-medium">{{ resultLabel(result.id) }}</span>：{{ result.message }}
+        </li>
+      </ul>
+    </div>
     <template #footer>
       <div class="flex w-full min-w-0 flex-wrap items-center justify-end gap-2">
         <p v-if="error || (paused && mode === 'now')" class="m-0 w-full text-cp-sm text-cp-error" role="alert">
           {{ error || '队列已暂停' }}
         </p>
-        <BaseButton v-if="plan?.state === 'scheduled' || waitingQuota" class="mr-auto" :disabled="busy" @click="submit(true)">
-          {{ waitingQuota ? '取消规则' : '取消定时' }}
+        <BaseButton v-if="!batchResults && (canCancel || plan?.state === 'scheduled' || waitingQuota)" class="mr-auto" :disabled="busy" @click="submit(true)">
+          {{ batchRows ? '批量取消安排' : waitingQuota ? '取消规则' : '取消定时' }}
         </BaseButton>
         <BaseButton :disabled="busy" @click="open = false">
           关闭
         </BaseButton>
-        <BaseButton variant="primary" :loading="busy" :disabled="paused && mode === 'now'" @click="submit()">
+        <BaseButton v-if="!batchResults" variant="primary" :loading="busy" :disabled="paused && mode === 'now'" @click="submit()">
           {{ submitLabel }}
         </BaseButton>
       </div>

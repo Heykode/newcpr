@@ -52,6 +52,20 @@ async function main() {
           item.etaStatus = 'ready'
           item.earliestResetAt = new Date(start - 1000).toISOString()
         })
+        if (mode === 'learning') {
+          report.items.forEach((item) => {
+            item.remainingUsd = null
+            item.remainingStatus = 'learning'
+            item.estimatedAccounts = 0
+          })
+        }
+        if (mode === 'partial-estimates') {
+          report.items.forEach((item) => {
+            item.remainingStatus = 'ready'
+            item.eligibleAccounts = 2
+            item.estimatedAccounts = 1
+          })
+        }
         if (mode === 'pending') {
           report.pendingGroupIds = ids
           report.refreshing = true
@@ -88,12 +102,23 @@ async function main() {
       sampledAt = start + 80_000
       await advance(10_000)
       await card.getByText('$600.00', { exact: true }).waitFor()
+      mode = 'learning'
+      sampledAt = start + 90_000
+      await advance(10_000)
+      await card.getByText('学习中', { exact: true }).waitFor()
+      assert.equal(await card.getByText('$600.00', { exact: true }).count(), 0)
+      mode = 'partial-estimates'
+      sampledAt = start + 100_000
+      remaining = 24
+      await advance(10_000)
+      await card.getByText('$24.00', { exact: true }).waitFor()
+      assert.equal(await card.getByText('学习中', { exact: true }).count(), 0)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
       await page.screenshot({ path: `${output}/monitor-${width}.png`, fullPage: true })
       assert.deepEqual(errors, [])
       await page.close()
     }
-    process.stdout.write('Monitor reset, poll, failure, pending, expiry and recovery passed at 1440/390/320px.\n')
+    process.stdout.write('Monitor learning, partial coverage, reset, poll, failure, pending, expiry and recovery passed at 1440/390/320px.\n')
   }
   finally {
     await browser?.close()

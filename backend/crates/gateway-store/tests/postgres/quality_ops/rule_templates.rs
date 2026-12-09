@@ -37,6 +37,7 @@ async fn seconds_templates_round_trip_without_changing_legacy_schedules() {
     let legacy = catalog(&store).await;
     let mut seconds = config("");
     seconds.interval_seconds = Some(17);
+    seconds.exception_interval_seconds = Some(29);
     let template = store
         .save_template(None, None, "Seconds".into(), seconds, &context())
         .await
@@ -47,9 +48,11 @@ async fn seconds_templates_round_trip_without_changing_legacy_schedules() {
         .await
         .unwrap();
     assert_eq!(rule.config.interval_seconds, Some(17));
+    assert_eq!(rule.config.exception_interval_seconds, Some(29));
     assert!(!rule.pending);
     let loaded = store.rules().await.unwrap();
     assert_eq!(loaded[0].config.interval_seconds, Some(17));
+    assert_eq!(loaded[0].config.exception_interval_seconds, Some(29));
     assert!(loaded[0].next_run_at <= Utc::now());
     let claim = store.claim().await.unwrap().unwrap();
     store
@@ -157,7 +160,7 @@ async fn rule_template_application_preserves_accounts_and_history_and_survives_c
         return;
     };
     let store = setup(&db).await;
-    let before = accounts_snapshot(&db).await;
+    let mut before = accounts_snapshot(&db).await;
     let template = catalog(&store).await;
     assert_eq!(store.templates().await.unwrap().len(), 1);
     assert!(
@@ -190,6 +193,12 @@ async fn rule_template_application_preserves_accounts_and_history_and_survives_c
     assert!(second.next_run_at <= Utc::now());
     assert_eq!(accounts_snapshot(&db).await, before);
     let old_run = scheduled_round(&store, &original, &[QualityVerdict::Correct]).await;
+    before
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|account| account["id"] == "acct_quality_a")
+        .unwrap()["quality_last_definitive_status"] = serde_json::json!("correct");
     let mut changed = template.config.clone();
     changed.enabled = false;
     changed.prompt = "new question".into();

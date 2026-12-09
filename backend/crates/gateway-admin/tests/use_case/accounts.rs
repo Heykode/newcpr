@@ -981,6 +981,7 @@ impl AccountStore for FakeAccountStore {
                 quota_paused: Default::default(),
                 total,
                 normal: 1,
+                codex_quality_normal: 0,
                 quota_exhausted: 0,
                 rate_limited: 0,
                 disabled: 0,
@@ -3245,6 +3246,8 @@ async fn monitor_batch_inherits_same_round_reference_and_keeps_personal_capacity
                 QuotaLearningSource::Learning
             },
             sample_count: 0,
+            learning_progress_percent: None,
+            learned_at: None,
         })
         .collect::<Vec<_>>();
     store.set_learning_estimates(initial.clone());
@@ -3343,6 +3346,8 @@ async fn monitor_quota_aligns_usage_and_keeps_plan_reference_after_first_paid_re
             effective_limit_usd: Some(120.0),
             source: QuotaLearningSource::PlanAverage,
             sample_count: 1,
+            learning_progress_percent: None,
+            learned_at: None,
         }];
         provider.set_quota(quota.clone());
         let services = accounts_service(provider.clone(), store.clone()).await;
@@ -3405,6 +3410,8 @@ async fn monitor_quota_can_inherit_before_import_but_never_uses_future_usage() {
         effective_limit_usd: Some(120.0),
         source: QuotaLearningSource::PlanAverage,
         sample_count: 3,
+        learning_progress_percent: None,
+        learned_at: None,
     }];
     let windows = accounts_service(provider, store.clone())
         .await
@@ -3492,6 +3499,8 @@ async fn dynamic_forecast_does_not_inherit_old_plan_or_short_window_limits() {
             effective_limit_usd: Some(1_200.0),
             source: QuotaLearningSource::PlanAverage,
             sample_count: 3,
+            learning_progress_percent: None,
+            learned_at: None,
         },
         QuotaLearningEstimate {
             account_id: "acct_test".to_owned(),
@@ -3500,6 +3509,8 @@ async fn dynamic_forecast_does_not_inherit_old_plan_or_short_window_limits() {
             effective_limit_usd: Some(100.0),
             source: QuotaLearningSource::PlanAverage,
             sample_count: 3,
+            learning_progress_percent: None,
+            learned_at: None,
         },
     ];
     let services = accounts_service(provider, store.clone()).await;
@@ -3561,6 +3572,8 @@ async fn dynamic_forecast_does_not_read_learning_storage_or_use_history_as_curre
             effective_limit_usd: None,
             source: QuotaLearningSource::Learning,
             sample_count: 0,
+            learning_progress_percent: None,
+            learned_at: None,
         }];
         let services = accounts_service(provider, store.clone()).await;
         let report = services
@@ -3644,6 +3657,8 @@ async fn dynamic_forecast_ignores_legacy_estimates_without_current_window_usage(
             effective_limit_usd: Some(100.0),
             source: QuotaLearningSource::PlanAverage,
             sample_count: 3,
+            learning_progress_percent: None,
+            learned_at: None,
         }];
         let report = accounts_service(provider, store.clone())
             .await

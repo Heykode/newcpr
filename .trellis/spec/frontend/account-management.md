@@ -1,5 +1,14 @@
 # Account Management Contracts
 
+## Overview Codex quality count
+
+The overview summary shows `Codex 正常` using `summary.codexQualityNormal`, supplied by
+the account directory for the whole pool. Do not derive it from the current page,
+`summary.normal`, quota state or the latest inconclusive monitoring result. Preserve
+the total, quota-paused count and existing account refresh lifecycle. This display
+counts unknown/untested Codex accounts unless an earlier definitive failure remains
+unrecovered; it does not represent currently schedulable accounts.
+
 ## Account Deletion And Shared 2FA Material
 
 - Single/batch confirmation dialogs offer “同步删除 2FA”, reset to unchecked on every
@@ -312,6 +321,9 @@ Never infer principal identity from email or erase usage while editing a price.
 - Single editing records the opened custom-name baseline and sends a name only
   when changed. Editing other settings must not replay a stale name from a refreshed
   account list. Explicit null/blank clears; imports omit blank names.
+- Explicit import names are shared batch settings. Preserve them on every split
+  AT/RT/JSON import item and 2FA enrollment; selecting multiple accounts must not
+  silently erase the field. Blank imports still omit the field.
 - Batch editing has eight opt-in fields including State, model access and custom name. Name
   editing follows the same unchecked-by-default/reset rules as all other fields.
   Only normalize and submit a checked name; unchecked invalid drafts are ignored.
@@ -416,7 +428,7 @@ pagination.
 
 - Refresh the current account page and summary through `GET /api/admin/accounts`;
   retain filters, sort, page size, page and selected IDs. Neither the top-right
-  manual refresh nor the 30-second timer triggers OAuth, models or upstream quota
+  manual refresh nor the 10-second timer triggers OAuth, models or upstream quota
   refresh. Use the existing query's non-silent error path for manual refresh.
 - Track actual pending list requests, including diagnostic silent reloads.
   Disable and animate the manual button while requests are pending; manual
@@ -515,7 +527,7 @@ pagination.
   Switch mutations immediately reread the current query and summary. Remove the
   toggled ID from selection only after an accepted reread excludes it; preserve
   other cross-page selections and keep selection on failed/superseded reads.
-  The 30-second timer, Dashboard availability and group lifespan logic stay unchanged.
+  The 10-second timer, Dashboard availability and group lifespan logic stay unchanged.
 - Pair each quota reset countdown with its own window key and duration label,
   never the group's highest-use or representative window. Preserve per-window
   progress percentages and the existing recorded window costs. Forecasts are
@@ -599,7 +611,7 @@ pagination.
 
 | Input / event | Required result |
 | --- | --- |
-| Manual refresh / 30-second tick while a list request is pending | No duplicate request; button remains busy |
+| Manual refresh / 10-second tick while a list request is pending | No duplicate request; button remains busy |
 | Manual refresh fails | Keep data and selection, show error, re-enable retry |
 | Automatic refresh fails | Keep data without a toast; next refresh can proceed |
 | Same reset instant expressed as UTC / UTC+8 / UTC-4 | Same countdown in every browser timezone |
@@ -689,7 +701,7 @@ pagination.
   There is no 5% threshold or historical/Plan fallback. List data updates
   immediately; the modal uses the same backend calculation.
   Browser checks all four row columns for fit/alignment, advance the shared
-  clock, preserve one list request per 30 seconds, and prohibit upstream/mutation calls.
+  clock, preserve one list request per 10 seconds, and prohibit upstream/mutation calls.
 - Backend account-route regressions exercise list/detail/quota/refresh
   presenters and serialization, preserving each nullable UTC timestamp,
   subsecond precision, legacy display text and expired limit state.
@@ -731,6 +743,17 @@ occupies it. Correct: capture ordered IDs, end on an order change, and use the
 existing account selection Set as the only selection owner.
 
 ## 8. Relogin Table Selection
+
+The shared desktop/mobile selection toolbar includes batch enrollment planning.
+Capture selected row IDs and revisions when opening the dialog; background polling
+must not upgrade them. Support new and existing plans, all four execution modes,
+and cancellation of waiting plans. Default to preserving each account's saved
+settings; show the setup form only for new entries or explicit batch replacement.
+Shared execution settings may be prefilled, but never copy the first account's
+nickname, groups or proxies over other accounts. Successful rows are deselected;
+partial failures remain selected and are individually displayed in the dialog.
+Do not automatically retry with fresh revisions after partial success or a network
+error. Keep the import-only plan dialog and endpoint's strict preconditions.
 
 The relogin page reuses `useAccountSwipeSelect`. Keep its batch toolbar mounted,
 with disabled controls when nothing is selected: inserting a toolbar during a drag
@@ -940,8 +963,8 @@ real row and checks both themes at 1440/390/320px for clipping and overflow.
 - Query only visible IDs. Cancel older requests on page/visibility changes and
   scope disposal; guard publication by generation. Keep per-group sample times:
   a recent page-two reply must not make old page-one records look fresh.
-- Monitor polling is independent at 10 seconds; account-list polling stays at
-  30 seconds. One refresh icon in the last visible card's header controls the
+- Monitor polling is independent at 10 seconds; account-list polling is also
+  10 seconds. One refresh icon in the last visible card's header controls the
   entire visible monitor page without increasing card height. Disable it while
   loading and guard repeated calls. Initial load, automatic polling and
   page/visibility changes read shared server snapshots without a refresh flag.
@@ -951,6 +974,7 @@ real row and checks both themes at 1440/390/320px for clipping and overflow.
   so repeated reads of an old snapshot still become stale after 45 seconds.
   Preserve page, pins and existing values on failure, without refreshing the
   account list or its separate quota cache.
+- A wholly unestimated remaining balance displays “学习中”; mixed groups display the known subtotal.
 - Unknown data and failed reads are not zero. Retain stale values with a warning;
   hide balances when their source reset expires. Idle rate never implies infinite ETA.
 - `tests/group-monitor-preview.mjs` is an opt-in local-only fixture server using
@@ -1268,3 +1292,20 @@ shared UI clock and account table layout. No new request-side work is introduced
 - An unmounted profile editor releases its parent's busy state even if its write response has not arrived. Verify a delayed list read that removes the active editor during a save. Long emails in deletion confirmation belong in wrapping body content, not an unbroken modal description.
 - On narrow screens, profile details occupy their own row above actions; buttons must not squeeze the email into a narrow column. Check readable bounds as well as overflow, and switch the real runtime theme when verifying light/dark layouts.
 - The Google profile list's same-email pool flag is informational, not credential or purchase identity. Deleting a profile must not delete or update any pool account. Verify the real import, copy, edit, delete and OAuth flow at desktop and narrow mobile widths.
+
+## Daily Schedule Editor
+
+- The policy dialog edits off-shift session handling and daily-quota cutoff only.
+  Its removed availability preview must not reintroduce minute-based server queries.
+  Derive the current planned count from coverage bands and the sampled server clock;
+  refresh when that clock expires, preserving the existing background/draft guards.
+- Project editable cohorts to targetCount/visible/bands without changing the server
+  summary contract. Initial/page loading uses the empty-state component; background
+  refresh keeps the timeline. Preserve revision checks, cancellation and pending edits.
+- The compact remove icon means removal from the schedule, through the existing
+  confirmation and save flow. Use BaseIconButton.label and the right-sticky actions
+  column; verify pointer/keyboard hints, translations and mobile coverage alignment.
+- The timeline and coverage strip share fixed account/action widths and 12px
+  horizontal content padding. Use the table's content layout with growth only on
+  the timeline column; proportional columns misalign desktop bands even when the
+  two scrollLeft values match. Assert rendered origins/scales as well as scrolling.

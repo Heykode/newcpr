@@ -10,7 +10,7 @@ const { outputText } = ts.transpileModule(readFileSync(new URL('../src/views/qua
 })
 const exports = {}
 runInNewContext(outputText, { exports })
-const { qualityScheduleSummary, DEFAULT_QUALITY_INTERVAL_SECONDS, MIN_QUALITY_INTERVAL_SECONDS, MAX_QUALITY_INTERVAL_SECONDS } = exports
+const { qualityScheduleSummary, qualityExceptionScheduleSummary, DEFAULT_QUALITY_INTERVAL_SECONDS, MIN_QUALITY_INTERVAL_SECONDS, MAX_QUALITY_INTERVAL_SECONDS } = exports
 
 test('new quality intervals default to two minutes with bounded integer input', () => {
   assert.equal(DEFAULT_QUALITY_INTERVAL_SECONDS, 120)
@@ -30,4 +30,12 @@ test('legacy schedules retain original expression and timezone without conversio
     assert.equal(qualityScheduleSummary({ ...config, intervalSeconds: null }), qualityScheduleSummary(config))
     assert.equal(config.intervalSeconds, undefined)
   }
+})
+
+test('exception cadence is optional and falls back to the existing schedule', () => {
+  const config = { intervalSeconds: 120, cron: '0 */6 * * *', timezone: 'UTC' }
+  assert.equal(qualityExceptionScheduleSummary(config), '异常时沿用每 120 秒')
+  assert.equal(qualityExceptionScheduleSummary({ ...config, exceptionIntervalSeconds: 17 }), '异常时每 17 秒')
+  const legacy = { intervalSeconds: null, cron: '15 9 * * 1-5', timezone: 'Asia/Shanghai' }
+  assert.equal(qualityExceptionScheduleSummary(legacy), '异常时沿用原定时：15 9 * * 1-5（Asia/Shanghai）')
 })

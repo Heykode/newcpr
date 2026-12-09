@@ -232,6 +232,9 @@ async function main() {
             if (enrollment && path === '/api/admin/relogin/import/plans') {
               data = enrollment.planSamples(body)
             }
+            else if (enrollment && path === '/api/admin/relogin/enrollment-plan/batch') {
+              data = enrollment.batchPlans(body)
+            }
             else if (path.endsWith('/templates/save')) {
               const index = templates.findIndex(row => row.id === body.selection?.id)
               if (body.selection && (index < 0 || templates[index].revision !== body.selection.revision)) {

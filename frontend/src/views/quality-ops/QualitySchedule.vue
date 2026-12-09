@@ -33,7 +33,7 @@ const seconds = computed({
         </BaseInput>
       </FormItem>
       <p class="text-xs text-cp-text-secondary">
-        默认 60 秒，最少 5 秒。每轮结束后等待所填秒数；后台约每 5 秒检查到期任务，繁忙时顺延，不重叠执行。
+        默认 120 秒，最少 5 秒。每轮结束后等待所填秒数；后台约每 5 秒检查到期任务，繁忙时顺延，不重叠执行。
       </p>
     </template>
   </div>

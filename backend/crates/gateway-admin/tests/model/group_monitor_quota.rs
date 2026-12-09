@@ -20,7 +20,26 @@ fn estimate(observation: &QuotaLearningObservation, limit: f64) -> QuotaLearning
         effective_limit_usd: Some(limit),
         source: QuotaLearningSource::PlanAverage,
         sample_count: 3,
+        learning_progress_percent: None,
+        learned_at: None,
     }
+}
+
+#[test]
+fn learned_short_window_remains_usable_while_week_is_still_learning() {
+    let mut source = quota(vec![window("week", 7), window("short", 1)]);
+    source.windows[0].used_percent = Some(40.0);
+    source.windows[1].used_percent = Some(80.0);
+    source.windows[1].window_seconds = Some(5 * 3600);
+    source.windows[1].reset_at = Some(now() + Duration::hours(4));
+    let observed = observations(&source);
+    let learned = monitor_learned_windows(&source, &observed, &[estimate(&observed[1], 20.0)]);
+    let (remaining, partial, _, _) = monitor_learned_remaining(&learned, now());
+    assert!(
+        !partial,
+        "unlearned week must not hide the selected short window"
+    );
+    assert!((remaining.unwrap() - 4.0).abs() < 1e-8);
 }
 
 #[test]
@@ -56,7 +75,7 @@ fn observations_use_explicit_account_plan_and_accept_future_plan_names() {
         let result = monitor_learning_observations("acct_m", "openai", plan, &source, now());
         assert_eq!(result[0].plan_type, expected);
         assert_eq!(result[0].provider_kind, "openai");
-        assert!(result[0].window_key.starts_with("monitor-v2:"));
+        assert!(result[0].window_key.starts_with("monitor-v3:"));
     }
     source.plan_type = Some("unknown".to_owned());
     assert!(monitor_learning_observations("acct_m", "openai", None, &source, now()).is_empty());
@@ -127,7 +146,7 @@ fn subsecond_window_start_rounding_is_tolerated_but_older_data_is_rejected() {
 }
 
 #[test]
-fn real_account_windows_take_minimum_and_missing_one_never_becomes_unlimited() {
+fn monitor_selects_one_matching_window_without_requiring_all_windows_to_learn() {
     let mut source = quota(vec![window("week", 7), window("short", 1)]);
     source.windows[1].window_seconds = Some(5 * 3600);
     source.windows[1].reset_at = Some(now() + Duration::hours(4));
@@ -137,9 +156,90 @@ fn real_account_windows_take_minimum_and_missing_one_never_becomes_unlimited() {
     assert_eq!(monitor_learned_remaining(&learned, now()).0, Some(16.0));
     assert!(!monitor_learned_remaining(&learned, now()).1);
     let incomplete = monitor_learned_windows(&source, &observed, &estimates[..1]);
-    assert!(monitor_learned_remaining(&incomplete, now()).1);
+    assert!(!monitor_learned_remaining(&incomplete, now()).1);
+    assert_eq!(monitor_learned_remaining(&incomplete, now()).0, Some(96.0));
     source.windows[1].local_usage_attribution = QuotaLocalUsageAttribution::Unavailable;
     let learned = monitor_learned_windows(&source, &observations(&source), &estimates);
     assert_eq!(learned.len(), 1);
     assert_eq!(monitor_learned_remaining(&learned, now()).0, Some(96.0));
+}
+
+#[test]
+fn monitor_prefers_personal_progress_and_preserves_learned_short_capacity_after_reset() {
+    let mut source = quota(vec![window("week", 7), window("short", 1)]);
+    source.windows[0].used_percent = Some(80.0);
+    source.windows[1].used_percent = Some(90.0);
+    source.windows[1].window_seconds = Some(5 * 3600);
+    source.windows[1].reset_at = Some(now() + Duration::hours(4));
+    let observed = observations(&source);
+    let mut estimates = [estimate(&observed[0], 200.0), estimate(&observed[1], 20.0)];
+    for (index, entry) in estimates.iter_mut().enumerate() {
+        entry.source = QuotaLearningSource::Personal;
+        entry.learning_progress_percent = Some(if index == 0 { 80.0 } else { 90.0 });
+        entry.learned_at = Some(now());
+    }
+    let learned = monitor_learned_windows(&source, &observed, &estimates);
+    assert_eq!(learned.len(), 1);
+    assert!((learned[0].remaining_usd.unwrap() - 2.0).abs() < 1e-8);
+    assert_eq!(learned[0].reset_at, source.windows[1].reset_at);
+    // No new 80pp requirement for an already learned window following reset.
+    source.windows[1].used_percent = Some(0.0);
+    source.windows[1].reset_at = Some(now() + Duration::hours(5));
+    estimates[1].learning_progress_percent = Some(0.0);
+    let learned = monitor_learned_windows(&source, &observations(&source), &estimates[1..]);
+    assert_eq!(learned[0].remaining_usd, Some(20.0));
+    // A reference window never overrides a personal estimate, even when heavily used.
+    estimates[0].source = QuotaLearningSource::PlanAverage;
+    let learned = monitor_learned_windows(&source, &observations(&source), &estimates);
+    assert_eq!(learned[0].remaining_usd, Some(20.0));
+    source.windows[1].used_percent = Some(100.0);
+    let learned = monitor_learned_windows(&source, &observations(&source), &estimates);
+    assert_eq!(learned[0].remaining_usd, Some(0.0));
+}
+
+#[test]
+fn monitor_prefers_current_cycle_learning_over_a_newer_estimate_from_a_reset_window() {
+    let mut source = quota(vec![window("week", 7), window("short", 1)]);
+    source.windows[0].used_percent = Some(85.0);
+    source.windows[0].reset_at = Some(now() + Duration::days(6));
+    source.windows[1].used_percent = Some(5.0);
+    source.windows[1].window_seconds = Some(5 * 3600);
+    source.windows[1].reset_at = Some(now() + Duration::hours(5) - Duration::minutes(1));
+    let observed = observations(&source);
+    let mut estimates = [estimate(&observed[0], 200.0), estimate(&observed[1], 20.0)];
+    estimates[0].source = QuotaLearningSource::Personal;
+    estimates[0].learning_progress_percent = Some(85.0);
+    estimates[0].learned_at = Some(now() - Duration::hours(12));
+    estimates[1].source = QuotaLearningSource::Personal;
+    estimates[1].learning_progress_percent = Some(0.0);
+    // This short-window estimate is newer, but predates its current reset cycle.
+    estimates[1].learned_at = Some(now() - Duration::minutes(2));
+
+    let learned = monitor_learned_windows(&source, &observed, &estimates);
+    assert_eq!(learned.len(), 1);
+    assert!((learned[0].remaining_usd.unwrap() - 30.0).abs() < 1e-8);
+    assert_eq!(learned[0].reset_at, source.windows[0].reset_at);
+}
+
+#[test]
+fn monitor_reuses_the_most_recent_personal_estimate_when_no_window_learned_this_cycle() {
+    let mut source = quota(vec![window("week", 7), window("short", 1)]);
+    source.windows[0].used_percent = Some(50.0);
+    source.windows[0].reset_at = Some(now() + Duration::days(6));
+    source.windows[1].used_percent = Some(5.0);
+    source.windows[1].window_seconds = Some(5 * 3600);
+    source.windows[1].reset_at = Some(now() + Duration::hours(5) - Duration::minutes(1));
+    let observed = observations(&source);
+    let mut estimates = [estimate(&observed[0], 200.0), estimate(&observed[1], 20.0)];
+    for entry in &mut estimates {
+        entry.source = QuotaLearningSource::Personal;
+        entry.learning_progress_percent = Some(0.0);
+    }
+    estimates[0].learned_at = Some(now() - Duration::days(2));
+    estimates[1].learned_at = Some(now() - Duration::minutes(2));
+
+    let learned = monitor_learned_windows(&source, &observed, &estimates);
+    assert_eq!(learned.len(), 1);
+    assert!((learned[0].remaining_usd.unwrap() - 19.0).abs() < 1e-8);
+    assert_eq!(learned[0].reset_at, source.windows[1].reset_at);
 }

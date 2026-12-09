@@ -212,6 +212,14 @@ Wrong: enforce predefined selection. Correct: suggestions assist the existing st
   one manual check; disable the button only during mutation, pending or running.
   A manual check must not save or enable the rule. Show queued/running status while
   active and paused again on completion; saving a rule does not immediately run it.
+- Optional exception cadence is a separate seconds field (5–31536000). The shared
+  rule/template/group editor and selective batch editor must display it; in bulk edits,
+  changing normal cadence must preserve every rule's exception cadence unless that
+  field is separately selected. Blank means inherit the normal seconds/Cron schedule.
+  Keep the two controls independent; the normal-cadence component must not render an
+  unbound exception input inside the batch editor.
+  Explain that any non-correct quality result or effective exhausted quota uses the
+  exception cadence, and normal cadence resumes only when both are healthy.
 - Failed batch creation preserves successes, leaves only failed accounts selected,
   and retries without duplicating completed rules. Failure-action groups are separate
   from the judge group and may include disabled groups. Optional auto_restore is off

@@ -10,13 +10,13 @@
 - AccountUsageWindowQuery的models=None代表整号，Some集合严格过滤型号（空集为已知0）；Unavailable不构造查询。窗口边界仍由reset_at与window_seconds决定，缺少边界不伪造用量。
 - Store预测入口拒绝带models过滤的查询，模型组可见本地用量不改变账号级容量与恢复策略。
 - API `usage.quotaWindow` 投影源窗口及 `estimatedUsd/remainingUsd`，前端不重复计算。
-  列表每 30 秒请求时现算。分组每 10 秒通过 `AccountsService::monitor_quotas`
+  列表每 10 秒请求时现算。分组每 10 秒通过 `AccountsService::monitor_quotas`
   读取缓存百分比，并用 `AccountStore::load_quota_learning_usage` 对齐观察时刻的费用；
   不加载健康/累计/Token 预测历史，也不增加上游流量。
 - 详情美元值同样动态计算，Token 配对算法保留；疑似跨周期且仍待独立请求确认时，两者均暂停估算并保留来源累计。详情缓存 10 秒，打开时 30 秒重读；
   列表不预取详情。所有读取均不主动请求上游额度/认证。
-- 分组汇总可用账号的真实账号级窗口，多窗口取最小剩余，不累加或外推。
-  复用 `0014` 两张表，用 `monitor-v2:` 加结构化窗口维度键隔离旧样本；
+- 分组汇总可估算账号选中窗口的剩余额度；另一个窗口未学成不遮蔽已知值，不累加窗口。
+  复用 `0014` 两张表，用 `monitor-v3:` 加结构化窗口维度键隔离旧样本；
   旧键不借用、不覆盖。`0015` 只保存最新分组结果。
 - `0016` 保存监控生命周期，首次时间只复用既有 `provider_accounts.created_at`。
   用现有 Provider/上游用户/空间自然标识作结构化 key；无用户标识时以本地账号 ID 隔离。
@@ -44,8 +44,8 @@
   of `max(account_limit - account_global_in_flight, 0)` for unique eligible
   members. Failed reads yield unknown concurrency, not zero; the UI hides both
   numbers when `usedSlots` is null. Configured account limits never change.
-- Group-only references use the arithmetic mean of the latest three completed
-  learned bindings, ordered by binding time, not account creation time. They
+- Group-only references use the arithmetic mean of the latest three distinct-account
+  learned samples, ordered by successful learning observation time, not account creation time. They
   survive donor deletion, an empty pool and restart. Match provider, normalized
   explicit Plan, structured window key/group/role/limit ID and exact duration.
   New Plan names work without registration. A completely new dimension needs
@@ -72,7 +72,7 @@
   eligible account awaiting its first usable quota window remains visible in
   coverage and concurrency but does not make existing group projections partial;
   it joins remaining, ETA and expiry calculations after an estimate appears.
-- Sampling remains 10 seconds, list reads 30 seconds, without upstream refresh.
+- Sampling remains 10 seconds, list reads 10 seconds, without upstream refresh.
   Own the deduplicated quota IDs before building the buffered async stream:
   a borrowed mapped peer iterator fails `async_trait`'s `Send` generalization
   in this toolchain. Keep that ownership boundary during collection cleanup.
@@ -158,7 +158,7 @@ estimates are not balances, billing facts or scheduling inputs.
   projected together from the existing `ProviderQuota::usage_window()` owner.
   Only a live weekly source and finite positive USD cost/percent qualify:
   cost * 100 / percent, without a 5% threshold or Plan/learned fallback.
-  It updates with each existing 30-second list response, independently of the
+  It updates with each existing 10-second list response, independently of the
   historical detail cache. No extra Store query or upstream refresh is added.
   Manual quota refresh remains a separate existing action. Invalidate and
   synchronize account signatures before row publication to avoid a competing
@@ -306,27 +306,33 @@ Correct: classify new prewarm requests from the provider's actual
 - 测试：服务验证同轮继承、个人优先、一次缓存与费用读取；真实 PostgreSQL
   验证后读得到新样本、维度隔离、读取前后账号学习行不变。
 - 错误做法：对全池重复执行 `monitor_quota`；正确做法：保留已采集数据，
-  只重读持久 Plan 参考。分组 10 秒与列表 30 秒周期不变。
+  只重读持久 Plan 参考。分组与列表均为 10 秒周期，独立读取。
 
 - Reuse `fill_missing_plan_type` / `explicit_plan_type`, cached quota and existing
   bounded inference-fee history. Preserve account subtypes instead of replacing
   them with a generic quota Plan. Arbitrary non-empty Plan names are accepted;
   `unknown` is not a Plan. No manual templates or second billing ledger.
-- Persist an account/window baseline. Bind USD capacity only after both known
-  cost growth >= $5 and usage growth >= 3 percentage points:
-  `cost_delta / (percent_delta / 100)`. Never generate requests to reach a threshold.
+- Persist an account/window/cycle baseline. Only a first valid observation at
+  <=20% qualifies for learning; imports above 20% use a personal prior estimate
+  or matching references for that cycle. Require >=80 *additional percentage
+  points* and positive known cost growth, without a minimum dollar amount or an
+  early-exhaustion exception: `cost_delta / (percent_delta / 100)`.
+  Among eligible windows, update only the greatest-progress window per account
+  (ties choose shorter duration, then stable key). Continue recomputing on new
+  observations after learning. Same-observation repeats do not rewrite state.
+  Never generate requests to reach a threshold.
 - Read only settled inference costs completed no later than quota `observed_at`,
   starting at max(window start, account creation). In-flight work is excluded,
   not a global blocker. Reuse the inference predicate; no provider documents or
   cumulative-account ledger. Positive known subtotal is allowed with missing
   fees; unknown zero is not a baseline. Database errors fail sampling.
-- `monitor-v2:` keys encode `[key, group, limit_id, role]` as JSON, with exact
+- `monitor-v3:` keys encode `[key, group, limit_id, role]` as JSON, with exact
   duration separate. Invalidation and stale-observation fencing are confined to
-  the same key namespace. Never seed v2 from retired unversioned bindings.
+  the same key namespace. Never seed v3 from v2 or retired unversioned bindings: their 3pp estimates do not satisfy the 80pp contract. Old rows stay intact; the first v3 observation starts a new baseline. No migration or deletion is required.
 - Use the account's bound limit first, otherwise the arithmetic mean of the
-  latest at most three completed samples for Provider + case-insensitive Plan +
+  latest at most three distinct-account samples for Provider + case-insensitive Plan +
   window key + window minutes. One or two samples are usable but low-sample.
-  Same-account/window samples replace each other; physically prune older samples.
+  Same-account/window updates replace that single sample and advance its observation time; physically prune older samples. Inherited values never become samples.
 - Account deletion cascades only personal state. Plan samples deliberately have
   no account foreign key, so they survive an empty pool and process restarts.
 - Ordinary expired-window rollover retains personal capacity and starts a new
@@ -337,10 +343,16 @@ Correct: classify new prewarm requests from the provider's actual
   and sample trimming. Reject snapshots older than the account's latest persisted
   observation even when their window has disappeared. Compare PostgreSQL timestamp
   precision; repeated observations must not rewrite state or create extra samples.
-- Account-wide short windows also constrain monitor remaining USD. Use the
-  tightest real source window, never sum or extrapolate remaining capacity.
-  Missing/expired windows leave that account unestimated, without suppressing
-  other calculable accounts in the group.
+- Select one valid account-wide window: prefer personal capacity; among current
+  qualified personal windows use greatest eligible progress, otherwise the most
+  recent personal learning time. When only references exist, prefer the larger
+  current used percentage (ties: shorter duration, stable key). Each window keeps
+  its own aligned costs; never divide weekly cost by short-window progress.
+  Display `selected_limit * (1 - selected_percent / 100)` and its reset time.
+  A learned 5h window can display even if the week has not learned; at 100% it
+  displays zero. Normal rollover reuses its estimate immediately and starts a
+  new baseline for subsequent learning. Missing companion estimates do not mask
+  it. Groups sum known accounts; only an entirely unestimated group is learning.
   Weekly/monthly capacity DTOs and Token predictions retain their existing format.
 - Learning runs only through `AccountsService::monitor_quota`, called by the
   unattended sampler. List/detail forecast paths never write learning samples.

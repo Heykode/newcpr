@@ -1,7 +1,7 @@
 //! Leased quality jobs. No provider tokens or opaque upstream headers are persisted here.
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use gateway_admin::{
     model::{MutationContext, quality_ops::*},
     ports::{
@@ -190,6 +190,55 @@ async fn action_scope(
     .map(|scope| scope.unwrap_or(serde_json::Value::Null))
 }
 
+fn exception_next(config: &QualityRuleConfig, normal_next: DateTime<Utc>) -> DateTime<Utc> {
+    config
+        .exception_interval_seconds
+        .and_then(|seconds| Utc::now().checked_add_signed(Duration::seconds(i64::from(seconds))))
+        .unwrap_or(normal_next)
+}
+
+async fn schedule_next(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: &str,
+    quality_status: Option<&str>,
+    normal_next: DateTime<Utc>,
+    exception_next: DateTime<Utc>,
+) -> AdminStoreResult<DateTime<Utc>> {
+    // Legacy rules keep their schedule without adding a quota read or new schema dependency.
+    if exception_next == normal_next {
+        return Ok(normal_next);
+    }
+    if quality_status.is_some_and(|status| status != "correct") {
+        return Ok(exception_next);
+    }
+    let quota_exhausted: bool = sqlx::query_scalar(
+        "select exists(
+            select 1 from provider_accounts a
+            where a.id=$1 and a.quota_access_state='exhausted'
+              and (a.quota_exhaustion_deadline is null or a.quota_exhaustion_deadline>now())
+              and not exists(
+                select 1 from codex_quota_overdraft_states overdraft
+                join runtime_settings settings on settings.id=1
+                  and settings.codex_quota_overdraft_enabled
+                  and settings.config_revision=overdraft.config_revision
+                where overdraft.account_id=a.id
+                  and overdraft.credential_revision=a.credential_revision
+                  and overdraft.status='passed'
+                  and overdraft.account_subject=a.upstream_account_id
+              )
+        )",
+    )
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(unavailable)?;
+    if quota_exhausted {
+        Ok(exception_next)
+    } else {
+        Ok(normal_next)
+    }
+}
+
 impl PgQualityOpsStore {
     async fn save_checked(
         &self,
@@ -261,6 +310,42 @@ impl PgQualityOpsStore {
                 return Err(conflict());
             }
         }
+        let previous_status = if let (Some(_), Some(id), Some(revision)) =
+            (config.exception_interval_seconds, id, revision)
+        {
+            if let Some(row) = sqlx::query(
+                "select last_status,coalesce(config->>'detectionMode','answer') as detection_mode
+                 from quality_rules where id=$1 and revision=$2 and account_id=$3",
+            )
+            .bind(id)
+            .bind(revision)
+            .bind(&config.account_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(unavailable)?
+            {
+                let status: Option<String> = row.try_get("last_status").map_err(unavailable)?;
+                let old_mode: String = row.try_get("detection_mode").map_err(unavailable)?;
+                let new_mode = match config.detection_mode {
+                    QualityDetectionMode::Answer => "answer",
+                    QualityDetectionMode::StateProbe => "state_probe",
+                };
+                if old_mode == new_mode { status } else { None }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let exception_next = exception_next(&config, next);
+        let selected_next = schedule_next(
+            &mut tx,
+            &config.account_id,
+            previous_status.as_deref(),
+            next,
+            exception_next,
+        )
+        .await?;
         let row = if let Some(id) = id {
             let row = sqlx::query(
                 "update quality_rules set config=$3,enabled=$4,
@@ -281,7 +366,7 @@ impl PgQualityOpsStore {
                     coalesce($3->>'detectionMode','answer') then null else last_run_at end,
                  revision=revision+1,pending=false,lease_token=null,lease_until=null,updated_at=now()
                  where id=$1 and revision=$2 and account_id=$6 returning *")
-                .bind(id).bind(revision).bind(value).bind(config.enabled).bind(next)
+                .bind(id).bind(revision).bind(value).bind(config.enabled).bind(selected_next)
                 .bind(&config.account_id).bind(&source).fetch_optional(&mut *tx).await.map_err(unavailable)?
                 .ok_or_else(conflict)?;
             sqlx::query(
@@ -303,7 +388,7 @@ impl PgQualityOpsStore {
             .bind(&config.account_id)
             .bind(value)
             .bind(config.enabled)
-            .bind(next)
+            .bind(selected_next)
             .bind(&source)
             .fetch_optional(&mut *tx)
             .await
@@ -745,6 +830,20 @@ impl QualityOpsStore for PgQualityOpsStore {
             let status = if valid { status } else { "unknown" };
             let confirmed = overload_streak::advance(&mut tx, claim, status).await?;
             let status = if confirmed { "incorrect" } else { status };
+            // Only current, conclusive evidence changes the overview's quality count.
+            // Unknown/errors and account/rule edits cannot imply recovery.
+            if matches!(status, "correct" | "incorrect") {
+                sqlx::query(
+                    "update provider_accounts set quality_last_definitive_status=$2
+                     where id=$1 and provider_kind='openai' and authentication_kind='oauth'
+                       and quality_last_definitive_status is distinct from $2",
+                )
+                .bind(&claim.rule.config.account_id)
+                .bind(status)
+                .execute(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+            }
             let action = if !valid {
                 sqlx::query(
                     "update quality_rules set recovery=recovery-'excel_streak' where id=$1",
@@ -759,13 +858,24 @@ impl QualityOpsStore for PgQualityOpsStore {
             } else {
                 policy::apply(&mut tx, claim, status).await?
             };
-            sqlx::query("update quality_rules set last_action=$2,last_status=$3 where id=$1")
-                .bind(&claim.rule.id)
-                .bind(action)
-                .bind(status)
-                .execute(&mut *tx)
-                .await
-                .map_err(unavailable)?;
+            let selected_next = schedule_next(
+                &mut tx,
+                &claim.rule.config.account_id,
+                Some(status),
+                next,
+                exception_next(&claim.rule.config, next),
+            )
+            .await?;
+            sqlx::query(
+                "update quality_rules set last_action=$2,last_status=$3,next_run_at=$4 where id=$1",
+            )
+            .bind(&claim.rule.id)
+            .bind(action)
+            .bind(status)
+            .bind(selected_next)
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
             sqlx::query(
                 "update quality_runs set status=$2,finished_at=now(),correct=$3,incorrect=$4,
                 unknown=$5,request_errors=$6,answers=$7,action=$8 where id=$1 and status='running'",

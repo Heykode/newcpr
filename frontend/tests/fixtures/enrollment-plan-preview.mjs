@@ -183,5 +183,21 @@ export function enrollmentExample(library, accounts, groups, templates, settings
       }
     })
   }
-  return { advance, command, editAccount, proxies, quality, importSamples, planSamples }
+  function batchPlans(body) {
+    return Object.entries(body.revisions).map(([id, revision]) => {
+      const row = library.find(item => item.id === id)
+      try {
+        if (!row || row.poolAccountIds.length || ['queued', 'running', 'pushing', 'uncertain'].includes(row.status))
+          throw new Error('账号已入池或正在处理，请稍后核对')
+        const saved = body.keepExistingSettings ? row.enrollmentPlan : null
+        const newAccount = saved ? { settings: saved.settings, outboundProxyId: saved.exit.outboundProxyId, qualityTemplate: saved.qualityTemplate } : body.newAccount
+        command({ id, revision, mode: body.mode, when: body.when, newAccount, template: saved?.template ?? body.template, quotaRule: body.quotaRule })
+        return { id, success: true, message: '完成' }
+      }
+      catch (error) {
+        return { id, success: false, message: error.message }
+      }
+    })
+  }
+  return { advance, command, editAccount, proxies, quality, importSamples, planSamples, batchPlans }
 }

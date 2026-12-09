@@ -18,6 +18,7 @@ import { failureActionOptions, failureThreshold } from './failure-actions'
 import { qualityEffortOptions } from './model-choices'
 import QualityCatalogPicker from './QualityCatalogPicker.vue'
 import QualityDrawer from './QualityDrawer.vue'
+import QualityExceptionSchedule from './QualityExceptionSchedule.vue'
 import QualityModelPicker from './QualityModelPicker.vue'
 import QualityRecoveryAction from './QualityRecoveryAction.vue'
 import QualitySchedule from './QualitySchedule.vue'
@@ -45,6 +46,7 @@ const open = defineModel<boolean>({ default: false })
 const labels: Record<QualityEditableField, string> = {
   enabled: '启用定时检测',
   intervalSeconds: '检测频率',
+  exceptionIntervalSeconds: '异常后的检测频率',
   detectionMode: '检测模式',
   model: '检测模型',
   reasoningEffort: '推理强度（仅题目检测）',
@@ -172,6 +174,7 @@ onBeforeUnmount(() => {
           <BaseSwitch v-if="field === 'enabled'" v-model="draft[field]" :label="labels[field]" show-label />
           <QualityRecoveryAction v-else-if="field === 'recoveryAction'" v-model="draft" :disabled="saving" />
           <QualitySchedule v-else-if="field === 'intervalSeconds'" v-model="draft.intervalSeconds" />
+          <QualityExceptionSchedule v-else-if="field === 'exceptionIntervalSeconds'" v-model="draft.exceptionIntervalSeconds" />
           <BaseNumberInput v-else-if="field === 'repetitions' || field === 'excelFailureThreshold'" :model-value="draft[field] ?? 1" :label="labels[field]" :min="1" :max="field === 'repetitions' ? 8 : 100" @update:model-value="draft[field] = $event" />
           <QualityCatalogPicker v-else-if="field === 'judgeGroupId'" v-model="draft.judgeGroupId" label="判题分组" :load-page="groupPage" />
           <QualityCatalogPicker v-else-if="field === 'failureGroupIds'" v-model:selected-values="draft.failureGroupIds" label="处置分组" multiple :load-page="actionGroupPage" />

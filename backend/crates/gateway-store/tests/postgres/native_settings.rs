@@ -419,7 +419,18 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
     );
     assert_eq!(settings_after, settings_before);
     let accounts_after: Value = sqlx::query_scalar("select jsonb_agg(to_jsonb(a)-'quota_exhaustion_deadline' order by id) from provider_accounts a").fetch_one(&db.pool).await.unwrap();
-    assert_eq!(accounts_after, accounts_before);
+    let mut expected_accounts = accounts_before;
+    for account in expected_accounts.as_array_mut().unwrap() {
+        // No quality history exists in this fixture, so 0115 adds an unknown result.
+        assert!(
+            account
+                .as_object_mut()
+                .unwrap()
+                .insert("quality_last_definitive_status".into(), Value::Null)
+                .is_none()
+        );
+    }
+    assert_eq!(accounts_after, expected_accounts);
     let deadlines: Vec<(String,bool)> = sqlx::query_as("select id,case when provider_kind='antigravity' then quota_exhaustion_deadline=quota_access_observed_at+interval '5 minutes' else quota_exhaustion_deadline is null end from provider_accounts order by id").fetch_all(&db.pool).await.unwrap();
     assert_eq!(
         deadlines,

@@ -26,6 +26,7 @@ export function useAccountsQuery() {
   const accountSummary = shallowRef({
     total: 0,
     normal: 0,
+    codexQualityNormal: 0,
     quotaPaused: 0,
     quotaExhausted: 0,
     rateLimited: 0,
@@ -188,7 +189,7 @@ export function useAccountsQuery() {
     if (refreshing.value)
       return
     await query.execute({ silent: true })
-  }, 30_000)
+  }, 10_000)
 
   return {
     page: query.page,

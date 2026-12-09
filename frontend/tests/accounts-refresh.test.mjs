@@ -115,7 +115,7 @@ function createHarness(t) {
   function timer() {
     assert.equal(timers.size, 1, 'the automatic refresh timer must actually start')
     const active = [...timers.values()][0]
-    assert.equal(active.delay, 30_000)
+    assert.equal(active.delay, 10_000)
     return active
   }
   const initialTimer = timer()
@@ -204,6 +204,25 @@ function assertResult(query, result) {
   })
 }
 
+test('the existing 10-second refresh updates the global Codex quality count with the rows', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse({ total: 20 })
+  initial.summary.codexQualityNormal = 17
+  await mountLoaded(h, initial)
+  assert.equal(h.query.accountSummary.value.codexQualityNormal, 17)
+  const refresh = h.tick()
+  const recovered = accountResponse({ version: 2, total: 20 })
+  recovered.summary.codexQualityNormal = 18
+  await h.settle(recovered)
+  await refresh
+  assertResult(h.query, recovered)
+  assert.equal(h.query.accountSummary.value.codexQualityNormal, 18)
+  const failed = h.tick()
+  h.requests.at(-1).reject(new Error('temporary read failure'))
+  await failed
+  assertResult(h.query, recovered)
+})
+
 test('initial and ordinary list loads block manual and automatic refresh until settled', async (t) => {
   const h = createHarness(t)
   const { query, requests } = h
@@ -256,7 +275,7 @@ test('retired State collection never accelerates the existing list timer', async
     assert.equal(h.timers.size, 1)
     return [...h.timers.values()][0].delay
   }
-  assert.equal(delay(), 30_000)
+  assert.equal(delay(), 10_000)
   const activeTimer = [...h.timers.values()][0]
   const refresh = activeTimer.callback()
   assert.equal(h.requests.length, 2)
@@ -266,7 +285,7 @@ test('retired State collection never accelerates the existing list timer', async
   updated.items[0].turnState.models[0].refreshStatus = 'ready'
   await h.settle(updated)
   await refresh
-  assert.equal(delay(), 30_000)
+  assert.equal(delay(), 10_000)
   for (const changes of [
     { enabled: false },
     { status: 'error' },
@@ -276,7 +295,7 @@ test('retired State collection never accelerates the existing list timer', async
     const request = h.query.refreshAccounts()
     await h.settle({ ...result, items: [{ ...result.items[0], ...changes }] })
     await request
-    assert.equal(delay(), 30_000)
+    assert.equal(delay(), 10_000)
   }
 })
 
@@ -918,7 +937,7 @@ for (const enabled of [false, true]) {
     })
     writes[0].resolve({})
     await flushRequests()
-    assert.equal(h.requests.length, count + 1, 'no 30-second timer tick is needed')
+    assert.equal(h.requests.length, count + 1, 'no 10-second timer tick is needed')
     assert.equal(h.requests.at(-1).params.status, row.status)
     assert.ok(selectedIds.value.has(row.id), 'retain selection until authoritative reread')
     const result = { ...accountResponse({ total: 0 }), items: [] }

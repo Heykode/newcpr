@@ -72,6 +72,18 @@ struct ImportedPlansRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BatchPlansRequest {
+    revisions: std::collections::BTreeMap<String, u64>,
+    mode: gateway_admin::model::relogin::EnrollmentPlanMode,
+    when: Option<chrono::DateTime<chrono::Utc>>,
+    new_account: Option<NewAccountForm>,
+    template: Option<ReloginTemplateSelection>,
+    quota_rule: Option<gateway_admin::model::relogin::EnrollmentQuotaRule>,
+    keep_existing_settings: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExportRequest {
     ids: Vec<String>,
     format: gateway_admin::model::relogin::ReloginExportFormat,
@@ -168,6 +180,10 @@ where
         .route("/api/admin/relogin/totp", post(totp::<S>))
         .route("/api/admin/relogin/import", post(import::<S>))
         .route("/api/admin/relogin/import/plans", post(import_plans::<S>))
+        .route(
+            "/api/admin/relogin/enrollment-plan/batch",
+            post(batch_plans::<S>),
+        )
         .route("/api/admin/relogin/enroll", post(enroll::<S>))
         .route(
             "/api/admin/relogin/enrollment-plan",
@@ -304,6 +320,50 @@ impl NewAccountForm {
         .map(|value| value.with_quality_template(self.quality_template))
         .map_err(map_admin_service_error)
     }
+}
+
+async fn batch_plans<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<BatchPlansRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    super::accounts::validate_platform_icons(
+        &state,
+        request
+            .new_account
+            .as_ref()
+            .and_then(|form| form.settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
+    let context = auth.context().mutation_context();
+    let results = state
+        .admin_services()
+        .relogin()
+        .arrange_batch(
+            gateway_admin::model::relogin::BatchEnrollmentPlanCommand {
+                revisions: request.revisions,
+                mode: request.mode,
+                when: request.when,
+                enrollment: request
+                    .new_account
+                    .map(|form| form.enrollment(&context))
+                    .transpose()?,
+                template: request.template,
+                quota_rule: request.quota_rule,
+                keep_existing_settings: request.keep_existing_settings,
+            },
+            &context,
+        )
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(results),
+    ))
 }
 
 async fn import_plans<S>(

@@ -125,16 +125,19 @@ test('automatic stop is off without losing manual intent; recovery and manual pa
   }
 })
 
-test('overview uses authoritative exclusive counts without error or quota cards', async () => {
+test('overview uses the global Codex quality count independently of scheduling availability', async () => {
   const overview = loadSource(new URL('../src/views/accounts/components/AccountOverviewCards.vue', import.meta.url)).default
-  const html = await renderToString(createSSRApp(overview, {
-    summary: { total: 5, normal: 1, quotaExhausted: 1, rateLimited: 1, disabled: 1, error: 1 },
-    groups: [],
-    groupsLoading: false,
-  }))
-  assert.match(html, /总账号\s*<\/p>[\s\S]*?<strong[^>]*>5<\/strong>/)
-  assert.match(html, /正常 <strong[^>]*>1<\/strong>/)
-  assert.doesNotMatch(html, /错误账号|额度受限|可参与调度|已停用 \/ 错误|待处理/)
+  for (const codexQualityNormal of [0, 4]) {
+    const html = await renderToString(createSSRApp(overview, {
+      summary: { total: 5, normal: 1, codexQualityNormal, quotaPaused: 2, quotaExhausted: 1, rateLimited: 1, disabled: 1, error: 1 },
+      groups: [],
+      groupsLoading: false,
+    }))
+    assert.match(html, /总账号\s*<\/p>[\s\S]*?<strong[^>]*>5<\/strong>/)
+    assert.match(html, new RegExp(`Codex 正常 <strong[^>]*>${codexQualityNormal}</strong>`))
+    assert.match(html, /额度暂停 2/)
+    assert.doesNotMatch(html, /正常 <strong[^>]*>1<\/strong>|错误账号|额度受限|可参与调度|已停用 \/ 错误|待处理/)
+  }
 })
 const future = new Date(now + 75 * 60_000).toISOString()
 const past = new Date(now - 60_000).toISOString()
