@@ -17,7 +17,7 @@ fn intent() -> ReloginEnrollment {
 const MATERIAL: &str = "test@example.invalid----test-only-password----JBSWY3DPEHPK3PXP";
 
 #[tokio::test]
-async fn bulk_enrollment_does_not_copy_one_custom_name_to_all_accounts() {
+async fn bulk_enrollment_preserves_the_explicit_custom_name_for_every_account() {
     let h = Harness::new(vec![]).await;
     let text =
         format!("{MATERIAL}\nother@example.invalid----test-only-password----JBSWY3DPEHPK3PXP");
@@ -31,7 +31,11 @@ async fn bulk_enrollment_does_not_copy_one_custom_name_to_all_accounts() {
     for id in ids {
         let row = h.row(&id).await;
         let enrollment = row.enrollment.unwrap();
-        assert!(enrollment.custom_name.is_none());
+        assert_eq!(enrollment.custom_name, intent().custom_name);
+        assert_eq!(
+            enrollment.settings().unwrap().custom_name,
+            intent().custom_name
+        );
         assert_eq!(enrollment.config, intent().config);
         assert_eq!(enrollment.purchase_cost, intent().purchase_cost);
     }

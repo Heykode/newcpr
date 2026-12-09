@@ -404,6 +404,9 @@ preserves acquisition mode and targets; push is a separate confirmation.
   rule. Additive migration `0080_account_name_bytes.sql` aligns the database bound.
 - Single/batch updates preserve omitted names and clear explicit null/blank names.
   Import omission/blank preserves an existing name and leaves a new row unnamed.
+  Explicit nonblank import names apply to every imported account, including multi-account
+  provider documents and 2FA enrollments. Do not discard a name based on batch size.
+  Import auditing includes `custom_name` whenever the explicit name is applied.
   Name changes belong to the existing settings/audit transaction; audit field names
   only. Failed group/proxy/audit validation rolls back the name too.
 - Templates never contain names. Template application explicitly omits custom_name.

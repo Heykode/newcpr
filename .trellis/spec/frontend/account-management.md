@@ -312,6 +312,9 @@ Never infer principal identity from email or erase usage while editing a price.
 - Single editing records the opened custom-name baseline and sends a name only
   when changed. Editing other settings must not replay a stale name from a refreshed
   account list. Explicit null/blank clears; imports omit blank names.
+- Explicit import names are shared batch settings. Preserve them on every split
+  AT/RT/JSON import item and 2FA enrollment; selecting multiple accounts must not
+  silently erase the field. Blank imports still omit the field.
 - Batch editing has eight opt-in fields including State, model access and custom name. Name
   editing follows the same unchecked-by-default/reset rules as all other fields.
   Only normalize and submit a checked name; unchecked invalid drafts are ignored.

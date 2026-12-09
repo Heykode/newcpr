@@ -433,7 +433,7 @@ test('credential imports freeze template revision while submitting the final edi
     assert.equal(item.templateSettingsOverride, true)
     assert.equal(item.settings.weight, 31)
     assert.equal('overwrite' in item, false)
-    assert.equal(item.settings.customName, undefined)
+    assert.equal(item.settings.customName, 'Batch name')
   }
   template.revision = 8
   assert.equal(h.submissions[0].items[0].template.revision, 7)
@@ -692,7 +692,7 @@ for (const mode of ['access_token', 'refresh_token']) {
     assert.deepEqual(body.items, ['synthetic-a', 'synthetic-b', 'synthetic-a'].map(value => ({
       provider: 'openai',
       data: { accounts: [{ [key]: value }] },
-      settings: { enabled: false, concurrencyLimit: 7, weight: 23, groupIds: ['group-a', 'group-b'], requestProxySource: 'account', egressMode: 'unchanged' },
+      settings: { customName: 'Import batch', enabled: false, concurrencyLimit: 7, weight: 23, groupIds: ['group-a', 'group-b'], requestProxySource: 'account', egressMode: 'unchanged' },
       outboundProxyId: 'proxy-a',
     })))
     assert.equal(h.created.length, 1)
@@ -721,11 +721,24 @@ test('JSON documents retain metadata and provider filtering while splitting Open
   ]) {
     const h = mountOnboarding(t)
     h.input(provider, 'json', JSON.stringify(input))
+    h.state.createForm.value.customName = '  JSON batch  '
     await h.state.handleCreate()
     assert.equal(h.submissions.length, 1)
     assert.deepEqual(h.submissions[0].items.map(entry => entry.data), documents)
     assert.deepEqual(h.submissions[0].items.map(entry => entry.provider), provider === 'batch' ? ['openai', 'openai', 'xai'] : documents.map(() => provider))
     assert.ok(h.submissions[0].items.every(entry => entry.outboundProxyId === undefined))
+    assert.ok(h.submissions[0].items.every(entry => entry.settings.customName === 'JSON batch'))
+  }
+})
+
+test('blank batch import names are omitted from every account setting', async (t) => {
+  for (const name of ['', '   ']) {
+    const h = mountOnboarding(t)
+    h.input('openai', 'access_token', 'synthetic-a\nsynthetic-b')
+    h.state.createForm.value.customName = name
+    await h.state.handleCreate()
+    assert.equal(h.submissions[0].items.length, 2)
+    assert.ok(h.submissions[0].items.every(entry => !Object.hasOwn(entry.settings, 'customName')))
   }
 })
 

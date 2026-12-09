@@ -136,7 +136,7 @@ export function useAccountOnboarding(options: {
           data: entry.document,
           ...(createForm.value.importTemplate ? { template: accountImportTemplate(createForm.value, entry.provider), templateSettingsOverride: true } : {}),
           ...(createForm.value.qualityTemplate ? { qualityTemplate: accountImportQualityTemplate(createForm.value) } : {}),
-          settings: accountImportSettings(entries.length === 1 ? createForm.value : { ...createForm.value, customName: '' }, entry.provider),
+          settings: accountImportSettings(createForm.value, entry.provider),
           outboundProxyId: accountCreateEgress(createForm.value, entry.provider === 'openai').outboundProxyId || undefined,
         }))
         const encoded = JSON.stringify(items, (_key, value: unknown) => isRecord(value)
