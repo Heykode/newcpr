@@ -13,6 +13,7 @@ mod live_edges;
 mod overload;
 mod policy;
 mod retire_excel;
+mod rule_template_sync;
 mod rule_templates;
 mod summary;
 mod templates;

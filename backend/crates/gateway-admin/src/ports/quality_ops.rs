@@ -38,6 +38,7 @@ pub trait QualityOpsStore: Send + Sync {
     async fn mark_group_synced(&self, id: &str, revision: i64) -> AdminStoreResult<()>;
     async fn templates(&self) -> AdminStoreResult<Vec<QualityRuleTemplate>>;
     async fn template(&self, id: &str) -> AdminStoreResult<Option<QualityRuleTemplate>>;
+    async fn sync_rule_templates(&self, context: &MutationContext) -> AdminStoreResult<()>;
     async fn save_template(
         &self,
         id: Option<&str>,

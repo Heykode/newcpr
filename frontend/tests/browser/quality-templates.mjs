@@ -36,6 +36,7 @@ async function main() {
     let templates = []
     let rules = []
     let applications = 0
+    let ruleReads = 0
     let failCatalog = false
     let failMonitoring = false
     let delayMonitoring = false
@@ -62,14 +63,19 @@ async function main() {
         assert.equal('accountId' in body.config, false)
         const saved = { ...body, id: body.id ?? 'monitor-template', revision: (body.revision ?? 0) + 1 }
         templates = [...templates.filter(template => template.id !== saved.id), saved]
+        rules = rules.map(rule => rule.sourceTemplate?.id === saved.id
+          ? { ...rule, revision: rule.revision + 1, config: { ...saved.config, accountId: rule.config.accountId, enabled: rule.config.enabled }, sourceTemplate: { id: saved.id, revision: saved.revision, name: saved.name } }
+          : rule)
         return fulfill(route, saved)
       }
       if (path === 'templates/delete') {
         templates = templates.filter(template => template.id !== body.id)
         return fulfill(route, null)
       }
-      if (path === 'rules')
+      if (path === 'rules') {
+        ruleReads++
         return fulfill(route, rules)
+      }
       if (path === 'runs')
         return fulfill(route, [])
       if (path === 'monitoring') {
@@ -216,6 +222,18 @@ async function main() {
     await row(0).getByRole('link', { name: /^已排队/ }).waitFor()
     await bounds('accounts')
     await page.goto(`http://127.0.0.1:${port}/quality-ops?tab=templates`)
+    await page.getByRole('button', { name: '编辑模板：质量监测模板', exact: true }).click()
+    const syncEditor = page.getByRole('dialog', { name: '编辑规则模板', exact: true })
+    await syncEditor.getByRole('spinbutton', { name: '异常后的检测频率', exact: true }).fill('600')
+    const readsBeforeSave = ruleReads
+    const refreshedRules = page.waitForResponse(response => response.url().includes('/quality-ops/rules'))
+    await syncEditor.getByRole('button', { name: '保存', exact: true }).click()
+    await syncEditor.waitFor({ state: 'hidden' })
+    await refreshedRules
+    assert.ok(ruleReads > readsBeforeSave, 'saving the template reloads linked rules')
+    assert.ok(rules.every(rule => rule.config.exceptionIntervalSeconds === 600))
+    assert.ok(rules.every(rule => rule.sourceTemplate.revision === templates[0].revision))
+    assert.equal(rules.find(rule => rule.config.accountId === accounts[1].id).config.enabled, false)
     await page.getByRole('button', { name: '删除模板：质量监测模板', exact: true }).click()
     const deletion = page.getByRole('alertdialog', { name: '删除规则模板', exact: true })
     await deletion.getByRole('button', { name: '确认', exact: true }).click()

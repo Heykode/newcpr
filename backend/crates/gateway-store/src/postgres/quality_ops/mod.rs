@@ -239,6 +239,37 @@ async fn schedule_next(
     }
 }
 
+async fn validate_account_config(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    config: &QualityRuleConfig,
+) -> AdminStoreResult<()> {
+    if config.detection_mode == QualityDetectionMode::StateProbe {
+        let valid: bool = sqlx::query_scalar(
+            "select exists(select 1 from provider_accounts a where id=$1
+                 and provider_kind='openai' and authentication_kind='oauth')",
+        )
+        .bind(&config.account_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+        if !valid {
+            return Err(conflict());
+        }
+    }
+    if config.failure_action == QualityFailureAction::RemoveGroups {
+        let count: i64 =
+            sqlx::query_scalar("select count(*) from account_groups where id=any($1::text[])")
+                .bind(&config.failure_group_ids)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(unavailable)?;
+        if usize::try_from(count).ok() != Some(config.failure_group_ids.len()) {
+            return Err(conflict());
+        }
+    }
+    Ok(())
+}
+
 impl PgQualityOpsStore {
     async fn save_checked(
         &self,
@@ -285,31 +316,8 @@ impl PgQualityOpsStore {
             None
         };
         template_action::resolve_config(&mut tx, &mut config).await?;
-        if config.detection_mode == QualityDetectionMode::StateProbe {
-            let valid: bool = sqlx::query_scalar(
-                "select exists(select 1 from provider_accounts a where id=$1
-                 and provider_kind='openai' and authentication_kind='oauth')",
-            )
-            .bind(&config.account_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(unavailable)?;
-            if !valid {
-                return Err(conflict());
-            }
-        }
+        validate_account_config(&mut tx, &config).await?;
         let value = serde_json::to_value(&config).map_err(unavailable)?;
-        if config.failure_action == QualityFailureAction::RemoveGroups {
-            let count: i64 =
-                sqlx::query_scalar("select count(*) from account_groups where id=any($1::text[])")
-                    .bind(&config.failure_group_ids)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(unavailable)?;
-            if usize::try_from(count).ok() != Some(config.failure_group_ids.len()) {
-                return Err(conflict());
-            }
-        }
         let previous_status = if let (Some(_), Some(id), Some(revision)) =
             (config.exception_interval_seconds, id, revision)
         {
@@ -350,7 +358,7 @@ impl PgQualityOpsStore {
             let row = sqlx::query(
                 "update quality_rules set config=$3,enabled=$4,
                  next_run_at=case when $4 and not enabled then now() else $5 end,
-                 source_template=coalesce($7,source_template),
+                 source_template=case when $8 then null else coalesce($7,source_template) end,
                  recovery=case when config->>'model' is distinct from $3->>'model'
                     or config->>'detectionMode' is distinct from $3->>'detectionMode'
                     or config->>'failureAction' is distinct from $3->>'failureAction'
@@ -367,7 +375,7 @@ impl PgQualityOpsStore {
                  revision=revision+1,pending=false,lease_token=null,lease_until=null,updated_at=now()
                  where id=$1 and revision=$2 and account_id=$6 returning *")
                 .bind(id).bind(revision).bind(value).bind(config.enabled).bind(selected_next)
-                .bind(&config.account_id).bind(&source).fetch_optional(&mut *tx).await.map_err(unavailable)?
+                .bind(&config.account_id).bind(&source).bind(group.is_some()).fetch_optional(&mut *tx).await.map_err(unavailable)?
                 .ok_or_else(conflict)?;
             sqlx::query(
                 "update quality_runs set status='cancelled',finished_at=now()
@@ -396,6 +404,15 @@ impl PgQualityOpsStore {
             .ok_or_else(conflict)?
         };
         let result = rule(&row)?;
+        if source.is_some() {
+            // Explicit template selection transfers ownership from a dynamic group.
+            // Keep its exclusion row so group reconciliation cannot reclaim the rule.
+            sqlx::query("update quality_group_members set rule_id=null where rule_id=$1")
+                .bind(&result.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+        }
         if let Some((group_id, revision)) = group {
             sqlx::query("insert into quality_group_members(group_rule_id,account_id,rule_id,applied_revision)
                 values($1,$2,$3,$4) on conflict(group_rule_id,account_id)
@@ -411,6 +428,9 @@ impl PgQualityOpsStore {
 
 #[async_trait]
 impl QualityOpsStore for PgQualityOpsStore {
+    async fn sync_rule_templates(&self, context: &MutationContext) -> AdminStoreResult<()> {
+        self.reconcile_rule_templates(context).await
+    }
     async fn group_rules(&self) -> AdminStoreResult<Vec<QualityGroupRule>> {
         let mut groups = self.list_group_rules().await?;
         template_action::refresh_views(
@@ -719,8 +739,12 @@ impl QualityOpsStore for PgQualityOpsStore {
             return Ok(None);
         }
         let row = sqlx::query(
-            "select * from quality_rules where (pending or (enabled and next_run_at<=now()))
+            "select * from quality_rules q where (pending or (enabled and next_run_at<=now()))
              and (lease_until is null or lease_until<now())
+             and not exists(select 1 from quality_rule_templates t
+               where t.id=q.source_template->>'id'
+                 and q.source_template->'revision' is distinct from to_jsonb(t.revision)
+                 and not exists(select 1 from quality_group_members m where m.rule_id=q.id))
              order by pending desc,next_run_at,id limit 1 for update skip locked",
         )
         .fetch_optional(&mut *tx)

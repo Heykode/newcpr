@@ -219,12 +219,24 @@ async fn rule_template_application_preserves_accounts_and_history_and_survives_c
             .unwrap()
             .iter()
             .all(|rule| rule.config.enabled),
-        "catalog edits must not change live rules"
+        "template edits preserve each account's monitoring activation"
+    );
+    let synced = store
+        .rules()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|rule| rule.id == original.id)
+        .unwrap();
+    assert_eq!(synced.config.prompt, "new question");
+    assert_eq!(
+        synced.source_template.as_ref().unwrap().revision,
+        updated.revision
     );
     let replaced = store
         .apply_template(
             &updated,
-            &target("acct_quality_a", Some(&original)),
+            &target("acct_quality_a", Some(&synced)),
             next,
             &context(),
         )

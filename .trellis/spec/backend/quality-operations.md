@@ -213,8 +213,9 @@ never remove them because of their historical names.
   result. Lock configuration first, recheck template revision and rule CAS, and use
   the database's config/name instead of caller-supplied snapshots.
 - Keep one rule per account. Replacement preserves rule id/history and cancels old
-  leases through the existing save transaction. Template edits/deletion do not alter
-  applied rules; sourceTemplate is provenance, not a live link.
+  leases through the existing save transaction. `sourceTemplate.id` is a live rule-template
+  link: saving a template atomically synchronizes its linked account rules. Template
+  deletion retains their last configuration, source snapshot and history.
 - Account list responses include nullable qualityMonitoring with ruleId/revision,
   enabled/running/pending, nextRunAt, lastStatus/lastRunAt/lastAction and sourceTemplate.
   Read once for the current page; no per-account browser polling or model-path query.
@@ -223,6 +224,29 @@ never remove them because of their historical names.
   unscheduled. This is owned by `PgQualityOpsStore::save_checked`, covering direct,
   template and group paths. Do not issue upstream requests from the save handler.
   Provider compatibility, account settings, quality ownership and probes are unchanged.
+
+- Synchronization copies detection content, normal/exception cadence, thresholds and
+  failure/recovery actions. Preserve each account's monitoring enabled/paused state;
+  the template's enabled value is the default for explicit application only. Ordinary
+  account scheduling, credentials, quota state and account-template save behavior do
+  not change. Action-time account-template resolution remains ID-based.
+- Keep standalone rule edits linked: they take effect now; the next rule-template
+  revision replaces their configuration. Explicit selection of a different template
+  replaces the link. Selecting a template on a group-owned rule transfers ownership
+  and leaves a group exclusion, preventing two synchronizers from fighting.
+- Save under the configuration lock and validate all linked targets before commit.
+  Fail the whole template save on an incompatible target. Cancel old leases/runs and
+  advance rule revision on effective config changes. Preserve pending/manual work;
+  restart an invalidated running check with the new config. History is immutable.
+- Cadence-only updates preserve completed failure counts and remediation ownership,
+  clear incomplete overload confirmation, and recompute next time using the existing
+  quality/quota cadence selector. Detection/action edits reset temporary evidence.
+  When effective configuration is unchanged (for example, a rename), refresh only
+  source metadata without rescheduling/cancelling probes.
+- The existing 60-second maintenance loop catches up older applied source revisions
+  on startup and retries failed templates independently. Claims cannot use a stale
+  surviving template; deleted templates and group-owned rules retain their behavior.
+  Up-to-date maintenance is read-only, with no per-model-request query or schema change.
 
 ### 4. Validation & Error Matrix
 - Empty/bound/invalid template -> reject. Name: 1–128 non-control characters.
@@ -235,13 +259,16 @@ never remove them because of their historical names.
 ### 5. Good/Base/Bad Cases
 - Good: apply a six-hour template to several accounts and preserve their exits.
 - Base: legacy rules with SQL NULL source_template remain readable and editable.
-- Bad: deleting a catalog entry cascades through active rules, or editing a template
-  silently changes active rules and historical question snapshots.
+- Bad: deleting a catalog entry cascades through active rules, updating historical
+  question snapshots, or applying ordinary account templates merely because they were saved.
 
 ### 6. Tests Required
 - `tests/postgres/quality_ops/rule_templates.rs`: CRUD/CAS, forged snapshots,
   replacement/history, cancellation, Excel guards, account list/detail projection,
   source deletion and unchanged account settings against isolated PostgreSQL.
+- `tests/postgres/quality_ops/rule_template_sync.rs`: live propagation, interval-only
+  evidence retention, quota cadence, stale claims, atomic rejection, legacy catch-up,
+  group ownership transfer and ordinary account-template save isolation.
 - Include the table in the exact schema snapshot; run migration/reopen validation.
 - Admin validation and API auth/no-store tests cover the new contracts.
 
@@ -515,7 +542,7 @@ The regression asserts the reason, verdict, diagnostic and absence of retry inte
 
 - `failureTemplate` 和新 `recoveryTemplate` 保持 `{id,revision,config}` 传输格式；实际关联依据 ID。
   保存、执行均读取账号模板目录最新配置，客户端快照不具权威性；执行历史记录本次实际采用的模板。
-  列表批量读取最新引用；历史运行不能被今天的目录改写。监测规则模板的 sourceTemplate 仍只是来源，非动态配置关联。
+  列表批量读取最新引用；历史运行不能被今天的目录改写。监测规则模板的 sourceTemplate.id 为动态规则关联；参见 Monitoring Rule Templates。
   分组应用/纯暂停的配置校验只按账号模板 ID 比较引用，其余规则字段、分组过滤器及 revision 仍完整校验；
   不得把展示时刷新的模板快照误判成规则修改。处置模板版本变化或监测开关不得清除仍有效的旧恢复基线。
 - `recoveryAction` 为 `none` / `apply_account_template`。新配置明确选择；缺失时兼容旧 autoRestore，

@@ -481,6 +481,7 @@ async function save() {
         editorOpen.value = false
         activeTab.value = 'templates'
         await loadTemplates()
+        await load()
       }
       return
     }

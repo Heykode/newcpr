@@ -30,6 +30,7 @@ pub use use_case::group_monitor::GroupMonitorService;
 pub use use_case::import_tasks::ImportTasksService;
 pub use use_case::native_credentials::NativeCredentialService;
 pub use use_case::notifications::NotificationsService;
+pub use use_case::quality_ops::next_run as next_quality_run;
 pub use use_case::relogin::{ReloginBatchResult, ReloginList, ReloginService, ReloginView};
 pub use use_case::request_capture::RequestCaptureService;
 pub use use_case::user_agent::OutboundUserAgentService;

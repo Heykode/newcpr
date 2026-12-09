@@ -89,6 +89,13 @@ impl DaemonTask for QualityWorker {
                     tokio::select! {
                         biased;
                         () = cancellation.cancelled() => break,
+                        result = self.service.sync_rule_templates() => {
+                            if result.is_err() { tracing::warn!("quality template sync failed; pending updates will be retried"); }
+                        }
+                    }
+                    tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => break,
                         result = self.service.sync_groups() => {
                             if result.is_ok() { context.succeeded(); }
                             if result.is_err() { tracing::warn!("quality group sync failed"); }

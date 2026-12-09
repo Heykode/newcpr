@@ -29,7 +29,7 @@ function flushRequests() {
   return new Promise(resolve => setImmediate(resolve))
 }
 
-function accountResponse({ version = 1, page = 1, pageSize = 20, total = 1 } = {}) {
+function accountResponse({ version = 1, page = 1, pageSize = 100, total = 1 } = {}) {
   return {
     items: [{
       id: 'acct_test',
@@ -230,6 +230,7 @@ test('initial and ordinary list loads block manual and automatic refresh until s
   assert.equal(requests.length, 1)
   assert.equal(requests[0].params.sortBy, 'addedAt')
   assert.equal(requests[0].params.sortDirection, 'desc', 'the default lists new accounts first')
+  assert.equal(requests[0].params.pageSize, 100, 'the account list initially requests 100 rows')
   assert.equal(query.refreshing.value, true)
   assert.equal(query.loading.value, true)
 
