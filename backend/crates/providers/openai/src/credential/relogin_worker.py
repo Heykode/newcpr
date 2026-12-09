@@ -624,6 +624,7 @@ class Login:
             "scope": "openid email profile offline_access", "state": state,
             "code_challenge": challenge, "code_challenge_method": "S256",
             "id_token_add_organizations": "true", "codex_cli_simplified_flow": "true",
+            "login_hint": self.request["email"],
         })
         return self.flow(authorize, oauth=True, state=state), verifier
 
