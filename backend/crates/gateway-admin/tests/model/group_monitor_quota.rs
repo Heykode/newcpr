@@ -167,22 +167,22 @@ fn monitor_selects_one_matching_window_without_requiring_all_windows_to_learn() 
 #[test]
 fn monitor_prefers_personal_progress_and_preserves_learned_short_capacity_after_reset() {
     let mut source = quota(vec![window("week", 7), window("short", 1)]);
-    source.windows[0].used_percent = Some(80.0);
-    source.windows[1].used_percent = Some(90.0);
+    source.windows[0].used_percent = Some(20.0);
+    source.windows[1].used_percent = Some(30.0);
     source.windows[1].window_seconds = Some(5 * 3600);
     source.windows[1].reset_at = Some(now() + Duration::hours(4));
     let observed = observations(&source);
     let mut estimates = [estimate(&observed[0], 200.0), estimate(&observed[1], 20.0)];
     for (index, entry) in estimates.iter_mut().enumerate() {
         entry.source = QuotaLearningSource::Personal;
-        entry.learning_progress_percent = Some(if index == 0 { 80.0 } else { 90.0 });
-        entry.learned_at = Some(now());
+        entry.learning_progress_percent = Some(if index == 0 { 20.0 } else { 30.0 });
+        entry.learned_at = Some(now() - Duration::minutes(index as i64));
     }
     let learned = monitor_learned_windows(&source, &observed, &estimates);
     assert_eq!(learned.len(), 1);
-    assert!((learned[0].remaining_usd.unwrap() - 2.0).abs() < 1e-8);
+    assert!((learned[0].remaining_usd.unwrap() - 14.0).abs() < 1e-8);
     assert_eq!(learned[0].reset_at, source.windows[1].reset_at);
-    // No new 80pp requirement for an already learned window following reset.
+    // No new learning threshold for an already learned window following reset.
     source.windows[1].used_percent = Some(0.0);
     source.windows[1].reset_at = Some(now() + Duration::hours(5));
     estimates[1].learning_progress_percent = Some(0.0);
