@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import type { QualityMonitoring } from '@/api/modules/quality-ops'
 import type { ReloginEntry } from '@/api/modules/relogin'
-import type { TeamAction, TeamCommand, TeamTarget, TeamView } from '@/api/modules/team-maintenance'
+import type { TeamAction, TeamCommand, TeamMember, TeamTarget, TeamView } from '@/api/modules/team-maintenance'
 import { useIntervalFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getQualityMonitoring } from '@/api/modules/quality-ops'
 import { getRelogin, importRelogin, maintainReloginBatch } from '@/api/modules/relogin'
-import { controlTeamTask, getTeamDetail, registerTeamMother, releaseTeamHolds, startTeamTask } from '@/api/modules/team-maintenance'
+import { controlTeamTask, getTeamDetail, registerTeamMother, startTeamTask } from '@/api/modules/team-maintenance'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
@@ -40,7 +40,11 @@ const motherId = ref(typeof route.query.mother === 'string' ? route.query.mother
 const workspaceId = ref('')
 const mothers = computed(() => entries.value.filter(e => e.team?.mother))
 const mother = computed(() => entries.value.find(e => e.id === motherId.value))
-const motherOptions = computed(() => mothers.value.map(e => ({ value: e.id, label: reloginDisplayName(e), description: e.email })))
+function accountOption(entry: ReloginEntry) {
+  const label = reloginDisplayName(entry)
+  return { value: entry.id, label, description: label === entry.email ? undefined : entry.email }
+}
+const motherOptions = computed(() => mothers.value.map(accountOption))
 const workspaces = computed(() => workspaceOptions(mother.value))
 const detail = shallowRef<TeamView | null>(null)
 const loading = ref(false)
@@ -145,6 +149,10 @@ const pageSize = 25
 const children = computed(() => entries.value.filter(e => !e.team?.mother && `${e.displayName ?? ''} ${e.email}`.toLowerCase().includes(search.value.trim().toLowerCase())))
 const visible = computed(() => children.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 const visibleMembers = computed(() => (snapshot.value?.members ?? []).slice((memberPage.value - 1) * pageSize, memberPage.value * pageSize))
+function canSelectMember(member: TeamMember) {
+  return member.email.toLowerCase() !== mother.value?.email.toLowerCase() && ['standard-user', 'member', 'user'].includes(member.role)
+}
+const selectableMembers = computed(() => visibleMembers.value.filter(canSelectMember))
 watch(search, () => {
   page.value = 1
 })
@@ -181,10 +189,10 @@ watch(() => visibleAccountIds.value.join(','), () => {
   void loadQuality()
 })
 function qualityRows(row: ReloginEntry) {
-  return row.poolAccountIds.filter(id => quality.value[id]).map(id => ({ id, result: quality.value[id]! }))
+  return row.poolAccountIds.filter(id => quality.value[id]).map(id => ({ id, workspace: shortWorkspace(row.poolAccounts?.find(account => account.id === id)?.workspaceId), result: quality.value[id]! }))
 }
 watch(snapshot, (value) => {
-  selectedMembers.value = new Set([...selectedMembers.value].filter(id => value?.members.some(member => member.id === id)))
+  selectedMembers.value = new Set([...selectedMembers.value].filter(id => value?.members.some(member => member.id === id && canSelectMember(member))))
   memberPage.value = Math.min(memberPage.value, Math.max(1, Math.ceil((value?.members.length ?? 0) / pageSize)))
 })
 const selectionCount = computed(() => selected.value.size)
@@ -234,7 +242,7 @@ async function saveImport() {
 }
 const registering = ref(false)
 const registerId = ref('')
-const registerOptions = computed(() => entries.value.filter(e => !e.team?.mother).map(e => ({ value: e.id, label: reloginDisplayName(e), description: e.email })))
+const registerOptions = computed(() => entries.value.filter(e => !e.team?.mother).map(accountOption))
 async function register() {
   const row = entries.value.find(e => e.id === registerId.value)
   if (!row || busy.value)
@@ -393,29 +401,14 @@ async function control(resume: boolean) {
     busy.value = false
   }
 }
-async function releaseHolds() {
-  if (!mother.value || busy.value)
-    return
-  busy.value = true
-  try {
-    await releaseTeamHolds(mother.value.id, mother.value.revision)
-    await reload()
-    toast.success('已核实，仍在队内的账号已解除保护')
-  }
-  catch (error) {
-    toast.error(errorMessage(error))
-    await reload()
-  }
-  finally {
-    busy.value = false
-  }
-}
 const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?? [])].filter((b): b is NonNullable<typeof b> => !!b))
+const unfinished = computed(() => detail.value?.batch?.items.some(item => ['queued', 'running'].includes(item.status) || (item.step === 'apply_quality' && ['failed', 'uncertain'].includes(item.status))) ?? false)
+const resumable = computed(() => detail.value?.batch?.items.some(item => ['failed', 'uncertain', 'cancelled'].includes(item.status)) ?? false)
 </script>
 
 <template>
   <div class="team-maintenance space-y-5">
-    <BasePageHeader title="账号维护" description="团队成员维护与入池" />
+    <BasePageHeader title="账号维护" />
     <div class="flex flex-wrap items-center gap-2">
       <BaseButton @click="importing = true">
         导入账号资料
@@ -475,19 +468,6 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
         先导入或登记母号，再刷新它的工作区。
       </p>
     </section>
-    <div v-if="detail?.holds?.length" class="rounded-cp-lg border border-cp-border-secondary p-3 text-cp-sm">
-      <p class="text-cp-warning">
-        {{ detail.holds.length }} 个池中账号有离队维护保护记录。已离队的继续保护；仍在队内或重新加入后可核实解除。
-      </p>
-      <details class="my-2">
-        <summary>查看受保护账号</summary><div v-for="hold in detail.holds" :key="hold.accountId" class="break-all">
-          {{ hold.email }} · {{ shortWorkspace(hold.workspaceId) }}
-        </div>
-      </details>
-      <BaseButton variant="secondary" :disabled="taskBusy" @click="releaseHolds">
-        核实并解除在队账号保护
-      </BaseButton>
-    </div>
     <BaseSegmented v-model="tab" :options="tabs" label="账号维护页面" />
     <section v-if="tab === 'mothers'" class="space-y-4">
       <BaseButton variant="secondary" :disabled="busy || !mothers.length || paused" @click="refreshWorkspaces(true)">
@@ -507,16 +487,17 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
           {{ snapshot.seatsError }}
         </p>
         <div class="flex flex-wrap items-center gap-2">
+          <BaseCheckbox label="本页成员" show-label :model-value="selectableMembers.length > 0 && selectableMembers.every(member => selectedMembers.has(member.id))" :disabled="!selectableMembers.length" @update:model-value="value => selectedMembers = toggleSelection(selectedMembers, selectableMembers.map(member => member.id), value)" />
           <strong>成员 {{ snapshot.members.length }}</strong><BaseButton size="sm" variant="destructive" :disabled="!selectedMembers.size || taskBusy || paused" @click="ask('kick', true)">
             移出选中成员（{{ selectedMembers.size }}）
           </BaseButton>
         </div>
         <div class="divide-y divide-cp-border-secondary rounded-cp-lg border border-cp-border-secondary">
           <div v-for="member in visibleMembers" :key="member.id" class="flex min-w-0 items-start gap-3 p-3">
-            <BaseCheckbox :model-value="selectedMembers.has(member.id)" :disabled="member.email.toLowerCase() === mother?.email.toLowerCase() || !['standard-user', 'member', 'user'].includes(member.role)" :aria-label="`选择成员 ${member.email}`" @update:model-value="value => selectedMembers = toggleSelection(selectedMembers, [member.id], value)" />
+            <BaseCheckbox :model-value="selectedMembers.has(member.id)" :disabled="!canSelectMember(member)" :aria-label="`选择成员 ${member.email}`" @update:model-value="value => selectedMembers = toggleSelection(selectedMembers, [member.id], value)" />
             <div class="min-w-0 flex-1 break-words">
               <div>{{ member.name || member.email }}</div><div class="break-all text-cp-xs text-cp-text-secondary">
-                {{ member.email }} · {{ member.role || '角色未知' }} · {{ member.seatType || '席位未知' }}<span v-if="member.reclaimableSeatType"> · 临停席位 {{ member.reclaimableSeatType }}</span>
+                <span v-if="member.name && member.name !== member.email">{{ member.email }} · </span>{{ member.role || '角色未知' }} · {{ member.seatType || '席位未知' }}<span v-if="member.reclaimableSeatType"> · 临停席位 {{ member.reclaimableSeatType }}</span>
               </div>
             </div>
           </div>
@@ -529,17 +510,15 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
         </details>
       </div>
       <p v-else class="text-cp-text-secondary">
-        选择工作区后，点击“刷新成员与席位”读取真实成员。
+        点击“刷新成员与席位”加载。
       </p>
     </section>
     <section v-else-if="tab === 'children'" class="space-y-3">
       <BaseInput v-model="search" aria-label="搜索子号" placeholder="搜索昵称或邮箱" />
       <div class="flex flex-wrap items-center gap-2">
-        <BaseCheckbox :model-value="visible.length > 0 && visible.every(e => selected.has(e.id))" @update:model-value="value => selected = toggleSelection(selected, visible.map(e => e.id), value)">
-          本页
-        </BaseCheckbox>
+        <BaseCheckbox label="本页" show-label :model-value="visible.length > 0 && visible.every(e => selected.has(e.id))" @update:model-value="value => selected = toggleSelection(selected, visible.map(e => e.id), value)" />
         <span class="text-cp-sm">已选 {{ selectionCount }}</span>
-        <BaseButton variant="link" size="sm" @click="selected = new Set()">
+        <BaseButton variant="link" size="sm" :disabled="!selectionCount" @click="selected = new Set()">
           清空选择
         </BaseButton>
         <BaseButton :disabled="!selectionCount || !workspaceId || taskBusy || paused" @click="ask('invite')">
@@ -556,12 +535,12 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
         </BaseButton>
       </div>
       <div class="divide-y divide-cp-border-secondary rounded-cp-lg border border-cp-border-secondary">
-        <div v-for="row in visible" :key="row.id" class="flex min-w-0 items-start gap-3 p-3">
+        <div v-for="row in visible" :key="row.id" :data-team-entry="row.id" class="flex min-w-0 items-start gap-3 p-3">
           <BaseCheckbox :model-value="selected.has(row.id)" :aria-label="`选择 ${row.email}`" @update:model-value="value => selected = toggleSelection(selected, [row.id], value)" />
           <div class="min-w-0 flex-1">
             <div class="break-words font-medium">
               {{ reloginDisplayName(row) }}
-            </div><div class="break-all text-cp-xs text-cp-text-secondary">
+            </div><div v-if="reloginDisplayName(row) !== row.email" class="break-all text-cp-xs text-cp-text-secondary">
               {{ row.email }}
             </div><div class="flex flex-wrap gap-x-3 gap-y-1 text-cp-xs">
               <ReloginSessionStatus :row="row" /><span>当前授权 {{ shortWorkspace(row.workspaceId) }}</span><span>已入池 {{ row.poolAccountIds.length }} 个工作区</span>
@@ -569,7 +548,7 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
               {{ row.poolAccounts.map(a => shortWorkspace(a.workspaceId)).join('、') }}
             </div>
             <div v-for="item in qualityRows(row)" :key="item.id" class="text-cp-xs" :class="qualityStatusColor(item.result.lastStatus)">
-              {{ qualityVerdictLabel(item.result.lastStatus, item.result.detectionMode) }}<span v-if="item.result.running"> · 检测中</span><span v-else-if="item.result.pending"> · 等待检测</span>
+              <span v-if="row.poolAccountIds.length > 1">{{ item.workspace }} · </span>{{ qualityVerdictLabel(item.result.lastStatus, item.result.detectionMode) }}<span v-if="item.result.running"> · 检测中</span><span v-else-if="item.result.pending"> · 等待检测</span>
             </div>
             <div v-if="row.poolAccountIds.length && !qualityRows(row).length" class="text-cp-xs text-cp-text-secondary">
               {{ qualityError ? '质量状态读取失败' : '未配置质量检测' }}
@@ -590,10 +569,10 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
         <BaseButton variant="secondary" :disabled="!batches.length" @click="downloadJson(batches, 'team-maintenance-history.json')">
           导出结果
         </BaseButton>
-        <BaseButton variant="secondary" :disabled="!detail?.batch || taskBusy || paused" @click="control(true)">
+        <BaseButton variant="secondary" :disabled="!resumable || taskBusy || paused" @click="control(true)">
           核实并继续未完成项
         </BaseButton>
-        <BaseButton variant="secondary" :disabled="!detail?.batch || busy" @click="control(false)">
+        <BaseButton variant="secondary" :disabled="!unfinished || busy" @click="control(false)">
           停止后续步骤
         </BaseButton>
       </div>
@@ -610,8 +589,6 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
               <span class="break-all">{{ item.email }}</span><span :class="item.status === 'succeeded' ? 'text-cp-success' : ['failed', 'uncertain'].includes(item.status) ? 'text-cp-warning' : 'text-cp-primary'">{{ statusLabels[item.status] }}</span>
             </div><div class="break-words text-cp-text-secondary">
               {{ item.message }}
-            </div><div v-if="item.protectedAccounts" class="text-cp-xs text-cp-warning">
-              涉及 {{ item.protectedAccounts }} 个池中账号；保护状态见上方记录
             </div>
           </div>
         </div>
@@ -624,11 +601,7 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
     <BaseModal v-model="importing" title="导入账号资料" size="lg" :dismissible="!busy">
       <BaseTextarea v-model="importText" :rows="8" aria-label="账号资料" placeholder="邮箱----密码----2FA 密钥，每行一个；也支持已有 JSON 格式" />
       <div class="mt-3 flex flex-wrap gap-4">
-        <BaseCheckbox v-model="asMother">
-          登记为母号
-        </BaseCheckbox><BaseCheckbox v-model="replace">
-          确认替换已有资料
-        </BaseCheckbox>
+        <BaseCheckbox v-model="asMother" label="登记为母号" show-label /><BaseCheckbox v-model="replace" label="确认替换已有资料" show-label />
       </div>
       <p v-if="importError" role="alert" class="text-cp-error">
         {{ importError }}
@@ -658,7 +631,7 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
           </div>
         </div>
         <p v-if="['kick', 'leave'].includes(pending.action)" class="text-cp-warning">
-          只移出所选成员。池中对应账号先停止接收新请求，等待当前请求结束后再移出。
+          移出后，该工作区的请求可能失败。
         </p>
         <template v-if="joining">
           <div id="team-seat-label" class="block text-cp-sm">
@@ -666,14 +639,14 @@ const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?
           </div><BaseSelect id="team-seat" v-model="seatType" :options="[{ value: 'default', label: 'Standard' }, { value: 'prolite', label: 'Premium' }]" aria-labelledby="team-seat-label" :disabled="busy" /><div class="flex items-center gap-2">
             <BaseSwitch v-model="enroll" :disabled="busy" aria-label="加入后自动入池" /><span>成员确认后自动授权入池</span>
           </div><p v-if="enroll" class="text-cp-xs text-cp-text-secondary">
-            已有同一工作区账号时保留账号设置；本次选择的质量模板仍会应用。
+            已入池账号保留设置；应用所选质量模板，自动重登跟随此团队。
           </p><AccountSetupFields v-if="enroll" ref="fields" v-model="form" hide-provider :groups="groups" :groups-loading="groupsLoading" :disabled="busy" :proxy-error="accountProxyError(form)" />
         </template>
         <template v-if="pending.action === 'merge_personal'">
           <p class="text-cp-warning">
-            将所选账号的个人空间合入目标团队。此操作可能不可逆，不是转让团队所有权。
+            个人空间将合入目标团队，可能不可逆。
           </p><BaseSelect v-model="sourceWorkspace" :options="sourceOptions" aria-label="个人空间来源" :disabled="busy" /><p v-if="!sourceOptions.length" class="text-cp-sm">
-            请先关闭此窗口，在该子号的维护窗口中刷新工作区。
+            请先在子号维护中刷新工作区。
           </p>
         </template>
         <p v-if="commandError" role="alert" class="text-cp-error">

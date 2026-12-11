@@ -40,22 +40,6 @@ impl RedisAdminAccountRuntimeStore {
 
 #[async_trait]
 impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
-    async fn hold_team_maintenance(&self, account_id: &str, owner: &str) -> AdminStoreResult<u64> {
-        self.leases
-            .hold_team_maintenance(account_id, owner)
-            .await
-            .map_err(|e| crate::admin_store_error("team maintenance", e))
-    }
-    async fn release_team_maintenance(
-        &self,
-        account_id: &str,
-        owner: &str,
-    ) -> AdminStoreResult<bool> {
-        self.leases
-            .release_team_maintenance(account_id, owner)
-            .await
-            .map_err(|e| crate::admin_store_error("team maintenance", e))
-    }
     async fn account_protections(
         &self,
         accounts: &[(String, gateway_admin::model::Revision)],

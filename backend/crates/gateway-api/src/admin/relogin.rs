@@ -171,10 +171,6 @@ where
         .route("/api/admin/relogin", get(list::<S>))
         .route("/api/admin/team-maintenance/detail", post(team_detail::<S>))
         .route(
-            "/api/admin/team-maintenance/release",
-            post(team_release::<S>),
-        )
-        .route(
             "/api/admin/team-maintenance/register",
             post(team_register::<S>),
         )
@@ -1022,33 +1018,6 @@ where
                 confirm: request.confirm,
             },
             &context,
-        )
-        .await
-        .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TeamReleaseRequest {
-    id: String,
-    revision: u64,
-}
-async fn team_release<S>(
-    auth: AdminAuth,
-    State(state): State<S>,
-    AdminJson(request): AdminJson<TeamReleaseRequest>,
-) -> Result<impl IntoResponse, AdminError>
-where
-    S: AdminSessionState + Send + Sync,
-{
-    state
-        .admin_services()
-        .relogin()
-        .team_release(
-            &request.id,
-            request.revision,
-            &auth.context().mutation_context(),
         )
         .await
         .map_err(map_admin_service_error)?;

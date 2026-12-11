@@ -279,6 +279,126 @@ async fn team_owner_is_never_removed_and_missing_members_are_not_deleted() {
 }
 
 #[tokio::test]
+async fn team_departures_preserve_pool_state_without_runtime_maintenance_guards() {
+    for action in [
+        TeamAction::Kick,
+        TeamAction::Leave,
+        TeamAction::MergePersonal,
+    ] {
+        let (h, mother, child) = setup().await;
+        let mut pooled = account(false);
+        pooled.email = Some("child@example.invalid".into());
+        pooled.upstream_account_id = Some(if action == TeamAction::MergePersonal {
+            "workspace-personal".into()
+        } else {
+            "workspace-team".into()
+        });
+        let mut other_workspace = pooled.clone();
+        other_workspace.id = "acct_other_workspace".into();
+        other_workspace.upstream_account_id = Some("workspace-other".into());
+        other_workspace.enabled = false;
+        h.accounts
+            .set_accounts(vec![pooled.clone(), other_workspace.clone()]);
+        let mut cmd = command(&h, &mother, &child, action).await;
+        let expected = if action == TeamAction::MergePersonal {
+            cmd.targets[0].source_workspace_id = Some("workspace-personal".into());
+            *h.provider.team_script.lock().unwrap() =
+                [Ok(outcome(true)), Ok(outcome(false))].into();
+            vec![TeamOperation::Inspect, TeamOperation::MergePersonal]
+        } else {
+            *h.provider.team_script.lock().unwrap() =
+                [Ok(outcome(true)), Ok(outcome(true)), Ok(outcome(false))].into();
+            vec![
+                TeamOperation::Inspect,
+                if action == TeamAction::Kick {
+                    TeamOperation::Remove
+                } else {
+                    TeamOperation::Leave
+                },
+                TeamOperation::Inspect,
+            ]
+        };
+        h.services
+            .relogin()
+            .team_start(cmd, &context("depart-without-pool-change"))
+            .await
+            .unwrap();
+        // This harness supplies no runtime maintenance-guard implementation.
+        // Team actions must still complete for accounts already in the pool.
+        h.cycle().await;
+        let view = h.services.relogin().team_detail(&mother).await.unwrap();
+        assert_eq!(view.batch.unwrap().status, TeamTaskStatus::Succeeded);
+        assert_eq!(
+            h.provider
+                .team_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|call| call.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for original in [pooled, other_workspace] {
+            let current = h
+                .accounts
+                .credential_details(
+                    &gateway_core::routing::ProviderKind::new("openai").unwrap(),
+                    &gateway_core::account::ProviderAccountId::new(original.id.clone()).unwrap(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .credential;
+            assert_eq!(current, original);
+        }
+        assert!(h.provider.relogin_requests.lock().unwrap().is_empty());
+        assert!(h.accounts.import_settings().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn team_uncertain_departure_does_not_block_existing_automatic_relogin() {
+    for action in [TeamAction::Kick, TeamAction::Leave] {
+        let (h, mother, child) = setup().await;
+        let mut pooled = account(false);
+        pooled.email = Some("child@example.invalid".into());
+        h.accounts.set_accounts(vec![pooled.clone()]);
+        *h.provider.team_script.lock().unwrap() =
+            [Ok(outcome(true)), Err(ProviderAdminErrorKind::Unavailable)].into();
+        h.services
+            .relogin()
+            .team_start(
+                command(&h, &mother, &child, action).await,
+                &context("departure-unconfirmed"),
+            )
+            .await
+            .unwrap();
+        h.cycle().await;
+        assert_eq!(
+            h.row(&mother).await.maintenance.team.batch.unwrap().status,
+            TeamTaskStatus::Uncertain
+        );
+        assert!(h.provider.relogin_requests.lock().unwrap().is_empty());
+
+        pooled.credential_state = CredentialState::Expired;
+        pooled.last_error_reason = Some(AccountErrorReason::CredentialExpired);
+        h.accounts.set_accounts(vec![pooled]);
+        *h.provider.relogin_result.lock().unwrap() = None;
+        h.cycle().await;
+
+        assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 1);
+        let refreshed = h.row(&child).await;
+        assert_eq!(refreshed.status, ReloginStatus::Failed);
+        assert_eq!(refreshed.automatic_attempts, 1);
+        assert!(refreshed.next_attempt_at.is_some());
+        assert_eq!(h.provider.team_calls.lock().unwrap().len(), 2);
+        let pending = h.row(&mother).await.maintenance.team.batch.unwrap();
+        assert_eq!(pending.status, TeamTaskStatus::Uncertain);
+        assert_eq!(pending.items[0].step, TeamStep::Remove);
+    }
+}
+
+#[tokio::test]
 async fn team_removal_verification_never_loops_delete_on_stale_membership() {
     let (h, mother, child) = setup().await;
     *h.provider.team_script.lock().unwrap() =
@@ -408,6 +528,21 @@ async fn team_join_creates_only_target_workspace_and_preserves_existing_account(
     previous.upstream_account_id = Some("workspace-personal".into());
     previous.enabled = false;
     h.accounts.set_accounts(vec![previous.clone()]);
+    let mut prior_login = h.row(&child).await;
+    prior_login.status = ReloginStatus::Ready;
+    prior_login.target = Some(ReloginTarget::from_account(&previous).unwrap());
+    prior_login.selected_workspace_id = Some("workspace-personal".into());
+    prior_login.synced_at = Some(Utc::now());
+    prior_login.message = "Previous personal workspace login".into();
+    prior_login.begin_attempt();
+    prior_login.update_attempt();
+    let prior_attempt = prior_login.last_attempt.clone().unwrap();
+    let prior_revision = prior_login.revision;
+    prior_login.revision += 1;
+    h.store
+        .save(&prior_login, Some(prior_revision))
+        .await
+        .unwrap();
     let mut verified = credential();
     verified.email = "child@example.invalid".into();
     *h.provider.relogin_result.lock().unwrap() = Some(verified);
@@ -456,6 +591,31 @@ async fn team_join_creates_only_target_workspace_and_preserves_existing_account(
         Some("workspace-personal")
     );
     assert!(!original.enabled);
+    let history = h.services.relogin().history(&child, None).await.unwrap();
+    let retained = history
+        .items
+        .iter()
+        .find(|attempt| attempt.id == prior_attempt.id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(retained).unwrap(),
+        serde_json::to_value(&prior_attempt).unwrap()
+    );
+    let current = h.row(&child).await.last_attempt.unwrap();
+    assert_ne!(current.id, prior_attempt.id);
+    assert_eq!(current.workspace_id.as_deref(), Some("workspace-team"));
+    assert_eq!(current.push_result, ReloginPushResult::Succeeded);
+    assert_eq!(
+        current.account_id.as_deref(),
+        Some(h.row(&child).await.target.unwrap().account_id.as_str())
+    );
+    let list = h.services.relogin().list().await.unwrap();
+    let imported = list.items.iter().find(|row| row.id == child).unwrap();
+    assert_eq!(imported.recovery.state, "idle");
+    assert_eq!(
+        imported.preferred_workspace_id.as_deref(),
+        Some("workspace-team")
+    );
 }
 
 #[tokio::test]

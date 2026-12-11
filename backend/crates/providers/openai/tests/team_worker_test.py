@@ -142,6 +142,25 @@ class TeamTests(unittest.TestCase):
         with self.assertRaises(worker.LoginError): worker.run_team(f)
         self.assertFalse(f.effect_started)
 
+    def test_short_pages_advance_by_received_members_without_skipping(self):
+        f = Fixture('inspect')
+        offsets = []
+        def pages(method, url, kwargs):
+            if '/users?' not in url: return None
+            offset = int(parse_qs(urlparse(url).query)['offset'][0])
+            offsets.append(offset)
+            page = [dict(member('other@example.invalid'), id='other-id')] if offset == 0 else [member()] if offset == 1 else []
+            return Response({'items': page, 'total': 2})
+        f.override = pages
+        self.assertEqual(worker.run_team(f)['member']['id'], 'member-id')
+        self.assertEqual(offsets, [0, 1])
+
+    def test_contradictory_total_is_not_a_complete_member_list(self):
+        f = Fixture('remove', [member()])
+        f.override = lambda method, url, kw: Response({'items': [member()], 'total': 0}) if '/users?' in url else None
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
     def test_missing_member_collection_is_not_empty(self):
         f = Fixture('remove')
         f.override = lambda method, url, kw: Response({}) if '/users?' in url else None

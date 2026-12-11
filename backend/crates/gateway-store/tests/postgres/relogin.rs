@@ -1572,29 +1572,17 @@ async fn team_workspace_import_preserves_original_and_rejects_identity_collision
 }
 
 #[tokio::test]
-async fn team_task_and_holds_survive_reopen_with_private_identity_fences() {
+async fn team_task_survives_reopen_with_private_context_fences() {
     use gateway_admin::model::{MutationActor, MutationContext, team_maintenance::*};
     let Some(database) = TestDatabase::create("team_persistence").await else {
         return;
     };
     let store = PgReloginStore::new(database.pool.clone());
     let mut row = entry("team-mother", "mother@example.invalid");
-    let target = ReloginTarget {
-        account_id: "acct_child".into(),
-        credential_revision: 4,
-        user_id: "user-child".into(),
-        workspace_id: "workspace-team".into(),
-    };
     row.maintenance.team = TeamState {
         mother: true,
         snapshot: None,
         history: vec![],
-        holds: vec![TeamHold {
-            owner: "team-task".into(),
-            target: target.clone(),
-            email: "child@example.invalid".into(),
-            member_id: "member-child".into(),
-        }],
         batch: Some(TeamBatch {
             id: "team-task".into(),
             action: TeamAction::Kick,
@@ -1608,7 +1596,6 @@ async fn team_task_and_holds_survive_reopen_with_private_identity_fences() {
             },
             created_at: chrono::Utc::now(),
             items: vec![TeamItem {
-                drain_targets: vec![target],
                 source_workspace_id: None,
                 entry_id: Some("child-entry".into()),
                 revision: Some(3),
@@ -1629,17 +1616,8 @@ async fn team_task_and_holds_survive_reopen_with_private_identity_fences() {
         loaded.maintenance.team.batch.as_ref().unwrap().items[0].step,
         TeamStep::VerifyAbsent
     );
-    assert_eq!(
-        loaded.maintenance.team.holds[0].target.credential_revision,
-        4
-    );
     let public = serde_json::to_string(&loaded.maintenance.team.view(true)).unwrap();
-    for private in [
-        "user-child",
-        "credential_revision",
-        "team-private-context",
-        "password",
-    ] {
+    for private in ["team-private-context", "password"] {
         assert!(!public.contains(private));
     }
     loaded.revision += 1;

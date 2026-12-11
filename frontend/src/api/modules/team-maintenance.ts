@@ -15,10 +15,9 @@ export interface TeamSnapshot {
   seats: { seatType: string, paid: number | null, held: number | null, available: number | null, used: number | null }[]
   seatsError: string | null
 }
-export interface TeamItem { entryId: string | null, email: string, step: string, status: TeamStatus, message: string, poolAccountId: string | null, updatedAt: string, protectedAccounts: number }
+export interface TeamItem { entryId: string | null, email: string, step: string, status: TeamStatus, message: string, poolAccountId: string | null, updatedAt: string }
 export interface TeamBatch { id: string, action: TeamAction, workspaceId: string, seatType: string, status: TeamStatus, items: TeamItem[], enroll: boolean, createdAt: string }
-export interface TeamHold { accountId: string, workspaceId: string, email: string }
-export interface TeamView { holds: TeamHold[], mother: boolean, snapshot: TeamSnapshot | null, batch: TeamBatch | null, history: TeamBatch[] }
+export interface TeamView { mother: boolean, snapshot: TeamSnapshot | null, batch: TeamBatch | null, history: TeamBatch[] }
 export interface TeamTarget { entryId?: string, revision?: number, memberId?: string, email?: string, sourceWorkspaceId?: string }
 export interface TeamCommand { id: string, revision: number, action: TeamAction, workspaceId: string, seatType: string, targets: TeamTarget[], newAccount?: ReloginNewAccountForm, confirm?: 'maintain_team' }
 export function getTeamDetail(id: string, options: RequestOptions = {}) {
@@ -32,8 +31,4 @@ export function startTeamTask(data: TeamCommand) {
 }
 export function controlTeamTask(id: string, revision: number, resume: boolean) {
   return request<void>({ url: '/api/admin/team-maintenance/control', method: 'POST', data: { id, revision, resume } })
-}
-
-export function releaseTeamHolds(id: string, revision: number) {
-  return request<void>({ url: '/api/admin/team-maintenance/release', timeout: 310000, method: 'POST', data: { id, revision } })
 }

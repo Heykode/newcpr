@@ -57,10 +57,6 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
             "/api/admin/team-maintenance/control",
             Some(json!({"id":"a","revision":1,"resume":true})),
         ),
-        (
-            "/api/admin/team-maintenance/release",
-            Some(json!({"id":"a","revision":1})),
-        ),
         ("/api/admin/relogin/history", Some(json!({"id":"a"}))),
         ("/api/admin/relogin/totp", Some(json!({"id":"a"}))),
         (

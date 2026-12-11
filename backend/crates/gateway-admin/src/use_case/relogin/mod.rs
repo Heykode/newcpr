@@ -133,12 +133,6 @@ pub struct AccountReloginAction {
 
 #[async_trait]
 pub trait ReloginService: Send + Sync {
-    async fn team_release(
-        &self,
-        id: &str,
-        revision: u64,
-        context: &MutationContext,
-    ) -> Result<(), AdminError>;
     async fn team_detail(
         &self,
         id: &str,
@@ -1005,14 +999,6 @@ fn result(id: String, outcome: Result<(), AdminError>) -> ReloginBatchResult {
 
 #[async_trait]
 impl ReloginService for DefaultReloginService {
-    async fn team_release(
-        &self,
-        id: &str,
-        revision: u64,
-        context: &MutationContext,
-    ) -> Result<(), AdminError> {
-        self.release_team_holds(id, revision, context).await
-    }
     async fn team_detail(
         &self,
         id: &str,
@@ -1622,18 +1608,6 @@ impl ReloginService for DefaultReloginService {
                 emails.push(email);
             }
         }
-        if command.delete_relogin
-            && self.entries().await?.iter().any(|entry| {
-                !entry.maintenance.team.holds.is_empty()
-                    && emails
-                        .iter()
-                        .any(|email| email.eq_ignore_ascii_case(&entry.email))
-            })
-        {
-            return Err(AdminError::conflict(
-                "母号仍有离队保护记录，请保留其登录资料以便核实",
-            ));
-        }
         let result = self.openai.delete(command).await;
         // A publication error can follow a committed delete. Cancel only jobs whose
         // library entry is now absent; failed transactions keep their existing work.
@@ -1655,14 +1629,6 @@ impl ReloginService for DefaultReloginService {
         validate_ids(ids)?;
         let gate = self.gate.lock().await;
         let entries = self.entries().await?;
-        if entries
-            .iter()
-            .any(|entry| ids.contains(&entry.id) && !entry.maintenance.team.holds.is_empty())
-        {
-            return Err(AdminError::conflict(
-                "母号仍有离队保护记录，请先核实处理后再删除资料",
-            ));
-        }
         for mut entry in entries.into_iter().filter(|entry| ids.contains(&entry.id)) {
             Self::stop(&gate, &mut entry);
             self.store()?

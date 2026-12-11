@@ -95,7 +95,8 @@ def run_team(login):
 
     def rows(path, keys, query=""):
         result, seen = [], set()
-        for offset in range(0, 10000, 25):
+        offset = 0
+        for _ in range(400):
             params = {"offset": offset, "limit": 25, "query": query}
             response = login.body(fetch("GET", path + ("&" if "?" in path else "?") + urlencode(params)))
             page = team_rows(response, keys)
@@ -106,12 +107,15 @@ def run_team(login):
                 seen.add(key)
             result.extend(page)
             total = response.get("total")
+            if total is not None and (type(total) is not int or total < offset + len(page)):
+                raise LoginError("team_response_invalid")
             if not page and type(total) is int and total > offset:
                 raise LoginError("team_response_invalid")
             if not page or (type(total) is int and total >= 0 and offset + len(page) >= total):
                 return result
             if len(page) < 25 and not (type(total) is int and total > offset + len(page)):
                 return result
+            offset += len(page)
         raise LoginError("team_pagination_limit")
 
     def member():

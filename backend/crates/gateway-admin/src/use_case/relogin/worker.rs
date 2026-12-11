@@ -212,10 +212,9 @@ impl DefaultReloginService {
             let team_targets: std::collections::BTreeSet<_> = entries
                 .iter()
                 .filter_map(|e| e.maintenance.team.batch.as_ref())
-                .filter(|b| {
-                    b.status.active()
-                        || b.status == crate::model::team_maintenance::TeamTaskStatus::Uncertain
-                })
+                // Uncertain team results reserve only other team mutations, not
+                // the existing automatic relogin path for expired credentials.
+                .filter(|b| b.status.active())
                 .flat_map(|b| {
                     b.items
                         .iter()

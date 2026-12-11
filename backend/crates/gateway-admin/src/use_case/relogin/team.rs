@@ -82,9 +82,6 @@ impl DefaultReloginService {
             .record_maintenance(id, None, context)
             .await
             .map_err(store_error)?;
-        if !mother && !entry.maintenance.team.holds.is_empty() {
-            return Err(AdminError::conflict("请先处理该母号的离队保护记录"));
-        }
         entry.maintenance.team.mother = mother;
         self.save(&mut entry).await
     }
@@ -138,9 +135,6 @@ impl DefaultReloginService {
             .find(|e| e.id == command.id)
             .cloned()
             .ok_or_else(|| AdminError::not_found("母号资料不存在"))?;
-        if mother.maintenance.team.holds.len() > 5000 {
-            return Err(AdminError::conflict("维护保护记录过多，请先核实处理"));
-        }
         if mother.revision != command.revision
             || !mother.maintenance.team.mother
             || mother.maintenance.blocks_login()
@@ -224,7 +218,6 @@ impl DefaultReloginService {
                 return Err(AdminError::invalid("请选择明确的个人空间来源"));
             }
             items.push(TeamItem {
-                drain_targets: Vec::new(),
                 source_workspace_id: target.source_workspace_id,
                 entry_id: target.entry_id,
                 revision,
@@ -239,7 +232,6 @@ impl DefaultReloginService {
         }
         if command.action == TeamAction::Refresh {
             items = vec![TeamItem {
-                drain_targets: Vec::new(),
                 source_workspace_id: None,
                 entry_id: None,
                 revision: None,
@@ -506,9 +498,6 @@ impl DefaultReloginService {
             match outcome {
                 Ok(update) => {
                     target.step = update.step;
-                    if let Some(targets) = update.drain_targets {
-                        target.drain_targets = targets;
-                    }
                     target.member_id = update.member_id.or_else(|| target.member_id.clone());
                     target.revision = update.revision.or(target.revision);
                     target.pool_account_id = update
@@ -541,28 +530,6 @@ impl DefaultReloginService {
                     target.message = error.message().to_owned();
                 }
             }
-            let item = &mother.maintenance.team.batch.as_ref().unwrap().items[index];
-            if item.step == TeamStep::Drain {
-                let additions: Vec<_> = item
-                    .drain_targets
-                    .iter()
-                    .filter(|target| {
-                        !mother
-                            .maintenance
-                            .team
-                            .holds
-                            .iter()
-                            .any(|hold| hold.target.account_id == target.account_id)
-                    })
-                    .map(|target| TeamHold {
-                        owner: batch.id.clone(),
-                        target: target.clone(),
-                        email: item.email.clone(),
-                        member_id: item.member_id.clone().unwrap_or_default(),
-                    })
-                    .collect();
-                mother.maintenance.team.holds.extend(additions);
-            }
             self.save(mother).await?;
         }
     }
@@ -588,59 +555,6 @@ impl DefaultReloginService {
         } else {
             None
         };
-        if matches!(
-            item.step,
-            TeamStep::Drain | TeamStep::Remove | TeamStep::MergePersonal
-        ) {
-            let workspace = if batch.action == TeamAction::MergePersonal {
-                item.source_workspace_id.as_deref()
-            } else {
-                Some(batch.workspace_id.as_str())
-            };
-            let current: BTreeSet<_> = pool
-                .iter()
-                .filter(|a| {
-                    a.provider_kind.as_str() == "openai"
-                        && a.authentication_kind == "oauth"
-                        && a.email
-                            .as_ref()
-                            .is_some_and(|e| e.eq_ignore_ascii_case(&item.email))
-                        && a.upstream_account_id.as_deref() == workspace
-                })
-                .map(|a| a.id.as_str())
-                .collect();
-            let frozen: BTreeSet<_> = item
-                .drain_targets
-                .iter()
-                .map(|t| t.account_id.as_str())
-                .collect();
-            if current != frozen
-                || item
-                    .drain_targets
-                    .iter()
-                    .any(|target| !pool.iter().any(|a| target.matches_account(a)))
-            {
-                return Err(AdminError::conflict(
-                    "离队关联账号已变化，请重新核实，未执行移出",
-                ));
-            }
-            if item.step != TeamStep::Drain {
-                for target in &item.drain_targets {
-                    if self
-                        .runtime
-                        .hold_team_maintenance(
-                            &target.account_id,
-                            hold_owner(mother, target, &batch.id),
-                        )
-                        .await
-                        .map_err(store_error)?
-                        != 0
-                    {
-                        return Err(AdminError::conflict("目标账号仍有在途请求，未执行移出"));
-                    }
-                }
-            }
-        }
         if child
             .as_ref()
             .is_some_and(|c| matching_accounts(c, &pool).is_empty())
@@ -667,9 +581,6 @@ impl DefaultReloginService {
                     &pool,
                 )
                 .await;
-        }
-        if item.step == TeamStep::Drain {
-            return self.team_drain(mother, batch, item, &pool).await;
         }
         let use_child = matches!(
             item.step,
@@ -736,14 +647,14 @@ impl DefaultReloginService {
             TeamStep::Inspect => match batch.action {
                 TeamAction::Kick | TeamAction::Leave => {
                     if member.is_some() {
-                        TeamStep::Drain
+                        TeamStep::Remove
                     } else {
                         TeamStep::Done
                     }
                 }
                 TeamAction::MergePersonal => {
                     if member.is_some_and(|m| m.active) {
-                        TeamStep::Drain
+                        TeamStep::MergePersonal
                     } else {
                         return Err(AdminError::conflict("子号尚未加入目标团队"));
                     }
@@ -796,26 +707,6 @@ impl DefaultReloginService {
         let mut update = StepUpdate::new(next);
         update.member_id = member.map(|m| m.id.clone());
         update.snapshot = outcome.snapshot;
-        if next == TeamStep::Drain && item.drain_targets.is_empty() {
-            let workspace = if batch.action == TeamAction::MergePersonal {
-                item.source_workspace_id.as_deref()
-            } else {
-                Some(batch.workspace_id.as_str())
-            };
-            update.drain_targets = Some(
-                pool.iter()
-                    .filter(|a| {
-                        a.provider_kind.as_str() == "openai"
-                            && a.authentication_kind == "oauth"
-                            && a.email
-                                .as_ref()
-                                .is_some_and(|e| e.eq_ignore_ascii_case(&item.email))
-                            && a.upstream_account_id.as_deref() == workspace
-                    })
-                    .map(ReloginTarget::from_account)
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-        }
         if use_child {
             if let (Some(child), Some(session)) = (child.as_mut(), outcome.session) {
                 child.maintenance.session = Some(session);
@@ -831,7 +722,6 @@ impl DefaultReloginService {
 
 struct StepUpdate {
     step: TeamStep,
-    drain_targets: Option<Vec<ReloginTarget>>,
     member_id: Option<String>,
     revision: Option<u64>,
     pool_account_id: Option<String>,
@@ -842,7 +732,6 @@ impl StepUpdate {
     fn new(step: TeamStep) -> Self {
         Self {
             step,
-            drain_targets: None,
             member_id: None,
             revision: None,
             pool_account_id: None,
@@ -872,7 +761,6 @@ fn step_label(step: TeamStep) -> &'static str {
         TeamStep::Approve => "批准申请",
         TeamStep::Accept => "接受邀请",
         TeamStep::Verify => "核实入队",
-        TeamStep::Drain => "等待在途请求结束",
         TeamStep::Remove => "移出团队",
         TeamStep::VerifyAbsent => "核实移出",
         TeamStep::MergePersonal => "合并个人空间",
@@ -885,55 +773,6 @@ fn step_label(step: TeamStep) -> &'static str {
 }
 
 impl DefaultReloginService {
-    async fn team_drain(
-        &self,
-        mother: &ReloginEntry,
-        batch: &TeamBatch,
-        item: &TeamItem,
-        pool: &[AccountRecord],
-    ) -> Result<StepUpdate, AdminError> {
-        if item
-            .drain_targets
-            .iter()
-            .any(|target| !pool.iter().any(|a| target.matches_account(a)))
-        {
-            return Err(AdminError::conflict(
-                "离队目标账号身份已变化，请核对维护保护",
-            ));
-        }
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(240);
-        loop {
-            let mut active = 0u64;
-            for target in &item.drain_targets {
-                active = active.saturating_add(
-                    self.runtime
-                        .hold_team_maintenance(
-                            &target.account_id,
-                            hold_owner(mother, target, &batch.id),
-                        )
-                        .await
-                        .map_err(store_error)?,
-                );
-            }
-            if active == 0 {
-                break;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(AdminError::conflict(
-                    "在途请求尚未结束，保留维护保护，请稍后继续",
-                ));
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        Ok(StepUpdate::new(
-            if batch.action == TeamAction::MergePersonal {
-                TeamStep::MergePersonal
-            } else {
-                TeamStep::Remove
-            },
-        ))
-    }
-
     async fn team_enroll(
         &self,
         batch: &TeamBatch,
@@ -1026,6 +865,25 @@ impl DefaultReloginService {
                 .web_session
                 .clone()
                 .or_else(|| child.maintenance.session.clone());
+            // This authorization owns a new history record, never the previous
+            // workspace's push result. No pooled account is changed here.
+            child.target = pool
+                .iter()
+                .find(|account| {
+                    account.provider_kind.as_str() == "openai"
+                        && account.authentication_kind == "oauth"
+                        && account.upstream_account_id.as_deref() == Some(&batch.workspace_id)
+                        && account.upstream_user_id.as_deref() == Some(&credential.user_id)
+                })
+                .map(ReloginTarget::from_account)
+                .transpose()?;
+            child.selected_workspace_id = Some(batch.workspace_id.clone());
+            child.synced_at = None;
+            child.begin_attempt();
+            if let Some(attempt) = &mut child.last_attempt {
+                attempt.source = ReloginAttemptSource::Enrollment;
+                attempt.push_result = ReloginPushResult::Pending;
+            }
             child.credential = Some(credential);
             child.status = ReloginStatus::Ready;
             child.message = "团队授权完成，等待按模板入池".into();
@@ -1097,6 +955,7 @@ impl DefaultReloginService {
         }
         .into();
         child.target = Some(ReloginTarget::from_account(&account)?);
+        child.preferred_workspace_id = Some(batch.workspace_id.clone());
         child.selected_workspace_id = Some(batch.workspace_id.clone());
         child.synced_at = Some(Utc::now());
         child.enrollment = None;
@@ -1110,120 +969,6 @@ impl DefaultReloginService {
         update.revision = Some(child.revision);
         update.pool_account_id = Some(id.to_string());
         Ok(update)
-    }
-}
-
-impl DefaultReloginService {
-    pub(super) async fn release_team_holds(
-        &self,
-        id: &str,
-        revision: u64,
-        context: &MutationContext,
-    ) -> Result<(), AdminError> {
-        let owner = Arc::new(());
-        let cancellation = CancellationToken::new();
-        let (mut mother, request) = {
-            let mut gate = self.gate.lock().await;
-            let mut mother = self
-                .entries()
-                .await?
-                .into_iter()
-                .find(|e| e.id == id)
-                .ok_or_else(|| AdminError::not_found("母号不存在"))?;
-            if mother.revision != revision
-                || mother.maintenance.busy()
-                || mother.status.active()
-                || mother.status == ReloginStatus::Uncertain
-                || gate.active.contains_key(&mother.email)
-            {
-                return Err(AdminError::conflict("母号已有活动操作或资料变化"));
-            }
-            let settings = self.store()?.settings().await.map_err(store_error)?;
-            if settings.paused || gate.load() >= settings.concurrency {
-                return Err(AdminError::conflict("维护队列暂停或繁忙"));
-            }
-            let request = self
-                .login_request(&mother, &self.pool().await?, None)
-                .await?;
-            self.store()?
-                .record_maintenance(id, None, context)
-                .await
-                .map_err(store_error)?;
-            self.save(&mut mother).await?;
-            gate.active.insert(
-                mother.email.clone(),
-                ActiveLogin {
-                    counts_slot: true,
-                    cancellation: cancellation.clone(),
-                    owner: Arc::downgrade(&owner),
-                },
-            );
-            (mother, request)
-        };
-        let result = async {
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(240);
-            for hold in mother.maintenance.team.holds.clone() {
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(AdminError::unavailable(
-                        "本轮核实时间已到，剩余保护保留，可再次核实",
-                    ));
-                }
-                if cancellation.is_cancelled() {
-                    return Err(AdminError::conflict("解除保护已停止"));
-                }
-                let pool = self.pool().await?;
-                if let Some(account) = pool.iter().find(|a| a.id == hold.target.account_id) {
-                    if !hold.target.matches_account(account) {
-                        return Err(AdminError::conflict("受保护账号身份已变化，请人工核实"));
-                    }
-                    let outcome = tokio::time::timeout(
-                        (deadline - tokio::time::Instant::now())
-                            .min(std::time::Duration::from_secs(90)),
-                        self.provider.maintain_team(TeamRequest {
-                            login: request.clone(),
-                            operation: TeamOperation::Inspect,
-                            workspace_id: hold.target.workspace_id.clone(),
-                            email: Some(hold.email.clone()),
-                            member_id: None,
-                            seat_type: "default".into(),
-                            source_workspace_id: None,
-                        }),
-                    )
-                    .await
-                    .map_err(|_| AdminError::unavailable("成员核实超时，保留维护保护"))?
-                    .map_err(|e| map_provider_error(e, "team release verification"))?;
-                    if outcome
-                        .member
-                        .is_none_or(|m| !m.active || !m.email.eq_ignore_ascii_case(&hold.email))
-                    {
-                        continue;
-                    }
-                }
-                let _gate = self.gate.lock().await;
-                if cancellation.is_cancelled()
-                    || self
-                        .entries()
-                        .await?
-                        .into_iter()
-                        .find(|e| e.id == id)
-                        .is_none_or(|e| e.revision != mother.revision)
-                {
-                    return Err(AdminError::conflict("资料已变化，停止解除保护"));
-                }
-                self.runtime
-                    .release_team_maintenance(&hold.target.account_id, &hold.owner)
-                    .await
-                    .map_err(store_error)?;
-                mother.maintenance.team.holds.retain(|h| {
-                    h.target.account_id != hold.target.account_id || h.owner != hold.owner
-                });
-                self.save(&mut mother).await?;
-            }
-            Ok(())
-        }
-        .await;
-        self.gate.lock().await.active.remove(&mother.email);
-        result
     }
 }
 
@@ -1245,15 +990,4 @@ fn reserved_by_other_team(entries: &[ReloginEntry], owner_id: &str, email: &str)
                     }))
         })
     })
-}
-
-fn hold_owner<'a>(mother: &'a ReloginEntry, target: &ReloginTarget, fallback: &'a str) -> &'a str {
-    mother
-        .maintenance
-        .team
-        .holds
-        .iter()
-        .find(|hold| hold.target.account_id == target.account_id)
-        .map(|hold| hold.owner.as_str())
-        .unwrap_or(fallback)
 }

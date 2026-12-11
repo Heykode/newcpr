@@ -23,7 +23,6 @@ pub enum TeamStep {
     Approve,
     Accept,
     Verify,
-    Drain,
     Remove,
     VerifyAbsent,
     MergePersonal,
@@ -94,8 +93,6 @@ pub struct TeamSnapshot {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamItem {
-    #[serde(default)]
-    pub drain_targets: Vec<super::relogin::ReloginTarget>,
     pub source_workspace_id: Option<String>,
     pub entry_id: Option<String>,
     pub revision: Option<u64>,
@@ -130,7 +127,6 @@ pub struct TeamItemView {
     pub status: TeamTaskStatus,
     pub message: String,
     pub pool_account_id: Option<String>,
-    pub protected_accounts: usize,
     pub updated_at: DateTime<Utc>,
 }
 impl From<&TeamItem> for TeamItemView {
@@ -142,7 +138,6 @@ impl From<&TeamItem> for TeamItemView {
             status: value.status,
             message: value.message.clone(),
             pool_account_id: value.pool_account_id.clone(),
-            protected_accounts: value.drain_targets.len(),
             updated_at: value.updated_at,
         }
     }
@@ -175,8 +170,6 @@ impl From<&TeamBatch> for TeamBatchView {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TeamState {
-    #[serde(default)]
-    pub holds: Vec<TeamHold>,
     pub mother: bool,
     pub snapshot: Option<TeamSnapshot>,
     pub batch: Option<TeamBatch>,
@@ -188,11 +181,6 @@ impl TeamState {
     }
     pub fn view(&self, detail: bool) -> TeamView {
         TeamView {
-            holds: if detail {
-                self.holds.iter().map(TeamHoldView::from).collect()
-            } else {
-                Vec::new()
-            },
             mother: self.mother,
             snapshot: detail.then(|| self.snapshot.clone()).flatten(),
             batch: self.batch.as_ref().map(|b| {
@@ -222,7 +210,6 @@ impl TeamState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamView {
-    pub holds: Vec<TeamHoldView>,
     pub mother: bool,
     pub snapshot: Option<TeamSnapshot>,
     pub batch: Option<TeamBatchView>,
@@ -278,30 +265,4 @@ pub struct TeamOutcome {
     pub invited: bool,
     pub requested: bool,
     pub session: Option<super::relogin_maintenance::WebSession>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeamHold {
-    pub owner: String,
-    pub target: super::relogin::ReloginTarget,
-    pub email: String,
-    pub member_id: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeamHoldView {
-    pub account_id: String,
-    pub workspace_id: String,
-    pub email: String,
-}
-impl From<&TeamHold> for TeamHoldView {
-    fn from(hold: &TeamHold) -> Self {
-        Self {
-            account_id: hold.target.account_id.clone(),
-            workspace_id: hold.target.workspace_id.clone(),
-            email: hold.email.clone(),
-        }
-    }
 }
