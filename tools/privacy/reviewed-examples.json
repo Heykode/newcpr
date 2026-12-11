@@ -3814,5 +3814,13 @@
     "file_sha256": "eaaedac8a8775d857f1b7922ee86545e30dea86fc6493c3e0eb61b006983aae4",
     "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
     "reason": "Manually reviewed RFC 6238 SHA-1 public numeric seed used as a synthetic pending enrollment in the isolated PostgreSQL CAS and restart test; no upstream account is contacted."
+  },
+  {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1478,
+    "file_sha256": "9ed5533ab3f99a8dd59a6f0dba4372091bcecfcfc7bc3d8066fdb7d27c87c3c8",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Re-reviewed unchanged RFC 6238 public numeric seed in the isolated pending-enrollment persistence test after adding team workspace import tests; the fixture remains identical to the reviewed baseline and never contacts an upstream account."
   }
 ]

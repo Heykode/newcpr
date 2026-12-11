@@ -980,3 +980,47 @@ fn invalid(message: &str) -> StoreError {
         message: message.to_owned(),
     }
 }
+
+impl RedisCredentialLeaseRepository {
+    pub async fn hold_team_maintenance(&self, account_id: &str, owner: &str) -> StoreResult<u64> {
+        require_nonempty("team maintenance", "owner", owner)?;
+        let keys = self.scheduling_keys(account_id, ProviderConcurrencyPool::Shared)?;
+        let mut connection = self.connection.clone();
+        let count: i64 = Script::new(
+            r#"
+            local owner = redis.call('GET', KEYS[1])
+            if owner and owner ~= ARGV[1] then return -1 end
+            redis.call('SET', KEYS[1], ARGV[1])
+            local clock = redis.call('TIME')
+            local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+            local count = 0
+            for i = 2, 5 do count = count + redis.call('ZCOUNT', KEYS[i], '(' .. now, '+inf') end
+            return count
+        "#,
+        )
+        .key(format!("{}:team-maintenance", keys[1]))
+        .key(&keys[0])
+        .key(format!("{}:quality", keys[0]))
+        .key(format!("{}:reserved", keys[0]))
+        .key(format!("{}:reserved:quality", keys[0]))
+        .arg(owner)
+        .invoke_async(&mut connection)
+        .await
+        .map_err(|e| redis_unavailable("team maintenance hold").with_source(e))?;
+        u64::try_from(count).map_err(|_| invalid("account has another maintenance owner"))
+    }
+
+    pub async fn release_team_maintenance(
+        &self,
+        account_id: &str,
+        owner: &str,
+    ) -> StoreResult<bool> {
+        require_nonempty("team maintenance", "owner", owner)?;
+        let keys = self.scheduling_keys(account_id, ProviderConcurrencyPool::Shared)?;
+        let mut connection = self.connection.clone();
+        let released: i64 = Script::new("if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0")
+            .key(format!("{}:team-maintenance", keys[1])).arg(owner)
+            .invoke_async(&mut connection).await.map_err(|e| redis_unavailable("team maintenance release").with_source(e))?;
+        Ok(released == 1)
+    }
+}

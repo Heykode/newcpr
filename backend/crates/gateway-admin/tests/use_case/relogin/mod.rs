@@ -36,6 +36,7 @@ mod enrollment_quota;
 mod maintenance;
 mod maintenance_queue;
 mod recovery;
+mod team;
 mod workspace;
 
 #[derive(Default)]

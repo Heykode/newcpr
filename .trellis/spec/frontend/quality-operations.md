@@ -263,3 +263,12 @@ Wrong: enforce predefined selection. Correct: suggestions assist the existing st
 - 前端只展示服务器结果，不自行计数、晋级或修改账号。原始过载样本仍保留上游错误理由。
 - browser/quality-ops 覆盖单账号、批量、模板动态版本、恢复模板排除以及桌面/移动端布局。
   规则模板、分组和账号管理入口保留独立回归，测试仅用合成夹具。
+
+## Optional answer presets
+
+Question presets only appear in answer mode and only update the draft after an
+explicit selection. Keep the original question, saved rules, state-probe defaults,
+overload confirmation, cadence and recovery actions unchanged. Pair each question
+with its reference and final-answer judge prompt; do not use latency as a verdict.
+Team maintenance reads existing monitoring snapshots, never starts another probe
+just to render a row.

@@ -1,0 +1,193 @@
+"""Offline team protocols: no upstream traffic or real account material."""
+import types
+import unittest
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+from relogin_worker_test import worker
+
+exec((Path(__file__).resolve().parents[1] / 'src/credential/team_worker.py').read_text(), worker.__dict__)
+
+class Response:
+    status_code = 200
+    def __init__(self, value): self.value = value
+    def json(self): return self.value
+
+class Fixture:
+    def __init__(self, operation, members=None, invitations=None):
+        self.request = {'email': 'mother@example.invalid', 'team': {
+            'operation': operation, 'workspaceId': 'team-id', 'email': 'child@example.invalid',
+            'seatType': 'default', 'memberId': 'member-id'}}
+        self.members = members or []
+        self.invitations = invitations or []
+        self.calls = []
+        self.effect_started = False
+        self.web_token, self.did, self.sid = 'fixture-web', 'fixture-device', 'fixture-session'
+        self.stage = ''
+        self.override = None
+    def establish_web(self, **kwargs): pass
+    def web_snapshot(self): return None
+    def memberships(self): return [{'id': 'team-id', 'plan_type': 'business', 'name': 'Real team name'}]
+    def body(self, response): return response.json()
+    def fetch(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        if self.override:
+            value = self.override(method, url, kwargs)
+            if value is not None: return value
+        if method != 'GET': return Response({'success': True})
+        path = urlparse(url).path
+        if path.endswith('/users'): return Response({'items': self.members, 'total': len(self.members)})
+        if path.endswith('/invites'): return Response({'items': self.invitations, 'total': len(self.invitations)})
+        if path.endswith('/subscriptions'): return Response({'seat_capacity': [{'type': 'default', 'paid': 4, 'held': 1, 'available': 2}], 'assigned': {'default': 1}})
+        raise AssertionError(path)
+
+def member(email='child@example.invalid', role='standard-user'):
+    return {'id': 'member-id', 'email': email, 'name': 'Child', 'role': role, 'seat_type': 'default'}
+
+class TeamTests(unittest.TestCase):
+    def test_snapshot_uses_real_name_and_preserves_seat_unknown(self):
+        f = Fixture('snapshot', [member()])
+        data = worker.run_team(f)['snapshot']
+        self.assertEqual(data['name'], 'Real team name')
+        self.assertEqual(data['seats'][0]['available'], 2)
+        self.assertIsNone(worker.team_seats({'seat_capacity': [{'type': 'default'}]})[0]['paid'])
+        self.assertEqual(data['members'][0]['email'], 'child@example.invalid')
+
+    def test_snapshot_capacity_failure_does_not_erase_members(self):
+        f = Fixture('snapshot', [member()])
+        f.override = lambda method, url, kw: Response({}) if '/subscriptions?' in url else None
+        result = worker.run_team(f)['snapshot']
+        self.assertEqual(len(result['members']), 1)
+        self.assertEqual(result['seats'], [])
+        self.assertTrue(result['seatsError'])
+
+    def test_fuzzy_email_is_not_membership(self):
+        f = Fixture('inspect', [member('other-child@example.invalid')])
+        self.assertIsNone(worker.run_team(f)['member'])
+
+    def test_invite_skips_existing_and_pending(self):
+        for members, invites in [([member()], []), ([], [{'id': 'invite-id', 'email_address': 'child@example.invalid'}])]:
+            f = Fixture('invite', members, invites)
+            worker.run_team(f)
+            self.assertTrue(all(method == 'GET' for method, _, _ in f.calls))
+
+    def test_invite_body_role_and_no_resend(self):
+        f = Fixture('invite')
+        worker.run_team(f)
+        sent = next(kw['json'] for method, _, kw in f.calls if method == 'POST')
+        self.assertEqual(sent['role'], 'standard-user')
+        self.assertEqual(sent['email_addresses'], ['child@example.invalid'])
+        self.assertFalse(sent['resend_emails'])
+
+    def test_approval_requires_exact_request_id(self):
+        f = Fixture('approve', invitations=[{'id': 'request-id', 'email_address': 'child@example.invalid'}])
+        worker.run_team(f)
+        method, url, kw = next(c for c in f.calls if c[0] == 'PATCH')
+        self.assertTrue(url.endswith('/invites/request-id'))
+        self.assertTrue(kw['json']['accept_request'])
+        f = Fixture('approve', invitations=[{'id': 'wrong-id', 'email_address': 'other@example.invalid'}])
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
+    def test_protected_roles_and_mother_are_never_removed(self):
+        for row in [member(role='owner'), member(role='account-owner'), member(role=''), member('mother@example.invalid')]:
+            f = Fixture('remove', [row])
+            f.request['team']['email'] = row['email']
+            with self.assertRaises(worker.LoginError): worker.run_team(f)
+            self.assertFalse(f.effect_started)
+            self.assertFalse(any(c[0] == 'DELETE' for c in f.calls))
+
+    def test_stale_member_id_is_not_removed(self):
+        f = Fixture('remove', [member()]); f.request['team']['memberId'] = 'stale-id'
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
+    def test_leave_uses_child_identity(self):
+        f = Fixture('leave', [member()])
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        f.request['email'] = 'child@example.invalid'
+        worker.run_team(f)
+        self.assertEqual(sum(c[0] == 'DELETE' for c in f.calls), 1)
+        sent = next(c[2]['headers'] for c in f.calls if c[0] == 'DELETE')
+        self.assertEqual(sent['x-openai-target-route'], '/backend-api/accounts/{account_id}/users/{user_id}')
+
+    def test_mutation_failure_is_ambiguous_not_success(self):
+        f = Fixture('invite')
+        f.override = lambda method, url, kw: Response({'success': False}) if method == 'POST' else None
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertTrue(f.effect_started)
+
+    def test_identifiers_cannot_change_path_or_origin(self):
+        for value in ['../users', 'https://example.invalid', 'team?id=x', 'a/b', '']:
+            f = Fixture('invite'); f.request['team']['workspaceId'] = value
+            with self.assertRaises(worker.LoginError): worker.run_team(f)
+            self.assertEqual(f.calls, [])
+
+    def test_all_pages_are_checked_and_duplicate_page_rejected(self):
+        f = Fixture('inspect')
+        def pages(method, url, kwargs):
+            if '/users?' not in url: return None
+            offset = int(parse_qs(urlparse(url).query)['offset'][0])
+            if offset == 0:
+                return Response({'items': [{'id': f'other-{i}', 'email': f'other-{i}@example.invalid'} for i in range(25)], 'total': 26})
+            return Response({'items': [member()], 'total': 26})
+        f.override = pages
+        self.assertEqual(worker.run_team(f)['member']['id'], 'member-id')
+        f = Fixture('inspect')
+        f.override = lambda method, url, kw: Response({'items': [member()], 'total': 100}) if '/users?' in url else None
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+
+    def test_empty_page_with_remaining_total_is_not_membership_absence(self):
+        f = Fixture('remove')
+        f.override = lambda method, url, kw: Response({'items': [], 'total': 2}) if '/users?' in url else None
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
+    def test_missing_member_collection_is_not_empty(self):
+        f = Fixture('remove')
+        f.override = lambda method, url, kw: Response({}) if '/users?' in url else None
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
+    def test_workspace_headers_remain_explicit(self):
+        f = Fixture('inspect', [member()]); worker.run_team(f)
+        for _, url, kw in f.calls:
+            self.assertTrue(url.startswith(worker.WEB + '/backend-api/'))
+            self.assertEqual(kw['headers']['chatgpt-account-id'], 'team-id')
+            self.assertEqual(kw['headers']['oai-device-id'], f.did)
+
+    def test_unknown_personal_source_cannot_merge(self):
+        f = Fixture('merge_personal')
+        f.request['team']['sourceWorkspaceId'] = 'unconfirmed-source'
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
+class TeamReconciliationTests(unittest.TestCase):
+    def test_snapshot_does_not_filter_invites_by_mother_email(self):
+        f = Fixture('snapshot')
+        worker.run_team(f)
+        invite_urls = [url for method, url, _ in f.calls if '/invites?' in url]
+        self.assertTrue(invite_urls)
+        self.assertTrue(all(parse_qs(urlparse(url).query).get('query', [''])[0] == '' for url in invite_urls))
+
+    def test_request_and_pending_invitation_are_distinct(self):
+        f = Fixture('inspect')
+        def response(method, url, kwargs):
+            if '/invites?' in url:
+                request_only = parse_qs(urlparse(url).query)['include_pending'] == ['false']
+                return Response({'items': [] if request_only else [{'id': 'invite', 'email_address': 'child@example.invalid'}]})
+        f.override = response
+        result = worker.run_team(f)
+        self.assertTrue(result['invited'])
+        self.assertFalse(result['requested'])
+
+    def test_uncertain_transfer_only_reads_memberships(self):
+        f = Fixture('verify_merge_personal')
+        f.request['team']['sourceWorkspaceId'] = 'personal-id'
+        worker.run_team(f)
+        self.assertFalse(f.effect_started)
+        self.assertFalse(f.calls)
+        f.memberships = lambda: [{'id': 'team-id', 'plan_type': 'business'}, {'id': 'personal-id', 'plan_type': 'free'}]
+        with self.assertRaises(worker.LoginError): worker.run_team(f)
+        self.assertFalse(f.effect_started)
+
+if __name__ == '__main__': unittest.main()

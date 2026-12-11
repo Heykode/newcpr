@@ -1,5 +1,6 @@
 {
   "navigation": {
+    "teamMaintenance": "账号维护",
     "relogin": "失效重登",
     "ipv6": "IPv6 出口",
     "quality": "质量运维",

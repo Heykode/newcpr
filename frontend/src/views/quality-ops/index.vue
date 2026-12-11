@@ -29,6 +29,7 @@ import QualityCatalogPicker from './QualityCatalogPicker.vue'
 import QualityDrawer from './QualityDrawer.vue'
 import QualityExceptionSchedule from './QualityExceptionSchedule.vue'
 import QualityModelPicker from './QualityModelPicker.vue'
+import QualityQuestionPresets from './QualityQuestionPresets.vue'
 import QualityRecoveryAction from './QualityRecoveryAction.vue'
 import QualitySchedule from './QualitySchedule.vue'
 import QualityTemplateCatalog from './QualityTemplateCatalog.vue'
@@ -997,6 +998,7 @@ onBeforeUnmount(() => {
             {{ groupMode ? '暂停后停止自动纳入并暂停所属规则；保存不会立即消耗额度。' : '关闭后停止定时检测，仍可手动立即检测；保存规则不会立即消耗额度。' }}
           </p>
         </div>
+        <QualityQuestionPresets v-if="!isProbe" :prompt="draft.prompt" :reference-answer="draft.referenceAnswer" @select="value => { draft.prompt = value.prompt; draft.referenceAnswer = value.referenceAnswer; draft.judgePrompt = value.judgePrompt }" />
         <FormItem v-if="!isProbe" label="题目" required>
           <BaseTextarea v-model="draft.prompt" :rows="5" />
         </FormItem>

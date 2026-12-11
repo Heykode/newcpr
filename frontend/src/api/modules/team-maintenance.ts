@@ -1,0 +1,39 @@
+import type { RequestOptions } from '../request'
+import type { ReloginNewAccountForm } from './relogin'
+import request from '../request'
+
+export type TeamAction = 'refresh' | 'invite' | 'request_join' | 'kick' | 'leave' | 'merge_personal'
+export type TeamStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'uncertain' | 'cancelled'
+export interface TeamMember { id: string, email: string, name: string, role: string, seatType: string, active: boolean, reclaimableSeatType: string | null }
+export interface TeamSnapshot {
+  workspaceId: string
+  name: string
+  planType: string | null
+  checkedAt: string
+  members: TeamMember[]
+  invitations: { id: string, email: string, status: string, seatType: string }[]
+  seats: { seatType: string, paid: number | null, held: number | null, available: number | null, used: number | null }[]
+  seatsError: string | null
+}
+export interface TeamItem { entryId: string | null, email: string, step: string, status: TeamStatus, message: string, poolAccountId: string | null, updatedAt: string, protectedAccounts: number }
+export interface TeamBatch { id: string, action: TeamAction, workspaceId: string, seatType: string, status: TeamStatus, items: TeamItem[], enroll: boolean, createdAt: string }
+export interface TeamHold { accountId: string, workspaceId: string, email: string }
+export interface TeamView { holds: TeamHold[], mother: boolean, snapshot: TeamSnapshot | null, batch: TeamBatch | null, history: TeamBatch[] }
+export interface TeamTarget { entryId?: string, revision?: number, memberId?: string, email?: string, sourceWorkspaceId?: string }
+export interface TeamCommand { id: string, revision: number, action: TeamAction, workspaceId: string, seatType: string, targets: TeamTarget[], newAccount?: ReloginNewAccountForm, confirm?: 'maintain_team' }
+export function getTeamDetail(id: string, options: RequestOptions = {}) {
+  return request<TeamView>({ url: '/api/admin/team-maintenance/detail', method: 'POST', data: { id }, ...options })
+}
+export function registerTeamMother(id: string, revision: number, mother: boolean) {
+  return request<void>({ url: '/api/admin/team-maintenance/register', method: 'POST', data: { id, revision, mother } })
+}
+export function startTeamTask(data: TeamCommand) {
+  return request<void>({ url: '/api/admin/team-maintenance/start', method: 'POST', data })
+}
+export function controlTeamTask(id: string, revision: number, resume: boolean) {
+  return request<void>({ url: '/api/admin/team-maintenance/control', method: 'POST', data: { id, revision, resume } })
+}
+
+export function releaseTeamHolds(id: string, revision: number) {
+  return request<void>({ url: '/api/admin/team-maintenance/release', timeout: 310000, method: 'POST', data: { id, revision } })
+}

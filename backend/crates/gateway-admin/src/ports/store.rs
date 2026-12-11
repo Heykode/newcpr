@@ -321,6 +321,19 @@ pub trait AccountStore: Send + Sync {
         ))
     }
 
+    /// Create a new workspace for the same verified principal; never overwrite one.
+    async fn commit_new_workspace_credential_import(
+        &self,
+        _command: CredentialImportCommit,
+        _context: &MutationContext,
+    ) -> AdminStoreResult<CredentialImportResult> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "credential import",
+            "workspace create-only import unavailable",
+        ))
+    }
+
     async fn commit_authorization(
         &self,
         command: AuthorizationCommit,
@@ -391,6 +404,29 @@ pub trait AccountStore: Send + Sync {
 /// 可丢失账号运行态的管理读端口；跨存储编排由 Admin application service 拥有。
 #[async_trait]
 pub trait AccountRuntimeStore: Send + Sync {
+    /// Atomically block new business/probe leases, then read all existing leases.
+    async fn hold_team_maintenance(
+        &self,
+        _account_id: &str,
+        _owner: &str,
+    ) -> AdminStoreResult<u64> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "team maintenance",
+            "maintenance fencing unavailable",
+        ))
+    }
+    async fn release_team_maintenance(
+        &self,
+        _account_id: &str,
+        _owner: &str,
+    ) -> AdminStoreResult<bool> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "team maintenance",
+            "maintenance fencing unavailable",
+        ))
+    }
     async fn account_protections(
         &self,
         _accounts: &[(String, Revision)],

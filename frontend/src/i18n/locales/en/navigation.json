@@ -1,5 +1,6 @@
 {
   "navigation": {
+    "teamMaintenance": "Account maintenance",
     "relogin": "Account relogin",
     "ipv6": "IPv6 egress",
     "quality": "Quality operations",

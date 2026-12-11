@@ -20,7 +20,11 @@ use tokio::{
     process::Command,
 };
 
-const WORKER: &str = include_str!("relogin_worker.py");
+const WORKER: &str = concat!(
+    include_str!("team_worker.py"),
+    "\n",
+    include_str!("relogin_worker.py")
+);
 const MAX_OUTPUT: u64 = 1024 * 1024;
 
 fn error(message: &'static str) -> ProviderAdminError {
@@ -336,5 +340,67 @@ pub(crate) async fn maintain(
         credential,
         pending_totp,
         new_secret,
+    })
+}
+
+pub(crate) async fn maintain_team(
+    request: gateway_admin::model::team_maintenance::TeamRequest,
+) -> Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminError> {
+    use gateway_admin::model::team_maintenance::TeamOutcome;
+    let input = serde_json::to_vec(&serde_json::json!({
+        "email": request.login.email, "password": request.login.password,
+        "mfa_secret": request.login.mfa_secret, "workspace_id": request.login.workspace_id,
+        "source_ip": request.login.source_ip,
+        "proxy": request.login.outbound_proxy.as_ref().map(|p| p.expose_url()),
+        "web_session": request.login.web_session, "action": "team",
+        "team": {"operation": request.operation, "workspaceId": request.workspace_id,
+            "email": request.email, "memberId": request.member_id, "seatType": request.seat_type,
+            "sourceWorkspaceId": request.source_workspace_id},
+    }))
+    .map_err(|_| error("团队维护请求编码失败"))?;
+    let payload = run_worker(input).await?;
+    if payload.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(error(match payload.get("code").and_then(Value::as_str) {
+            Some("team_protected_member") => "目标成员身份不符或受到保护，请刷新成员后核对",
+            Some("team_identity_mismatch") => "团队成员身份无法确认，未继续操作",
+            Some("team_workspace_unavailable") => "母号无法访问指定团队工作区",
+            Some("team_source_mismatch") => "个人空间来源已变化，未执行合并",
+            Some("team_request_missing") => "未找到唯一的入队申请，请先刷新核对",
+            Some("team_transfer_unconfirmed") => "个人空间合并已提交，结果仍需核实",
+            Some("team_pagination_limit") => "成员数量超过查询范围，未将部分结果作为完整列表",
+            Some("team_response_invalid") => "上游团队响应格式变化，请稍后核对",
+            Some("rate_limited") => "上游限流，请稍后核对执行结果",
+            Some("email_verification_required" | "interaction_required") => {
+                "登录需要人工验证，请先处理失效重登"
+            }
+            _ => "团队维护未完成，请检查登录状态并核对上游结果",
+        }));
+    }
+    let snapshot = payload
+        .get("snapshot")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| error("团队快照格式不合法"))?;
+    let member = payload
+        .get("member")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| error("团队成员格式不合法"))?;
+    Ok(TeamOutcome {
+        requested: payload
+            .get("requested")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        snapshot,
+        member,
+        invited: payload
+            .get("invited")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        session: worker_session(&payload, &request.login)?,
     })
 }

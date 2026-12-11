@@ -377,6 +377,14 @@ pub trait ProviderAdmin: Send + Sync {
         Err(ProviderAdminError::new(ProviderAdminErrorKind::Unsupported))
     }
 
+    async fn maintain_team(
+        &self,
+        _request: crate::model::team_maintenance::TeamRequest,
+    ) -> Result<crate::model::team_maintenance::TeamOutcome, ProviderAdminError> {
+        Err(ProviderAdminError::new(ProviderAdminErrorKind::Unavailable)
+            .with_public_message("此平台不支持团队维护"))
+    }
+
     async fn maintain_relogin(
         &self,
         _request: crate::model::relogin_maintenance::MaintenanceRequest,

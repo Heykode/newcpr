@@ -99,6 +99,9 @@ end
 if redis.call('ZSCORE', KEYS[2], ARGV[1]) then
   return {1, '0'}
 end
+-- Explicit team maintenance fences both business pools and quality probes.
+-- Existing leases keep renewing and finishing normally.
+if redis.call('EXISTS', KEYS[7]) == 1 then return {0, '1000'} end
 -- Both business pools preserve account-local FIFO, including cross-account admission.
 if ARGV[8] == '1' then
   local head = redis.call('ZRANGE', KEYS[6], 0, 0)
@@ -564,6 +567,7 @@ impl Ownership {
             .key(&keys[2])
             .key(&cleanup.cancelled_key)
             .key(&cleanup.order_key)
+            .key(format!("{}:team-maintenance", keys[1]))
             .arg(&cleanup.token)
             .arg(cleanup.wait_deadline)
             .arg(execution_millis)

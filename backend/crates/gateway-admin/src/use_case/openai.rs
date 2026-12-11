@@ -41,6 +41,10 @@ pub trait OpenAiService: Send + Sync {
         &self,
         command: ImportCredentials,
     ) -> Result<CredentialImportResult, AdminError>;
+    async fn import_new_workspace_document(
+        &self,
+        command: ImportCredentials,
+    ) -> Result<CredentialImportResult, AdminError>;
     async fn start_authorization(
         &self,
         command: StartAuthorization,
@@ -86,6 +90,7 @@ impl DefaultOpenAiService {
         &self,
         command: ImportCredentials,
         require_new: bool,
+        allow_same_principal_workspace: bool,
     ) -> Result<CredentialImportResult, AdminError> {
         let context = command.context;
         let business_id = command.outbound_proxy_id.as_deref();
@@ -141,7 +146,11 @@ impl DefaultOpenAiService {
             prepared,
             settings: command.settings,
         };
-        let result = if require_new {
+        let result = if allow_same_principal_workspace {
+            self.accounts
+                .commit_new_workspace_credential_import(command, &context)
+                .await
+        } else if require_new {
             self.accounts
                 .commit_new_credential_import(command, &context)
                 .await
@@ -199,14 +208,21 @@ impl OpenAiService for DefaultOpenAiService {
         &self,
         command: ImportCredentials,
     ) -> Result<CredentialImportResult, AdminError> {
-        self.import(command, false).await
+        self.import(command, false, false).await
     }
 
     async fn import_new_document(
         &self,
         command: ImportCredentials,
     ) -> Result<CredentialImportResult, AdminError> {
-        self.import(command, true).await
+        self.import(command, true, false).await
+    }
+
+    async fn import_new_workspace_document(
+        &self,
+        command: ImportCredentials,
+    ) -> Result<CredentialImportResult, AdminError> {
+        self.import(command, true, true).await
     }
 
     async fn start_authorization(

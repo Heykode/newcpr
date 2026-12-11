@@ -47,8 +47,7 @@ impl DefaultReloginService {
                 return Err(AdminError::conflict("账号有活动任务或推送待确认"));
             }
             if settings.paused
-                || (command.action.queued_login().is_none()
-                    && gate.active.len() >= settings.concurrency)
+                || (command.action.queued_login().is_none() && gate.load() >= settings.concurrency)
             {
                 return Err(AdminError::conflict("维护队列已暂停或并发已满，请稍后重试"));
             }
@@ -132,6 +131,7 @@ impl DefaultReloginService {
             gate.active.insert(
                 entry.email.clone(),
                 ActiveLogin {
+                    counts_slot: true,
                     cancellation: cancellation.clone(),
                     owner: Arc::downgrade(&owner),
                 },

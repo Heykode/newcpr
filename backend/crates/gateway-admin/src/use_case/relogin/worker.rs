@@ -133,6 +133,13 @@ impl DefaultReloginService {
             let pool = self.pool().await?;
             // No jobs survive process shutdown. Never leave a persisted running row stuck forever.
             for entry in &mut entries {
+                if entry.maintenance.team.batch.as_ref().is_some_and(|b| {
+                    b.status == crate::model::team_maintenance::TeamTaskStatus::Running
+                }) && !gate.active.contains_key(&entry.email)
+                {
+                    team::interrupt(entry, "上次团队任务中断，先核实再继续");
+                    self.save(entry).await?;
+                }
                 if entry.maintenance.view.state == "running"
                     && !gate.active.contains_key(&entry.email)
                 {
@@ -201,15 +208,54 @@ impl DefaultReloginService {
                 return Ok(Vec::new());
             }
             let mut jobs = Vec::new();
+            let mut reserved = std::collections::BTreeSet::new();
+            let team_targets: std::collections::BTreeSet<_> = entries
+                .iter()
+                .filter_map(|e| e.maintenance.team.batch.as_ref())
+                .filter(|b| {
+                    b.status.active()
+                        || b.status == crate::model::team_maintenance::TeamTaskStatus::Uncertain
+                })
+                .flat_map(|b| {
+                    b.items
+                        .iter()
+                        .filter(|i| {
+                            i.status != crate::model::team_maintenance::TeamTaskStatus::Succeeded
+                        })
+                        .map(|i| i.email.clone())
+                })
+                .collect();
             for mut entry in entries {
+                if entry.maintenance.team.busy() {
+                    if gate.load() + jobs.len() >= settings.concurrency {
+                        break;
+                    }
+                    let emails = team::lock_emails(&entry);
+                    if emails
+                        .iter()
+                        .any(|email| gate.active.contains_key(email) || reserved.contains(email))
+                    {
+                        continue;
+                    }
+                    if let Some(request) = self.claim_team(&mut entry, &pool).await? {
+                        reserved.extend(emails);
+                        reserved.insert(entry.email.clone());
+                        jobs.push((entry, request, CancellationToken::new()));
+                    }
+                    continue;
+                }
+                if reserved.contains(&entry.email) || team_targets.contains(&entry.email) {
+                    continue;
+                }
                 if entry.maintenance.job.is_some() {
-                    if gate.active.len() + jobs.len() >= settings.concurrency {
+                    if gate.load() + jobs.len() >= settings.concurrency {
                         break;
                     }
                     if gate.active.contains_key(&entry.email) {
                         continue;
                     }
                     if let Some(request) = self.claim_maintenance_job(&mut entry, &pool).await? {
+                        reserved.insert(entry.email.clone());
                         jobs.push((entry, request, CancellationToken::new()));
                     }
                     continue;
@@ -220,7 +266,7 @@ impl DefaultReloginService {
                 if entry.validate_totp().is_err() {
                     continue;
                 }
-                if gate.active.len() + jobs.len() >= settings.concurrency {
+                if gate.load() + jobs.len() >= settings.concurrency {
                     break;
                 }
                 if gate.active.contains_key(&entry.email)
@@ -437,13 +483,30 @@ impl DefaultReloginService {
                 }
                 self.save(&mut entry).await?;
                 let cancellation = CancellationToken::new();
+                reserved.insert(entry.email.clone());
                 jobs.push((entry, request, cancellation));
             }
             // Publish in-memory occupancy only after all fallible claim writes complete.
             for (entry, _, cancellation) in &jobs {
+                if entry.maintenance.team.busy() {
+                    for email in team::lock_emails(entry)
+                        .into_iter()
+                        .filter(|e| e != &entry.email)
+                    {
+                        gate.active.insert(
+                            email,
+                            ActiveLogin {
+                                counts_slot: false,
+                                cancellation: cancellation.clone(),
+                                owner: Arc::downgrade(owner),
+                            },
+                        );
+                    }
+                }
                 gate.active.insert(
                     entry.email.clone(),
                     ActiveLogin {
+                        counts_slot: true,
                         cancellation: cancellation.clone(),
                         owner: Arc::downgrade(owner),
                     },
@@ -461,6 +524,11 @@ impl DefaultReloginService {
         cancellation: CancellationToken,
         shutdown: &CancellationToken,
     ) -> Result<(), AdminError> {
+        if entry.maintenance.team.busy() {
+            return self
+                .execute_team(entry, request, cancellation, shutdown)
+                .await;
+        }
         if entry.maintenance.job.is_some() {
             return self
                 .execute_maintenance_job(entry, request, cancellation, shutdown)

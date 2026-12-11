@@ -1498,3 +1498,152 @@ async fn maintenance_queue_and_candidate_roundtrip_preserve_credentials_and_reje
     );
     database.close().await;
 }
+
+#[tokio::test]
+async fn team_workspace_import_preserves_original_and_rejects_identity_collision() {
+    let Some(database) = TestDatabase::create("team_workspace").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let command = |id: &str, user: &str, workspace: &str| {
+        let mut candidate = account(id, user);
+        candidate.email = Some("child@example.invalid".into());
+        candidate.upstream_account_id = Some(workspace.into());
+        ImportProviderAccounts {
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".into(),
+            },
+            accounts: vec![candidate],
+            settings: None,
+            outbound_proxy: None,
+            audit: audit(&format!("audit-{id}"), "team_workspace_import", id),
+        }
+    };
+    repository
+        .import_provider_accounts_with_mode(
+            command("acct_personal", "user-child", "workspace-personal"),
+            true,
+        )
+        .await
+        .unwrap();
+    let before: serde_json::Value =
+        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a where id='acct_personal'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    // Ordinary new-account enrollment keeps its original same-email guard.
+    assert!(
+        repository
+            .import_provider_accounts_with_mode(
+                command("acct_ordinary", "user-child", "workspace-team"),
+                true
+            )
+            .await
+            .is_err()
+    );
+    repository
+        .import_new_workspace(command("acct_team", "user-child", "workspace-team"))
+        .await
+        .unwrap();
+    assert!(
+        repository
+            .import_new_workspace(command("acct_duplicate", "user-child", "workspace-team"))
+            .await
+            .is_err()
+    );
+    assert!(
+        repository
+            .import_new_workspace(command("acct_other_user", "user-other", "workspace-other"))
+            .await
+            .is_err()
+    );
+    let after: serde_json::Value =
+        sqlx::query_scalar("select to_jsonb(a) from provider_accounts a where id='acct_personal'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(before, after);
+    let count: i64 = sqlx::query_scalar("select count(*) from provider_accounts")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn team_task_and_holds_survive_reopen_with_private_identity_fences() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_maintenance::*};
+    let Some(database) = TestDatabase::create("team_persistence").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let mut row = entry("team-mother", "mother@example.invalid");
+    let target = ReloginTarget {
+        account_id: "acct_child".into(),
+        credential_revision: 4,
+        user_id: "user-child".into(),
+        workspace_id: "workspace-team".into(),
+    };
+    row.maintenance.team = TeamState {
+        mother: true,
+        snapshot: None,
+        history: vec![],
+        holds: vec![TeamHold {
+            owner: "team-task".into(),
+            target: target.clone(),
+            email: "child@example.invalid".into(),
+            member_id: "member-child".into(),
+        }],
+        batch: Some(TeamBatch {
+            id: "team-task".into(),
+            action: TeamAction::Kick,
+            workspace_id: "workspace-team".into(),
+            seat_type: "default".into(),
+            status: TeamTaskStatus::Uncertain,
+            enrollment: None,
+            context: MutationContext {
+                actor: MutationActor::System,
+                request_id: "team-private-context".into(),
+            },
+            created_at: chrono::Utc::now(),
+            items: vec![TeamItem {
+                drain_targets: vec![target],
+                source_workspace_id: None,
+                entry_id: Some("child-entry".into()),
+                revision: Some(3),
+                email: "child@example.invalid".into(),
+                member_id: Some("member-child".into()),
+                step: TeamStep::VerifyAbsent,
+                status: TeamTaskStatus::Uncertain,
+                message: "等待核实".into(),
+                pool_account_id: None,
+                updated_at: chrono::Utc::now(),
+            }],
+        }),
+    };
+    store.save(&row, None).await.unwrap();
+    let reopened = PgReloginStore::new(database.pool.clone());
+    let mut loaded = reopened.entries().await.unwrap().remove(0);
+    assert_eq!(
+        loaded.maintenance.team.batch.as_ref().unwrap().items[0].step,
+        TeamStep::VerifyAbsent
+    );
+    assert_eq!(
+        loaded.maintenance.team.holds[0].target.credential_revision,
+        4
+    );
+    let public = serde_json::to_string(&loaded.maintenance.team.view(true)).unwrap();
+    for private in [
+        "user-child",
+        "credential_revision",
+        "team-private-context",
+        "password",
+    ] {
+        assert!(!public.contains(private));
+    }
+    loaded.revision += 1;
+    reopened.save(&loaded, Some(row.revision)).await.unwrap();
+    assert!(store.save(&row, Some(row.revision)).await.is_err());
+    database.close().await;
+}

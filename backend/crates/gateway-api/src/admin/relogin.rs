@@ -169,6 +169,20 @@ where
 {
     Router::new()
         .route("/api/admin/relogin", get(list::<S>))
+        .route("/api/admin/team-maintenance/detail", post(team_detail::<S>))
+        .route(
+            "/api/admin/team-maintenance/release",
+            post(team_release::<S>),
+        )
+        .route(
+            "/api/admin/team-maintenance/register",
+            post(team_register::<S>),
+        )
+        .route("/api/admin/team-maintenance/start", post(team_start::<S>))
+        .route(
+            "/api/admin/team-maintenance/control",
+            post(team_control::<S>),
+        )
         .route("/api/admin/relogin/material", post(material::<S>))
         .route(
             "/api/admin/relogin/material/update",
@@ -879,6 +893,163 @@ where
         .admin_services()
         .relogin()
         .update_material(command, &auth.context().mutation_context())
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamRegisterRequest {
+    id: String,
+    revision: u64,
+    mother: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamControlRequest {
+    id: String,
+    revision: u64,
+    resume: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamStartRequest {
+    id: String,
+    revision: u64,
+    action: gateway_admin::model::team_maintenance::TeamAction,
+    workspace_id: String,
+    seat_type: String,
+    targets: Vec<gateway_admin::model::team_maintenance::TeamTarget>,
+    new_account: Option<NewAccountForm>,
+    confirm: Option<String>,
+}
+async fn team_detail<S>(
+    _: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TotpRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let result = state
+        .admin_services()
+        .relogin()
+        .team_detail(&request.id)
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(result),
+    ))
+}
+async fn team_register<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TeamRegisterRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    state
+        .admin_services()
+        .relogin()
+        .team_register(
+            &request.id,
+            request.revision,
+            request.mother,
+            &auth.context().mutation_context(),
+        )
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+}
+async fn team_control<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TeamControlRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    state
+        .admin_services()
+        .relogin()
+        .team_resume_or_cancel(
+            &request.id,
+            request.revision,
+            request.resume,
+            &auth.context().mutation_context(),
+        )
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+}
+async fn team_start<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TeamStartRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    super::accounts::validate_platform_icons(
+        &state,
+        request
+            .new_account
+            .as_ref()
+            .and_then(|form| form.settings.platform_icon.as_deref())
+            .as_slice(),
+    )
+    .await?;
+    let context = auth.context().mutation_context();
+    let enrollment = request
+        .new_account
+        .map(|form| form.enrollment(&context))
+        .transpose()?;
+    state
+        .admin_services()
+        .relogin()
+        .team_start(
+            gateway_admin::model::team_maintenance::TeamCommand {
+                id: request.id,
+                revision: request.revision,
+                action: request.action,
+                workspace_id: request.workspace_id,
+                seat_type: request.seat_type,
+                targets: request.targets,
+                enrollment,
+                confirm: request.confirm,
+            },
+            &context,
+        )
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TeamReleaseRequest {
+    id: String,
+    revision: u64,
+}
+async fn team_release<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<TeamReleaseRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    state
+        .admin_services()
+        .relogin()
+        .team_release(
+            &request.id,
+            request.revision,
+            &auth.context().mutation_context(),
+        )
         .await
         .map_err(map_admin_service_error)?;
     Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())))

@@ -35,6 +35,7 @@ pub mod request_capture;
 pub mod reset_credits;
 pub mod settings;
 pub mod system;
+pub mod team_maintenance;
 pub mod user_agent;
 
 /// 管理用例对外返回的稳定错误分类。

@@ -818,3 +818,23 @@ Email matching against Antigravity OAuth pool accounts is display-only. Profiles
   Browser tests must cover frozen confirmation scope, account-isolated workspaces,
   single-dialog navigation, desktop/mobile themes and no automatic ambiguous retry.
   All tests use synthetic accounts on the approved isolated validation host.
+
+## Team maintenance
+
+Team administration shares the relogin JSONB material, worker, per-email gate and
+bounded capacity. Keep membership reconciliation and pool authorization separate;
+never retry an ambiguous remove/transfer mutation just because its verification
+failed. Persist account-scoped maintenance holds before draining both business and
+quality lease pools. Existing leases may finish; unknown counts cannot mean zero.
+Do not delete the mother material while holds remain.
+An uncertain batch retains its mother and unfinished child reservations. Check
+these reservations before queuing or resuming another team task, including when
+the account would change roles from mother to child.
+
+Team workspace creation uses its own create-only store entry point. Preserve the
+ordinary relogin email guard; only the team entry point permits another workspace
+of the same verified principal. Both paths reject an existing exact identity,
+and team creation also rejects the same email for a different principal. Verify
+this on PostgreSQL, including byte-for-byte preservation of the original account.
+Safe list projections omit private task context, identity fences and large history.
+See `docs/team-account-maintenance.md` for entry points and explicit differences.

@@ -574,6 +574,13 @@ impl ProviderAdmin for OpenAiAdminProvider {
         }))
     }
 
+    async fn maintain_team(
+        &self,
+        request: gateway_admin::model::team_maintenance::TeamRequest,
+    ) -> Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminError> {
+        crate::credential::relogin::maintain_team(request).await
+    }
+
     async fn maintain_relogin(
         &self,
         request: gateway_admin::model::relogin_maintenance::MaintenanceRequest,
