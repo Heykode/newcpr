@@ -83,8 +83,9 @@ wire payload; synthetic success is not proof of a particular production 500 caus
   `low` but not `none` (official `8d4b0496e20c249b312ba61ef7b311d28c5619bb`).
   Apply to the top level and input `configuration_update` entries, preserving other
   fields and unknown item types. Missing/mismatched catalog leaves values intact.
-  Read the snapshot at most once, lazily upon explicit `none`; never fetch a catalog
-  during the request. Responses HTTP/WS and Chat conversion share the final selected
+  Reuse the catalog snapshot frozen with the selected lease; never fetch a catalog
+  during the request. Cookie-only CAS carries that snapshot across revisions of the
+  same plan; a new account attempt selects its own snapshot. Responses HTTP/WS and Chat conversion share the final selected
   OAuth path. A new account attempt re-evaluates its own catalog from original input.
   Account-free observation/pre-encoding must not apply this rule.
 - Native OAuth Generate maps trimmed `minimal` to `none` after selected-account

@@ -920,3 +920,243 @@ async fn weekly_recovery_fence_survives_policy_edits_but_not_identity_changes() 
     assert!(!fenced);
     db.close().await;
 }
+
+#[tokio::test]
+async fn planned_weekly_reset_is_only_a_future_unconsumed_identity_bound_hint() {
+    use gateway_core::account::ProviderAccountStore;
+    use gateway_store::postgres::PgProviderAccountRepository;
+    let Some(db) = TestDatabase::create("planned_weekly_hint").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let config = AutoResetConfig {
+        enabled: true,
+        five_hour_used_millis: 0,
+        seven_day_used_millis: 0,
+        expiry_enabled: true,
+        ..Default::default()
+    };
+    store
+        .save_auto_policy("acct_reset_1", 1, config.clone(), &context())
+        .await
+        .unwrap();
+    let check = store.claim_auto_check().await.unwrap().unwrap();
+    let mut observation = evidence(&check);
+    let mut credit = batch(1).items[0].credit.clone().unwrap();
+    credit.expires_at = Some(Utc::now() + Duration::hours(2));
+    observation.triggered.clear();
+    observation.all_below = true;
+    observation.expiry_triggered = false;
+    observation.inventory = Some(AutoResetInventory {
+        checked_at: Utc::now(),
+        credit: Some(credit.clone()),
+    });
+    store
+        .finish_auto_check(&check, Some(observation), None, "future inventory")
+        .await
+        .unwrap();
+    let repository = PgProviderAccountRepository::new(db.pool.clone());
+    let id = ProviderAccountId::new("acct_reset_1").unwrap();
+    let hints = repository
+        .planned_weekly_resets(std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    assert_eq!(
+        hints.get(&id).copied(),
+        config
+            .planned_consumption(id.as_str(), &credit)
+            .map(std::time::SystemTime::from)
+    );
+    assert_eq!(hints.len(), 1);
+    for (card, code) in [
+        ("unrelated-reset", "reset"),
+        ("unrelated-denied", "denied"),
+        (credit.id.as_str(), "denied"),
+    ] {
+        let unrelated = command(card);
+        let ResetConsumePermit::Execute(claim) =
+            store.begin_consume(&unrelated, &context()).await.unwrap()
+        else {
+            panic!()
+        };
+        store
+            .finish_consume(
+                &unrelated,
+                claim,
+                Some(&ProviderResetCreditResult {
+                    code: code.into(),
+                    credit: None,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            repository
+                .planned_weekly_resets(std::slice::from_ref(&id))
+                .await
+                .unwrap()
+                .get(&id),
+            hints.get(&id),
+            "an unrelated confirmed or denied card must not invalidate the future plan"
+        );
+    }
+    let manual = command("manual-card");
+    let ResetConsumePermit::Execute(claim) =
+        store.begin_consume(&manual, &context()).await.unwrap()
+    else {
+        panic!()
+    };
+    assert!(
+        repository
+            .planned_weekly_resets(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store.finish_consume(&manual, claim, None).await.unwrap();
+    assert!(
+        repository
+            .planned_weekly_resets(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query("update provider_accounts set upstream_user_id='changed-user' where id=$1")
+        .bind(id.as_str())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        repository
+            .planned_weekly_resets(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn planned_reset_rejects_a_consumed_card_restored_by_a_late_inventory_read() {
+    use gateway_core::account::ProviderAccountStore;
+    use gateway_store::postgres::PgProviderAccountRepository;
+    let Some(db) = TestDatabase::create("late_reset_inventory").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let repository = PgProviderAccountRepository::new(db.pool.clone());
+    let id = ProviderAccountId::new("acct_reset_1").unwrap();
+    let mut credit = batch(1).items[0].credit.clone().unwrap();
+    credit.expires_at = Some(Utc::now() + Duration::hours(2));
+    let inventory = AutoResetInventory {
+        checked_at: Utc::now(),
+        credit: Some(credit.clone()),
+    };
+    let config = AutoResetConfig {
+        enabled: true,
+        five_hour_used_millis: 0,
+        seven_day_used_millis: 0,
+        expiry_enabled: true,
+        ..Default::default()
+    };
+    store
+        .save_auto_policy(id.as_str(), 1, config, &context())
+        .await
+        .unwrap();
+    let command = command(&credit.id);
+    let ResetConsumePermit::Execute(claim) =
+        store.begin_consume(&command, &context()).await.unwrap()
+    else {
+        panic!()
+    };
+    store
+        .finish_consume(
+            &command,
+            claim,
+            Some(&ProviderResetCreditResult {
+                code: "reset".into(),
+                credit: None,
+            }),
+        )
+        .await
+        .unwrap();
+    // A check started before consumption may finish later and publish the old card.
+    sqlx::query("update account_auto_reset_policies set inventory=$2 where account_id=$1")
+        .bind(id.as_str())
+        .bind(sqlx::types::Json(&inventory))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        repository
+            .planned_weekly_resets(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // A fresh observation of a different card must be usable without deleting the ledger.
+    let mut next = inventory;
+    next.credit.as_mut().unwrap().id = "next-card".into();
+    sqlx::query("update account_auto_reset_policies set inventory=$2 where account_id=$1")
+        .bind(id.as_str())
+        .bind(sqlx::types::Json(next))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        repository
+            .planned_weekly_resets(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .contains_key(&id)
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn confirmed_manual_redemption_invalidates_matching_inventory_even_when_disabled() {
+    let Some(db) = TestDatabase::create("redeemed_inventory").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    for (enabled, code, card, clears) in [
+        (true, "reset", "planned-card", true),
+        (false, "already_redeemed", "planned-card", true),
+        (true, "reset", "other-card", false),
+        (true, "denied", "planned-card", false),
+    ] {
+        sqlx::query("delete from account_reset_consumptions")
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let mut credit = batch(1).items[0].credit.clone().unwrap();
+        credit.id = "planned-card".into();
+        credit.expires_at = Some(Utc::now() + Duration::hours(2));
+        let inventory = AutoResetInventory {
+            checked_at: Utc::now(),
+            credit: Some(credit),
+        };
+        sqlx::query("update account_auto_reset_policies set config=jsonb_set(config,'{enabled}',to_jsonb($1::boolean)),inventory=$2 where account_id='acct_reset_1'")
+            .bind(enabled).bind(sqlx::types::Json(inventory)).execute(&db.pool).await.unwrap();
+        let command = command(card);
+        let ResetConsumePermit::Execute(claim) =
+            store.begin_consume(&command, &context()).await.unwrap()
+        else {
+            panic!()
+        };
+        store
+            .finish_consume(
+                &command,
+                claim,
+                Some(&ProviderResetCreditResult {
+                    code: code.into(),
+                    credit: None,
+                }),
+            )
+            .await
+            .unwrap();
+        let cleared: bool = sqlx::query_scalar("select inventory is null from account_auto_reset_policies where account_id='acct_reset_1'").fetch_one(&db.pool).await.unwrap();
+        assert_eq!(cleared, clears, "enabled={enabled} code={code} card={card}");
+    }
+    db.close().await;
+}

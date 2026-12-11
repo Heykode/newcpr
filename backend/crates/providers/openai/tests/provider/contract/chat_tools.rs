@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 
 #[tokio::test]
 async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
-    let long_id = format!("call_{}", "x".repeat(80));
+    let long_id = format!("call_{}", "x".repeat(102));
     let mut collision_id = format!("call_{}", hex::encode(Sha256::digest(long_id.as_bytes())));
     collision_id.truncate(64);
     let long_custom_id = "调用".repeat(40);

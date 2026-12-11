@@ -228,6 +228,10 @@ impl<'a> AccountFactsChange<'a> {
 /// 全部由 [`crate::ports::store::AccountStore`] 提交。运行时资源通知只在事务成功后发生。
 #[async_trait]
 pub trait ProviderAdmin: Send + Sync {
+    fn response_used_quota_credits(&self, _headers: &serde_json::Value) -> bool {
+        false
+    }
+
     /// 独立本地统计不借用模型分组额度的重置时间
     fn account_usage_lookback(&self) -> crate::model::provider_credentials::AccountUsageLookback {
         Default::default()

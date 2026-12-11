@@ -1,7 +1,7 @@
 //! AttemptContext 驱动的 Codex 账号选择与 Redis lease port。
 
 use gateway_core::account::AccountModelAccessMode;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -21,20 +21,21 @@ use gateway_core::provider_ports::{
     ProviderSessionAffinityPort, ProviderSessionAlias, ProviderSessionExclusionPort,
     ProviderSessionExclusions, ProviderStoreError,
 };
-use gateway_core::routing::ProviderKind;
+use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use gateway_core::runtime::AccountConcurrencyHandle;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 use url::Url;
 
 use super::affinity::{CODEX_ROOT_SESSION_TTL, CodexSessionAffinity};
-use super::catalog::CodexCredentialCatalogService;
+use super::catalog::{CatalogContent, CodexCredentialCatalogService};
 use super::cookie::CodexCookiePolicy;
 use super::quota::CodexCredentialQuotaService;
 use super::recovery_feedback::RecoveryFeedback;
 use super::refresh::refresh_recovery_deadline;
 use super::repository::{
-    CodexCredentialRepository, CredentialRepositoryError, only_quota_observation_advanced,
+    CodexCredentialRepository, CookieDataUpdate, CredentialRepositoryError,
+    only_quota_observation_advanced,
 };
 use super::security::CodexRuntimeAuthentication;
 use super::types::{
@@ -778,7 +779,7 @@ impl CodexCredentialSelector {
             .into_iter()
             .filter(|account| self.account_in_scope(account, request))
             .collect::<Vec<_>>();
-        self.retain_model_eligible(&mut accounts, request);
+        let catalog_snapshot = self.retain_model_eligible(&mut accounts, request).await;
         for account in &mut accounts {
             let eligible_route = request.attempt.codex_quota_overdraft_eligible()
                 && Self::request_upstream(account, request)
@@ -820,15 +821,16 @@ impl CodexCredentialSelector {
             .iter()
             .map(|account| account.id().clone())
             .collect::<Vec<_>>();
-        let scheduling = self
-            .leases
-            .load_state_for_pool(
+        let (scheduling, planned_resets) = tokio::join!(
+            self.leases.load_state_for_pool(
                 request.attempt.client_api_key_ref(),
                 &self.provider_kind,
                 &account_ids,
                 request.concurrency_pool(),
-            )
-            .await?;
+            ),
+            self.planned_resets(request, &accounts, projection.candidates.is_some()),
+        );
+        let scheduling = scheduling?;
         let round_robin_cursor = scheduling.round_robin_cursor();
         let mut candidates = accounts
             .into_iter()
@@ -861,7 +863,11 @@ impl CodexCredentialSelector {
                     request.upstream_model,
                 );
                 let signals = quality_selection_signals(signals, quality);
-                AccountCandidate { account, signals }
+                AccountCandidate {
+                    account,
+                    signals,
+                    planned_weekly_reset: None,
+                }
             })
             .collect::<Vec<_>>();
         if let Some(cached) = projection.candidates.as_ref() {
@@ -894,6 +900,9 @@ impl CodexCredentialSelector {
             self.publish_projection(&projection, &candidates);
         }
         drop(projection.fill.take());
+        for candidate in &mut candidates {
+            candidate.planned_weekly_reset = planned_resets.get(candidate.account.id()).copied();
+        }
         let continuation_account = match request.attempt.continuation_attempt() {
             ContinuationAttempt::Native => request
                 .attempt
@@ -1344,6 +1353,9 @@ impl CodexCredentialSelector {
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
                     return Ok(CodexCredentialLease {
+                        catalog: catalog_snapshot
+                            .as_ref()
+                            .and_then(|s| s.account_content(&account)),
                         session_binding_ttl: policy.session_affinity_ttl(),
                         installation_id: runtime.installation_id,
                         account,
@@ -1363,6 +1375,39 @@ impl CodexCredentialSelector {
                 }
             }
         }
+    }
+
+    async fn planned_resets(
+        &self,
+        request: &CredentialSelectionInput<'_>,
+        accounts: &[ProviderAccount],
+        cached_projection: bool,
+    ) -> BTreeMap<ProviderAccountId, SystemTime> {
+        let policy = request.attempt.account_selection_policy();
+        if cached_projection
+            || accounts.len() < 2
+            || request.attempt.is_diagnostic_required_account()
+            || policy.strategy() != gateway_core::account::RotationStrategy::QuotaResetPriority
+            || !policy.quota_reset_window_weights().includes_weekly()
+        {
+            return BTreeMap::new();
+        }
+        let ids = accounts
+            .iter()
+            .filter(|a| a.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH)
+            .map(|a| a.id().clone())
+            .collect::<Vec<_>>();
+        if ids.is_empty() {
+            return BTreeMap::new();
+        }
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            self.repository.store().planned_weekly_resets(&ids),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default()
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -2192,7 +2237,7 @@ impl CodexCredentialSelector {
                 rejected: parsed.rejected,
             });
         };
-        let mut data = self.repository.load_complete_data(account).await?;
+        let mut data = self.repository.cookie_data(account).await?;
         let cookies = data.cookies_mut();
         let previous = cookies.clone();
         for input in parsed.inputs {
@@ -2231,11 +2276,24 @@ impl CodexCredentialSelector {
                 rejected: parsed.rejected,
             });
         }
-        let revision = self.repository.compare_and_swap_data(account, data).await?;
+        let revision = self.persist_cookie_data(data).await?;
         Ok(CodexCookieCaptureOutcome {
             credential_revision: Some(revision.get()),
             rejected: parsed.rejected,
         })
+    }
+
+    async fn persist_cookie_data(
+        &self,
+        data: CookieDataUpdate<'_>,
+    ) -> Result<CredentialRevision, CredentialSelectionError> {
+        let publication = self
+            .catalog
+            .begin_cookie_update(data.account())
+            .map_err(|error| CredentialSelectionError::Store(Some(error.into())))?;
+        let outcome = self.repository.compare_and_swap_cookie_data(data).await?;
+        publication.committed(outcome);
+        Ok(outcome.revision)
     }
 
     fn feedback(&self) -> std::sync::MutexGuard<'_, RecoveryFeedback> {
@@ -2270,8 +2328,8 @@ impl CodexCredentialSelector {
         let Some(_guard) = self.credential_mutation_guard(account).await? else {
             return Ok(());
         };
-        let mut data = self.repository.load_complete_data(account).await?;
-        if data.cookies().is_empty() {
+        let mut data = self.repository.cookie_data(account).await?;
+        if data.cookies_mut().is_empty() {
             return Ok(());
         }
         match recovery {
@@ -2287,7 +2345,7 @@ impl CodexCredentialSelector {
             }
             CookieRecovery::Clear => data.cookies_mut().clear(),
         }
-        self.repository.compare_and_swap_data(account, data).await?;
+        self.persist_cookie_data(data).await?;
         Ok(())
     }
 }
@@ -2362,6 +2420,7 @@ impl fmt::Debug for CodexCredentialSelector {
 }
 
 pub struct CodexCredentialLease {
+    catalog: Option<Arc<CatalogContent>>,
     session_binding_ttl: Duration,
     account: ProviderAccount,
     authentication: CodexRuntimeAuthentication,
@@ -2377,6 +2436,37 @@ pub struct CodexCredentialLease {
 }
 
 impl CodexCredentialLease {
+    pub(crate) fn advertises_standard_cyber(&self, model: &UpstreamModelId) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|catalog| catalog.model(model))
+            .is_some_and(crate::transport::CodexCatalogModel::supports_standard_cyber)
+    }
+
+    pub(crate) fn advertises_tier(&self, model: &UpstreamModelId, tier: &str) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.model(model))
+            .is_some_and(|entry| {
+                entry
+                    .metadata()
+                    .service_tiers()
+                    .iter()
+                    .any(|item| item.id() == tier)
+            })
+    }
+
+    pub(crate) fn should_replace_none_with_low(&self, model: &UpstreamModelId) -> bool {
+        self.catalog
+            .as_ref()
+            .and_then(|c| c.model(model))
+            .is_some_and(|entry| {
+                let levels = entry.capabilities().reasoning_efforts();
+                levels.iter().any(|level| level == "low")
+                    && !levels.iter().any(|level| level == "none")
+            })
+    }
+
     pub(crate) async fn release(self) -> Result<(), CredentialSelectionError> {
         Ok(self.guard.release().await?)
     }

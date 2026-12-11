@@ -7,7 +7,7 @@ mod request;
 mod search_history;
 mod search_tools;
 
-pub(crate) use chat::normalize_translated_codex_tools;
+pub(crate) use chat::{normalize_translated_tool_names, shorten_translated_call_ids};
 pub(crate) use compatibility::*;
 pub(crate) use headers::provider_managed_header;
 pub(crate) use request::{

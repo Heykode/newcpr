@@ -4,6 +4,7 @@ import type { UsageFilterParams } from '@/api'
 import type { BaseTableColumn, TableColumnLayout } from '@/components/base/BaseTable/columns'
 import { Minimize2 } from '@lucide/vue'
 import BaseTable from '@/components/base/BaseTable/index.vue'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
@@ -64,6 +65,7 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
     </template>
     <template #provider="{ row }">
       <ProviderIconGroup
+        icon-hints
         :platform-icon="row.platformIcon" :provider="String(row.provider || '')"
         :authentication-kind="usageAuthenticationKind(row)"
       />
@@ -112,9 +114,7 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
     </template>
 
     <template #model="{ row }">
-      <button type="button" :disabled="!row.requestedModel" class="max-w-full cursor-pointer border-0 bg-transparent p-0 text-left hover:underline" @click="emit('filter', { requestedModel: row.requestedModel || undefined })">
-        <UsageModelCell :record="row" />
-      </button>
+      <UsageModelCell :record="row" filterable @filter="emit('filter', { requestedModel: row.requestedModel || undefined })" />
     </template>
 
     <template #reasoningEffort="{ row }">
@@ -124,22 +124,26 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
     <template #route="{ row }">
       <div class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
         <code class="min-w-0 truncate font-mono text-cp-sm font-emphasis">{{ row.route === '/v1beta/models/{resource}' ? '/v1beta/models' : row.route || '—' }}</code>
-        <span
+        <IconHintPopover
           v-if="usageIsCompact(row)"
           class="inline-flex shrink-0 text-cp-orange-text"
-          :aria-label="t('usage.route.compressionRequest')"
+          :label="t('usage.route.compressionRequest')"
         >
-          <Minimize2 class="size-3.5" stroke-width="2.4" />
-        </span>
+          <Minimize2 class="size-3.5" stroke-width="2.4" aria-hidden="true" />
+        </IconHintPopover>
       </div>
     </template>
 
     <template #clientTransport="{ row }">
-      <UsageTransportBadge :transport="row.clientTransport" />
+      <IconHintPopover :label="`${t('usage.error.clientTransfer')} · ${row.clientTransport || 'HTTP'}`">
+        <UsageTransportBadge :transport="row.clientTransport" />
+      </IconHintPopover>
     </template>
 
     <template #upstreamTransport="{ row }">
-      <UsageTransportBadge :transport="row.upstreamTransport" />
+      <IconHintPopover :label="`${t('usage.error.upstreamTransport')} · ${row.upstreamTransport || 'HTTP'}`">
+        <UsageTransportBadge :transport="row.upstreamTransport" />
+      </IconHintPopover>
     </template>
 
     <template #tokenDetails="{ row }">

@@ -272,7 +272,8 @@ impl ResetCreditsService {
                 let current = self.fresh_auto_observation(&account_id, &config).await?;
                 if !current.weekly_condition_met
                     || !(current.overlaps(&previous.triggered)
-                        || (previous.expiry_triggered && config.expiry_due(credit, Utc::now())))
+                        || (previous.expiry_triggered
+                            && config.expiry_due(&item.account_id, credit, Utc::now())))
                 {
                     return Ok((
                         ResetItemStatus::Skipped,

@@ -535,6 +535,18 @@ impl ResetCreditsStore for PgResetCreditsStore {
         if changed == 1
             && result.is_some_and(|r| matches!(r.code.as_str(), "reset" | "already_redeemed"))
         {
+            let credit_id = result
+                .and_then(|result| result.credit.as_ref())
+                .map(|credit| credit.id.as_str())
+                .or(command.credit_id.as_deref());
+            // Clear a confirmed redemption even while automation is disabled. The ledger
+            // and inventory commit together, so retries never resend a confirmed consume.
+            sqlx::query("update account_auto_reset_policies p set inventory=null,next_check_at=now()
+                from account_reset_consumptions c where c.request_id=$1 and p.account_id=c.account_id
+                and p.identity=c.identity and p.inventory is not null
+                and ($2::text is null or p.inventory->'credit'->>'id'=$2)")
+                .bind(command.redeem_request_id).bind(credit_id)
+                .execute(&mut *tx).await.map_err(unavailable)?;
             sqlx::query("update account_auto_reset_policies p set awaiting_weekly_recovery_since=now()
                 from account_auto_reset_jobs j where j.request_id=$1 and p.account_id=j.account_id
                 and p.identity=(select identity from account_reset_consumptions where request_id=$1)")

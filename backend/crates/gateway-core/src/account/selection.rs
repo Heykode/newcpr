@@ -639,11 +639,29 @@ impl AccountQuotaSignals {
 /// 账号持久事实与可重建运行信号的请求级组合。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountCandidate {
+    /// 计划用卡时间只用于额度排序，不改变上游额度事实。
+    pub planned_weekly_reset: Option<SystemTime>,
     pub account: ProviderAccount,
     pub signals: AccountRuntimeSignals,
 }
 
-/// 一次账号选择看到的可调度并发槽快照。
+impl AccountCandidate {
+    fn planned_weekly_window(&self, now: SystemTime) -> Option<AccountQuotaResetWindow> {
+        let planned = self.planned_weekly_reset.filter(|at| *at > now)?;
+        let period = super::QuotaResetPeriod::Weekly;
+        self.signals
+            .quota_reset_windows
+            .as_deref()?
+            .iter()
+            .any(|window| window.period == period && window.reset_at > planned)
+            .then_some(AccountQuotaResetWindow {
+                period,
+                reset_at: planned,
+            })
+    }
+}
+
+/// 一次账号选择看到的可调度并发槽快照
 ///
 /// `used_slots` 包含刚刚获取成功的当前请求；快照只覆盖本次请求范围内、
 /// 模型可用且未被显式排除的账号池。
@@ -1072,21 +1090,29 @@ impl AccountSelector {
 
         let candidate = match context.policy.strategy() {
             RotationStrategy::QuotaResetPriority => {
-                eligible.sort_by(|left, right| {
-                    let windows = context.policy.quota_reset_window_weights();
+                let windows = context.policy.quota_reset_window_weights();
+                eligible.iter().copied().min_by(|left, right| {
                     if windows.enabled() {
-                        windows
-                            .score(&right.signals, context.now)
-                            .total_cmp(&windows.score(&left.signals, context.now))
+                        let score = |candidate: &AccountCandidate| {
+                            windows.score(
+                                &candidate.signals,
+                                context.now,
+                                candidate.planned_weekly_window(context.now),
+                            )
+                        };
+                        score(right).total_cmp(&score(left))
                     } else {
-                        (
-                            left.signals.quota_reset_at.is_none(),
-                            left.signals.quota_reset_at,
-                        )
-                            .cmp(&(
-                                right.signals.quota_reset_at.is_none(),
-                                right.signals.quota_reset_at,
-                            ))
+                        let earliest = |candidate: &AccountCandidate| {
+                            let planned = candidate.planned_weekly_window(context.now);
+                            let reset_at = candidate
+                                .signals
+                                .quota_reset_at
+                                .into_iter()
+                                .chain(planned.map(|window| window.reset_at))
+                                .min();
+                            (reset_at.is_none(), reset_at)
+                        };
+                        earliest(left).cmp(&earliest(right))
                     }
                     .then_with(|| {
                         utilization_at_limit(left, limit(left))
@@ -1098,8 +1124,7 @@ impl AccountSelector {
                             .cmp(&right.signals.last_started_at)
                     })
                     .then_with(|| left.account.id().cmp(right.account.id()))
-                });
-                eligible.first().copied()?
+                })?
             }
             RotationStrategy::RoundRobin => {
                 eligible.sort_by_key(|candidate| candidate.account.id().clone());

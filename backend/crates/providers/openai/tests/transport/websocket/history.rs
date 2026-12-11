@@ -301,6 +301,12 @@ async fn assert_exchanges(exchanges: Vec<Exchange>) {
             // 非流式客户端由网关聚合，WS 上游始终流式；客户端 stream 变化仍须使本轮完整重放
             let expected = if field == "stream" {
                 Value::Bool(true)
+            } else if field == "prompt_cache_key" {
+                json!(reference_correlation(
+                    Some("key"),
+                    "",
+                    value.as_str().unwrap()
+                ))
             } else {
                 value
             };

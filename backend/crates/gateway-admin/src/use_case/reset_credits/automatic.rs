@@ -70,9 +70,12 @@ impl ResetCreditsService {
                 .as_ref()
                 .and_then(|inventory| inventory.credit.clone())
         };
-        observation.expiry_triggered = planned
-            .as_ref()
-            .is_some_and(|credit| check.policy.config.expiry_due(credit, Utc::now()));
+        observation.expiry_triggered = planned.as_ref().is_some_and(|credit| {
+            check
+                .policy
+                .config
+                .expiry_due(&check.policy.account_id, credit, Utc::now())
+        });
         let credit = if observation.weekly_condition_met
             && (!observation.triggered.is_empty() || observation.expiry_triggered)
         {

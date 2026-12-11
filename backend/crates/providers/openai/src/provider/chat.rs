@@ -30,7 +30,8 @@ pub(super) fn prepare(
     ) {
         body.shift_remove("service_tier");
     }
-    let tool_names = crate::compat::normalize_translated_codex_tools(&mut body);
+    crate::compat::shorten_translated_call_ids(&mut body);
+    let tool_names = crate::compat::normalize_translated_tool_names(&mut body);
     let operation = Operation::Generate(generate.clone())
         .translate_protocol_wire(
             OPENAI_PROTOCOL,

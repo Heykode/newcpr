@@ -280,7 +280,7 @@ function confirmAction() {
 <template>
   <ScheduleDialog ref="dialog" v-model="scheduleOpen" draggable :title="t('accounts.schedule.title')" width="84rem" destroy-on-close :before-close="beforeClose" @close="cancelLoad({ resetLoading: false })">
     <template #description>
-      <span v-if="policy" class="grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 text-cp-xs leading-4 font-normal min-[400px]:grid-cols-2 sm:grid-cols-[repeat(3,auto)] *:whitespace-nowrap [&_b]:font-emphasis [&_b]:text-cp-text [&_b]:tabular-nums">
+      <span :class="{ invisible: !policy }" :aria-hidden="!policy" class="grid w-fit max-w-full grid-cols-1 gap-x-4 gap-y-1 text-cp-xs leading-4 font-normal min-[400px]:grid-cols-2 sm:grid-cols-[repeat(3,auto)] *:whitespace-nowrap [&_b]:font-emphasis [&_b]:text-cp-text [&_b]:tabular-nums">
         <span>{{ t('accounts.schedule.plannedNow') }} <b>{{ plannedNow }} / {{ summary?.visible ?? 0 }}</b></span>
         <span>{{ t('accounts.schedule.peak') }} <b>{{ peak }} {{ t('accounts.schedule.unit') }}</b></span>
         <span>{{ t('accounts.schedule.gaps') }} <b>{{ gapDuration }} {{ t('accounts.schedule.minutes') }}</b></span>
@@ -295,7 +295,7 @@ function confirmAction() {
         </template>
       </BaseEmpty>
       <template v-else>
-        <div v-if="policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
+        <div :class="{ invisible: !policy }" :inert="!policy" class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pb-3">
           <div class="flex flex-wrap items-center gap-2 max-[760px]:w-full" role="group" :aria-label="t('accounts.schedule.filters')">
             <BaseInput v-model="search" size="sm" clearable class="w-40 max-[760px]:flex-[1_1_8rem]" :aria-label="t('accounts.schedule.searchSchedule')" :placeholder="t('accounts.schedule.search')">
               <template #prefix>
@@ -343,11 +343,11 @@ function confirmAction() {
             <BaseSwitch
               class="h-cp-control-sm shrink-0"
               size="md" inline-prompt :width="locale === 'en' ? 92 : 80"
-              :model-value="policy.enabled"
+              :model-value="policy?.enabled ?? false"
               :aria-label="t('accounts.schedule.enable')"
               :active-text="t('accounts.schedule.enable')"
               :inactive-text="t('accounts.schedule.disable')"
-              @update:model-value="policy = { ...policy, enabled: $event }"
+              @update:model-value="policy && (policy = { ...policy, enabled: $event })"
             />
             <BaseButton size="sm" variant="destructive" :disabled="!targetCount || loading" @click="pending = { kind: 'all' }">
               {{ t('accounts.schedule.clearAll') }}

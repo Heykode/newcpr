@@ -283,7 +283,6 @@ watch(
       :editing="Boolean(editingKey)"
       :created-key="createdKey"
       :saving="savingKey"
-      @copy="copyToClipboard"
       @save="requestSave"
       @after-leave="clearForm"
       @created-after-leave="clearCreatedKey"

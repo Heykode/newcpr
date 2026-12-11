@@ -1,6 +1,6 @@
 //! Core `ProviderAccountStore` 端口适配与 core 投影映射。
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
 use gateway_core::account::ProviderDeviceCodec;
 
@@ -393,6 +393,113 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             )),
             None => Ok(CredentialCasOutcome::Conflict),
         }
+    }
+
+    async fn compare_and_swap_session_data(
+        &self,
+        account: &CoreProviderAccount,
+        credential: PlaintextCredential,
+    ) -> Result<Option<gateway_core::account::SessionDataRevision>, CoreStoreError> {
+        let credential = JsonObject::try_from_value(
+            "provider_credentials_json",
+            serde_json::Value::Object(credential.into_inner()),
+            CREDENTIALS_MAX_BYTES,
+        )
+        .map_err(core_store_error)?;
+        let unavailable = |error| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, error);
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        // Reuse the durable-device contract while holding the same account lock as credential CAS.
+        let credential = match self
+            .prepare_credential_device(
+                &mut tx,
+                account.id().as_str(),
+                account.revision().get(),
+                &credential,
+            )
+            .await
+        {
+            Ok(value) => value,
+            Err(StoreError::Conflict {
+                kind: ConflictKind::StaleRevision,
+                ..
+            }) => return Ok(None),
+            Err(error) => return Err(core_store_error(error)),
+        };
+        let previous = to_i64(account.revision().get()).map_err(core_store_error)?;
+        let changed: Option<(i64, bool)> = sqlx::query_as(
+            "update provider_accounts set provider_credentials_json=$3,
+                 credential_revision=credential_revision+1, quota_warmup_revision=quota_warmup_revision+1,
+                 updated_at=greatest(now(),updated_at)
+             where id=$1 and credential_revision=$2
+             returning credential_revision, plan_type is not distinct from $4",
+        ).bind(account.id().as_str()).bind(previous).bind(credential.as_value()).bind(account.plan_type())
+            .fetch_optional(&mut *tx).await.map_err(unavailable)?;
+        let Some((next, same_plan)) = changed else {
+            tx.rollback().await.map_err(unavailable)?;
+            return Ok(None);
+        };
+        if same_plan {
+            sqlx::query("update provider_account_model_catalogs set credential_revision=$3
+                where account_id=$1 and credential_revision=$2 and plan_type is not distinct from $4")
+                .bind(account.id().as_str()).bind(previous).bind(next).bind(account.plan_type())
+                .execute(&mut *tx).await.map_err(unavailable)?;
+        }
+        tx.commit().await.map_err(unavailable)?;
+        let next = to_u64(next).map_err(core_store_error)?;
+        self.advance_protection(account.id().as_str(), next).await;
+        Ok(Some(gateway_core::account::SessionDataRevision {
+            revision: CoreCredentialRevision::new(next)
+                .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?,
+            same_plan,
+        }))
+    }
+
+    async fn planned_weekly_resets(
+        &self,
+        accounts: &[CoreProviderAccountId],
+    ) -> Result<BTreeMap<CoreProviderAccountId, SystemTime>, CoreStoreError> {
+        use gateway_admin::model::reset_credits::{AutoResetConfig, AutoResetInventory};
+        if accounts.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let ids = accounts
+            .iter()
+            .map(CoreProviderAccountId::as_str)
+            .collect::<Vec<_>>();
+        let rows = sqlx::query_as::<_, (String, sqlx::types::Json<AutoResetConfig>, sqlx::types::Json<AutoResetInventory>)>(
+            "select a.id, p.config, p.inventory from account_auto_reset_policies p
+             join provider_accounts a on a.id=p.account_id
+             where a.id=any($1) and a.enabled and a.provider_kind='openai'
+               and a.authentication_kind='oauth' and a.responses_upstream='codex'
+               and p.config->>'enabled'='true' and p.config->>'expiryEnabled'='true'
+               and p.inventory is not null
+               and p.identity=jsonb_build_array(a.provider_kind,a.upstream_user_id,a.upstream_account_id,extract(epoch from a.created_at))
+               and not exists(select 1 from account_reset_consumptions c where c.account_id=a.id
+                   and (c.status in ('running','unknown')
+                       or (c.identity=p.identity and c.result->>'code' in ('reset','already_redeemed')
+                           and (coalesce(c.result->'credit'->>'id',c.credit_id)=p.inventory->'credit'->>'id'
+                               or (coalesce(c.result->'credit'->>'id',c.credit_id) is null
+                                   and c.updated_at >= (p.inventory->>'checkedAt')::timestamptz)))))
+               and not exists(select 1 from account_reset_batches b, jsonb_array_elements(b.document->'items') item
+                   where item->>'accountId'=a.id and item->>'status' in ('queued','running','unknown'))"
+        ).bind(ids).fetch_all(&self.pool).await
+            .map_err(|error| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, error))?;
+        let now = Utc::now();
+        rows.into_iter()
+            .filter_map(|(id, config, inventory)| {
+                if config.on_low_weekly_quota || config.max_weekly_remaining_percent.is_some() {
+                    return None;
+                }
+                let at = config.planned_consumption(&id, inventory.credit.as_ref()?)?;
+                (at > now).then(|| {
+                    CoreProviderAccountId::new(id)
+                        .map(|id| (id, SystemTime::from(at)))
+                        .map_err(|error| {
+                            CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, error)
+                        })
+                })
+            })
+            .collect()
     }
 
     async fn get_quotas(

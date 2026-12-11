@@ -93,3 +93,18 @@ Correct: legacy mode fences the durable consume permit; weekly mode fences only 
   Policy edits on the same identity preserve the fence; explicit reauthorization of changed upstream
   identity clears old identity's recovery and legacy trigger fences. It does not enable the policy.
 - Reuse existing per-account worker and durable ledger; do not add a second global automation worker.
+
+## Planned reset priority
+
+QuotaResetPriority may use a future automatic card-consumption time as a weekly
+sorting hint, only when a real weekly reset is later. It never makes an exhausted
+account available or alters quota facts. Use the same deterministic expiry jitter
+for the plan and the executor. Read the existing identity-bound inventory and
+exclude consumed, running, unknown, conditional-weekly and queued plans. Skip
+lookup for other strategies, non-weekly weights, diagnostics, cached projections
+and single-account pools. Timeout after 50ms and retain normal sorting on failure.
+
+Confirmed `reset` or `already_redeemed` clears the matching cached card in the same
+transaction as the consumption ledger, including disabled policies. An unspecified
+card invalidates the old inventory; an unrelated returned card leaves it intact.
+Preserve policy identity fencing. Cleanup does not issue another upstream consume.

@@ -226,3 +226,17 @@ Ignore composition Enter (including legacy keyCode 229) in Select, InputTag, Col
 Validate confirmation, execution, success, failure and cancellation in the real component, including background controls. A pending confirmation is not a running operation. Show each action's loading feedback at its active control; other conflicting controls are disabled without duplicate spinners. Service restart requires explicit confirmation and server restartSupported; same-version completion requires a new instanceId. Keep focus restoration and prevent dismissal while submitting.
 
 Shared account badges own their radius/appearance; consumers must not override them. Dashboard rows respond to available container width, and reduced-motion mode must update to the current value without a stale animation baseline.
+
+### Usage icon hints and generated keys
+
+- Use `IconHintPopover` for short usage labels, preserving keyboard and touch access.
+  Custom action triggers close their hint in the click capture phase, before the action.
+  Do not nest an icon button inside the model filter button.
+- `HelpPopover` supports compact triggers and an explicit hover delay. Popover arrows
+  align with narrow triggers for start/end placements, retaining viewport flipping,
+  no-arrow geometry and the existing focus/updatePosition API.
+- Generated admin Keys use a masked `ApiKeyResultDialog`; copying still uses the full
+  original Key. Client Keys share the dialog with their existing CCSwitch action.
+  Clear plaintext only after the exit transition, with the existing rapid-reopen guard.
+- Schedule controls reserve their layout while the initial policy is loading, but
+  stay invisible and inert. Do not replace this with display:none.

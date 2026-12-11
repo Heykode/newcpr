@@ -859,3 +859,27 @@ async fn off_shift_session_policy_reaches_direct_and_capacity_admission() {
         }
     }
 }
+
+#[tokio::test]
+async fn healthy_binding_skips_planned_credit_queries() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_first", "test-first");
+    create_account(&store, "acct_second", "test-second");
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let attempt = projection_attempt(
+        "key_codex_contract",
+        contract_account_scope(),
+        AccountSelectionPolicy::new(
+            RotationStrategy::QuotaResetPriority,
+            NonZeroU32::new(2).unwrap(),
+            Duration::ZERO,
+        )
+        .with_account_affinity(AccountAffinity::Preferred),
+    );
+    assert!(attempt.freeze_provider_route("codex"));
+    let key = ProviderSessionAffinityKey::try_new("planned-credit-projection").unwrap();
+    drop(select(&selector, &attempt, &key, "gpt-5.4").await.unwrap());
+    assert_eq!(store.planned_reset_reads.load(Ordering::SeqCst), 1);
+    drop(select(&selector, &attempt, &key, "gpt-5.4").await.unwrap());
+    assert_eq!(store.planned_reset_reads.load(Ordering::SeqCst), 1);
+}

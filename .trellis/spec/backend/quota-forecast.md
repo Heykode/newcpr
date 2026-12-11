@@ -376,3 +376,14 @@ only initial renders: no cost -> paid 0% -> first percent -> personal binding,
 donor deletion -> empty pool -> new recipient, and single-window reset -> fresh
 aggregate -> genuinely stale snapshot. Do not repair a null calculation by
 refreshing an old timestamp, fabricating zero percent, or using it for alerts.
+
+## Subscription credits
+
+The active response limit must report `limit_reached=true`, `allowed=false` and
+available/unlimited credits before recording `quotaCreditsUsed`. An unrelated
+bucket or an account merely owning credits is insufficient. Exclude marked
+requests from subscription forecast sampling and group monitor learning; retain
+their original billing, cumulative account cost and audit records. Source reads,
+projected summaries and pending projection corrections must agree. Keep monitor
+learning at 20%, admission at <=80%, continuous calibration and the existing
+account-list forecast formula.

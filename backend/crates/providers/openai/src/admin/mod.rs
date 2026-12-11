@@ -169,6 +169,15 @@ impl OpenAiAdminProvider {
 
 #[async_trait]
 impl ProviderAdmin for OpenAiAdminProvider {
+    fn response_used_quota_credits(&self, headers: &serde_json::Value) -> bool {
+        let Ok(headers) = serde_json::from_value::<Vec<(String, String)>>(headers.clone()) else {
+            return false;
+        };
+        gateway_protocol::openai::events::parse_rate_limit_headers(&headers)
+            .as_ref()
+            .is_some_and(crate::credential::response_used_quota_credits)
+    }
+
     fn compile_privacy_policy(
         &self,
         policy: &gateway_core::settings::privacy::CodexPrivacyPolicy,

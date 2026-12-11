@@ -55,7 +55,7 @@ fn operation(body: &Value, websocket: bool, chat: bool) -> Operation {
     ))
 }
 
-async fn capture(
+pub(super) async fn capture(
     store: &Arc<MemoryAccountStore>,
     body: Value,
     websocket: bool,
@@ -347,5 +347,44 @@ async fn explicitly_allowed_unlisted_model_does_not_borrow_alias_capabilities() 
         .await;
         assert_eq!(sent["model"], "gpt-5.4");
         assert_eq!(sent["reasoning"]["effort"], "none");
+    }
+}
+
+#[tokio::test]
+async fn standard_cyber_uses_only_selected_model_permissions_and_preserves_explicit_values() {
+    for websocket in [false, true] {
+        for (programs, expected) in [
+            (json!(null), None),
+            (json!({"cyber":["daybreak_blue"]}), None),
+            (
+                json!({"cyber":["standard", "daybreak_blue"]}),
+                Some(json!({"cyber":"standard"})),
+            ),
+        ] {
+            let store = Arc::new(MemoryAccountStore::default());
+            create_account(&store, "acct_provider_contract").await;
+            save_catalog(&store, "acct_provider_contract", json!({"models":[
+                {"slug":"client-alias", "display_name":"alias", "available_access_programs":{"cyber":["standard"]}},
+                {"slug":"gpt-5.4", "display_name":"target", "available_access_programs":programs}
+            ]})).await;
+            let (sent, _) = capture(
+                &store,
+                json!({"model":"client-alias", "input":"hello"}),
+                websocket,
+                false,
+            )
+            .await;
+            assert_eq!(sent.get("access_programs"), expected.as_ref());
+            for explicit in [Value::Null, json!({}), json!({"cyber":"daybreak_blue"})] {
+                let (sent, _) = capture(
+                    &store,
+                    json!({"model":"gpt-5.4", "input":"hello", "access_programs":explicit}),
+                    websocket,
+                    false,
+                )
+                .await;
+                assert_eq!(sent["access_programs"], explicit);
+            }
+        }
     }
 }

@@ -204,7 +204,7 @@ fn insert_text_field(
     let text = std::str::from_utf8(data)
         .map_err(|_| FormError::invalid("request", "Text fields must be UTF-8."))?;
     let value = match name {
-        "n" | "output_compression" | "partial_images" => {
+        "n" | "output_compression" | "partial_images" | "frame_count" | "frame_duration_ms" => {
             serde_json::from_slice::<serde_json::Number>(data)
                 .map(Value::Number)
                 .map_err(|_| {

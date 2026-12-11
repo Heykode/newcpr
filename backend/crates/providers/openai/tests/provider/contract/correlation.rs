@@ -292,8 +292,8 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
     for index in [9, 10, 11] {
         assert_eq!(captures[8], captures[index]);
     }
-    assert_ne!(captures[0].0, captures[8].0);
-    assert_ne!(captures[0].1, captures[8].1);
+    assert_eq!(captures[0].0, captures[8].0);
+    assert_eq!(captures[0].1, captures[8].1);
     assert_eq!(captures[0].2, captures[8].2);
 }
 

@@ -194,14 +194,17 @@ impl PgAdminAccountStore {
 
     async fn commit_prepared_import(
         &self,
-        prepared: PreparedCredentialImport,
-        settings: Option<AccountImportSettings>,
+        command: CredentialImportCommit,
         context: &MutationContext,
         action: &str,
-        outbound_proxy: Option<gateway_admin::model::proxies::ImportProxyBinding>,
         require_new: bool,
         allow_same_principal_workspace: bool,
     ) -> AdminStoreResult<CredentialImportResult> {
+        let CredentialImportCommit {
+            prepared,
+            settings,
+            outbound_proxy,
+        } = command;
         let emails = prepared
             .credentials
             .iter()
@@ -939,16 +942,8 @@ impl AccountStore for PgAdminAccountStore {
         command: CredentialImportCommit,
         context: &MutationContext,
     ) -> AdminStoreResult<CredentialImportResult> {
-        self.commit_prepared_import(
-            command.prepared,
-            command.settings,
-            context,
-            "import_document",
-            command.outbound_proxy,
-            false,
-            false,
-        )
-        .await
+        self.commit_prepared_import(command, context, "import_document", false, false)
+            .await
     }
 
     async fn commit_new_credential_import(
@@ -956,16 +951,8 @@ impl AccountStore for PgAdminAccountStore {
         command: CredentialImportCommit,
         context: &MutationContext,
     ) -> AdminStoreResult<CredentialImportResult> {
-        self.commit_prepared_import(
-            command.prepared,
-            command.settings,
-            context,
-            "relogin_import",
-            command.outbound_proxy,
-            true,
-            false,
-        )
-        .await
+        self.commit_prepared_import(command, context, "relogin_import", true, false)
+            .await
     }
 
     async fn commit_new_workspace_credential_import(
@@ -973,16 +960,8 @@ impl AccountStore for PgAdminAccountStore {
         command: CredentialImportCommit,
         context: &MutationContext,
     ) -> AdminStoreResult<CredentialImportResult> {
-        self.commit_prepared_import(
-            command.prepared,
-            command.settings,
-            context,
-            "team_workspace_import",
-            command.outbound_proxy,
-            true,
-            true,
-        )
-        .await
+        self.commit_prepared_import(command, context, "team_workspace_import", true, true)
+            .await
     }
 
     async fn commit_authorization(

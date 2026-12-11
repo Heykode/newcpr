@@ -189,7 +189,7 @@ watch(() => visibleAccountIds.value.join(','), () => {
   void loadQuality()
 })
 function qualityRows(row: ReloginEntry) {
-  return row.poolAccountIds.filter(id => quality.value[id]).map(id => ({ id, workspace: shortWorkspace(row.poolAccounts?.find(account => account.id === id)?.workspaceId), result: quality.value[id]! }))
+  return row.poolAccountIds.filter(id => quality.value[id]).map(id => ({ id, workspace: shortWorkspace(row.poolAccounts?.find(account => account.id === id)?.workspaceId ?? null), result: quality.value[id]! }))
 }
 watch(snapshot, (value) => {
   selectedMembers.value = new Set([...selectedMembers.value].filter(id => value?.members.some(member => member.id === id && canSelectMember(member))))

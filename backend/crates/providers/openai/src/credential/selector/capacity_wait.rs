@@ -1199,7 +1199,8 @@ impl CodexCredentialSelector {
             .into_iter()
             .filter(|account| self.account_in_scope(account, request))
             .collect::<Vec<_>>();
-        self.retain_model_eligible(&mut accounts, request);
+        self.retain_model_eligible(&mut accounts, request).await;
+        let planned_resets = self.planned_resets(request, &accounts, false).await;
         self.quota.prepare_scheduling(&accounts).await;
         let (cooldowns, _) = self.scheduling_cooldowns(&accounts, request).await;
         for account in accounts {
@@ -1215,7 +1216,11 @@ impl CodexCredentialSelector {
                 .with_rate_limit(cooldown)
                 .with_runtime_health(health.0, health.1);
             let signals = quality_selection_signals(signals, request.attempt.is_quality_check());
-            candidates.push(AccountCandidate { account, signals });
+            candidates.push(AccountCandidate {
+                planned_weekly_reset: planned_resets.get(account.id()).copied(),
+                account,
+                signals,
+            });
         }
         Ok(candidates)
     }
@@ -1686,6 +1691,11 @@ impl CodexCredentialSelector {
             )?;
             return Ok(None);
         };
+        let mut qualified = vec![candidate.account.clone()];
+        let catalog_snapshot = self.retain_model_eligible(&mut qualified, request).await;
+        if qualified.is_empty() {
+            return Ok(None);
+        }
         let limits = self.wait_limits()?;
         state.context.now = SystemTime::now();
         self.reload_wait_exclusions(state, request).await?;
@@ -1896,6 +1906,9 @@ impl CodexCredentialSelector {
             return Err(binding_unavailable());
         }
         Ok(Some(CodexCredentialLease {
+            catalog: catalog_snapshot
+                .as_ref()
+                .and_then(|s| s.account_content(&candidate.account)),
             session_binding_ttl: request
                 .attempt
                 .account_selection_policy()

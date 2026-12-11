@@ -50,7 +50,8 @@
       "longContextBillingDetails": "Long-context cost details",
       "billingDetails": "Cost details",
       "viewLongContextBillingDetails": "View long-context cost details",
-      "viewCostDetails": "View cost details"
+      "viewCostDetails": "View cost details",
+      "quotaCreditsUsed": "Using quota credits"
     },
     "ttft": "TTFT",
     "latency": {
@@ -151,7 +152,8 @@
       "upstreamPerformance": "Upstream performance",
       "requestObservation": "Request observation",
       "transport": "Transport",
-      "cancelled": "Cancelled"
+      "cancelled": "Cancelled",
+      "mappedModel": "Mapped model · {secondary}"
     },
     "balanceUnavailable": "Balance unavailable",
     "quota": "Quota",

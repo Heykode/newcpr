@@ -625,6 +625,7 @@ async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
                     .unwrap()
                     .remove(0);
                 let candidates = [AccountCandidate {
+                    planned_weekly_reset: None,
                     account: account.clone(),
                     signals: AccountRuntimeSignals {
                         daily_used_percent: None,

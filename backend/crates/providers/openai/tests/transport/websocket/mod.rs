@@ -293,7 +293,10 @@ async fn backend_websocket_should_stream_upstream_for_non_streaming_client_reque
     assert_eq!(payload["tools"][0]["name"], "weather");
     assert_eq!(headers["authorization"], "Bearer access-token");
     assert_eq!(headers["chatgpt-account-id"], "acct-non-streaming");
-    assert_eq!(headers["session-id"], "account-session");
+    assert_eq!(
+        headers["session-id"],
+        reference_correlation(None, "account-installation", "account-session")
+    );
     assert_eq!(
         headers["user-agent"],
         test_wire_profile().snapshot().user_agent()

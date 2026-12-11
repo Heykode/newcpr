@@ -248,7 +248,7 @@ async fn frozen_request_profile_survives_publication_without_reusing_account_ide
             captures[0].1["client_metadata"]["x-codex-installation-id"],
             captures[1].1["client_metadata"]["x-codex-installation-id"]
         );
-        assert_ne!(captures[0].0["thread-id"], captures[1].0["thread-id"]);
+        assert_eq!(captures[0].0["thread-id"], captures[1].0["thread-id"]);
         assert_eq!(captures[0].1["turn_id"], captures[1].1["turn_id"]);
         assert_eq!(captures[1].1["turn_id"], captures[2].1["turn_id"]);
         assert_eq!(
@@ -841,7 +841,7 @@ async fn qx_provider_projects_http_identity_after_account_selection_with_trusted
     }
     assert_eq!(threads[0], threads[1]);
     assert_ne!(threads[0], threads[2]);
-    assert_ne!(threads[0], threads[3]);
+    assert_eq!(threads[0], threads[3]);
     assert_eq!(devices[0], devices[2]);
     assert_ne!(devices[0], devices[3]);
 }
@@ -1356,7 +1356,7 @@ async fn installation_seed_inherits_global_profile_without_changing_account() {
         requests[2].headers["user-agent"]
     );
     assert_eq!(requests[3].headers["user-agent"], "codex-tui/1.0.0");
-    assert_ne!(bodies[0]["prompt_cache_key"], bodies[1]["prompt_cache_key"]);
+    assert_eq!(bodies[0]["prompt_cache_key"], bodies[1]["prompt_cache_key"]);
     assert_eq!(bodies[0]["prompt_cache_key"], bodies[2]["prompt_cache_key"]);
 }
 
@@ -1484,7 +1484,7 @@ fn installation_context(
 }
 
 #[tokio::test]
-async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
+async fn installation_seed_scopes_devices_by_account_while_cache_follows_client_key() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_same").await;
     create_account(&store, "acct_scope_new").await;
@@ -1620,14 +1620,15 @@ async fn installation_seed_scopes_http_identity_and_cache_by_key_and_account() {
     assert_eq!(bodies[0]["prompt_cache_key"], bodies[7]["prompt_cache_key"]);
     assert_eq!(bodies[1]["prompt_cache_key"], bodies[5]["prompt_cache_key"]);
     assert_eq!(bodies[1]["prompt_cache_key"], bodies[8]["prompt_cache_key"]);
-    assert_eq!(
-        [0, 1, 2, 3, 4, 6]
-            .map(|i| bodies[i]["prompt_cache_key"].as_str().unwrap())
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .len(),
-        6
-    );
+    // Official Client Key scope excludes the account, seed and selected UA.
+    for index in [0, 1, 2, 5, 6, 7, 8] {
+        assert_eq!(
+            bodies[index]["prompt_cache_key"],
+            bodies[0]["prompt_cache_key"]
+        );
+    }
+    assert_eq!(bodies[3]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[3]["prompt_cache_key"]);
 }
 
 #[tokio::test]

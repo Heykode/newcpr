@@ -338,3 +338,79 @@ async fn rejected_oauth_refresh_candidates_match_core_policy() {
     }
     database.close().await;
 }
+
+#[tokio::test]
+async fn cookie_session_cas_carries_catalog_without_changing_account_settings() {
+    use gateway_core::account::AccountCatalogObservation;
+    let Some(database) = TestDatabase::create("cookie_session_catalog").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    repository
+        .insert_provider_account(account("acct_cookie_cas", "user-cookie-cas"))
+        .await
+        .unwrap();
+    let id = ProviderAccountId::new("acct_cookie_cas").unwrap();
+    let before = repository.load_current_credential(&id).await.unwrap();
+    let observation = AccountCatalogObservation {
+        account_id: id.clone(),
+        revision: before.account.revision(),
+        plan: before.account.plan_type().map(str::to_owned),
+        etag: Some("catalog-etag".into()),
+        observed_at: SystemTime::now(),
+    };
+    assert!(
+        repository
+            .save_account_catalog(&observation, b"synthetic-catalog")
+            .await
+            .unwrap()
+    );
+    let before_json:serde_json::Value=sqlx::query_scalar("select to_jsonb(a)-array['credential_revision','quota_warmup_revision','provider_credentials_json','updated_at'] from provider_accounts a where id=$1")
+        .bind(id.as_str()).fetch_one(&database.pool).await.unwrap();
+    let result = repository
+        .compare_and_swap_session_data(&before.account, before.credential.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.same_plan);
+    assert_eq!(result.revision.get(), before.account.revision().get() + 1);
+    let after_json:serde_json::Value=sqlx::query_scalar("select to_jsonb(a)-array['credential_revision','quota_warmup_revision','provider_credentials_json','updated_at'] from provider_accounts a where id=$1")
+        .bind(id.as_str()).fetch_one(&database.pool).await.unwrap();
+    assert_eq!(after_json, before_json);
+    let catalog_revision: i64 = sqlx::query_scalar(
+        "select credential_revision from provider_account_model_catalogs where account_id=$1",
+    )
+    .bind(id.as_str())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(catalog_revision as u64, result.revision.get());
+    assert!(
+        repository
+            .compare_and_swap_session_data(&before.account, before.credential)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let current = repository.load_current_credential(&id).await.unwrap();
+    sqlx::query("update provider_accounts set plan_type='team' where id=$1")
+        .bind(id.as_str())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let changed = repository
+        .compare_and_swap_session_data(&current.account, current.credential)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!changed.same_plan);
+    let unchanged: i64 = sqlx::query_scalar(
+        "select credential_revision from provider_account_model_catalogs where account_id=$1",
+    )
+    .bind(id.as_str())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(unchanged, catalog_revision);
+    database.close().await;
+}

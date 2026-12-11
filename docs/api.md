@@ -172,7 +172,7 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 
 ### Chat 兼容边界
 
-采用官方 v3.62.1-rc.5 固定目标 `6159837a9005768c891c629f287c6a12c6bd3090`。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
+在官方 v3.62.1-rc.5 兼容基础上接入 v3.63.1-rc.2 `66a9e4798f1400985c62b24d2b699f8414a93cd5` 的工具历史修复。Chat 原始正文参与路由和选号，随后由 Codex/xAI 直接转换为 Responses，或由 AGY 转换为 GenAI。不会为转换再次选号。
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
@@ -182,10 +182,11 @@ API 的旧 Chat→Responses 转换及旧拒绝字段清单已退役。原生 Res
 
 Chat 中 system/developer/assistant 的缺省、null、空字符串正文及空工具调用列表按空占位处理；空数组仍保留有效工具调用和拒绝历史。全部为空占位时返回 400。文本块显式 `text:null` 作为空字符串，缺少 text 或其他非字符串仍拒绝；保留空白及缓存断点。函数 `parameters:null` 按省略处理。可选映射值为 null 不覆盖已有目标字段。`stop` 在 GenAI 映射为 `stopSequences`，Responses 继续忽略。
 
-Chat 转 Responses 时，紧随 assistant 工具调用的结果按 `tool_call_id` 配对，每个调用只接收一次结果。
+Chat 转 Responses 时，显式 `tool_call_id` 可跨消息配对，每个调用只接收一次结果。
 ID 缺省或为 `null` 时，具名结果作为独立输出并保留 `namespace`，匿名结果按当前批次的调用顺序配对。
-重复或无法配对的结果省略；遇到非 tool 消息即结束当前待配对批次，最终无有效输入返回 400。
-显式空 ID 仍返回字段错误。公共入口保留原始历史，由选中 Provider 转换；Messages 和 GenAI 仍要求有效 ID 及匹配历史。
+重复或无法配对的结果省略；遇到非 tool 消息仅结束匿名结果的当前批次，显式 ID 仍可匹配历史调用。最终无有效输入返回 400。
+显式空 ID 仍返回字段错误；可选调用 ID 为 null 按省略处理，具名独立结果可保留 namespace。公共入口保留原始历史，由选中 Provider 转换；Messages 和 GenAI 仍要求有效 ID 及匹配历史。
+工具结果字符串若是仅含文本块和内联 Base64 图片块的 JSON 数组，且至少包含一张图片，按内容块转换；其他字符串保持文本。
 自定义 grammar 格式展开到目标支持的结构。Codex OAuth 出站将不合法或冲突的工具名映射为合法别名，
 超长历史 call ID 成对缩短，JSON/SSE 返回时恢复客户端工具名称；不改变客户端原始正文。
 `web_search_preview`、`web_search_preview_2025_03_11` 在顶层、历史工具声明和 allowed-tools 选择中归一为
@@ -236,7 +237,8 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 另外过滤下游 `x-stainless-*`、`sec-ch-ua*`、`sec-fetch-*`、`Origin` 和 `Referer`；
 这些字段描述的是下游 SDK、浏览器和页面环境，不作为网关出站身份继承。
 先提取 `session_id` 的会话语义，再丢弃其原样透传值；同时存在时仍以 `session-id` 为先。
-最终会话、线程和安装编号继续由原有账号/Key 隔离规则生成，包括 QX 兼容别名。
+最终会话、线程、窗口和显式缓存键按可信 Client Key ID 与客户端原始标识稳定映射，包括 QX 兼容别名；同 Key 换号仍保持这些标识，不同 Key 隔离。
+安装编号继续使用选中账号的持久设备及 Key 安装种子。无 Client Key 的后台请求和 Live 按安装身份映射会话；原生 response ID、连接及账号状态仍遵守原有续接归属。
 未知业务头不受上述下游环境头过滤影响，原始入站头仍供本地鉴权、CORS 和观测读取。
 按官方 v3.39.1 保留 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 及对应
 `ws_request_header_*` 副本，包含重复头、client metadata 和对象/字符串 turn metadata。
@@ -1120,6 +1122,8 @@ Store 统计使用同一只读重复读快照，每条 SQL 最多 2 秒。监控
 - 监控复用 `0014`，以 `monitor-v3:` 隔离旧门槛的结果，不迁移或删除旧记录。新规则从首次有效观察重新学习。
   账号列表与详情不读写这些样本，寿命生命周期保持独立。
 
+点数消费的 Token 和等价费用仍计入账号用量与永久累计；已由 Provider 标记的该笔消费从订阅周期累计、预测及分组学习样本中排除。返回的额度读数仍可用于采样，历史无标记记录不追溯推断。
+
 ## 7. Client Key
 
 | 方法 | 路由 | 主要 query/body | 说明 |
@@ -1254,7 +1258,7 @@ Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同�
 历史迁移 0088 曾关闭旧的单时间计划；本次多规则更新不清空现有 Cron。只对明确空闲窗口
 预热，真实 0% 用量允许检查，未知用量不能当作空闲。
 
-预热每轮采用当前 OpenAI 全局客户端身份，保留实际选中账号的凭据和出口。
+预热每轮采用当前 OpenAI 全局客户端画像，保留实际选中账号的凭据和出口，并在 `client_metadata.x-codex-installation-id` 携带该账号的持久安装身份。
 
 
 | 方法 | 路由 | 说明 |
@@ -1327,6 +1331,7 @@ Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号
 两组权重分别保存，切换策略不相互覆盖。更新设置必须提交完整三项，缺失/null/未知字段
 或非法数字返回 422；读取额外返回只读 `quotaResetWindowWeightsDefaults`，不可回传。
 迁移 0093 新增全零默认列，保留既有设置。资格、账号权重层和亲和仍优先于排序。
+OpenAI OAuth 的临期自动用卡已启用、未附加剩余周额度条件且库存身份有效时，未来计划用卡可提前周窗口排序时间；取计划与自然重置中较早者。计划到期、卡已消费或执行结果待确认时不采用该计划。实际用卡仍由原后台任务执行，不解除额度耗尽限制。
 
 Codex Responses 最终 HTTP/WS 请求按官方移除 `max_tokens`、`max_output_tokens`、
 `max_completion_tokens`，不再把这些值当输出上限传给上游；`temperature` 和 `prompt_cache_retention`
@@ -1337,6 +1342,7 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 改为 `low`。缺目录、模型不匹配、目录含 `none` 或不含 `low` 时保留原值；不增加请求时
 目录查询。HTTP、WebSocket 及 Chat 转 Responses 共用此规则，换号重新按当次账号判断。
 本地既有 `minimal → none` 别名在该步骤之后执行，不继续改成 `low`，原入站正文和选号输入保持不变。
+正式生成请求未携带 `access_programs`，且所选 OAuth 账号的目标模型目录的 `available_access_programs.cyber` 列表包含 `standard` 时，补入 `{"cyber":"standard"}`。预热、目录未知或未声明支持时不补；显式 null、空对象及其他值原样保留，换号按新账号重新判断。
 
 两个 `minCodex*Version` 字段为 `string | null`，只设置最低版本，不存在最大版本字段。
 
@@ -1610,6 +1616,8 @@ errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 审计动作：`backup.s3_config_updated`、`backup.s3_connection_tested`、`backup.schedule_updated`、`backup.created`、`backup.download_url_created`、`backup.delete_requested`。审计详情与记录表均不保存 Secret、数据库连接串或预签名 URL query。
 
 ## 10. Dashboard、用量与错误
+
+请求列表与首页最近请求的 `quotaCreditsUsed` 从本次历史响应推断：成功推理的活动额度桶明确耗尽、套餐不可继续且点数可用时为 true；失败、预热或依据不足时为 false。该标记不表示具体扣点金额。
 
 请求记录的输出速度按输出 Token 数除以完整请求耗时计算，与后端汇总口径一致；
 总耗时缺失或为零时不产生速度。OpenAI 首响应计时包含首个非前导结构事件，

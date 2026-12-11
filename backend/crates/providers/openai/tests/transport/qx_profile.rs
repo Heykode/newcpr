@@ -144,6 +144,16 @@ fn assert_identity_header(name: &str, value: Option<&str>, qx: bool) {
         "session_id" => Some("existing-session"),
         _ => panic!("unexpected fixture header"),
     };
+    let mapped;
+    let expected = if matches!(
+        name,
+        "session-id" | "session_id" | "thread-id" | "x-client-request-id"
+    ) {
+        mapped = expected.map(|v| reference_correlation(None, INSTALLATION_ID, v));
+        mapped.as_deref()
+    } else {
+        expected
+    };
     assert_eq!(value, expected, "{name} (QX={qx})");
 }
 
@@ -159,6 +169,15 @@ const IDENTITY_HEADERS: &[&str] = &[
 ];
 
 fn assert_body(body: &Value, websocket: bool, previous: Option<&str>) {
+    assert_body_for_installation(body, websocket, previous, Some(INSTALLATION_ID));
+}
+
+fn assert_body_for_installation(
+    body: &Value,
+    websocket: bool,
+    previous: Option<&str>,
+    installation: Option<&str>,
+) {
     assert_eq!(body["model"], "gpt-test");
     assert_eq!(body["instructions"], "be brief");
     assert_eq!(
@@ -167,7 +186,14 @@ fn assert_body(body: &Value, websocket: bool, previous: Option<&str>) {
     );
     assert_eq!(body["store"], false);
     assert_eq!(body["service_tier"], "priority");
-    assert_eq!(body["prompt_cache_key"], "explicit-cache-key");
+    assert_eq!(
+        body["prompt_cache_key"],
+        installation
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| reference_correlation(None, id, "explicit-cache-key"))
+            .unwrap_or_else(|| "explicit-cache-key".to_owned())
+    );
     assert_eq!(body["stream"], true);
     assert_eq!(
         body["metadata"],
@@ -428,7 +454,19 @@ async fn both_profiles_use_selected_installation_headers_over_http_and_ws() {
                                 );
                             })
                             .await;
-                        exchange(&mut socket, "resp_device", None).await;
+                        let message = socket.next().await.unwrap().unwrap();
+                        assert_body_for_installation(
+                            &serde_json::from_str(message.to_text().unwrap()).unwrap(),
+                            true,
+                            None,
+                            installation,
+                        );
+                        socket
+                            .send(Message::Text(
+                                completed_websocket_response("resp_device", 2, 1).into(),
+                            ))
+                            .await
+                            .unwrap();
                     } else {
                         let raw = read_http_request_with_body(&mut stream).await;
                         let end = raw.windows(4).position(|part| part == b"\r\n\r\n").unwrap();
@@ -447,13 +485,14 @@ async fn both_profiles_use_selected_installation_headers_over_http_and_ws() {
                             usize::from(expected_installation.is_some())
                         );
                         assert_eq!(read_header_value(head, "content-encoding"), Some("zstd"));
-                        assert_body(
+                        assert_body_for_installation(
                             &serde_json::from_slice(
                                 &zstd::stream::decode_all(&raw[end + 4..]).unwrap(),
                             )
                             .unwrap(),
                             false,
                             None,
+                            installation,
                         );
                         let completed = completed_websocket_response("resp_device", 2, 1);
                         let body = format!("event: response.completed\ndata: {completed}\n\n");

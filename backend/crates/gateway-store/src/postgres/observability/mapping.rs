@@ -438,6 +438,8 @@ pub(crate) fn admin_usage_list_record(
         }
     };
     Ok(admin_observability::UsageListRecord {
+        rate_limit_headers: record.rate_limit_headers,
+        quota_credits_used: false,
         platform_icon: record.platform_icon,
         has_upstream_error: record.has_upstream_error,
         upstream_error_message: record.upstream_error_message,
@@ -813,6 +815,7 @@ pub(crate) fn usage_list_record_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<UsageListRecord> {
     Ok(UsageListRecord {
+        rate_limit_headers: get(row, "rate_limit_headers")?,
         has_upstream_error: get(row, "has_upstream_error")?,
         upstream_error_message: get(row, "upstream_error_message")?,
         retry_after_ms: optional_unsigned(row, "retry_after_ms")?,

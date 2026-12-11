@@ -188,6 +188,12 @@ fn assert_identity_header(name: &str, value: Option<&str>) {
         "x-codex-installation-id" => Some("installation-compat"),
         _ => panic!("unexpected identity header"),
     };
+    let session = reference_correlation(None, "installation-compat", "session-compat");
+    let expected = if name == "session-id" {
+        Some(session.as_str())
+    } else {
+        expected
+    };
     assert_eq!(value, expected, "{name}");
 }
 
@@ -219,7 +225,7 @@ fn compat_context() -> CodexRequestContext<'static> {
 
 #[tokio::test]
 async fn http_generate_compat_preserves_the_encoded_request_when_sending() {
-    for (original, expected) in cases() {
+    for (original, mut expected) in cases() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -256,6 +262,13 @@ async fn http_generate_compat_preserves_the_encoded_request_when_sending() {
         assert_eq!(read_header_value(head, "content-encoding"), Some("zstd"));
         let body = zstd::stream::decode_all(&raw[separator + 4..]).unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
+        if let Some(cache) = expected.get_mut("prompt_cache_key") {
+            *cache = json!(reference_correlation(
+                None,
+                "installation-compat",
+                cache.as_str().unwrap()
+            ));
+        }
         assert_eq!(body, expected);
         assert_eq!(request.body(), &local_body);
         assert!(!request.stream());
@@ -337,6 +350,13 @@ async fn websocket_generate_compat_preserves_explicit_store_and_local_transport_
                 .parse::<u128>()
                 .is_ok()
         );
+        if let Some(cache) = expected.get_mut("prompt_cache_key") {
+            *cache = json!(reference_correlation(
+                None,
+                "installation-compat",
+                cache.as_str().unwrap()
+            ));
+        }
         assert_eq!(body, expected);
         assert_eq!(request.body(), &local_body);
         assert!(!request.stream());

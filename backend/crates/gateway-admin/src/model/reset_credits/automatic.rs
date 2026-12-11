@@ -169,15 +169,36 @@ impl AutoResetConfig {
 
     pub fn expiry_due(
         &self,
+        account_id: &str,
         credit: &super::super::provider_credentials::ProviderResetCredit,
         now: DateTime<Utc>,
     ) -> bool {
-        !self.on_low_weekly_quota
-            && self.expiry_enabled
-            && credit.expires_at.is_some_and(|at| {
-                at > now
-                    && at <= now + chrono::Duration::minutes(i64::from(self.expiry_lead_minutes))
-            })
+        self.planned_consumption(account_id, credit)
+            .is_some_and(|at| at <= now)
+            && credit.expires_at.is_some_and(|at| at > now)
+    }
+
+    /// Same planned time for scheduling and execution; spread the first 10% of the lead window.
+    pub fn planned_consumption(
+        &self,
+        account_id: &str,
+        credit: &super::super::provider_credentials::ProviderResetCredit,
+    ) -> Option<DateTime<Utc>> {
+        use sha2::{Digest as _, Sha256};
+        if self.on_low_weekly_quota || !self.expiry_enabled {
+            return None;
+        }
+        let lead = i64::from(self.expiry_lead_minutes) * 60;
+        let mut hash = Sha256::new();
+        hash.update(account_id.as_bytes());
+        hash.update([0]);
+        hash.update(credit.id.as_bytes());
+        let digest = hash.finalize();
+        let offset =
+            i64::from(u16::from_be_bytes([digest[0], digest[1]])) % (lead / 10).clamp(1, 60);
+        credit
+            .expires_at
+            .map(|at| at - chrono::Duration::seconds(lead - offset))
     }
 }
 

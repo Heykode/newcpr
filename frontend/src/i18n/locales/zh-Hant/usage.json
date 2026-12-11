@@ -50,7 +50,8 @@
       "longContextBillingDetails": "長上下文計費明細",
       "billingDetails": "計費明細",
       "viewLongContextBillingDetails": "查看長上下文計費明細",
-      "viewCostDetails": "查看費用明細"
+      "viewCostDetails": "查看費用明細",
+      "quotaCreditsUsed": "使用額度點數"
     },
     "ttft": "TTFT",
     "latency": {
@@ -151,7 +152,8 @@
       "upstreamPerformance": "上游性能",
       "requestObservation": "請求觀測",
       "transport": "傳輸觀測",
-      "cancelled": "已取消"
+      "cancelled": "已取消",
+      "mappedModel": "映射模型 · {secondary}"
     },
     "balanceUnavailable": "未提供餘額",
     "quota": "額度",

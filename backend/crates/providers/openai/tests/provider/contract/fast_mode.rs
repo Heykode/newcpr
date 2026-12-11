@@ -2,7 +2,11 @@ use super::*;
 use gateway_core::account::FastMode;
 use gateway_core::routing::{ModelPresentation, ModelServiceTier};
 
-fn fast_request(operation: Operation, mode: FastMode, priority_catalog: bool) -> ProviderRequest {
+pub(super) fn fast_request(
+    operation: Operation,
+    mode: FastMode,
+    priority_catalog: bool,
+) -> ProviderRequest {
     let provider = ProviderKind::new("openai").expect("provider");
     let model = UpstreamModelId::new("gpt-5.4").expect("model");
     let groups: Vec<_> = (1..=2)

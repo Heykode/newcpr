@@ -73,20 +73,21 @@ async fn team_invite_uses_two_principals_and_confirms_membership_before_success(
         .await
         .unwrap();
     h.cycle().await;
-    let calls = h.provider.team_calls.lock().unwrap();
-    assert_eq!(
-        calls.iter().map(|c| c.0).collect::<Vec<_>>(),
-        vec![
-            TeamOperation::Inspect,
-            TeamOperation::Invite,
-            TeamOperation::Accept,
-            TeamOperation::Inspect
-        ]
-    );
-    assert_eq!(calls[0].1, "mother@example.invalid");
-    assert_eq!(calls[2].1, "child@example.invalid");
-    assert!(calls.iter().all(|c| c.2 == "workspace-team"));
-    drop(calls);
+    {
+        let calls = h.provider.team_calls.lock().unwrap();
+        assert_eq!(
+            calls.iter().map(|c| c.0).collect::<Vec<_>>(),
+            vec![
+                TeamOperation::Inspect,
+                TeamOperation::Invite,
+                TeamOperation::Accept,
+                TeamOperation::Inspect
+            ]
+        );
+        assert_eq!(calls[0].1, "mother@example.invalid");
+        assert_eq!(calls[2].1, "child@example.invalid");
+        assert!(calls.iter().all(|c| c.2 == "workspace-team"));
+    }
     assert_eq!(
         h.services
             .relogin()

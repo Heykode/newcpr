@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ZPopover from '@/components/base/BasePopover.vue'
 import ZScrollbar from '@/components/base/BaseScrollbar.vue'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import { usageErrorMessage, usageErrorOrigin, usageErrorReason, usageErrorSummary, usageErrorTitle } from '../utils/errors'
 import { formatDuration } from '../utils/format'
 
@@ -36,14 +37,13 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
 <template>
   <div class="min-w-0 py-0.5">
     <div class="flex min-w-0 items-center gap-1.5 text-cp-xs text-cp-text-secondary">
-      <span
+      <IconHintPopover
         class="inline-flex size-5 shrink-0 items-center justify-center"
         :class="origin.className"
-        role="img"
-        :aria-label="origin.label"
+        :label="origin.hint ? `${origin.label} · ${origin.hint}` : origin.label"
       >
         <component :is="originIcons[origin.kind ?? 'unknown']" class="size-3.5" aria-hidden="true" />
-      </span>
+      </IconHintPopover>
       <span class="truncate">
         <span class="font-emphasis">{{ outcome }}</span>
         <span v-if="record.upstreamStatusCode != null" class="ms-1.5 font-mono">
@@ -53,11 +53,11 @@ const message = computed(() => usageErrorMessage(props.record, props.record.erro
           {{ t('usage.error.clientHttpStatus', { status: record.clientStatusCode }) }}
         </span>
       </span>
-      <span v-if="record.recovered" class="inline-flex shrink-0 text-cp-success-text" role="img" :aria-label="t('usage.error.recovered')">
+      <IconHintPopover v-if="record.recovered" class="inline-flex shrink-0 text-cp-success-text" :label="t('usage.error.recovered')">
         <CheckCheck class="size-4" :stroke-width="2.25" aria-hidden="true" />
-      </span>
+      </IconHintPopover>
     </div>
-    <ZPopover class="mt-1 flex!" trigger="hover-click" placement="top-start" role="tooltip">
+    <ZPopover class="mt-1 flex!" trigger="hover-click" :hover-delay="500" placement="top-start" role="tooltip">
       <template #trigger="{ open }">
         <button
           type="button"

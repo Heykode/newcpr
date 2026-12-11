@@ -42,6 +42,91 @@ fn attempt(wait: bool) -> AttemptContext {
 }
 
 #[tokio::test]
+async fn default_cyber_uses_the_selected_accounts_catalog_after_rotation() {
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    for (id, programs) in [
+        ("acct_provider_contract", json!(["standard"])),
+        ("acct_scope_new", json!(["daybreak_blue"])),
+    ] {
+        create_account(&store, id).await;
+        super::reasoning_effort::save_catalog(
+            &store,
+            id,
+            json!({"models":[{
+                "slug":"gpt-5.4", "display_name":"target",
+                "available_access_programs":{"cyber":programs}
+            }]}),
+        )
+        .await;
+    }
+    store.set_scheduling(
+        "acct_provider_contract",
+        None,
+        AccountWeight::new(100).unwrap(),
+    );
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (provider, _, catalog) = provider_services_with_profile(
+        &store,
+        Arc::default(),
+        server.uri(),
+        Arc::default(),
+        0,
+        wire_profile(),
+    );
+    catalog.restore().await.unwrap();
+    for (excluded, expected) in [
+        (BTreeSet::new(), "acct_provider_contract"),
+        (
+            BTreeSet::from([ProviderAccountId::new("acct_provider_contract").unwrap()]),
+            "acct_scope_new",
+        ),
+    ] {
+        let attempt = AttemptContext::new(
+            RequestAttemptContext::new(
+                ModelRequestId::new("req_cyber_rotation").unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            ),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(30),
+            account_policy(),
+            AccountAttemptContext::new(excluded, None, None)
+                .with_account_scope(contract_account_scope()),
+            None,
+            CancellationToken::new(),
+        );
+        let mut stream = provider
+            .execute(
+                planned_request_with_model("openai", operation("gpt-5.4", false), "gpt-5.4"),
+                attempt,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().provider_account_id().as_str(), expected);
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        captured_request_body(&requests[0])["access_programs"],
+        json!({"cyber":"standard"})
+    );
+    assert!(
+        captured_request_body(&requests[1])
+            .get("access_programs")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn unsupported_reasoning_value_preserves_account_eligibility_across_transports() {
     for transport in ["http", "sse", "websocket"] {
         let store = Arc::new(MemoryAccountStore::default());

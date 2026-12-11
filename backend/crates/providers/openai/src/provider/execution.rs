@@ -232,11 +232,11 @@ impl CodexProvider {
         let mut body =
             crate::transport::request::scope_raw_json_to_account(&request.body, &installation_id);
         {
-            let identity = crate::transport::qx_application::AccountCorrelation::new(
-                context.client_api_key_ref().as_str(),
-                &installation_id,
-                lease.account().upstream_account_id().unwrap_or_default(),
-            );
+            let identity = crate::transport::qx_application::AccountCorrelation::for_request(
+                Some(context.client_api_key_ref().as_str()),
+                Some(&installation_id),
+            )
+            .expect("selected account installation identity");
             body = crate::transport::request::scope_raw_correlations(
                 &body,
                 identity,

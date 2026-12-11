@@ -764,6 +764,8 @@ impl UsageErrorOrigin {
 /// 使用记录表格的窄读模型。
 #[derive(Clone, PartialEq, Eq)]
 pub struct UsageListRecord {
+    pub rate_limit_headers: Option<serde_json::Value>,
+    pub quota_credits_used: bool,
     pub upstream_error_message: Option<String>,
     pub retry_after_ms: Option<u64>,
     pub platform_icon: Option<String>,

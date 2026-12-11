@@ -606,3 +606,29 @@ fn assert_substrings_appear_in_order(haystack: &str, needles: &[&str]) {
         offset += relative + needle.len();
     }
 }
+
+// Reference implementation of the fixed upstream correlation format (26a0ea235e3c).
+fn reference_correlation(key: Option<&str>, installation: &str, original: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(if key.is_some() {
+        &b"codex-client-key-correlation-v1\0"[..]
+    } else {
+        &b"codex-account-correlation-v1\0"[..]
+    });
+    digest.update(key.unwrap_or(installation).as_bytes());
+    digest.update(b"\0");
+    digest.update(original.as_bytes());
+    let mut bytes: [u8; 16] = digest.finalize()[..16].try_into().unwrap();
+    if let Some(id) = uuid::Uuid::parse_str(original)
+        .ok()
+        .filter(|id| id.get_version_num() == 7)
+    {
+        bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
+        bytes[6] = (bytes[6] & 15) | 0x70;
+    } else {
+        bytes[6] = (bytes[6] & 15) | 0x40;
+    }
+    bytes[8] = (bytes[8] & 63) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
