@@ -262,7 +262,7 @@ async function main() {
     assert.equal(await dialog.getByRole('button', { name: '继续导入', exact: true }).isDisabled(), true)
     await dialog.getByRole('textbox', { name: '搜索或添加模型', exact: true }).fill('model-a')
     await dialog.getByRole('textbox', { name: '搜索或添加模型', exact: true }).press('Enter')
-    await dialog.getByRole('button', { name: 'Codex', exact: true }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
     assert.equal(await dialog.getByRole('button', { name: '继续导入', exact: true }).isEnabled(), true)
     await layouts('import')
     assert.deepEqual(errors, [])

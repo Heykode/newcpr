@@ -23,6 +23,7 @@ pub struct OpenAiBillingUsage {
     output_tokens: u64,
     cached_tokens: u64,
     cache_write_tokens: u64,
+    cache_write_12h_tokens: u64,
     image_input_tokens: u64,
     image_output_tokens: u64,
     web_search_calls: u64,
@@ -44,12 +45,26 @@ impl OpenAiBillingUsage {
             output_tokens,
             cached_tokens,
             cache_write_tokens,
+            cache_write_12h_tokens: 0,
             image_input_tokens: 0,
             image_output_tokens: 0,
             web_search_calls: 0,
             file_search_calls: 0,
             web_search_pricing: None,
         }
+    }
+
+    /// 只有汇总用量时沿用默认写入价，有时长明细时必须能与汇总对账
+    pub(crate) fn with_cache_write_details(mut self, details: Option<&Value>) -> Option<Self> {
+        if let Some(details) = details {
+            let short = details.get("ttl_30m_tokens")?.as_u64()?;
+            let long = details.get("ttl_12h_tokens")?.as_u64()?;
+            if short.checked_add(long)? != self.cache_write_tokens {
+                return None;
+            }
+            self.cache_write_12h_tokens = long;
+        }
+        Some(self)
     }
 
     pub(crate) const fn with_web_search_calls(
@@ -71,15 +86,14 @@ impl OpenAiBillingUsage {
 impl From<TokenUsage> for OpenAiBillingUsage {
     fn from(usage: TokenUsage) -> Self {
         Self {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            cached_tokens: usage.cached_tokens,
-            cache_write_tokens: usage.cache_write_tokens,
             image_input_tokens: usage.image_input_tokens,
             image_output_tokens: usage.image_output_tokens,
-            web_search_calls: 0,
-            file_search_calls: 0,
-            web_search_pricing: None,
+            ..Self::new(
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cached_tokens,
+                usage.cache_write_tokens,
+            )
         }
     }
 }
@@ -148,10 +162,7 @@ fn token_billing_breakdown_with_context(
     long_context: bool,
     custom: Option<&gateway_core::metering::ModelPriceOverride>,
 ) -> Option<CalculatedCostBreakdown> {
-    if usage.cached_tokens.checked_add(usage.cache_write_tokens)? > usage.input_tokens
-        || usage.image_input_tokens > 0
-        || usage.image_output_tokens > 0
-    {
+    if usage.image_input_tokens > 0 || usage.image_output_tokens > 0 {
         return None;
     }
     let tool_ticks = web_search_amount_ticks(usage)?
@@ -163,27 +174,23 @@ fn token_billing_breakdown_with_context(
     let (selected_rates, long_context_billing_applied) =
         effective_rates(pricing, custom, tier, long_context)?;
     let cache_write_percent = pricing.map_or(0, |pricing| pricing.cache_write_percent);
-    let mut standard = token_amounts(
-        standard_rates,
-        cache_write_percent,
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cached_tokens,
-        usage.cache_write_tokens,
-    )?;
-    let mut selected = token_amounts(
-        selected_rates,
-        cache_write_percent,
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cached_tokens,
-        usage.cache_write_tokens,
-    )?;
+    let mut standard = token_amounts(standard_rates, cache_write_percent, usage)?;
+    let mut selected = token_amounts(selected_rates, cache_write_percent, usage)?;
     standard.total_ticks = standard.total_ticks.checked_add(tool_ticks)?;
     selected.total_ticks = selected.total_ticks.checked_add(tool_ticks)?;
     let multiplier_percent =
         effective_multiplier_percent(selected.total_ticks, standard.total_ticks)?;
-    let cache_write_rate = cache_write_rate(selected_rates, cache_write_percent)?;
+    // 混合时长只在明细展示加权单价，实际费用按各时长的整数 Token 计算
+    let write_price = if usage.cache_write_tokens == 0 {
+        usd_price_per_million(cache_write_rate(selected_rates, cache_write_percent)?)?
+    } else {
+        usd_money(
+            selected
+                .cache_write_ticks
+                .checked_mul(1_000_000)?
+                .checked_div(u128::from(usage.cache_write_tokens))?,
+        )?
+    };
 
     CalculatedCostBreakdown::new(
         CalculatedCostAmounts::new(
@@ -198,7 +205,7 @@ fn token_billing_breakdown_with_context(
             usd_price_per_million(selected_rates.input_ticks)?,
             usd_price_per_million(selected_rates.output_ticks)?,
             usd_price_per_million(selected_rates.cache_read_ticks)?,
-            usd_price_per_million(cache_write_rate)?,
+            write_price,
         ),
         Some(normalized_tier.unwrap_or_else(|| "default".to_owned())),
         multiplier_percent,
@@ -289,7 +296,8 @@ fn reasoning_model(model: &str) -> bool {
     model.starts_with("gpt-5")
         || matches!(
             model,
-            "gpt-6.2-astra"
+            "gpt-6.3-astra"
+                | "gpt-6.2-astra"
                 | "gpt-6.2-sol"
                 | "gpt-6-astra"
                 | "gpt-6.1-sol"
@@ -322,32 +330,38 @@ fn web_search_amount_ticks(usage: OpenAiBillingUsage) -> Option<u128> {
 pub(super) fn token_amounts(
     rates: TokenRates,
     cache_write_percent: u32,
-    input_tokens: u64,
-    output_tokens: u64,
-    cached_tokens: u64,
-    cache_write_tokens: u64,
+    usage: OpenAiBillingUsage,
 ) -> Option<TokenAmounts> {
-    if cached_tokens.checked_add(cache_write_tokens)? > input_tokens {
+    if usage.cached_tokens.checked_add(usage.cache_write_tokens)? > usage.input_tokens {
         return None;
     }
     let billed_cache_read = if rates.explicit_cache || rates.cache_read_ticks > 0 {
-        cached_tokens
+        usage.cached_tokens
     } else {
         0
     };
     let cache_write_rate = cache_write_rate(rates, cache_write_percent)?;
     let billed_cache_write = if rates.explicit_cache || cache_write_rate > 0 {
-        cache_write_tokens
+        usage.cache_write_tokens
     } else {
         0
     };
-    let uncached_input = input_tokens
+    let uncached_input = usage
+        .input_tokens
         .checked_sub(billed_cache_read)?
         .checked_sub(billed_cache_write)?;
     let input_ticks = u128::from(uncached_input).checked_mul(rates.input_ticks)?;
-    let output_ticks = u128::from(output_tokens).checked_mul(rates.output_ticks)?;
+    let output_ticks = u128::from(usage.output_tokens).checked_mul(rates.output_ticks)?;
     let cache_read_ticks = u128::from(billed_cache_read).checked_mul(rates.cache_read_ticks)?;
-    let cache_write_ticks = u128::from(billed_cache_write).checked_mul(cache_write_rate)?;
+    // https://developers.openai.com/api/docs/guides/prompt-caching
+    // 有独立写入费的 GPT-5.6 及后续型号按 30 分钟单价的两倍计 12 小时写入
+    // 增量只影响费用，不能从输入总数再扣一次，也不扩展到仅有自定义价的模型
+    let write_units = if cache_write_percent > 0 {
+        u128::from(billed_cache_write).checked_add(u128::from(usage.cache_write_12h_tokens))?
+    } else {
+        u128::from(billed_cache_write)
+    };
+    let cache_write_ticks = write_units.checked_mul(cache_write_rate)?;
     let total_ticks = input_ticks
         .checked_add(output_ticks)?
         .checked_add(cache_read_ticks)?
@@ -466,6 +480,17 @@ mod tests {
     fn gpt_6_models_should_use_published_prices_across_tiers_and_context_boundary() {
         // 每档依次核对每百万 Token 的输入、缓存读取、缓存写入和输出价格
         for (model, cases) in [
+            (
+                "gpt-6.3-astra",
+                [
+                    (None, 272_000, ["8", "0.4", "10", "40"]),
+                    (None, 272_001, ["16", "0.8", "20", "60"]),
+                    (Some("fast"), 272_000, ["16", "0.8", "20", "80"]),
+                    (Some("fast"), 272_001, ["32", "1.6", "40", "120"]),
+                    (Some("priority"), 272_000, ["16", "0.8", "20", "80"]),
+                    (Some("priority"), 272_001, ["32", "1.6", "40", "120"]),
+                ],
+            ),
             (
                 "gpt-6.2-astra",
                 [
@@ -849,6 +874,10 @@ mod tests {
             ("gpt-5.5-cyber", 272_001, None),
             ("gpt-5.6-cyber", 1, Some("fast")),
             ("gpt-5.3-codex", 1, Some("flex")),
+            ("gpt-6.3-astra", 1, Some("flex")),
+            ("gpt-6.3-astra", 272_001, Some("flex")),
+            ("gpt-6.3-astra", 1, Some("ultrafast")),
+            ("gpt-6.3-astra", 272_001, Some("ultrafast")),
             ("gpt-6.2-astra", 1, Some("flex")),
             ("gpt-6.2-astra", 272_001, Some("flex")),
             ("gpt-6.2-sol", 1, Some("flex")),
@@ -889,6 +918,60 @@ mod tests {
             "15.6250000000"
         );
         assert_eq!(cyber.total_amount().amount().scaled(), 18_062_500);
+    }
+
+    #[test]
+    fn cache_lifetime_uses_the_effective_write_price_without_changing_tier_selection() {
+        let usage = billing_usage(300_000, 0, 0, 300_000)
+            .with_cache_write_details(Some(&json!({"ttl_30m_tokens":0,"ttl_12h_tokens":300_000})))
+            .unwrap();
+        // 标准价由来源覆盖，Fast 继承内置价，倍率最后统一应用
+        let pricing = serde_json::from_value(json!({"multiplierBps":15000,"bands":{
+            "long_standard":{"input":"16","output":"60","cacheRead":"0.8","cacheWrite":"15"}
+        }}))
+        .unwrap();
+        let fast = openai_billing_breakdown_with_override(
+            "gpt-6.3-astra",
+            usage,
+            Some("priority"),
+            Some(&pricing),
+        )
+        .unwrap();
+        assert_eq!(fast.standard_amount().amount().canonical(), "13.5");
+        assert_eq!(fast.total_amount().amount().canonical(), "36");
+        assert_eq!(
+            fast.cache_write_price_per_million().amount().canonical(),
+            "120"
+        );
+        // 只有人工价的其他模型不继承 OpenAI 的时长倍率
+        let custom =
+            openai_billing_breakdown_with_override("custom-model", usage, None, Some(&pricing))
+                .unwrap();
+        assert_eq!(custom.total_amount().amount().canonical(), "6.75");
+    }
+
+    #[test]
+    fn copying_astra_prices_preserves_cache_costs() {
+        let model = "gpt-6.3-astra";
+        let catalog = super::super::catalog::pricing_catalog();
+        let copied = &catalog[model];
+        for input in [272_000, 272_001] {
+            for tier in [None, Some("priority")] {
+                let usage = billing_usage(input, 100, 200, 300)
+                    .with_cache_write_details(Some(
+                        &json!({"ttl_30m_tokens":100,"ttl_12h_tokens":200}),
+                    ))
+                    .unwrap();
+                let price = |rates| {
+                    openai_billing_breakdown_with_override(model, usage, tier, rates).unwrap()
+                };
+                let builtin = price(None);
+                let custom = price(Some(copied));
+                assert_eq!(custom.total_amount(), builtin.total_amount());
+                assert_eq!(custom.cache_read_amount(), builtin.cache_read_amount());
+                assert_eq!(custom.cache_write_amount(), builtin.cache_write_amount());
+            }
+        }
     }
 
     #[test]

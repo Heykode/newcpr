@@ -7,7 +7,7 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import BaseNumberInput from '@/components/base/BaseNumberInput.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import { useRequestState } from '@/composables/useRequestState'
-import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 
 const props = defineProps<{ disabled: boolean, initialLabel?: string }>()
 const accountId = defineModel<string>('accountId')

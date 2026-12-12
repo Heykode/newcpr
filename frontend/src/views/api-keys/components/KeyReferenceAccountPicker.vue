@@ -7,7 +7,7 @@ import ZButton from '@/components/base/BaseButton.vue'
 import ZSelect from '@/components/base/BaseSelect.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useRequestState } from '@/composables/useRequestState'
-import { accountIdentityLabel } from '@/views/accounts/utils/accountIdentity'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 
 interface ReferenceAccountOption extends SelectOption { provider: string, platformIcon?: string | null }
 

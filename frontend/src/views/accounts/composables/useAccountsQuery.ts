@@ -120,12 +120,22 @@ export function useAccountsQuery() {
   })
 
   const visibility = useDocumentVisibility()
-  const hasScheduledAccounts = computed(() => query.items.value.some(account => account.scheduleDuty))
-  function refreshDuty() {
-    if (visibility.value === 'visible' && hasScheduledAccounts.value && !query.loading.value)
+  let lastVisibleCheck = Date.now()
+  watch(visibility, (state) => {
+    if (state !== 'visible' || refreshing.value)
+      return
+    const since = lastVisibleCheck - 10 * 60_000
+    const now = Date.now()
+    lastVisibleCheck = now
+    if (query.items.value.some(account => account.scheduleDuty || account.quota.windows?.some((window) => {
+      if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
+        return false
+      const reset = Date.parse(window.resetAt)
+      return reset > since && reset <= now
+    }))) {
       void query.execute({ silent: true })
-  }
-  watch(visibility, refreshDuty)
+    }
+  })
 
   function handlePageChange(page: number) {
     void query.execute({ page })

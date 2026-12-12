@@ -25,7 +25,7 @@ use crate::{ApiState, admin::AdminSessionState as _};
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
         .route(super::router::PEER_LINK_PATH, get(peer_link))
-        .layer(middleware::map_response(no_store))
+        .layer(middleware::map_response(crate::no_store))
 }
 
 #[derive(Deserialize)]
@@ -103,11 +103,4 @@ fn unavailable() -> Response {
         "peer_snapshot_unavailable",
     )
     .into_response()
-}
-
-async fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }

@@ -10,7 +10,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{Extension, State, connect_info::ConnectInfo},
     http::{
-        HeaderMap, HeaderName, HeaderValue, StatusCode,
+        HeaderMap, HeaderValue, StatusCode,
         header::{CACHE_CONTROL, CONTENT_TYPE, USER_AGENT},
     },
     response::{IntoResponse, Response},
@@ -298,17 +298,7 @@ fn apply_response_headers(
     mut response: Response,
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
-    let connection_options = super::response_connection_options(response_headers);
-    for header in response_headers {
-        if !super::response_header_is_forwardable(header.name(), &connection_options) {
-            continue;
-        }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
+    for (name, value) in super::forwardable_response_headers(response_headers) {
         response.headers_mut().append(name, value);
     }
     response
@@ -318,25 +308,12 @@ fn engine_error_response_with_headers(
     error: &EngineError,
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
-    let response = engine_error_response(error);
-    let failure_request_ids: Vec<_> = gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS
-        .into_iter()
-        .flat_map(|name| {
-            response
-                .headers()
-                .get_all(name)
-                .iter()
-                .cloned()
-                .map(move |value| (name, value))
-        })
-        .collect();
+    let mut response = engine_error_response(error);
     // 失败仍保留 turn state，但 opening ID 不能代替当前失败的请求 ID。
-    let mut response = apply_response_headers(response, response_headers);
-    for name in gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS {
-        response.headers_mut().remove(name);
-    }
-    for (name, value) in failure_request_ids {
-        response.headers_mut().append(name, value);
+    for (name, value) in super::forwardable_response_headers(response_headers) {
+        if !gateway_protocol::http::RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str()) {
+            response.headers_mut().append(name, value);
+        }
     }
     response
 }

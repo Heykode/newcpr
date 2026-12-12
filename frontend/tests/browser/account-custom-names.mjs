@@ -90,7 +90,7 @@ async function main() {
 
     await page.getByRole('button', { name: '导入账号', exact: true }).click()
     await name().waitFor()
-    await dialog.getByRole('button', { name: 'OpenAI', exact: true }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
     await name().fill('x'.repeat(129))
     assert.equal(await dialog.getByRole('button', { name: '继续导入', exact: true }).isDisabled(), true)
     await dialog.getByRole('alert').filter({ hasText: '128' }).waitFor()

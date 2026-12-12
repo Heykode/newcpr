@@ -82,6 +82,7 @@ fn astra_billing_should_preserve_components_across_tiers_and_context_boundary() 
 fn gpt6_billing_should_preserve_components_tiers_and_context_boundary() {
     // Published USD/1M rates in ten-thousandths: input, cache read, cache write, output.
     for (model, rates) in [
+        ("gpt-6.3-astra", [80_000, 4_000, 100_000, 400_000]),
         ("gpt-6.2-astra", [80_000, 4_000, 100_000, 400_000]),
         ("gpt-6.2-sol", [20_000, 1_000, 25_000, 100_000]),
         ("gpt-6.1-sol", [20_000_u128, 1_000, 25_000, 100_000]),
@@ -111,7 +112,9 @@ fn gpt6_billing_should_preserve_components_tiers_and_context_boundary() {
                 (Some("priority"), 200),
                 (Some("ultrafast"), 600),
             ] {
-                if tier == Some("flex") && model.starts_with("gpt-6.2-") {
+                if tier == Some("flex")
+                    && (model.starts_with("gpt-6.2-") || model == "gpt-6.3-astra")
+                {
                     assert!(
                         openai_billing_breakdown(model, billing_usage(input, 5, 20, 10), tier)
                             .is_none()

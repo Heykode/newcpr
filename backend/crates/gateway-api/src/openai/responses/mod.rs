@@ -22,7 +22,22 @@ pub use response::OpenAiResponsesEncoder;
 pub(crate) use websocket::responses_websocket;
 pub use websocket::{ResponseCreateFrameError, decode_response_create_with_context};
 
+use axum::http::{HeaderName, HeaderValue};
 use gateway_core::event::ProviderResponseHeader;
+
+pub(super) fn forwardable_response_headers(
+    headers: &[ProviderResponseHeader],
+) -> impl Iterator<Item = (HeaderName, HeaderValue)> {
+    let connection_options = response_connection_options(headers);
+    headers.iter().filter_map(move |header| {
+        if !response_header_is_forwardable(header.name(), &connection_options) {
+            return None;
+        }
+        let name = HeaderName::from_bytes(header.name().as_bytes()).ok()?;
+        let value = HeaderValue::from_maybe_shared(header.value().clone()).ok()?;
+        Some((name, value))
+    })
+}
 
 pub(super) fn response_connection_options(headers: &[ProviderResponseHeader]) -> Vec<String> {
     headers

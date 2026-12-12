@@ -12,7 +12,7 @@ async function main() {
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-native-account-backup'
   await mkdir(output, { recursive: true })
   const now = new Date().toISOString()
-  const agy = { client: 'desktop', platform: 'linux', versionMode: 'latest', clientVersion: null, arch: 'x64', systemPrompt: null }
+  const agy = { client: 'desktop', platform: 'linux', versionMode: 'latest', clientVersion: null, arch: 'x64', systemPrompt: 'Synthetic saved server instruction' }
   const openai = { client: 'cli', platform: 'linux', versionMode: 'latest', originator: 'fixture', osType: 'Linux', osVersion: 'fixture', arch: 'x64', terminal: 'fixture', codexVersion: null, desktopVersion: null, desktopBuild: null }
   try {
     for (const width of [1440, 390, 320]) {
@@ -58,7 +58,13 @@ async function main() {
         if (req.method() === 'POST')
           writes.push({ path, body: req.postDataJSON() })
         if (path === '/api/admin/accounts') {
-          data = { items: quotaAccounts, page: { page: 1, pageSize: 20, total: 2, totalPages: 1 }, summary: { total: 2, normal: 2, disabled: 0, error: 0, rateLimited: 0, quotaExhausted: 0 } }
+          data = { items: quotaAccounts, page: { page: 1, pageSize: 100, total: 2, totalPages: 1 }, summary: { total: 2, normal: 2, codexQualityNormal: 0, disabled: 0, error: 0, rateLimited: 0, quotaExhausted: 0 } }
+        }
+        else if (path === '/api/admin/account-groups/monitor') {
+          data = { items: [], generatedAt: now, refreshing: false, pendingGroupIds: [] }
+        }
+        else if (['/api/admin/relogin/templates', '/api/admin/quality-ops/templates', '/api/admin/accounts/reset-credits/cache'].includes(path)) {
+          data = []
         }
         else if (path === '/api/admin/system/update/detail') {
           data = { enabled: false, status: 'idle', currentVersion: 'isolated-test' }
@@ -120,8 +126,9 @@ async function main() {
         const quotaPanel = page.locator('section').filter({ has: page.getByRole('heading', { name: '账号额度', exact: true }) }).last()
         await quotaPanel.getByText('Gemini 模型 · 周额度', { exact: true }).waitFor()
         await quotaPanel.getByText('Future Models · 周额度', { exact: true }).waitFor()
-        assert.equal(await quotaPanel.getByTitle('窗口消耗：0', { exact: true }).textContent(), '0')
-        assert.equal(await quotaPanel.locator('[title^="窗口消耗："]').count(), 1, 'Unknown model attribution must not display zero')
+        const windowValues = label => quotaPanel.getByText(label, { exact: true }).locator('..').locator('strong').allTextContents()
+        assert.deepEqual(await windowValues('Gemini 模型 · 周额度'), ['0', '35%'])
+        assert.deepEqual(await windowValues('Future Models · 周额度'), ['—'], 'Unknown model attribution must not display zero')
         assert.equal(await quotaPanel.getByRole('progressbar').first().getAttribute('aria-valuenow'), '35')
         assert.equal(await quotaPanel.getByRole('progressbar').nth(1).getAttribute('aria-valuenow'), null)
         assert.equal(await quotaPanel.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
@@ -130,7 +137,7 @@ async function main() {
         await page.getByRole('button', { name: '收起统计', exact: true }).first().click()
         await page.getByRole('button', { name: '导入账号', exact: true }).click()
         let dialog = page.getByRole('dialog')
-        await dialog.getByRole('button', { name: 'Antigravity', exact: true }).click()
+        await dialog.getByRole('radio', { name: 'Antigravity', exact: true }).click()
         await dialog.getByRole('button', { name: '继续导入', exact: true }).click()
         await dialog.getByText('Antigravity OAuth 授权', { exact: true }).waitFor()
         await dialog.getByRole('button', { name: '生成授权链接', exact: true }).click()
@@ -159,9 +166,9 @@ async function main() {
         await dialog.getByRole('textbox', { name: 'originator', exact: true }).fill('fixture-client')
         await dialog.getByRole('textbox', { name: 'Core 版本', exact: true }).fill('1.2.3')
         await page.screenshot({ path: `${output}/codex-custom-identity-${width}.png` })
-        const sharing = dialog.getByRole('switch', { name: 'CPR 互联', exact: true })
-        assert.equal(await sharing.isChecked(), false)
-        await sharing.locator('..').click()
+        const sharing = dialog.getByRole('radiogroup', { name: 'CPR 互联', exact: true })
+        assert.equal(await sharing.getByRole('radio', { name: '关闭', exact: true }).isChecked(), true)
+        await sharing.getByRole('radio', { name: '开启', exact: true }).click()
         const plans = dialog.getByRole('checkbox', { name: '共享套餐构成', exact: true })
         assert.equal(await plans.isDisabled(), true)
         await dialog.getByRole('checkbox', { name: '共享账号池概览', exact: true }).locator('..').click()
@@ -171,7 +178,15 @@ async function main() {
         assert.equal(await plans.isChecked(), false)
         await dialog.getByRole('radio', { name: 'Antigravity', exact: true }).click()
         await dialog.getByRole('radio', { name: '独立配置', exact: true }).click()
-        await dialog.getByRole('textbox', { name: '系统提示词', exact: true }).fill('Synthetic key instruction')
+        assert.equal(await dialog.getByRole('textbox', { name: '系统提示词', exact: true }).count(), 0)
+        await dialog.getByRole('combobox', { name: '版本策略', exact: true }).click()
+        await page.getByRole('option', { name: '自定义版本', exact: true }).click()
+        const version = dialog.getByRole('textbox', { name: /^客户端版本\s*\*\s*必填$/u })
+        const [preview] = await Promise.all([
+          page.waitForResponse(response => response.url().endsWith('/client-profiles/preview') && response.request().postDataJSON().configuration?.clientVersion === '1.2.3'),
+          version.fill('1.2.3'),
+        ])
+        assert.equal(preview.request().postDataJSON().configuration.systemPrompt, agy.systemPrompt)
         await page.screenshot({ path: `${output}/agy-key-${width}.png` })
         assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
         await dialog.getByRole('button', { name: '取消', exact: true }).click()

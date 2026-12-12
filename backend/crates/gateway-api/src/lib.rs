@@ -36,6 +36,15 @@ pub mod openai;
 mod time;
 pub use time::{RelativeTimeUnit, RelativeTimeView};
 
+// 管理端头像允许私有缓存，导出等接口也会显式指定更严格的策略。
+async fn no_store(mut response: axum::response::Response) -> axum::response::Response {
+    response
+        .headers_mut()
+        .entry(axum::http::header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
 /// API-owned HTTP 与静态资源配置。
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

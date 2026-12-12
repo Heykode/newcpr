@@ -8,13 +8,14 @@ import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 
 import AccountQualityMonitorBadge from '@/components/quality-ops/AccountQualityMonitorBadge.vue'
 import { t } from '@/i18n'
+import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { stablePresetVisualToneClass } from '../utils/visualTone'
 import AccountPlanBadge from './AccountPlanBadge.vue'
 import AccountSecondaryText from './AccountSecondaryText.vue'
 
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 type AccountIdentity = Pick<AccountRow, 'id' | 'email' | 'planType' | 'planTypeDisplay'>
-  & Partial<Pick<AccountRow, 'customName'>>
+  & Partial<Pick<AccountRow, 'customName' | 'name'>>
   & Partial<Pick<AccountRow, 'provider' | 'authenticationKind' | 'platformIcon'>>
   & Partial<Pick<AccountRow, 'accountId'>>
   & Partial<Pick<AccountRow, 'qualityMonitoring'>>
@@ -47,7 +48,7 @@ const emailText = computed(() => {
   const email = props.account.email?.trim()
   if (email)
     return email
-  return '未命名账号'
+  return accountIdentityLabel({ ...props.account, customName: null }) || '未命名账号'
 })
 
 const customName = computed(() => props.account.customName?.trim() || null)

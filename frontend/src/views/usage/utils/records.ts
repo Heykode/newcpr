@@ -186,8 +186,7 @@ export function usageTransportType(transport?: string | null) {
   return transport || '—'
 }
 
-export function usageTransportTypeClass(transport?: string | null) {
-  const type = usageTransportType(transport)
+export function usageTransportTypeClass(type: string) {
   if (type === 'WS')
     return 'bg-cp-blue-container text-cp-blue-on-container'
   if (type === 'SSE' || type === 'Excel SSE')
@@ -229,11 +228,11 @@ export function usageUserAgent(record: { userAgent?: string | null }) {
 
 export function usageReasoningEffort(record: UsageCommonRecord) {
   const reasoningEffort = record.reasoningEffort || ''
+  if (!usageIsSubagent(record) && record.reasoningPreset)
+    return record.reasoningPreset
   if (record.effectiveReasoningEffort && record.effectiveReasoningEffort !== record.reasoningEffort)
     return reasoningEffort ? `${reasoningEffort} → ${record.effectiveReasoningEffort}` : record.effectiveReasoningEffort
-  if (usageIsSubagent(record))
-    return reasoningEffort
-  return record.reasoningPreset || reasoningEffort
+  return reasoningEffort
 }
 
 export function usageIsSubagent(record: UsageCommonRecord) {

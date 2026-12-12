@@ -7,6 +7,7 @@ import BaseInput from '@/components/base/BaseInput.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
+import { settingsLimits } from '../constants'
 import RequestCountryCard from './RequestCountryCard.vue'
 
 defineProps<{ disabled: boolean }>()
@@ -49,7 +50,7 @@ const fields = poolKeys.map(key => ({
         <template #label-extra>
           <HelpPopover :label="t(`settings.websocketPool.${field.key}`)" :content="t(`settings.websocketPool.${field.key}Help`)" />
         </template>
-        <BaseInput v-model="field.value.value" :aria-label="t(`settings.websocketPool.${field.key}`)" type="number" :min="field.key === 'streamIdleTimeoutMs' ? 0 : 1" :max="field.key === 'fastPathBudgetMs' ? 15000 : undefined" step="1" :disabled="disabled" />
+        <BaseInput v-model="field.value.value" :aria-label="t(`settings.websocketPool.${field.key}`)" type="number" v-bind="settingsLimits[field.key]" step="1" :disabled="disabled" />
       </BaseFormItem>
     </div>
   </BaseCard>

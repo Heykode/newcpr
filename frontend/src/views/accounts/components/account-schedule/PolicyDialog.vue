@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AccountSchedulePolicy } from '@/api'
-import { computed, reactive, shallowRef, useId } from 'vue'
+import { computed, reactive, useId } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseNumberInput from '@/components/base/BaseNumberInput.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
@@ -12,8 +12,6 @@ const props = defineProps<{ policy: AccountSchedulePolicy }>()
 const emit = defineEmits<{ close: [], apply: [policy: AccountSchedulePolicy] }>()
 const sessionsId = useId()
 const earlyFinishId = useId()
-const sessionHelp = shallowRef(false)
-const quotaHelp = shallowRef(false)
 const draft = reactive({ ...props.policy })
 const open = computed({
   get: () => true,
@@ -45,12 +43,12 @@ const cutoffOptions = computed(() => [
 </script>
 
 <template>
-  <ScheduleDialog v-model="open" draggable :title="t('accounts.schedule.policy')" :description="t('accounts.schedule.policyDescription')" width="32rem" :close-on-press-escape="!sessionHelp && !quotaHelp">
+  <ScheduleDialog v-model="open" draggable :title="t('accounts.schedule.policy')" :description="t('accounts.schedule.policyDescription')" width="32rem">
     <div class="grid gap-5">
       <div class="grid justify-items-start gap-2">
         <div class="flex items-center gap-1 text-cp-sm font-emphasis">
           <span :id="sessionsId">{{ t('accounts.schedule.oldSessions') }}</span>
-          <HelpPopover v-model="sessionHelp" :label="t('accounts.schedule.sessionHelp')">
+          <HelpPopover :label="t('accounts.schedule.sessionHelp')">
             <p class="m-0">
               {{ t('accounts.schedule.sessionEffect') }}
             </p>
@@ -64,7 +62,7 @@ const cutoffOptions = computed(() => [
       <div class="grid justify-items-start gap-2">
         <div class="flex items-center gap-1 text-cp-sm font-emphasis">
           <span :id="earlyFinishId">{{ t('accounts.schedule.earlyFinish') }}</span>
-          <HelpPopover v-model="quotaHelp" :label="t('accounts.schedule.quotaHelp')" :content="t('accounts.schedule.quotaEffect')" />
+          <HelpPopover :label="t('accounts.schedule.quotaHelp')" :content="t('accounts.schedule.quotaEffect')" />
         </div>
         <div class="flex items-center gap-3">
           <BaseSegmented

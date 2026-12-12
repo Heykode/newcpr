@@ -16,6 +16,7 @@ import { t } from '@/i18n'
 import { errorMessage } from '@/utils/async'
 import { normalizeRequestLocation, requestLocationError } from '@/utils/location'
 import { cloneProtectionRules, protectionSettingsError, trimProtectionText } from '../components/error-protection/form'
+import { settingsLimits, validSetting } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
 import { useRuntimeUnits } from './useRuntimeUnits'
 
@@ -248,9 +249,10 @@ export function useSettingsForm() {
 
   async function saveSettings() {
     const pool = form.openaiWebsocketPool
-    if (![pool.maxAgeMs, pool.fastPathBudgetMs, pool.idleTimeoutMs, pool.streamIdleTimeoutMs].every(Number.isSafeInteger)
-      || pool.maxAgeMs <= 0 || pool.idleTimeoutMs <= 0 || pool.streamIdleTimeoutMs < 0
-      || pool.fastPathBudgetMs < 1 || pool.fastPathBudgetMs > 15000) {
+    if (!validSetting(pool.maxAgeMs, settingsLimits.maxAgeMs)
+      || !validSetting(pool.fastPathBudgetMs, settingsLimits.fastPathBudgetMs)
+      || !validSetting(pool.idleTimeoutMs, settingsLimits.idleTimeoutMs)
+      || !validSetting(pool.streamIdleTimeoutMs, settingsLimits.streamIdleTimeoutMs)) {
       toast.warning(t('settings.websocketPool.invalidSettings'))
       return
     }
@@ -265,7 +267,7 @@ export function useSettingsForm() {
       return
     }
     const ttlHours = form.sessionAffinityTtlHours
-    if (ttlHours === null || !Number.isInteger(ttlHours) || ttlHours < 1 || ttlHours > 720) {
+    if (ttlHours === null || !validSetting(ttlHours, settingsLimits.sessionAffinityTtlHours)) {
       toast.warning('会话账号绑定时长须为 1 至 720 小时的整数')
       return
     }
@@ -313,7 +315,7 @@ export function useSettingsForm() {
       return
     }
     const tuning = form.requestTuning
-    if (!Number.isInteger(tuning.maxRetryAfterSeconds) || tuning.maxRetryAfterSeconds < 0 || tuning.maxRetryAfterSeconds > 4_294_967_295) {
+    if (!validSetting(tuning.maxRetryAfterSeconds, settingsLimits.maxRetryAfterSeconds)) {
       toast.warning('上游建议等待上限须为 0–4294967295 的整数秒')
       return
     }
@@ -334,19 +336,17 @@ export function useSettingsForm() {
       toast.warning('智能调度权重须为 0–10，最多一位小数，且不能全部为 0')
       return
     }
-    if (!Number.isInteger(form.responsesMaxDecompressedBodyBytes)
-      || form.responsesMaxDecompressedBodyBytes < 1
-      || form.responsesMaxDecompressedBodyBytes > 256 * 1024 * 1024) {
+    if (!validSetting(form.responsesMaxDecompressedBodyBytes, settingsLimits.responsesMaxDecompressedBodyBytes)) {
       toast.warning('请求解压上限须为 1–268435456 的整数字节数')
       return
     }
-    if (!Number.isInteger(tuning.maxWaitingPerKey) || tuning.maxWaitingPerKey < 0 || tuning.maxWaitingPerKey > 1024
-      || !Number.isInteger(tuning.keyQueueTimeoutSeconds) || tuning.keyQueueTimeoutSeconds < 1 || tuning.keyQueueTimeoutSeconds > 120) {
+    if (!validSetting(tuning.maxWaitingPerKey, settingsLimits.maxWaitingPerKey)
+      || !validSetting(tuning.keyQueueTimeoutSeconds, settingsLimits.keyQueueTimeoutSeconds)) {
       toast.warning('Key 等待人数须为 0–1024 的整数，等待秒数须为 1–120 的整数')
       return
     }
-    if (!Number.isInteger(tuning.maxWaitingPerAccount) || tuning.maxWaitingPerAccount < 1 || tuning.maxWaitingPerAccount > 1000
-      || !Number.isInteger(tuning.accountQueueTimeoutSeconds) || tuning.accountQueueTimeoutSeconds < 1 || tuning.accountQueueTimeoutSeconds > 120) {
+    if (!validSetting(tuning.maxWaitingPerAccount, settingsLimits.maxWaitingPerAccount)
+      || !validSetting(tuning.accountQueueTimeoutSeconds, settingsLimits.accountQueueTimeoutSeconds)) {
       toast.warning('账号忙时等待人数须为 1–1000 的整数，等待秒数须为 1–120 的整数')
       return
     }

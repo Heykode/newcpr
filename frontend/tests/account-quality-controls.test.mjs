@@ -303,7 +303,7 @@ function deletion(t, deleteAccounts) {
   const selectedIds = vue.ref(new Set(['a', 'b']))
   const scope = vue.effectScope()
   t.after(() => scope.stop())
-  return { state: scope.run(() => useAccountMutations({ accounts, selectedIds, reload: async () => {}, replaceAccount() {}, onImportTaskCreated() {} })), accounts, selectedIds, errors }
+  return { state: scope.run(() => useAccountMutations({ accounts, selectedIds, ...load('../src/views/accounts/composables/useSelectedAccounts.ts', { vue }).useSelectedAccounts(accounts, selectedIds), reload: async () => {}, replaceAccount() {}, onImportTaskCreated() {} })), accounts, selectedIds, errors }
 }
 
 test('delete checkbox resets per opening and freezes batch choice across providers', async (t) => {

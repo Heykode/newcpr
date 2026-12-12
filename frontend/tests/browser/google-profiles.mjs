@@ -177,7 +177,7 @@ async function main() {
     assert.equal(await page.locator('input[type=password]').count(), 0, 'closed dialog must destroy secret inputs')
     await page.setViewportSize({ width: 1440, height: 1000 })
     await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
-    await create.getByRole('button', { name: 'Antigravity', exact: true }).click()
+    await create.getByRole('radio', { name: 'Antigravity', exact: true }).click()
     await create.getByRole('button', { name: '继续导入', exact: true }).click()
     await create.getByRole('radio', { name: 'RT', exact: true }).click()
     await create.getByRole('textbox', { name: 'Refresh Token', exact: true }).fill('synthetic-rt-a\nsynthetic-rt-b')

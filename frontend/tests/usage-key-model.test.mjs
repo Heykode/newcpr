@@ -49,6 +49,8 @@ test('effective Excel reasoning is distinct from requested effort and old record
   assert.equal(usageReasoningEffort({ reasoningEffort: 'max', effectiveReasoningEffort: 'xhigh' }), 'max → xhigh')
   assert.equal(usageReasoningEffort({ reasoningEffort: 'high', effectiveReasoningEffort: 'high' }), 'high')
   assert.equal(usageReasoningEffort({ reasoningEffort: 'high', reasoningPreset: 'preset' }), 'preset')
+  assert.equal(usageReasoningEffort({ reasoningEffort: 'high', reasoningPreset: 'persistent', effectiveReasoningEffort: 'low' }), 'persistent')
+  assert.equal(usageReasoningEffort({ reasoningEffort: 'high', reasoningPreset: 'ultra', subagentKind: 'review' }), 'high')
   assert.equal(usageReasoningEffort({ reasoningEffort: null }), '')
 })
 function loadSource(filename) {
@@ -122,13 +124,14 @@ const range = { startTime: '2026-09-01T00:00:00Z', endTime: '2026-09-02T00:00:00
 function harness() {
   calls.length = 0
   const timeRangeParams = vue.ref({ ...range })
+  const active = vue.ref(true)
   const scope = vue.effectScope()
   const state = scope.run(() => useUsageRecordsTable({
     timeRangeParams,
     latestTimeRangeParams: () => timeRangeParams.value,
-    active: vue.ref(true),
+    active,
   }))
-  return { state, scope, timeRangeParams }
+  return { state, scope, timeRangeParams, active }
 }
 function page(currentPage, hasMore = false, dimension = 'keyModel', items = []) {
   return { dimension, items, currentPage, pageSize: dimension === 'keyModel' ? 20 : 100, hasMore }
@@ -351,4 +354,58 @@ test('rendered Key/model page retains stable order, full names, tokens and parti
   assert.match(html, /第 2 页/)
   assert.match(html, /aria-label="下一页" disabled/)
   assert.doesNotMatch(html, /风险分/)
+})
+
+test('usage records restore the last successful page and page size on failure', async () => {
+  const { state, scope } = harness()
+  const original = api.getUsageRecords
+  try {
+    api.getUsageRecords = async ({ currentPage, pageSize }) => ({ currentPage, pageSize, total: 50, items: [{ id: currentPage }] })
+    state.handlePageChange(2)
+    await flush()
+    api.getUsageRecords = async () => {
+      throw new Error('unavailable')
+    }
+    state.handlePageChange(3)
+    await flush()
+    assert.equal(state.currentPage.value, 2)
+    state.handlePageSizeChange(50)
+    await flush()
+    assert.equal(state.currentPage.value, 2)
+    assert.equal(state.pageSize.value, 10)
+    assert.equal(state.usagePagination.value.total, 50)
+    assert.equal(state.records.value[0].id, 2)
+  }
+  finally {
+    api.getUsageRecords = original
+    scope.stop()
+  }
+})
+
+test('leaving usage records cancels a pending size change without reopening an unconfirmed page', async () => {
+  const { state, scope, active } = harness()
+  const original = api.getUsageRecords
+  try {
+    api.getUsageRecords = async ({ currentPage, pageSize }) => ({ currentPage, pageSize, total: 90, items: [{ id: currentPage }] })
+    state.handlePageChange(2)
+    await flush()
+    const pending = []
+    api.getUsageRecords = (params, { signal }) => new Promise(resolve => pending.push({ params, signal, resolve }))
+    state.handlePageSizeChange(50)
+    active.value = false
+    await flush()
+    assert.ok(pending[0].signal.aborted)
+    active.value = true
+    await flush()
+    assert.equal(pending[1].params.currentPage, 2)
+    assert.equal(pending[1].params.pageSize, 10)
+    pending[1].resolve({ currentPage: 2, pageSize: 10, total: 90, items: [{ id: 'new' }] })
+    pending[0].resolve({ currentPage: 1, pageSize: 50, total: 90, items: [{ id: 'stale' }] })
+    await flush()
+    assert.equal(state.records.value[0].id, 'new')
+  }
+  finally {
+    api.getUsageRecords = original
+    scope.stop()
+  }
 })
