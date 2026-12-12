@@ -101,7 +101,7 @@ async function main() {
     for (const [provider, label] of [['antigravity', 'Antigravity'], ['openai', 'Codex']]) {
       if (provider === 'openai')
         await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
-      await dialog.getByRole('button', { name: label, exact: true }).click()
+      await dialog.getByRole('radio', { name: label, exact: true }).click()
       await dialog.getByRole('textbox', { name: '每账号月成本', exact: true }).fill('25.50')
       await dialog.locator('input[aria-label="续费起算日"]').fill('2026-11-01')
       await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).click()

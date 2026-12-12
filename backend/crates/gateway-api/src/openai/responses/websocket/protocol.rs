@@ -1,6 +1,6 @@
 //! Responses WebSocket 入站请求与下行事件的纯协议映射。
 
-use axum::http::{HeaderName, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use gateway_core::engine::EngineError;
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
@@ -165,19 +165,9 @@ pub(super) fn response_metadata_event(
 }
 
 fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<String, Value> {
-    let connection_options = super::super::response_connection_options(response_headers);
     let mut headers = Map::new();
-    for header in response_headers {
-        if !super::super::response_header_is_forwardable(header.name(), &connection_options) {
-            continue;
-        }
-        let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-            continue;
-        };
-        let Ok(http_value) = HeaderValue::from_bytes(header.value()) else {
-            continue;
-        };
-        let Ok(value) = std::str::from_utf8(header.value()) else {
+    for (name, http_value) in super::super::forwardable_response_headers(response_headers) {
+        let Ok(value) = std::str::from_utf8(http_value.as_bytes()) else {
             continue;
         };
         if RESPONSE_REQUEST_ID_HEADERS.contains(&name.as_str())

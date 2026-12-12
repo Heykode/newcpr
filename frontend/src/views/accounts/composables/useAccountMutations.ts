@@ -26,6 +26,8 @@ type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 export function useAccountMutations(options: {
   accounts: Ref<AccountRow[]>
   selectedIds: Ref<Set<string>>
+  selectedAccountsById: ReadonlyMap<string, AccountRow>
+  getSelectedAccounts: () => AccountRow[]
   reload: (options?: RequestOptions) => Promise<unknown>
   replaceAccount: (account: AccountRow, options?: { authoritative?: boolean, previous?: AccountRow }) => Promise<boolean>
   onImportTaskCreated: (task: AccountImportTask) => void
@@ -37,7 +39,7 @@ export function useAccountMutations(options: {
     reload: loadAccounts,
     onImportTaskCreated: options.onImportTaskCreated,
   })
-  const selectedAccountsById = new Map<string, AccountRow>()
+  const { selectedAccountsById, getSelectedAccounts } = options
   const showDeleteModal = ref(false)
   const deletingCount = ref(0)
   const deleteRelogin = ref(false)
@@ -75,21 +77,6 @@ export function useAccountMutations(options: {
       deletingCount.value = count
   }, { flush: 'sync' })
 
-  watch(
-    [options.accounts, options.selectedIds],
-    ([accounts, selectedIds]) => {
-      for (const account of accounts) {
-        if (selectedIds.has(account.id))
-          selectedAccountsById.set(account.id, account)
-      }
-      for (const accountId of selectedAccountsById.keys()) {
-        if (!selectedIds.has(accountId))
-          selectedAccountsById.delete(accountId)
-      }
-    },
-    { immediate: true, flush: 'sync' },
-  )
-
   function requestDeleteAccount(account: AccountRow) {
     deleteRelogin.value = false
     pendingDeleteAccount.value = account
@@ -115,14 +102,14 @@ export function useAccountMutations(options: {
   }
 
   async function handleBatchDelete() {
-    if (batchDeleting.value || options.selectedIds.value.size === 0)
+    if (!showDeleteModal.value || batchDeleting.value || options.selectedIds.value.size === 0)
       return
 
     const removeRelogin = batchDeleteRelogin.value
     let deletedCount = 0
     await batchDeletingAction.run(
       async () => {
-        const selected = accountsById([...options.selectedIds.value])
+        const selected = getSelectedAccounts()
         for (const accounts of accountDeletionGroups(selected)) {
           await deleteAccountBatch(accounts, removeRelogin, { silent: true })
           deletedCount += accounts.length
@@ -175,7 +162,7 @@ export function useAccountMutations(options: {
   }
 
   async function confirmExportAccounts() {
-    if (exportingAccounts.value)
+    if (!showExportModal.value || exportingAccounts.value || !options.selectedIds.value.size)
       return
     const selected = [...options.selectedIds.value]
     if (!canExportSelection(selected))
@@ -310,17 +297,6 @@ export function useAccountMutations(options: {
       }
       catch {}
     })
-  }
-
-  function accountsById(ids: string[]) {
-    const accounts = []
-    for (const id of ids) {
-      const account = selectedAccountsById.get(id)
-      if (!account)
-        throw new Error(t('accounts.actions.staleAccount', { id }))
-      accounts.push(account)
-    }
-    return accounts
   }
 
   async function deleteAccountBatch(accounts: AccountRow[], removeRelogin: boolean, options?: RequestOptions) {

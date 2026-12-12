@@ -878,6 +878,7 @@ function toggleHarness(harness, row) {
     './useAccountOnboarding': { useAccountOnboarding: () => ({}) },
   })
   const state = harness.scope.run(() => mutations.useAccountMutations({
+    ...loadModule(new URL('../src/views/accounts/composables/useSelectedAccounts.ts', import.meta.url), { vue }).useSelectedAccounts(harness.query.accounts, selectedIds),
     accounts: harness.query.accounts,
     selectedIds,
     reload: harness.query.loadAccounts,

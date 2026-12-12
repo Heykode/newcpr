@@ -327,7 +327,7 @@ async function main() {
     await dialog.waitFor({ state: 'hidden' })
 
     await page.getByRole('button', { name: '导入账号', exact: true }).click()
-    await dialog.getByRole('button', { name: 'Codex', exact: true }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
     assert.match(await tunnel().textContent(), /IPv6 地址池/)
     assert.match(await dialog.getByRole('combobox', { name: 'IPv6 出口策略', exact: true }).textContent(), /跟随全局策略/)
     await choose('IPv6 地址池')

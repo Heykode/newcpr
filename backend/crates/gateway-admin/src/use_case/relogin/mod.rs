@@ -143,6 +143,17 @@ pub trait ReloginService: Send + Sync {
         revision: u64,
         mother: bool,
         context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        self.team_configure(id, revision, mother, None, context)
+            .await
+    }
+    async fn team_configure(
+        &self,
+        id: &str,
+        revision: u64,
+        mother: bool,
+        proxy_id: Option<&str>,
+        context: &MutationContext,
     ) -> Result<(), AdminError>;
     async fn team_start(
         &self,
@@ -154,6 +165,16 @@ pub trait ReloginService: Send + Sync {
         id: &str,
         revision: u64,
         resume: bool,
+        context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        self.team_decide(id, revision, resume, None, context).await
+    }
+    async fn team_decide(
+        &self,
+        id: &str,
+        revision: u64,
+        resume: bool,
+        remove_after_merge: Option<&str>,
         context: &MutationContext,
     ) -> Result<(), AdminError>;
     async fn arrange_batch(
@@ -272,6 +293,7 @@ pub trait ReloginService: Send + Sync {
 
 #[derive(Default)]
 struct Gate {
+    team_ready: BTreeMap<String, tokio::time::Instant>,
     active: BTreeMap<String, ActiveLogin>,
 }
 
@@ -1005,14 +1027,16 @@ impl ReloginService for DefaultReloginService {
     ) -> Result<crate::model::team_maintenance::TeamView, AdminError> {
         self.team_view(id).await
     }
-    async fn team_register(
+    async fn team_configure(
         &self,
         id: &str,
         revision: u64,
         mother: bool,
+        proxy_id: Option<&str>,
         context: &MutationContext,
     ) -> Result<(), AdminError> {
-        self.team_profile(id, revision, mother, context).await
+        self.team_profile(id, revision, mother, proxy_id, context)
+            .await
     }
     async fn team_start(
         &self,
@@ -1021,14 +1045,16 @@ impl ReloginService for DefaultReloginService {
     ) -> Result<(), AdminError> {
         self.team_queue(command, context).await
     }
-    async fn team_resume_or_cancel(
+    async fn team_decide(
         &self,
         id: &str,
         revision: u64,
         resume: bool,
+        remove_after_merge: Option<&str>,
         context: &MutationContext,
     ) -> Result<(), AdminError> {
-        self.team_control(id, revision, resume, context).await
+        self.team_control(id, revision, resume, remove_after_merge, context)
+            .await
     }
     async fn arrange_batch(
         &self,

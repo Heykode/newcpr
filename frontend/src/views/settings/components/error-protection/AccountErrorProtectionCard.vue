@@ -15,6 +15,7 @@ import ZPopover from '@/components/base/BasePopover.vue'
 
 import ZSwitch from '@/components/base/BaseSwitch.vue'
 import { t } from '@/i18n'
+import { settingsLimits } from '../../constants'
 import { createProtectionCondition, protectionLimits } from './form'
 import ProtectionRuleRow from './ProtectionRuleRow.vue'
 
@@ -173,8 +174,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.failureCountThreshold')"
           type="number"
-          min="2"
-          max="1000"
+          v-bind="settingsLimits.threshold"
           step="1"
         >
           <template #prefix>
@@ -196,8 +196,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.countValiditySeconds')"
           type="number"
-          min="60"
-          max="3600"
+          v-bind="settingsLimits.windowSeconds"
           step="1"
         >
           <template #prefix>
@@ -219,8 +218,7 @@ function removeRule(id: string) {
           :disabled="disabled || !policy.enabled"
           :aria-label="t('settings.errorProtection.cooldownTimeInSeconds')"
           type="number"
-          min="300"
-          max="604800"
+          v-bind="settingsLimits.durationSeconds"
           step="1"
         >
           <template #prefix>

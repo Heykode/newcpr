@@ -322,7 +322,7 @@ async function main() {
       assert.equal(await autoStopped.getByRole('switch').isDisabled(), true)
       await chooseSort('账号')
       await page.waitForFunction(() => !document.querySelector('[data-account-mobile-list][aria-busy="true"]'))
-      assert.equal(reads.at(-1).sortBy, 'email')
+      assert.equal(reads.at(-1).sortBy, 'name')
       const sorted = page.waitForResponse(response => response.url().includes('sortDirection=desc') && response.url().includes('/api/admin/accounts?'))
       await page.getByRole('button', { name: '切换为降序', exact: true }).click()
       await sorted

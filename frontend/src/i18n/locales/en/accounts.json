@@ -151,8 +151,7 @@
       "title": "Edit accounts",
       "selectionTitle": "Edit {count} account | Edit {count} accounts",
       "proxyRequired": "Select a proxy",
-      "saved": "Updated {count} account | Updated {count} accounts",
-      "staleAccount": "Account {accountId} is out of date, select it again"
+      "saved": "Updated {count} account | Updated {count} accounts"
     },
     "capacity": {
       "concurrentRequestsLimit": "Concurrent requests: {value}, limit: {value2}",

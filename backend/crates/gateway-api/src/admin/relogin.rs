@@ -900,6 +900,7 @@ struct TeamRegisterRequest {
     id: String,
     revision: u64,
     mother: bool,
+    proxy_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -907,11 +908,14 @@ struct TeamControlRequest {
     id: String,
     revision: u64,
     resume: bool,
+    remove_after_merge: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TeamStartRequest {
     id: String,
+    #[serde(default)]
+    timing: gateway_admin::model::team_maintenance::TeamTiming,
     revision: u64,
     action: gateway_admin::model::team_maintenance::TeamAction,
     workspace_id: String,
@@ -950,10 +954,11 @@ where
     state
         .admin_services()
         .relogin()
-        .team_register(
+        .team_configure(
             &request.id,
             request.revision,
             request.mother,
+            request.proxy_id.as_deref(),
             &auth.context().mutation_context(),
         )
         .await
@@ -971,10 +976,11 @@ where
     state
         .admin_services()
         .relogin()
-        .team_resume_or_cancel(
+        .team_decide(
             &request.id,
             request.revision,
             request.resume,
+            request.remove_after_merge.as_deref(),
             &auth.context().mutation_context(),
         )
         .await
@@ -1009,6 +1015,7 @@ where
         .team_start(
             gateway_admin::model::team_maintenance::TeamCommand {
                 id: request.id,
+                timing: request.timing,
                 revision: request.revision,
                 action: request.action,
                 workspace_id: request.workspace_id,

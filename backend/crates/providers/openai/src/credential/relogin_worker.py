@@ -279,6 +279,9 @@ class Login:
                 raise LoginError("session_expired")
             if response.status_code == 429:
                 raise LoginError("rate_limited")
+            if (self.request.get("action") == "team"
+                    and response.status_code in (408, 502, 503, 504)):
+                raise LoginError("team_transport")
             body = self.body(response)
             error = body.get("error")
             if (response.status_code == 401 and method == "POST"

@@ -41,6 +41,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const providerQuery = options.provider ?? shallowRef('')
   let tableParams = snapshot()
   const refreshingList = shallowRef(false)
+  let confirmed = { page: currentPage.value, size: pageSize.value }
   let tableRequestId = 0
   let tableController: AbortController | undefined
   let disposed = false
@@ -76,8 +77,15 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   }
 
   function resetPagination() {
-    currentPage.value = 1
+    confirmed = { page: 1, size: confirmed.size }
+    restorePagination()
     totalRecords.value = 0
+    records.value = []
+  }
+
+  function restorePagination() {
+    currentPage.value = confirmed.page
+    pageSize.value = confirmed.size
   }
 
   async function loadUsageRecords(loadOptions: UsageLoadOptions = {}) {
@@ -86,7 +94,6 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       resetPagination()
       tableParams = snapshot()
       tableFilterKey = filterKey()
-      records.value = []
     }
 
     await Promise.all([
@@ -116,10 +123,13 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       pageSize.value = result.pageSize
       totalRecords.value = result.total
       currentPage.value = result.currentPage
+      confirmed = { page: result.currentPage, size: result.pageSize }
     }
     catch {
-      if (requestId === tableRequestId)
+      if (requestId === tableRequestId) {
+        restorePagination()
         error.value = '请求明细加载失败，请重试'
+      }
     }
     finally {
       if (requestId === tableRequestId) {
@@ -154,12 +164,12 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   }
 
   function handlePageSizeChange(nextPageSize: number) {
-    pageSize.value = nextPageSize
     if (tableFilterKey !== filterKey()) {
       void reloadLatestTable()
       return
     }
-    resetPagination()
+    currentPage.value = 1
+    pageSize.value = nextPageSize
     void loadUsageRecords({ scope: 'table' })
   }
 
@@ -169,6 +179,8 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
 
   watch([() => options.recordStatus?.value, () => options.errorOrigin?.value], () => {
     resetPagination()
+    if (tableFilterKey !== filterKey())
+      return
     if (options.active.value)
       void loadUsageRecords({ scope: 'table' })
   })
@@ -187,6 +199,8 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     else {
       tableRequestId += 1
       tableController?.abort()
+      restorePagination()
+      loading.value = false
     }
   })
 
@@ -203,7 +217,8 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     ++tableRequestId
     tableController?.abort()
     analytics.invalidate()
-    records.value = []
+    resetPagination()
+    tableFilterKey = ''
     loading.value = true
   }, { flush: 'sync' })
 

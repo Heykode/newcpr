@@ -360,13 +360,44 @@ pub(crate) async fn maintain_team(
     .map_err(|_| error("团队维护请求编码失败"))?;
     let payload = run_worker(input).await?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
+        let code = payload.get("code").and_then(Value::as_str);
+        let submitted = payload.get("uncertain").and_then(Value::as_bool) == Some(true);
+        if code == Some("team_request_missing")
+            || (submitted
+                && matches!(
+                    code,
+                    Some("team_transfer_unconfirmed" | "operation_unconfirmed")
+                ))
+        {
+            return Err(ProviderAdminError::new(ProviderAdminErrorKind::Ambiguous)
+                .with_public_message("上游结果不明确，请核实当前状态"));
+        }
+        // A credential challenge is never a retryable team request. Once a
+        // write may have reached the server, only allow a read to verify it.
+        if matches!(
+            code,
+            Some("transport_failed" | "timeout" | "team_transport")
+        ) && (submitted
+            || payload
+                .get("stage")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.starts_with("team_") || s == "workspace_directory"))
+        {
+            let kind = if submitted {
+                ProviderAdminErrorKind::Ambiguous
+            } else {
+                ProviderAdminErrorKind::BadGateway
+            };
+            return Err(
+                ProviderAdminError::new(kind).with_public_message("团队请求连接中断，请核实结果")
+            );
+        }
         return Err(error(match payload.get("code").and_then(Value::as_str) {
             Some("team_protected_member") => "目标成员身份不符或受到保护，请刷新成员后核对",
             Some("team_identity_mismatch") => "团队成员身份无法确认，未继续操作",
-            Some("team_workspace_unavailable") => "母号无法访问指定团队工作区",
-            Some("team_source_mismatch") => "个人空间来源已变化，未执行合并",
-            Some("team_request_missing") => "未找到唯一的入队申请，请先刷新核对",
-            Some("team_transfer_unconfirmed") => "个人空间合并已提交，结果仍需核实",
+            Some("team_workspace_unavailable") => "当前账号无法访问指定团队工作区",
+            Some("team_source_mismatch") => "个人空间来源已变化或不唯一，未执行合并",
+            Some("team_transfer_unconfirmed") => "尚未确认个人空间已合入目标团队，请核实后继续",
             Some("team_pagination_limit") => "成员数量超过查询范围，未将部分结果作为完整列表",
             Some("team_response_invalid") => "上游团队响应格式变化，请稍后核对",
             Some("rate_limited") => "上游限流，请稍后核对执行结果",

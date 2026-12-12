@@ -125,7 +125,7 @@ async function main() {
     await dialog.waitFor({ state: 'hidden' })
     await cell(0).filter({ hasText: '—' }).waitFor()
     await page.getByRole('button', { name: '导入账号', exact: true }).click()
-    await dialog.getByRole('button', { name: 'OpenAI', exact: true }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
     await amount().fill('75.5')
     await date().fill('2026-09-01')
     await layouts('import')

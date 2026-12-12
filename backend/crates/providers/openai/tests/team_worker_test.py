@@ -57,8 +57,66 @@ class TeamTests(unittest.TestCase):
         f.override = lambda method, url, kw: Response({}) if '/subscriptions?' in url else None
         result = worker.run_team(f)['snapshot']
         self.assertEqual(len(result['members']), 1)
-        self.assertEqual(result['seats'], [])
+        self.assertEqual(result['seats'][0]['used'], 1)
+        self.assertIsNone(result['seats'][0]['paid'])
+        self.assertIsNone(result['seats'][0]['available'])
         self.assertTrue(result['seatsError'])
+
+    def test_subscription_temporarily_unavailable_keeps_the_member_breakdown(self):
+        f = Fixture('snapshot', [member()])
+        def reply(method, url, kw):
+            if '/subscriptions?' in url: raise worker.LoginError('team_transport')
+        f.override = reply
+        result = worker.run_team(f)['snapshot']
+        self.assertEqual(len(result['members']), 1)
+        self.assertEqual(result['seats'][0]['used'], 1)
+        self.assertIsNone(result['seats'][0]['available'])
+
+    def test_legacy_seats_include_pending_but_not_requests_or_admins(self):
+        f = Fixture('snapshot', [member(), dict(member('owner@example.invalid', 'owner'), id='owner')],
+                    [{'id': 'i', 'seat_type': 'standard'}, {'id': 'r', 'seat_type': 'default'}])
+        def reply(method, url, kw):
+            if '/subscriptions?' in url: return Response({})
+            if '/users?' in url:
+                return Response({'items': f.members, 'seat_limits': {'standard': {'total_seats': 5}}})
+            if 'include_pending=false' in url: return Response({'items': [f.invitations[1]]})
+        f.override = reply
+        data = worker.run_team(f)['snapshot']
+        self.assertEqual(data['seats'][0]['used'], 2)
+        self.assertEqual(data['seats'][0]['available'], 3)
+        self.assertFalse(any('seat_type_counts' in c[1] for c in f.calls))
+
+    def test_seat_counts_never_invent_capacity_or_double_count(self):
+        f = Fixture('snapshot', [dict(member(), seat_type='')])
+        def reply(method, url, kw):
+            if '/subscriptions?' in url: return Response({'seat_capacity': []})
+            if '/seat_type_counts' in url: return Response({'seat_type_counts': {'default': 3, 'prolite': 1}})
+        f.override = reply
+        seats = worker.run_team(f)['snapshot']['seats']
+        self.assertEqual({s['seatType']: s['used'] for s in seats}, {'default': 3, 'prolite': 1})
+        self.assertTrue(all(s['paid'] is None and s['available'] is None for s in seats))
+
+    def test_restricted_member_list_preserves_counts_without_adding_invites_twice(self):
+        f = Fixture('snapshot', invitations=[{'id': 'i', 'seat_type': 'default'}])
+        def reply(method, url, kw):
+            if '/subscriptions?' in url or '/users?' in url: raise worker.LoginError('upstream_rejected')
+            if 'include_pending=false' in url: return Response({'items': []})
+            if '/seat_type_counts' in url: return Response({'seat_type_counts': {'default': 3}})
+        f.override = reply
+        data = worker.run_team(f)['snapshot']
+        self.assertTrue(data['membersUnavailable'])
+        self.assertEqual(data['seats'][0]['used'], 3)
+        self.assertIsNone(data['seats'][0]['available'])
+
+    def test_partial_subscription_and_rate_limit_do_not_create_fake_counts(self):
+        f = Fixture('snapshot', [member()])
+        f.override = lambda method, url, kw: Response({'assigned': {'prolite': 2}}) if '/subscriptions?' in url else None
+        seats = worker.run_team(f)['snapshot']['seats']
+        self.assertEqual({s['seatType']: s['used'] for s in seats}, {'default': 1, 'prolite': 2})
+        def limited(method, url, kw):
+            if '/subscriptions?' in url: raise worker.LoginError('rate_limited')
+        f.override = limited
+        with self.assertRaisesRegex(worker.LoginError, 'rate_limited'): worker.run_team(f)
 
     def test_fuzzy_email_is_not_membership(self):
         f = Fixture('inspect', [member('other-child@example.invalid')])
@@ -208,5 +266,36 @@ class TeamReconciliationTests(unittest.TestCase):
         f.memberships = lambda: [{'id': 'team-id', 'plan_type': 'business'}, {'id': 'personal-id', 'plan_type': 'free'}]
         with self.assertRaises(worker.LoginError): worker.run_team(f)
         self.assertFalse(f.effect_started)
+
+    def test_transfer_requires_unique_source_and_accessible_team_afterwards(self):
+        team = {'id': 'team-id', 'plan_type': 'business'}
+        personal = {'id': 'personal-id', 'plan_type': 'free'}
+        for before, after, expected_posts in [
+                ([team, personal, dict(personal, id='other')], [team], 0),
+                ([dict(team, plan_type='plus'), personal], [team], 0),
+                ([team, personal], [dict(team, can_access=False)], 1),
+                ([team, personal], [team, dict(personal, can_access=False)], 1),
+                ([team, personal], [], 1)]:
+            with self.subTest(before=before, after=after):
+                f = Fixture('merge_personal')
+                f.request['team']['sourceWorkspaceId'] = 'personal-id'
+                f.memberships = lambda: after if f.effect_started else before
+                with self.assertRaises(worker.LoginError): worker.run_team(f)
+                self.assertEqual(len(f.calls), expected_posts)
+        f = Fixture('merge_personal')
+        f.request['team']['sourceWorkspaceId'] = 'personal-id'
+        f.memberships = lambda: [team] if f.effect_started else [team, personal]
+        self.assertTrue(worker.run_team(f)['ok'])
+        self.assertEqual(len(f.calls), 1)
+
+    def test_no_migration_credit_for_inaccessible_source_or_personal_destination(self):
+        for directory in [[{'id': 'team-id', 'plan_type': 'free'}],
+                          [{'id': 'team-id', 'plan_type': 'business'},
+                           {'id': 'personal-id', 'plan_type': 'free', 'is_deactivated': True}]]:
+            f = Fixture('verify_merge_personal')
+            f.request['team']['sourceWorkspaceId'] = 'personal-id'
+            f.memberships = lambda: directory
+            with self.assertRaises(worker.LoginError): worker.run_team(f)
+            self.assertFalse(f.calls)
 
 if __name__ == '__main__': unittest.main()

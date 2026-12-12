@@ -119,6 +119,75 @@ async fn compact_uses_model_aware_http_json_and_preserves_output_and_usage() {
 }
 
 #[tokio::test]
+async fn compact_prices_cache_lifetimes_without_changing_usage_or_output() {
+    let split = |short: u64, long: u64| Some(json!({"ttl_30m_tokens":short,"ttl_12h_tokens":long}));
+    // 与普通 Responses 使用相同的用量：非写入部分 $0.01，写入每百万 $10 / $20。
+    for (details, expected) in [
+        (None, Some("0.08")),
+        (split(7000, 0), Some("0.08")),
+        (split(0, 7000), Some("0.15")),
+        (split(3000, 4000), Some("0.12")),
+        (split(3000, 4001), None),
+        (Some(json!({"ttl_12h_tokens":7000})), None),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let server = MockServer::start().await;
+        let mut input = json!({"cached_tokens":4000,"cache_write_tokens":7000});
+        if let Some(details) = details {
+            input["cache_write_tokens_details"] = details;
+        }
+        let body = json!({
+            "output":[{"type":"compaction","encrypted_content":"opaque"}],
+            "usage":{"input_tokens":12000,"output_tokens":10,"input_tokens_details":input}
+        })
+        .to_string();
+        Mock::given(method("POST"))
+            .and(path("/codex/responses/compact"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body.clone(), "application/json"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = isolated_compact_provider(&store, server.uri());
+        let mut stream = provider
+            .execute(
+                planned_request_with_model(
+                    "openai",
+                    compact_operation(
+                        Bytes::from_static(br#"{"model":"gpt-6.3-astra","input":[]}"#),
+                        Map::new(),
+                    ),
+                    "gpt-6.3-astra",
+                ),
+                context("req_compact_cache", CancellationToken::new()),
+            )
+            .await
+            .expect("compact");
+        let mut total = None;
+        let mut written = None;
+        let mut raw = None;
+        while let Some(event) = stream.next().await {
+            let (facts, wire) = event.expect("compact event").into_parts();
+            for fact in facts {
+                match fact {
+                    GatewayEvent::Usage(usage) => written = usage.cache_write_tokens,
+                    GatewayEvent::CalculatedCost(cost) => {
+                        assert!(total.replace(cost.total().amount().canonical()).is_none());
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(bytes) = wire.and_then(|event| event.into_raw_json_body()) {
+                assert!(raw.replace(bytes).is_none());
+            }
+        }
+        assert_eq!(raw.as_deref(), Some(body.as_bytes()));
+        assert_eq!(written, Some(7000));
+        assert_eq!(total.as_deref(), expected, "{input}");
+    }
+}
+
+#[tokio::test]
 async fn compact_missing_or_partial_usage_is_not_filled_with_zero() {
     for usage in [None, Some(json!({"input_tokens":12}))] {
         let store = Arc::new(MemoryAccountStore::default());

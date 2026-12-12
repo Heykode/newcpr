@@ -89,7 +89,7 @@ function mountEditor(t, options = {}) {
   const scope = vue.effectScope()
   t.after(() => scope.stop())
   const state = scope.run(() => module.useAccountBatchEditor({
-    accounts,
+    ...loadModule(new URL('../src/views/accounts/composables/useSelectedAccounts.ts', import.meta.url), { vue }).useSelectedAccounts(accounts, selectedIds),
     selectedIds,
     reloadAccounts: async (requestOptions) => {
       reloads.accounts += 1
@@ -840,3 +840,17 @@ for (const failure of ['business', 'http']) {
     assert.deepEqual(Array.from(editor.selectedIds.value), ['account-a'])
   })
 }
+
+test('batch save never switches to a different selection while its dialog is open', async (t) => {
+  const { state, selectedIds, requests } = mountEditor(t, {
+    accounts: [account('account-a'), account('account-b')],
+    selectedIds: ['account-a'],
+  })
+  state.open()
+  state.updateEnabled.value = true
+  state.schedulingEnabled.value = false
+  selectedIds.value = new Set(['account-b'])
+  await state.save()
+  assert.deepEqual(requests, [{ accountIds: ['account-a'], enabled: false }])
+  assert.deepEqual([...selectedIds.value], ['account-b'])
+})

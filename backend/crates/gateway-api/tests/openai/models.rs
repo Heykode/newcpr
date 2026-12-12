@@ -308,6 +308,7 @@ fn authorized_request(path: &str) -> Request<Body> {
 async fn native_catalog_preserves_complete_objects_and_only_rewrites_alias_slug() {
     let original = serde_json::json!({
         "slug": "gpt-native", "display_name": "Official name", "priority": 47,
+        "input_modalities": ["text", "image", "audio"],
         "base_instructions": "Official instructions\nDo not replace.",
         "model_messages": {"token_budget": "upstream template", "future_section": [null, {"a": true}]},
         "service_tiers": [{"id": "priority", "name": "Fast", "description": "Official speed tier"}],

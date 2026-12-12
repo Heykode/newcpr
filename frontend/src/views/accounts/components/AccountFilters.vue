@@ -137,35 +137,38 @@ function resetFilters() {
         </div>
       </BasePopover>
       <slot name="account-templates" />
-      <BasePopover v-if="selectedCount > 0" placement="bottom-end">
-        <template #trigger="{ open }">
-          <BaseIconButton label="批量操作" variant="ghost" :aria-expanded="open">
-            <MoreHorizontal class="size-4.5" />
-          </BaseIconButton>
-        </template>
-        <template #default="{ close }">
-          <div class="w-44 p-1">
-            <BaseMenuItem :disabled="templateApplying" @click="(close(), emit('editSelected'))">
-              <template #icon>
-                <Pencil class="size-3.5" />
-              </template>
-              {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
-            </BaseMenuItem>
-            <BaseMenuItem :loading="exportingAccounts" @click="(close(), emit('exportSelected'))">
-              <template #icon>
-                <Download class="size-3.5" />
-              </template>
-              导出选中 ({{ selectedCount }})
-            </BaseMenuItem>
-            <BaseMenuItem tone="destructive" :disabled="templateApplying" :loading="batchDeleting" @click="(close(), emit('deleteSelected'))">
-              <template #icon>
-                <Trash2 class="size-3.5" />
-              </template>
-              {{ t('accounts.filters.deleteSelected', { count: selectedCount }) }}
-            </BaseMenuItem>
-          </div>
-        </template>
-      </BasePopover>
+      <div v-if="selectedCount || templateApplying" class="flex items-center gap-2">
+        <slot name="batch-tools" />
+        <BasePopover v-if="selectedCount > 0" placement="bottom-end">
+          <template #trigger="{ open }">
+            <BaseIconButton label="批量操作" variant="ghost" :aria-expanded="open">
+              <MoreHorizontal class="size-4.5" />
+            </BaseIconButton>
+          </template>
+          <template #default="{ close }">
+            <div class="w-44 p-1">
+              <BaseMenuItem :disabled="templateApplying" @click="(close(), emit('editSelected'))">
+                <template #icon>
+                  <Pencil class="size-3.5" />
+                </template>
+                {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
+              </BaseMenuItem>
+              <BaseMenuItem :loading="exportingAccounts" @click="(close(), emit('exportSelected'))">
+                <template #icon>
+                  <Download class="size-3.5" />
+                </template>
+                导出选中 ({{ selectedCount }})
+              </BaseMenuItem>
+              <BaseMenuItem tone="destructive" :disabled="templateApplying" :loading="batchDeleting" @click="(close(), emit('deleteSelected'))">
+                <template #icon>
+                  <Trash2 class="size-3.5" />
+                </template>
+                {{ t('accounts.filters.deleteSelected', { count: selectedCount }) }}
+              </BaseMenuItem>
+            </div>
+          </template>
+        </BasePopover>
+      </div>
       <BaseButton
         variant="primary"
         class="whitespace-nowrap xl:w-auto"

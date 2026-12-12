@@ -1,12 +1,6 @@
 //! 管理端 HTTP adapter、wire contract 与固定路由。
 
-use axum::{
-    Router,
-    http::{HeaderValue, header},
-    middleware,
-    response::Response,
-    routing::any,
-};
+use axum::{Router, middleware, response::Response, routing::any};
 
 pub mod account_groups;
 pub mod accounts;
@@ -71,7 +65,7 @@ where
         .method_not_allowed_fallback(method_not_allowed)
         .route("/api/admin", any(admin_not_found))
         .route("/api/admin/{*path}", any(admin_not_found))
-        .layer(middleware::map_response(no_store))
+        .layer(middleware::map_response(crate::no_store))
         .layer(
             tower_http::compression::CompressionLayer::new()
                 .quality(tower_http::compression::CompressionLevel::Fastest)
@@ -120,12 +114,4 @@ async fn method_not_allowed() -> AdminError {
 
 async fn admin_not_found() -> AdminError {
     AdminError::admin_route_not_found()
-}
-
-async fn no_store(mut response: Response) -> Response {
-    response
-        .headers_mut()
-        .entry(header::CACHE_CONTROL)
-        .or_insert(HeaderValue::from_static("no-store"));
-    response
 }

@@ -19,7 +19,7 @@ function loadModule(filename, dependencies = {}) {
     TextEncoder,
     structuredClone,
     exports,
-    require: name => dependencies[name] ?? (name === '@/components/request-profile/changes' ? loadModule(new URL('../src/components/request-profile/changes.ts', import.meta.url)) : name === '../utils/warmup-schedule' ? loadModule(new URL('../src/views/settings/utils/warmup-schedule.ts', import.meta.url)) : name === '../components/error-protection/form' ? loadModule(new URL('../src/views/settings/components/error-protection/form.ts', import.meta.url)) : require(name)),
+    require: name => dependencies[name] ?? (['../constants', '../../constants'].includes(name) ? loadModule(new URL('../src/views/settings/constants.ts', import.meta.url)) : name === '@/components/request-profile/changes' ? loadModule(new URL('../src/components/request-profile/changes.ts', import.meta.url)) : name === '../utils/warmup-schedule' ? loadModule(new URL('../src/views/settings/utils/warmup-schedule.ts', import.meta.url)) : name === '../components/error-protection/form' ? loadModule(new URL('../src/views/settings/components/error-protection/form.ts', import.meta.url)) : require(name)),
   }, { filename: String(filename) })
   return exports
 }

@@ -9,7 +9,8 @@ const detail = computed(() => {
   const egress = props.row.egress
   if (!egress)
     return '出口信息尚未读取'
-  return [egress.label, egress.address, egress.exitIp ? `最近检测 IP：${egress.exitIp}` : '', egress.checkedAt ? `检测时间：${formatDateTime(egress.checkedAt)}` : '', egress.source === 'account' ? '跟随账号管理中的出口配置' : egress.source === 'import' ? '继承导入时选择的出口' : '未绑定账号出口，使用部署默认出口'].filter(Boolean).join('\n')
+  const source = { account: '跟随账号管理中的出口配置', import: '继承导入时选择的出口', credential: '使用指定的凭据维护代理', default: '未绑定账号出口，使用部署默认出口' }[egress.source]
+  return [egress.label, egress.address, egress.exitIp ? `最近检测 IP：${egress.exitIp}` : '', egress.checkedAt ? `检测时间：${formatDateTime(egress.checkedAt)}` : '', source].filter(Boolean).join('\n')
 })
 </script>
 

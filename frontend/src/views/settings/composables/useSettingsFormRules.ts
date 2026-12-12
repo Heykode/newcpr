@@ -2,13 +2,14 @@ import type { useSettingsForm } from './useSettingsForm'
 import type { FormRule, FormRules } from '@/components/base/BaseForm/types'
 import { computed } from 'vue'
 import { protectionRulesError, trimProtectionText } from '../components/error-protection/form'
+import { settingsLimits } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
 
 type SettingsForm = ReturnType<typeof useSettingsForm>['form']
 
 // Official v3.37.2 field feedback, with the native settings API's units and bounds.
 export function useSettingsFormRules(form: SettingsForm) {
-  const integer = (min: number, max: number): FormRule => ({
+  const integer = ({ min, max }: { min: number, max: number }): FormRule => ({
     type: 'integer',
     required: true,
     min,
@@ -17,21 +18,21 @@ export function useSettingsFormRules(form: SettingsForm) {
     message: `请输入 ${min}–${max} 的整数`,
   })
   return computed<FormRules>(() => ({
-    'refreshMarginSeconds': integer(0, Number.MAX_SAFE_INTEGER),
-    'refreshConcurrency': integer(0, 4_294_967_295),
-    'maxConcurrentPerAccount': integer(0, 4_294_967_295),
-    'openaiGuardianReservedConcurrency': integer(0, 4_294_967_295),
-    'sessionAffinityTtlHours': integer(1, 720),
-    'requestIntervalMs': integer(0, Number.MAX_SAFE_INTEGER),
-    'responsesMaxDecompressedBodyBytes': integer(1, 256 * 1024 * 1024),
-    'requestTuning.maxWaitingPerKey': integer(0, 1024),
-    'requestTuning.keyQueueTimeoutSeconds': integer(1, 120),
-    'requestTuning.maxWaitingPerAccount': integer(1, 1000),
-    'requestTuning.accountQueueTimeoutSeconds': integer(1, 120),
-    'requestTuning.websocketMaxRetries': integer(0, 100),
-    'requestTuning.maxAccountSwitches': integer(0, 31),
-    'requestTuning.maxRequestAttempts': integer(1, 32),
-    'requestTuning.maxRetryAfterSeconds': integer(0, 4_294_967_295),
+    'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds),
+    'refreshConcurrency': integer(settingsLimits.refreshConcurrency),
+    'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount),
+    'openaiGuardianReservedConcurrency': integer(settingsLimits.openaiGuardianReservedConcurrency),
+    'sessionAffinityTtlHours': integer(settingsLimits.sessionAffinityTtlHours),
+    'requestIntervalMs': integer(settingsLimits.requestIntervalMs),
+    'responsesMaxDecompressedBodyBytes': integer(settingsLimits.responsesMaxDecompressedBodyBytes),
+    'requestTuning.maxWaitingPerKey': integer(settingsLimits.maxWaitingPerKey),
+    'requestTuning.keyQueueTimeoutSeconds': integer(settingsLimits.keyQueueTimeoutSeconds),
+    'requestTuning.maxWaitingPerAccount': integer(settingsLimits.maxWaitingPerAccount),
+    'requestTuning.accountQueueTimeoutSeconds': integer(settingsLimits.accountQueueTimeoutSeconds),
+    'requestTuning.websocketMaxRetries': integer(settingsLimits.websocketMaxRetries),
+    'requestTuning.maxAccountSwitches': integer(settingsLimits.maxAccountSwitches),
+    'requestTuning.maxRequestAttempts': integer(settingsLimits.maxRequestAttempts),
+    'requestTuning.maxRetryAfterSeconds': integer(settingsLimits.maxRetryAfterSeconds),
     'accountWarmupCron': [
       {
         validator: (_rule, expressions: string[]) => validWarmupExpressions(expressions, form.accountWarmupEnabled),
@@ -52,9 +53,9 @@ export function useSettingsFormRules(form: SettingsForm) {
       trigger: ['blur', 'change'],
       message: '请填写不超过 128 个字符的预热模型',
     },
-    'accountErrorProtection.threshold': integer(2, 1000),
-    'accountErrorProtection.windowSeconds': integer(60, 3600),
-    'accountErrorProtection.durationSeconds': integer(300, 604800),
+    'accountErrorProtection.threshold': integer(settingsLimits.threshold),
+    'accountErrorProtection.windowSeconds': integer(settingsLimits.windowSeconds),
+    'accountErrorProtection.durationSeconds': integer(settingsLimits.durationSeconds),
     'accountErrorProtection.probeModel': {
       pattern: /^\P{Cc}*$/u,
       max: 128,

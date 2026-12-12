@@ -14,6 +14,7 @@ import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import RequestLocationFields from '@/components/RequestLocationFields.vue'
 import { t } from '@/i18n'
+import { settingsLimits } from '../constants'
 
 defineProps<{ disabled?: boolean, units: RuntimeUnitFields }>()
 const maxConcurrentPerAccount = defineModel<string>('maxConcurrentPerAccount', { required: true })
@@ -114,8 +115,7 @@ const tuningValues = {
           aria-label="会话账号绑定时长（小时）"
           :disabled="disabled"
           type="number"
-          min="1"
-          max="720"
+          v-bind="settingsLimits.sessionAffinityTtlHours"
           step="1"
         />
       </BaseFormItem>
@@ -127,6 +127,7 @@ const tuningValues = {
           v-model="maxConcurrentPerAccount"
           aria-label="单账号默认最大并发"
           type="number"
+          v-bind="settingsLimits.maxConcurrentPerAccount"
         />
       </BaseFormItem>
 
@@ -141,7 +142,7 @@ const tuningValues = {
           v-model="openaiGuardianReservedConcurrency"
           aria-label="Guardian 独立并发"
           type="number"
-          min="0"
+          v-bind="settingsLimits.openaiGuardianReservedConcurrency"
           step="1"
         >
           <template #prefix>
@@ -158,6 +159,7 @@ const tuningValues = {
           v-model="refreshMarginSeconds"
           aria-label="提前刷新秒数"
           type="number"
+          v-bind="settingsLimits.refreshMarginSeconds"
         >
           <template #prefix>
             <Timer class="size-4" />
@@ -176,6 +178,7 @@ const tuningValues = {
           v-model="refreshConcurrency"
           aria-label="刷新并发数"
           type="number"
+          v-bind="settingsLimits.refreshConcurrency"
         >
           <template #prefix>
             <Zap class="size-4" />
@@ -206,8 +209,8 @@ const tuningValues = {
         <BaseInput
           :model-value="units.bodyMiB.input.value" aria-label="请求解压上限（MiB）"
           type="number"
-          min="0.00000095367431640625"
-          max="256"
+          :min="settingsLimits.responsesMaxDecompressedBodyBytes.min / 1024 / 1024"
+          :max="settingsLimits.responsesMaxDecompressedBodyBytes.max / 1024 / 1024"
           step="any"
           @update:model-value="units.bodyMiB.setInput"
         >
@@ -250,10 +253,10 @@ const tuningValues = {
       </h3>
       <BaseForm class="mt-4 max-w-6xl sm:grid-cols-2">
         <BaseFormItem prop="requestTuning.maxWaitingPerKey" label="Key 最大等待人数（0 为关闭）">
-          <BaseInput v-model="tuningValues.maxWaitingPerKey.value" aria-label="Key 最大等待人数" type="number" min="0" max="1024" step="1" />
+          <BaseInput v-model="tuningValues.maxWaitingPerKey.value" aria-label="Key 最大等待人数" type="number" v-bind="settingsLimits.maxWaitingPerKey" step="1" />
         </BaseFormItem>
         <BaseFormItem prop="requestTuning.keyQueueTimeoutSeconds" label="Key 并发等待秒数">
-          <BaseInput v-model="tuningValues.keyQueueTimeoutSeconds.value" aria-label="Key 并发等待秒数" type="number" min="1" max="120" step="1" :disabled="requestTuning.maxWaitingPerKey === 0" />
+          <BaseInput v-model="tuningValues.keyQueueTimeoutSeconds.value" aria-label="Key 并发等待秒数" type="number" v-bind="settingsLimits.keyQueueTimeoutSeconds" step="1" :disabled="requestTuning.maxWaitingPerKey === 0" />
         </BaseFormItem>
       </BaseForm>
     </div>
@@ -271,8 +274,7 @@ const tuningValues = {
             v-model="tuningValues.maxWaitingPerAccount.value"
             aria-label="每账号等待请求数上限"
             type="number"
-            min="1"
-            max="1000"
+            v-bind="settingsLimits.maxWaitingPerAccount"
             step="1"
             :disabled="!requestTuning.accountBusyWaitEnabled"
           />
@@ -282,8 +284,7 @@ const tuningValues = {
             v-model="tuningValues.accountQueueTimeoutSeconds.value"
             aria-label="账号最长等待（秒）"
             type="number"
-            min="1"
-            max="120"
+            v-bind="settingsLimits.accountQueueTimeoutSeconds"
             step="1"
             :disabled="!requestTuning.accountBusyWaitEnabled"
           />
@@ -317,13 +318,13 @@ const tuningValues = {
           重试与限流
         </h3>
         <BaseFormItem prop="requestTuning.websocketMaxRetries" label="同账号传输失败重试次数" description="用于同账号 WS 传输恢复，范围 0–100；仍受总路由尝试次数限制">
-          <BaseInput v-model="tuningValues.websocketMaxRetries.value" aria-label="同账号传输失败重试次数" type="number" />
+          <BaseInput v-model="tuningValues.websocketMaxRetries.value" aria-label="同账号传输失败重试次数" type="number" v-bind="settingsLimits.websocketMaxRetries" />
         </BaseFormItem>
         <BaseFormItem prop="requestTuning.maxAccountSwitches" label="单个请求最多切换账号次数" description="本次请求失败后最多切换到其他账号的次数，范围 0–31">
-          <BaseInput v-model="tuningValues.maxAccountSwitches.value" aria-label="单个请求最多切换账号次数" type="number" />
+          <BaseInput v-model="tuningValues.maxAccountSwitches.value" aria-label="单个请求最多切换账号次数" type="number" v-bind="settingsLimits.maxAccountSwitches" />
         </BaseFormItem>
         <BaseFormItem prop="requestTuning.maxRequestAttempts" label="单个请求最多路由尝试次数" description="本次请求最多尝试的账号总次数，范围 1–32">
-          <BaseInput v-model="tuningValues.maxRequestAttempts.value" aria-label="单个请求最多路由尝试次数" type="number" />
+          <BaseInput v-model="tuningValues.maxRequestAttempts.value" aria-label="单个请求最多路由尝试次数" type="number" v-bind="settingsLimits.maxRequestAttempts" />
         </BaseFormItem>
         <BaseFormItem label="真实限流冷却时间" description="收到真实限流后等待多久，单位：秒">
           <BaseInput v-model="tuningValues.rateLimitCooldownSeconds.value" aria-label="真实限流冷却时间" type="number" />
@@ -332,7 +333,7 @@ const tuningValues = {
           <template #label-extra>
             <HelpPopover :label="t('settings.concurrency.retryAfter.label')" :content="[t('settings.concurrency.retryAfter.waitLimit'), t('settings.concurrency.retryAfter.zeroLimit'), t('settings.concurrency.retryAfter.switchConditions')].join('\n\n')" />
           </template>
-          <BaseInput v-model="tuningValues.maxRetryAfterSeconds.value" aria-label="上游建议等待上限（秒）" type="number" min="0" max="4294967295" step="1" />
+          <BaseInput v-model="tuningValues.maxRetryAfterSeconds.value" aria-label="上游建议等待上限（秒）" type="number" v-bind="settingsLimits.maxRetryAfterSeconds" step="1" />
         </BaseFormItem>
         <h3 class="mb-0 mt-3 text-sm font-medium text-cp-text-secondary sm:col-span-2">
           原生 Codex 上游连接

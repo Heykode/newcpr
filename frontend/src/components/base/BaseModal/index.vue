@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from '@lucide/vue'
-import { useResizeObserver } from '@vueuse/core'
+import { useEventListener, useResizeObserver } from '@vueuse/core'
 import { nextTick, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { t } from '@/i18n'
 
 import BaseIconButton from '../BaseIconButton.vue'
 import BaseScrollbar from '../BaseScrollbar.vue'
+import { useEscapeLayer } from '../controls/keyboard'
 import { lockBodyScroll, unlockBodyScroll } from './bodyScrollLock'
 import { useModalDrag } from './useModalDrag'
 
@@ -128,14 +129,25 @@ function focusableElements() {
   )
 }
 
-function handleKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    if (!props.closeOnEscape)
-      return
-    event.preventDefault()
-    closeModal()
+const handleEscape = useEscapeLayer(() => open.value, () => {
+  if (!props.closeOnEscape || !props.dismissible)
+    return false
+  closeModal()
+})
+
+useEventListener(panel, 'focusout', async (event) => {
+  if (event.relatedTarget || !open.value)
     return
-  }
+  await nextTick()
+  if (open.value && document.activeElement === document.body)
+    panel.value?.focus({ preventScroll: true })
+})
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || !open.value)
+    return
+  if (event.key === 'Escape')
+    return handleEscape(event)
   if (event.key !== 'Tab')
     return
 
@@ -178,8 +190,8 @@ function releaseScrollLock() {
 }
 
 function restorePreviousFocus() {
-  if (previouslyFocused?.isConnected)
-    previouslyFocused.focus()
+  if (previouslyFocused?.isConnected && (document.activeElement === document.body || panel.value?.contains(document.activeElement)))
+    previouslyFocused.focus({ preventScroll: true })
   previouslyFocused = null
 }
 

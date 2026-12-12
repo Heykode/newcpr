@@ -57,14 +57,23 @@ const indicatorStyle = shallowRef<{ width: string, transform: string, transition
 let interactionTarget: string | undefined
 
 function updateIndicator(animate = false) {
-  const option = rootRef.value?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[activeIndex.value]
-  if (!option?.offsetWidth) {
+  const track = rootRef.value
+  const option = track?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[activeIndex.value]
+  if (!track || !option?.offsetWidth) {
     indicatorStyle.value = undefined
     return
   }
 
+  const left = option.offsetLeft
+  // 尺寸变化时，即使指示器坐标不变也要让选中项保持可见。
+  if (track.scrollWidth > track.clientWidth) {
+    const inset = Number.parseFloat(getComputedStyle(track).paddingLeft)
+    const right = left + option.offsetWidth
+    track.scrollLeft = clamp(track.scrollLeft, right + inset - track.clientWidth, left - inset)
+  }
+
   const width = `${option.offsetWidth}px`
-  const transform = `translateX(${option.offsetLeft}px)`
+  const transform = `translateX(${left}px)`
   const previous = indicatorStyle.value
   // 重复的尺寸通知不应打断正在进行的切换动画。
   if (previous?.width === width && previous.transform === transform)
@@ -91,7 +100,7 @@ const rootClasses: Record<ComponentSize, string> = {
 }
 const optionClasses: Record<ComponentSize, string> = {
   sm: 'px-2 text-cp-xs',
-  md: 'px-3 text-xs',
+  md: 'px-3 text-cp-sm',
   lg: 'px-4 text-cp',
 }
 
@@ -175,13 +184,13 @@ async function handleKeydown(event: KeyboardEvent, index: number) {
       type="button"
       role="radio"
       :aria-checked="model === option.value"
-      :aria-label="display === 'icon' ? option.label : undefined"
+      :aria-label="option.label"
       :tabindex="index === tabStop ? 0 : -1"
       :disabled="disabled || option.disabled"
       @click="selectOption(index)"
       @keydown="handleKeydown($event, index)"
     >
-      <component :is="option.icon" v-if="option.icon" class="size-3.5 shrink-0" />
+      <component :is="option.icon" v-if="option.icon" aria-hidden="true" class="size-3.5 shrink-0" />
       <span v-if="display === 'label'" class="whitespace-nowrap">{{ option.label }}</span>
     </button>
   </div>

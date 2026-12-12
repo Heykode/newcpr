@@ -93,7 +93,7 @@ async function main() {
     await page.goto(`${base}/accounts`)
     await page.waitForLoadState('networkidle')
     await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
-    await dialog.getByRole('button', { name: 'Codex', exact: true }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
     await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).click()
     await page.getByRole('option', { name: template.config.name, exact: true }).click()
     await dialog.getByRole('combobox', { name: '导入监测模板', exact: true }).click()

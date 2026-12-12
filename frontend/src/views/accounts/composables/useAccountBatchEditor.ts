@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import type { Account, AccountModelAccess, getAccounts } from '@/api'
 import type { RequestOptions } from '@/api/request'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { batchUpdateAccounts } from '@/api'
 
 import { toast } from '@/components/base/BaseToast'
@@ -16,12 +16,12 @@ import { concurrencyLimitInput, parseAccountSchedulingForm } from '../utils/sche
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 
 export function useAccountBatchEditor(options: {
-  accounts: Ref<AccountRow[]>
+  getSelectedAccounts: () => AccountRow[]
   selectedIds: Ref<Set<string>>
   reloadAccounts: (options?: RequestOptions) => Promise<unknown>
   reloadGroups: () => Promise<unknown>
 }) {
-  const selectedAccountsById = new Map<string, AccountRow>()
+  let editingAccounts: AccountRow[] = []
   const showBatchEditModal = shallowRef(false)
   const editingCount = shallowRef(0)
   const customName = shallowRef('')
@@ -74,9 +74,19 @@ export function useAccountBatchEditor(options: {
   }
 
   function open() {
-    const accounts = selectedAccounts()
+    if (saving.value)
+      return
+    let accounts: AccountRow[]
+    try {
+      accounts = options.getSelectedAccounts()
+    }
+    catch {
+      toast.warning(t('accounts.actions.staleSelection'))
+      return
+    }
     if (accounts.length === 0)
       return
+    editingAccounts = accounts
     editingCount.value = accounts.length
     const firstName = accounts[0]?.customName ?? ''
     customName.value = accounts.every(account => (account.customName ?? '') === firstName) ? firstName : ''
@@ -98,7 +108,7 @@ export function useAccountBatchEditor(options: {
   }
 
   async function save() {
-    if (saving.value || options.selectedIds.value.size === 0)
+    if (saving.value || !showBatchEditModal.value || editingAccounts.length === 0)
       return
     if (!hasUpdates.value) {
       toast.warning('请先勾选要更新的设置')
@@ -123,7 +133,7 @@ export function useAccountBatchEditor(options: {
     }
 
     await saveAction.run(async () => {
-      const accountIds = selectedAccounts().map(account => account.id)
+      const accountIds = editingAccounts.map(account => account.id)
       const payload: Parameters<typeof batchUpdateAccounts>[0] = {
         accountIds,
       }
@@ -143,46 +153,27 @@ export function useAccountBatchEditor(options: {
         payload.groupIds = [...new Set(selectedGroupIds.value)]
       if (updateProxy.value) {
         const mode = proxyMode.value
-        const hasOpenai = selectedAccounts().some(account => account.provider === 'openai')
+        const hasOpenai = editingAccounts.some(account => account.provider === 'openai')
         const commonMode = mode === 'direct' || mode === 'proxy'
         Object.assign(payload, accountEgressPatch({ proxyMode: mode, proxyId: proxyId.value, egressMode: egressMode.value }, requestProxyAvailable.value || (hasOpenai && commonMode)))
       }
       await batchUpdateAccounts(payload)
       showBatchEditModal.value = false
-      options.selectedIds.value = new Set()
+      const remaining = new Set(options.selectedIds.value)
+      for (const id of accountIds)
+        remaining.delete(id)
+      options.selectedIds.value = remaining
       toast.success(`已更新 ${accountIds.length} 个账号`)
       void Promise.all([options.reloadAccounts(), options.reloadGroups()]).catch(() => undefined)
     }, { onError: () => void options.reloadAccounts({ silent: true }) })
   }
 
-  function selectedAccounts() {
-    return [...options.selectedIds.value].map((accountId) => {
-      const account = selectedAccountsById.get(accountId)
-      if (!account)
-        throw new Error(t('accounts.batchEdit.staleAccount', { accountId }))
-      return account
-    })
-  }
-
-  watch(
-    [options.accounts, options.selectedIds],
-    ([accounts, selectedIds]) => {
-      for (const account of accounts) {
-        if (selectedIds.has(account.id))
-          selectedAccountsById.set(account.id, account)
-      }
-      for (const accountId of selectedAccountsById.keys()) {
-        if (!selectedIds.has(accountId))
-          selectedAccountsById.delete(accountId)
-      }
-    },
-    { immediate: true, flush: 'sync' },
-  )
-
   function clear() {
     if (showBatchEditModal.value)
       return
+    editingAccounts = []
     editingCount.value = 0
+    provider.value = undefined
     customName.value = ''
     schedulingEnabled.value = true
     requestProxyAvailable.value = false

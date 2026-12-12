@@ -23,7 +23,7 @@ function loadText(text, dependencies = {}, globals = {}) {
     exports,
     TextEncoder,
     structuredClone,
-    require: name => dependencies[name] ?? (name === '@/components/request-profile/changes' ? load('components/request-profile/changes.ts') : name === '../utils/warmup-schedule' ? load('views/settings/utils/warmup-schedule.ts') : name === '../components/error-protection/form' ? load('views/settings/components/error-protection/form.ts') : require(name)),
+    require: name => dependencies[name] ?? (['../constants', '../../constants'].includes(name) ? load('views/settings/constants.ts') : name === '@/components/request-profile/changes' ? load('components/request-profile/changes.ts') : name === '../utils/warmup-schedule' ? load('views/settings/utils/warmup-schedule.ts') : name === '../components/error-protection/form' ? load('views/settings/components/error-protection/form.ts') : require(name)),
     AbortController,
     Blob,
     setTimeout,
@@ -543,7 +543,7 @@ test('forecast capacity preserves partial estimates, keeps unknowns distinct and
     },
     '@/components/ProviderIconGroup.vue': empty,
     '../AccountPlanBadge.vue': empty,
-    '../../utils/accountIdentity': load('views/accounts/utils/accountIdentity.ts'),
+    '@/utils/accountIdentity': load('utils/accountIdentity.ts'),
     './ForecastCapacity.vue': component,
     './Skeleton.vue': empty,
   })

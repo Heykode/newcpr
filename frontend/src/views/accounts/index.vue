@@ -61,6 +61,7 @@ import { useAccountsQuery } from './composables/useAccountsQuery'
 import { useAccountsTable } from './composables/useAccountsTable'
 import { useAccountSwipeSelect } from './composables/useAccountSwipeSelect'
 import { useBatchResetCredits } from './composables/useBatchResetCredits'
+import { useSelectedAccounts } from './composables/useSelectedAccounts'
 import { accountColumnOptions, accountColumns, codexPlanFilterOptions, derivedAccountStatus, readAccountColumnKeys, writeAccountColumnKeys } from './constants'
 import { accountHasReloginTotp, reloginTotpEmailSet } from './relogin-availability'
 
@@ -100,6 +101,7 @@ const {
   handlePageSizeChange,
   handleSortChange,
 } = useAccountsQuery()
+const { selectedAccountsById, getSelectedAccounts } = useSelectedAccounts(accounts, selectedIds)
 
 const {
   togglingQualityIds,
@@ -239,6 +241,8 @@ const {
   handleToggleEnabled,
 } = useAccountMutations({
   accounts,
+  selectedAccountsById,
+  getSelectedAccounts,
   selectedIds,
   reload: options => Promise.all([loadAccounts(options), loadGroups(options), loadReloginAvailability()]),
   replaceAccount,
@@ -311,7 +315,7 @@ const {
   clear: clearBatchEdit,
   editingCount: batchEditingCount,
 } = useAccountBatchEditor({
-  accounts,
+  getSelectedAccounts,
   selectedIds,
   reloadAccounts: loadAccounts,
   reloadGroups: loadGroups,
@@ -471,6 +475,8 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
           </BaseButton>
           <AccountTemplateMenu :account-ids="[...selectedIds]" :disabled="batchDeleting || applyingQualityTemplate || batchQualityBusy" @applying="applyingTemplate = $event" @applied="onTemplateApplied" />
           <QualityTemplateApplyMenu :account-ids="[...selectedIds]" :disabled="batchDeleting || applyingTemplate || batchQualityBusy" @applying="applyingQualityTemplate = $event" @applied="onTemplateApplied" />
+        </template>
+        <template #batch-tools>
           <AccountQualityBatchMenu
             v-if="selectedIds.size || batchQualityBusy"
             :selected-count="selectedIds.size"

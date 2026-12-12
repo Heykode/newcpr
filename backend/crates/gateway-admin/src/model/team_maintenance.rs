@@ -12,6 +12,33 @@ pub enum TeamAction {
     Kick,
     Leave,
     MergePersonal,
+    WorkspaceMerge,
+    AutoMerge,
+    AutoMergeRemove,
+}
+
+impl TeamAction {
+    pub fn automatic_merge(self) -> bool {
+        matches!(self, Self::AutoMerge | Self::AutoMergeRemove)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TeamTiming {
+    pub interval_seconds: u8,
+    pub retry_count: u8,
+    pub retry_seconds: u8,
+}
+
+impl Default for TeamTiming {
+    fn default() -> Self {
+        Self {
+            interval_seconds: 10,
+            retry_count: 2,
+            retry_seconds: 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +54,8 @@ pub enum TeamStep {
     VerifyAbsent,
     MergePersonal,
     VerifyMergePersonal,
+    AwaitRemoval,
+    InspectRemoval,
     Authorize,
     Push,
     ApplyQuality,
@@ -42,6 +71,7 @@ pub enum TeamTaskStatus {
     Failed,
     Uncertain,
     Cancelled,
+    Waiting,
 }
 impl TeamTaskStatus {
     pub fn active(self) -> bool {
@@ -85,6 +115,10 @@ pub struct TeamSnapshot {
     pub plan_type: Option<String>,
     pub checked_at: DateTime<Utc>,
     pub members: Vec<TeamMember>,
+    #[serde(default)]
+    pub members_unavailable: bool,
+    #[serde(default)]
+    pub invitations_unavailable: bool,
     pub invitations: Vec<TeamInvitation>,
     pub seats: Vec<TeamSeat>,
     pub seats_error: Option<String>,
@@ -109,6 +143,8 @@ pub struct TeamItem {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TeamBatch {
     pub id: String,
+    #[serde(default)]
+    pub timing: TeamTiming,
     pub action: TeamAction,
     pub workspace_id: String,
     pub seat_type: String,
@@ -121,6 +157,8 @@ pub struct TeamBatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamItemView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_workspace_id: Option<String>,
     pub entry_id: Option<String>,
     pub email: String,
     pub step: TeamStep,
@@ -132,6 +170,7 @@ pub struct TeamItemView {
 impl From<&TeamItem> for TeamItemView {
     fn from(value: &TeamItem) -> Self {
         Self {
+            source_workspace_id: value.source_workspace_id.clone(),
             entry_id: value.entry_id.clone(),
             email: value.email.clone(),
             step: value.step,
@@ -171,6 +210,10 @@ impl From<&TeamBatch> for TeamBatchView {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TeamState {
     pub mother: bool,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    #[serde(default)]
+    pub snapshot_error: Option<String>,
     pub snapshot: Option<TeamSnapshot>,
     pub batch: Option<TeamBatch>,
     pub history: Vec<TeamBatchView>,
@@ -182,6 +225,14 @@ impl TeamState {
     pub fn view(&self, detail: bool) -> TeamView {
         TeamView {
             mother: self.mother,
+            proxy_id: self.proxy_id.clone(),
+            snapshot_error: self.snapshot_error.clone(),
+            summary: self.snapshot.as_ref().map(|s| TeamSummary {
+                workspace_id: s.workspace_id.clone(),
+                member_count: (!s.members_unavailable).then_some(s.members.len()),
+                seats: s.seats.clone(),
+                checked_at: s.checked_at,
+            }),
             snapshot: detail.then(|| self.snapshot.clone()).flatten(),
             batch: self.batch.as_ref().map(|b| {
                 if detail {
@@ -209,8 +260,19 @@ impl TeamState {
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TeamSummary {
+    pub workspace_id: String,
+    pub member_count: Option<usize>,
+    pub seats: Vec<TeamSeat>,
+    pub checked_at: DateTime<Utc>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TeamView {
     pub mother: bool,
+    pub proxy_id: Option<String>,
+    pub snapshot_error: Option<String>,
+    pub summary: Option<TeamSummary>,
     pub snapshot: Option<TeamSnapshot>,
     pub batch: Option<TeamBatchView>,
     pub history: Vec<TeamBatchView>,
@@ -227,6 +289,7 @@ pub struct TeamTarget {
 }
 pub struct TeamCommand {
     pub id: String,
+    pub timing: TeamTiming,
     pub revision: u64,
     pub action: TeamAction,
     pub workspace_id: String,
@@ -250,6 +313,7 @@ pub enum TeamOperation {
     MergePersonal,
     VerifyMergePersonal,
 }
+#[derive(Clone)]
 pub struct TeamRequest {
     pub source_workspace_id: Option<String>,
     pub login: super::relogin::ReloginRequest,

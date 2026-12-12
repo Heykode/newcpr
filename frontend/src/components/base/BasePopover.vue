@@ -5,6 +5,7 @@ import { onClickOutside, useEventListener, whenever } from '@vueuse/core'
 import { clamp } from 'es-toolkit'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useAttrs, useId, watch } from 'vue'
 import { fitFloatingPanel, supportsAnchorPosition, useFloatingPositionUpdates } from './controls/floating-position'
+import { useEscapeLayer } from './controls/keyboard'
 
 type PopoverTrigger = 'click' | 'hover' | 'hover-click'
 type PopoverSide = 'top' | 'right' | 'bottom' | 'left'
@@ -438,13 +439,8 @@ useEventListener(tooltipScrollTarget, 'scroll', (event) => {
     closePopover()
 }, { capture: true, passive: true })
 
-useEventListener(viewportTarget, 'keydown', (event) => {
-  if (event instanceof KeyboardEvent && event.key === 'Escape' && open.value) {
-    event.preventDefault()
-    event.stopPropagation()
-    closePopover()
-  }
-})
+const handleEscape = useEscapeLayer(() => open.value, closePopover)
+useEventListener(viewportTarget, 'keydown', handleEscape)
 useFloatingPositionUpdates(open, referenceElement, popoverRef, updatePopoverPosition)
 watch(open, (visible, previous) => {
   if (visible && typeof document !== 'undefined')

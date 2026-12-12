@@ -137,7 +137,7 @@ impl DefaultReloginService {
                     b.status == crate::model::team_maintenance::TeamTaskStatus::Running
                 }) && !gate.active.contains_key(&entry.email)
                 {
-                    team::interrupt(entry, "上次团队任务中断，先核实再继续");
+                    team::recover_interrupted(entry);
                     self.save(entry).await?;
                 }
                 if entry.maintenance.view.state == "running"
@@ -229,16 +229,15 @@ impl DefaultReloginService {
                     if gate.load() + jobs.len() >= settings.concurrency {
                         break;
                     }
-                    let emails = team::lock_emails(&entry);
-                    if emails
+                    let keys = team::lock_keys(&entry);
+                    if keys
                         .iter()
                         .any(|email| gate.active.contains_key(email) || reserved.contains(email))
                     {
                         continue;
                     }
                     if let Some(request) = self.claim_team(&mut entry, &pool).await? {
-                        reserved.extend(emails);
-                        reserved.insert(entry.email.clone());
+                        reserved.extend(keys);
                         jobs.push((entry, request, CancellationToken::new()));
                     }
                     continue;
@@ -447,7 +446,12 @@ impl DefaultReloginService {
                     }
                     route_entry.target = Some(route.clone());
                 }
-                let request = match self.login_request(&route_entry, &pool, workspace_id).await {
+                let login = if entry.maintenance.queued_login.is_some() && !entry.automatic_job {
+                    self.manual_request(&route_entry, &pool, workspace_id).await
+                } else {
+                    self.login_request(&route_entry, &pool, workspace_id).await
+                };
+                let request = match login {
                     Ok(request) => request,
                     Err(error) => {
                         entry.status = ReloginStatus::Failed;
@@ -488,12 +492,12 @@ impl DefaultReloginService {
             // Publish in-memory occupancy only after all fallible claim writes complete.
             for (entry, _, cancellation) in &jobs {
                 if entry.maintenance.team.busy() {
-                    for email in team::lock_emails(entry)
+                    for key in team::lock_keys(entry)
                         .into_iter()
                         .filter(|e| e != &entry.email)
                     {
                         gate.active.insert(
-                            email,
+                            key,
                             ActiveLogin {
                                 counts_slot: false,
                                 cancellation: cancellation.clone(),

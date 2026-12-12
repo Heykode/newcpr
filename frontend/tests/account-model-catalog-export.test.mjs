@@ -43,9 +43,12 @@ function mountExporter(t, getAccountModelCatalog, downloadJson, selection = {}) 
   })
   const scope = vue.effectScope()
   t.after(() => scope.stop())
+  const accounts = selection.accounts ?? vue.ref([])
+  const selectedIds = selection.ids ?? vue.ref(new Set(['unrelated-selected-account']))
   const state = scope.run(() => useAccountMutations({
-    accounts: selection.accounts ?? vue.ref([]),
-    selectedIds: selection.ids ?? vue.ref(new Set(['unrelated-selected-account'])),
+    accounts,
+    selectedIds,
+    ...load('../src/views/accounts/composables/useSelectedAccounts.ts', { vue }).useSelectedAccounts(accounts, selectedIds),
     reload: assert.fail,
     replaceAccount: assert.fail,
     onImportTaskCreated: assert.fail,

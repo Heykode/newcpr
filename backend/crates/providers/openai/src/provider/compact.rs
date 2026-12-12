@@ -146,7 +146,10 @@ pub(super) fn compact_response_metering(
             usage.output_tokens?,
             usage.cached_tokens?,
             usage.cache_write_tokens?,
-        );
+        )
+        .with_cache_write_details(
+            raw.pointer("/input_tokens_details/cache_write_tokens_details"),
+        )?;
         let request: Value = serde_json::from_slice(request).ok()?;
         let tier = body
             .get("service_tier")

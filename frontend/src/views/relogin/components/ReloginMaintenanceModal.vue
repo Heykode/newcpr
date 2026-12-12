@@ -12,7 +12,7 @@ import { maintenanceBusy, maintenanceLabels, sessionLabel } from '../maintenance
 import ReloginEgress from './ReloginEgress.vue'
 import ReloginWorkspaceCard from './ReloginWorkspaceCard.vue'
 
-const props = defineProps<{ entry: ReloginEntry | null, initialTab?: string }>()
+const props = defineProps<{ entry: ReloginEntry | null, initialTab?: string, motherProxyLabel?: string }>()
 const emit = defineEmits<{ changed: [], afterLeave: [], credentials: [] }>()
 const open = defineModel<boolean>({ default: false })
 const tab = shallowRef('session')
@@ -95,7 +95,9 @@ function afterLeave() {
 <template>
   <BaseModal v-model="open" title="账号维护" :description="current?.displayName || current?.email" size="lg" @after-leave="afterLeave">
     <div v-if="current" class="mb-4 flex min-w-0 items-center gap-3 rounded-cp-lg bg-cp-fill-quaternary px-3 py-2">
-      <span class="shrink-0 text-cp-xs text-cp-text-tertiary">当前出口</span><ReloginEgress class="min-w-0 flex-1" :row="current" />
+      <span class="shrink-0 text-cp-xs text-cp-text-tertiary">维护出口</span>
+      <span v-if="current.team?.mother && current.team.proxyId" class="min-w-0 break-all text-cp-sm">{{ motherProxyLabel || '母号专用代理（可在母号管理查看）' }}</span>
+      <ReloginEgress v-else class="min-w-0 flex-1" :row="{ ...current, egress: current.credentialEgress ?? current.egress }" />
     </div>
     <BaseSegmented v-model="tab" label="维护项目" :options="tabs" class="mb-5 w-full" />
     <p v-if="failure" role="alert" class="break-words text-cp-error">
