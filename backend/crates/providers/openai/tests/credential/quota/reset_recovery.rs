@@ -267,6 +267,174 @@ async fn unmatched_usage_limit_reset_requires_a_complete_allowed_observation() {
     }
 }
 
+fn reopened_week(now: i64) -> serde_json::Value {
+    let mut value = usage(now, &[Some(17_400), Some(604_200)], Some(true));
+    value["rate_limit"]["primary_window"]["used_percent"] = json!(1);
+    value["rate_limit"]["secondary_window"]["used_percent"] = json!(0);
+    value
+}
+
+async fn serve_quota(server: &MockServer, value: serde_json::Value) {
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(value))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn early_weekly_reset_recovers_legacy_unmatched_after_two_fresh_queries() {
+    let now = Utc::now().timestamp();
+    let denied = Utc.timestamp_opt(now - 1200, 0).unwrap();
+    let deadline = Utc.timestamp_opt(now + 345_600, 0).unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_early_week_legacy";
+    create_account(&store, id).await;
+    // 旧版已经把新周期写入展示快照，原来的 429 截止时间仍在恢复记录中。
+    let mut old = reopened_week(now);
+    old["_quota_recovery"] = json!({
+        "exhausted_at_micros": denied.timestamp_micros(),
+        "pending": {},
+        "unmatched": {"reset_at": deadline, "window_keys": ["codex:18000s", "codex:604800s"]},
+        "last_observed_at_micros": (now - 300) * 1_000_000
+    });
+    let account = seed_exhaustion(&store, id, old, denied.into(), Some(deadline.into())).await;
+    let server = MockServer::start().await;
+    serve_quota(&server, reopened_week(now)).await;
+    let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    let first = service.refresh_account(account.id()).await.unwrap();
+    assert!(first.quota().is_exhausted());
+    assert_eq!(first.quota().reset_at(), Some(deadline.into()));
+    drop(service);
+
+    let worker = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    let summary = worker.synchronize().await.unwrap();
+    assert_eq!(summary.updated, 1);
+    let current = store.account(id).unwrap();
+    assert_eq!(current.quota().access(), QuotaAccessState::Allowed);
+    assert_eq!(current.quota().reset_at(), None);
+    let document = store.quota_json(id).unwrap();
+    assert!(document.get("_quota_recovery").is_none());
+    assert_eq!(
+        document["rate_limits_by_limit_id"]["codex"]["primary_window"]["used_percent"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn early_weekly_reset_requires_consecutive_complete_allowed_queries() {
+    let now = Utc::now().timestamp();
+    let deadline = Utc.timestamp_opt(now + 345_600, 0).unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    let server = MockServer::start().await;
+    let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    let good = reopened_week(now);
+    for case in [
+        "denied",
+        "unknown",
+        "full",
+        "missing",
+        "named_only",
+        "named_full",
+        "old_week",
+        "future_week",
+        "high_usage",
+        "new_denial",
+    ] {
+        let id = format!("acct_early_week_{case}");
+        create_account(&store, &id).await;
+        let account = seed_exhaustion(
+            &store,
+            &id,
+            good.clone(),
+            SystemTime::now() - Duration::from_secs(1200),
+            Some(deadline.into()),
+        )
+        .await;
+        serve_quota(&server, good.clone()).await;
+        let first = service.refresh_account(account.id()).await.unwrap();
+        assert!(first.quota().is_exhausted(), "{case}");
+        let mut invalid = good.clone();
+        let rate = &mut invalid["rate_limit"];
+        match case {
+            "denied" => rate["allowed"] = json!(false),
+            "unknown" => {
+                rate.as_object_mut().unwrap().remove("allowed");
+            }
+            "full" => rate["primary_window"]["used_percent"] = json!(100),
+            "missing" => {
+                rate["primary_window"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("used_percent");
+            }
+            "named_only" => {
+                let week = rate["secondary_window"].take();
+                invalid["additional_rate_limits"] =
+                    json!([{"limit_id":"spark", "rate_limit":{"primary_window":week}}]);
+            }
+            "named_full" => {
+                invalid["additional_rate_limits"] = json!([{
+                    "limit_id":"spark", "rate_limit":{"primary_window":{
+                        "limit_window_seconds":604_800, "used_percent":100, "reset_at":deadline.timestamp()
+                    }}
+                }]);
+            }
+            "old_week" => rate["secondary_window"]["reset_at"] = json!(now + 600_000),
+            "future_week" => rate["secondary_window"]["reset_at"] = json!(now + 608_400),
+            "high_usage" => rate["secondary_window"]["used_percent"] = json!(10),
+            "new_denial" => {
+                persist_quota_state(&store, &account, exhausted_quota(Some(deadline.into()))).await;
+            }
+            _ => unreachable!(),
+        }
+        serve_quota(&server, invalid).await;
+        let interrupted = service.refresh_account(account.id()).await.unwrap();
+        assert!(interrupted.quota().is_exhausted(), "{case}");
+        serve_quota(&server, good.clone()).await;
+        for expected in [true, case == "new_denial"] {
+            let snapshot = service.refresh_account(account.id()).await.unwrap();
+            assert_eq!(snapshot.quota().is_exhausted(), expected, "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn early_weekly_reset_respects_denial_duration_and_one_second_drift() {
+    let now = Utc::now().timestamp();
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    for (case, minutes, age, offset, recovers) in [
+        ("weekly", Some(10_080), 1200, 3600, true),
+        ("short", Some(300), 1200, 3600, false),
+        ("ambiguous", None, 1200, 3600, false),
+        ("drift", None, 601, 604_199, false),
+        ("beyond_week", None, 1200, 604_198, false),
+    ] {
+        let id = format!("acct_early_duration_{case}");
+        create_account(&store, &id).await;
+        let denied = Utc.timestamp_opt(now - age, 0).unwrap().into();
+        let deadline = Some(Utc.timestamp_opt(now + offset, 0).unwrap().into());
+        let mut old = reopened_week(now);
+        old["rate_limit"]["secondary_window"]["reset_at"] = json!(now + 600_000);
+        let account = seed_exhaustion(&store, &id, old, denied, deadline).await;
+        persist_quota_state(
+            &store,
+            &account,
+            QuotaState::exhausted(QuotaEvidence::UsageLimitReached, denied, deadline)
+                .with_limit_window_minutes(minutes),
+        )
+        .await;
+        serve_quota(&server, reopened_week(now)).await;
+        for expected in [true, !recovers] {
+            let snapshot = service.refresh_account(account.id()).await.unwrap();
+            assert_eq!(snapshot.quota().is_exhausted(), expected, "{case}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn duration_hint_keeps_each_confirmed_window_until_it_is_observed_recovered() {
     let store = Arc::new(MemoryAccountStore::default());
