@@ -3,6 +3,52 @@ use super::*;
 use crate::model::relogin_maintenance::ReloginEgressView;
 
 impl DefaultReloginService {
+    pub(super) async fn mother_proxy(
+        &self,
+        id: &str,
+    ) -> Result<gateway_core::account::OutboundProxy, AdminError> {
+        let record = self
+            .proxies
+            .get(id)
+            .await
+            .map_err(|_| AdminError::unavailable("母号代理不可用，请检查代理管理或重新选择"))?;
+        if record.id != id || !record.enabled {
+            return Err(AdminError::unavailable(
+                "母号代理已停用或不存在，请重新选择",
+            ));
+        }
+        Ok(record.proxy)
+    }
+
+    pub(super) async fn manual_request(
+        &self,
+        entry: &ReloginEntry,
+        pool: &[AccountRecord],
+        workspace_id: Option<String>,
+    ) -> Result<ReloginRequest, AdminError> {
+        let team = &entry.maintenance.team;
+        if team.mother
+            && let Some(id) = &team.proxy_id
+        {
+            if entry.target.is_some()
+                && statistics_account(entry, &matching_accounts(entry, pool)).is_none()
+            {
+                return Err(AdminError::conflict("原账号目标已变化，请重新选择工作区"));
+            }
+            return Ok(ReloginRequest {
+                web_session: entry.maintenance.session.clone(),
+                email: entry.email.clone(),
+                password: entry.password.clone(),
+                mfa_secret: entry.mfa_secret.clone(),
+                workspace_id,
+                outbound_proxy: Some(self.mother_proxy(id).await?),
+                source_ip: None,
+                egress_mode: None,
+            });
+        }
+        self.login_request(entry, pool, workspace_id).await
+    }
+
     pub(super) async fn login_request(
         &self,
         entry: &ReloginEntry,

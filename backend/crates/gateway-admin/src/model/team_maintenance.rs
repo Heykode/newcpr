@@ -12,6 +12,7 @@ pub enum TeamAction {
     Kick,
     Leave,
     MergePersonal,
+    WorkspaceMerge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +28,8 @@ pub enum TeamStep {
     VerifyAbsent,
     MergePersonal,
     VerifyMergePersonal,
+    AwaitRemoval,
+    InspectRemoval,
     Authorize,
     Push,
     ApplyQuality,
@@ -42,6 +45,7 @@ pub enum TeamTaskStatus {
     Failed,
     Uncertain,
     Cancelled,
+    Waiting,
 }
 impl TeamTaskStatus {
     pub fn active(self) -> bool {
@@ -121,6 +125,8 @@ pub struct TeamBatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamItemView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_workspace_id: Option<String>,
     pub entry_id: Option<String>,
     pub email: String,
     pub step: TeamStep,
@@ -132,6 +138,7 @@ pub struct TeamItemView {
 impl From<&TeamItem> for TeamItemView {
     fn from(value: &TeamItem) -> Self {
         Self {
+            source_workspace_id: value.source_workspace_id.clone(),
             entry_id: value.entry_id.clone(),
             email: value.email.clone(),
             step: value.step,
@@ -171,6 +178,10 @@ impl From<&TeamBatch> for TeamBatchView {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TeamState {
     pub mother: bool,
+    #[serde(default)]
+    pub proxy_id: Option<String>,
+    #[serde(default)]
+    pub snapshot_error: Option<String>,
     pub snapshot: Option<TeamSnapshot>,
     pub batch: Option<TeamBatch>,
     pub history: Vec<TeamBatchView>,
@@ -182,6 +193,14 @@ impl TeamState {
     pub fn view(&self, detail: bool) -> TeamView {
         TeamView {
             mother: self.mother,
+            proxy_id: self.proxy_id.clone(),
+            snapshot_error: self.snapshot_error.clone(),
+            summary: self.snapshot.as_ref().map(|s| TeamSummary {
+                workspace_id: s.workspace_id.clone(),
+                member_count: s.members.len(),
+                seats: s.seats.clone(),
+                checked_at: s.checked_at,
+            }),
             snapshot: detail.then(|| self.snapshot.clone()).flatten(),
             batch: self.batch.as_ref().map(|b| {
                 if detail {
@@ -209,8 +228,19 @@ impl TeamState {
 }
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TeamSummary {
+    pub workspace_id: String,
+    pub member_count: usize,
+    pub seats: Vec<TeamSeat>,
+    pub checked_at: DateTime<Utc>,
+}
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TeamView {
     pub mother: bool,
+    pub proxy_id: Option<String>,
+    pub snapshot_error: Option<String>,
+    pub summary: Option<TeamSummary>,
     pub snapshot: Option<TeamSnapshot>,
     pub batch: Option<TeamBatchView>,
     pub history: Vec<TeamBatchView>,

@@ -900,6 +900,7 @@ struct TeamRegisterRequest {
     id: String,
     revision: u64,
     mother: bool,
+    proxy_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -907,6 +908,7 @@ struct TeamControlRequest {
     id: String,
     revision: u64,
     resume: bool,
+    remove_after_merge: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -950,10 +952,11 @@ where
     state
         .admin_services()
         .relogin()
-        .team_register(
+        .team_configure(
             &request.id,
             request.revision,
             request.mother,
+            request.proxy_id.as_deref(),
             &auth.context().mutation_context(),
         )
         .await
@@ -971,10 +974,11 @@ where
     state
         .admin_services()
         .relogin()
-        .team_resume_or_cancel(
+        .team_decide(
             &request.id,
             request.revision,
             request.resume,
+            request.remove_after_merge.as_deref(),
             &auth.context().mutation_context(),
         )
         .await

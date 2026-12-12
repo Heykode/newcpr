@@ -67,6 +67,12 @@ use gateway_admin::{
 use serde_json::{Map, json};
 
 pub(super) type EventLog = Arc<Mutex<Vec<&'static str>>>;
+type TeamCall = (
+    gateway_admin::model::team_maintenance::TeamOperation,
+    String,
+    String,
+    Option<String>,
+);
 
 pub(super) struct FakeProviderAdmin {
     pub(super) team_script: Mutex<
@@ -74,13 +80,7 @@ pub(super) struct FakeProviderAdmin {
             Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminErrorKind>,
         >,
     >,
-    pub(super) team_calls: Mutex<
-        Vec<(
-            gateway_admin::model::team_maintenance::TeamOperation,
-            String,
-            String,
-        )>,
-    >,
+    pub(super) team_calls: Mutex<Vec<TeamCall>>,
     kind: ProviderKind,
     pub(super) capabilities: Mutex<gateway_admin::model::accounts::ProviderAccountCapabilities>,
     usage_lookback: Mutex<gateway_admin::model::provider_credentials::AccountUsageLookback>,
@@ -353,6 +353,7 @@ impl ProviderAdmin for FakeProviderAdmin {
             request.operation,
             request.login.email,
             request.workspace_id,
+            request.login.outbound_proxy.map(|p| p.endpoint()),
         ));
         let delay = *self.relogin_delay.lock().unwrap();
         tokio::time::sleep(delay).await;

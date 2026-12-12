@@ -93,7 +93,7 @@ impl DefaultReloginService {
             }
             let request = MaintenanceRequest {
                 login: self
-                    .login_request(
+                    .manual_request(
                         &route_entry,
                         &pool,
                         entry

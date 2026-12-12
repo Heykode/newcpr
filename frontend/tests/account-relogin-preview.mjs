@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { toc } from '@lobehub/icons-vue/es/toc'
 import { createServer } from 'vite'
 import { enrollmentExample } from './fixtures/enrollment-plan-preview.mjs'
 import { accounts as samples } from './fixtures/relogin-count-data.mjs'
@@ -63,12 +64,17 @@ async function main() {
   const deadlines = new Map()
   const enrollment = process.env.QA_ENROLLMENT === '1' ? enrollmentExample(library, accounts, groups, templates, reloginSettings) : null
   const server = await createServer({
+    ...(process.env.QA_DISABLE_HMR === '1' && {
+      cacheDir: '.vite-team-preview',
+      optimizeDeps: { include: toc.map(({ id }) => `@lobehub/icons-vue/es/${id}/components/Mono`) },
+    }),
     define: { 'import.meta.env.VITE_ENROLLMENT_PREVIEW': JSON.stringify(enrollment ? '1' : '') },
     root: fileURLToPath(new URL('..', import.meta.url)),
     server: {
       host: '127.0.0.1',
       port: Number(process.env.QA_PORT || 5216),
       strictPort: true,
+      hmr: process.env.QA_DISABLE_HMR === '1' ? false : undefined,
       fs: {
         allow: [
           fileURLToPath(new URL('..', import.meta.url)),

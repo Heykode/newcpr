@@ -35,6 +35,27 @@ async fn setup() -> (Harness, String, String) {
         .unwrap();
     (h, mother, child)
 }
+fn snapshot() -> TeamOutcome {
+    TeamOutcome {
+        snapshot: Some(TeamSnapshot {
+            workspace_id: "workspace-team".into(),
+            name: "Team".into(),
+            plan_type: Some("team".into()),
+            checked_at: Utc::now(),
+            members: outcome(true).member.into_iter().collect(),
+            invitations: vec![],
+            seats: vec![TeamSeat {
+                seat_type: "default".into(),
+                paid: Some(3),
+                held: Some(0),
+                available: Some(2),
+                used: Some(1),
+            }],
+            seats_error: None,
+        }),
+        ..outcome(false)
+    }
+}
 async fn command(h: &Harness, mother: &str, child: &str, action: TeamAction) -> TeamCommand {
     TeamCommand {
         id: mother.into(),
@@ -62,6 +83,7 @@ async fn team_invite_uses_two_principals_and_confirms_membership_before_success(
         Ok(outcome(false)),
         Ok(outcome(false)),
         Ok(outcome(true)),
+        Ok(snapshot()),
     ]
     .into();
     h.services
@@ -81,11 +103,13 @@ async fn team_invite_uses_two_principals_and_confirms_membership_before_success(
                 TeamOperation::Inspect,
                 TeamOperation::Invite,
                 TeamOperation::Accept,
-                TeamOperation::Inspect
+                TeamOperation::Inspect,
+                TeamOperation::Snapshot
             ]
         );
         assert_eq!(calls[0].1, "mother@example.invalid");
         assert_eq!(calls[2].1, "child@example.invalid");
+        assert_eq!(calls[4].1, "mother@example.invalid");
         assert!(calls.iter().all(|c| c.2 == "workspace-team"));
     }
     assert_eq!(
@@ -100,6 +124,11 @@ async fn team_invite_uses_two_principals_and_confirms_membership_before_success(
         TeamTaskStatus::Succeeded
     );
     assert!(h.provider.relogin_requests.lock().unwrap().is_empty());
+    let team = h.services.relogin().team_detail(&mother).await.unwrap();
+    assert!(team.snapshot_error.is_none());
+    assert_eq!(team.snapshot.unwrap().members.len(), 1);
+    assert_eq!(team.summary.unwrap().seats[0].available, Some(2));
+    assert!(team.history.is_empty());
 }
 
 #[tokio::test]
@@ -260,7 +289,10 @@ async fn team_owner_is_never_removed_and_missing_members_are_not_deleted() {
             .await
             .unwrap();
         h.cycle().await;
-        assert_eq!(h.provider.team_calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            h.provider.team_calls.lock().unwrap().len(),
+            if owner { 1 } else { 2 }
+        );
         assert_eq!(
             h.services
                 .relogin()
@@ -317,6 +349,7 @@ async fn team_departures_preserve_pool_state_without_runtime_maintenance_guards(
                     TeamOperation::Leave
                 },
                 TeamOperation::Inspect,
+                TeamOperation::Snapshot,
             ]
         };
         h.services
@@ -329,6 +362,11 @@ async fn team_departures_preserve_pool_state_without_runtime_maintenance_guards(
         h.cycle().await;
         let view = h.services.relogin().team_detail(&mother).await.unwrap();
         assert_eq!(view.batch.unwrap().status, TeamTaskStatus::Succeeded);
+        assert_eq!(
+            view.snapshot_error.is_some(),
+            action != TeamAction::MergePersonal
+        );
+        assert!(view.history.is_empty());
         assert_eq!(
             h.provider
                 .team_calls
@@ -817,7 +855,480 @@ async fn team_existing_request_is_approved_instead_of_sent_another_invitation() 
         vec![
             TeamOperation::Inspect,
             TeamOperation::Approve,
-            TeamOperation::Inspect
+            TeamOperation::Inspect,
+            TeamOperation::Snapshot
         ]
+    );
+}
+
+async fn guided_command(h: &Harness, mother: &str, child: &str) -> TeamCommand {
+    use gateway_admin::model::relogin_maintenance::MaintenanceWorkspace;
+    {
+        let mut rows = h.store.rows.lock().unwrap();
+        for (id, workspace, plan) in [
+            (mother, "workspace-team", "team"),
+            (child, "personal", "free"),
+        ] {
+            rows.get_mut(id).unwrap().maintenance.view.workspaces = vec![MaintenanceWorkspace {
+                id: workspace.into(),
+                name: plan.into(),
+                plan_type: Some(plan.into()),
+                available: true,
+            }];
+        }
+    }
+    let mut cmd = command(h, mother, child, TeamAction::WorkspaceMerge).await;
+    cmd.confirm = Some("start_workspace_merge".into());
+    cmd.targets[0].source_workspace_id = Some("personal".into());
+    cmd
+}
+
+#[tokio::test]
+async fn mother_proxy_only_applies_to_manual_mother_operations_and_is_not_inherited() {
+    for enabled in [true, false] {
+        let h = Harness::with_proxies(vec![], Some(super::enrollment_plan::proxies(enabled))).await;
+        let mother = h.import("mother@example.invalid").await;
+        let child = h.import("child@example.invalid").await;
+        let service = h.services.relogin();
+        let ctx = context("configure");
+        let rev = h.row(&mother).await.revision;
+        let result = service
+            .team_configure(&mother, rev, true, Some("maintenance-proxy"), &ctx)
+            .await;
+        assert_eq!(result.is_ok(), enabled);
+        if !enabled {
+            assert!(!h.row(&mother).await.maintenance.team.mother);
+            continue;
+        }
+        assert!(
+            service
+                .team_configure(&mother, rev, true, Some(""), &ctx)
+                .await
+                .is_err()
+        );
+        *h.provider.team_script.lock().unwrap() = [
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(true)),
+            Ok(snapshot()),
+        ]
+        .into();
+        service
+            .team_start(command(&h, &mother, &child, TeamAction::Invite).await, &ctx)
+            .await
+            .unwrap();
+        h.cycle().await;
+        {
+            let calls = h.provider.team_calls.lock().unwrap();
+            assert_eq!(calls.len(), 5);
+            for call in calls.iter() {
+                assert_eq!(
+                    call.3.as_deref(),
+                    (call.1 == "mother@example.invalid")
+                        .then_some("http://maintenance.example:8080/")
+                );
+            }
+        }
+        service
+            .team_register(&mother, h.row(&mother).await.revision, false, &ctx)
+            .await
+            .unwrap();
+        let team = service.team_detail(&mother).await.unwrap();
+        assert!(!team.mother);
+        assert!(team.proxy_id.is_none());
+        assert!(team.batch.is_some());
+    }
+}
+
+#[tokio::test]
+async fn unavailable_mother_proxy_blocks_team_and_maintenance_without_direct_fallback() {
+    use gateway_admin::model::relogin_maintenance::{
+        BatchMaintenanceCommand, MaintenanceAction, MaintenanceCommand,
+    };
+    let h = Harness::with_proxies(vec![], Some(super::enrollment_plan::proxies(false))).await;
+    let mother = h.import("mother@example.invalid").await;
+    let child = h.import("child@example.invalid").await;
+    let ctx = context("proxy-disabled");
+    let service = h.services.relogin();
+    // The referenced proxy was disabled after the mother was registered.
+    {
+        let mut rows = h.store.rows.lock().unwrap();
+        let team = &mut rows.get_mut(&mother).unwrap().maintenance.team;
+        team.mother = true;
+        team.proxy_id = Some("maintenance-proxy".into());
+    }
+    assert!(
+        service
+            .maintain(
+                MaintenanceCommand {
+                    id: mother.clone(),
+                    revision: h.row(&mother).await.revision,
+                    action: MaintenanceAction::Devices,
+                    target: None,
+                    device_id_hash: None,
+                    confirm: None,
+                },
+                &ctx,
+            )
+            .await
+            .is_err()
+    );
+    let queued = service
+        .maintain_batch(
+            BatchMaintenanceCommand {
+                revisions: BTreeMap::from([(mother.clone(), h.row(&mother).await.revision)]),
+                action: MaintenanceAction::Workspaces,
+                confirm: None,
+            },
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(queued[0].success);
+    h.cycle().await;
+    assert_eq!(h.row(&mother).await.maintenance.view.state, "failed");
+    service
+        .team_start(command(&h, &mother, &child, TeamAction::Invite).await, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Failed);
+    assert!(batch.items[0].message.contains("代理"));
+    assert!(h.provider.team_calls.lock().unwrap().is_empty());
+    assert!(h.provider.maintenance_routes.lock().unwrap().is_empty());
+    assert!(h.provider.relogin_proxies.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn workspace_merge_requires_member_action_and_separate_batch_bound_removal() {
+    let (h, mother, child) = setup().await;
+    let cmd = guided_command(&h, &mother, &child).await;
+    let service = h.services.relogin();
+    let ctx = context("guided");
+    *h.provider.team_script.lock().unwrap() =
+        [Ok(outcome(false)), Ok(outcome(false)), Ok(snapshot())].into();
+    service.team_start(cmd, &ctx).await.unwrap();
+    h.cycle().await;
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Waiting);
+    assert_eq!(batch.items[0].step, TeamStep::Verify);
+    assert_eq!(
+        batch.items[0].source_workspace_id.as_deref(),
+        Some("personal")
+    );
+    let revision = h.row(&mother).await.revision;
+    assert!(
+        service
+            .team_register(&mother, revision, false, &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .team_decide(&mother, revision, true, Some(&batch.id), &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .team_start(command(&h, &mother, &child, TeamAction::Leave).await, &ctx)
+            .await
+            .is_err()
+    );
+    *h.provider.team_script.lock().unwrap() =
+        [Ok(outcome(true)), Ok(outcome(false)), Ok(snapshot())].into();
+    service
+        .team_resume_or_cancel(&mother, revision, true, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    let verified = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(verified.status, TeamTaskStatus::Waiting);
+    assert_eq!(verified.items[0].step, TeamStep::AwaitRemoval);
+    let revision = h.row(&mother).await.revision;
+    assert!(
+        service
+            .team_resume_or_cancel(&mother, revision, true, &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        service
+            .team_decide(&mother, revision, true, Some("wrong-task"), &ctx)
+            .await
+            .is_err()
+    );
+    *h.provider.team_script.lock().unwrap() =
+        [Ok(outcome(true)), Err(ProviderAdminErrorKind::Unavailable)].into();
+    service
+        .team_decide(&mother, revision, true, Some(&batch.id), &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    assert_eq!(
+        service
+            .team_detail(&mother)
+            .await
+            .unwrap()
+            .batch
+            .unwrap()
+            .status,
+        TeamTaskStatus::Uncertain
+    );
+    *h.provider.team_script.lock().unwrap() = [Ok(outcome(false)), Ok(snapshot())].into();
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    assert_eq!(
+        service
+            .team_detail(&mother)
+            .await
+            .unwrap()
+            .batch
+            .unwrap()
+            .status,
+        TeamTaskStatus::Succeeded
+    );
+    assert_eq!(
+        h.provider
+            .team_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.0)
+            .collect::<Vec<_>>(),
+        vec![
+            TeamOperation::Inspect,
+            TeamOperation::Invite,
+            TeamOperation::Snapshot,
+            TeamOperation::Inspect,
+            TeamOperation::VerifyMergePersonal,
+            TeamOperation::Snapshot,
+            TeamOperation::Inspect,
+            TeamOperation::Remove,
+            TeamOperation::Inspect,
+            TeamOperation::Snapshot
+        ]
+    );
+    assert!(h.accounts.import_settings().is_empty());
+}
+
+#[tokio::test]
+async fn workspace_merge_requires_new_confirmation_after_pre_removal_check_fails() {
+    let (h, mother, child) = setup().await;
+    let ctx = context("remove-check");
+    let service = h.services.relogin();
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(true)),
+        Ok(outcome(true)),
+        Ok(outcome(false)),
+        Ok(snapshot()),
+        Err(ProviderAdminErrorKind::Unavailable),
+    ]
+    .into();
+    service
+        .team_start(guided_command(&h, &mother, &child).await, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    let id = service
+        .team_detail(&mother)
+        .await
+        .unwrap()
+        .batch
+        .unwrap()
+        .id;
+    service
+        .team_decide(
+            &mother,
+            h.row(&mother).await.revision,
+            true,
+            Some(&id),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    h.cycle().await;
+    let revision = h.row(&mother).await.revision;
+    assert!(
+        service
+            .team_resume_or_cancel(&mother, revision, true, &ctx)
+            .await
+            .is_err(),
+        "ordinary resume must not authorize a later removal"
+    );
+    service
+        .team_resume_or_cancel(&mother, revision, false, &ctx)
+        .await
+        .unwrap();
+    assert!(
+        h.provider
+            .team_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| call.0 != TeamOperation::Remove)
+    );
+}
+
+#[tokio::test]
+async fn workspace_merge_distinguishes_existing_join_request_from_invitation() {
+    let (h, mother, child) = setup().await;
+    let ctx = context("pending-join");
+    let service = h.services.relogin();
+    let mut request = outcome(false);
+    request.requested = true;
+    h.provider
+        .team_script
+        .lock()
+        .unwrap()
+        .push_back(Ok(request));
+    service
+        .team_start(guided_command(&h, &mother, &child).await, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert!(batch.items[0].message.contains("批准"));
+    assert!(!batch.items[0].message.contains("接受邀请"));
+    assert_eq!(h.provider.team_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn workspace_merge_preserves_a_saved_confirmation_after_worker_restart() {
+    let (h, mother, child) = setup().await;
+    let ctx = context("restart");
+    let service = h.services.relogin();
+    *h.provider.team_script.lock().unwrap() =
+        [Ok(outcome(false)), Ok(outcome(false)), Ok(snapshot())].into();
+    service
+        .team_start(guided_command(&h, &mother, &child).await, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+
+    for step in [TeamStep::Verify, TeamStep::AwaitRemoval] {
+        // The item was committed, but the worker stopped before updating the batch.
+        {
+            let mut rows = h.store.rows.lock().unwrap();
+            let batch = rows
+                .get_mut(&mother)
+                .unwrap()
+                .maintenance
+                .team
+                .batch
+                .as_mut()
+                .unwrap();
+            batch.status = TeamTaskStatus::Running;
+            batch.items[0].step = step;
+        }
+        h.cycle().await;
+        let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        assert_eq!(batch.status, TeamTaskStatus::Waiting);
+        assert_eq!(batch.items[0].step, step);
+        assert_eq!(h.provider.team_calls.lock().unwrap().len(), 3);
+    }
+
+    let revision = h.row(&mother).await.revision;
+    assert!(
+        service
+            .team_resume_or_cancel(&mother, revision, true, &ctx)
+            .await
+            .is_err()
+    );
+    service
+        .team_resume_or_cancel(&mother, revision, false, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .team_detail(&mother)
+            .await
+            .unwrap()
+            .batch
+            .unwrap()
+            .status,
+        TeamTaskStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn guided_merge_rejects_wrong_source_target_and_never_removes_on_failed_verification() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let ctx = context("merge-guard");
+    for field in ["source", "target", "confirm", "enroll"] {
+        let mut cmd = guided_command(&h, &mother, &child).await;
+        match field {
+            "source" => cmd.targets[0].source_workspace_id = Some("wrong".into()),
+            "target" => cmd.workspace_id = "wrong".into(),
+            "confirm" => cmd.confirm = Some("maintain_team".into()),
+            _ => {
+                cmd.enrollment = Some(
+                    ReloginEnrollment::new(
+                        template_config().settings().unwrap(),
+                        None,
+                        ctx.clone(),
+                    )
+                    .unwrap(),
+                )
+            }
+        }
+        assert!(service.team_start(cmd, &ctx).await.is_err());
+    }
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(true)),
+        Ok(outcome(true)),
+        Err(ProviderAdminErrorKind::Unavailable),
+        Ok(snapshot()),
+    ]
+    .into();
+    service
+        .team_start(guided_command(&h, &mother, &child).await, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    assert_eq!(
+        service
+            .team_detail(&mother)
+            .await
+            .unwrap()
+            .batch
+            .unwrap()
+            .status,
+        TeamTaskStatus::Failed
+    );
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, false, &ctx)
+        .await
+        .unwrap();
+    assert!(
+        service
+            .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        !h.provider
+            .team_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.0 == TeamOperation::Remove)
     );
 }

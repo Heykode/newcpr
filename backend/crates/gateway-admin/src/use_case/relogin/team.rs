@@ -38,12 +38,56 @@ pub(super) fn interrupt(entry: &mut ReloginEntry, message: &str) {
     }
 }
 
+pub(super) fn recover_interrupted(entry: &mut ReloginEntry) {
+    let Some(batch) = &mut entry.maintenance.team.batch else {
+        return;
+    };
+    if batch.items.iter().any(|item| item.status.active()) {
+        interrupt(entry, "上次团队任务中断，先核实再继续");
+    } else {
+        // The last item may have been saved before the worker settled the batch.
+        // Keep its outcome, including a pending user decision.
+        batch.status = settled_status(batch);
+    }
+}
+
+fn settled_status(batch: &TeamBatch) -> TeamTaskStatus {
+    if batch
+        .items
+        .iter()
+        .any(|i| i.status == TeamTaskStatus::Uncertain)
+    {
+        TeamTaskStatus::Uncertain
+    } else if batch
+        .items
+        .iter()
+        .any(|i| i.status == TeamTaskStatus::Waiting)
+    {
+        TeamTaskStatus::Waiting
+    } else if batch
+        .items
+        .iter()
+        .any(|i| i.status != TeamTaskStatus::Succeeded)
+    {
+        TeamTaskStatus::Failed
+    } else {
+        TeamTaskStatus::Succeeded
+    }
+}
+
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+fn needs_followup(batch: &TeamBatch) -> bool {
+    matches!(
+        batch.status,
+        TeamTaskStatus::Uncertain | TeamTaskStatus::Waiting
+    ) || (batch.action == TeamAction::WorkspaceMerge && batch.status == TeamTaskStatus::Failed)
 }
 
 impl DefaultReloginService {
@@ -62,21 +106,42 @@ impl DefaultReloginService {
         id: &str,
         revision: u64,
         mother: bool,
+        proxy_id: Option<&str>,
         context: &MutationContext,
     ) -> Result<(), AdminError> {
         let gate = self.gate.lock().await;
-        let mut entry = self
-            .entries()
-            .await?
-            .into_iter()
+        let entries = self.entries().await?;
+        let mut entry = entries
+            .iter()
             .find(|e| e.id == id)
+            .cloned()
             .ok_or_else(|| AdminError::not_found("资料不存在"))?;
         if entry.revision != revision
             || entry.maintenance.busy()
             || entry.status.active()
             || gate.active.contains_key(&entry.email)
+            || reserved_by_other_team(&entries, id, &entry.email)
         {
             return Err(AdminError::conflict("资料已变化或存在活动任务，请刷新"));
+        }
+        if !mother {
+            if entry
+                .maintenance
+                .team
+                .batch
+                .as_ref()
+                .is_some_and(needs_followup)
+            {
+                return Err(AdminError::conflict("请先处理待核实或等待确认的团队任务"));
+            }
+            entry.maintenance.team.proxy_id = None;
+        } else if let Some(id) = proxy_id {
+            entry.maintenance.team.proxy_id = if id.is_empty() {
+                None
+            } else {
+                self.mother_proxy(id).await?;
+                Some(id.to_owned())
+            };
         }
         self.store()?
             .record_maintenance(id, None, context)
@@ -101,13 +166,20 @@ impl DefaultReloginService {
         {
             return Err(AdminError::invalid("请选择 1–500 个目标"));
         }
+        let guided = command.action == TeamAction::WorkspaceMerge;
         if command.action != TeamAction::Refresh
-            && command.confirm.as_deref() != Some("maintain_team")
+            && command.confirm.as_deref()
+                != Some(if guided {
+                    "start_workspace_merge"
+                } else {
+                    "maintain_team"
+                })
         {
             return Err(AdminError::invalid("请确认所选团队和账号的操作"));
         }
         if (command.action == TeamAction::Refresh && !command.targets.is_empty())
-            || (command.action == TeamAction::MergePersonal && command.targets.len() != 1)
+            || ((guided || command.action == TeamAction::MergePersonal)
+                && command.targets.len() != 1)
         {
             return Err(AdminError::invalid(
                 "刷新不选择子号；个人空间合并一次只确认一个账号",
@@ -150,9 +222,22 @@ impl DefaultReloginService {
             .team
             .batch
             .as_ref()
-            .is_some_and(|b| b.status == TeamTaskStatus::Uncertain)
+            .is_some_and(needs_followup)
         {
-            return Err(AdminError::conflict("上次团队操作待核实，请先继续核实"));
+            return Err(AdminError::conflict("请先在任务记录处理上一批团队操作"));
+        }
+        let directory = &mother.maintenance.view.workspaces;
+        if (guided || !directory.is_empty())
+            && !directory.iter().any(|w| {
+                w.id == command.workspace_id
+                    && w.available
+                    && matches!(
+                        w.plan_type.as_deref(),
+                        Some("business" | "team" | "enterprise" | "edu")
+                    )
+            })
+        {
+            return Err(AdminError::conflict("目标工作区已变化，请重新选择"));
         }
         mother.validate_totp()?;
         if reserved_by_other_team(&entries, &mother.id, &mother.email) {
@@ -167,6 +252,7 @@ impl DefaultReloginService {
                     .find(|e| &e.id == id)
                     .ok_or_else(|| AdminError::not_found("子号资料不存在"))?;
                 if Some(child.revision) != target.revision
+                    || (command.action != TeamAction::Kick && child.maintenance.team.mother)
                     || has_enrollment_work(child)
                     || child.maintenance.blocks_login()
                     || child.status.active()
@@ -174,6 +260,18 @@ impl DefaultReloginService {
                     || gate.active.contains_key(&child.email)
                 {
                     return Err(AdminError::conflict("子号资料已变化或有未完成任务"));
+                }
+                if guided
+                    && !child.maintenance.view.workspaces.iter().any(|w| {
+                        Some(&w.id) == target.source_workspace_id.as_ref()
+                            && w.available
+                            && matches!(
+                                w.plan_type.as_deref(),
+                                Some("free" | "go" | "plus" | "pro")
+                            )
+                    })
+                {
+                    return Err(AdminError::conflict("个人空间来源已变化，请重新选择"));
                 }
                 child.validate_totp()?;
                 (child.email.clone(), Some(child.revision))
@@ -209,7 +307,7 @@ impl DefaultReloginService {
             if reserved_by_other_team(&entries, &mother.id, &email) {
                 return Err(AdminError::conflict("所选账号已在另一团队任务中"));
             }
-            if command.action == TeamAction::MergePersonal
+            if (guided || command.action == TeamAction::MergePersonal)
                 && target
                     .source_workspace_id
                     .as_deref()
@@ -275,6 +373,7 @@ impl DefaultReloginService {
         id: &str,
         revision: u64,
         resume: bool,
+        remove_after_merge: Option<&str>,
         context: &MutationContext,
     ) -> Result<(), AdminError> {
         let gate = self.gate.lock().await;
@@ -284,8 +383,59 @@ impl DefaultReloginService {
             .find(|e| e.id == id)
             .cloned()
             .ok_or_else(|| AdminError::not_found("母号不存在"))?;
-        if mother.revision != revision {
+        if mother.revision != revision || !mother.maintenance.team.mother {
             return Err(AdminError::conflict("资料已变化，请刷新"));
+        }
+        let previous = mother
+            .maintenance
+            .team
+            .batch
+            .as_ref()
+            .ok_or_else(|| AdminError::conflict("没有可操作的团队任务"))?;
+        let guided = previous.action == TeamAction::WorkspaceMerge;
+        let removing = guided
+            && previous.items.first().is_some_and(|item| {
+                matches!(
+                    (item.step, previous.status),
+                    (TeamStep::AwaitRemoval, TeamTaskStatus::Waiting)
+                        | (
+                            TeamStep::InspectRemoval,
+                            TeamTaskStatus::Failed | TeamTaskStatus::Uncertain
+                        )
+                )
+            });
+        if remove_after_merge.is_some() && (!resume || !removing)
+            || resume && removing && remove_after_merge != Some(previous.id.as_str())
+        {
+            return Err(AdminError::conflict("请单独确认本次合并任务的移出操作"));
+        }
+        if resume
+            && (previous.status == TeamTaskStatus::Succeeded
+                || (guided && previous.status == TeamTaskStatus::Cancelled)
+                || self.store()?.settings().await.map_err(store_error)?.paused)
+        {
+            return Err(AdminError::conflict("任务已结束或维护队列已暂停"));
+        }
+        let was_active = previous.status.active();
+        if !resume
+            && !was_active
+            && (mother.maintenance.busy()
+                || mother.status.active()
+                || gate.active.contains_key(&mother.email))
+        {
+            return Err(AdminError::conflict("账号正在维护，请稍后再试"));
+        }
+        if !resume
+            && !was_active
+            && !removing
+            && previous.status != TeamTaskStatus::Waiting
+            && !previous
+                .items
+                .iter()
+                .any(|i| i.step == TeamStep::ApplyQuality && i.status != TeamTaskStatus::Succeeded)
+            && !(guided && previous.status == TeamTaskStatus::Failed)
+        {
+            return Err(AdminError::conflict("当前团队任务不可停止"));
         }
         if resume {
             if gate.active.contains_key(&mother.email)
@@ -327,6 +477,15 @@ impl DefaultReloginService {
                 }
                 // All resumed operations first reconcile the real membership.
                 item.step = match item.step {
+                    TeamStep::AwaitRemoval if removing => TeamStep::InspectRemoval,
+                    TeamStep::InspectRemoval if guided => TeamStep::InspectRemoval,
+                    TeamStep::Remove if guided && item.status != TeamTaskStatus::Uncertain => {
+                        TeamStep::InspectRemoval
+                    }
+                    TeamStep::Verify | TeamStep::VerifyMergePersonal if guided => TeamStep::Verify,
+                    TeamStep::Invite if guided && item.status == TeamTaskStatus::Uncertain => {
+                        TeamStep::Verify
+                    }
                     TeamStep::ApplyQuality
                     | TeamStep::VerifyAbsent
                     | TeamStep::VerifyMergePersonal => item.step,
@@ -345,7 +504,16 @@ impl DefaultReloginService {
         } else {
             if let Some(batch) = &mut mother.maintenance.team.batch {
                 for item in &mut batch.items {
-                    if item.step == TeamStep::ApplyQuality
+                    if removing
+                        || (guided
+                            && matches!(
+                                item.status,
+                                TeamTaskStatus::Waiting | TeamTaskStatus::Failed
+                            ))
+                    {
+                        item.status = TeamTaskStatus::Cancelled;
+                        item.message = "已停止后续步骤，不撤销已完成的操作".into();
+                    } else if item.step == TeamStep::ApplyQuality
                         && item.status != TeamTaskStatus::Succeeded
                     {
                         item.status = TeamTaskStatus::Cancelled;
@@ -354,7 +522,7 @@ impl DefaultReloginService {
                 }
             }
             interrupt(&mut mother, "操作已停止，当前步骤需核实");
-            if let Some(active) = gate.active.get(&mother.email) {
+            if was_active && let Some(active) = gate.active.get(&mother.email) {
                 active.cancellation.cancel();
             }
         }
@@ -387,10 +555,15 @@ impl DefaultReloginService {
             .unwrap()
             .workspace_id
             .clone();
-        let request = match self.login_request(entry, pool, Some(workspace)).await {
+        let request = match self.manual_request(entry, pool, Some(workspace)).await {
             Ok(request) => request,
             Err(error) => {
-                interrupt(entry, error.message());
+                let batch = entry.maintenance.team.batch.as_mut().unwrap();
+                batch.status = TeamTaskStatus::Failed;
+                for item in batch.items.iter_mut().filter(|item| item.status.active()) {
+                    item.status = TeamTaskStatus::Failed;
+                    item.message = error.message().to_owned();
+                }
                 self.save(entry).await?;
                 return Ok(None);
             }
@@ -425,27 +598,52 @@ impl DefaultReloginService {
         cancellation: &CancellationToken,
         shutdown: &CancellationToken,
     ) -> Result<(), AdminError> {
+        let mut refresh = false;
         loop {
             let Some(batch) = mother.maintenance.team.batch.clone() else {
                 return Ok(());
             };
             let Some(index) = batch.items.iter().position(|i| i.status.active()) else {
                 let batch = mother.maintenance.team.batch.as_mut().unwrap();
-                batch.status = if batch
-                    .items
-                    .iter()
-                    .any(|i| i.status == TeamTaskStatus::Uncertain)
-                {
-                    TeamTaskStatus::Uncertain
-                } else if batch
-                    .items
-                    .iter()
-                    .any(|i| i.status != TeamTaskStatus::Succeeded)
-                {
-                    TeamTaskStatus::Failed
-                } else {
-                    TeamTaskStatus::Succeeded
-                };
+                batch.status = settled_status(batch);
+                if refresh {
+                    let workspace_id = batch.workspace_id.clone();
+                    mother.maintenance.team.snapshot_error =
+                        Some("成员与席位未更新，请手动刷新".into());
+                    // Commit the operation before the optional read. Another action
+                    // must never be able to replay an already finished mutation.
+                    self.save(mother).await?;
+                    if self.store()?.settings().await.map_err(store_error)?.paused {
+                        return Ok(());
+                    }
+                    let read = self.provider.maintain_team(TeamRequest {
+                        login: request,
+                        operation: TeamOperation::Snapshot,
+                        workspace_id: workspace_id.clone(),
+                        email: None,
+                        member_id: None,
+                        seat_type: "default".into(),
+                        source_workspace_id: None,
+                    });
+                    let result = tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => return Ok(()),
+                        () = shutdown.cancelled() => return Ok(()),
+                        result = tokio::time::timeout(std::time::Duration::from_secs(60), read) => result,
+                    };
+                    if let Ok(Ok(outcome)) = result
+                        && let Some(snapshot) =
+                            outcome.snapshot.filter(|s| s.workspace_id == workspace_id)
+                    {
+                        mother.maintenance.team.snapshot = Some(snapshot);
+                        mother.maintenance.team.snapshot_error = None;
+                        if let Some(session) = outcome.session {
+                            mother.maintenance.session = Some(session);
+                        }
+                    } else {
+                        return Ok(());
+                    }
+                }
                 return self.save(mother).await;
             };
             if cancellation.is_cancelled()
@@ -467,6 +665,18 @@ impl DefaultReloginService {
                 return Ok(());
             }
             let item = batch.items[index].clone();
+            if matches!(
+                item.step,
+                TeamStep::Invite
+                    | TeamStep::Accept
+                    | TeamStep::Approve
+                    | TeamStep::RequestJoin
+                    | TeamStep::Remove
+                    | TeamStep::Verify
+                    | TeamStep::VerifyAbsent
+            ) {
+                mother.maintenance.team.snapshot_error = Some("成员可能已变动，等待刷新".into());
+            }
             {
                 let current = &mut mother.maintenance.team.batch.as_mut().unwrap().items[index];
                 current.status = TeamTaskStatus::Running;
@@ -497,24 +707,41 @@ impl DefaultReloginService {
             let target = &mut mother.maintenance.team.batch.as_mut().unwrap().items[index];
             match outcome {
                 Ok(update) => {
+                    refresh |= matches!(item.step, TeamStep::Verify | TeamStep::VerifyAbsent)
+                        || (matches!(batch.action, TeamAction::Kick | TeamAction::Leave)
+                            && item.step == TeamStep::Inspect
+                            && update.step == TeamStep::Done)
+                        || (batch.action == TeamAction::WorkspaceMerge
+                            && item.step == TeamStep::Invite);
                     target.step = update.step;
                     target.member_id = update.member_id.or_else(|| target.member_id.clone());
                     target.revision = update.revision.or(target.revision);
                     target.pool_account_id = update
                         .pool_account_id
                         .or_else(|| target.pool_account_id.clone());
-                    target.status = if update.step == TeamStep::Done {
-                        TeamTaskStatus::Succeeded
-                    } else {
-                        TeamTaskStatus::Queued
-                    };
-                    target.message = if update.step == TeamStep::Done {
-                        "已完成".into()
-                    } else {
-                        format!("等待{}", step_label(update.step))
+                    (target.status, target.message) = match update.step {
+                        TeamStep::Done => (TeamTaskStatus::Succeeded, "已完成".into()),
+                        TeamStep::Verify if batch.action == TeamAction::WorkspaceMerge => (
+                            TeamTaskStatus::Waiting,
+                            update
+                                .waiting_message
+                                .unwrap_or(
+                                    "请成员本人接受邀请，在目标团队完成个人空间迁移后点击核实",
+                                )
+                                .into(),
+                        ),
+                        TeamStep::AwaitRemoval => (
+                            TeamTaskStatus::Waiting,
+                            "已核实工作区变化，请确认迁移内容后决定是否移出".into(),
+                        ),
+                        _ => (
+                            TeamTaskStatus::Queued,
+                            format!("等待{}", step_label(update.step)),
+                        ),
                     };
                     if let Some(snapshot) = update.snapshot {
                         mother.maintenance.team.snapshot = Some(snapshot);
+                        mother.maintenance.team.snapshot_error = None;
                     }
                     if let Some(session) = update.session {
                         request.web_session = Some(session.clone());
@@ -522,6 +749,12 @@ impl DefaultReloginService {
                     }
                 }
                 Err(error) => {
+                    if batch.action == TeamAction::Refresh
+                        || mother.maintenance.team.snapshot_error.is_some()
+                    {
+                        mother.maintenance.team.snapshot_error =
+                            Some("成员与席位可能已过期，请重新刷新".into());
+                    }
                     target.status = if has_effect(item.step) {
                         TeamTaskStatus::Uncertain
                     } else {
@@ -603,7 +836,10 @@ impl DefaultReloginService {
         };
         let operation = match item.step {
             TeamStep::Inspect if batch.action == TeamAction::Refresh => TeamOperation::Snapshot,
-            TeamStep::Inspect | TeamStep::Verify | TeamStep::VerifyAbsent => TeamOperation::Inspect,
+            TeamStep::Inspect
+            | TeamStep::Verify
+            | TeamStep::VerifyAbsent
+            | TeamStep::InspectRemoval => TeamOperation::Inspect,
             TeamStep::Invite => TeamOperation::Invite,
             TeamStep::RequestJoin => TeamOperation::RequestJoin,
             TeamStep::Approve => TeamOperation::Approve,
@@ -627,6 +863,14 @@ impl DefaultReloginService {
             })
             .await
             .map_err(|e| map_provider_error(e, "team maintenance"))?;
+        if operation == TeamOperation::Snapshot
+            && outcome
+                .snapshot
+                .as_ref()
+                .is_none_or(|s| s.workspace_id != batch.workspace_id)
+        {
+            return Err(AdminError::conflict("成员快照缺失或目标不符"));
+        }
         let member = outcome.member.as_ref();
         if let Some(member) = member {
             if !member.email.eq_ignore_ascii_case(&item.email)
@@ -635,9 +879,11 @@ impl DefaultReloginService {
             {
                 return Err(AdminError::conflict("成员身份与所选目标不符"));
             }
-            if matches!(batch.action, TeamAction::Kick | TeamAction::Leave)
-                && (member.email.eq_ignore_ascii_case(&mother.email)
-                    || !matches!(member.role.as_str(), "standard-user" | "member" | "user"))
+            if matches!(
+                batch.action,
+                TeamAction::Kick | TeamAction::Leave | TeamAction::WorkspaceMerge
+            ) && (member.email.eq_ignore_ascii_case(&mother.email)
+                || !matches!(member.role.as_str(), "standard-user" | "member" | "user"))
             {
                 return Err(AdminError::conflict("目标可能为所有者或管理员，不执行移出"));
             }
@@ -645,6 +891,12 @@ impl DefaultReloginService {
         let next = match item.step {
             TeamStep::Inspect if batch.action == TeamAction::Refresh => TeamStep::Done,
             TeamStep::Inspect => match batch.action {
+                TeamAction::WorkspaceMerge
+                    if member.is_some() || outcome.invited || outcome.requested =>
+                {
+                    TeamStep::Verify
+                }
+                TeamAction::WorkspaceMerge => TeamStep::Invite,
                 TeamAction::Kick | TeamAction::Leave => {
                     if member.is_some() {
                         TeamStep::Remove
@@ -671,6 +923,7 @@ impl DefaultReloginService {
                 TeamAction::RequestJoin => TeamStep::RequestJoin,
                 _ => TeamStep::Invite,
             },
+            TeamStep::Invite if batch.action == TeamAction::WorkspaceMerge => TeamStep::Verify,
             TeamStep::Invite => {
                 if outcome.requested {
                     TeamStep::Approve
@@ -682,13 +935,27 @@ impl DefaultReloginService {
             TeamStep::Approve | TeamStep::Accept => TeamStep::Verify,
             TeamStep::Verify => {
                 if member.is_some_and(|m| m.active) {
-                    if batch.enrollment.is_some() {
+                    if batch.action == TeamAction::WorkspaceMerge {
+                        TeamStep::VerifyMergePersonal
+                    } else if batch.enrollment.is_some() {
                         TeamStep::Authorize
                     } else {
                         TeamStep::Done
                     }
                 } else {
                     return Err(AdminError::conflict("尚未确认成员已加入，请稍后核实再继续"));
+                }
+            }
+            TeamStep::VerifyMergePersonal if batch.action == TeamAction::WorkspaceMerge => {
+                TeamStep::AwaitRemoval
+            }
+            TeamStep::InspectRemoval if batch.action == TeamAction::WorkspaceMerge => {
+                if member.is_none() {
+                    TeamStep::Done
+                } else if item.member_id.is_some() && member.is_some_and(|m| m.active) {
+                    TeamStep::Remove
+                } else {
+                    return Err(AdminError::conflict("成员状态已变化，未移出"));
                 }
             }
             TeamStep::Remove => TeamStep::VerifyAbsent,
@@ -705,6 +972,15 @@ impl DefaultReloginService {
             _ => TeamStep::Done,
         };
         let mut update = StepUpdate::new(next);
+        if batch.action == TeamAction::WorkspaceMerge && next == TeamStep::Verify {
+            update.waiting_message = if member.is_some() {
+                Some("已在团队成员列表中，请成员本人完成个人空间迁移后点击核实")
+            } else if outcome.requested {
+                Some("已有入队申请，请先在目标团队批准，再由成员本人迁移个人空间后点击核实")
+            } else {
+                None
+            };
+        }
         update.member_id = member.map(|m| m.id.clone());
         update.snapshot = outcome.snapshot;
         if use_child {
@@ -722,6 +998,7 @@ impl DefaultReloginService {
 
 struct StepUpdate {
     step: TeamStep,
+    waiting_message: Option<&'static str>,
     member_id: Option<String>,
     revision: Option<u64>,
     pool_account_id: Option<String>,
@@ -732,6 +1009,7 @@ impl StepUpdate {
     fn new(step: TeamStep) -> Self {
         Self {
             step,
+            waiting_message: None,
             member_id: None,
             revision: None,
             pool_account_id: None,
@@ -765,6 +1043,8 @@ fn step_label(step: TeamStep) -> &'static str {
         TeamStep::VerifyAbsent => "核实移出",
         TeamStep::MergePersonal => "合并个人空间",
         TeamStep::VerifyMergePersonal => "核实个人空间合并",
+        TeamStep::AwaitRemoval => "确认是否移出",
+        TeamStep::InspectRemoval => "核对移出成员",
         TeamStep::Authorize => "原生授权",
         TeamStep::Push => "按模板入池",
         TeamStep::ApplyQuality => "应用质量模板",
@@ -983,7 +1263,7 @@ fn has_enrollment_work(entry: &ReloginEntry) -> bool {
 fn reserved_by_other_team(entries: &[ReloginEntry], owner_id: &str, email: &str) -> bool {
     entries.iter().filter(|e| e.id != owner_id).any(|entry| {
         entry.maintenance.team.batch.as_ref().is_some_and(|batch| {
-            (batch.status.active() || batch.status == TeamTaskStatus::Uncertain)
+            (batch.status.active() || needs_followup(batch))
                 && (entry.email == email
                     || batch.items.iter().any(|item| {
                         item.email == email && item.status != TeamTaskStatus::Succeeded

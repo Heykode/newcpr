@@ -137,7 +137,7 @@ impl DefaultReloginService {
                     b.status == crate::model::team_maintenance::TeamTaskStatus::Running
                 }) && !gate.active.contains_key(&entry.email)
                 {
-                    team::interrupt(entry, "上次团队任务中断，先核实再继续");
+                    team::recover_interrupted(entry);
                     self.save(entry).await?;
                 }
                 if entry.maintenance.view.state == "running"
@@ -447,7 +447,12 @@ impl DefaultReloginService {
                     }
                     route_entry.target = Some(route.clone());
                 }
-                let request = match self.login_request(&route_entry, &pool, workspace_id).await {
+                let login = if entry.maintenance.queued_login.is_some() && !entry.automatic_job {
+                    self.manual_request(&route_entry, &pool, workspace_id).await
+                } else {
+                    self.login_request(&route_entry, &pool, workspace_id).await
+                };
+                let request = match login {
                     Ok(request) => request,
                     Err(error) => {
                         entry.status = ReloginStatus::Failed;

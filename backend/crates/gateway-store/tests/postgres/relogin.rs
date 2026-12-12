@@ -1581,6 +1581,8 @@ async fn team_task_survives_reopen_with_private_context_fences() {
     let mut row = entry("team-mother", "mother@example.invalid");
     row.maintenance.team = TeamState {
         mother: true,
+        proxy_id: Some("team-proxy".into()),
+        snapshot_error: None,
         snapshot: None,
         history: vec![],
         batch: Some(TeamBatch {
@@ -1612,6 +1614,10 @@ async fn team_task_survives_reopen_with_private_context_fences() {
     store.save(&row, None).await.unwrap();
     let reopened = PgReloginStore::new(database.pool.clone());
     let mut loaded = reopened.entries().await.unwrap().remove(0);
+    assert_eq!(
+        loaded.maintenance.team.proxy_id.as_deref(),
+        Some("team-proxy")
+    );
     assert_eq!(
         loaded.maintenance.team.batch.as_ref().unwrap().items[0].step,
         TeamStep::VerifyAbsent

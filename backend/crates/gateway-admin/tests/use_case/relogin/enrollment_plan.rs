@@ -225,7 +225,7 @@ async fn due_plan_respects_pause_and_account_appearing_before_execution() {
     assert!(h.accounts.import_settings().is_empty());
 }
 
-fn proxies(enabled: bool) -> Arc<super::super::proxies::TestProxies> {
+pub(super) fn proxies(enabled: bool) -> Arc<super::super::proxies::TestProxies> {
     Arc::new(super::super::proxies::TestProxies {
         events: Some(events()),
         records: Some(vec![gateway_admin::model::proxies::ProxyRecord {
