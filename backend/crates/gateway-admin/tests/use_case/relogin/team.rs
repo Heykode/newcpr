@@ -861,6 +861,109 @@ async fn team_existing_request_is_approved_instead_of_sent_another_invitation() 
     );
 }
 
+#[tokio::test]
+async fn team_approval_recovery_requires_the_requested_seat_before_enrollment() {
+    for (actual, allowed) in [("default", false), ("", false), ("prolite", true)] {
+        let (h, mother, child) = setup().await;
+        let service = h.services.relogin();
+        let ctx = context("team-seat");
+        let mut verified = credential();
+        verified.email = "child@example.invalid".into();
+        *h.provider.relogin_result.lock().unwrap() = Some(verified);
+        let mut pending = outcome(false);
+        pending.requested = true;
+        let mut joined = outcome(true);
+        joined.member.as_mut().unwrap().seat_type = actual.into();
+        *h.provider.team_script.lock().unwrap() = [
+            Ok(pending),
+            Err(ProviderAdminErrorKind::Unavailable),
+            Ok(joined),
+        ]
+        .into();
+        let mut cmd = command(&h, &mother, &child, TeamAction::RequestJoin).await;
+        cmd.seat_type = "prolite".into();
+        cmd.enrollment = Some(
+            ReloginEnrollment::new(template_config().settings().unwrap(), None, ctx.clone())
+                .unwrap(),
+        );
+        service.team_start(cmd, &ctx).await.unwrap();
+        h.cycle().await;
+        let before = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        assert_eq!(before.status, TeamTaskStatus::Uncertain);
+        assert_eq!(before.items[0].step, TeamStep::Approve);
+        service
+            .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+            .await
+            .unwrap();
+        h.cycle().await;
+        let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        assert_eq!(h.accounts.import_settings().len(), usize::from(allowed));
+        assert_eq!(
+            h.provider.relogin_requests.lock().unwrap().len(),
+            usize::from(allowed)
+        );
+        assert_eq!(batch.status == TeamTaskStatus::Succeeded, allowed);
+        if !allowed {
+            assert_eq!(batch.status, TeamTaskStatus::Failed);
+            assert!(batch.items[0].message.contains("席位"));
+        }
+        assert_eq!(
+            h.provider
+                .team_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|c| c.0)
+                .collect::<Vec<_>>(),
+            vec![
+                TeamOperation::Inspect,
+                TeamOperation::Approve,
+                TeamOperation::Inspect
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn team_invite_rechecks_seat_after_acceptance_and_on_resume() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let ctx = context("team-seat");
+    let mut premium = outcome(true);
+    premium.member.as_mut().unwrap().seat_type = "prolite".into();
+    let mut inactive = outcome(true);
+    inactive.member.as_mut().unwrap().active = false;
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(false)),
+        Ok(outcome(false)),
+        Ok(outcome(false)),
+        Ok(premium),
+        Ok(inactive),
+        Ok(outcome(true)),
+    ]
+    .into();
+    service
+        .team_start(command(&h, &mother, &child, TeamAction::Invite).await, &ctx)
+        .await
+        .unwrap();
+    for reason in ["席位", "停用"] {
+        h.cycle().await;
+        let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        assert_eq!(batch.status, TeamTaskStatus::Failed);
+        assert!(batch.items[0].message.contains(reason));
+        service
+            .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+            .await
+            .unwrap();
+    }
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Succeeded);
+    let calls = h.provider.team_calls.lock().unwrap();
+    assert_eq!(calls.len(), 6);
+    assert!(calls[3..].iter().all(|c| c.0 == TeamOperation::Inspect));
+}
+
 async fn guided_command(h: &Harness, mother: &str, child: &str) -> TeamCommand {
     use gateway_admin::model::relogin_maintenance::MaintenanceWorkspace;
     {

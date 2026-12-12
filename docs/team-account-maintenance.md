@@ -16,7 +16,7 @@
 2. 在「母号管理」选择代理管理中的现有代理，再通过「登录与维护」完成所需登录并刷新工作区。也可以跟随原维护出口。
 3. 选择真实工作区，刷新成员与席位。名称来自上游，完整工作区 ID 可复制。
 4. 勾选子号，选择「邀请并入队」或「申请并批准」。确认窗口冻结工作区、账号与版本。
-5. 可选择成员确认后自动授权入池，以及账号设置、账号模板和质量模板。
+5. 可选择成员确认后自动授权入池，以及账号设置、账号模板和质量模板。已在团队的成员也要选择其实际席位。成员停用、席位缺失或不符时，该项停止，不自动更改其席位。修正上游状态后可以核实并继续；如果选错了席位，按实际席位重新发起。
 6. 在任务记录查看每个账号的阶段和结果。成员变更后自动刷新成员与席位。刷新失败时标记旧快照，任务结果单独保留。失败项须显式「核实并继续」，不会自动循环提交。
 
 已有同一用户、同一工作区的池中账号不会重复创建或覆盖账号设置；本次明确选择的
@@ -78,6 +78,20 @@
 
 ## 保留差异与边界
 
+以下对照上文固定的 5xTeam 版本。NewCPR 的 `team-maintenance.ts` 与
+`gateway-api/src/admin/relogin.rs` 使用自己的管理员接口 `detail`、`register`、
+`start`、`control`，并不兼容直接调用参考项目的后台 API。`relogin/team.rs`
+负责分派母子号，`credential/relogin.rs` 把任务交给 `team_worker.py`。
+
+| 5xTeam 来源 | NewCPR 处理及验证 |
+| --- | --- |
+| `workflow/client.go`、`team_members.go`：邀请、接受、申请、批准、成员分页、移出、退出、个人空间迁移 | 对应上游路径及方法相同。普通邀请固定普通成员，已有邀请不重发邮件，`resend_emails` 为 `false`。`team_worker_test.py` 验证分页、请求体、目标身份及不确定迁移只读核实。 |
+| `httpapi/free_accounts.go`、`join_reconcile.go`：批准响应异常后查成员 | 参考 `TestChildApprovalReconcilesActualMembership`。原本恢复时只核对有效成员，模拟错误席位仍入池；现由 `team_step` 在 `Inspect` 和 `Verify` 校验实际席位，覆盖已有成员、邀请和申请。`team_approval_recovery_requires_the_requested_seat_before_enrollment` 与 `team_invite_rechecks_seat_after_acceptance_and_on_resume` 验证。 |
+| `httpapi/server.go` 的 `settingsForAdmin`、`workflow/manager.go` | 已登记母号在参考项目须绑定代理。这里 `egress.rs` 允许跟随原维护出口；指定后失效则阻止维护。子号不继承母号代理，按 NewCPR 凭据或入池配置处理。见 `mother_proxy_only_applies_to_manual_mother_operations_and_is_not_inherited` 和 `unavailable_mother_proxy_blocks_team_and_maintenance_without_direct_fallback`。 |
+| `workflow/manager.go` 的 `full` 任务 | 参考项目可批量顺次接受、迁移、移出，支持失败清理。这里一次只确认一个子号，成员本人完成迁移，移出另行确认，避免因任务失败自动移出；不涉及转让所有权。见 `workspace_merge_requires_member_action_and_separate_batch_bound_removal`。 |
+| `httpapi/free_accounts.go`、`admin_member_remove.go` 的工作区互斥与操作间隔 | 未移植按工作区 ID 跨母号串行和可配置间隔。`worker.rs` 按账号互斥、单批顺序执行，不同母号操作同一工作区仍可能重叠。限流或网络异常后按任务状态核实，未照搬自动重试。 |
+| `workflow/client.go` 的 `TeamSeatCapacity` | 读取订阅中的购买、临停、已分配与可用数量；未移植旧工作区的席位统计回退。订阅读不到时不推算容量。`test_snapshot_capacity_failure_does_not_erase_members` 验证成员仍可显示。 |
+
 | 项目 | 本地行为与理由 |
 | --- | --- |
 | 母号权限 | 以真实上游响应为准，登记母号不冒充管理员权限 |
@@ -104,3 +118,6 @@
   并验证旧题和状态探针默认值不变。
 
 测试、构建及浏览器检查均在批准的隔离验证主机运行，不自动操作真实团队。
+席位回归修复前已复现：批准响应丢失，目标 Premium、实际 Standard，继续后错误写入
+模拟账号池。修复后 `gateway-admin` 的 `relogin::` 筛选用例 206 项通过，覆盖席位
+缺失、不符、匹配，以及成员停用后恢复；未用真实团队执行邀请、移出或数据迁移。

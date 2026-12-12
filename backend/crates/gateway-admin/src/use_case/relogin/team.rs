@@ -879,6 +879,23 @@ impl DefaultReloginService {
             {
                 return Err(AdminError::conflict("成员身份与所选目标不符"));
             }
+            // A resumed approval re-enters Inspect, whereas an acknowledged one
+            // enters Verify. Neither path may enroll on membership alone.
+            if matches!(batch.action, TeamAction::Invite | TeamAction::RequestJoin)
+                && matches!(item.step, TeamStep::Inspect | TeamStep::Verify)
+            {
+                if !member.active {
+                    return Err(AdminError::conflict("成员已停用，未继续入队或入池"));
+                }
+                if member.seat_type.is_empty() {
+                    return Err(AdminError::conflict("未查到成员席位，请核实后再继续"));
+                }
+                if !member.seat_type.eq_ignore_ascii_case(&batch.seat_type) {
+                    return Err(AdminError::conflict(
+                        "成员实际席位与所选席位不符，请核对后再继续",
+                    ));
+                }
+            }
             if matches!(
                 batch.action,
                 TeamAction::Kick | TeamAction::Leave | TeamAction::WorkspaceMerge
