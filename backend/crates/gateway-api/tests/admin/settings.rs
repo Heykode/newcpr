@@ -55,7 +55,7 @@ fn update_body() -> Value {
         "maxConcurrentPerAccount": 5,
         "requestIntervalMs": 25,
         "rotationStrategy": "round_robin",
-        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0},
+        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0},
         "minCodexDesktopVersion": "26.825.6671",
         "minCodexCliVersion": "0.40.0",
         "usageRetentionDays": 32,
@@ -526,7 +526,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
         "maxConcurrentPerAccount": 5,
         "requestIntervalMs": 25,
         "rotationStrategy": "round_robin",
-        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0},
+        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0},
         "minCodexDesktopVersion": "26.825.6671",
         "minCodexCliVersion": "0.40.0",
         "usageRetentionDays": 32,
@@ -573,7 +573,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     expected["codexQuotaOverdraftEnabled"] = json!(false);
     expected["codexQuotaOverdraftProbeModel"] = json!("gpt-6-astra");
     expected["quotaResetWindowWeightsDefaults"] =
-        json!({"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0});
+        json!({"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0});
     expected["requestTuning"]["smartScheduling"] = Value::Null;
     assert_eq!(value, expected);
 }
@@ -906,9 +906,14 @@ async fn smart_reset_windows_round_trip_and_reject_invalid_weights() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    for field in ["fiveHour", "weekly", "monthly"] {
+    for (field, value) in [
+        ("fiveHour", json!(0.01)),
+        ("weekly", json!(0.01)),
+        ("monthly", json!(0.01)),
+        ("toleranceMinutes", json!(30)),
+    ] {
         let mut invalid = with_current_revision(&fixture, body.clone()).await;
-        invalid["requestTuning"]["smartScheduling"]["resetWindowWeights"][field] = json!(0.01);
+        invalid["requestTuning"]["smartScheduling"]["resetWindowWeights"][field] = value;
         let response = app(fixture.state())
             .oneshot(request(
                 Method::POST,
@@ -1311,7 +1316,7 @@ async fn request_retention_round_trips_and_invalid_days_do_not_replace_it() {
 async fn quota_reset_weights_are_independent_complete_and_round_trip() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let weights = json!({"fiveHour": 0.1, "weekly": 10.0, "monthly": 2.5});
+    let weights = json!({"fiveHour": 0.1, "weekly": 10.0, "monthly": 2.5, "toleranceMinutes": 30});
     let mut valid = with_current_revision(&fixture, update_body()).await;
     valid["quotaResetWindowWeights"] = weights.clone();
     let response = app(fixture.state())
@@ -1331,18 +1336,28 @@ async fn quota_reset_weights_are_independent_complete_and_round_trip() {
     assert_eq!(data["data"]["quotaResetWindowWeights"], weights);
     assert_eq!(
         data["data"]["quotaResetWindowWeightsDefaults"],
-        json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0})
+        json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0,"toleranceMinutes":0})
     );
     assert_eq!(data["data"]["requestTuning"], valid["requestTuning"]);
+    let invalid_minutes = [json!(-1), json!(1.5), json!(1441), Value::Null].map(|minutes| {
+        let mut invalid = weights.clone();
+        invalid["toleranceMinutes"] = minutes;
+        invalid
+    });
     for invalid in [
         Value::Null,
+        json!([0, 1, 0, 30]),
         json!({}),
-        json!({"fiveHour":1,"weekly":2}),
-        json!({"fiveHour":0,"weekly":0,"monthly":0,"extra":1}),
-        json!({"fiveHour":-0.1,"weekly":0,"monthly":0}),
-        json!({"fiveHour":10.1,"weekly":0,"monthly":0}),
-        json!({"fiveHour":0.01,"weekly":0,"monthly":0}),
-    ] {
+        json!({"fiveHour":0,"weekly":1,"monthly":0}),
+        json!({"fiveHour":1,"weekly":2,"toleranceMinutes":0}),
+        json!({"fiveHour":0,"weekly":0,"monthly":0,"extra":1,"toleranceMinutes":0}),
+        json!({"fiveHour":-0.1,"weekly":0,"monthly":0,"toleranceMinutes":0}),
+        json!({"fiveHour":10.1,"weekly":0,"monthly":0,"toleranceMinutes":0}),
+        json!({"fiveHour":0.01,"weekly":0,"monthly":0,"toleranceMinutes":0}),
+    ]
+    .into_iter()
+    .chain(invalid_minutes)
+    {
         let mut body = with_current_revision(&fixture, valid.clone()).await;
         body["quotaResetWindowWeights"] = invalid;
         let response = app(fixture.state())

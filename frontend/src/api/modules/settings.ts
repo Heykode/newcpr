@@ -8,6 +8,7 @@ import request from '../request'
 export type RotationStrategy = 'smart' | 'quota_reset_priority' | 'round_robin' | 'sticky'
 
 export interface ResetWindowWeights { fiveHour: number, weekly: number, monthly: number }
+export interface QuotaResetConfig extends ResetWindowWeights { toleranceMinutes: number }
 
 export function defaultResetWindowWeights(): ResetWindowWeights {
   return { fiveHour: 0, weekly: 0, monthly: 0 }
@@ -126,8 +127,8 @@ export interface RuntimeSettings {
   requestIntervalMs: number
   sessionAffinityTtlHours: number
   rotationStrategy: RotationStrategy
-  quotaResetWindowWeights: ResetWindowWeights
-  quotaResetWindowWeightsDefaults: ResetWindowWeights
+  quotaResetWindowWeights: QuotaResetConfig
+  quotaResetWindowWeightsDefaults: QuotaResetConfig
   minCodexDesktopVersion: string | null
   minCodexCliVersion: string | null
   usageRetentionDays: number

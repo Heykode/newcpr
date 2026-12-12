@@ -72,6 +72,7 @@ const description = computed(() => props.group
           v-model="form.color"
           :label="t('groups.editor.selectGroupColor')"
           :presets="ACCOUNT_GROUP_COLOR_PRESETS"
+          allow-alpha
           :disabled="saving"
         />
       </BaseFormItem>

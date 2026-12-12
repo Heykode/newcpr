@@ -8,6 +8,9 @@ import { createApp, h, ref } from 'vue'
 import Modal from '/src/components/base/BaseModal/index.vue'
 import Help from '/src/components/HelpPopover.vue'
 import Segmented from '/src/components/base/BaseSegmented.vue'
+import Switch from '/src/components/base/BaseSwitch.vue'
+import Checkbox from '/src/components/base/BaseCheckbox.vue'
+import Radio from '/src/components/base/BaseRadio.vue'
 import ProviderSelect from '/src/components/ProviderSelect.vue'
 import Select from '/src/components/base/BaseSelect.vue'
 import { applyResolvedTheme, resolveTheme } from '/src/theme/index.ts'
@@ -15,9 +18,21 @@ import '/src/styles/index.css'
 const open = ref(false), busy = ref(false), selected = ref('7'), width = ref('100%')
 const provider = ref('openai')
 const options = Array.from({length:8}, (_,i) => ({label:'分组 '+i,value:String(i)}))
-applyResolvedTheme(document.documentElement, resolveTheme(matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light', 'qianxing', '#1677ff'))
+const mode = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+const primary = resolveTheme(mode, 'qianxing', '#1677ff').tokens['--cp-color-primary']
+applyResolvedTheme(document.documentElement, resolveTheme(mode, 'qianxing', '#1677ff', {
+  tokenOverrides: {'--cp-button-primary-color':primary, '--cp-button-primary-bg':'#FFFFFF'},
+}))
 createApp({render: () => h('main', [
   h('button', {onClick: () => open.value = true}, '打开'),
+  h(Switch, {modelValue:false, inlinePrompt:true, inactiveText:'关', label:'通知', style:{'--cp-switch-unchecked-color':'#123456'}}),
+  h('div', {id:'choices'}, [
+    h(Checkbox, {indeterminate:true, label:'mixed'}),
+    ...[{}, {disabled:true}, {'aria-invalid':true}].flatMap(props => [
+      h(Checkbox, {...props, modelValue:true, label:'check'}),
+      h(Radio, {...props, modelValue:'one', value:'one', label:'radio'}),
+    ]),
+  ]),
   h(Modal, {title:'编辑', modelValue:open.value, 'onUpdate:modelValue': v => open.value = v}, {default: () => [
     h(Help, {label:'说明',content:'帮助内容',hoverDelay:3000}),
     h(Select, {options,modelValue:'1','aria-label':'选择'}),
@@ -29,6 +44,33 @@ createApp({render: () => h('main', [
   ]})
 ])}).mount('#app')
 `
+
+async function checkChoiceColors(page) {
+  const colors = await page.locator('#choices input:is(:checked, :indeterminate)').evaluateAll(inputs => inputs.map((input) => {
+    const box = input.nextElementSibling
+    const mark = input.indeterminate ? box.firstElementChild : box.lastElementChild
+    const style = getComputedStyle(mark)
+    const expected = input.disabled ? 'text-disabled' : input.ariaInvalid === 'true' ? 'white' : 'text-light-solid'
+    const probe = document.createElement('span')
+    probe.style.color = `var(--cp-color-${expected})`
+    box.append(probe)
+    const foreground = getComputedStyle(probe).color
+    probe.remove()
+    return {
+      background: getComputedStyle(box).backgroundColor,
+      actual: input.type === 'radio' ? style.backgroundColor : style.stroke,
+      opacity: style.opacity,
+      foreground,
+    }
+  }))
+  assert.equal(colors.length, 7)
+  for (const { actual, background, foreground, opacity } of colors) {
+    assert.equal(opacity, '1')
+    assert.equal(actual, foreground)
+    assert.notEqual(actual, background)
+  }
+}
+
 async function main() {
   const runtime = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
   const server = await createServer({
@@ -45,7 +87,7 @@ async function main() {
   const base = `http://127.0.0.1:${server.httpServer.address().port}`
   try {
     for (const engine of ['chromium', 'webkit']) {
-      const browser = await runtime[engine].launch({ headless: true })
+      const browser = await runtime[engine].launch({ headless: true, executablePath: engine === 'chromium' ? process.env.CHROME_PATH : undefined })
       try {
         for (const width of [320, 390, 1440]) {
           for (const colorScheme of ['light', 'dark']) {
@@ -62,6 +104,8 @@ async function main() {
             })
             await page.goto(`${base}/qa`)
             const button = name => page.getByRole('button', { name, exact: true })
+            assert.equal(await page.getByText('关', { exact: true }).evaluate(el => getComputedStyle(el).color), 'rgb(18, 52, 86)')
+            await checkChoiceColors(page)
             await button('打开').focus()
             await page.keyboard.press('Enter')
             const modal = page.getByRole('dialog', { name: '编辑' })

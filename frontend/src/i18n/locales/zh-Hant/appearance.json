@@ -33,7 +33,7 @@
     "color": {
       "modified": "已修改",
       "edit": "編輯 {label}",
-      "restoreDerivedValue": "恢復派生值"
+      "restoreDerivedValue": "重設{label}"
     },
     "preview": {
       "components": {
@@ -117,7 +117,10 @@
         "feedbackTypes": "成功 · 警告 · 錯誤 · 信息",
         "tagComponents": "ZTag · 進度 Token",
         "loadingComponents": "ZSkeleton · ZButton 加載態",
-        "overlayComponents": "ZPopover · ZMenuItem · 浮層表面"
+        "overlayComponents": "ZPopover · ZMenuItem · 浮層表面",
+        "optionSelected": "已選取",
+        "optionHover": "懸停",
+        "optionNormal": "一般"
       },
       "dashboard": {
         "justUpdated": "剛剛更新",
@@ -187,7 +190,29 @@
       "scrollBarHover": "滾動條 Hover",
       "componentTokenComponentFamily": "Component Token 組件族",
       "noMatchingComponentToken": "沒有匹配的 Component Token",
-      "kindLabel": "組件 Token"
+      "kindLabel": "組件 Token",
+      "paginationActiveBg": "目前頁碼背景",
+      "paginationActiveColor": "目前頁碼文字",
+      "solidButtonShadow": "實心按鈕陰影",
+      "solidButtonActiveShadow": "實心按鈕按下陰影",
+      "segmentedTrackBg": "分段控制項軌道",
+      "segmentedSelectedBg": "分段選中背景",
+      "segmentedSelectedShadow": "分段選中陰影",
+      "optionCardBg": "選項卡片背景",
+      "optionCardHoverBg": "選項卡片懸停背景",
+      "optionCardSelectedBg": "選項卡片選中背景",
+      "modalBorderRadius": "彈窗圓角",
+      "modalShadow": "彈窗陰影",
+      "popoverShadow": "浮層陰影",
+      "notificationBorderRadius": "通知圓角",
+      "menuItemHoverBg": "選單懸停背景",
+      "menuItemSelectedShadow": "選單選中陰影",
+      "layoutSiderBorderRadius": "側欄圓角",
+      "switchUncheckedBg": "開關關閉背景",
+      "inputTagBg": "輸入標籤背景",
+      "inputErrorActiveBg": "錯誤輸入框啟動背景",
+      "inputErrorActiveShadow": "錯誤輸入框啟動陰影",
+      "brandMarkBg": "品牌圖示背景"
     },
     "globalTokens": {
       "size": "尺寸",
@@ -245,6 +270,9 @@
         "label": "朱闕金瓦",
         "description": "金瓦出簷，朱柱映階"
       }
+    },
+    "festival": {
+      "play": "播放節日特效"
     }
   }
 }

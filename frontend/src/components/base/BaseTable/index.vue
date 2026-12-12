@@ -262,7 +262,7 @@ defineExpose({
                     v-if="column.sortable"
                     data-sort-button
                     type="button"
-                    class="inline-flex max-w-full touch-manipulation items-center gap-1 border-0 bg-transparent p-0 text-inherit outline-none transition-colors hover:text-cp-text focus-visible:text-cp-primary-text motion-reduce:transition-none"
+                    class="inline-flex max-w-full touch-manipulation items-center gap-1 border-0 bg-transparent p-0 text-inherit outline-none transition-colors duration-cp-fast ease-cp-standard hover:text-cp-text focus-visible:text-cp-primary-text"
                     :aria-label="sortButtonLabel(column)"
                     @click="toggleColumnSort(column)"
                   >
@@ -300,7 +300,7 @@ defineExpose({
                   v-for="(column, columnIndex) in computedColumns"
                   :key="column.key"
                   :data-column-key="column.key"
-                  class="min-w-0"
+                  class="min-w-0 transition-[background-color] duration-cp-fast ease-cp-standard"
                   :class="[
                     column.paddingClass ?? cellPaddingClass,
                     bodyTextClass,

@@ -1,20 +1,21 @@
 <script setup lang="ts">
+import type { Festival } from '@/composables/useFestival'
 import { Eye, EyeOff, KeyRound, Mail, Moon, Sun } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
-import AppBrandMark from '@/components/AppBrandMark.vue'
-
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseMotionIcon from '@/components/base/BaseMotionIcon.vue'
+import FestivalBrand from '@/components/festival/FestivalBrand.vue'
 import { t } from '@/i18n'
 
 type ThemeName = 'light' | 'dark'
 type PasswordInputType = 'password' | 'text'
 
 const props = defineProps<{
+  festival?: Festival
   loading: boolean
   submitDisabled: boolean
   effectiveTheme: ThemeName
@@ -54,7 +55,7 @@ function togglePasswordVisible(): void {
     <header class="flex min-w-0 items-center justify-between gap-4.5 max-[560px]:gap-3.5">
       <div class="flex min-w-0 items-center gap-3">
         <BaseMotionIcon variant="brand" class="login-logo">
-          <AppBrandMark class="block size-9.5 select-none" />
+          <FestivalBrand :festival="festival" class="size-9.5" />
         </BaseMotionIcon>
         <span class="grid min-w-0 gap-1">
           <strong

@@ -91,7 +91,7 @@ pub struct AccountSelectionPolicy {
     queue_policy: ConcurrencyQueuePolicy,
     switch_account_on_queue_failure: bool,
     smart_scheduling: super::scheduling::SmartSchedulingConfig,
-    quota_reset_window_weights: super::ResetWindowWeights,
+    quota_reset_window_weights: super::QuotaResetConfig,
     strategy: RotationStrategy,
     max_concurrent_per_account: NonZeroU32,
     request_interval: Duration,
@@ -104,14 +104,14 @@ impl AccountSelectionPolicy {
     #[must_use]
     pub const fn with_quota_reset_window_weights(
         mut self,
-        weights: super::ResetWindowWeights,
+        weights: super::QuotaResetConfig,
     ) -> Self {
         self.quota_reset_window_weights = weights;
         self
     }
 
     #[must_use]
-    pub const fn quota_reset_window_weights(self) -> super::ResetWindowWeights {
+    pub const fn quota_reset_window_weights(self) -> super::QuotaResetConfig {
         self.quota_reset_window_weights
     }
 
@@ -128,7 +128,7 @@ impl AccountSelectionPolicy {
             },
             switch_account_on_queue_failure: false,
             smart_scheduling: super::scheduling::SmartSchedulingConfig::defaults(),
-            quota_reset_window_weights: super::ResetWindowWeights::defaults(),
+            quota_reset_window_weights: super::QuotaResetConfig::defaults(),
             strategy,
             max_concurrent_per_account,
             request_interval,
@@ -583,6 +583,7 @@ impl AccountRuntimeSignals {
 /// Provider 确认为账号通用且属于受支持周期的重置观测。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountQuotaResetWindow {
+    pub remaining_rank: Option<u64>,
     pub period: super::QuotaResetPeriod,
     pub reset_at: SystemTime,
 }
@@ -649,15 +650,44 @@ impl AccountCandidate {
     fn planned_weekly_window(&self, now: SystemTime) -> Option<AccountQuotaResetWindow> {
         let planned = self.planned_weekly_reset.filter(|at| *at > now)?;
         let period = super::QuotaResetPeriod::Weekly;
-        self.signals
+        let weekly = self
+            .signals
             .quota_reset_windows
             .as_deref()?
             .iter()
-            .any(|window| window.period == period && window.reset_at > planned)
-            .then_some(AccountQuotaResetWindow {
-                period,
-                reset_at: planned,
-            })
+            .filter(|window| window.period == period && window.reset_at > planned)
+            .min_by_key(|window| window.reset_at)?;
+        Some(AccountQuotaResetWindow {
+            period,
+            reset_at: planned,
+            remaining_rank: weekly.remaining_rank,
+        })
+    }
+
+    fn next_reset(
+        &self,
+        config: super::QuotaResetConfig,
+        now: SystemTime,
+    ) -> Option<(SystemTime, Option<u64>)> {
+        let all = !config.windows.enabled();
+        let planned = self.planned_weekly_window(now);
+        let window = self
+            .signals
+            .quota_reset_windows
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .chain(planned.as_ref())
+            .filter(|window| window.reset_at > now && (all || config.includes(window.period)))
+            .min_by_key(|window| window.reset_at);
+        // 全零模式还包括未划分为 5 小时、周、月的额度窗口
+        if all
+            && let Some(at) = self.signals.quota_reset_at.filter(|at| *at > now)
+            && window.is_none_or(|w| at < w.reset_at)
+        {
+            return Some((at, self.signals.quota_remaining_rank));
+        }
+        window.map(|w| (w.reset_at, w.remaining_rank))
     }
 }
 
@@ -1090,41 +1120,7 @@ impl AccountSelector {
 
         let candidate = match context.policy.strategy() {
             RotationStrategy::QuotaResetPriority => {
-                let windows = context.policy.quota_reset_window_weights();
-                eligible.iter().copied().min_by(|left, right| {
-                    if windows.enabled() {
-                        let score = |candidate: &AccountCandidate| {
-                            windows.score(
-                                &candidate.signals,
-                                context.now,
-                                candidate.planned_weekly_window(context.now),
-                            )
-                        };
-                        score(right).total_cmp(&score(left))
-                    } else {
-                        let earliest = |candidate: &AccountCandidate| {
-                            let planned = candidate.planned_weekly_window(context.now);
-                            let reset_at = candidate
-                                .signals
-                                .quota_reset_at
-                                .into_iter()
-                                .chain(planned.map(|window| window.reset_at))
-                                .min();
-                            (reset_at.is_none(), reset_at)
-                        };
-                        earliest(left).cmp(&earliest(right))
-                    }
-                    .then_with(|| {
-                        utilization_at_limit(left, limit(left))
-                            .total_cmp(&utilization_at_limit(right, limit(right)))
-                    })
-                    .then_with(|| {
-                        left.signals
-                            .last_started_at
-                            .cmp(&right.signals.last_started_at)
-                    })
-                    .then_with(|| left.account.id().cmp(right.account.id()))
-                })?
+                select_quota_candidate(&eligible, context, limit)?
             }
             RotationStrategy::RoundRobin => {
                 eligible.sort_by_key(|candidate| candidate.account.id().clone());
@@ -1299,10 +1295,89 @@ fn request_interval_blocked(
 // 首输出 10 秒时延迟得分减半；固定尺度不随其他候选账号变化。
 const SMART_LATENCY_HALF_SCORE_MS: f64 = 10_000.0;
 // 最近一分钟 10 次请求对应 0.5 的近期负载压力，固定尺度不代表上游 RPM 限额
-const SMART_RECENT_REQUEST_HALF_LOAD: f64 = 10.0;
+const RECENT_REQUEST_HALF_LOAD: f64 = 10.0;
 
 fn utilization_at_limit(candidate: &AccountCandidate, limit: NonZeroU32) -> f64 {
     f64::from(candidate.signals.in_flight) / f64::from(limit.get())
+}
+
+// 组内负载和剩余额度沿用 1:0.8 的默认比例，不受智能调度自定义系数影响
+const GROUP_QUOTA_WEIGHT: f64 = 0.8;
+// 组内得分在 -1 到 1.8 之间，容纳并发、近期负载和额度计算累积的浮点舍入误差
+const GROUP_SCORE_EPSILON: f64 = 4.0 * f64::EPSILON;
+
+fn select_quota_candidate<'a>(
+    candidates: &[&'a AccountCandidate],
+    context: &AccountSelectionContext,
+    limit: impl Fn(&AccountCandidate) -> NonZeroU32,
+) -> Option<&'a AccountCandidate> {
+    let config = context.policy.quota_reset_window_weights();
+    let now = context.now;
+    let tie = |left: &AccountCandidate, right: &AccountCandidate| {
+        utilization_at_limit(left, limit(left))
+            .total_cmp(&utilization_at_limit(right, limit(right)))
+            .then_with(|| {
+                left.signals
+                    .last_started_at
+                    .cmp(&right.signals.last_started_at)
+            })
+            .then_with(|| left.account.id().cmp(right.account.id()))
+    };
+    if let Some(tolerance) = config.tolerance() {
+        // 固定最早时刻，避免相邻账号逐个扩大分流范围
+        let timed = candidates.iter().copied().filter_map(|candidate| {
+            let (at, remaining) = candidate.next_reset(config, now)?;
+            Some((candidate, at, remaining))
+        });
+        if let Some(first) = timed.clone().map(|(_, at, _)| at).min() {
+            let scored = timed
+                .filter(|(_, at, _)| at.duration_since(first).is_ok_and(|gap| gap <= tolerance))
+                .map(|(candidate, at, remaining)| {
+                    let score = load_score(candidate, limit(candidate))
+                        + GROUP_QUOTA_WEIGHT * quota_score(remaining);
+                    (candidate, at, score)
+                });
+            // 统一与最高分比较，避免两两近似相等导致结果依赖候选顺序
+            let best = scored
+                .clone()
+                .map(|(_, _, score)| score)
+                .max_by(f64::total_cmp)?;
+            return scored
+                .filter(|(_, _, score)| best - score <= GROUP_SCORE_EPSILON)
+                .min_by(|(left, a, _), (right, b, _)| a.cmp(b).then_with(|| tie(left, right)))
+                .map(|(candidate, _, _)| candidate);
+        }
+        return candidates
+            .iter()
+            .copied()
+            .min_by(|left, right| tie(left, right));
+    }
+
+    let windows = config.windows;
+    candidates.iter().copied().min_by(|left, right| {
+        if windows.enabled() {
+            let score = |candidate: &AccountCandidate| {
+                windows.score(
+                    &candidate.signals,
+                    now,
+                    candidate.planned_weekly_window(now),
+                )
+            };
+            score(right).total_cmp(&score(left))
+        } else {
+            let earliest = |candidate: &AccountCandidate| {
+                let reset_at = candidate
+                    .signals
+                    .quota_reset_at
+                    .into_iter()
+                    .chain(candidate.planned_weekly_window(now).map(|w| w.reset_at))
+                    .min();
+                (reset_at.is_none(), reset_at)
+            };
+            earliest(left).cmp(&earliest(right))
+        }
+        .then_with(|| tie(left, right))
+    })
 }
 
 fn select_smart_candidate<'a>(
@@ -1356,6 +1431,17 @@ pub(crate) fn smart_score(candidate: &AccountCandidate, context: &AccountSelecti
     )
 }
 
+fn load_score(candidate: &AccountCandidate, limit: NonZeroU32) -> f64 {
+    // 两类压力独立扣分，近期热度不能稀释当前并发占用的代价
+    let recent_requests = candidate.signals.recent_requests as f64;
+    let recent_load = recent_requests / (RECENT_REQUEST_HALF_LOAD + recent_requests);
+    1.0 - utilization_at_limit(candidate, limit).clamp(0.0, 1.0) - recent_load
+}
+
+fn quota_score(remaining: Option<u64>) -> f64 {
+    remaining.map_or(0.5, |quota| quota.min(10_000) as f64 / 10_000.0)
+}
+
 fn configured_smart_score(
     candidate: &AccountCandidate,
     limit: NonZeroU32,
@@ -1363,14 +1449,8 @@ fn configured_smart_score(
     config: super::scheduling::SmartSchedulingConfig,
     waiting_count: u32,
 ) -> f64 {
-    // 两类压力独立扣分，近期热度不能稀释当前并发占用的代价
-    let recent_requests = candidate.signals.recent_requests as f64;
-    let recent_load = recent_requests / (SMART_RECENT_REQUEST_HALF_LOAD + recent_requests);
-    let load = 1.0 - utilization_at_limit(candidate, limit).clamp(0.0, 1.0) - recent_load;
-    let quota = candidate
-        .signals
-        .quota_remaining_rank
-        .map_or(0.5, |quota| quota.min(10_000) as f64 / 10_000.0);
+    let load = load_score(candidate, limit);
+    let quota = quota_score(candidate.signals.quota_remaining_rank);
     let failure = 1.0
         - f64::from(
             candidate

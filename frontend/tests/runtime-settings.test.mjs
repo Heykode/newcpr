@@ -269,8 +269,8 @@ function settings() {
     maxConcurrentPerAccount: 5,
     requestIntervalMs: 25,
     rotationStrategy: 'smart',
-    quotaResetWindowWeights: { fiveHour: 0, weekly: 0, monthly: 0 },
-    quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 0, monthly: 0 },
+    quotaResetWindowWeights: { fiveHour: 0, weekly: 0, monthly: 0, toleranceMinutes: 0 },
+    quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 0, monthly: 0, toleranceMinutes: 0 },
     minCodexDesktopVersion: null,
     minCodexCliVersion: null,
     usageRetentionDays: 31,
@@ -831,7 +831,7 @@ test('quota reset weights persist independently across strategies and validate c
   try {
     await query.state.loadSettings()
     const smart = JSON.stringify(query.state.form.requestTuning.smartScheduling)
-    const weights = { fiveHour: 0.1, weekly: 10, monthly: 2.5 }
+    const weights = { fiveHour: 0.1, weekly: 10, monthly: 2.5, toleranceMinutes: 30 }
     Object.assign(query.state.form.quotaResetWindowWeights, weights)
     for (const strategy of ['quota_reset_priority', 'smart', 'sticky', 'quota_reset_priority']) {
       query.state.form.rotationStrategy = strategy
@@ -851,8 +851,17 @@ test('quota reset weights persist independently across strategies and validate c
       query.state.form.quotaResetWindowWeights[field] = weights[field]
     }
     assert.equal(warnings.length, 24)
-    await query.state.saveSettings()
-    assert.equal(query.requests.length, saved + 1)
+    for (const invalid of [-1, 1441, 1.5, Number.NaN, Infinity, '', null, undefined]) {
+      query.state.form.quotaResetWindowWeights.toleranceMinutes = invalid
+      await query.state.saveSettings()
+      assert.equal(query.requests.length, saved)
+    }
+    for (const minutes of [1440, 0]) {
+      query.state.form.quotaResetWindowWeights.toleranceMinutes = minutes
+      await query.state.saveSettings()
+      assert.equal(query.requests.at(-1).quotaResetWindowWeights.toleranceMinutes, minutes)
+    }
+    assert.equal(query.requests.length, saved + 2)
   }
   finally { query.stop() }
 })

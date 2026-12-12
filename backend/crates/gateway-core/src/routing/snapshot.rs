@@ -45,7 +45,7 @@ pub struct SnapshotSettingsFacts {
     codex_quota_overdraft_probe_model: String,
     request_interval_ms: u64,
     rotation_strategy: String,
-    quota_reset_window_weights: crate::account::ResetWindowWeights,
+    quota_reset_window_weights: crate::account::QuotaResetConfig,
     model_mappings: BTreeMap<String, String>,
     min_codex_desktop_version: Option<String>,
     min_codex_cli_version: Option<String>,
@@ -111,7 +111,7 @@ impl SnapshotSettingsFacts {
     #[must_use]
     pub const fn with_quota_reset_window_weights(
         mut self,
-        weights: crate::account::ResetWindowWeights,
+        weights: crate::account::QuotaResetConfig,
     ) -> Self {
         self.quota_reset_window_weights = weights;
         self

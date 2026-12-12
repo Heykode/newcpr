@@ -41,14 +41,27 @@ recognized account-wide period, keep the nearest future reset and score
 The weighted average denominator includes all configured periods even when missing.
 Unknown, model-specific, missing and expired windows score zero. The separate
 `quota_reset_priority` policy uses top-level `quotaResetWindowWeights`, independent
-of Smart's nested weights. Both share `account::scheduling::ResetWindowWeights`.
-Nonzero coefficients select the highest reset score without near-tie rotation;
-all-zero preserves earliest-reset sorting. Eligibility, account weight tiers and
-affinity are applied first; equal scores retain utilization/last-use/account-ID ties.
-Migration 0093 adds all-zero JSONB settings without rewriting other values. API
-updates require all three fields and reject null, unknown keys and invalid numbers;
-`quotaResetWindowWeightsDefaults` is response-only. Store, frozen plans and UI must
-roundtrip both independent sets across strategy changes.
+of Smart's three-field `ResetWindowWeights`. The top-level `QuotaResetConfig`
+requires a JSON object with the same three coefficients plus integer `toleranceMinutes` (0..=1440).
+Reject positional arrays, incomplete, null, unknown or invalid values and posted read-only defaults
+with 422, even when another strategy is active. Never validate minutes as a weight.
+Migration 0117 adds zero only where missing, retaining 0093 weights and advancing
+both revisions. Keep defaults response-only and freeze configuration per plan.
+
+After eligibility, affinity, weight tiers and capacity, zero minutes preserves
+strict earliest-time or weighted ranking. Multiple positive weights always use
+weighted ranking. Otherwise anchor the inclusive group at the earliest valid
+future reset; do not chain adjacent times. Prefer highest `load + 0.8 * remaining`
+using the actual limit, same-model recent requests (including wait refresh),
+and the selected window fraction for recognized periods. Planned credits use weekly;
+unclassified windows (all weights zero only) use the account-wide remaining fraction.
+Unknown remaining fractions score 0.5.
+Resolve ties by earlier reset, then utilization, last use and account ID. Missing
+times cannot outscore a known time; with none, use the latter three tie breakers.
+Check `quota_reset_priority`, `quota_selection_uses_the_current_planned_credit_deadline`,
+`quota_selection_uses_overall_balance_only_for_unclassified_windows`,
+`quota_reset_weights_upgrade_and_persist_through_runtime_snapshot`, API roundtrip,
+frozen-plan and frontend settings tests before changing this contract.
 
 The frontend renders these defaults below Smart/Sticky, without a master
 switch, and provides a reset command. Clone nested defaults and saved values.

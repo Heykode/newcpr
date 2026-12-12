@@ -38,7 +38,7 @@ pub struct SnapshotRuntimeSettings {
     pub max_concurrent_per_account: u32,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub model_mappings: BTreeMap<String, String>,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
@@ -385,8 +385,7 @@ async fn load_settings(
         max_concurrent_per_account: i64,
         request_interval_ms: i64,
         rotation_strategy: String,
-        quota_reset_window_weights_json:
-            sqlx::types::Json<gateway_core::account::ResetWindowWeights>,
+        quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
         model_mappings_json: sqlx::types::Json<BTreeMap<String, String>>,
         min_codex_desktop_version: Option<String>,
         min_codex_cli_version: Option<String>,

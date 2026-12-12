@@ -87,9 +87,9 @@ function goToPage(page: number) {
 function paginationPageClass(page: number) {
   return [
     pageSizeClasses[componentSize.value],
-    'inline-flex items-center justify-center rounded-cp border-0 px-2 font-bold leading-none transition-colors duration-150 outline-none',
+    'inline-flex items-center justify-center rounded-cp border-0 px-2 font-bold leading-none transition-colors duration-cp-fast ease-cp-standard outline-none',
     page === currentPage.value
-      ? 'cursor-default bg-(--cp-button-primary-bg) text-(--cp-button-primary-color)'
+      ? 'cursor-default bg-(--cp-pagination-active-bg) text-(--cp-pagination-active-color)'
       : 'cursor-pointer bg-cp-fill-quaternary text-cp-text hover:bg-cp-bg-text-hover focus-visible:ring-2 focus-visible:ring-cp-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-cp-bg-container',
   ]
 }

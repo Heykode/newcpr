@@ -1634,18 +1634,22 @@ async fn retention_upgrade_preserves_saved_values_and_reconciles_short_cleanup_w
     }
 }
 
-#[tokio::test]
-async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
-    use gateway_core::account::ResetWindowWeights;
-    let old = sqlx::migrate::Migrator {
+fn settings_migrator_through(version: i64) -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator {
         migrations: super::TEST_MIGRATOR
             .iter()
-            .filter(|migration| migration.version < 93)
+            .filter(|migration| migration.version <= version)
             .cloned()
             .collect::<Vec<_>>()
             .into(),
         ..sqlx::migrate::Migrator::DEFAULT
-    };
+    }
+}
+
+#[tokio::test]
+async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
+    use gateway_core::account::QuotaResetConfig;
+    let old = settings_migrator_through(92);
     let Some(database) = TestDatabase::create_with_migrator("quota_reset_weights", &old).await
     else {
         return;
@@ -1654,18 +1658,10 @@ async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    sqlx::migrate::Migrator {
-        migrations: super::TEST_MIGRATOR
-            .iter()
-            .filter(|migration| migration.version <= 93)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..sqlx::migrate::Migrator::DEFAULT
-    }
-    .run(&database.pool)
-    .await
-    .unwrap();
+    settings_migrator_through(93)
+        .run(&database.pool)
+        .await
+        .unwrap();
     let after: Value = sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
         .fetch_one(&database.pool)
         .await
@@ -1677,10 +1673,34 @@ async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
     for (field, value) in before.as_object().unwrap() {
         assert_eq!(&after[field], value, "{field}");
     }
-    // Verify this historical migration before upgrading to the current repository schema.
+    settings_migrator_through(116)
+        .run(&database.pool)
+        .await
+        .unwrap();
+    let previous: i64 = sqlx::query_scalar(
+        "update runtime_settings set quota_reset_window_weights_json = $1 where id=1 returning config_revision"
+    ).bind(json!({"fiveHour":0.5,"weekly":2,"monthly":0})).fetch_one(&database.pool).await.unwrap();
     super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let weights = ResetWindowWeights::new([1.5, 2.0, 0.0]).unwrap();
+    let upgraded = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        upgraded.quota_reset_window_weights,
+        QuotaResetConfig::new([0.5, 2.0, 0.0], 0).unwrap()
+    );
+    assert_eq!(upgraded.config_revision, upgraded.settings_revision);
+    let revision: i64 =
+        sqlx::query_scalar("select config_revision from runtime_settings where id=1")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(revision, previous + 1);
+    let defaults: Value = sqlx::query_scalar("update runtime_settings set quota_reset_window_weights_json=default where id=1 returning quota_reset_window_weights_json")
+        .fetch_one(&database.pool).await.unwrap();
+    assert_eq!(
+        defaults,
+        json!({"fiveHour":0,"weekly":0,"monthly":0,"toleranceMinutes":0})
+    );
+    let weights = QuotaResetConfig::new([1.5, 2.0, 0.0], 30).unwrap();
     for strategy in ["quota_reset_priority", "smart", "sticky"] {
         let mut update = settings_with_margin(3_600);
         update.rotation_strategy = strategy.to_owned();
@@ -1930,15 +1950,9 @@ async fn prompt_rewrite_migration_adds_empty_rules_without_changing_existing_set
 async fn openai_request_defaults_migration_preserves_explicit_policies_and_advances_revision_once()
 {
     use gateway_core::account::OpenAiRequestCountry;
-    let old = sqlx::migrate::Migrator {
-        migrations: super::TEST_MIGRATOR
-            .iter()
-            .filter(|migration| migration.version <= 111)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..sqlx::migrate::Migrator::DEFAULT
-    };
+    let old = settings_migrator_through(111);
+    // 只检查 0112 的修订号与幂等性；0117 会独立推进修订号。
+    let request_defaults = settings_migrator_through(112);
     for (country, residency, expected_country, expected_residency, changed) in [
         (
             json!({"mode":"follow_location"}),
@@ -1989,7 +2003,7 @@ async fn openai_request_defaults_migration_preserves_explicit_policies_and_advan
                 .fetch_one(&database.pool)
                 .await
                 .unwrap();
-        super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+        request_defaults.run(&database.pool).await.unwrap();
         let after: Value =
             sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
                 .fetch_one(&database.pool)
@@ -2012,7 +2026,7 @@ async fn openai_request_defaults_migration_preserves_explicit_policies_and_advan
                 assert_eq!(&after[field], value, "unrelated field {field}");
             }
         }
-        super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+        request_defaults.run(&database.pool).await.unwrap();
         let repeated: Value =
             sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
                 .fetch_one(&database.pool)

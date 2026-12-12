@@ -95,7 +95,7 @@ const viewportTarget = computed(() => (open.value && typeof window !== 'undefine
 const popoverClasses = computed(() => [
   'fixed z-50 overflow-visible rounded-cp-lg border-0 bg-cp-bg-elevated text-left text-cp-text shadow-cp-popover',
   props.animatePosition
-    ? 'transition-[left,top] duration-150 ease-out motion-reduce:transition-none'
+    ? 'transition-[left,top] duration-cp-base ease-cp-enter'
     : undefined,
 ])
 const popoverArrowSurfaceClass = computed(() => {
@@ -513,7 +513,7 @@ onBeforeUnmount(() => {
             :class="[
               popoverArrowSurfaceClass,
               props.animatePosition
-                ? 'transition-[left,top] duration-150 ease-out motion-reduce:transition-none'
+                ? 'transition-[left,top] duration-cp-base ease-cp-enter'
                 : undefined,
             ]"
             :style="popoverArrowStyle"

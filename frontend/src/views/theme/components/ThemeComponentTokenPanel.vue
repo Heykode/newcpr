@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
-import type {
-  ThemeEditorComponent,
-  ThemeEditorDraft,
-} from '../composables/useThemeEditor'
-import type { ResolvedTheme, ThemeComponentOverrides, ThemeTokenName } from '@/theme'
+import type { ThemeEditorComponent } from '../composables/useThemeEditor'
+import type { ResolvedTheme, ThemeComponentOverrides, ThemeCustomization, ThemeTokenName } from '@/theme'
 import {
   AppWindow,
   Compass,
@@ -16,11 +13,28 @@ import {
 } from '@lucide/vue'
 
 import { computed } from 'vue'
-import { t } from '@/i18n'
+import { useI18n } from 'vue-i18n'
+import { supportsThemeTokenAlpha } from '@/theme'
 
 import ThemeColorTokenField from './ThemeColorTokenField.vue'
 import ThemeNumberTokenField from './ThemeNumberTokenField.vue'
 import ThemeTextTokenField from './ThemeTextTokenField.vue'
+
+const props = defineProps<{
+  manual: ThemeCustomization
+  defaults: ResolvedTheme['tokens']
+  resolved: ResolvedTheme
+  query: string
+}>()
+
+const emit = defineEmits<{
+  change: [name: ThemeTokenName, value: string]
+  reset: [name: ThemeTokenName]
+  componentNumber: [key: keyof ThemeComponentOverrides, value: number, name: ThemeTokenName]
+  resetComponentNumber: [key: keyof ThemeComponentOverrides]
+}>()
+
+const { t } = useI18n({ useScope: 'global' })
 
 interface ComponentOption {
   id: ThemeEditorComponent
@@ -29,112 +43,178 @@ interface ComponentOption {
   icon: Component
 }
 
-interface EditableToken {
+interface TokenField {
   name: ThemeTokenName
   label: string
-  kind: 'color' | 'shadow' | 'number'
   description: string
-  componentKey?: keyof ThemeComponentOverrides
-  min?: number
-  max?: number
 }
 
-const props = defineProps<{
-  draft: ThemeEditorDraft
-  resolved: ResolvedTheme
-  query: string
-}>()
-
-const emit = defineEmits<{
-  change: [name: ThemeTokenName, value: string]
-  reset: [name: ThemeTokenName]
-  componentNumber: [key: keyof ThemeComponentOverrides, value: number]
-  resetComponentNumber: [key: keyof ThemeComponentOverrides]
-}>()
+type EditableToken = TokenField & (
+  | { kind: 'color' }
+  | { kind: 'shadow' }
+  | { kind: 'number', componentKey: keyof ThemeComponentOverrides, min: number, max: number }
+)
 
 const component = defineModel<ThemeEditorComponent>({ required: true })
 
-const components: readonly ComponentOption[] = [
-  { id: 'action', label: 'Action', description: '按钮与动作', icon: MousePointerClick },
-  { id: 'form', label: 'Form', description: '表单与输入', icon: FormInput },
-  { id: 'surface', label: 'Surface', description: '卡片与容器', icon: CreditCard },
-  { id: 'data', label: 'Data Display', description: '数据展示', icon: TableProperties },
-  { id: 'navigation', label: 'Navigation', description: '导航', icon: Compass },
-  { id: 'layout', label: 'Layout', description: '布局与滚动', icon: LayoutPanelLeft },
-]
+const components = computed<readonly ComponentOption[]>(() => ([
+  {
+    id: 'action',
+    label: 'Action',
+    description: t('appearance.preview.components.buttonsAndActions'),
+    icon: MousePointerClick,
+  },
+  {
+    id: 'form',
+    label: 'Form',
+    description: t('appearance.preview.components.formsAndInput'),
+    icon: FormInput,
+  },
+  {
+    id: 'surface',
+    label: 'Surface',
+    description: t('appearance.componentTokens.cardsAndContainers'),
+    icon: CreditCard,
+  },
+  {
+    id: 'data',
+    label: 'Data Display',
+    description: t('appearance.componentTokens.dataDisplay'),
+    icon: TableProperties,
+  },
+  {
+    id: 'navigation',
+    label: 'Navigation',
+    description: t('appearance.componentTokens.navigation'),
+    icon: Compass,
+  },
+  {
+    id: 'layout',
+    label: 'Layout',
+    description: t('appearance.componentTokens.layoutAndScrolling'),
+    icon: LayoutPanelLeft,
+  },
+]))
 
-const tokenCatalog: Record<ThemeEditorComponent, readonly EditableToken[]> = {
+function color(name: ThemeTokenName, label: string, description: string): EditableToken {
+  return {
+    name,
+    label,
+    description,
+    kind: 'color',
+  }
+}
+
+function shadow(name: ThemeTokenName, label: string, description: string): EditableToken {
+  return {
+    name,
+    label,
+    description,
+    kind: 'shadow',
+  }
+}
+
+function radius(name: ThemeTokenName, label: string, componentKey: keyof ThemeComponentOverrides, description: string = componentKey): EditableToken {
+  return {
+    name,
+    label,
+    description,
+    kind: 'number',
+    componentKey,
+    min: 0,
+    max: 32,
+  }
+}
+
+const tokenCatalog = computed<Record<ThemeEditorComponent, readonly EditableToken[]>>(() => ({
   action: [
-    { name: '--cp-button-primary-color', label: '主按钮文字', kind: 'color', description: 'primaryColor' },
-    { name: '--cp-button-primary-bg', label: '主按钮背景', kind: 'color', description: 'primaryBg' },
-    { name: '--cp-button-primary-hover-bg', label: '主按钮 Hover', kind: 'color', description: 'primaryHoverBg' },
-    { name: '--cp-button-primary-active-bg', label: '主按钮 Active', kind: 'color', description: 'primaryActiveBg' },
+    color('--cp-button-primary-color', t('appearance.componentTokens.mainButtonText'), 'primaryColor'),
+    color('--cp-button-primary-bg', t('appearance.componentTokens.mainButtonBackground'), 'primaryBg'),
+    color('--cp-button-primary-hover-bg', t('appearance.componentTokens.mainButtonHover'), 'primaryHoverBg'),
+    color('--cp-button-primary-active-bg', t('appearance.componentTokens.mainButtonActive'), 'primaryActiveBg'),
+    color('--cp-button-secondary-bg', t('appearance.componentTokens.secondaryButtonBackground'), 'secondaryBg'),
+    color('--cp-button-secondary-hover-bg', t('appearance.componentTokens.secondaryButtonHover'), 'secondaryHoverBg'),
+    color('--cp-button-secondary-active-bg', t('appearance.componentTokens.secondaryButtonActive'), 'secondaryActiveBg'),
+    color('--cp-icon-button-secondary-bg', t('appearance.componentTokens.secondaryIconButtonBackground'), 'secondaryBg'),
+    color('--cp-icon-button-secondary-hover-bg', t('appearance.componentTokens.secondaryIconButtonHover'), 'secondaryHoverBg'),
+    color('--cp-icon-button-secondary-active-bg', t('appearance.componentTokens.secondaryIconButtonActive'), 'secondaryActiveBg'),
+    shadow('--cp-button-shadow', t('appearance.componentTokens.solidButtonShadow'), 'solidButtonShadow'),
+    shadow('--cp-button-active-shadow', t('appearance.componentTokens.solidButtonActiveShadow'), 'solidButtonActiveShadow'),
   ],
   form: [
-    { name: '--cp-input-bg', label: '输入框背景', kind: 'color', description: 'colorBgContainer' },
-    { name: '--cp-input-hover-bg', label: '输入框 Hover', kind: 'color', description: 'hoverBg' },
-    { name: '--cp-input-active-bg', label: '输入框 Active', kind: 'color', description: 'activeBg' },
-    { name: '--cp-input-shadow', label: '输入框阴影', kind: 'shadow', description: 'shadow' },
-    { name: '--cp-input-hover-shadow', label: '输入框 Hover 阴影', kind: 'shadow', description: 'hoverShadow' },
-    { name: '--cp-input-active-shadow', label: '输入框焦点阴影', kind: 'shadow', description: 'activeShadow' },
+    color('--cp-switch-unchecked-bg', t('appearance.componentTokens.switchUncheckedBg'), 'switchUncheckedBg'),
+    color('--cp-input-tag-bg', t('appearance.componentTokens.inputTagBg'), 'inputTagBg'),
+    color('--cp-input-bg', t('appearance.componentTokens.inputBoxBackground'), 'controlBg'),
+    color('--cp-input-hover-bg', t('appearance.componentTokens.inputBoxHover'), 'hoverBg'),
+    color('--cp-input-active-bg', t('appearance.componentTokens.inputBoxActive'), 'activeBg'),
+    shadow('--cp-input-shadow', t('appearance.componentTokens.inputBoxShadow'), 'shadow'),
+    shadow('--cp-input-hover-shadow', t('appearance.componentTokens.inputBoxHoverShadow'), 'hoverShadow'),
+    shadow('--cp-input-active-shadow', t('appearance.componentTokens.inputBoxFocusOuterCircle'), 'activeShadow'),
+    color('--cp-input-error-active-bg', t('appearance.componentTokens.inputErrorActiveBg'), 'inputErrorActiveBg'),
+    shadow('--cp-input-error-active-shadow', t('appearance.componentTokens.inputErrorActiveShadow'), 'inputErrorActiveShadow'),
+    color('--cp-segmented-track-bg', t('appearance.componentTokens.segmentedTrackBg'), 'segmentedTrackBg'),
+    color('--cp-segmented-selected-bg', t('appearance.componentTokens.segmentedSelectedBg'), 'segmentedSelectedBg'),
+    shadow('--cp-segmented-selected-shadow', t('appearance.componentTokens.segmentedSelectedShadow'), 'segmentedSelectedShadow'),
+    color('--cp-option-card-bg', t('appearance.componentTokens.optionCardBg'), 'optionCardBg'),
+    color('--cp-option-card-hover-bg', t('appearance.componentTokens.optionCardHoverBg'), 'optionCardHoverBg'),
+    color('--cp-option-card-selected-bg', t('appearance.componentTokens.optionCardSelectedBg'), 'optionCardSelectedBg'),
   ],
   surface: [
-    { name: '--cp-card-bg', label: '卡片背景', kind: 'color', description: 'colorBgContainer' },
-    { name: '--cp-modal-bg', label: '弹窗背景', kind: 'color', description: 'contentBg' },
-    { name: '--cp-popover-header-bg', label: '浮层标题背景', kind: 'color', description: 'headerBg' },
-    {
-      name: '--cp-card-border-radius',
-      label: '卡片圆角',
-      kind: 'number',
-      description: 'borderRadius',
-      componentKey: 'cardBorderRadius',
-      min: 0,
-      max: 32,
-    },
-    { name: '--cp-card-shadow', label: '卡片阴影', kind: 'shadow', description: 'cardShadow' },
+    color('--cp-card-bg', t('appearance.componentTokens.cardBackground'), 'colorBgContainer'),
+    radius('--cp-card-border-radius', t('appearance.componentTokens.cardRoundedCorners'), 'cardBorderRadius', 'borderRadius'),
+    shadow('--cp-card-shadow', t('appearance.componentTokens.cardShadow'), 'cardShadow'),
+    color('--cp-modal-bg', t('appearance.componentTokens.popUpBackground'), 'contentBg'),
+    radius('--cp-modal-border-radius', t('appearance.componentTokens.modalBorderRadius'), 'modalBorderRadius'),
+    shadow('--cp-modal-shadow', t('appearance.componentTokens.modalShadow'), 'modalShadow'),
+    color('--cp-popover-header-bg', t('appearance.componentTokens.floatingTitleBackground'), 'headerBg'),
+    shadow('--cp-popover-shadow', t('appearance.componentTokens.popoverShadow'), 'popoverShadow'),
+    radius('--cp-notification-border-radius', t('appearance.componentTokens.notificationBorderRadius'), 'notificationBorderRadius'),
   ],
   data: [
     {
       name: '--cp-table-row-height',
-      label: '表格行高',
+      label: t('appearance.componentTokens.tableRowHeight'),
       kind: 'number',
       description: 'rowHeight',
       componentKey: 'tableRowHeight',
       min: 44,
       max: 84,
     },
-    { name: '--cp-table-header-bg', label: '表头背景', kind: 'color', description: 'headerBg' },
-    { name: '--cp-table-row-bg', label: '行背景', kind: 'color', description: 'rowBg' },
-    { name: '--cp-table-row-stripe-bg', label: '斑马纹背景', kind: 'color', description: 'rowStripeBg' },
-    { name: '--cp-table-row-hover-bg', label: '行 Hover', kind: 'color', description: 'rowHoverBg' },
-    { name: '--cp-table-row-selected-bg', label: '选中行背景', kind: 'color', description: 'rowSelectedBg' },
-    { name: '--cp-progress-remaining-color', label: '进度轨道', kind: 'color', description: 'progressRemainingColor' },
+    color('--cp-table-header-bg', t('appearance.componentTokens.headerBackground'), 'headerBg'),
+    color('--cp-table-row-bg', t('appearance.componentTokens.lineBackground'), 'rowBg'),
+    color('--cp-table-row-stripe-bg', t('appearance.componentTokens.zebraPatternBackground'), 'rowStripeBg'),
+    color('--cp-table-row-hover-bg', t('appearance.componentTokens.rowHover'), 'rowHoverBg'),
+    color('--cp-table-row-selected-bg', t('appearance.componentTokens.selectedRowBackground'), 'rowSelectedBg'),
+    color('--cp-table-row-selected-hover-bg', t('appearance.componentTokens.selectRowHover'), 'rowSelectedHoverBg'),
+    color('--cp-progress-remaining-color', t('appearance.componentTokens.progressTrack'), 'progressRemainingColor'),
+    color('--cp-pagination-active-bg', t('appearance.componentTokens.paginationActiveBg'), 'paginationActiveBg'),
+    color('--cp-pagination-active-color', t('appearance.componentTokens.paginationActiveColor'), 'paginationActiveColor'),
   ],
   navigation: [
-    { name: '--cp-menu-item-selected-bg', label: '菜单选中背景', kind: 'color', description: 'itemSelectedBg' },
+    color('--cp-menu-item-hover-bg', t('appearance.componentTokens.menuItemHoverBg'), 'menuItemHoverBg'),
+    color('--cp-menu-item-selected-bg', t('appearance.componentTokens.menuSelectionBackground'), 'itemSelectedBg'),
+    shadow('--cp-menu-item-selected-shadow', t('appearance.componentTokens.menuItemSelectedShadow'), 'menuItemSelectedShadow'),
   ],
   layout: [
-    { name: '--cp-layout-sider-bg', label: '侧栏背景', kind: 'color', description: 'siderBg' },
-    { name: '--cp-layout-sider-shadow', label: '侧栏阴影', kind: 'shadow', description: 'siderShadow' },
-    { name: '--cp-scrollbar-thumb-bg', label: '滚动条滑块', kind: 'color', description: 'scrollbarThumbBg' },
-    { name: '--cp-scrollbar-thumb-hover-bg', label: '滚动条 Hover', kind: 'color', description: 'scrollbarThumbHoverBg' },
+    color('--cp-brand-mark-bg', t('appearance.componentTokens.brandMarkBg'), 'brandMarkBg'),
+    color('--cp-layout-sider-bg', t('appearance.componentTokens.sidebarBackground'), 'siderBg'),
+    radius('--cp-layout-sider-border-radius', t('appearance.componentTokens.layoutSiderBorderRadius'), 'layoutSiderBorderRadius'),
+    shadow('--cp-layout-sider-shadow', t('appearance.componentTokens.sidebarShadow'), 'siderShadow'),
+    color('--cp-scrollbar-thumb-bg', t('appearance.componentTokens.scrollBarSlider'), 'scrollbarThumbBg'),
+    color('--cp-scrollbar-thumb-hover-bg', t('appearance.componentTokens.scrollBarHover'), 'scrollbarThumbHoverBg'),
   ],
-}
+}))
 
 const activeComponent = computed(() =>
-  components.find(option => option.id === component.value) ?? components[0]!,
+  components.value.find(option => option.id === component.value) ?? components.value[0]!,
 )
-const visibleTokens = computed(() => tokenCatalog[component.value].filter((token) => {
+const visibleTokens = computed(() => tokenCatalog.value[component.value].filter((token) => {
   const query = props.query.trim().toLocaleLowerCase()
   return !query || `${token.label} ${token.name} ${token.description}`.toLocaleLowerCase().includes(query)
 }))
 
 function overridden(name: ThemeTokenName) {
-  return Object.hasOwn(props.draft.customization.tokenOverrides ?? {}, name)
-}
-
-function componentOverridden(key: keyof ThemeComponentOverrides | undefined) {
-  return key ? Object.hasOwn(props.draft.customization.component ?? {}, key) : false
+  return props.manual.tokenOverrides?.[name] !== undefined || props.resolved.tokens[name] !== props.defaults[name]
 }
 
 function numericTokenValue(name: ThemeTokenName) {
@@ -157,12 +237,12 @@ function numericTokenValue(name: ThemeTokenName) {
           :key="option.id"
           type="button"
           role="option"
-          class="flex min-h-14 items-center gap-2.5 rounded-cp-lg bg-cp-fill-quaternary px-3 text-left outline-none transition-[background-color,box-shadow] duration-150 hover:bg-cp-bg-text-hover focus-visible:ring-2 focus-visible:ring-cp-control-outline"
-          :class="component === option.id ? 'bg-cp-control-item-bg-active shadow-cp-tertiary' : undefined"
+          class="flex min-h-14 items-center gap-2.5 rounded-cp-lg px-3 text-left outline-none transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-cp-control-outline"
+          :class="component === option.id ? 'bg-cp-option-card-selected shadow-cp-tertiary' : 'bg-cp-option-card hover:bg-cp-option-card-hover'"
           :aria-selected="component === option.id"
           @click="component = option.id"
         >
-          <component :is="option.icon" class="size-4 shrink-0" :class="component === option.id ? 'text-cp-primary-text' : 'text-cp-text-tertiary'" />
+          <component :is="option.icon" class="size-4 shrink-0" :class="component === option.id ? 'text-cp-primary-on-container' : 'text-cp-text-tertiary'" />
           <span class="min-w-0">
             <strong class="block truncate text-cp-xs font-bold text-cp-text">{{ option.label }}</strong>
             <span class="mt-0.5 block text-[9px] font-emphasis text-cp-text-quaternary">{{ option.description }}</span>
@@ -175,6 +255,7 @@ function numericTokenValue(name: ThemeTokenName) {
       <template v-for="token in visibleTokens" :key="token.name">
         <ThemeColorTokenField
           v-if="token.kind === 'color'"
+          :allow-alpha="supportsThemeTokenAlpha(token.name)"
           :label="token.label"
           :token="token.description"
           :value="resolved.tokens[token.name]"
@@ -192,14 +273,14 @@ function numericTokenValue(name: ThemeTokenName) {
           @reset="emit('reset', token.name)"
         />
         <ThemeNumberTokenField
-          v-else-if="token.componentKey"
+          v-else
           :label="token.label"
           :token="token.description"
           :value="numericTokenValue(token.name)"
-          :min="token.min ?? 0"
-          :max="token.max ?? 100"
-          :overridden="componentOverridden(token.componentKey)"
-          @change="emit('componentNumber', token.componentKey, $event)"
+          :min="token.min"
+          :max="token.max"
+          :overridden="manual.component?.[token.componentKey] !== undefined || overridden(token.name)"
+          @change="emit('componentNumber', token.componentKey, $event, token.name)"
           @reset="emit('resetComponentNumber', token.componentKey)"
         />
       </template>

@@ -52,7 +52,7 @@ const boardStyle = computed<CSSProperties>(() => ({
       :style="stageStyle"
     >
       <ThemePreviewScope :theme="theme" :style="style" :styles-revision="stylesRevision">
-        <div class="overflow-hidden bg-cp-bg-layout p-6 empty:invisible" data-theme-preview-board :style="boardStyle">
+        <div class="relative isolate overflow-hidden bg-cp-bg-layout p-6 empty:invisible" data-theme-preview-board :style="boardStyle">
           <slot />
         </div>
       </ThemePreviewScope>
@@ -66,7 +66,7 @@ const boardStyle = computed<CSSProperties>(() => ({
     </div>
 
     <div
-      class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-cp-lg bg-cp-bg-container/94 p-1.5 shadow-cp-popup backdrop-blur-md"
+      class="absolute top-3 right-3 z-10 flex items-center gap-1 rounded-cp-lg bg-cp-bg-container/94 p-1.5 shadow-cp-secondary backdrop-blur-md"
       data-canvas-control
       @pointerdown.stop
       @dblclick.stop
@@ -87,7 +87,6 @@ const boardStyle = computed<CSSProperties>(() => ({
       <BaseIconButton :label="t('appearance.preview.canvas.enlargeArtboard')" size="sm" variant="ghost" :disabled="!canZoomIn" @click="zoomIn">
         <Plus class="size-3.5" />
       </BaseIconButton>
-      <span class="mx-0.5 h-4 w-px bg-cp-fill-secondary" />
       <BaseIconButton :label="t('appearance.preview.canvas.adaptToArtboard')" size="sm" variant="ghost" @click="fitToViewport()">
         <Maximize2 class="size-3.5" />
       </BaseIconButton>

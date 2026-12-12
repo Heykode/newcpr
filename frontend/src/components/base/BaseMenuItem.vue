@@ -29,7 +29,7 @@ const classes = computed(() => [
   'disabled:cursor-not-allowed disabled:text-cp-text-disabled',
   props.tone === 'destructive'
     ? 'text-cp-error-text hover:bg-cp-error-container-hover hover:text-cp-error-on-container'
-    : 'text-cp-text hover:bg-cp-bg-text-hover',
+    : 'text-cp-text hover:bg-cp-menu-item-hover-bg',
 ])
 </script>
 

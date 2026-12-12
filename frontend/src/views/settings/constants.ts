@@ -23,6 +23,7 @@ export const rotationOptions = [
 
 // 使用本地 API 的单位；Key 与账号队列的允许范围不同。
 export const settingsLimits = {
+  quotaResetToleranceMinutes: { min: 0, max: 1440 },
   refreshMarginSeconds: { min: 0, max: Number.MAX_SAFE_INTEGER },
   refreshConcurrency: { min: 0, max: 4_294_967_295 },
   maxConcurrentPerAccount: { min: 0, max: 4_294_967_295 },

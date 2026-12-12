@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { RotateCcw } from '@lucide/vue'
-import BaseIconButton from '@/components/base/BaseIconButton.vue'
-
 import BaseInput from '@/components/base/BaseInput.vue'
-import { t } from '@/i18n'
+
+import ThemeTokenLabel from './ThemeTokenLabel.vue'
 
 defineProps<{
   label: string
@@ -20,21 +18,7 @@ const emit = defineEmits<{
 
 <template>
   <div class="grid gap-2 rounded-cp-lg bg-cp-fill-quaternary px-3 py-3">
-    <div class="flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <strong class="text-cp-sm font-bold text-cp-text">{{ label }}</strong>
-        <code class="mt-1 block truncate font-mono text-[10px] text-cp-text-quaternary">{{ token }}</code>
-      </div>
-      <BaseIconButton
-        v-if="overridden"
-        :label="t('appearance.color.restoreDerivedValue')"
-        size="sm"
-        variant="ghost"
-        @click="emit('reset')"
-      >
-        <RotateCcw class="size-3.5" />
-      </BaseIconButton>
-    </div>
+    <ThemeTokenLabel :label="label" :token="token" :overridden="overridden" @reset="emit('reset')" />
     <BaseInput
       :model-value="value"
       :aria-label="label"

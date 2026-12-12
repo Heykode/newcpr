@@ -86,8 +86,8 @@ export function useSettingsForm() {
     requestIntervalMs: null as number | null,
     sessionAffinityTtlHours: null as number | null,
     rotationStrategy: '' as RotationStrategy | '',
-    quotaResetWindowWeights: defaultResetWindowWeights(),
-    quotaResetWindowWeightsDefaults: defaultResetWindowWeights(),
+    quotaResetWindowWeights: { ...defaultResetWindowWeights(), toleranceMinutes: 0 },
+    quotaResetWindowWeightsDefaults: { ...defaultResetWindowWeights(), toleranceMinutes: 0 },
     minCodexDesktopVersion: '',
     minCodexCliVersion: '',
     usageRetentionDays: 31,
@@ -319,7 +319,12 @@ export function useSettingsForm() {
       toast.warning('上游建议等待上限须为 0–4294967295 的整数秒')
       return
     }
-    if (!Object.values(form.quotaResetWindowWeights).every(value => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value)) {
+    const { fiveHour, weekly, monthly, toleranceMinutes } = form.quotaResetWindowWeights
+    if (!validSetting(toleranceMinutes, settingsLimits.quotaResetToleranceMinutes)) {
+      toast.warning(t('settings.resetPriority.invalidTolerance'))
+      return
+    }
+    if (![fiveHour, weekly, monthly].every(value => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value)) {
       toast.warning('额度调度系数须为 0–10，最多一位小数')
       return
     }

@@ -116,6 +116,14 @@ fn round_robin_attempt() -> AttemptContext {
 }
 
 fn attempt_with_rotation(strategy: RotationStrategy) -> AttemptContext {
+    attempt_with_policy(AccountSelectionPolicy::new(
+        strategy,
+        NonZeroU32::new(2).expect("concurrency"),
+        Duration::ZERO,
+    ))
+}
+
+fn attempt_with_policy(policy: AccountSelectionPolicy) -> AttemptContext {
     AttemptContext::new(
         RequestAttemptContext::new(
             ModelRequestId::new("req_codex_round_robin").expect("request id"),
@@ -123,11 +131,7 @@ fn attempt_with_rotation(strategy: RotationStrategy) -> AttemptContext {
         ),
         NonZeroU32::new(1).expect("attempt"),
         SystemTime::now() + Duration::from_secs(30),
-        AccountSelectionPolicy::new(
-            strategy,
-            NonZeroU32::new(2).expect("concurrency"),
-            Duration::ZERO,
-        ),
+        policy,
         AccountAttemptContext::new(BTreeSet::new(), None, None)
             .with_account_scope(contract_account_scope()),
         None,
@@ -5165,6 +5169,64 @@ fn cookie_lease_does_not_swallow_a_rejected_access_token() {
 }
 
 #[tokio::test]
+async fn quota_selection_uses_overall_balance_only_for_unclassified_windows() {
+    let now = SystemTime::now();
+    let epoch = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (period, expected) in [(18000, "acct_first"), (86400, "acct_second")] {
+        let store = Arc::new(MemoryAccountStore::default());
+        // The first account has more short-term quota but less overall quota.
+        for (id, token, used, weekly_used) in [
+            ("acct_first", "at-first", 10, 99),
+            ("acct_second", "at-second", 50, 20),
+        ] {
+            create_account(&store, id, token);
+            let account = store.account(id).unwrap();
+            let document = json!({"rate_limit": {
+                "allowed": true,
+                "primary_window": {
+                    "limit_window_seconds": period,
+                    "reset_at": epoch + 3600,
+                    "used_percent": used,
+                },
+                "secondary_window": {
+                    "limit_window_seconds": 604800,
+                    "reset_at": epoch + 48 * 3600,
+                    "used_percent": weekly_used,
+                }
+            }});
+            store
+                .compare_and_swap_quota(QuotaObservation {
+                    merge_base: None,
+                    quota_pause: None,
+                    plan_type: None,
+                    account_id: account.id().clone(),
+                    expected_revision: account.revision(),
+                    quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
+                    observed_at: now,
+                    state: QuotaState::allowed(now),
+                })
+                .await
+                .unwrap();
+        }
+        let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+        let policy = AccountSelectionPolicy::new(
+            RotationStrategy::QuotaResetPriority,
+            NonZeroU32::new(2).unwrap(),
+            Duration::ZERO,
+        )
+        .with_quota_reset_window_weights(
+            gateway_core::account::QuotaResetConfig::new([0.0; 3], 30).unwrap(),
+        );
+        let attempt = attempt_with_policy(policy);
+        let lease = capacity_select(&selector, &attempt, None).await.unwrap();
+        assert_eq!(lease.account_id().as_str(), expected, "period={period}");
+    }
+}
+
+#[tokio::test]
 async fn quota_selection_uses_the_current_planned_credit_deadline() {
     let store = Arc::new(MemoryAccountStore::default());
     let now = SystemTime::now();
@@ -5180,7 +5242,12 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
             "primary_window": {
                 "limit_window_seconds": 604800,
                 "reset_at": reset.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
-                "used_percent": 50,
+                "used_percent": if id == "acct_first" {80} else {10},
+            },
+            "secondary_window": {
+                "limit_window_seconds": 18000,
+                "reset_at": (now + hour).duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs(),
+                "used_percent": if id == "acct_first" {10} else {99},
             }
         }});
         store
@@ -5197,12 +5264,36 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
             .await
             .unwrap();
     }
-    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
-    let request_url = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
-    for (deadline, delay, expected) in [
-        (now + hour, None, "acct_first"),
-        (now - hour, None, "acct_second"),
-        (now + hour, Some(Duration::from_secs(60)), "acct_second"),
+    let feedback = Arc::new(AccountFeedbackStats::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    leases
+        .capacity
+        .enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let selector = selector_with_runtime(
+        &store,
+        leases,
+        Arc::new(MemorySessionAffinity::default()),
+        feedback.clone(),
+        Arc::new(MemoryCooldownPort::new()),
+    )
+    .with_account_concurrency(capacity_handle(&["acct_first", "acct_second"], 2));
+    let policy = |minutes| {
+        AccountSelectionPolicy::new(
+            RotationStrategy::QuotaResetPriority,
+            NonZeroU32::new(2).unwrap(),
+            Duration::ZERO,
+        )
+        .with_quota_reset_window_weights(
+            gateway_core::account::QuotaResetConfig::new([0.0, 1.0, 0.0], minutes).unwrap(),
+        )
+    };
+    for (deadline, delay, minutes, expected) in [
+        (now + hour, None, 0, "acct_first"),
+        (now - hour, None, 0, "acct_second"),
+        (now + hour, Some(Duration::from_secs(60)), 0, "acct_second"),
+        (now + hour, None, 30, "acct_first"),
+        (now + hour, None, 90, "acct_second"),
     ] {
         *store.planned_reset_delay.lock().unwrap() = delay;
         store
@@ -5210,17 +5301,26 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
             .lock()
             .unwrap()
             .insert(ProviderAccountId::new("acct_first").unwrap(), deadline);
-        let attempt = attempt_with_rotation(RotationStrategy::QuotaResetPriority);
-        let lease = selector
-            .select(&SelectCodexCredential {
-                upstream_model: "gpt-5.4",
-                request_url: &request_url,
-                attempt: &attempt,
-                session_affinity_key: None,
-                guardian: false,
-            })
-            .await
-            .unwrap();
+        let attempt = attempt_with_policy(policy(minutes));
+        let lease = capacity_select(&selector, &attempt, None).await.unwrap();
         assert_eq!(lease.account_id().as_str(), expected);
+    }
+    let at = std::time::Instant::now();
+    let provider = ProviderKind::new("openai").unwrap();
+    let second = ProviderAccountId::new("acct_second").unwrap();
+    for _ in 0..20 {
+        feedback.record_request_at(&provider, &second, "gpt-5.4", at, at);
+    }
+    for waiting in [false, true] {
+        let mut attempt = attempt_with_policy(policy(90));
+        if waiting {
+            attempt = attempt.with_request_tuning(capacity_tuning());
+        }
+        let lease = capacity_select(&selector, &attempt, None).await.unwrap();
+        assert_eq!(
+            lease.account_id().as_str(),
+            "acct_first",
+            "waiting={waiting}"
+        );
     }
 }

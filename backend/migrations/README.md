@@ -116,3 +116,9 @@ unset CPR_DATABASE_URL CPR_REDIS_URL CPR_DATABASE_PASSWORD CPR_REDIS_PASSWORD
 `0116_quality_quota_recheck.sql` 为账号增加最近真实额度恢复事件时间，为质量规则增加
 最近完成探测的开始时间。仅为即时复测去重使用；不改写已有账号状态、额度、规则配置或历史。
 升级后新二进制依赖这两个可空列，部署需按迁移流程处理；不得绕过镜像和 schema 校验。
+
+`0117_quota_reset_tolerance.sql` 扩展 `0093` 建立的 `quota_reset_window_weights_json`。
+列默认值增加 `toleranceMinutes: 0`；仅给缺少该键的行补零，保留原权重，将
+`settings_revision` 和 `config_revision` 置为原配置修订号加一，并刷新 `updated_at`。
+Smart/Sticky 内嵌权重不变。旧程序严格拒绝未知键，调回零不等于回滚 schema。
+升级须协调服务端、管理端和外部设置写入方，先备份、核实恢复方案并走迁移感知流程。

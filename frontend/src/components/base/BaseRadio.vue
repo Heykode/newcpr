@@ -44,7 +44,7 @@ const indicatorClasses = computed(() => [
     : invalid.value
       ? checked.value ? 'bg-cp-error text-cp-white' : 'bg-cp-error-container text-transparent shadow-[inset_0_0_0_1px_var(--cp-color-error)]'
       : checked.value
-        ? 'bg-cp-primary text-(--cp-button-primary-color)'
+        ? 'bg-cp-primary text-cp-text-light-solid'
         : 'bg-cp-fill-secondary text-transparent',
 ])
 </script>

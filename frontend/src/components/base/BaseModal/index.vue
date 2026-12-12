@@ -232,7 +232,7 @@ defineExpose({ focus: () => panel.value?.focus() })
         v-if="rendered"
         v-show="open"
         :inert="!open"
-        class="fixed inset-0 z-50 grid place-items-center overflow-hidden p-3 sm:p-6"
+        class="fixed inset-0 z-50 grid grid-cols-1 place-items-center overflow-hidden bg-cp-bg-mask p-3 backdrop-filter-(--cp-modal-mask-filter) sm:p-6 [@media(prefers-reduced-transparency:reduce)]:backdrop-filter-none"
         role="presentation"
         @keydown="handleKeydown"
       >
@@ -240,12 +240,12 @@ defineExpose({ focus: () => panel.value?.focus() })
           type="button"
           tabindex="-1"
           :aria-label="t('ui.closeDialog')"
-          class="absolute inset-0 cursor-default border-0 bg-cp-bg-mask p-0"
+          class="absolute inset-0 cursor-default border-0 bg-transparent p-0"
           @click="closeModal"
         />
         <section
           ref="panel"
-          class="cp-modal-panel relative grid max-h-[calc(100dvh-1.5rem)] w-full min-w-0 overflow-hidden rounded-cp-card bg-cp-modal-bg shadow-cp sm:max-h-[calc(100dvh-3rem)]"
+          class="cp-modal-panel relative grid max-h-[calc(100dvh-1.5rem)] w-full min-w-0 overflow-hidden rounded-cp-modal bg-cp-modal-bg shadow-cp-modal sm:max-h-[calc(100dvh-3rem)]"
           :class="[
             sizeClasses[size],
             $slots.default ? 'grid-rows-[auto_minmax(0,1fr)_auto]' : 'grid-rows-[auto_auto]',
@@ -326,21 +326,29 @@ defineExpose({ focus: () => panel.value?.focus() })
 </template>
 
 <style scoped>
+/* 外层透明度会阻断子元素对页面的背景采样，遮罩直接过渡底色和模糊 */
 .cp-modal-enter-active,
 .cp-modal-leave-active {
-  transition: opacity 180ms ease;
+  transition-property: background-color, backdrop-filter;
+  transition-duration: var(--cp-motion-base);
+  transition-timing-function: var(--cp-ease-enter);
+}
+
+.cp-modal-leave-active {
+  transition-timing-function: var(--cp-ease-leave);
 }
 
 .cp-modal-enter-active .cp-modal-panel,
 .cp-modal-leave-active .cp-modal-panel {
-  transition:
-    opacity 180ms ease,
-    transform 180ms ease;
+  transition-property: opacity, transform;
+  transition-duration: inherit;
+  transition-timing-function: inherit;
 }
 
 .cp-modal-enter-from,
 .cp-modal-leave-to {
-  opacity: 0;
+  background-color: transparent;
+  backdrop-filter: none;
 }
 
 .cp-modal-enter-from .cp-modal-panel {

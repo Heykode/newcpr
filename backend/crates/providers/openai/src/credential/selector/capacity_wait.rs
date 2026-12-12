@@ -1203,18 +1203,28 @@ impl CodexCredentialSelector {
         let planned_resets = self.planned_resets(request, &accounts, false).await;
         self.quota.prepare_scheduling(&accounts).await;
         let (cooldowns, _) = self.scheduling_cooldowns(&accounts, request).await;
+        let quota_priority = request.attempt.account_selection_policy().strategy()
+            == gateway_core::account::RotationStrategy::QuotaResetPriority;
         for account in accounts {
             let cooldown = cooldowns.get(account.id()).copied();
             let health = self
                 .account_feedback
                 .scheduling_signals(&self.provider_kind, account.id());
-            let signals = signals
+            let mut signals = signals
                 .get(account.id())
                 .cloned()
                 .ok_or(CredentialSelectionError::Coordinator(None))?
                 .with_provider_quota(self.quota.scheduling_signals(&account))
                 .with_rate_limit(cooldown)
                 .with_runtime_health(health.0, health.1);
+            if quota_priority {
+                // 租约只反映当前占用，额度分流还需要与直接选号相同的模型近期负载。
+                signals.recent_requests = self.account_feedback.recent_requests(
+                    &self.provider_kind,
+                    account.id(),
+                    request.upstream_model,
+                );
+            }
             let signals = quality_selection_signals(signals, request.attempt.is_quality_check());
             candidates.push(AccountCandidate {
                 planned_weekly_reset: planned_resets.get(account.id()).copied(),

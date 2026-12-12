@@ -8,7 +8,7 @@ const mistGradientId = `${id}-brand-mist`
 </script>
 
 <template>
-  <svg class="text-cp-text-light-solid" xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416" focusable="false">
+  <svg class="text-(--cp-brand-mark-color)" xmlns="http://www.w3.org/2000/svg" viewBox="48 48 416 416" focusable="false">
     <defs>
       <filter :id="noiseFilterId" x="0" y="0" width="100%" height="100%">
         <feTurbulence type="fractalNoise" baseFrequency="1.7" numOctaves="2" seed="31" result="noise" />

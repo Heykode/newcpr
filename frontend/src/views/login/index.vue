@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { storeToRefs } from 'pinia'
 import { computed, shallowRef } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 
 import { t } from '@/i18n'
@@ -12,10 +12,15 @@ import LoginBackground from './components/LoginBackground.vue'
 import LoginPanel from './components/LoginPanel.vue'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 const themeStore = useThemeStore()
 const { effectiveTheme } = storeToRefs(themeStore)
 const { toggleTheme } = themeStore
+const festival = computed(() => {
+  const preview = route.query.festival
+  return preview === 'christmas' || preview === 'spring' ? preview : themeStore.activeFestival
+})
 
 const username = shallowRef('')
 const password = shallowRef('')
@@ -66,6 +71,7 @@ async function handleSubmit(): Promise<void> {
       <LoginPanel
         v-model:username="username"
         v-model:password="password"
+        :festival="festival"
         :loading="loginLoading"
         :submit-disabled="submitDisabled"
         :effective-theme="effectiveTheme"

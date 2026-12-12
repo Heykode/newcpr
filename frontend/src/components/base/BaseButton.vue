@@ -31,9 +31,9 @@ defineSlots<{
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    'bg-(--cp-button-primary-bg) text-(--cp-button-primary-color) shadow-cp-tertiary hover:bg-(--cp-button-primary-hover-bg) active:bg-(--cp-button-primary-active-bg)',
+    'bg-(--cp-button-primary-bg) text-(--cp-button-primary-color) shadow-cp-button hover:bg-(--cp-button-primary-hover-bg) active:bg-(--cp-button-primary-active-bg) active:shadow-cp-button-active',
   secondary:
-    'bg-(--cp-button-secondary-bg) text-cp-text shadow-cp-tertiary hover:bg-(--cp-button-secondary-hover-bg) active:bg-(--cp-button-secondary-active-bg)',
+    'bg-(--cp-button-secondary-bg) text-cp-text shadow-cp-button hover:bg-(--cp-button-secondary-hover-bg) active:bg-(--cp-button-secondary-active-bg) active:shadow-cp-button-active',
   soft:
     'bg-cp-primary-container text-cp-primary-on-container shadow-none hover:bg-cp-primary-container-hover active:bg-cp-primary-container-hover',
   ghost:

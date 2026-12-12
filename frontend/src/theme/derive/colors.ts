@@ -13,6 +13,7 @@ import type {
   ThemePresetColorMap,
   ThemePresetColorName,
   ThemePresetColorRoleRecipe,
+  ThemePresetId,
   ThemePrimaryMap,
   ThemeSemanticMap,
   ThemeSurfaceMap,
@@ -92,7 +93,13 @@ export function deriveLightThemeFillMap(background: string, colorText: string): 
   return fills
 }
 
-export function deriveThemeTextBackgrounds(surfaces: ThemeSurfaceMap, fills: ThemeFillMap | null, primary: ThemePrimaryMap, controlFills: ThemeControlFills): string[] {
+export function deriveThemeTextBackgrounds(
+  surfaces: ThemeSurfaceMap,
+  fills: ThemeFillMap | null,
+  primary: ThemePrimaryMap,
+  controlFills: ThemeControlFills,
+  preset: ThemePresetId,
+): string[] {
   const hosts = [surfaces.colorBgLayout, surfaces.colorBgContainer, surfaces.colorBgElevated]
   const backgrounds = [
     ...hosts,
@@ -108,8 +115,12 @@ export function deriveThemeTextBackgrounds(surfaces: ThemeSurfaceMap, fills: The
   const controlBackgrounds = controlHosts.flatMap(host => controls.map(fill => compositeOnBackground(fill, host)))
   const itemBackgrounds = [...controlBackgrounds, ...hosts]
     .map(host => compositeOnBackground(controlFills.controlItemBg, host))
-  if (!fills)
+  if (!fills) {
+    // 柔光深色的选项底色随主色变化，说明文字也需要在选中面上校正。
+    if (preset === 'soft')
+      backgrounds.push(primary.colorPrimaryContainer)
     return [...backgrounds, ...controlBackgrounds, ...itemBackgrounds]
+  }
 
   return [
     ...backgrounds,
@@ -122,12 +133,35 @@ export function deriveThemeTextBackgrounds(surfaces: ThemeSurfaceMap, fills: The
   ]
 }
 
+/** 只取主色的色相与有限饱和度，极亮、极暗的主色都不改变表面明度层级。 */
+export function deriveSoftBackground(theme: ThemeName, seed: string): string {
+  const light = theme === 'light'
+  const { h, s, l } = new FastColor(seed).toHsl()
+  // 接近黑白的颜色也可能有很高的 HSL 饱和度，按实际色差限制染色。
+  const chroma = s * (1 - Math.abs(2 * l - 1))
+  const tint = new FastColor({
+    h,
+    s: Math.min(1, chroma * 2) * (light ? 0.85 : 0.28),
+    l: light ? 0.988 : 0.115,
+  }).toHexString()
+  // 在星津夜航附近连续过渡，手动输入相同主色也保留蓝白基准。
+  const weight = relativeColorDistance(seed, DEFAULT_CUSTOM_THEME_COLOR) / 0.28
+  return mix(light ? LIGHT_CONTAINER_BASE : DARK_CONTAINER_BASE, tint, weight)
+}
+
 export function deriveThemeSurfaceMap(
   theme: ThemeName,
   background: string,
   colorText: string,
+  preset: ThemePresetId,
 ): ThemeSurfaceMap {
-  return SURFACE_MAP_DERIVERS[theme](background, colorText)
+  const surface = SURFACE_MAP_DERIVERS[theme](background, colorText)
+  if (preset === 'soft') {
+    surface.colorBgMask = theme === 'light'
+      ? withAlpha(colorText, 0.24)
+      : withAlpha(mix(background, BLACK, 0.8), 0.54)
+  }
+  return surface
 }
 
 export function ensureThemeSurfaceContrast(surfaces: ThemeSurfaceMap, backgrounds: string[]): ThemeSurfaceMap {
@@ -151,13 +185,16 @@ export function deriveThemeAliasMap(surfaces: ThemeSurfaceMap): ThemeAliasMap {
 export function deriveThemePrimaryMap(
   seed: string,
   theme: ThemeName,
-  containerBg: string,
+  surfaces: ThemeSurfaceMap,
+  preset: ThemePresetId,
 ): ThemePrimaryMap {
+  const { colorBgContainer, colorBgElevated } = surfaces
   const roles = deriveColorRoleMap(
     seed,
     theme,
-    containerBg,
+    colorBgContainer,
     THEME_COLOR_ROLE_RECIPES[theme].primary,
+    preset === 'soft' ? [colorBgContainer, colorBgElevated] : colorBgContainer,
   )
 
   return {
@@ -436,6 +473,7 @@ function deriveNeutralLightSurfaceMap(
   )
   const surfaceTone = new FastColor(background).toHsl()
   const elevated = new FastColor({ ...surfaceTone, l: Math.min(1, surfaceTone.l + 0.025) })
+
   return {
     colorBgLayout: colorFillQuaternary,
     colorBgContainer: background,
