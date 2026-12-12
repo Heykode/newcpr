@@ -148,6 +148,21 @@ boundary. Recovery after that boundary needs explicit allowed access and all
 previously known generic windows with known nonfull percentages. Time alone
 never grants access or changes displayed percentages.
 
+NewCPR also handles an early weekly reset when a passive snapshot has already
+replaced the exhausted window. For an unmatched `UsageLimitReached` with both
+the generic 5-hour and 7-day windows, require a weekly hint or an unhinted
+deadline beyond the short period and within a week of denial. Two consecutive
+fresh active queries must each satisfy the complete allowed check above, show
+weekly usage below 10%, and place the new weekly start after the denial and
+no later than the observation. The new end must advance past the denial reset
+and not move backwards between confirmations, allowing one second of timestamp
+drift. A named window still full at the denial boundary blocks early recovery.
+Keep the optional first observation in `unmatched.early_week_reset`, scoped
+to the existing denial and freshness clocks. Legacy documents start without
+that evidence. A failed check breaks the pair. Preserve normal due recovery,
+pending windows, polling frequency, and the authority of manual and worker
+refreshes. Passive observations do not count towards the pair.
+
 Two fresh known nonfull observations may recover a pending window when access is
 explicitly allowed, even while reset keeps advancing. Missing percent/window or
 a reached limit breaks consecutive evidence. Unknown access retains the same-window
