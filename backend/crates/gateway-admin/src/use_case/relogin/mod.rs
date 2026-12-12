@@ -293,6 +293,7 @@ pub trait ReloginService: Send + Sync {
 
 #[derive(Default)]
 struct Gate {
+    team_ready: BTreeMap<String, tokio::time::Instant>,
     active: BTreeMap<String, ActiveLogin>,
 }
 

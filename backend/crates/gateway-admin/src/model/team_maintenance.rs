@@ -13,6 +13,32 @@ pub enum TeamAction {
     Leave,
     MergePersonal,
     WorkspaceMerge,
+    AutoMerge,
+    AutoMergeRemove,
+}
+
+impl TeamAction {
+    pub fn automatic_merge(self) -> bool {
+        matches!(self, Self::AutoMerge | Self::AutoMergeRemove)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct TeamTiming {
+    pub interval_seconds: u8,
+    pub retry_count: u8,
+    pub retry_seconds: u8,
+}
+
+impl Default for TeamTiming {
+    fn default() -> Self {
+        Self {
+            interval_seconds: 10,
+            retry_count: 2,
+            retry_seconds: 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +115,10 @@ pub struct TeamSnapshot {
     pub plan_type: Option<String>,
     pub checked_at: DateTime<Utc>,
     pub members: Vec<TeamMember>,
+    #[serde(default)]
+    pub members_unavailable: bool,
+    #[serde(default)]
+    pub invitations_unavailable: bool,
     pub invitations: Vec<TeamInvitation>,
     pub seats: Vec<TeamSeat>,
     pub seats_error: Option<String>,
@@ -113,6 +143,8 @@ pub struct TeamItem {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TeamBatch {
     pub id: String,
+    #[serde(default)]
+    pub timing: TeamTiming,
     pub action: TeamAction,
     pub workspace_id: String,
     pub seat_type: String,
@@ -197,7 +229,7 @@ impl TeamState {
             snapshot_error: self.snapshot_error.clone(),
             summary: self.snapshot.as_ref().map(|s| TeamSummary {
                 workspace_id: s.workspace_id.clone(),
-                member_count: s.members.len(),
+                member_count: (!s.members_unavailable).then_some(s.members.len()),
                 seats: s.seats.clone(),
                 checked_at: s.checked_at,
             }),
@@ -230,7 +262,7 @@ impl TeamState {
 #[serde(rename_all = "camelCase")]
 pub struct TeamSummary {
     pub workspace_id: String,
-    pub member_count: usize,
+    pub member_count: Option<usize>,
     pub seats: Vec<TeamSeat>,
     pub checked_at: DateTime<Utc>,
 }
@@ -257,6 +289,7 @@ pub struct TeamTarget {
 }
 pub struct TeamCommand {
     pub id: String,
+    pub timing: TeamTiming,
     pub revision: u64,
     pub action: TeamAction,
     pub workspace_id: String,
@@ -280,6 +313,7 @@ pub enum TeamOperation {
     MergePersonal,
     VerifyMergePersonal,
 }
+#[derive(Clone)]
 pub struct TeamRequest {
     pub source_workspace_id: Option<String>,
     pub login: super::relogin::ReloginRequest,

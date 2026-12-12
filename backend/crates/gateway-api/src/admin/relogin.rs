@@ -914,6 +914,8 @@ struct TeamControlRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TeamStartRequest {
     id: String,
+    #[serde(default)]
+    timing: gateway_admin::model::team_maintenance::TeamTiming,
     revision: u64,
     action: gateway_admin::model::team_maintenance::TeamAction,
     workspace_id: String,
@@ -1013,6 +1015,7 @@ where
         .team_start(
             gateway_admin::model::team_maintenance::TeamCommand {
                 id: request.id,
+                timing: request.timing,
                 revision: request.revision,
                 action: request.action,
                 workspace_id: request.workspace_id,

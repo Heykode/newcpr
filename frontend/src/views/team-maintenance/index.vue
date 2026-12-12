@@ -324,7 +324,7 @@ function seats(row: ReloginEntry) {
   if (!summary)
     return '尚未刷新成员'
   const available = summary.seats.map(s => `${s.seatType === 'default' ? 'Standard' : s.seatType === 'prolite' ? 'Premium' : s.seatType} 可用 ${s.available ?? '未知'}`)
-  return [`${summary.memberCount} 名成员`, ...available].join(' · ')
+  return [summary.memberCount == null ? '成员暂不可用' : `${summary.memberCount} 名成员`, ...available].join(' · ')
 }
 const registerOptions = computed(() => entries.value.filter(e => !e.team?.mother).map(accountOption))
 async function register() {
@@ -398,10 +398,33 @@ const pendingEmails = ref<string[]>([])
 const confirmation = ref(false)
 const enroll = ref(true)
 const seatType = ref('default')
-const sourceWorkspace = ref('')
-const sourceOptions = computed(() => {
-  const row = entries.value.find(e => e.id === pending.value?.targets[0]?.entryId)
-  return (row?.maintenance?.workspaces ?? []).filter(w => w.available && w.id !== pending.value?.workspaceId && ['free', 'go', 'plus', 'pro'].includes(w.planType ?? '')).map(w => ({ value: w.id, label: workspaceName(w.name, w.id, w.planType), description: shortWorkspace(w.id) === w.id ? undefined : w.id }))
+const mergeMode = ref('manual')
+const removeAfter = ref(false)
+const consent = ref(false)
+const automatic = computed(() => pending.value?.action === 'workspace_merge' && mergeMode.value === 'auto')
+const sources = ref<string[]>([])
+const sourceRows = computed(() => {
+  const rows = new Map(entries.value.map(e => [e.id, e]))
+  return (pending.value?.targets ?? []).map(({ entryId }, i) => {
+    const row = rows.get(entryId ?? '')
+    const options = (row?.maintenance?.workspaces ?? []).filter(w => w.available && w.id !== pending.value?.workspaceId && ['free', 'go', 'plus', 'pro'].includes(w.planType ?? '')).map(w => ({ value: w.id, label: workspaceName(w.name, w.id, w.planType), description: shortWorkspace(w.id) === w.id ? undefined : w.id }))
+    return { email: pendingEmails.value[i], options }
+  })
+})
+const intervalSeconds = ref('10')
+const retryCount = ref('2')
+const retrySeconds = ref('3')
+const timing = computed(() => {
+  const values = [intervalSeconds.value, retryCount.value, retrySeconds.value]
+  if (!values.every((v, i) => /^\d+$/.test(v) && Number(v) <= (i === 1 ? 10 : 120)))
+    return null
+  return { intervalSeconds: Number(intervalSeconds.value), retryCount: Number(retryCount.value), retrySeconds: Number(retrySeconds.value) }
+})
+watch([mergeMode, removeAfter, sources, seatType], () => {
+  consent.value = false
+}, { deep: true })
+watch(mergeMode, () => {
+  removeAfter.value = false
 })
 const form = ref({ ...emptyAccountCreateForm(), provider: 'openai' as const })
 const { groups, loading: groupsLoading } = useAccountGroupCatalog()
@@ -419,7 +442,8 @@ const stale = computed(() => {
   return cmd.targets.some(t => (t.entryId && rows.get(t.entryId)?.revision !== t.revision)
     || (t.memberId && !snapshot.value?.members.some(m => m.id === t.memberId && m.email === t.email && canSelectMember(m))))
 })
-const sourceValid = computed(() => !merging.value || sourceOptions.value.some(w => w.value === sourceWorkspace.value))
+const conflictingSource = computed(() => (automatic.value || pending.value?.action === 'merge_personal') && sourceRows.value.some(r => r.options.length > 1))
+const sourceValid = computed(() => !merging.value || (!conflictingSource.value && sourceRows.value.every((r, i) => r.options.some(w => w.value === sources.value[i])) && (!automatic.value || consent.value)))
 function ask(action: TeamAction, members = false) {
   if (!mother.value || blocked.value)
     return
@@ -437,7 +461,7 @@ function ask(action: TeamAction, members = false) {
     toast.warning('请选择 1–500 个账号')
     return
   }
-  if (['merge_personal', 'workspace_merge'].includes(action) && targets.length !== 1) {
+  if (action === 'merge_personal' && targets.length !== 1) {
     toast.warning('个人空间合并每次选择一个账号，分别确认来源')
     return
   }
@@ -446,22 +470,31 @@ function ask(action: TeamAction, members = false) {
   pendingName.value = workspaceName(snapshot.value?.name ?? mother.value.maintenance?.workspaces.find(w => w.id === workspaceId.value)?.name, workspaceId.value)
   enroll.value = true
   seatType.value = 'default'
-  sourceWorkspace.value = ''
+  mergeMode.value = targets.length > 1 ? 'auto' : 'manual'
+  sources.value = targets.map(() => '')
+  removeAfter.value = false
+  consent.value = false
   commandError.value = ''
   form.value = { ...emptyAccountCreateForm(), provider: 'openai' }
   confirmation.value = true
 }
 async function execute() {
-  if (!pending.value || blocked.value || stale.value)
+  if (!pending.value || blocked.value || stale.value || !timing.value)
     return
   busy.value = true
   commandError.value = ''
   try {
-    const command = { ...pending.value, targets: pending.value.targets.map(t => ({ ...t })), seatType: seatType.value }
+    const command: TeamCommand = { ...pending.value, targets: pending.value.targets.map(t => ({ ...t })), seatType: seatType.value, timing: timing.value }
     if (merging.value) {
       if (!sourceValid.value)
         throw new Error('请先刷新该子号工作区，并选择个人空间来源')
-      command.targets[0]!.sourceWorkspaceId = sourceWorkspace.value
+      command.targets.forEach((target, i) => {
+        target.sourceWorkspaceId = sources.value[i]!
+      })
+      if (automatic.value) {
+        command.action = removeAfter.value ? 'auto_merge_remove' : 'auto_merge'
+        command.confirm = removeAfter.value ? 'confirm_auto_merge_and_remove' : 'confirm_auto_merge'
+      }
     }
     if (joining.value && enroll.value) {
       const error = accountProxyError(form.value)
@@ -533,8 +566,9 @@ async function control(resume: boolean, remove = false) {
   }
 }
 const batches = computed(() => [detail.value?.batch, ...(detail.value?.history ?? [])].filter((b): b is NonNullable<typeof b> => !!b))
-const unfinished = computed(() => awaitingRemoval.value || (current.value?.action === 'workspace_merge' && ['waiting', 'failed'].includes(current.value.status)) || current.value?.items.some(item => ['queued', 'running'].includes(item.status) || (item.step === 'apply_quality' && ['failed', 'uncertain'].includes(item.status))))
-const resumable = computed(() => current.value?.action === 'workspace_merge' ? ['failed', 'uncertain', 'waiting'].includes(current.value.status) : current.value?.items.some(item => ['failed', 'uncertain', 'cancelled'].includes(item.status)))
+const autoTask = computed(() => ['auto_merge', 'auto_merge_remove'].includes(current.value?.action ?? ''))
+const unfinished = computed(() => awaitingRemoval.value || (autoTask.value && current.value?.status === 'uncertain') || (current.value?.action === 'workspace_merge' && ['waiting', 'failed'].includes(current.value.status)) || current.value?.items.some(item => ['queued', 'running'].includes(item.status) || (item.step === 'apply_quality' && ['failed', 'uncertain'].includes(item.status))))
+const resumable = computed(() => current.value && (autoTask.value || current.value.action === 'workspace_merge' ? ['failed', 'uncertain', 'waiting'].includes(current.value.status) : current.value.items.some(item => ['failed', 'uncertain', 'cancelled'].includes(item.status))))
 </script>
 
 <template>
@@ -682,7 +716,7 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
         </p>
         <div class="flex flex-wrap items-center gap-2">
           <BaseCheckbox label="本页成员" show-label :model-value="selectableMembers.length > 0 && selectableMembers.every(member => selectedMembers.has(member.id))" :disabled="!selectableMembers.length" @update:model-value="value => selectedMembers = toggleSelection(selectedMembers, selectableMembers.map(member => member.id), value)" />
-          <strong>成员 {{ snapshot.members.length }}</strong><BaseButton size="sm" variant="destructive" :disabled="!selectedMembers.size || blocked || !!detail?.snapshotError" @click="ask('kick', true)">
+          <strong>{{ snapshot.membersUnavailable ? '成员列表暂不可用' : `成员 ${snapshot.members.length}` }}</strong><BaseButton size="sm" variant="destructive" :disabled="snapshot.membersUnavailable || !selectedMembers.size || blocked || !!detail?.snapshotError" @click="ask('kick', true)">
             移出选中成员（{{ selectedMembers.size }}）
           </BaseButton>
         </div>
@@ -696,8 +730,11 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
             </div>
           </div>
         </div>
-        <BaseTablePagination :pagination="{ currentPage: memberPage, pageSize, pageSizes: [25], total: snapshot.members.length }" :loading="false" @page-change="memberPage = $event" />
-        <details class="rounded-cp-lg border border-cp-border-secondary p-3">
+        <BaseTablePagination v-if="!snapshot.membersUnavailable" :pagination="{ currentPage: memberPage, pageSize, pageSizes: [25], total: snapshot.members.length }" :loading="false" @page-change="memberPage = $event" />
+        <p v-if="snapshot.invitationsUnavailable" class="text-cp-warning">
+          邀请与入队申请暂不可用
+        </p>
+        <details v-else class="rounded-cp-lg border border-cp-border-secondary p-3">
           <summary>邀请与入队申请（{{ snapshot.invitations.length }}）</summary><div v-for="invite in snapshot.invitations" :key="invite.id" class="break-all py-2 text-cp-sm">
             {{ invite.email }} · {{ invite.status || '待处理' }} · {{ invite.seatType || '席位未指定' }}
           </div>
@@ -727,7 +764,7 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
         <BaseButton variant="secondary" :disabled="selectionCount !== 1 || blocked" @click="ask('merge_personal')">
           个人空间合并
         </BaseButton>
-        <BaseButton variant="secondary" :disabled="selectionCount !== 1 || blocked" @click="ask('workspace_merge')">
+        <BaseButton variant="secondary" :disabled="!selectionCount || blocked" @click="ask('workspace_merge')">
           空间合并任务
         </BaseButton>
       </div>
@@ -784,7 +821,7 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
           <strong>{{ actionLabels[batch.action] }} · {{ statusLabels[batch.status] }}</strong><span class="text-cp-xs text-cp-text-secondary">{{ formatDateTime(batch.createdAt) }}</span>
         </div>
         <div class="mt-1 text-cp-sm text-cp-text-secondary [overflow-wrap:anywhere]">
-          <span v-if="batch.items[0]?.sourceWorkspaceId">{{ taskWorkspaceName(batch.items[0].sourceWorkspaceId, entries.find(row => row.id === batch.items[0]?.entryId) ?? null) }} → </span>{{ taskWorkspaceName(batch.workspaceId) }}<span v-if="batch.enroll"> · 成员确认后入池</span>
+          <span v-if="batch.items.length === 1 && batch.items[0]?.sourceWorkspaceId">{{ taskWorkspaceName(batch.items[0].sourceWorkspaceId, entries.find(row => row.id === batch.items[0]?.entryId) ?? null) }} → </span>{{ taskWorkspaceName(batch.workspaceId) }}<span v-if="batch.enroll"> · 成员确认后入池</span>
         </div>
         <div v-if="batch.items.length > 1" class="mt-2 text-cp-sm">
           已完成 {{ batch.items.filter(i => i.status === 'succeeded').length }}/{{ batch.items.length }}
@@ -795,7 +832,11 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
           <div v-for="(item, index) in batch.items" :key="index" class="min-w-0 py-3 text-cp-sm">
             <div class="flex flex-wrap justify-between gap-2">
               <span class="break-all">{{ item.email }}</span><span :class="item.status === 'succeeded' ? 'text-cp-success' : ['failed', 'uncertain'].includes(item.status) ? 'text-cp-warning' : 'text-cp-primary'">{{ statusLabels[item.status] }}</span>
-            </div><div v-if="item.status !== 'succeeded'" class="text-cp-text-secondary [overflow-wrap:anywhere]">
+            </div>
+            <div v-if="batch.items.length > 1 && item.sourceWorkspaceId" class="break-all text-cp-text-secondary">
+              {{ taskWorkspaceName(item.sourceWorkspaceId, entries.find(row => row.id === item.entryId) ?? null) }}
+            </div>
+            <div v-if="item.status !== 'succeeded' || item.message !== '已完成'" class="text-cp-text-secondary [overflow-wrap:anywhere]">
               {{ item.message }}
             </div>
           </div>
@@ -876,7 +917,7 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
         <p class="break-words">
           {{ pendingName }} · 共 {{ pending.targets.length }} 个账号
         </p>
-        <div class="max-h-32 overflow-y-auto rounded-cp border border-cp-border-secondary p-2 text-cp-sm">
+        <div v-if="!merging" class="max-h-32 overflow-y-auto rounded-cp border border-cp-border-secondary p-2 text-cp-sm">
           <div v-for="email in pendingEmails" :key="email" class="break-all">
             {{ email }}
           </div>
@@ -897,15 +938,48 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
           </p><AccountSetupFields v-if="enroll" ref="fields" v-model="form" hide-provider :groups="groups" :groups-loading="groupsLoading" :disabled="busy" :proxy-error="accountProxyError(form)" />
         </template>
         <template v-if="merging">
-          <p v-if="pending.action === 'workspace_merge'" class="text-cp-sm">
-            邀请加入 → 本人接受并迁移 → 核实 → 单独确认移出。此任务不入池。
+          <template v-if="pending.action === 'workspace_merge'">
+            <BaseSegmented v-if="pending.targets.length === 1" v-model="mergeMode" :disabled="busy" label="合并方式" :options="[{ value: 'manual', label: '手动确认' }, { value: 'auto', label: '自动合并' }]" />
+            <strong v-else>批量自动合并</strong>
+            <p v-if="!automatic" class="text-cp-sm">
+              本人接受邀请并迁移，核实后再决定是否移出。
+            </p>
+          </template>
+          <div class="max-h-64 space-y-3 overflow-y-auto">
+            <div v-for="(row, i) in sourceRows" :key="i" class="space-y-1">
+              <div class="break-all text-cp-sm">
+                {{ row.email }}
+              </div>
+              <BaseSelect v-model="sources[i]" :options="row.options" :aria-label="sourceRows.length > 1 ? `个人空间来源 ${row.email}` : '个人空间来源'" :placeholder="row.options.length ? '选择个人空间来源' : '请先在子号维护中刷新工作区'" :disabled="busy || !row.options.length" />
+            </div>
+          </div>
+          <p v-if="conflictingSource" role="alert" class="text-cp-warning">
+            发现多个个人空间，请单选该子号并使用手动确认。
           </p>
-          <p class="text-cp-warning">
+          <template v-if="automatic">
+            <BaseCheckbox v-model="removeAfter" label="合并成功后自动移出成员" show-label :disabled="busy" />
+            <p v-if="removeAfter" class="text-cp-warning">
+              移出后，成员可能无法再访问迁移的数据。
+            </p>
+            <BaseCheckbox v-model="consent" :label="removeAfter ? '确认自动入队、不可撤回的迁移和移出' : '确认自动入队并迁移，合并无法撤回'" show-label :disabled="busy" />
+          </template>
+          <p v-else class="text-cp-warning">
             个人空间合并无法撤回；移出团队后可能无法访问已迁移的数据。
-          </p><BaseSelect v-model="sourceWorkspace" :options="sourceOptions" aria-label="个人空间来源" :disabled="busy" /><p v-if="!sourceOptions.length" class="text-cp-sm">
-            请先在子号维护中刷新工作区。
           </p>
         </template>
+        <details class="text-cp-sm">
+          <summary class="cursor-pointer">
+            操作间隔与重试
+          </summary>
+          <div class="mt-2 grid gap-3 sm:grid-cols-3">
+            <div><span id="team-interval-label">操作间隔（秒）</span><BaseInput v-model="intervalSeconds" aria-labelledby="team-interval-label" type="number" min="0" max="120" :disabled="busy" /></div>
+            <div><span id="team-retries-label">重试次数</span><BaseInput v-model="retryCount" aria-labelledby="team-retries-label" type="number" min="0" max="10" :disabled="busy" /></div>
+            <div><span id="team-retry-delay-label">重试间隔（秒）</span><BaseInput v-model="retrySeconds" aria-labelledby="team-retry-delay-label" type="number" min="0" max="120" :disabled="busy" /></div>
+          </div>
+        </details>
+        <p v-if="!timing" role="alert" class="text-cp-error">
+          间隔请填 0–120 秒，重试请填 0–10 次。
+        </p>
         <p v-if="commandError || stale" role="alert" class="text-cp-error">
           {{ stale ? '所选账号或工作区已变化，请关闭后重新选择' : commandError }}
         </p>
@@ -913,8 +987,8 @@ const resumable = computed(() => current.value?.action === 'workspace_merge' ? [
       <template #footer>
         <BaseButton variant="secondary" :disabled="busy" @click="confirmation = false">
           取消
-        </BaseButton><BaseButton :loading="busy" :disabled="blocked || stale || !sourceValid" @click="execute">
-          确认执行
+        </BaseButton><BaseButton :variant="automatic && removeAfter ? 'destructive' : 'primary'" :loading="busy" :disabled="blocked || stale || !sourceValid || !timing" @click="execute">
+          {{ automatic ? (removeAfter ? '合并并移出' : '开始自动合并') : '确认执行' }}
         </BaseButton>
       </template>
     </BaseModal>

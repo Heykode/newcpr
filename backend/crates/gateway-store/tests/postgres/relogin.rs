@@ -1587,6 +1587,11 @@ async fn team_task_survives_reopen_with_private_context_fences() {
         history: vec![],
         batch: Some(TeamBatch {
             id: "team-task".into(),
+            timing: gateway_admin::model::team_maintenance::TeamTiming {
+                interval_seconds: 17,
+                retry_count: 4,
+                retry_seconds: 5,
+            },
             action: TeamAction::Kick,
             workspace_id: "workspace-team".into(),
             seat_type: "default".into(),
@@ -1617,6 +1622,27 @@ async fn team_task_survives_reopen_with_private_context_fences() {
     assert_eq!(
         loaded.maintenance.team.proxy_id.as_deref(),
         Some("team-proxy")
+    );
+    let batch = loaded.maintenance.team.batch.as_ref().unwrap();
+    let timing = batch.timing;
+    assert_eq!(
+        (
+            timing.interval_seconds,
+            timing.retry_count,
+            timing.retry_seconds
+        ),
+        (17, 4, 5)
+    );
+    let mut legacy = serde_json::to_value(batch).unwrap();
+    legacy.as_object_mut().unwrap().remove("timing");
+    let defaults = serde_json::from_value::<TeamBatch>(legacy).unwrap().timing;
+    assert_eq!(
+        (
+            defaults.interval_seconds,
+            defaults.retry_count,
+            defaults.retry_seconds
+        ),
+        (10, 2, 3)
     );
     assert_eq!(
         loaded.maintenance.team.batch.as_ref().unwrap().items[0].step,

@@ -42,6 +42,8 @@ fn snapshot() -> TeamOutcome {
             name: "Team".into(),
             plan_type: Some("team".into()),
             checked_at: Utc::now(),
+            members_unavailable: false,
+            invitations_unavailable: false,
             members: outcome(true).member.into_iter().collect(),
             invitations: vec![],
             seats: vec![TeamSeat {
@@ -59,6 +61,11 @@ fn snapshot() -> TeamOutcome {
 async fn command(h: &Harness, mother: &str, child: &str, action: TeamAction) -> TeamCommand {
     TeamCommand {
         id: mother.into(),
+        timing: TeamTiming {
+            interval_seconds: 0,
+            retry_seconds: 0,
+            ..Default::default()
+        },
         revision: h.row(mother).await.revision,
         action,
         workspace_id: "workspace-team".into(),
@@ -964,6 +971,136 @@ async fn team_invite_rechecks_seat_after_acceptance_and_on_resume() {
     assert!(calls[3..].iter().all(|c| c.0 == TeamOperation::Inspect));
 }
 
+#[tokio::test]
+async fn team_network_retry_reconciles_mutations_without_resending() {
+    let (h, mother, child) = setup().await;
+    let mut pending = outcome(false);
+    pending.invited = true;
+    *h.provider.team_script.lock().unwrap() = [
+        Err(ProviderAdminErrorKind::BadGateway),
+        Ok(outcome(false)),
+        Err(ProviderAdminErrorKind::Ambiguous),
+        Ok(pending),
+        Ok(outcome(false)),
+        Ok(outcome(true)),
+        Ok(snapshot()),
+    ]
+    .into();
+    let service = h.services.relogin();
+    service
+        .team_start(
+            command(&h, &mother, &child, TeamAction::Invite).await,
+            &context("retry"),
+        )
+        .await
+        .unwrap();
+    h.cycle().await;
+    assert_eq!(
+        service
+            .team_detail(&mother)
+            .await
+            .unwrap()
+            .batch
+            .unwrap()
+            .status,
+        TeamTaskStatus::Succeeded
+    );
+    let calls = h.provider.team_calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.0 == TeamOperation::Invite)
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.0 == TeamOperation::Accept)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn team_cooldown_allows_unrelated_relogin_with_one_worker_slot() {
+    let (h, mother, child) = setup().await;
+    h.store.settings.lock().unwrap().concurrency = 1;
+    let unrelated = h.import("unrelated@example.invalid").await;
+    let mut cmd = command(&h, &mother, &child, TeamAction::Invite).await;
+    cmd.timing.interval_seconds = 15;
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(false)),
+        Ok(outcome(false)),
+        Ok(outcome(false)),
+        Ok(outcome(true)),
+        Ok(snapshot()),
+    ]
+    .into();
+    h.services
+        .relogin()
+        .team_start(cmd, &context("cooldown"))
+        .await
+        .unwrap();
+    let observe = async {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(h.provider.team_calls.lock().unwrap().len(), 2);
+        let mut expired = account(true);
+        expired.email = Some("unrelated@example.invalid".into());
+        h.accounts.set_accounts(vec![expired]);
+        *h.provider.relogin_result.lock().unwrap() = None;
+        *h.provider.relogin_delay.lock().unwrap() = std::time::Duration::from_secs(16);
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        assert_eq!(h.row(&unrelated).await.status, ReloginStatus::Running);
+        *h.provider.relogin_delay.lock().unwrap() = std::time::Duration::ZERO;
+        // When the cooldown expires the unrelated login still owns the slot.
+        tokio::time::sleep(std::time::Duration::from_secs(9)).await;
+        assert_eq!(h.row(&unrelated).await.status, ReloginStatus::Running);
+        assert_eq!(h.provider.team_calls.lock().unwrap().len(), 2);
+    };
+    tokio::join!(h.cycle(), observe);
+    assert_eq!(h.row(&unrelated).await.automatic_attempts, 1);
+    assert_eq!(
+        h.row(&mother).await.maintenance.team.batch.unwrap().status,
+        TeamTaskStatus::Succeeded
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn team_workspace_serializes_different_mothers_and_observes_cooldown() {
+    let (h, mother, child) = setup().await;
+    let other = h.import("another@example.invalid").await;
+    let target = h.import("other-child@example.invalid").await;
+    let service = h.services.relogin();
+    let ctx = context("team-workspace");
+    h.store.settings.lock().unwrap().concurrency = 2;
+    service
+        .team_register(&other, h.row(&other).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    for (owner, kid) in [(&mother, &child), (&other, &target)] {
+        let mut cmd = command(&h, owner, kid, TeamAction::Invite).await;
+        cmd.timing.interval_seconds = 10;
+        service.team_start(cmd, &ctx).await.unwrap();
+    }
+    // Both invites lose their responses. The second must still wait.
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(false)),
+        Err(ProviderAdminErrorKind::Unavailable),
+        Ok(outcome(false)),
+        Err(ProviderAdminErrorKind::Unavailable),
+    ]
+    .into();
+    let now = tokio::time::Instant::now();
+    h.cycle().await;
+    h.cycle().await;
+    let calls = h.provider.team_calls.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].1, calls[1].1);
+    assert_ne!(calls[1].1, calls[2].1);
+    assert!(now.elapsed().as_secs() >= 10);
+}
+
 async fn guided_command(h: &Harness, mother: &str, child: &str) -> TeamCommand {
     use gateway_admin::model::relogin_maintenance::MaintenanceWorkspace;
     {
@@ -984,6 +1121,224 @@ async fn guided_command(h: &Harness, mother: &str, child: &str) -> TeamCommand {
     cmd.confirm = Some("start_workspace_merge".into());
     cmd.targets[0].source_workspace_id = Some("personal".into());
     cmd
+}
+
+#[tokio::test]
+async fn team_retry_limits_reject_invalid_values_and_zero_disables_retries() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let ctx = context("team-retry-limits");
+    for (interval_seconds, retry_count, retry_seconds) in [(121, 2, 3), (10, 11, 3), (10, 2, 121)] {
+        let mut cmd = command(&h, &mother, &child, TeamAction::Invite).await;
+        cmd.timing = TeamTiming {
+            interval_seconds,
+            retry_count,
+            retry_seconds,
+        };
+        assert!(service.team_start(cmd, &ctx).await.is_err());
+    }
+    let mut cmd = command(&h, &mother, &child, TeamAction::Invite).await;
+    cmd.timing.retry_count = 0;
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(false)),
+        Err(ProviderAdminErrorKind::Ambiguous),
+        Ok(outcome(true)),
+    ]
+    .into();
+    service.team_start(cmd, &ctx).await.unwrap();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Uncertain);
+    assert_eq!(h.provider.team_calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn team_auto_merge_never_removes_promoted_member_or_repeats_delete() {
+    for promoted in [false, true] {
+        let (h, mother, child) = setup().await;
+        let service = h.services.relogin();
+        let ctx = context("auto-merge-guard");
+        let mut cmd = guided_command(&h, &mother, &child).await;
+        cmd.action = TeamAction::AutoMergeRemove;
+        cmd.confirm = Some("confirm_auto_merge_and_remove".into());
+        let mut member = outcome(true);
+        if promoted {
+            member.member.as_mut().unwrap().role = "admin".into();
+        }
+        *h.provider.team_script.lock().unwrap() = [
+            Ok(outcome(true)),
+            Ok(outcome(false)),
+            Ok(member),
+            Err(ProviderAdminErrorKind::Ambiguous),
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(snapshot()),
+        ]
+        .into();
+        service.team_start(cmd, &ctx).await.unwrap();
+        h.cycle().await;
+        let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        assert_eq!(
+            batch.status,
+            if promoted {
+                TeamTaskStatus::Failed
+            } else {
+                TeamTaskStatus::Succeeded
+            }
+        );
+        let calls = h.provider.team_calls.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.0 == TeamOperation::Remove)
+                .count(),
+            usize::from(!promoted)
+        );
+    }
+}
+
+#[tokio::test]
+async fn team_lost_transfer_response_never_replays_or_claims_removal() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let ctx = context("merge-verify");
+    let mut cmd = guided_command(&h, &mother, &child).await;
+    cmd.action = TeamAction::AutoMergeRemove;
+    cmd.confirm = Some("confirm_auto_merge_and_remove".into());
+    *h.provider.team_script.lock().unwrap() = [
+        Ok(outcome(true)),
+        Err(ProviderAdminErrorKind::Ambiguous),
+        Ok(outcome(false)),
+        Ok(outcome(true)),
+    ]
+    .into();
+    service.team_start(cmd, &ctx).await.unwrap();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.items[0].step, TeamStep::VerifyAbsent);
+    assert_eq!(batch.status, TeamTaskStatus::Failed);
+    assert!(batch.items[0].message.contains("单独移出"));
+    *h.provider.team_script.lock().unwrap() = [Ok(outcome(false)), Ok(snapshot())].into();
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Succeeded);
+    let calls = h.provider.team_calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.0 == TeamOperation::MergePersonal)
+            .count(),
+        1
+    );
+    assert_eq!(calls[2].0, TeamOperation::VerifyMergePersonal);
+    assert!(!calls.iter().any(|c| c.0 == TeamOperation::Remove));
+}
+
+#[tokio::test]
+async fn team_auto_merge_recovery_skips_stopped_children() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let ctx = context("merge-stop");
+    let mut cmd = guided_command(&h, &mother, &child).await;
+    cmd.action = TeamAction::AutoMerge;
+    cmd.confirm = Some("confirm_auto_merge".into());
+    let other = h.import("second-child@example.invalid").await;
+    cmd.targets
+        .extend(guided_command(&h, &mother, &other).await.targets);
+    service.team_start(cmd, &ctx).await.unwrap();
+    {
+        let mut rows = h.store.rows.lock().unwrap();
+        let batch = rows
+            .get_mut(&mother)
+            .unwrap()
+            .maintenance
+            .team
+            .batch
+            .as_mut()
+            .unwrap();
+        batch.status = TeamTaskStatus::Uncertain;
+        batch.items[0].status = TeamTaskStatus::Uncertain;
+        batch.items[0].step = TeamStep::MergePersonal;
+        batch.items[1].status = TeamTaskStatus::Cancelled;
+    }
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.items[1].status, TeamTaskStatus::Cancelled);
+    *h.provider.team_script.lock().unwrap() = [Ok(outcome(false))].into();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Cancelled);
+    assert_eq!(batch.items[0].status, TeamTaskStatus::Succeeded);
+    assert_eq!(h.provider.team_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn team_auto_merge_requires_explicit_scope_and_verified_transfer() {
+    for remove in [false, true] {
+        let (h, mother, child) = setup().await;
+        let mut cmd = guided_command(&h, &mother, &child).await;
+        let service = h.services.relogin();
+        let ctx = context("auto-merge");
+        cmd.action = TeamAction::AutoMergeRemove;
+        cmd.confirm = Some("confirm_auto_merge".into());
+        assert!(service.team_start(cmd, &ctx).await.is_err());
+        let mut cmd = guided_command(&h, &mother, &child).await;
+        cmd.action = if remove {
+            TeamAction::AutoMergeRemove
+        } else {
+            TeamAction::AutoMerge
+        };
+        cmd.confirm = Some(
+            if remove {
+                "confirm_auto_merge_and_remove"
+            } else {
+                "confirm_auto_merge"
+            }
+            .into(),
+        );
+        let mut script = vec![
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(true)),
+            Ok(outcome(false)),
+        ];
+        if remove {
+            script.extend([Ok(outcome(true)), Ok(outcome(true)), Ok(outcome(false))]);
+        }
+        script.push(Ok(snapshot()));
+        *h.provider.team_script.lock().unwrap() = script.into();
+        service.team_start(cmd, &ctx).await.unwrap();
+        h.cycle().await;
+        assert_eq!(
+            service
+                .team_detail(&mother)
+                .await
+                .unwrap()
+                .batch
+                .unwrap()
+                .status,
+            TeamTaskStatus::Succeeded
+        );
+        let calls = h.provider.team_calls.lock().unwrap();
+        assert_eq!(calls[4].0, TeamOperation::MergePersonal);
+        assert_eq!(calls[4].1, "child@example.invalid");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|c| c.0 == TeamOperation::Remove)
+                .count(),
+            usize::from(remove)
+        );
+        assert!(h.accounts.import_settings().is_empty());
+    }
 }
 
 #[tokio::test]

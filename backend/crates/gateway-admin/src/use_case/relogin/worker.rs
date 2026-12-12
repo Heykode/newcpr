@@ -229,16 +229,15 @@ impl DefaultReloginService {
                     if gate.load() + jobs.len() >= settings.concurrency {
                         break;
                     }
-                    let emails = team::lock_emails(&entry);
-                    if emails
+                    let keys = team::lock_keys(&entry);
+                    if keys
                         .iter()
                         .any(|email| gate.active.contains_key(email) || reserved.contains(email))
                     {
                         continue;
                     }
                     if let Some(request) = self.claim_team(&mut entry, &pool).await? {
-                        reserved.extend(emails);
-                        reserved.insert(entry.email.clone());
+                        reserved.extend(keys);
                         jobs.push((entry, request, CancellationToken::new()));
                     }
                     continue;
@@ -493,12 +492,12 @@ impl DefaultReloginService {
             // Publish in-memory occupancy only after all fallible claim writes complete.
             for (entry, _, cancellation) in &jobs {
                 if entry.maintenance.team.busy() {
-                    for email in team::lock_emails(entry)
+                    for key in team::lock_keys(entry)
                         .into_iter()
                         .filter(|e| e != &entry.email)
                     {
                         gate.active.insert(
-                            email,
+                            key,
                             ActiveLogin {
                                 counts_slot: false,
                                 cancellation: cancellation.clone(),
