@@ -89,6 +89,7 @@ export interface UsageTurnStateSummary {
 export type UsageErrorOrigin = 'proxy' | 'upstream' | 'connection' | 'unknown'
 
 export interface UsageListRecord {
+  quotaCreditsUsed: boolean
   upstreamErrorMessage?: string | null
   retryAfterMs?: number | null
   platformIcon?: string | null

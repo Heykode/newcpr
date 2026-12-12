@@ -417,3 +417,42 @@ async fn indexed_images_are_sorted_and_duplicate_masks_are_rejected() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(execution.captured().len(), 1);
 }
+
+#[tokio::test]
+async fn multipart_gif_parameters_are_numbers_on_the_json_route() {
+    let execution = ImageExecution::new();
+    let parts = [
+        Part {
+            name: "image",
+            mime: Some("image/png"),
+            body: PNG,
+        },
+        Part {
+            name: "output_format",
+            mime: None,
+            body: b"gif",
+        },
+        Part {
+            name: "frame_count",
+            mime: None,
+            body: b"8",
+        },
+        Part {
+            name: "frame_duration_ms",
+            mime: None,
+            body: b"120",
+        },
+    ];
+    let response = send(
+        Arc::clone(&execution),
+        form(&fields(&parts)),
+        "multipart/form-data; boundary=cpr-test-boundary",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let captured = execution.captured();
+    let body: Value = serde_json::from_slice(&captured[0].body).unwrap();
+    assert_eq!(body["output_format"], "gif");
+    assert_eq!(body["frame_count"], 8);
+    assert_eq!(body["frame_duration_ms"], 120);
+}

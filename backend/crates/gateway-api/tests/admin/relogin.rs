@@ -39,6 +39,24 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
     let fixture = AdminTestFixture::new().await;
     for (path, body) in [
         ("/api/admin/relogin", None),
+        (
+            "/api/admin/team-maintenance/detail",
+            Some(json!({"id":"a"})),
+        ),
+        (
+            "/api/admin/team-maintenance/register",
+            Some(json!({"id":"a","revision":1,"mother":true})),
+        ),
+        (
+            "/api/admin/team-maintenance/start",
+            Some(
+                json!({"id":"a","revision":1,"action":"invite","workspaceId":"team","seatType":"default","targets":[]}),
+            ),
+        ),
+        (
+            "/api/admin/team-maintenance/control",
+            Some(json!({"id":"a","revision":1,"resume":true})),
+        ),
         ("/api/admin/relogin/history", Some(json!({"id":"a"}))),
         ("/api/admin/relogin/totp", Some(json!({"id":"a"}))),
         (
@@ -130,6 +148,18 @@ async fn relogin_rejects_missing_confirmation_versions_and_unknown_fields() {
     fixture.auth.insert_session("valid-session");
     for (path, body) in [
         ("/api/admin/relogin/history", json!({"before": "abc"})),
+        (
+            "/api/admin/team-maintenance/start",
+            json!({"id":"a","action":"invite","workspaceId":"team","seatType":"default","targets":[]}),
+        ),
+        (
+            "/api/admin/team-maintenance/start",
+            json!({"id":"a","revision":1,"action":"transfer_owner","workspaceId":"team","seatType":"default","targets":[]}),
+        ),
+        (
+            "/api/admin/team-maintenance/control",
+            json!({"id":"a","revision":1,"resume":true,"skipVerification":true}),
+        ),
         (
             "/api/admin/relogin/maintain",
             json!({"id":"a","action":"devices"}),

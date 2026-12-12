@@ -14,10 +14,11 @@ defineProps<{
 
 <template>
   <BasePopover
-    trigger="hover"
+    trigger="hover-click"
+    :hover-delay="500"
     placement="right"
   >
-    <template #trigger>
+    <template #trigger="{ open }">
       <BaseIconButton
         variant="link"
         class="size-4! rounded-full!"
@@ -25,6 +26,7 @@ defineProps<{
           ? 'text-cp-warning-text'
           : 'text-cp-primary-text'"
         :label="triggerLabel"
+        :aria-expanded="open"
       >
         <Info class="size-3" />
       </BaseIconButton>

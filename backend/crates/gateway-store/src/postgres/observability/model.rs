@@ -502,6 +502,7 @@ pub struct DashboardObservation {
 /// 使用记录列表所需的窄投影；完整执行、路由和客户端详情按 ID 单独读取。
 #[derive(Clone, PartialEq, Eq)]
 pub struct UsageListRecord {
+    pub rate_limit_headers: Option<serde_json::Value>,
     pub platform_icon: Option<String>,
     pub has_upstream_error: bool,
     pub upstream_error_message: Option<String>,

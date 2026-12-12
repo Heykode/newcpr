@@ -17,16 +17,16 @@ fn expiry_policy_is_opt_in_and_legacy_payload_keeps_existing_behavior() {
     let now = Utc::now();
     let mut credit = card("soon", 1, "codex");
     credit.expires_at = Some(now + Duration::minutes(5));
-    assert!(!legacy.expiry_due(&credit, now));
+    assert!(!legacy.expiry_due("account-a", &credit, now));
     let mut config = AutoResetConfig {
         expiry_enabled: true,
         ..legacy
     };
-    assert!(config.expiry_due(&credit, now));
+    assert!(config.expiry_due("account-a", &credit, now));
     credit.expires_at = Some(now);
-    assert!(!config.expiry_due(&credit, now));
+    assert!(!config.expiry_due("account-a", &credit, now));
     credit.expires_at = None;
-    assert!(!config.expiry_due(&credit, now));
+    assert!(!config.expiry_due("account-a", &credit, now));
     for minutes in [0, 1441, u32::MAX] {
         config.expiry_lead_minutes = minutes;
         assert!(config.validate().is_err());

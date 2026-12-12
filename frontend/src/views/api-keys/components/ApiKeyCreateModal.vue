@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { ApiKeyFormValue } from '../composables/useApiKeyMutations'
 import type { AccountGroup } from '@/api'
-import { Copy, Dices, DollarSign, KeyRound, Upload } from '@lucide/vue'
+import { Dices, DollarSign, KeyRound, Upload } from '@lucide/vue'
 import { computed, reactive, ref, watch } from 'vue'
 import AccountGroupCheckboxGrid from '@/components/AccountGroupCheckboxGrid.vue'
+import ApiKeyResultDialog from '@/components/ApiKeyResultDialog.vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
@@ -27,7 +28,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   save: []
-  copy: [text: string]
   importCcs: []
   afterLeave: []
   createdAfterLeave: []
@@ -230,51 +230,21 @@ watch(open, (visible) => {
     </template>
   </BaseModal>
 
-  <BaseModal
+  <ApiKeyResultDialog
     v-model="createdOpen"
+    :created-key="createdKey"
     :title="t('keys.created.apiKeyCreated')"
     description="复制密钥，或直接导入 CCSwitch"
-    tone="success"
-    size="md"
-    @after-leave="emit('createdAfterLeave')"
+    :notice="t('keys.created.accessNotice')"
+    @closed="emit('createdAfterLeave')"
   >
-    <div class="flex flex-col gap-4">
-      <div class="rounded-cp border border-cp-warning-border bg-cp-warning-container px-4 py-3">
-        <p class="m-0 text-cp font-semibold text-cp-warning-on-container">
-          {{ t('keys.created.accessNotice') }}
-        </p>
-      </div>
-      <div>
-        <p class="mb-2 text-cp font-medium text-cp-text-secondary">
-          API Key
-        </p>
-        <div class="flex items-center gap-2">
-          <code class="flex-1 rounded-cp bg-cp-fill-quaternary px-3 py-2.5 font-mono text-cp break-all text-cp-text">
-            {{ createdKey }}
-          </code>
-          <BaseIconButton size="md" :label="t('common.actions.copy')" @click="emit('copy', createdKey)">
-            <Copy class="size-4" />
-          </BaseIconButton>
-        </div>
-      </div>
-    </div>
-
-    <template #footer>
-      <BaseButton variant="secondary" @click="emit('copy', createdKey)">
-        <template #icon>
-          <Copy class="size-4" />
-        </template>
-        复制密钥
-      </BaseButton>
+    <template #actions>
       <BaseButton variant="secondary" @click="emit('importCcs')">
         <template #icon>
           <Upload class="size-4" />
         </template>
         导入 CCSwitch
       </BaseButton>
-      <BaseButton variant="primary" @click="createdOpen = false">
-        {{ t('keys.created.iHaveSaved') }}
-      </BaseButton>
     </template>
-  </BaseModal>
+  </ApiKeyResultDialog>
 </template>

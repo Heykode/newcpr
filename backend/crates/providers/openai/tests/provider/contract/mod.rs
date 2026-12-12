@@ -77,6 +77,7 @@ mod cache_preference;
 mod chat;
 mod chat_tools;
 mod compact;
+mod cookies;
 mod fast_mode;
 mod freeze_recovery;
 mod generate_compat;
@@ -8156,6 +8157,7 @@ async fn successful_http_sse_rate_limit_event_persists_structured_exhaustion() {
     let reset_at = 1_900_000_000_u64;
     let rate_limit_event = json!({
         "type": "codex.rate_limits",
+        "credits": {"has_credits": true, "unlimited": false},
         "rate_limits": {
             "allowed": false,
             "limit_reached": true,
@@ -8198,14 +8200,22 @@ async fn successful_http_sse_rate_limit_event_persists_structured_exhaustion() {
         .await
         .expect("prepare provider stream");
     let mut completed = false;
+    let mut response_metadata = None;
     while let Some(event) = stream.next().await {
         let event = event.expect("successful upstream response");
+        if let Some(metadata) = event
+            .response_observation()
+            .and_then(|o| o.provider_metadata())
+        {
+            response_metadata = Some(serde_json::from_str::<Value>(metadata.as_json()).unwrap());
+        }
         completed |= event
             .wire_event()
             .is_some_and(|wire| wire.event_type() == Some("response.completed"));
     }
 
     assert!(completed);
+    assert_eq!(response_metadata.unwrap()["quotaCreditsUsed"], true);
     assert!(store.has_quota(account_id));
     let account = store
         .account(account_id)

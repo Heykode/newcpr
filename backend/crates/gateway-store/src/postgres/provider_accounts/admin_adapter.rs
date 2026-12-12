@@ -194,24 +194,31 @@ impl PgAdminAccountStore {
 
     async fn commit_prepared_import(
         &self,
-        prepared: PreparedCredentialImport,
-        settings: Option<AccountImportSettings>,
+        command: CredentialImportCommit,
         context: &MutationContext,
         action: &str,
-        outbound_proxy: Option<gateway_admin::model::proxies::ImportProxyBinding>,
         require_new: bool,
+        allow_same_principal_workspace: bool,
     ) -> AdminStoreResult<CredentialImportResult> {
+        let CredentialImportCommit {
+            prepared,
+            settings,
+            outbound_proxy,
+        } = command;
         let emails = prepared
             .credentials
             .iter()
             .map(|credential| credential.email.clone())
             .collect::<Vec<_>>();
         let command = prepare_import(prepared, settings, context, action, outbound_proxy)?;
-        let imported = self
-            .accounts
-            .import_provider_accounts_with_mode(command, require_new)
-            .await
-            .map_err(|error| admin_store_error(ENTITY, error))?;
+        let imported = if allow_same_principal_workspace {
+            self.accounts.import_new_workspace(command).await
+        } else {
+            self.accounts
+                .import_provider_accounts_with_mode(command, require_new)
+                .await
+        }
+        .map_err(|error| admin_store_error(ENTITY, error))?;
         let credential_ids = imported
             .account_ids
             .into_iter()
@@ -935,15 +942,8 @@ impl AccountStore for PgAdminAccountStore {
         command: CredentialImportCommit,
         context: &MutationContext,
     ) -> AdminStoreResult<CredentialImportResult> {
-        self.commit_prepared_import(
-            command.prepared,
-            command.settings,
-            context,
-            "import_document",
-            command.outbound_proxy,
-            false,
-        )
-        .await
+        self.commit_prepared_import(command, context, "import_document", false, false)
+            .await
     }
 
     async fn commit_new_credential_import(
@@ -951,15 +951,17 @@ impl AccountStore for PgAdminAccountStore {
         command: CredentialImportCommit,
         context: &MutationContext,
     ) -> AdminStoreResult<CredentialImportResult> {
-        self.commit_prepared_import(
-            command.prepared,
-            command.settings,
-            context,
-            "relogin_import",
-            command.outbound_proxy,
-            true,
-        )
-        .await
+        self.commit_prepared_import(command, context, "relogin_import", true, false)
+            .await
+    }
+
+    async fn commit_new_workspace_credential_import(
+        &self,
+        command: CredentialImportCommit,
+        context: &MutationContext,
+    ) -> AdminStoreResult<CredentialImportResult> {
+        self.commit_prepared_import(command, context, "team_workspace_import", true, true)
+            .await
     }
 
     async fn commit_authorization(

@@ -185,6 +185,8 @@ fn usage_list_record_select() -> String {
             (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
             mr.endpoint, mr.client_transport, mr.requested_model_id,
             mr.provider_kind, mr.provider_account_ref,
+            case when mr.outcome='succeeded' and mr.request_kind is distinct from 'prewarm'
+                then mr.provider_observation_json->'rateLimitHeaders' end as rate_limit_headers,
             mr.provider_account_name_snapshot as provider_account_name,
             mr.provider_account_email_snapshot as provider_account_email,
             account.platform_icon,

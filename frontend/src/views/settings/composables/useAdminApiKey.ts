@@ -7,14 +7,12 @@ import {
 } from '@/api'
 import { toast } from '@/components/base/BaseToast'
 import { useAsyncAction } from '@/composables/useAsyncAction'
-import { useCopyText } from '@/composables/useCopyText'
 
 export function useAdminApiKey() {
   const loading = shallowRef(true)
   const showDeleteModal = shallowRef(false)
   const generatedKey = shallowRef('')
   const status = reactive({ exists: false })
-  const copyText = useCopyText()
   const regenerateAction = useAsyncAction()
   const removeAction = useAsyncAction()
   const regenerating = regenerateAction.loading
@@ -37,10 +35,8 @@ export function useAdminApiKey() {
 
     await regenerateAction.run(
       async () => {
-        const wasEnabled = status.exists
         generatedKey.value = (await regenerateAdminApiKey()).key
         status.exists = true
-        toast.success(wasEnabled ? '管理员 API Key 已更新' : '管理员 API Key 已生成')
       },
     )
   }
@@ -60,10 +56,6 @@ export function useAdminApiKey() {
     )
   }
 
-  async function copyGeneratedKey() {
-    await copyText(generatedKey.value)
-  }
-
   return {
     loading,
     regenerating,
@@ -73,7 +65,6 @@ export function useAdminApiKey() {
     status,
     regenerate,
     remove,
-    copyGeneratedKey,
     loadStatus,
   }
 }

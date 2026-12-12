@@ -1,4 +1,4 @@
-//! Unified account-scoped QX application identity, independent from UA syntax.
+//! Outbound Client Key conversation identity, independent from account and UA syntax.
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -66,15 +66,13 @@ fn wire_identity(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> Option<WireIdentity> {
-    let key = nonblank(request.client_api_key_id.as_deref())?;
-    // The durable per-principal installation is independent from token rotation and local row IDs.
-    let installation = nonblank(context.installation_id)?;
+    nonblank(request.client_api_key_id.as_deref())?;
+    nonblank(context.installation_id)?;
+    let scope = correlation_scope(request, context)?;
     let seed = request
         .identity_seed
         .clone()
         .unwrap_or_else(|| identity_seed(request, context.request_id));
-    let account = context.account_id.unwrap_or_default();
-    let scope = AccountCorrelation::new(key, installation, account);
     let session = scope.derive(&seed.session);
     let thread = scope.derive(&seed.thread);
     let window = [context.codex_window_id, request.codex_window_id.as_deref()]
@@ -142,11 +140,10 @@ fn correlation_scope<'a>(
     context: CodexRequestContext<'a>,
 ) -> Option<AccountCorrelation<'a>> {
     Some(
-        AccountCorrelation::new(
-            nonblank(request.client_api_key_id.as_deref())?,
-            nonblank(context.installation_id)?,
-            context.account_id.unwrap_or_default(),
-        )
+        AccountCorrelation::for_request(
+            request.client_api_key_id.as_deref(),
+            nonblank(context.installation_id),
+        )?
         .with_originals(&request.correlation_originals),
     )
 }
@@ -175,7 +172,7 @@ fn nonblank(value: Option<&str>) -> Option<&str> {
 
 /// Apply after passthrough using the frozen response identity.
 ///
-/// Account/key scoped identities require authority from the Provider. Low-level calls without
+/// Client Key and installation identities require authority from the Provider. Calls without
 /// that authority retain the original header projection and cannot invent an account identity.
 pub fn apply_response_headers(
     headers: &mut HeaderMap,
@@ -255,6 +252,8 @@ pub fn apply_response_headers(
                 headers.insert("x-codex-turn-metadata", HeaderValue::from_str(&raw)?);
             }
         }
+    } else if let Some(scope) = correlation_scope(request, context) {
+        scope.scope_endpoint_headers(headers);
     }
     Ok(())
 }

@@ -34,6 +34,7 @@ export interface ReloginEgress {
   latencyMs?: number | null
 }
 export interface ReloginEntry {
+  team?: import('./team-maintenance').TeamView
   credentialEgress?: ReloginEgress
   enrollmentPlan?: ReloginEnrollmentPlan | null
   egress?: ReloginEgress

@@ -111,6 +111,7 @@ function previewUsageRecord(options: PreviewUsageRecordOptions): UsageListRecord
   const stream = options.clientTransport !== 'http_json'
 
   return {
+    quotaCreditsUsed: false,
     id: options.id,
     clientStatusCode: 200,
     upstreamStatusCode: 200,

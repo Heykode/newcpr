@@ -111,6 +111,7 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
     let candidates = accounts
         .into_iter()
         .map(|account| AccountCandidate {
+            planned_weekly_reset: None,
             signals: AccountRuntimeSignals {
                 in_flight: u32::from(account.id().as_str() == "acct_74"),
                 recent_requests: 0,
@@ -338,6 +339,7 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
     let candidates = accounts
         .into_iter()
         .map(|account| AccountCandidate {
+            planned_weekly_reset: None,
             signals: AccountRuntimeSignals {
                 in_flight: 0,
                 recent_requests: 0,

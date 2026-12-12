@@ -89,6 +89,7 @@ pub struct UsageTurnStateSummaryView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageListRecordView {
+    pub quota_credits_used: bool,
     pub platform_icon: Option<String>,
     pub error_origin: &'static str,
     pub client_status_code: Option<u16>,

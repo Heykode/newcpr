@@ -5,6 +5,7 @@ import { CalendarClock, CheckCheck, Download, Funnel, GripVertical, MoreHorizont
 import { useIntervalFn, useMediaQuery, useNow } from '@vueuse/core'
 
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   cancelRelogin,
   configureRelogin,
@@ -64,6 +65,7 @@ import { importPreview } from './import-preview'
 import { knownMaintenanceWorkspaces, maintenanceBusy, maintenanceResult, matchesMaintenanceStatus, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt } from './maintenance'
 import { matchesPool, processingStatus, recoveryCountdown, recoveryLabels, reloginDisplayName, reloginPlanDisplay, reloginPlanOptions, retryProgress, shortWorkspace, statusLabels, workspaceChoices, workspaceId, workspaceLabel } from './presentation'
 
+const route = useRoute()
 const entries = shallowRef<EnrollmentEntry[]>([])
 const arranging = shallowRef<EnrollmentEntry | null>(null)
 const importedPlans = shallowRef<Record<string, number> | null>(null)
@@ -72,6 +74,17 @@ const batchMaintenanceIds = shallowRef<string[] | null>(null)
 const maintenanceId = shallowRef('')
 const maintenanceOpen = shallowRef(false)
 const maintenanceTab = shallowRef('session')
+let openedLinkedEntry = ''
+watch([entries, () => route.query.entry], () => {
+  const id = typeof route.query.entry === 'string' ? route.query.entry : ''
+  const row = entries.value.find(e => e.id === id)
+  if (row && openedLinkedEntry !== id) {
+    openedLinkedEntry = id
+    maintenanceId.value = id
+    maintenanceTab.value = 'session'
+    maintenanceOpen.value = true
+  }
+})
 const maintenanceEntry = computed(() => entries.value.find(row => row.id === maintenanceId.value) ?? null)
 function openMaintenance(row: ReloginEntry, tab = 'session') {
   maintenanceId.value = row.id
@@ -578,6 +591,9 @@ onBeforeUnmount(() => {
   <div class="flex min-w-0 flex-col gap-3 md:h-full md:min-h-0 md:gap-4 md:overflow-hidden">
     <BasePageHeader class="relogin-page-header" :title="t('navigation.relogin')" :description="mobile ? undefined : '账号资料 · 登录会话 · 安全维护'">
       <template #actions>
+        <RouterLink to="/team-maintenance" class="text-cp-sm text-cp-primary">
+          团队维护
+        </RouterLink>
         <BaseIconButton label="刷新重登列表" :loading="loading" :disabled="busy" @click="reload()">
           <RefreshCw class="size-4" />
         </BaseIconButton>

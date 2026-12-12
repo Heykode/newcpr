@@ -22,7 +22,7 @@ export function sessionLabel(row: ReloginEntry) {
   return ({ valid: '有效', expired: '已失效', absent: '未建立' } as Record<string, string>)[row.maintenance?.sessionState ?? ''] ?? '未检测'
 }
 export function maintenanceBusy(row: ReloginEntry) {
-  return ['queued', 'running'].includes(row.maintenance?.state ?? '') || ['queued', 'running', 'pushing'].includes(row.status)
+  return ['queued', 'running'].includes(row.team?.batch?.status ?? '') || ['queued', 'running'].includes(row.maintenance?.state ?? '') || ['queued', 'running', 'pushing'].includes(row.status)
 }
 export function recentOperationAt(row: ReloginEntry) {
   return [row.lastAttemptAt || row.lastReloginAt, row.maintenance?.checkedAt, row.lastActivity?.startedAt]

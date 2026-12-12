@@ -86,7 +86,7 @@ async function main() {
     }
     const batch = page.getByRole('dialog', { name: /^批量账号维护 ·/ })
     async function openBatch() {
-      await page.getByRole('button', { name: '账号维护', exact: true }).click()
+      await page.getByRole('main').getByRole('button', { name: '账号维护', exact: true }).click()
       await batch.waitFor()
     }
     await openBatch()

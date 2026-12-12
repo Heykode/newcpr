@@ -184,6 +184,10 @@ async fn warmup_uses_selected_pool_preserves_identity_and_releases_lease() {
             assert!(body.get("generate").is_none());
             assert_eq!(body["reasoning"]["effort"], "low");
             assert_eq!(body["store"], false);
+            assert_eq!(
+                body["client_metadata"]["x-codex-installation-id"],
+                credential.installation_id
+            );
         }
         assert_eq!(
             store

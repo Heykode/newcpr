@@ -818,3 +818,34 @@ Email matching against Antigravity OAuth pool accounts is display-only. Profiles
   Browser tests must cover frozen confirmation scope, account-isolated workspaces,
   single-dialog navigation, desktop/mobile themes and no automatic ambiguous retry.
   All tests use synthetic accounts on the approved isolated validation host.
+
+## Team maintenance
+
+Team administration shares the relogin JSONB material, worker, per-email gate and
+bounded capacity. Keep membership reconciliation and pool authorization separate;
+never retry an ambiguous remove/transfer mutation just because its verification
+failed. Team removals, departures and personal workspace transfers do not drain
+business/quality requests, add runtime admission guards or change pooled account
+state. Existing credential feedback, refresh and automatic relogin retain their
+eligibility, retry and stop conditions; a maintenance result must not fabricate an
+authentication error or directly trigger recovery. Keep request admission and
+connection handling independent of team maintenance state.
+An uncertain batch retains its mother and unfinished child reservations. Check
+these reservations before queuing or resuming another team task, including when
+the account would change roles from mother to child. These persisted reservations
+must not block the original automatic relogin path; only queued/running team work
+coordinates live credential maintenance. Reconcile fresh material revisions when
+the administrator resumes the uncertain team operation.
+
+Team workspace creation uses its own create-only store entry point. Preserve the
+ordinary relogin email guard; only the team entry point permits another workspace
+of the same verified principal. Both paths reject an existing exact identity,
+and team creation also rejects the same email for a different principal. Verify
+this on PostgreSQL, including byte-for-byte preservation of the original account.
+Successful team authorization starts a separate login/push history record with
+the verified workspace and clears the previous synchronization timestamp. Never
+rewrite a previous workspace's successful push when saving team enrollment.
+After enrollment, persist the explicitly selected team as the default relogin
+workspace; preserve the other pooled workspaces and the existing recovery rules.
+Safe list projections omit private task context, identity fences and large history.
+See `docs/team-account-maintenance.md` for entry points and explicit differences.

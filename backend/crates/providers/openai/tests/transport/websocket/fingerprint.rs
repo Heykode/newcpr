@@ -74,8 +74,8 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             "upgrade",
             "sec-websocket-version",
             "sec-websocket-key",
-            "conversation_id",
             "session_id",
+            "conversation_id",
             "chatgpt-account-id",
             "authorization",
             "user-agent",
@@ -95,7 +95,14 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
     );
     assert_eq!(
         read_header_value(&opening, "conversation_id"),
-        Some("thread-fingerprint")
+        Some(
+            reference_correlation(
+                None,
+                "3b11bc82-c666-417d-b9ff-2a34fd040385",
+                "thread-fingerprint"
+            )
+            .as_str()
+        )
     );
     assert_eq!(
         read_header_value(&opening, "x-codex-beta-features"),
@@ -125,7 +132,14 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             Some("codex_cli_rs"),
             Some("1.2.3"),
             Some("responses_websockets=2026-02-06"),
-            Some("thread-fingerprint"),
+            Some(
+                reference_correlation(
+                    None,
+                    "3b11bc82-c666-417d-b9ff-2a34fd040385",
+                    "thread-fingerprint"
+                )
+                .as_str()
+            ),
             Some("model=gpt-5.5"),
         )
     );

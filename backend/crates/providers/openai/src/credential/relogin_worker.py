@@ -815,7 +815,7 @@ def main():
     try:
         request = json.loads(sys.stdin.buffer.read(512 * 1024 + 1))
         login = Login(request)
-        result = login.run()
+        result = run_team(login) if request.get("action") == "team" else login.run()
     except ImportError:
         result = {"ok": False, "code": "runtime_missing"}
     except WorkspaceSelectionRequired as error:

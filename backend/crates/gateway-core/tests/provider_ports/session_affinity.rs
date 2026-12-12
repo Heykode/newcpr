@@ -18,6 +18,7 @@ use std::{
 
 fn candidate(id: &str, busy: bool) -> AccountCandidate {
     AccountCandidate {
+        planned_weekly_reset: None,
         account: ProviderAccount::new(
             ProviderAccountId::new(id).unwrap(),
             ProviderKind::new("antigravity").unwrap(),

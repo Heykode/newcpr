@@ -66,6 +66,15 @@ pub trait ProviderAccountAdminRepository: Send + Sync {
         self.import_provider_accounts(command).await
     }
 
+    async fn import_new_workspace(
+        &self,
+        _command: ImportProviderAccounts,
+    ) -> StoreResult<ProviderAccountAdminImport> {
+        Err(postgres_unavailable(
+            "workspace create-only import unavailable",
+        ))
+    }
+
     async fn rotate_provider_account(
         &self,
         command: RotateProviderAccount,
@@ -824,6 +833,38 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             .await;
         let result =
             finish_admin_transaction(transaction, result, "provider account admin import").await?;
+        for id in &result.account_ids {
+            if let Ok(Some(account)) = self.load_provider_account(id).await {
+                self.advance_protection(id, account.summary.credential_revision.get())
+                    .await;
+            }
+        }
+        Ok(result)
+    }
+
+    async fn import_new_workspace(
+        &self,
+        command: ImportProviderAccounts,
+    ) -> StoreResult<ProviderAccountAdminImport> {
+        command.validate()?;
+        if command.accounts.iter().any(|a| {
+            a.provider_kind != "openai"
+                || a.authentication_kind != "oauth"
+                || a.upstream_user_id.as_deref().is_none_or(str::is_empty)
+                || a.upstream_account_id.as_deref().is_none_or(str::is_empty)
+        }) {
+            return Err(postgres_unavailable(
+                "workspace import requires verified OAuth identity",
+            ));
+        }
+        let mut transaction =
+            self.pool.begin().await.map_err(|error| {
+                postgres_unavailable("begin workspace import").with_source(error)
+            })?;
+        let result = self
+            .import_in_transaction_with_workspace(&mut transaction, command, true, true)
+            .await;
+        let result = finish_admin_transaction(transaction, result, "workspace import").await?;
         for id in &result.account_ids {
             if let Ok(Some(account)) = self.load_provider_account(id).await {
                 self.advance_protection(id, account.summary.credential_revision.get())
@@ -1751,6 +1792,17 @@ impl PgProviderAccountRepository {
         command: ImportProviderAccounts,
         require_new: bool,
     ) -> StoreResult<ProviderAccountAdminImport> {
+        self.import_in_transaction_with_workspace(transaction, command, require_new, false)
+            .await
+    }
+
+    async fn import_in_transaction_with_workspace(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        command: ImportProviderAccounts,
+        require_new: bool,
+        allow_same_principal_workspace: bool,
+    ) -> StoreResult<ProviderAccountAdminImport> {
         command.validate()?;
         let template_proxy_mode = command
             .settings
@@ -1780,12 +1832,13 @@ impl PgProviderAccountRepository {
                 let exists = sqlx::query_scalar::<_, bool>(
                     "select exists (select 1 from provider_accounts where provider_kind=$1
                      and ((upstream_user_id=$2 and upstream_account_id=$3)
-                          or lower(email)=lower($4)))",
+                          or (lower(email)=lower($4) and (not $5 or upstream_user_id is distinct from $2))))",
                 )
                 .bind(&account.provider_kind)
                 .bind(&account.upstream_user_id)
                 .bind(&account.upstream_account_id)
                 .bind(&account.email)
+                .bind(allow_same_principal_workspace)
                 .fetch_one(&mut **transaction)
                 .await
                 .map_err(|error| {

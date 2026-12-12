@@ -879,6 +879,15 @@ impl DefaultObservabilityService {
     /// 不支持的来源或费用规则失败）只保留该条已存的总额，不影响整页返回。
     fn enrich_list_records(&self, records: &mut [crate::model::observability::UsageListRecord]) {
         for record in records {
+            if let Some(headers) = record.rate_limit_headers.take()
+                && let Some(kind) = record
+                    .provider_kind
+                    .as_deref()
+                    .and_then(|v| ProviderKind::new(v).ok())
+                && let Ok(provider) = self.providers.require(&kind)
+            {
+                record.quota_credits_used = provider.response_used_quota_credits(&headers);
+            }
             record.provider_account_plan_type_display = record
                 .provider_account_plan_type_display
                 .take()

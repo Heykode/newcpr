@@ -140,7 +140,11 @@ impl AntigravityProvider {
             signals.recent_requests =
                 self.feedback
                     .recent_requests(&self.kind, account.id(), Some(model.as_str()));
-            candidates.push(AccountCandidate { account, signals });
+            candidates.push(AccountCandidate {
+                account,
+                signals,
+                planned_weekly_reset: None,
+            });
         }
         if candidates.is_empty() && model_exhausted {
             return Err(unsent(Kind::AccountPoolQuotaExhausted).with_diagnostic(

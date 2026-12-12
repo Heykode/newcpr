@@ -219,7 +219,11 @@ impl GrokAccountSessionSelector {
                         account.id(),
                         Some(request.upstream_model().as_str()),
                     );
-                    Ok(AccountCandidate { account, signals })
+                    Ok(AccountCandidate {
+                        account,
+                        signals,
+                        planned_weekly_reset: None,
+                    })
                 })
                 .collect::<Result<Vec<_>, GrokSessionSelectorError>>()?;
             if let Some(required) = request.required_account() {

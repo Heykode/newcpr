@@ -4,14 +4,15 @@ import type { UsageErrorOrigin, UsageFilterParams } from '@/api'
 import { Eye } from '@lucide/vue'
 import { useElementSize } from '@vueuse/core'
 import { computed, shallowRef, useTemplateRef, watch } from 'vue'
-
 import BaseCard from '@/components/base/BaseCard.vue'
+
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseTableColumnSettings from '@/components/base/BaseTable/BaseTableColumnSettings.vue'
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
+import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilterSegmented from '@/components/ProviderFilterSegmented.vue'
 import { t } from '@/i18n'
 import DetailedCaptureControl from './components/DetailedCaptureControl.vue'
@@ -211,14 +212,18 @@ watch(timeRange, () => {
             >
               <template #actions="{ row }">
                 <div class="flex items-center justify-start">
-                  <BaseIconButton
-                    variant="ghost"
-                    size="sm"
-                    :label="t('usage.page.viewUsageRecordDetails')"
-                    @click="handleViewDetail(row)"
-                  >
-                    <Eye class="size-3.5" />
-                  </BaseIconButton>
+                  <IconHintPopover :label="t('usage.page.viewUsageRecordDetails')">
+                    <template #trigger="{ label }">
+                      <BaseIconButton
+                        variant="ghost"
+                        size="sm"
+                        :label="label"
+                        @click="handleViewDetail(row)"
+                      >
+                        <Eye class="size-3.5" />
+                      </BaseIconButton>
+                    </template>
+                  </IconHintPopover>
                 </div>
               </template>
             </UsageRecordsTable>

@@ -69,6 +69,18 @@ use serde_json::{Map, json};
 pub(super) type EventLog = Arc<Mutex<Vec<&'static str>>>;
 
 pub(super) struct FakeProviderAdmin {
+    pub(super) team_script: Mutex<
+        std::collections::VecDeque<
+            Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminErrorKind>,
+        >,
+    >,
+    pub(super) team_calls: Mutex<
+        Vec<(
+            gateway_admin::model::team_maintenance::TeamOperation,
+            String,
+            String,
+        )>,
+    >,
     kind: ProviderKind,
     pub(super) capabilities: Mutex<gateway_admin::model::accounts::ProviderAccountCapabilities>,
     usage_lookback: Mutex<gateway_admin::model::provider_credentials::AccountUsageLookback>,
@@ -120,6 +132,8 @@ pub(super) struct FakeProviderAdmin {
 impl FakeProviderAdmin {
     pub(super) fn new(kind: &str, events: EventLog) -> Arc<Self> {
         Arc::new(Self {
+            team_script: Mutex::new(std::collections::VecDeque::new()),
+            team_calls: Mutex::new(Vec::new()),
             kind: ProviderKind::new(kind).expect("provider kind"),
             capabilities: Mutex::new(
                 gateway_admin::model::accounts::ProviderAccountCapabilities {
@@ -329,6 +343,25 @@ impl ProviderAdmin for FakeProviderAdmin {
         ProviderAdminError,
     > {
         Ok(self.relogin_egress.lock().unwrap().clone())
+    }
+
+    async fn maintain_team(
+        &self,
+        request: gateway_admin::model::team_maintenance::TeamRequest,
+    ) -> Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminError> {
+        self.team_calls.lock().unwrap().push((
+            request.operation,
+            request.login.email,
+            request.workspace_id,
+        ));
+        let delay = *self.relogin_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
+        self.team_script
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Err(ProviderAdminErrorKind::Unavailable))
+            .map_err(ProviderAdminError::new)
     }
 
     async fn maintain_relogin(
@@ -1326,6 +1359,14 @@ impl AccountStore for FakeAccountStore {
             accounts.push(account);
         }
         Ok(result)
+    }
+
+    async fn commit_new_workspace_credential_import(
+        &self,
+        command: CredentialImportCommit,
+        context: &MutationContext,
+    ) -> AdminStoreResult<CredentialImportResult> {
+        self.commit_new_credential_import(command, context).await
     }
 
     async fn commit_authorization(

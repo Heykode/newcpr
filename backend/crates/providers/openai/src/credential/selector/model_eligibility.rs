@@ -95,19 +95,31 @@ impl CodexCredentialSelector {
             .flatten()
     }
 
-    pub(super) fn retain_model_eligible(
+    pub(super) async fn retain_model_eligible(
         &self,
         accounts: &mut Vec<ProviderAccount>,
         request: &CredentialSelectionInput<'_>,
-    ) {
+    ) -> Option<Arc<super::super::catalog::CodexCredentialCatalogSnapshot>> {
+        let snapshot = self
+            .catalog
+            .snapshot_after_cookies(accounts)
+            .await
+            .ok()
+            .flatten();
         let Some(model) = request.upstream_model.filter(|_| {
             request.responses_model && !request.attempt.is_diagnostic_required_account()
         }) else {
-            return;
+            return snapshot;
         };
-        let mut excluded = self
-            .catalog
-            .scheduling_exclusions(accounts, model, SystemTime::now());
+        let mut excluded: BTreeSet<_> = accounts
+            .iter()
+            .filter(|account| {
+                snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.excludes(account, model, SystemTime::now()))
+            })
+            .map(|account| account.id().clone())
+            .collect();
         if let Some(scope) = request.attempt.account_scope() {
             excluded.retain(|id| {
                 scope.directory().account(id).is_none_or(|account| {
@@ -126,6 +138,7 @@ impl CodexCredentialSelector {
                 serde_json::json!({"rejectedCount": rejected}),
             );
         }
+        snapshot
     }
 
     pub(crate) async fn record_model_cooldown(

@@ -1,4 +1,5 @@
-//! Outbound-only correlation mapping. Local scheduling and opaque response/call IDs stay original.
+//! Client Key scoped outbound correlations; background and Live retain installation scope.
+//! Local scheduling and opaque response/call IDs stay original.
 
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
@@ -6,23 +7,29 @@ use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap};
 
 #[derive(Clone, Copy)]
+enum CorrelationScope<'a> {
+    ClientKey(&'a str),
+    AccountInstallation(&'a str),
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct AccountCorrelation<'a> {
-    key: &'a str,
-    installation: &'a str,
-    account: &'a str,
+    scope: CorrelationScope<'a>,
     originals: Option<&'a BTreeMap<String, String>>,
     mapped: Option<&'a RefCell<BTreeMap<String, String>>>,
 }
 
 impl<'a> AccountCorrelation<'a> {
-    pub(crate) fn new(key: &'a str, installation: &'a str, account: &'a str) -> Self {
-        Self {
-            key,
-            installation,
-            account,
+    pub(crate) fn for_request(key: Option<&'a str>, installation: Option<&'a str>) -> Option<Self> {
+        let scope = key
+            .filter(|value| !value.trim().is_empty())
+            .map(CorrelationScope::ClientKey)
+            .or_else(|| installation.map(CorrelationScope::AccountInstallation))?;
+        Some(Self {
+            scope,
             originals: None,
             mapped: None,
-        }
+        })
     }
 
     pub(super) fn with_originals(mut self, originals: &'a BTreeMap<String, String>) -> Self {
@@ -42,17 +49,18 @@ impl<'a> AccountCorrelation<'a> {
             .and_then(|originals| originals.get(anchor))
             .map_or(anchor, String::as_str);
         let mut hash = Sha256::new();
-        for part in [
-            "cpr-qx-account-identity-v1",
-            "correlation",
-            self.key,
-            self.installation,
-            self.account,
-            anchor,
-        ] {
-            hash.update((part.len() as u64).to_be_bytes());
-            hash.update(part.as_bytes());
+        match self.scope {
+            CorrelationScope::ClientKey(key) => {
+                hash.update(b"codex-client-key-correlation-v1\0");
+                hash.update(key.as_bytes());
+            }
+            CorrelationScope::AccountInstallation(installation) => {
+                hash.update(b"codex-account-correlation-v1\0");
+                hash.update(installation.as_bytes());
+            }
         }
+        hash.update(b"\0");
+        hash.update(anchor.as_bytes());
         let mut bytes: [u8; 16] = hash.finalize()[..16].try_into().expect("SHA-256 prefix");
         if let Some(id) = uuid::Uuid::parse_str(anchor).ok().filter(|id| {
             id.get_version() == Some(uuid::Version::SortRand)
@@ -166,6 +174,7 @@ impl<'a> AccountCorrelation<'a> {
         for name in [
             "session-id",
             "session_id",
+            "conversation_id",
             "thread-id",
             "x-client-request-id",
             "x-codex-window-id",

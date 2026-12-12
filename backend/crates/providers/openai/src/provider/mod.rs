@@ -950,10 +950,7 @@ impl Provider for CodexProvider {
                     .account_scope()
                     .fast_mode_for_account(lease.account().id(), upstream_model.as_str()),
                 upstream_request.service_tier(),
-                |tier| {
-                    self.catalog
-                        .account_advertises_tier(lease.account(), upstream_model, tier)
-                },
+                |tier| lease.advertises_tier(upstream_model, tier),
             )
         {
             upstream_request
@@ -1063,6 +1060,15 @@ impl Provider for CodexProvider {
                 lease.account_id(),
                 lease.installation_id(),
             );
+        if upstream_request.generate()
+            && !upstream_request.body().contains_key("access_programs")
+            && lease.advertises_standard_cyber(upstream_model)
+        {
+            upstream_request.body_mut().insert(
+                "access_programs".to_owned(),
+                serde_json::json!({"cyber": "standard"}),
+            );
+        }
         scope_request_to_account(&mut upstream_request, &installation_id, account_scope);
         if guardian_role.is_some()
             && let Some(Value::Object(metadata)) =
@@ -1109,8 +1115,7 @@ impl Provider for CodexProvider {
                 );
                 // Evaluate explicit none before the local minimal -> none alias.
                 crate::compat::normalize_none_effort(upstream_request.body_mut(), || {
-                    self.catalog
-                        .should_replace_none_with_low(lease.account(), upstream_model)
+                    lease.should_replace_none_with_low(upstream_model)
                 });
                 crate::compat::normalize_minimal_effort(&mut upstream_request);
                 crate::transport::request::apply_request_country(

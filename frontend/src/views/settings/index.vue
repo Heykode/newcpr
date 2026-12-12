@@ -108,7 +108,6 @@ const {
   status: adminApiKeyStatus,
   regenerate: handleRegenerateAdminApiKey,
   remove: handleDeleteAdminApiKey,
-  copyGeneratedKey: copyAdminApiKey,
   loadStatus: loadAdminApiKeyStatus,
 } = useAdminApiKey()
 
@@ -178,14 +177,13 @@ watch(
         <PromptRewriteSettings v-model="form.promptRewriteRules" :disabled="loading || saving" :ready="!loading" />
         <AdminPasswordCard />
         <AdminApiKeyCard
+          v-model:generated-key="generatedAdminApiKey"
           :status="adminApiKeyStatus"
           :loading="adminKeyLoading"
           :regenerating="adminKeyRegenerating"
           :deleting="adminKeyDeleting"
-          :generated-key="generatedAdminApiKey"
           @regenerate="handleRegenerateAdminApiKey"
           @request-delete="showDeleteAdminKeyModal = true"
-          @copy="copyAdminApiKey"
         />
 
         <NotificationChannelsCard />

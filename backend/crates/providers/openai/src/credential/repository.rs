@@ -6,16 +6,32 @@ use std::time::SystemTime;
 use gateway_core::account::{
     AccountErrorReason, AccountStateChange, CredentialCasOutcome, CredentialCasUpdate,
     CredentialRevision, CredentialState, LoadedCredential, ProviderAccount, ProviderAccountId,
-    ProviderAccountStore, ProviderAccountUpdate, ProviderRefreshQuery,
+    ProviderAccountStore, ProviderAccountUpdate, ProviderRefreshQuery, SessionDataRevision,
 };
 use gateway_core::routing::ProviderKind;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 
 use super::security::{CodexCredentialCodec, CodexCredentialDataError, CodexRuntimeCredential};
-use super::types::{CodexCredentialData, CodexOAuthSecret};
+use super::types::{CodexCookie, CodexCredentialData, CodexOAuthSecret};
 
 const PROVIDER_NAME: &str = "openai";
+
+/// 只提供 Cookie 编辑视图；不能用令牌或账号资料变更申请目录结转
+pub(super) struct CookieDataUpdate<'a> {
+    account: &'a ProviderAccount,
+    data: CodexCredentialData,
+}
+
+impl CookieDataUpdate<'_> {
+    pub(super) fn account(&self) -> &ProviderAccount {
+        self.account
+    }
+
+    pub(super) fn cookies_mut(&mut self) -> &mut Vec<CodexCookie> {
+        self.data.cookies_mut()
+    }
+}
 
 #[derive(Clone)]
 pub struct CodexCredentialRepository {
@@ -213,6 +229,26 @@ impl CodexCredentialRepository {
         }
         let runtime = self.decode_runtime_credential(&loaded)?;
         Ok((loaded.account, runtime))
+    }
+
+    pub(super) async fn cookie_data<'a>(
+        &self,
+        account: &'a ProviderAccount,
+    ) -> Result<CookieDataUpdate<'a>, CredentialRepositoryError> {
+        let data = self.load_complete_data(account).await?;
+        Ok(CookieDataUpdate { account, data })
+    }
+
+    /// 仅接受 Cookie 捕获或清理后的凭据；令牌刷新与账号管理不能走此入口
+    pub(super) async fn compare_and_swap_cookie_data(
+        &self,
+        update: CookieDataUpdate<'_>,
+    ) -> Result<SessionDataRevision, CredentialRepositoryError> {
+        let credential = CodexCredentialCodec::encode_complete(update.data)?;
+        self.store
+            .compare_and_swap_session_data(update.account, credential)
+            .await?
+            .ok_or(CredentialRepositoryError::RevisionConflict(None))
     }
 
     pub async fn compare_and_swap_data(

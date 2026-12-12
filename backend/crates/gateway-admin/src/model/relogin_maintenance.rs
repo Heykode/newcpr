@@ -219,6 +219,8 @@ pub struct MaterialVersion {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct MaintenanceState {
     #[serde(default)]
+    pub team: super::team_maintenance::TeamState,
+    #[serde(default)]
     pub job: Option<MaintenanceJob>,
     #[serde(default)]
     pub queued_login: Option<QueuedLogin>,
@@ -241,7 +243,7 @@ pub struct MaintenanceState {
 }
 impl MaintenanceState {
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.view.state == "running"
+        self.team.busy() || self.job.is_some() || self.view.state == "running"
     }
     /// Shared precondition for automatic recovery and every explicit queue entry point.
     pub fn blocks_login(&self) -> bool {

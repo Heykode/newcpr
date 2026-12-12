@@ -1,3 +1,4 @@
+use super::reference_correlation;
 use provider_openai::transport::{
     CodexRequestContext,
     protocol::responses::CodexResponsesRequest,
@@ -41,6 +42,22 @@ fn context() -> CodexRequestContext<'static> {
 }
 
 fn assert_header(headers: &HeaderMap, name: &str, expected: &str) {
+    let mapped;
+    let expected = if matches!(
+        name,
+        "session-id"
+            | "session_id"
+            | "conversation_id"
+            | "thread-id"
+            | "x-client-request-id"
+            | "x-codex-window-id"
+            | "x-codex-parent-thread-id"
+    ) {
+        mapped = reference_correlation(None, INSTALLATION, expected);
+        mapped.as_str()
+    } else {
+        expected
+    };
     assert_eq!(headers[name], expected, "{name}");
     assert_eq!(headers.get_all(name).iter().count(), 1, "{name}");
 }
@@ -90,6 +107,7 @@ fn resolved_ids_override_passthrough_without_mutating_body_or_continuation() {
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    let original_headers = headers.clone();
     apply_response_headers(&mut headers, &request, context).unwrap();
     assert_header(&headers, "x-codex-installation-id", INSTALLATION);
     for (name, expected) in [
@@ -110,6 +128,8 @@ fn resolved_ids_override_passthrough_without_mutating_body_or_continuation() {
         assert_header(&headers, name, expected);
     }
     let once = headers.clone();
+    // Real transports rebuild from original request headers for each send.
+    headers = original_headers;
     apply_response_headers(&mut headers, &request, context).unwrap();
     assert_eq!(headers, once);
     assert_eq!(request.body(), &body_before);
@@ -143,6 +163,8 @@ fn request_resolved_ids_and_conversation_are_ordered_fallbacks() {
             assert_eq!(
                 headers.get(name).map(|value| value.to_str().unwrap()),
                 expected_session
+                    .map(|v| reference_correlation(None, INSTALLATION, v))
+                    .as_deref()
             );
         }
         assert_eq!(
@@ -150,12 +172,17 @@ fn request_resolved_ids_and_conversation_are_ordered_fallbacks() {
                 .get("thread-id")
                 .map(|value| value.to_str().unwrap()),
             expected_thread
+                .map(|v| reference_correlation(None, INSTALLATION, v))
+                .as_deref()
         );
         assert_eq!(
             headers
                 .get("conversation_id")
                 .map(|value| value.to_str().unwrap()),
-            conversation.and(expected_thread)
+            conversation
+                .and(expected_thread)
+                .map(|v| reference_correlation(None, INSTALLATION, v))
+                .as_deref()
         );
     }
 }
@@ -181,7 +208,7 @@ fn absent_authority_removes_passthrough_ids_without_exporting_local_anchor() {
     for name in managed {
         assert!(!headers.contains_key(name), "{name}");
     }
-    assert_header(&headers, "x-client-request-id", "proxy-request");
+    assert_eq!(headers["x-client-request-id"], "proxy-request");
     assert_eq!(request.prompt_cache_key(), Some("explicit-cache-key"));
 }
 
@@ -231,6 +258,8 @@ fn unscoped_windows_preserve_original_values_without_inventing_thread_references
                 .get("x-codex-window-id")
                 .map(|value| value.to_str().unwrap()),
             expected
+                .map(|v| reference_correlation(None, INSTALLATION, v))
+                .as_deref()
         );
     }
 }
@@ -515,7 +544,7 @@ fn account_scoped_projection_is_stable_and_does_not_feed_back_into_local_identit
 }
 
 #[test]
-fn scoped_ids_separate_client_keys_accounts_and_installations() {
+fn client_keys_scope_ids_independently_of_account_installations() {
     let request = scoped_request("key-a");
     let original = project_response_request(&request, context());
     assert_ne!(
@@ -524,13 +553,13 @@ fn scoped_ids_separate_client_keys_accounts_and_installations() {
     );
     let mut other_account = context();
     other_account.account_id = Some("other-workspace");
-    assert_ne!(
+    assert_eq!(
         original.prompt_cache_key(),
         project_response_request(&request, other_account).prompt_cache_key()
     );
     let mut other_installation = context();
     other_installation.installation_id = Some("844efdf0-bd69-49b1-a13a-cb101c4d0162");
-    assert_ne!(
+    assert_eq!(
         original.prompt_cache_key(),
         project_response_request(&request, other_installation).prompt_cache_key()
     );
@@ -577,7 +606,7 @@ fn cache_only_clients_already_get_stable_scoped_session_headers() {
     assert_ne!(first["session-id"], changed["session-id"]);
     second_context.account_id = Some("another-account");
     apply_response_headers(&mut changed, &request, second_context).unwrap();
-    assert_ne!(first["session-id"], changed["session-id"]);
+    assert_eq!(first["session-id"], changed["session-id"]);
     assert_eq!(request.prompt_cache_key(), Some("shared-cache"));
 }
 

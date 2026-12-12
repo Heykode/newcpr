@@ -28,6 +28,11 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/accounts/index.vue'),
       },
       {
+        path: 'team-maintenance',
+        name: 'team-maintenance',
+        component: () => import('@/views/team-maintenance/index.vue'),
+      },
+      {
         path: 'relogin',
         name: 'relogin',
         component: () => import('@/views/relogin/index.vue'),

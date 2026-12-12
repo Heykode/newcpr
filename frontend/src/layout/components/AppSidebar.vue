@@ -63,6 +63,7 @@ const isCollapsed = computed(() => !props.mobile && props.collapsed)
 const navItems = computed<SidebarItem[]>(() => [
   { label: t('navigation.overview'), icon: LayoutDashboard, index: '/' },
   { label: t('navigation.accounts'), icon: Users, index: '/accounts' },
+  { label: t('navigation.teamMaintenance'), icon: RefreshCw, index: '/team-maintenance' },
   { label: t('navigation.relogin'), icon: RefreshCw, index: '/relogin' },
   { label: t('navigation.proxies'), icon: Network, index: '/proxies' },
   { label: t('navigation.ipv6'), icon: Network, index: '/ipv6-egress' },

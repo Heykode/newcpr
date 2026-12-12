@@ -45,7 +45,34 @@ struct StoredAccount {
 }
 
 #[derive(Default)]
+pub(crate) struct StorePause(Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>);
+
+impl StorePause {
+    pub(crate) fn hold(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (signal, reached) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.0.lock().unwrap() = Some((signal, resume));
+        (reached, release)
+    }
+
+    async fn wait(&self) {
+        let pause = self.0.lock().unwrap().take();
+        if let Some((signal, resume)) = pause {
+            signal.send(()).unwrap();
+            resume.await.unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct MemoryAccountStore {
+    pub(crate) planned_weekly_resets: Mutex<BTreeMap<ProviderAccountId, SystemTime>>,
+    pub(crate) planned_reset_reads: AtomicUsize,
+    pub(crate) planned_reset_delay: Mutex<Option<Duration>>,
+    pub(crate) after_cookie_commit: StorePause,
+    pub(crate) before_catalog_write: StorePause,
+    pub(crate) after_catalog_write: StorePause,
+    pub(crate) before_scoped_read: StorePause,
     warmup_states: Mutex<BTreeMap<ProviderAccountId, gateway_core::account::QuotaWarmupState>>,
     catalogs: Mutex<
         BTreeMap<
@@ -355,17 +382,21 @@ impl ProviderAccountStore for MemoryAccountStore {
         if self.fail_catalog_write.load(Ordering::SeqCst) {
             return Err(store_error(StoreErrorKind::Unavailable));
         }
-        let rows = self.accounts.lock().unwrap();
-        if !rows.get(&observation.account_id).is_some_and(|a| {
-            a.account.revision() == observation.revision
-                && a.account.plan_type() == observation.plan.as_deref()
-        }) {
-            return Ok(false);
+        self.before_catalog_write.wait().await;
+        {
+            let rows = self.accounts.lock().unwrap();
+            if !rows.get(&observation.account_id).is_some_and(|a| {
+                a.account.revision() == observation.revision
+                    && a.account.plan_type() == observation.plan.as_deref()
+            }) {
+                return Ok(false);
+            }
+            self.catalogs.lock().unwrap().insert(
+                observation.account_id.clone(),
+                (observation.clone(), bytes::Bytes::copy_from_slice(document)),
+            );
         }
-        self.catalogs.lock().unwrap().insert(
-            observation.account_id.clone(),
-            (observation.clone(), bytes::Bytes::copy_from_slice(document)),
-        );
+        self.after_catalog_write.wait().await;
         Ok(true)
     }
 
@@ -390,6 +421,7 @@ impl ProviderAccountStore for MemoryAccountStore {
                 ),
             ));
         }
+        self.before_scoped_read.wait().await;
         // 与 Postgres 实现的调度列表语义一致：停用账号不进入常规候选
         let accounts = self.accounts.lock().unwrap();
         Ok(account_ids
@@ -629,6 +661,78 @@ impl ProviderAccountStore for MemoryAccountStore {
             stored.state_observed_at = Some(observed_at);
         }
         Ok(CredentialCasOutcome::Updated(next))
+    }
+
+    async fn compare_and_swap_session_data(
+        &self,
+        account: &ProviderAccount,
+        credential: gateway_core::account::PlaintextCredential,
+    ) -> Result<Option<gateway_core::account::SessionDataRevision>, StoreError> {
+        let outcome = {
+            let mut accounts = self.accounts.lock().unwrap();
+            let Some(stored) = accounts.get_mut(account.id()) else {
+                return Ok(None);
+            };
+            if stored.account.revision() != account.revision() {
+                return Ok(None);
+            }
+            let same_plan = stored.account.plan_type() == account.plan_type();
+            let next = account
+                .revision()
+                .next()
+                .map_err(|_| store_error(StoreErrorKind::Conflict))?;
+            stored.account = rebuild_account(
+                &stored.account,
+                AccountRebuild {
+                    revision: next,
+                    enabled: stored.account.enabled(),
+                    credential_state: stored.account.credential_state(),
+                    quota: stored.account.quota(),
+                    last_error_reason: stored.account.last_error_reason(),
+                    last_error_message: stored.account.last_error_message().map(str::to_owned),
+                    access_token_expires_at: stored.account.access_token_expires_at(),
+                    has_refresh_token: stored.account.has_refresh_token(),
+                    next_refresh_at: stored.account.next_refresh_at(),
+                    profile: None,
+                },
+            )
+            .with_turn_state_binding_revision(stored.account.turn_state_binding_revision());
+            stored.credential = credential;
+            if same_plan {
+                let mut catalogs = self.catalogs.lock().unwrap();
+                if let Some((observation, _)) = catalogs.get_mut(account.id())
+                    && observation.revision == account.revision()
+                    && observation.plan.as_deref() == account.plan_type()
+                {
+                    observation.revision = next;
+                }
+            }
+            gateway_core::account::SessionDataRevision {
+                revision: next,
+                same_plan,
+            }
+        };
+        self.after_cookie_commit.wait().await;
+        Ok(Some(outcome))
+    }
+
+    async fn planned_weekly_resets(
+        &self,
+        accounts: &[ProviderAccountId],
+    ) -> Result<BTreeMap<ProviderAccountId, SystemTime>, StoreError> {
+        self.planned_reset_reads.fetch_add(1, Ordering::SeqCst);
+        let delay = *self.planned_reset_delay.lock().unwrap();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
+        Ok(self
+            .planned_weekly_resets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| accounts.contains(id))
+            .map(|(id, at)| (id.clone(), *at))
+            .collect())
     }
 
     async fn get_quotas(

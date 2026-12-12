@@ -51,3 +51,27 @@ test('explicit saved thresholds and custom schedules survive editing and templat
   delete oldProbe.excelRecoveryThreshold
   assert.equal(qualityConfigDraft(oldProbe, 'UTC').excelRecoveryThreshold, undefined)
 })
+
+test('optional answer presets keep saved questions and state probe defaults untouched', () => {
+  const { QUESTION_PRESETS, CANDY_REFERENCE_ANSWER, FINAL_ANSWER_JUDGE_PROMPT } = load('presets')
+  assert.equal(CANDY_REFERENCE_ANSWER, '21')
+  assert.equal(newQualityConfig('UTC').detectionMode, 'state_probe')
+  assert.deepEqual(Array.from(QUESTION_PRESETS, row => row.referenceAnswer), ['29', '7.5', '96'])
+  assert.ok(QUESTION_PRESETS.every(row => row.prompt.includes('FINAL_ANSWER=')))
+  assert.ok(FINAL_ANSWER_JUDGE_PROMPT.includes('unknown'))
+  const custom = { ...newQualityConfig('UTC'), detectionMode: 'answer', prompt: 'Custom question', referenceAnswer: 'saved answer' }
+  assert.equal(qualityConfigDraft(custom, 'UTC').prompt, 'Custom question')
+  // Enumerate the largest draw with no differently-shaped apple/peach pair.
+  let largest = 0
+  for (let ar = 0; ar <= 7; ar++) {
+    for (let pr = 0; pr <= 9; pr++) {
+      for (let as = 0; as <= 7; as++) {
+        for (let ps = 0; ps <= 6; ps++) {
+          if (!(ar && ps) && !(as && pr))
+            largest = Math.max(largest, ar + pr + as + ps + 12)
+        }
+      }
+    }
+  }
+  assert.equal(largest + 1, Number(QUESTION_PRESETS[0].referenceAnswer))
+})

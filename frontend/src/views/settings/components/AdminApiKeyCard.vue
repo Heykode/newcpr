@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { Copy, KeyRound, Trash2 } from '@lucide/vue'
-import BaseButton from '@/components/base/BaseButton.vue'
+import { KeyRound, Trash2 } from '@lucide/vue'
+import { shallowRef, watch } from 'vue'
 
+import ApiKeyResultDialog from '@/components/ApiKeyResultDialog.vue'
+import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
-import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseMotionIcon from '@/components/base/BaseMotionIcon.vue'
 import { t } from '@/i18n'
 
@@ -16,14 +17,22 @@ defineProps<{
   loading: boolean
   regenerating: boolean
   deleting: boolean
-  generatedKey: string
 }>()
 
 const emit = defineEmits<{
   regenerate: []
   requestDelete: []
-  copy: []
 }>()
+const generatedKey = defineModel<string>('generatedKey', { required: true })
+const showResult = shallowRef(false)
+watch(generatedKey, (key) => {
+  if (key)
+    showResult.value = true
+})
+function clearResult() {
+  if (!showResult.value)
+    generatedKey.value = ''
+}
 </script>
 
 <template>
@@ -78,22 +87,15 @@ const emit = defineEmits<{
           </div>
         </div>
       </div>
-
-      <div v-if="generatedKey" class="grid gap-2">
-        <p class="m-0 text-cp leading-[1.15] font-emphasis text-cp-text-secondary">
-          {{ t('settings.adminApiKey.generatedNotice') }}
-        </p>
-        <div class="flex min-w-0 items-center gap-2">
-          <code
-            class="min-w-0 flex-1 rounded-cp bg-cp-fill-quaternary px-3 py-2.5 font-mono text-cp-sm leading-normal font-emphasis break-all text-cp-text"
-          >
-            {{ generatedKey }}
-          </code>
-          <BaseIconButton size="md" :label="t('common.actions.copy')" @click="emit('copy')">
-            <Copy class="size-4" />
-          </BaseIconButton>
-        </div>
-      </div>
     </div>
   </BaseCard>
+  <ApiKeyResultDialog
+    v-model="showResult"
+    :created-key="generatedKey"
+    :title="t('settings.adminApiKey.generated')"
+    :description="t('settings.adminApiKey.enabledDescription')"
+    :notice="t('settings.adminApiKey.generatedNotice')"
+    masked
+    @closed="clearResult"
+  />
 </template>

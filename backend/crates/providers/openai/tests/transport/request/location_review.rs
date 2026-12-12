@@ -353,7 +353,7 @@ fn current_unmarked_thread_changes_when_an_encoded_environment_crosses_a_date_bo
     other_account.account_id = Some("another-account");
     let mut headers = reqwest::header::HeaderMap::new();
     apply_response_headers(&mut headers, &retry, other_account).unwrap();
-    assert_ne!(
+    assert_eq!(
         scoped_thread(&retry, "retry"),
         headers["thread-id"].to_str().unwrap()
     );

@@ -1209,6 +1209,8 @@ fn total_record(
     now: DateTime<Utc>,
 ) -> UsageListRecord {
     UsageListRecord {
+        rate_limit_headers: None,
+        quota_credits_used: false,
         platform_icon: None,
         client_status_code: Default::default(),
         has_upstream_error: Default::default(),

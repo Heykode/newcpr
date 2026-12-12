@@ -819,15 +819,18 @@ unchanged original quota/opening observation times.
 Wrong: turn every pump exit into `ClosedBeforeTerminal` with an absent code.
 Correct: use the pump's recorded reason while preserving transport recovery rules.
 
-## 17. Account Correlation Isolation
+## 17. Client Key Correlation Scope
 
-Adapt upstream `7a60bc6d` and `28fa655c2` at the outbound-copy boundary, with the
-turn-preservation correction from `6b4b8faa` integrated in NewCPR v3.30.0. Keep the
-existing length-prefixed `cpr-qx-account-identity-v1` hash, trusted Key scope,
-durable installation, account and original session/thread anchors. v3.48.0 uses
-one correlation domain for equal references and preserves genuine UUIDv7 time. Scheduling
-receives the original request. UA, TLS, account device and egress policy do not
-derive from the additional turn fields.
+Follow upstream `26a0ea235e3c` at the outbound-copy boundary. Normal model
+requests derive identifiers from the trusted Client Key ID and the original
+anchor using `codex-client-key-correlation-v1\0`, key, `\0`, anchor and SHA-256.
+Changing the selected account or its installation does not change that mapping.
+Requests without a caller Key (such as background warmup), and fixed-account Live use
+`codex-account-correlation-v1\0`, installation, `\0`, anchor instead. Diagnostic Provider requests retain their authoritative internal Key and continuation ownership. No plaintext
+API secret is used. Preserve genuine UUIDv7 timestamps and local original IDs.
+Scheduling receives the original request; credentials, device identity, connection
+pool ownership, TLS and egress remain account-scoped. Cross-account continuation
+cleanup still runs, including the reviewed local object-metadata cleanup.
 
 - Equal original session/thread/parent/cache references use the same mapping.
   Only `window_id`, `x-codex-window-id` and `codexWindowId` with a UUID plus a
@@ -835,7 +838,7 @@ derive from the additional turn fields.
   is independent; malformed windows map as opaque values. Do not force metadata
   aliases onto a different root identity or hash an already projected value.
 - Preserve an explicit prompt cache key independently from thread identity; equal
-  explicit keys may share across sessions within the same account/Key scope.
+  explicit keys may share across sessions within the same Client Key scope.
   Omitted keys remain omitted. Local frozen seeds still stabilize wire session
   headers and owned replay, but must not synthesize an outbound cache key.
 - Turn, parent-turn and root-turn IDs stay unchanged in headers, outer metadata
@@ -861,8 +864,9 @@ derive from the additional turn fields.
   cross-account/Key projections, history references, image header/body agreement,
   duplicate Search IDs, metadata objects and frozen profile publication.
 
-This contract reduces shared correlation identifiers; it does not establish a
-measured reduction in upstream risk controls, account bans or rate limits.
+This contract follows upstream session continuity semantics. A shared downstream
+Key shares this scope; it does not establish lower upstream risk controls, fewer
+account bans or different rate limits.
 
 ## Turn-State 全量回传
 
@@ -882,7 +886,7 @@ measured reduction in upstream risk controls, account bans or rate limits.
 - 只设置种子使用 `{"inherit":{"installationSeed":"UUID"}}`，保持继承当前全局画像；完整自定义画像保持自身 UA 配置。全局 UA 不接受种子。生成仅改草稿，保存后生效，清空仍按 Provider null 补丁删除。
 - 迁移0086把旧 `installationId` 配置转换为种子，已有 Key 的有效身份会重新派生，相关连接/缓存自然隔离；账号设备记录不改写。
 - 同一个 Key 和账号跨请求/进程/UA版本得到同一派生身份；更换 Key、账号或种子得到不同身份。HTTP、WS、目录和 Live 共用此派生入口，Live 续接沿用创建时冻结画像。
-- 本地已有 session/thread/window/cache 隔离继续使用有效安装身份；不改真实 turn ID、出口或 credential revision。测试包括种子不泄漏、身份稳定、跨 Key/账号隔离和完整画像继承。
+- 模型请求的 session/thread/window/cache 按第 17 节使用 Client Key；改变安装种子只改变设备与新连接身份，不改变同 Key 同原始会话的缓存标识。Live 仍使用冻结安装身份。不改真实 turn ID、出口或 credential revision。
 
 ## Guardian Parent Routing Snapshot
 

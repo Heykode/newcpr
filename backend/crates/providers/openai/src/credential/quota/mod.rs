@@ -950,6 +950,10 @@ impl CodexCredentialQuotaService {
         // 目录里各模型的最低档都是 low，none 会收到上游 error 终态并让整次预热记为失败
         body.insert("reasoning".to_owned(), serde_json::json!({"effort": "low"}));
         body.insert("text".to_owned(), serde_json::json!({"verbosity": "low"}));
+        body.insert(
+            "client_metadata".to_owned(),
+            serde_json::json!({"x-codex-installation-id": credential.installation_id}),
+        );
 
         let upstream_request = CodexResponsesRequest::from_body(body);
         let request_id = format!("warmup_{}", Uuid::now_v7().simple());
@@ -2480,6 +2484,19 @@ fn passive_rate_limit_window(window: RateLimitWindow) -> Map<String, Value> {
         snapshot.insert("reset_at".to_owned(), Value::from(reset_at));
     }
     snapshot
+}
+
+pub(crate) fn response_used_quota_credits(parsed: &ParsedRateLimits) -> bool {
+    // 只认本次响应的活动额度桶；其他桶触顶或仅有点数余额都不足以标记
+    let active = parsed
+        .active_limit
+        .as_ref()
+        .and_then(|key| parsed.limits.get(key));
+    active.is_some_and(|limit| limit.limit_reached == Some(true) && limit.allowed == Some(false))
+        && parsed
+            .credits
+            .as_ref()
+            .is_some_and(|credits| credits.has_credits || credits.unlimited)
 }
 
 #[cfg(test)]

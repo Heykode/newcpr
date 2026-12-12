@@ -1,5 +1,6 @@
 {
   "navigation": {
+    "teamMaintenance": "帳號維護",
     "relogin": "失效重新登入",
     "ipv6": "IPv6 出口",
     "quality": "品質維運",

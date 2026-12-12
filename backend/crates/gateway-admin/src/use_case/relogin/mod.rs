@@ -42,6 +42,7 @@ mod history;
 mod maintenance;
 mod maintenance_queue;
 mod recovery;
+mod team;
 mod worker;
 mod workspace;
 pub(crate) use worker::contribution;
@@ -51,6 +52,7 @@ const MAX_ROTATION_ATTEMPTS: usize = 3;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReloginView {
+    pub team: crate::model::team_maintenance::TeamView,
     pub enrollment_plan: Option<ReloginEnrollmentPlanView>,
     pub credential_egress: crate::model::relogin_maintenance::ReloginEgressView,
     pub last_activity: Option<ReloginAttempt>,
@@ -131,6 +133,29 @@ pub struct AccountReloginAction {
 
 #[async_trait]
 pub trait ReloginService: Send + Sync {
+    async fn team_detail(
+        &self,
+        id: &str,
+    ) -> Result<crate::model::team_maintenance::TeamView, AdminError>;
+    async fn team_register(
+        &self,
+        id: &str,
+        revision: u64,
+        mother: bool,
+        context: &MutationContext,
+    ) -> Result<(), AdminError>;
+    async fn team_start(
+        &self,
+        command: crate::model::team_maintenance::TeamCommand,
+        context: &MutationContext,
+    ) -> Result<(), AdminError>;
+    async fn team_resume_or_cancel(
+        &self,
+        id: &str,
+        revision: u64,
+        resume: bool,
+        context: &MutationContext,
+    ) -> Result<(), AdminError>;
     async fn arrange_batch(
         &self,
         command: BatchEnrollmentPlanCommand,
@@ -251,8 +276,15 @@ struct Gate {
 }
 
 struct ActiveLogin {
+    counts_slot: bool,
     cancellation: CancellationToken,
     owner: std::sync::Weak<()>,
+}
+
+impl Gate {
+    fn load(&self) -> usize {
+        self.active.values().filter(|job| job.counts_slot).count()
+    }
 }
 
 pub(crate) struct DefaultReloginService {
@@ -340,6 +372,12 @@ impl DefaultReloginService {
     }
 
     fn stop(gate: &Gate, entry: &mut ReloginEntry) {
+        if entry.maintenance.team.busy() {
+            team::interrupt(entry, "团队任务已取消，请核对执行结果");
+            if let Some(active) = gate.active.get(&entry.email) {
+                active.cancellation.cancel();
+            }
+        }
         if entry.maintenance.job.is_some() {
             maintenance_queue::interrupt(entry, "任务已取消，请核对执行结果");
             if let Some(active) = gate.active.get(&entry.email) {
@@ -961,6 +999,37 @@ fn result(id: String, outcome: Result<(), AdminError>) -> ReloginBatchResult {
 
 #[async_trait]
 impl ReloginService for DefaultReloginService {
+    async fn team_detail(
+        &self,
+        id: &str,
+    ) -> Result<crate::model::team_maintenance::TeamView, AdminError> {
+        self.team_view(id).await
+    }
+    async fn team_register(
+        &self,
+        id: &str,
+        revision: u64,
+        mother: bool,
+        context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        self.team_profile(id, revision, mother, context).await
+    }
+    async fn team_start(
+        &self,
+        command: crate::model::team_maintenance::TeamCommand,
+        context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        self.team_queue(command, context).await
+    }
+    async fn team_resume_or_cancel(
+        &self,
+        id: &str,
+        revision: u64,
+        resume: bool,
+        context: &MutationContext,
+    ) -> Result<(), AdminError> {
+        self.team_control(id, revision, resume, context).await
+    }
     async fn arrange_batch(
         &self,
         command: BatchEnrollmentPlanCommand,
@@ -1245,6 +1314,7 @@ impl ReloginService for DefaultReloginService {
             let enrollment_plan =
                 enrollment_plan::view(&entry, &egress.label, &credential_egress.label, &pool);
             items.push(ReloginView {
+                team: entry.maintenance.team.view(false),
                 enrollment_plan,
                 credential_egress,
                 last_activity: entry.maintenance.last_activity.clone(),
@@ -1558,12 +1628,8 @@ impl ReloginService for DefaultReloginService {
     async fn delete(&self, ids: &[String]) -> Result<(), AdminError> {
         validate_ids(ids)?;
         let gate = self.gate.lock().await;
-        for mut entry in self
-            .entries()
-            .await?
-            .into_iter()
-            .filter(|entry| ids.contains(&entry.id))
-        {
+        let entries = self.entries().await?;
+        for mut entry in entries.into_iter().filter(|entry| ids.contains(&entry.id)) {
             Self::stop(&gate, &mut entry);
             self.store()?
                 .delete(&entry.id, entry.revision)

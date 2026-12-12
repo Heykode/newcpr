@@ -136,3 +136,21 @@ Correct：直接使用所选 `ProviderAccount` 和冻结 client 的既有辅助 
 
 
 `/v1/models` 与详情只由 `anthropic-version` 选择 Messages 格式，`Authorization`/`x-api-key` 仅鉴权；无协议头时非空 client_version 选择 Codex，否则 OpenAI。必须覆盖 Bearer、x-api-key、双认证头和显式协议头，不能按鉴权头猜协议。
+
+## Cookie-only credential handoff
+
+Follow upstream `90567b7af822`: only the Cookie update wrapper may call the
+session-data CAS. PostgreSQL keeps profile, token expiry, refresh schedule, quota,
+turn-state binding and durable device identity. It atomically advances the
+confirmed catalog revision only when the stored plan still matches. Token or
+plan changes never inherit an old catalog through this path.
+
+Readers wait only when the exact revision they read has a pending Cookie
+publication. Cancellation/conflict releases the watch guard; uncommitted versions
+are never predicted. Keep in-flight catalog write tracking, source-set rechecks,
+and newer-entry fences. Both immediate and capacity-wait selection retain the
+selected account's catalog content for tier, reasoning and cyber decisions.
+
+A generating OAuth request missing `access_programs` gets `cyber: standard` only
+when its selected upstream model advertises that program. Preserve explicit null,
+empty and other program values. Prewarm does not invent access programs.

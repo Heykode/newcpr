@@ -397,7 +397,10 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
     let payload = server.await.expect("header server task");
 
     assert!(response.body.contains("resp_ws_security"));
-    assert_eq!(payload["prompt_cache_key"], "client-thread");
+    assert_eq!(
+        payload["prompt_cache_key"],
+        reference_correlation(None, "install-123", "client-thread")
+    );
     let metadata = payload["client_metadata"]
         .as_object()
         .expect("client metadata");
@@ -427,6 +430,20 @@ async fn backend_websocket_should_forward_context_headers_and_preserve_payload_f
         ("session_id", "cp_derived"),
         ("thread-id", "cp_derived"),
     ] {
+        let mapped;
+        let expected = if matches!(
+            name,
+            "x-client-request-id"
+                | "x-codex-parent-thread-id"
+                | "session-id"
+                | "session_id"
+                | "thread-id"
+        ) {
+            mapped = reference_correlation(None, "install-123", expected);
+            mapped.as_str()
+        } else {
+            expected
+        };
         assert!(
             headers
                 .iter()
@@ -859,7 +876,7 @@ async fn backend_http_should_send_codex_context_without_browser_headers() {
             Some(expected_user_agent.as_str()),
             Some("text/event-stream"),
             None,
-            Some("session-1"),
+            Some(reference_correlation(None, "install-1", "session-1").as_str()),
             Some("turn-state"),
         )
     );
@@ -1174,7 +1191,7 @@ async fn backend_http_should_force_upstream_sse_for_non_streaming_client_request
     );
     assert_eq!(
         read_header_value(head, "session-id"),
-        Some("account-session")
+        Some(reference_correlation(None, "account-installation", "account-session").as_str())
     );
     assert_eq!(
         read_header_value(head, "user-agent"),

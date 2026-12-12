@@ -367,6 +367,7 @@ fn account_wait_admits_spacing_without_masking_other_blockers() {
         ),
     ] {
         let rejected = AccountCandidate {
+            planned_weekly_reset: None,
             account,
             signals: busy.signals.clone(),
         };

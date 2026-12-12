@@ -469,3 +469,72 @@ async fn quota_forecast_bounds_documents_without_sampling_away_token_totals() {
     assert_eq!(history.points.last().unwrap().usage.tokens, 25_600);
     database.close().await;
 }
+
+#[tokio::test]
+async fn quota_credit_exclusion_agrees_between_source_projection_and_group_learning() {
+    let Some(database) = TestDatabase::create("forecast_credits").await else {
+        return;
+    };
+    PgProviderAccountRepository::new(database.pool.clone())
+        .insert_provider_account(account("acct_credit_forecast", "user-credit-forecast"))
+        .await
+        .unwrap();
+    let start = Utc::now() - TimeDelta::minutes(30);
+    let end = start + TimeDelta::minutes(20);
+    for (id, minute) in [("subscription", 1), ("credits", 2)] {
+        seed_model_request(
+            &database.pool,
+            ModelRequestSeed {
+                request_id: id,
+                account_id: "acct_credit_forecast",
+                provider_kind: "openai",
+                model: "gpt-test",
+                total_tokens: 100,
+                cost_amount: "1",
+                started_at: start + TimeDelta::minutes(minute),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query(r#"update model_requests set provider_observation_json='{"quotaCreditsUsed":true}' where id='credits'"#)
+        .execute(&database.pool).await.unwrap();
+    let store = admin_account_store(&database.pool);
+    let query = AccountUsageWindowQuery {
+        models: None,
+        account_id: "acct_credit_forecast".into(),
+        key: "week".into(),
+        range: TimeRange { start, end },
+    };
+    let source = store.load_quota_forecast_history(&query).await.unwrap();
+    assert_eq!(source.usage.request_count, 1);
+    assert_eq!(source.usage.usd, 1.0);
+    assert_eq!(source.usage.excluded_request_count, 1);
+    let learning = store.load_quota_learning_usage(&query).await.unwrap();
+    assert_eq!(learning.request_count, 1);
+    assert_eq!(learning.usd, 1.0);
+    crate::postgres::drain_analytics(&database.pool).await;
+    let projected = store.load_quota_forecast_history(&query).await.unwrap();
+    assert_eq!(projected.usage, source.usage);
+    let costs = store
+        .load_account_cumulative_costs(&["acct_credit_forecast".into()])
+        .await
+        .unwrap();
+    assert_eq!(costs["acct_credit_forecast"][0].amount.as_str(), "2");
+    sqlx::query("update model_requests set provider_observation_json=null where id='credits'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let pending = store.load_quota_forecast_history(&query).await.unwrap();
+    assert_eq!(pending.usage.request_count, 2);
+    crate::postgres::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store
+            .load_quota_forecast_history(&query)
+            .await
+            .unwrap()
+            .usage,
+        pending.usage
+    );
+    database.close().await;
+}

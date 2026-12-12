@@ -71,6 +71,7 @@ fn account(id: &str) -> ProviderAccount {
 
 fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandidate {
     AccountCandidate {
+        planned_weekly_reset: None,
         account: account(id),
         signals: AccountRuntimeSignals {
             daily_used_percent: None,
@@ -158,6 +159,7 @@ fn passed_overdraft_only_overrides_quota_exhaustion_when_request_allows_it() {
         )
         .with_codex_quota_overdraft_passed(true);
     let mut candidates = vec![AccountCandidate {
+        planned_weekly_reset: None,
         account: exhausted,
         signals: AccountRuntimeSignals {
             daily_used_percent: None,
@@ -402,6 +404,7 @@ fn inconclusive_quota_observation_cannot_erase_confirmed_access() {
 fn diagnostic_selection_bypasses_all_local_account_eligibility() {
     let observed_at = SystemTime::now();
     let exhausted = AccountCandidate {
+        planned_weekly_reset: None,
         account: account("acct_exhausted").with_account_facts(
             true,
             CredentialState::Ready,
@@ -423,6 +426,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
         },
     };
     let disabled = AccountCandidate {
+        planned_weekly_reset: None,
         account: account("acct_disabled").with_account_facts(
             false,
             CredentialState::Ready,

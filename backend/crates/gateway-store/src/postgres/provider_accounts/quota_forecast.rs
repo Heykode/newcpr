@@ -31,7 +31,8 @@ pub(super) async fn load_learning_usage(
            from model_requests mr
           where mr.provider_account_ref = $1
             and mr.started_at >= $2 and mr.started_at < $3
-            and mr.completed_at <= $3 and {}",
+            and mr.completed_at <= $3
+            and not coalesce(mr.provider_observation_json->'quotaCreditsUsed'='true'::jsonb,false) and {}",
         completed_usage_fact_predicate("mr"),
     );
     let row = budget

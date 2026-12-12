@@ -1150,6 +1150,8 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
         .lock()
         .expect("usage records")
         .push(UsageListRecord {
+            rate_limit_headers: None,
+            quota_credits_used: false,
             platform_icon: None,
             client_status_code: Default::default(),
             has_upstream_error: Default::default(),

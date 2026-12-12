@@ -321,6 +321,19 @@ pub trait AccountStore: Send + Sync {
         ))
     }
 
+    /// Create a new workspace for the same verified principal; never overwrite one.
+    async fn commit_new_workspace_credential_import(
+        &self,
+        _command: CredentialImportCommit,
+        _context: &MutationContext,
+    ) -> AdminStoreResult<CredentialImportResult> {
+        Err(AdminStoreError::new(
+            AdminStoreErrorKind::Unavailable,
+            "credential import",
+            "workspace create-only import unavailable",
+        ))
+    }
+
     async fn commit_authorization(
         &self,
         command: AuthorizationCommit,

@@ -180,6 +180,7 @@ pub enum CodexCatalogVisibility {
 /// 一个已完整校验的 Codex 真实模型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexCatalogModel {
+    standard_cyber: bool,
     document: RawJsonPayload,
     request_model: UpstreamModelId,
     display_name: String,
@@ -189,6 +190,10 @@ pub struct CodexCatalogModel {
 }
 
 impl CodexCatalogModel {
+    pub(crate) const fn supports_standard_cyber(&self) -> bool {
+        self.standard_cyber
+    }
+
     /// 完整原生对象只用于客户端目录，不写入控制面画像或日志。
     #[must_use]
     pub const fn document(&self) -> &RawJsonPayload {
@@ -385,7 +390,12 @@ pub fn parse_codex_model_catalog(
             ),
         )
         .map_err(|_| CodexModelCatalogError::InvalidWire)?;
-        let model = normalize_model(wire, document)?;
+        let standard_cyber = model
+            .get("available_access_programs")
+            .and_then(|programs| programs.get("cyber"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|programs| programs.iter().any(|program| program == "standard"));
+        let model = normalize_model(wire, document, standard_cyber)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
         }
@@ -413,6 +423,7 @@ pub(super) fn catalog_etag(headers: &HeaderMap) -> Result<Option<String>, CodexM
 fn normalize_model(
     wire: CodexModelWire,
     document: RawJsonPayload,
+    standard_cyber: bool,
 ) -> Result<CodexCatalogModel, CodexModelCatalogError> {
     if !valid_model_slug(&wire.slug) {
         return Err(CodexModelCatalogError::InvalidModelSlug);
@@ -455,6 +466,7 @@ fn normalize_model(
     }
 
     Ok(CodexCatalogModel {
+        standard_cyber,
         document,
         request_model,
         display_name: wire.display_name,
