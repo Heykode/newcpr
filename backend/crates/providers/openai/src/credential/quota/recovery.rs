@@ -47,13 +47,15 @@ fn read_candidates<'de, D: serde::Deserializer<'de>>(
 struct UnmatchedQuotaReset {
     reset_at: DateTime<Utc>,
     window_keys: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    early_week_reset: Option<DateTime<Utc>>,
 }
 
 impl UnmatchedQuotaReset {
-    fn recovered(&self, refreshed: &CodexAccountQuotaSnapshot) -> bool {
+    fn recovered(&mut self, refreshed: &CodexAccountQuotaSnapshot, state: QuotaState) -> bool {
+        let previous = self.early_week_reset.take();
         let windows = refreshed.windows().iter().filter(|w| w.is_account_wide());
-        SystemTime::from(self.reset_at) <= refreshed.observed_at()
-            && refreshed.quota().access() == QuotaAccessState::Allowed
+        let complete = refreshed.quota().access() == QuotaAccessState::Allowed
             && windows.clone().next().is_some()
             && windows
                 .clone()
@@ -61,7 +63,65 @@ impl UnmatchedQuotaReset {
             && self
                 .window_keys
                 .iter()
-                .all(|key| windows.clone().any(|w| w.key() == key))
+                .all(|key| windows.clone().any(|w| w.key() == key));
+        if !complete {
+            return false;
+        }
+        if SystemTime::from(self.reset_at) <= refreshed.observed_at() {
+            return true;
+        }
+
+        // 被动快照可能已覆盖原来的满额周窗口。只在连续两次主动查询都
+        // 证明新周开始于本次拒绝之后时提前恢复，单次低用量不足以解锁。
+        self.early_week_reset = self.reopened_week(refreshed, state);
+        previous
+            .zip(self.early_week_reset)
+            .is_some_and(|(old, new)| new.timestamp() >= old.timestamp() - 1)
+    }
+
+    fn reopened_week(
+        &self,
+        refreshed: &CodexAccountQuotaSnapshot,
+        state: QuotaState,
+    ) -> Option<DateTime<Utc>> {
+        const SHORT_SECONDS: i64 = 5 * 60 * 60;
+        const WEEK_SECONDS: i64 = 7 * 24 * 60 * 60;
+        let denied = DateTime::<Utc>::from(state.observed_at()?).timestamp();
+        let remaining = self.reset_at.timestamp() - denied;
+        // 无时长提示时，仅限原有 5 小时和周窗口中只有周窗口能解释的边界。
+        if state.evidence() != Some(QuotaEvidence::UsageLimitReached)
+            || remaining > WEEK_SECONDS + 1
+            || !self.window_keys.contains("codex:18000s")
+            || !self.window_keys.contains("codex:604800s")
+        {
+            return None;
+        }
+        match state.limit_window_minutes() {
+            Some(minutes) if i64::from(minutes) * 60 != WEEK_SECONDS => return None,
+            None if remaining <= SHORT_SECONDS + 1 => return None,
+            _ => {}
+        }
+        // 仍有具名桶在相同边界触顶时，通用额度不能证明该次拒绝已经解除。
+        if refreshed.windows().iter().any(|w| {
+            !w.is_account_wide()
+                && w.limit_reached()
+                && w.reset_at()
+                    .is_some_and(|at| (at.timestamp() - self.reset_at.timestamp()).abs() <= 1)
+        }) {
+            return None;
+        }
+        let week = refreshed
+            .windows()
+            .iter()
+            .find(|w| w.is_account_wide() && w.key() == "codex:604800s")?;
+        let reset = week.reset_at()?;
+        let start = reset.timestamp() - WEEK_SECONDS;
+        let observed = DateTime::<Utc>::from(refreshed.observed_at()).timestamp();
+        (week.used_percent()? < RESET_RECOVERY_MAX_USED_PERCENT
+            && reset.timestamp() > self.reset_at.timestamp() + 1
+            && start > denied
+            && start <= observed + 1)
+            .then_some(reset)
     }
 }
 
@@ -117,6 +177,7 @@ impl QuotaRecovery {
             .map(|reset_at| UnmatchedQuotaReset {
                 reset_at,
                 window_keys: windows().map(|w| w.key().to_owned()).collect(),
+                early_week_reset: None,
             });
         // 缺少可信的错误边界时保留原有的逐窗口复核
         if pending.is_empty() && unmatched.is_none() {
@@ -134,7 +195,7 @@ impl QuotaRecovery {
     fn observe(
         &mut self,
         refreshed: &CodexAccountQuotaSnapshot,
-        has_window_hint: bool,
+        state: QuotaState,
         previous_observed_at: Option<SystemTime>,
     ) -> bool {
         let observed_at_micros = DateTime::<Utc>::from(refreshed.observed_at()).timestamp_micros();
@@ -150,11 +211,18 @@ impl QuotaRecovery {
         if self.last_observed_at_micros.is_none() {
             // 没有时间来源的旧候选不能充当第一次有效观测。
             self.candidates.clear();
+            if let Some(reset) = &mut self.unmatched {
+                reset.early_week_reset = None;
+            }
         }
         self.last_observed_at_micros = Some(observed_at_micros);
 
         let windows = || refreshed.windows().iter().filter(|w| w.is_account_wide());
         let access = refreshed.quota().access();
+        let has_window_hint = state.limit_window_minutes().is_some();
+        let had_baseline = self.unmatched.is_some() || !self.pending.is_empty();
+        self.unmatched
+            .take_if(|reset| reset.recovered(refreshed, state));
         // 拒绝仍有效时，即便被点名的窗口已滚动，也要等待账号放行
         if has_window_hint && access != QuotaAccessState::Allowed {
             self.candidates.clear();
@@ -165,8 +233,6 @@ impl QuotaRecovery {
             }
             return false;
         }
-        let had_baseline = self.unmatched.is_some() || !self.pending.is_empty();
-        self.unmatched.take_if(|reset| reset.recovered(refreshed));
         // 已确认窗口全部到期后，明确放行可以覆盖滞后的百分比
         if !self.pending.is_empty()
             && access == QuotaAccessState::Allowed
@@ -276,7 +342,7 @@ pub(super) fn reconcile_refresh(
         && current.is_exhausted()
         && recovery.observe(
             refreshed,
-            state.limit_window_minutes().is_some(),
+            state,
             previous.map(CodexAccountQuotaSnapshot::observed_at),
         )
     {
