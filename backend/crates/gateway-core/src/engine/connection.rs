@@ -117,6 +117,22 @@ impl ConnectionBudget {
                 }))
     }
 
+    /// The startup clock runs only from the first opening until a send is observed.
+    /// Unlike remaining(), zero signals expiry, not an inactive window.
+    #[must_use]
+    pub fn startup_remaining(&self) -> Option<Duration> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.completed {
+            return None;
+        }
+        state.started.map(|started| {
+            STARTUP_TIMEOUT.saturating_sub((self.now)().saturating_duration_since(started))
+        })
+    }
+
     #[must_use]
     pub fn retry_delay(&self, retries: u32, request_id: &str) -> Option<Duration> {
         if retries >= MAX_OPENINGS - 1 {
@@ -126,7 +142,8 @@ impl ConnectionBudget {
         let hash = request_id.bytes().fold(u64::from(retries), |hash, byte| {
             hash.wrapping_mul(31).wrapping_add(u64::from(byte))
         });
-        let delay = Duration::from_millis((500_u64 << retries) * (80 + hash % 41) / 100);
+        let jitter_per_mille = 900 + hash % 200;
+        let delay = Duration::from_millis((200_u64 << retries) * jitter_per_mille / 1_000);
         (delay < remaining).then_some(delay)
     }
 }

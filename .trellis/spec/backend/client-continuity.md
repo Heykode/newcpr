@@ -284,6 +284,30 @@ editing prior entries.
   continuations, retry prohibition and the business replay barrier remain binding.
   Retain the previous connection error when a typed local exhaustion marker
   interrupts the scheduled connection retry; never infer this from upstream text.
+- Bound retry delays and Generate credential re-selection (both Chat and
+  Responses) by `startup_remaining()` after the first opening. An inactive
+  window is not a zero-duration window. Do not shorten initial admission,
+  restart the queue clock, treat startup exhaustion as a queue rejection, or
+  apply the timer to response generation. Release waiters on interruption.
+- HTTP connection recovery uses 200/400/800 ms bases with request-scoped
+  jitter in [900, 1100) per mille. The delay must be strictly below the remaining
+  window. When rotation is allowed and at least two openings remain, reserve
+  one opening and half the remaining time for another account. Do not change
+  WS transport backoff or the separate 500 ms capacity retry base.
+- With busy waiting disabled, overlap the same-account connection backoff
+  with the remaining interval since the previous attempt began. Hold no
+  execution or queue slot. Never waive live interval or concurrency checks.
+  If the interval cannot fit, use only an already authorized rotation whose
+  original delay still fits. Never carry the old account's interval to a spare.
+  With busy waiting enabled retain the existing queue and promotion policy.
+- For an unsent HTTP connect failure, accept a native TLS cause only when its
+  immediate source is a transient network I/O error from the WS connect set,
+  or the source is absent and the exact native TLS error is `unexpected EOF`.
+  Do not retry certificate failures, protocol alerts or rustls errors on this
+  basis. A handshake reset after CONNECT is not evidence of a dead proxy.
+  A source-bound IPv6 HTTP client must preserve typed TLS causes for the
+  same classification. Keep pre-handshake source/configuration failures local
+  and never fall back to IPv4 or change trust settings.
 - Converting a transient retry to connection recovery requires a Transport or
   Timeout error in addition to the unsent/replay-safe checks. A WS opening may
   return an explicit capacity or server rejection before payload; preserve its
@@ -303,6 +327,8 @@ editing prior entries.
 - Verify real HTTP delayed headers/body, exhausted no-send, proxy/header retention,
   injected-client configuration, refused connection classification, WS fresh/reuse
   accounting, local breaker exclusion and background preconnect completion.
+  On Linux, force EOF, TCP reset and fatal alert after ClientHello; check both
+  direct and tunneled resets and retain the untrusted-certificate negative case.
 
 | State | Required result |
 | --- | --- |

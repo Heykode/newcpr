@@ -166,6 +166,42 @@ pub struct CodexProvider {
 }
 
 impl CodexProvider {
+    async fn select_generate_credential(
+        &self,
+        request: &SelectCodexCredential<'_>,
+        cyber_policy_key: Option<&ProviderSessionAffinityKey>,
+        affinity: Option<&CodexSessionAffinity>,
+        eligibility: ResponsesEligibility,
+    ) -> Result<CodexCredentialLease, ProviderError> {
+        let selection = self.selector.select_with_cyber_policy(
+            request,
+            cyber_policy_key,
+            affinity,
+            eligibility,
+        );
+        // Only re-selection after an opening shares its deadline. In particular,
+        // neither the initial account queue nor the response stream is shortened.
+        let Some(remaining) = request.attempt.connection_budget().startup_remaining() else {
+            return selection.await.map_err(map_selection_error);
+        };
+        let exhausted = || {
+            map_client_error(
+                CodexClientError::ConnectionBudgetExhausted,
+                UpstreamSendState::NotSent,
+                None,
+            )
+            .error
+        };
+        if remaining.is_zero() {
+            return Err(exhausted());
+        }
+        tokio::select! {
+            biased;
+            () = tokio::time::sleep(remaining) => Err(exhausted()),
+            result = selection => result.map_err(map_selection_error),
+        }
+    }
+
     pub(crate) fn with_session_proxy_pool(
         mut self,
         pool: Option<Arc<dyn gateway_core::provider_ports::session_proxy::SessionProxyPool>>,
@@ -650,8 +686,7 @@ impl Provider for CodexProvider {
             }
             let started = Instant::now();
             let lease = self
-                .selector
-                .select_with_cyber_policy(
+                .select_generate_credential(
                     &SelectCodexCredential {
                         upstream_model: upstream_model.as_str(),
                         request_url: &self.responses_url,
@@ -665,8 +700,7 @@ impl Provider for CodexProvider {
                     chat_affinity.as_ref(),
                     ResponsesEligibility::FullInput,
                 )
-                .await
-                .map_err(map_selection_error)?;
+                .await?;
             selected_chat = Some((
                 lease,
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -921,8 +955,7 @@ impl Provider for CodexProvider {
                 ResponsesEligibility::FullInput
             };
             let lease = self
-                .selector
-                .select_with_cyber_policy(
+                .select_generate_credential(
                     &SelectCodexCredential {
                         upstream_model: upstream_model.as_str(),
                         request_url: &self.responses_url,
@@ -938,7 +971,6 @@ impl Provider for CodexProvider {
                 .map_err(|error| {
                     // Native owner waits carry PinnedAccount. Classify the mapped queue error
                     // so the wrapper cannot hide a timeout or lose a retry prohibition.
-                    let error = map_selection_error(error);
                     let can_request_replay = error.kind()
                         == ProviderErrorKind::ConcurrencyQueueTimeout
                         && !error.retry_is_prohibited()

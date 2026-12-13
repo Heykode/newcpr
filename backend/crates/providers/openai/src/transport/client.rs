@@ -1437,7 +1437,9 @@ impl CodexBackendClient {
                 .as_ref()
                 .zip(self.egress_account.as_ref())
                 .is_some_and(|(runtime, account)| runtime.active(account));
-        if explicit_egress && error.is_connect() {
+        // A typed TLS handshake failure is past source binding. Keep its cause
+        // for the normal transient-I/O and certificate/protocol checks.
+        if explicit_egress && error.is_connect() && !has_tls_cause(&error) {
             CodexClientError::Egress(CodexEgressError::ConnectFailed)
         } else if json {
             CodexClientError::HttpJson(error)
@@ -1445,6 +1447,17 @@ impl CodexBackendClient {
             CodexClientError::Http(error)
         }
     }
+}
+
+fn has_tls_cause(error: &reqwest::Error) -> bool {
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if cause.is::<native_tls::Error>() || cause.is::<rustls::Error>() {
+            return true;
+        }
+        source = cause.source();
+    }
+    false
 }
 
 /// 已完成账号级 opening 准备、但尚未发送 payload 的 transport。

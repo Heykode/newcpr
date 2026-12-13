@@ -11,6 +11,8 @@ use gateway_core::error::StoreError;
 use gateway_core::routing::AccountRoutingSnapshot;
 use tokio::net::TcpSocket;
 
+mod connection;
+
 struct NoopExecutionStore;
 
 #[tokio::test]

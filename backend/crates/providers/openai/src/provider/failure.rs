@@ -656,25 +656,29 @@ pub(super) fn websocket_client_failure_policy(
 }
 
 fn transient_websocket_connect(error: &CodexWebSocketExchangeError) -> bool {
-    use std::io::ErrorKind;
     match error.classified() {
         CodexWebSocketExchangeError::ConnectTimeout { .. } => true,
         CodexWebSocketExchangeError::Connect {
             source: tungstenite::Error::Io(io),
             ..
-        } => matches!(
-            io.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::HostUnreachable
-                | ErrorKind::ConnectionReset
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::BrokenPipe
-                | ErrorKind::UnexpectedEof
-                | ErrorKind::TimedOut
-        ),
+        } => transient_connect_io(io),
         _ => false,
     }
+}
+
+fn transient_connect_io(io: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        io.kind(),
+        ErrorKind::ConnectionRefused
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::TimedOut
+    )
 }
 
 pub(super) fn apply_websocket_recovery_policy(
@@ -2037,11 +2041,16 @@ fn transient_http_connect(error: &reqwest::Error) -> bool {
     }
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
-        if cause
-            .downcast_ref::<native_tls::Error>()
-            .is_some_and(|error| error.to_string() != "unexpected EOF")
-            || cause.is::<rustls::Error>()
-        {
+        // 优先识别 native-tls 包装的网络错误，OpenSSL 握手 EOF 没有底层错误时才匹配文本
+        if let Some(tls) = cause.downcast_ref::<native_tls::Error>() {
+            return match cause.source() {
+                Some(source) => source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(transient_connect_io),
+                None => tls.to_string() == "unexpected EOF",
+            };
+        }
+        if cause.is::<rustls::Error>() {
             return false;
         }
         if let Some(io) = cause.downcast_ref::<std::io::Error>()

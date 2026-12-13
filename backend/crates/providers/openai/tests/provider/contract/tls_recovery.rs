@@ -33,7 +33,7 @@ async fn refused_http_connection_requests_bounded_same_account_recovery() {
     ));
 }
 
-fn isolated_native_tls() -> bool {
+pub(super) fn isolated_native_tls() -> bool {
     const CHILD: &str = "CPR_TEST_TLS_RECOVERY_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return false;
@@ -55,28 +55,68 @@ fn isolated_native_tls() -> bool {
     true
 }
 
-async fn handshake_failure(alert: bool) -> gateway_core::error::ProviderError {
+#[derive(Clone, Copy)]
+pub(super) enum HandshakeFailure {
+    #[cfg(target_os = "linux")]
+    Eof,
+    #[cfg(target_os = "linux")]
+    Reset,
+    Alert,
+}
+
+pub(super) async fn reject_handshake(mut socket: TcpStream, failure: HandshakeFailure) {
+    let mut header = [0_u8; 5];
+    socket.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 22);
+    let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
+    socket.read_exact(&mut hello).await.unwrap();
+    assert_eq!(hello[0], 1, "expected ClientHello");
+    match failure {
+        #[cfg(target_os = "linux")]
+        HandshakeFailure::Eof => socket.shutdown().await.unwrap(),
+        #[cfg(target_os = "linux")]
+        HandshakeFailure::Reset => socket.set_zero_linger().unwrap(),
+        HandshakeFailure::Alert => {
+            socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+            socket.shutdown().await.unwrap();
+        }
+    }
+}
+
+async fn handshake_failure(
+    failure: HandshakeFailure,
+    via_proxy: bool,
+) -> gateway_core::error::ProviderError {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!(
-        "https://localhost:{}",
-        listener.local_addr().unwrap().port()
-    );
+    let addr = listener.local_addr().unwrap();
+    let base = if via_proxy {
+        store.set_outbound_proxy(
+            "acct_provider_contract",
+            gateway_core::account::OutboundProxy::parse(&format!("http://{addr}")).unwrap(),
+        );
+        "https://upstream.invalid".to_owned()
+    } else {
+        format!("https://localhost:{}", addr.port())
+    };
     let server = tokio::spawn(async move {
         let (mut socket, _) = timeout(Duration::from_secs(5), listener.accept())
             .await
             .unwrap()
             .unwrap();
-        let mut header = [0_u8; 5];
-        socket.read_exact(&mut header).await.unwrap();
-        assert_eq!(header[0], 22);
-        let mut hello = vec![0; usize::from(u16::from_be_bytes([header[3], header[4]]))];
-        socket.read_exact(&mut hello).await.unwrap();
-        if alert {
-            socket.write_all(&[21, 3, 3, 0, 2, 2, 40]).await.unwrap();
+        if via_proxy {
+            assert!(
+                capture_http_request(&mut socket)
+                    .await
+                    .starts_with(b"CONNECT ")
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
         }
-        socket.shutdown().await.unwrap();
+        reject_handshake(socket, failure).await;
     });
     let mut stream = provider_with_base_url(&store, base)
         .execute(
@@ -101,7 +141,9 @@ async fn handshake_alert_never_requests_recovery() {
     if isolated_native_tls() {
         return;
     }
-    let error = handshake_failure(true).await;
+    let error = handshake_failure(HandshakeFailure::Alert, false).await;
+    #[cfg(target_os = "linux")]
+    assert!(error.error_details().unwrap().contains("handshake failure"));
     assert!(error.retry_is_prohibited());
     assert!(error.pre_delivery_retry().is_none());
 }
@@ -111,6 +153,12 @@ async fn untrusted_certificate_never_requests_recovery() {
     if isolated_native_tls() {
         return;
     }
+    for source_bound in [false, true] {
+        check_untrusted_certificate(source_bound).await;
+    }
+}
+
+async fn check_untrusted_certificate(source_bound: bool) {
     use openssl::{
         asn1::Asn1Time,
         hash::MessageDigest,
@@ -139,13 +187,22 @@ async fn untrusted_certificate_never_requests_recovery() {
     acceptor.set_private_key(&key).unwrap();
     acceptor.set_certificate(&certificate.build()).unwrap();
     let acceptor = acceptor.build();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind(if source_bound {
+        "[::1]:0"
+    } else {
+        "127.0.0.1:0"
+    })
+    .unwrap();
     listener.set_nonblocking(true).unwrap();
     let listener = TcpListener::from_std(listener).unwrap();
-    let base = format!(
-        "https://localhost:{}",
-        listener.local_addr().unwrap().port()
-    );
+    let base = if source_bound {
+        format!("https://{}", listener.local_addr().unwrap())
+    } else {
+        format!(
+            "https://localhost:{}",
+            listener.local_addr().unwrap().port()
+        )
+    };
     let server = tokio::spawn(async move {
         let (socket, _) = timeout(Duration::from_secs(5), listener.accept())
             .await
@@ -168,7 +225,13 @@ async fn untrusted_certificate_never_requests_recovery() {
     });
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
-    let mut stream = provider_with_base_url(&store, base)
+    let mut provider = provider_with_base_url(&store, base);
+    if source_bound {
+        provider = provider.with_egress_runtime(
+            crate::transport::fixed_loopback_egress(&["provider_contract"]).await,
+        );
+    }
+    let mut stream = provider
         .execute(
             planned_request("openai", http_generate_operation()),
             context("req_tls_certificate", CancellationToken::new()),
@@ -195,7 +258,8 @@ async fn native_handshake_eof_is_replay_safe_and_bounded() {
     if isolated_native_tls() {
         return;
     }
-    let error = handshake_failure(false).await;
+    let error = handshake_failure(HandshakeFailure::Eof, false).await;
+    assert!(error.error_details().unwrap().contains("unexpected EOF"));
     assert!(error.replay_is_safe());
     assert!(!error.retry_is_prohibited());
     assert!(matches!(
@@ -204,6 +268,34 @@ async fn native_handshake_eof_is_replay_safe_and_bounded() {
             transport: AttemptTransport::Fallback
         })
     ));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn native_handshake_reset_retries_same_account_without_excluding_the_proxy() {
+    use gateway_core::error::ProxyConnectionHint;
+    if isolated_native_tls() {
+        return;
+    }
+    for via_proxy in [false, true] {
+        let error = handshake_failure(HandshakeFailure::Reset, via_proxy).await;
+        let diagnostic = error.diagnostic().unwrap();
+        assert_eq!(diagnostic.stage(), Some("connect"));
+        assert_eq!(diagnostic.code(), Some("tcp_reset"));
+        assert_eq!(
+            diagnostic.proxy_hint(),
+            via_proxy.then_some(ProxyConnectionHint::CheckProxy)
+        );
+        assert!(error.unreachable_proxy().is_none());
+        assert!(error.replay_is_safe());
+        assert!(!error.retry_is_prohibited());
+        assert!(matches!(
+            error.pre_delivery_retry(),
+            Some(PreDeliveryRetry::SameAccountConnectionRetry {
+                transport: AttemptTransport::Fallback
+            })
+        ));
+    }
 }
 
 fn overload_event(no_more_retry: bool) -> Value {

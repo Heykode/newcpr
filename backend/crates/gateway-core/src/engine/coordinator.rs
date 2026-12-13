@@ -331,7 +331,7 @@ struct CurrentAttempt {
     transport: AttemptTransport,
     connection_rotation_reserved: bool,
     index: NonZeroU32,
-    started_at: SystemTime,
+    started_at: Instant,
     send_observed: bool,
     response_observation: Option<ProviderResponseObservation>,
 }
@@ -373,6 +373,7 @@ struct PendingAttemptRetry {
     account: crate::account::ProviderAccountId,
     transport: AttemptTransport,
     delay: Duration,
+    previous_start: Instant,
     transport_recovery: bool,
     reserve_connection_rotation: bool,
 }
@@ -937,7 +938,7 @@ where
     }
 
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
-        let pending_retry = self.pending_retry.take();
+        let mut pending_retry = self.pending_retry.take();
         let is_connection_recovery = (pending_retry.is_some()
             || self.connection_rotation.is_some())
             && self.last_retryable_failure.as_ref().is_some_and(|error| {
@@ -946,6 +947,42 @@ where
                     Some(crate::error::PreDeliveryRetry::SameAccountConnectionRetry { .. })
                 )
             });
+        // Fast selection cannot queue for the interval consumed by our own lease.
+        // Wait without a lease, then let the selector and store recheck live admission.
+        if is_connection_recovery
+            && !self.plan.request_tuning().account_busy_wait_enabled
+            && let Some(mut recovery) = pending_retry.take()
+        {
+            let interval = self
+                .plan
+                .account_selection_policy()
+                .request_interval()
+                .saturating_sub(recovery.previous_start.elapsed());
+            let window = self
+                .deadline
+                .bounded(self.connection_budget.remaining().unwrap_or_default());
+            if self.cancellation.is_cancelled() {
+                return Err(EngineError::Cancelled);
+            }
+            // If even the normal backoff cannot fit, keep the original deadline
+            // path so an earlier request timeout remains a request timeout.
+            if recovery.delay < window && interval >= window {
+                if !recovery.reserve_connection_rotation {
+                    return self.finish_exhausted_routing().await;
+                }
+                // Only spend a rotation already authorized by the retry plan.
+                let proxy = self
+                    .last_retryable_failure
+                    .as_ref()
+                    .and_then(ProviderError::unreachable_proxy)
+                    .cloned();
+                recovery.reserve_connection_rotation = false;
+                self.schedule_connection_rotation(recovery, proxy);
+            } else {
+                recovery.delay = recovery.delay.max(interval.min(window));
+                pending_retry = Some(recovery);
+            }
+        }
         let is_transport_recovery = pending_retry
             .as_ref()
             .is_some_and(|retry| retry.transport_recovery);
@@ -958,13 +995,22 @@ where
         if let Some(recovery) = pending_retry.as_ref()
             && !recovery.delay.is_zero()
         {
-            match poll_retry_delay(recovery.delay, self.cancellation.clone(), self.deadline).await {
+            let deadline = self
+                .connection_budget
+                .startup_remaining()
+                .map_or(self.deadline, |remaining| {
+                    self.deadline.min(SystemTime::now() + remaining)
+                });
+            match poll_retry_delay(recovery.delay, self.cancellation.clone(), deadline).await {
                 RetryDelayBoundary::Elapsed => {}
                 RetryDelayBoundary::Cancelled => {
                     self.finish_interruption(&EngineError::Cancelled).await?;
                     return Err(EngineError::Cancelled);
                 }
                 RetryDelayBoundary::Deadline => {
+                    if is_connection_recovery && !self.deadline.is_elapsed() {
+                        return self.finish_exhausted_routing().await;
+                    }
                     self.finish_interruption(&EngineError::Deadline).await?;
                     return Err(EngineError::Deadline);
                 }
@@ -1342,7 +1388,7 @@ where
             transport: attempt_transport,
             connection_rotation_reserved,
             index: next_attempt,
-            started_at: SystemTime::now(),
+            started_at: Instant::now(),
             send_observed: false,
             response_observation: None,
         });
@@ -1382,6 +1428,13 @@ where
         attempt_trace: &TraceContext,
     ) -> Result<Option<PullOutcome>, EngineError> {
         record_trace_error(attempt_trace, &error);
+        if self.retains_connection_failure(&error)
+            && let Some(original) = self.last_retryable_failure.take()
+        {
+            return self
+                .finish_retained_failure(original.with_retry_prohibited())
+                .await;
+        }
         if matches!(
             self.continuation_attempt,
             ContinuationAttempt::RotateForClientReplay(_)
@@ -1569,22 +1622,23 @@ where
         current.response_observation = Some(observation);
     }
 
-    /// 失败可重试时要求丢弃本 attempt；预算耗尽时可返回最后一批原始失败事件。
-    fn begin_stream_failure(&mut self, mut error: ProviderError) -> Result<(), EngineError> {
-        // 原始 wire 只活在 request-local 决策状态；clone、attempt 记录与持久化终态
-        // 均只接触已剥离的稳定错误字段。
-        record_trace_error(&self.trace.attempt(self.attempts), &error);
-        let mut atomic_client_events = error.take_atomic_client_events();
-        // Capture diagnostics before discarding this attempt, without consuming
-        // the batch's metering or attributing a restored previous batch to it.
-        for event in &atomic_client_events {
-            if let Some(observation) = event.response_observation() {
-                self.observe_response(observation.clone());
-            }
+    fn schedule_connection_rotation(
+        &mut self,
+        recovery: PendingAttemptRetry,
+        proxy: Option<crate::upstream::ProxyEndpoint>,
+    ) {
+        if let Some(endpoint) = proxy
+            && !self.excluded_proxy_endpoints.contains(&endpoint)
+        {
+            self.excluded_proxy_endpoints.push(endpoint);
         }
-        // Selection/lease waiting can consume the window after the retry was
-        // scheduled. Keep the actual connection failure, not the local stop marker.
-        if std::error::Error::source(&error)
+        self.excluded_accounts.insert(recovery.account.clone());
+        self.connection_rotation = Some(recovery);
+    }
+
+    // A typed local stop may arrive either during selection or on the cold stream.
+    fn retains_connection_failure(&self, error: &ProviderError) -> bool {
+        std::error::Error::source(error)
             .is_some_and(|source| source.is::<super::connection::ConnectionBudgetExhausted>())
             && error.send_state() == UpstreamSendState::NotSent
             && self.current_send_state() == UpstreamSendState::NotSent
@@ -1599,6 +1653,22 @@ where
                         Some(crate::error::PreDeliveryRetry::SameAccountConnectionRetry { .. })
                     )
                 })
+    }
+
+    /// 失败可重试时要求丢弃本 attempt；预算耗尽时可返回最后一批原始失败事件。
+    fn begin_stream_failure(&mut self, mut error: ProviderError) -> Result<(), EngineError> {
+        // 原始 wire 只活在 request-local 决策状态；clone、attempt 记录与持久化终态
+        // 均只接触已剥离的稳定错误字段。
+        record_trace_error(&self.trace.attempt(self.attempts), &error);
+        let mut atomic_client_events = error.take_atomic_client_events();
+        // Capture diagnostics before discarding this attempt, without consuming
+        // the batch's metering or attributing a restored previous batch to it.
+        for event in &atomic_client_events {
+            if let Some(observation) = event.response_observation() {
+                self.observe_response(observation.clone());
+            }
+        }
+        if self.retains_connection_failure(&error)
             && let Some(previous) = self.last_retryable_failure.take()
         {
             error = previous.with_retry_prohibited();
@@ -1736,6 +1806,7 @@ where
                         account: account.clone(),
                         transport: current.transport,
                         delay,
+                        previous_start: current.started_at,
                         transport_recovery: false,
                         reserve_connection_rotation: false,
                     });
@@ -1749,24 +1820,23 @@ where
                         account: account.clone(),
                         transport,
                         delay,
+                        previous_start: current.started_at,
                         transport_recovery: true,
                         reserve_connection_rotation: reserve_rotation,
                     });
                 }
                 StreamRetry::ConnectionRotation { transport, delay } => {
-                    if let Some(endpoint) = error.unreachable_proxy()
-                        && !self.excluded_proxy_endpoints.contains(endpoint)
-                    {
-                        self.excluded_proxy_endpoints.push(endpoint.clone());
-                    }
-                    self.excluded_accounts.insert(account.clone());
-                    self.connection_rotation = Some(PendingAttemptRetry {
-                        account: account.clone(),
-                        transport,
-                        delay,
-                        transport_recovery: true,
-                        reserve_connection_rotation: false,
-                    });
+                    self.schedule_connection_rotation(
+                        PendingAttemptRetry {
+                            account: account.clone(),
+                            transport,
+                            delay,
+                            previous_start: current.started_at,
+                            transport_recovery: true,
+                            reserve_connection_rotation: false,
+                        },
+                        error.unreachable_proxy().cloned(),
+                    );
                 }
                 StreamRetry::ExcludeAccount => {
                     self.excluded_accounts.insert(account.clone());
@@ -1794,7 +1864,7 @@ where
                         .map(|id| id.as_str())
                         .or_else(|| current.upstream_request_id())
                         .map(str::to_owned),
-                    latency: current.started_at.elapsed().unwrap_or_default(),
+                    latency: current.started_at.elapsed(),
                     error,
                 });
             }

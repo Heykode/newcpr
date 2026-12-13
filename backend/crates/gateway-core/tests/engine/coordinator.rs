@@ -5472,6 +5472,79 @@ fn connection_recovery_respects_zero_account_switch_budget() {
 }
 
 #[test]
+fn connection_recovery_releases_lease_and_stops_on_cancel_or_deadline() {
+    block_on(async {
+        for (cancel, timeout, interval_ms) in [
+            (true, Duration::from_secs(30), 50),
+            (false, Duration::from_millis(100), 50),
+            (true, Duration::from_secs(30), 350),
+            (false, Duration::from_millis(100), 350),
+        ] {
+            let operation = generate_operation();
+            let route_plan = plan_with_policy(
+                &operation,
+                AccountSelectionPolicy::new(
+                    RotationStrategy::Smart,
+                    NonZeroU32::new(2).unwrap(),
+                    Duration::from_millis(interval_ms),
+                ),
+            );
+            let failure =
+                ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
+                    .with_connection_retry(AttemptTransport::Fallback);
+            let (coordinator, store, provider) = coordinator(vec![Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(failure)],
+            }]);
+            let cancellation = CancellationToken::new();
+            let mut session = coordinator
+                .start(
+                    model_request(&operation, SystemTime::now() + timeout),
+                    operation,
+                    route_plan,
+                    None,
+                    None,
+                    cancellation.clone(),
+                )
+                .await
+                .unwrap();
+            let mut collection = Box::pin(session.collect_uncommitted());
+            assert!(futures::poll!(collection.as_mut()).is_pending());
+            assert_eq!(provider.released_leases.load(Ordering::SeqCst), 1);
+            {
+                let state = store.state.lock().unwrap();
+                assert_eq!(state.send_states, [UpstreamSendState::NotSent]);
+                assert_eq!(state.intermediate_failures, 1);
+                assert!(state.finalizations.is_empty());
+            }
+            let (outcome, error_kind) = if cancel {
+                cancellation.cancel();
+                assert!(matches!(collection.await, Err(EngineError::Cancelled)));
+                (ExecutionOutcome::Cancelled, GatewayErrorKind::Cancelled)
+            } else {
+                assert!(matches!(collection.await, Err(EngineError::Deadline)));
+                (ExecutionOutcome::Failed, GatewayErrorKind::Timeout)
+            };
+            assert_eq!(provider.contexts.lock().unwrap().len(), 1);
+            assert_eq!(provider.released_leases.load(Ordering::SeqCst), 1);
+            let state = store.state.lock().unwrap();
+            assert_eq!(state.finalizations.len(), 1);
+            let finalization = &state.finalizations[0];
+            assert_eq!(finalization.attempt_count, 1);
+            assert_eq!(finalization.outcome, outcome);
+            assert_eq!(finalization.error_kind, Some(error_kind));
+            assert!(!finalization.committed);
+            // Interruption after an attempt conservatively raises the request watermark.
+            assert_eq!(
+                state.send_states,
+                [UpstreamSendState::NotSent, UpstreamSendState::Ambiguous]
+            );
+            assert_eq!(finalization.send_state, UpstreamSendState::Ambiguous);
+        }
+    });
+}
+
+#[test]
 fn connection_recovery_never_replays_sent_ambiguous_or_prohibited_requests() {
     for (send_state, prohibited) in [
         (UpstreamSendState::Sent, false),
@@ -5509,6 +5582,15 @@ fn connection_recovery_never_replays_sent_ambiguous_or_prohibited_requests() {
 
 #[test]
 fn connection_recovery_preserves_original_failure_when_window_expires_during_selection() {
+    check_retained_connection_failure(false);
+}
+
+#[test]
+fn connection_recovery_preserves_original_failure_when_reselection_times_out() {
+    check_retained_connection_failure(true);
+}
+
+fn check_retained_connection_failure(during_prepare: bool) {
     let operation = generate_operation();
     let route_plan = plan(&operation);
     let original = ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
@@ -5522,9 +5604,13 @@ fn connection_recovery_preserves_original_failure_when_window_expires_during_sel
             account_id: "acct_required",
             items: vec![Err(original)],
         },
-        Script::Stream {
-            account_id: "acct_required",
-            items: vec![Err(exhausted)],
+        if during_prepare {
+            Script::Error(exhausted)
+        } else {
+            Script::Stream {
+                account_id: "acct_required",
+                items: vec![Err(exhausted)],
+            }
         },
     ]);
     let mut session = block_on(coordinator.start(
@@ -5540,11 +5626,17 @@ fn connection_recovery_preserves_original_failure_when_window_expires_during_sel
         panic!("expected the retained connection failure");
     };
     assert_eq!(error.kind(), ProviderErrorKind::Transport);
+    assert!(error.retry_is_prohibited());
     assert_eq!(
         error.upstream_code().unwrap().as_str(),
         "original_connect_failure"
     );
     assert_eq!(provider.contexts.lock().unwrap().len(), 2);
+    assert_eq!(
+        provider.released_leases.load(Ordering::SeqCst),
+        if during_prepare { 1 } else { 2 }
+    );
+    assert_eq!(store.state.lock().unwrap().finalizations.len(), 1);
     assert_eq!(
         store.state.lock().unwrap().finalizations[0]
             .provider_error_code
