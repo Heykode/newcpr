@@ -11,8 +11,8 @@ pub use crate::identity::ProviderKind;
 pub use catalog::{
     AccountModelMetadata, AgentModelListing, ExecutableModelMetadata, ModelMetadataSource,
     ProviderCatalogGeneration, ProviderCatalogPort, ProviderCatalogUnavailable,
-    ProviderModelCapabilities, ProviderModelDescriptor, PublicModelDescriptor,
-    ReasoningModelVariant,
+    ProviderModelCapabilities, ProviderModelContent, ProviderModelDescriptor,
+    PublicModelDescriptor, ReasoningModelVariant,
 };
 pub use snapshot::RuntimeSnapshot;
 

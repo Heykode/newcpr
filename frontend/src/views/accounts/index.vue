@@ -579,7 +579,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
             <template #status="{ row }">
               <div :class="isMobile ? 'grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1.5' : 'grid w-full min-w-0 justify-items-center gap-1.5'">
                 <div :class="isMobile ? 'flex min-w-0 flex-wrap items-center gap-1.5' : 'contents'">
-                  <AccountPlanBadge v-if="isMobile" data-account-plan-mark :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" size="sm" />
+                  <AccountPlanBadge v-if="isMobile" data-account-plan-mark :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" size="sm" />
                   <AccountStatusBadge
                     :quota="row.quota"
                     :error-protection="row.errorProtection"
@@ -604,7 +604,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
 
             <template #planType="{ row }">
               <div class="flex w-full min-w-0 justify-center" :title="row.planTypeDisplay">
-                <AccountPlanBadge wrap data-account-plan-mark :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
+                <AccountPlanBadge wrap data-account-plan-mark :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay" />
               </div>
             </template>
 

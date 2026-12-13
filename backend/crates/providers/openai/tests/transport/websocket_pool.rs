@@ -1379,6 +1379,9 @@ async fn complete_concurrent_pool_openings(streams: Vec<TcpStream>) {
 
 #[tokio::test]
 async fn websocket_pool_should_reject_expired_idle_continuation_despite_keepalive() {
+    // 在两次 25 秒心跳之间回收连接，避免模拟上游回写 Pong 时连接已关闭
+    const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (ping_seen_tx, ping_seen_rx) = tokio::sync::oneshot::channel();
@@ -1395,13 +1398,7 @@ async fn websocket_pool_should_reject_expired_idle_continuation_despite_keepaliv
         std::assert_matches!(first.next().await.unwrap().unwrap(), Message::Ping(_));
         first.flush().await.unwrap();
         ping_seen_tx.send(()).unwrap();
-        loop {
-            match first.next().await.unwrap().unwrap() {
-                Message::Ping(_) => first.flush().await.unwrap(),
-                Message::Close(_) => break,
-                other => panic!("unexpected idle frame: {other:?}"),
-            }
-        }
+        std::assert_matches!(first.next().await.unwrap().unwrap(), Message::Close(_));
 
         let (stream, _) = listener.accept().await.unwrap();
         let mut second = accept_codex_test_websocket(stream).await;
@@ -1415,6 +1412,7 @@ async fn websocket_pool_should_reject_expired_idle_continuation_despite_keepaliv
         second.close(None).await.unwrap();
     });
     let pool = Arc::new(CodexWebSocketPool::with_config(CodexWebSocketPoolConfig {
+        idle_timeout: IDLE_TIMEOUT,
         maintenance_interval: None,
         ..CodexWebSocketPoolConfig::default()
     }));
@@ -1434,7 +1432,7 @@ async fn websocket_pool_should_reject_expired_idle_continuation_despite_keepaliv
         .unwrap();
 
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(299)).await;
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
     tokio::time::resume();
     timeout(Duration::from_secs(2), ping_seen_rx)
         .await

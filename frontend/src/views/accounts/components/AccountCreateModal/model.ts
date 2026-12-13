@@ -10,8 +10,8 @@ import { purchaseCostPatch } from '../../utils/purchaseCost'
 import { parseAccountSchedulingForm } from '../../utils/schedulingForm'
 
 export type AccountCreateProvider = 'batch' | 'openai' | 'xai' | 'antigravity'
-export type AccountImportMode = 'oauth' | 'access_token' | 'refresh_token' | 'json' | 'two_fa'
-export type AccountImportInputMode = Exclude<AccountImportMode, 'oauth'>
+export type AccountImportMode = 'oauth' | 'siwc' | 'access_token' | 'refresh_token' | 'json' | 'two_fa'
+export type AccountImportInputMode = Exclude<AccountImportMode, 'oauth' | 'siwc'>
 
 export interface AccountCreateForm {
   googleProfile?: { id: string, email: string }
@@ -33,6 +33,7 @@ export interface AccountCreateForm {
   mode: AccountImportMode
   importTexts: Record<AccountImportInputMode, string>
   replaceExisting2fa: boolean
+  agentName: string
   oauthFlowId: string
   oauthAuthUrl: string
   oauthCallback: string
@@ -59,6 +60,7 @@ export function emptyAccountCreateForm(): AccountCreateForm {
     mode: 'oauth',
     importTexts: { access_token: '', refresh_token: '', json: '', two_fa: '' },
     replaceExisting2fa: false,
+    agentName: '',
     oauthFlowId: '',
     oauthAuthUrl: '',
     oauthCallback: '',

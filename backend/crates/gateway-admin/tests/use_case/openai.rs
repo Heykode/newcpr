@@ -207,6 +207,8 @@ async fn openai_authorization_create_should_observe_initial_quota() {
     services
         .openai()
         .start_authorization(StartAuthorization {
+            agent_name: None,
+            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-start-openai-create"),
@@ -265,6 +267,8 @@ async fn openai_authorization_create_should_remain_successful_when_initial_quota
     services
         .openai()
         .start_authorization(StartAuthorization {
+            agent_name: None,
+            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-start-openai-quota-failure"),
@@ -308,6 +312,8 @@ async fn openai_authorization_store_failure_should_release_claim_for_retry() {
     services
         .openai()
         .start_authorization(StartAuthorization {
+            agent_name: None,
+            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-store-retry"),
@@ -378,6 +384,8 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
     services
         .openai()
         .start_authorization(StartAuthorization {
+            agent_name: None,
+            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-start-openai"),
@@ -485,6 +493,8 @@ async fn oauth_preparation_failure_stops_reauthorization_before_commit_or_succes
         services
             .openai()
             .start_authorization(StartAuthorization {
+                agent_name: None,
+                authentication_kind: None,
                 credential_proxy_id: None,
                 outbound_proxy: None,
                 context: context("failed-reauthorization"),
@@ -553,6 +563,8 @@ async fn reauthorization_with_import_settings_releases_claim_without_committing(
     services
         .openai()
         .start_authorization(StartAuthorization {
+            agent_name: None,
+            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("reauthorization-settings"),
@@ -586,6 +598,8 @@ async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after
         let store = FakeAccountStore::new(kind, events.clone());
         let services = service(provider.clone(), store.clone()).await;
         let start = StartAuthorization {
+            agent_name: None,
+            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("receipt-start"),
@@ -643,6 +657,34 @@ async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after
 }
 
 #[tokio::test]
+async fn credential_import_should_return_while_initial_quota_is_pending() {
+    for kind in ["openai", "xai"] {
+        let provider = FakeProviderAdmin::new(kind, events());
+        let release = provider.block_quota();
+        let services = service(provider.clone(), FakeAccountStore::new(kind, events())).await;
+        let command = ImportCredentials {
+            outbound_proxy_id: None,
+            settings: None,
+            context: context("import-slow-quota"),
+            document: document(),
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            if kind == "openai" {
+                services.openai().import_document(command).await
+            } else {
+                services.xai().import_document(command).await
+            }
+        })
+        .await
+        .expect("committed import must not wait for quota")
+        .expect("import credentials");
+        await_quota_requests(&provider, 1).await;
+        assert_eq!(result.credential_ids.len(), 1);
+        release.notify_one();
+    }
+}
+
+#[tokio::test]
 async fn google_initial_quota_does_not_block_import_or_authorization() {
     for oauth in [false, true] {
         let provider = FakeProviderAdmin::new("antigravity", events());
@@ -654,6 +696,8 @@ async fn google_initial_quota_does_not_block_import_or_authorization() {
             if oauth {
                 native
                     .start_authorization(StartAuthorization {
+                        agent_name: None,
+                        authentication_kind: None,
                         credential_proxy_id: None,
                         outbound_proxy: None,
                         context: context("quota-start"),

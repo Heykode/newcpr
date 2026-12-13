@@ -92,8 +92,6 @@ function loadSource(filename) {
         return icon
       if (name === '@/components/TextDetail.vue')
         return vue.defineComponent({ setup: (_, { slots }) => () => vue.h('span', slots.default?.()) })
-      if (name === '@/views/accounts/components/AccountPlanBadge.vue')
-        return vue.defineComponent({ props: ['planTypeDisplay'], setup: props => () => vue.h('span', props.planTypeDisplay) })
       if (name === '@/components/base/BaseCard.vue')
         return card
       if (name === '@/components/base/BaseTable/index.vue')
@@ -144,6 +142,17 @@ test('account diagnostics show a placeholder when the historical plan display is
   }))
   const cells = [...html.matchAll(/<td>(.*?)<\/td>/gs)]
   assert.equal(cells[2][1].replace(/<[^>]*>/g, '').trim(), '—')
+})
+test('account diagnostics label SIWC without inventing a plan or masking a recorded plan', async () => {
+  for (const [plan, label] of [[null, 'Agent'], ['Plus', 'Plus']]) {
+    const item = { key: 'account', name: 'Account', providers: ['openai'], authenticationKind: 'siwc', accountPlanType: plan, accountPlanTypeDisplay: plan, requestCount: 1, estimatedCost: null }
+    const html = await renderToString(vue.createSSRApp(component, {
+      dimension: 'account',
+      diagnostics: page(1, false, 'account', [item]),
+    }))
+    const cells = [...html.matchAll(/<td>(.*?)<\/td>/gs)]
+    assert.equal(cells[2][1].replace(/<[^>]*>/g, '').trim(), label)
+  }
 })
 async function flush() {
   await vue.nextTick()

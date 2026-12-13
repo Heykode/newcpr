@@ -137,12 +137,13 @@ async fn credential_import_should_require_exact_metadata_and_official_userinfo()
             .contains_key("id_token")
     );
     assert_eq!(
-        prepared
-            .credential
-            .expose_to_provider()
-            .get("scope")
-            .and_then(serde_json::Value::as_str),
-        Some("openid offline_access grok-cli:access api:access")
+        prepared.credential.expose_to_provider().get("scopes"),
+        Some(&serde_json::json!([
+            "openid",
+            "offline_access",
+            "grok-cli:access",
+            "api:access"
+        ]))
     );
 }
 

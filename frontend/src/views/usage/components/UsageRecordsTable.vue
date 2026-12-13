@@ -82,11 +82,12 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
         <UsageAccountCell :record="row" />
       </button>
       <AccountPlanBadge
-        v-if="row.accountPlanTypeDisplay"
+        v-if="row.accountPlanTypeDisplay || row.authenticationKind === 'siwc'"
         wrap
         class="mt-1"
+        :authentication-kind="row.authenticationKind"
         :plan-type="row.accountPlanType"
-        :plan-type-display="row.accountPlanTypeDisplay"
+        :plan-type-display="row.accountPlanTypeDisplay || ''"
         size="xs"
       />
       <span

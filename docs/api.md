@@ -387,7 +387,7 @@ HTTP 与 WS 新请求在明确未发送的瞬时建连失败下共享最多 4 �
 | `GET` | `/api/admin/accounts/detail` | `accountId` | 查询账号详情、额度和本地用量 |
 | `GET` | `/api/admin/accounts/export` | `accountIds`、`confirm=export_sensitive_accounts` | 显式导出最多 200 个账号的敏感 Provider 文档 |
 | `POST` | `/api/admin/accounts/import` | `{ provider, data, settings?, outboundProxyId? }` | 导入或按上游身份更新账号，可同时应用调度、分组设置与默认代理 |
-| `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 手工刷新 OAuth credential（`idToken` / `accessToken` / `refreshToken`），不刷新额度 |
+| `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 按账号认证方式刷新凭据（包括 OpenAI SIWC），不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号仅启用；已启用账号显式清除本地错误/额度/cooldown，不访问上游 |
 | `POST` | `/api/admin/accounts/rotate` | OpenAI rotation 字段 | 手工替换 OpenAI OAuth token |
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
@@ -403,7 +403,7 @@ HTTP 与 WS 新请求在明确未发送的瞬时建连失败下共享最多 4 �
 | `GET` | `/api/admin/accounts/models` | `accountId` | 优先读取 Provider 模型目录缓存，缺失时有限实时拉取；返回 `{ models, observedAt, observedAtDisplay }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `POST` | `/api/admin/accounts/connection-test` | JSON：`accountId`、`modelId`、`interface`、`stream`、`prompt` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
-| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId? }` | 创建 OpenAI 或 xAI OAuth flow；`accountId` 表示重新授权 |
+| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, credentialProxyId?, authenticationKind?, agentName? }` | 创建授权流程；仅 OpenAI 新注册 SIWC 需要智能体名称；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
 模型目录查询和刷新响应中的 `observedAt` 表示 Provider 最近一次成功获取目录的时间，
@@ -606,7 +606,10 @@ concurrent proxy mutations return 409. OAuth commits still reject a deleted, cha
 策略为 `{enabled,offShiftSession,earlyFinish,limitPercent}`，默认
 `{enabled:true,offShiftSession:"keep",earlyFinish:false,limitPercent:80}`。
 `keep` 允许已有会话保留原账号，`rebind` 按正常选号规则重新分配；仍受账号资格与容量约束。
-`earlyFinish` 开启后按已知每日额度使用比例和 1–100 的阈值提前下班。
+`earlyFinish` 开启后，只要任一已知账号级周额度用量达到 `limitPercent`（1–100），即停止接收新会话。
+日额度、短窗和模型专用额度不参与。无可用周读数时按班次判定。跨天、预计重置时间经过或使用重置卡
+本身不代表额度已恢复；重新观测后各有效周窗均低于阈值才解除额度截断。无重置边界的窗口遵循快照有效期。
+OpenAI 仅更新模型专属额度、短窗或元数据时，沿用上次有效的账号周读数，不延长无边界读数的有效期。
 账号列表的可选 `scheduleDuty` 为 `onDuty`、`offDuty`、`quotaReached`。
 固定账号的质量复测和连接诊断不受排班限制；普通账号请求并发与 WS 建连名额合同不变。
 
@@ -689,9 +692,21 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
 已有账号保留原有分组、权重与并发设置。重新授权不接受 `settings`，普通 credential refresh/rotation 也保留账号设置。
 
-管理端先配置账号设置，再选择 OAuth、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
+管理端先配置账号设置，再选择 OAuth、SIWC、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
 旧 OAuth 链接失效。文件中显式的出站配置优先于表单代理，未指定时使用表单代理。
 账号列表的每个 item 返回轻量 `groups: [{ id, name, enabled }]`。
+
+### 敏感账号文件
+
+`GET /api/admin/accounts/export` 由管理员显式确认。文件信封为 `version: 1`，含 `exportedAt`、
+按部署时区生成的 `fileName`（`cpr-accounts-YYYY-MM-DD.json`）和 `documents`。内置平台文档为
+`{ provider, accounts }`。每项以 `authenticationKind` 区分认证方式，包含 `label`、身份资料、
+`credentials`、可选的 `connection`、`modelAccess` 和 `outboundProxyUrl`。凭据的 `schemaVersion`
+为 2；授权范围为 `scopes` 数组。不要把凭据版本、文件版本和授权流程的内部版本混用。
+
+本地扩展 `localAccounts` 通过 `provider` 和 `index` 关联状态、内部 ID 及时间，不参与凭据解析；
+`relogin` 保留独立的敏感重登资料。导入不将这些字段作为上游身份或授权证明。管理端兼容旧版
+`{ provider, document }` 包装和已有单平台导入格式。该文件和数据库备份均按密钥保管，不可写入日志。
 
 ### 通用额度桶设置
 
@@ -834,11 +849,33 @@ OAuth start 使用：
 客户端不得提交 `credentialRevision`、旧 token 身份或其他并发控制字段。complete 请求也不重复提交
 `accountId`，后端通过 `flowId` 中保存的目标绑定完成授权。
 
+### Sign in with ChatGPT
+
+首次注册使用 `provider: "openai"`、`authenticationKind: "siwc"` 和单独的 `agentName`。
+名称不得为空、含控制字符或超过 512 个 UTF-8 字节，不以账号备注代替。回调固定为
+`http://127.0.0.1:1455/auth/callback`，需保留 `code`、`state` 和注册返回的 `client_id`。
+重新授权按已存注册和主体校验，不切换认证方式。未授予 `chatgpt.tokens.use.direct` 时不能入池。
+
+SIWC 使用完整输入的 HTTP Responses，不接受依赖原连接的请求、后台生成、`previous_response_id`、
+`conversation` 或托管 `prompt`。它不使用 Codex Cookie、专用账号头或账号自定义端点，不提供
+Codex 额度、重置卡或个人资料能力。账号用量为创建以来的本地累计值，不作为周额度读数。
+授权创建、文件导入和批量编辑支持 `purchaseCost`。SIWC 的购入成本按 OpenAI 主体关联，
+与同一主体的 OAuth 工作区分账。重导时省略成本会保留已有价格和周期，升级前无法确认归属的消费不补记。
+独立 Compact、Images、Search、Live、Guardian 及透支探测不会租用 SIWC。普通 Chat 仍先转换成
+完整 Responses；保留工具调用和工具输出，出站只清除顶层账号、设备、跟踪和会话标识。
+
+要求上游 WebSocket 的预热、新链和原连接续接不能降级到 HTTP。SIWC 和显式配置
+`connection.transport: "http"` 的 OAuth 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
+可用的 WebSocket 账号，返回 `websocket_account_unavailable`，提示可改用 HTTP/SSE；
+已失效或已耗尽的纯 HTTP 账号不能单独触发这一提示。
+
 ### OpenAI 身份、额度与状态
 
 - OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，内部统一保存为
   `accessToken`、`refreshToken`、`idToken`，不接受含义模糊的 `token`。
   仅有 refresh token 时先换取 access token。
+- SIWC 使用 `authenticationKind: "siwc"` 和版本 2 的完整凭据。旧式条目显式声明
+  `authentication_kind: "siwc"` 时拒绝导入，不能将其中的令牌按普通 OAuth 处理。
 - 普通 OAuth 的身份补全复用官方 `token_data.rs::parse_chatgpt_jwt_claims`：优先解析 `idToken`，缺失字段再由
   `accessToken` 补齐；`email` 优先 JWT 顶层值、其次 `https://api.openai.com/profile.email`，用户 ID
   优先 `chatgpt_user_id`、其次 `user_id`。该路径不调用 `whoami`，也不信任导入文档顶层的
@@ -1134,6 +1171,7 @@ Store 统计使用同一只读重复读快照，每条 SQL 最多 2 秒。监控
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/client-keys` | `cursor`、`limit`、`search`、`sortBy`、`sortDirection` | 游标分页查询 |
+| `GET` | `/api/admin/client-keys/options` | `groupId?`、`cursor?`、`limit?` | 按需返回 `{ items: [{ id, name, prefix, enabled }], nextCursor }`，不含密钥正文；按组只查显式绑定，包含已停用项。切换组须重新分页 |
 | `POST` | `/api/admin/client-keys/create` | 创建字段 | 创建带账号范围的 Client Key |
 | `GET` | `/api/admin/client-keys/reveal` | `id` | 显式读取完整明文 Key |
 | `POST` | `/api/admin/client-keys/update` | 更新字段 | 原子更新名称、分组范围和限额 |
@@ -1835,7 +1873,8 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 - 握手 `x-models-etag` 只在该连接第一次实际生成时确认，`generate=false` 预热不消耗它，后续复用不重复确认旧目录。
 - 同用户、同工作区重新授权保留额度快照、耗尽、窗口提示、暂停与预热进度；更换身份清除。凭据版本仍前进，旧请求不能覆盖新凭据事实。
 - 停用的 OAuth 账号继续初始/周期额度维护，刷新成功保持停用。账号仍待恢复时显示最新实际比例，缺失为 null，不把所有窗口强制显示为 100%。
-- `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时，原截止时间到达后需上游明确放行，覆盖所有已知通用窗口且比例已知、未触顶。
+- `subscription_sharing_usage_limit_exceeded` 即使同时返回 `type=usage_limit_reached`，也只按限流冷却处理，不推断整个套餐用尽；发送结果不明时不授予安全重放资格。
+- 其他已确认 `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时，原截止时间到达后需上游明确放行，覆盖所有已知通用窗口且比例已知、未触顶。
 - 对原有 5 小时和 7 天通用窗口的账号，若拒绝指向周额度，或缺少时长提示且拒绝时距截止超过 5 小时、未超过 7 天，可提前确认周重置。连续两次手动或后台额度刷新都须满足上述放行和窗口条件，且周用量低于 10%，新周截止时间晚于旧截止时间，按 7 天反推的周期起点在本次拒绝后、观测时已到达。秒级截止时间允许 1 秒误差。具名额度在同一截止时间仍触顶时不能据此提前恢复。
 - 明确放行下，已匹配窗口两次新鲜、已知未满观测可解除限制，即使 reset 继续向后移动。旧时钟、缺比例、再次拒绝和触顶均不能凑恢复证据。
 - 共享错误处理识别结构化 `api_key_spend_limit_exceeded`、`project_spend_limit_exceeded`、`organization_spend_limit_exceeded`：HTTP/握手需 429，流内可无状态或 429。保留客户端错误码、标记选中账号额度拒绝并终止本次请求；不因 Retry-After 重试。这不增加上游 API Key 导入能力。

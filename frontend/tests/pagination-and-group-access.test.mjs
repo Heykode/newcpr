@@ -143,7 +143,7 @@ test('only disabling a referenced group reads key names, with cursor, cancellati
     '@vueuse/core': { watchDebounced: () => {} },
     '@/api': {
       createAccountGroup: async () => {},
-      getApiKeys: (params, options) => {
+      getApiKeyOptions: (params, options) => {
         const task = Promise.withResolvers()
         requests.push({ ...task, ...params, ...options })
         return task.promise
@@ -171,7 +171,8 @@ test('only disabling a referenced group reads key names, with cursor, cancellati
   state.showDisableModal.value = false
   assert.equal(requests[0].signal.aborted, true)
   state.requestToggle(group)
-  const key = { groups: [{ id: 'g' }, { id: 'other' }], name: 'First' }
+  assert.equal(requests[1].groupId, 'g')
+  const key = { id: 'key', enabled: false, name: 'First' }
   requests[1].resolve({ items: [key], nextCursor: 'next' })
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(requests[2].cursor, 'next')
@@ -181,8 +182,20 @@ test('only disabling a referenced group reads key names, with cursor, cancellati
   assert.deepEqual([...state.referencedKeyNames.value], ['First', 'Second'])
   state.requestToggle({ ...group, id: 'other' })
   assert.equal(state.referencedKeyNames.value.length, 0)
+  assert.equal(requests[3].groupId, 'other')
   requests[3].reject(new Error('offline'))
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(state.referencedKeyNames.value.length, 0)
   assert.equal(state.pendingDisableGroup.value.clientKeyCount, 2)
+  state.requestToggle(group)
+  requests[4].resolve({ items: [key], nextCursor: 'repeated' })
+  await new Promise(resolve => setImmediate(resolve))
+  requests[5].resolve({ items: [key], nextCursor: 'repeated' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(requests.length, 6)
+  assert.equal(state.referencedKeyNames.value.length, 0)
+  assert.equal(state.pendingDisableGroup.value.clientKeyCount, 2)
+  assert.equal(state.repeatedKeyCursor.value, true)
+  state.showDisableModal.value = false
+  assert.equal(state.repeatedKeyCursor.value, false)
 })

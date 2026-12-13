@@ -7,5 +7,6 @@ mod oauth;
 mod profile_statistics;
 mod quota;
 mod refresh;
+mod siwc;
 mod token_client;
 mod types;

@@ -105,6 +105,19 @@ impl ConnectionBudget {
     }
 
     #[must_use]
+    pub fn exhausted(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !state.completed
+            && (state.openings >= MAX_OPENINGS
+                || state.started.is_some_and(|started| {
+                    (self.now)().saturating_duration_since(started) >= STARTUP_TIMEOUT
+                }))
+    }
+
+    #[must_use]
     pub fn retry_delay(&self, retries: u32, request_id: &str) -> Option<Duration> {
         if retries >= MAX_OPENINGS - 1 {
             return None;

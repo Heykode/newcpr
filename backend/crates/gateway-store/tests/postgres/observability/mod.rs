@@ -1724,6 +1724,23 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
         "capacity must not read all accounts again"
     );
     assert!((2..=128).contains(&cooldowns.peak.load(SeqCst)));
+    // 单个模型受限不扣整个账号的独立槽位；通用额度暂停仍然扣减。
+    for (paused, available, overridden) in [(false, 257, 3), (true, 256, 0)] {
+        sqlx::query("update provider_accounts set concurrency_limit=3, quota_paused=$1 where id='acct_batch_1'")
+            .bind(paused)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let (summary, slots) = store
+            .dashboard_with_runtime_slots(range, now)
+            .await
+            .unwrap();
+        let slots = slots.unwrap();
+        assert_eq!(summary.provider_accounts.rate_limited, 1);
+        assert_eq!(summary.provider_accounts.available, available);
+        assert_eq!(slots.inherited_accounts, 256);
+        assert_eq!(slots.overridden_slots, overridden);
+    }
     database.close().await;
 }
 

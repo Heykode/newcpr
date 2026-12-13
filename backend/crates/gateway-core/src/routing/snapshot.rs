@@ -365,6 +365,7 @@ impl SnapshotAccountGroupFacts {
 pub struct SnapshotProviderAccountFacts {
     account_id: ProviderAccountId,
     provider_kind: String,
+    authentication_kind: String,
     concurrency_limit: Option<u32>,
     excel_models: BTreeSet<String>,
     model_access: crate::account::AccountModelAccess,
@@ -376,10 +377,17 @@ impl SnapshotProviderAccountFacts {
         Self {
             account_id,
             provider_kind: provider_kind.into(),
+            authentication_kind: String::new(),
             concurrency_limit: None,
             excel_models: BTreeSet::new(),
             model_access: crate::account::AccountModelAccess::all(),
         }
+    }
+
+    #[must_use]
+    pub fn with_authentication_kind(mut self, kind: impl Into<String>) -> Self {
+        self.authentication_kind = kind.into();
+        self
     }
 
     pub fn with_excel_models(mut self, models: BTreeSet<String>) -> Self {
@@ -717,6 +725,7 @@ async fn compile_runtime_snapshot(
                 .insert(
                     account.account_id.clone(),
                     RuntimeAccount::new(provider_kind, BTreeSet::new())
+                        .with_authentication_kind(account.authentication_kind)
                         .with_excel_models(account.excel_models)
                         .with_model_access(account.model_access),
                 )
@@ -744,6 +753,7 @@ async fn compile_runtime_snapshot(
             .get_mut(&account_id)
             .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
         *account = RuntimeAccount::new(account.provider_kind().clone(), group_ids)
+            .with_authentication_kind(account.authentication_kind())
             .with_model_access(account.model_access().clone())
             .with_excel_models(account.excel_models().clone());
     }
@@ -1330,13 +1340,13 @@ impl RuntimeSnapshot {
         &self,
         id: &ProviderAccountId,
         now: std::time::SystemTime,
-        daily_used_percent: Option<u8>,
+        weekly_used_percent: Option<u8>,
     ) -> Option<crate::account::duty::ScheduleDuty> {
         self.account_directory.schedules.duty(
             id,
             self.account_directory.account(id)?,
             now,
-            daily_used_percent,
+            weekly_used_percent,
         )
     }
 

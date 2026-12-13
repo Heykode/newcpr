@@ -190,6 +190,7 @@ impl GrokOAuthClient {
         discovery: &DiscoveryDocument,
         candidate: crate::GrokOAuthImportCandidate,
     ) -> Result<VerifiedTokenSet, crate::GrokOAuthImportError> {
+        let mut schedule = candidate.schedule;
         let validated = candidate.validate(&self.config, chrono::Utc::now())?;
         let profile = self
             .request_profile(OAuthOperation::CredentialImport)
@@ -208,6 +209,11 @@ impl GrokOAuthClient {
                     &profile,
                 )
                 .await?;
+            // AT 更新后重新安排刷新，只有收到替代 RT 才丢弃原 RT 的到期时间
+            schedule.next_refresh_at = None;
+            if refreshed.rotated_refresh_token().is_some() {
+                schedule.refresh_token_expires_at = None;
+            }
             tokens = crate::credential::token::UnverifiedTokenSet {
                 access_token: refreshed.access_token().clone(),
                 refresh_token: Some(
@@ -262,7 +268,9 @@ impl GrokOAuthClient {
                 VerificationFailure::WrongEvidence.into(),
             ));
         }
-        Ok(VerifiedTokenSet::new(tokens, evidence, scope))
+        let mut verified = VerifiedTokenSet::new(tokens, evidence, scope);
+        verified.schedule = schedule;
+        Ok(verified)
     }
 
     /// 执行一次 refresh token 交换

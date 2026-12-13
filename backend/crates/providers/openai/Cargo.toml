@@ -25,6 +25,7 @@ gateway-core = { path = "../../gateway-core" }
 gateway-protocol = { path = "../../gateway-protocol" }
 getrandom = "0.4.3"
 hex = "0.4.3"
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
 # Official #2088 preserves arbitrary precision with serde_json's security release.
 jsonschema = { git = "https://github.com/Stranger6667/jsonschema", rev = "e163ba157df4e70e7f23ffb4e8206520fd150ef9", version = "=0.64.1", default-features = false, features = ["arbitrary-precision"] }
 # TLS 依赖按官方 Core 锁文件固定，包含用于约束传递依赖的直接声明。
@@ -64,9 +65,8 @@ tracing = "0.1.44"
 tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c", features = ["deflate", "proxy"] }
 url = "2.5.8"
 uuid = { version = "1.23.3", features = ["v4", "v7"] }
-# 官方 Codex app-server 对 /v1/responses 请求体默认做 zstd 压缩（level 3），
-# 并携带 Content-Encoding: zstd；升级须验证相同级别的压缩字节及大小门槛。
-zstd = "=0.14.3"
+# 与 Codex HTTP 客户端对齐底层 Zstd 和压缩级别 3，升级时核对双方锁文件中的 zstd-sys
+zstd = "=0.14.5"
 tar = { version = "0.4.46", default-features = false }
 crc32fast = "1.5.0"
 xz2 = { version = "0.1.7", features = ["static"] }

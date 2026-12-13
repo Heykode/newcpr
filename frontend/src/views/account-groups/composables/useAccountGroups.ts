@@ -8,7 +8,7 @@ import {
   disableAccountGroup,
   enableAccountGroup,
   getAccountGroups,
-  getApiKeys,
+  getApiKeyOptions,
   updateAccountGroup,
 } from '@/api'
 import { toast } from '@/components/base/BaseToast'
@@ -43,6 +43,7 @@ export function useAccountGroups() {
   const pendingDeleteGroup = shallowRef<AccountGroup | null>(null)
   const pendingDisableGroup = shallowRef<AccountGroup | null>(null)
   const referencedKeyNames = shallowRef<string[]>([])
+  const repeatedKeyCursor = shallowRef(false)
   const form = ref<AccountGroupFormValue>(emptyForm())
   const savingAction = useAsyncAction()
   const deletingAction = useAsyncAction()
@@ -82,6 +83,7 @@ export function useAccountGroups() {
   const updatingStatusGroupIds = updatingStatusGroups.ids
   watch([showDisableModal, pendingDisableGroup], ([open, group], _, onCleanup) => {
     referencedKeyNames.value = []
+    repeatedKeyCursor.value = false
     if (!open || !group?.clientKeyCount)
       return
     const controller = new AbortController()
@@ -95,16 +97,16 @@ export function useAccountGroups() {
     let cursor: string | undefined
     try {
       do {
-        const result = await getApiKeys({ limit: 200, cursor }, { silent: true, signal })
+        const result = await getApiKeyOptions({ groupId, limit: 200, cursor }, { silent: true, signal })
         if (signal.aborted)
           return
-        for (const key of result.items) {
-          if (key.groups.some(group => group.id === groupId))
-            names.push(key.name || key.prefix)
-        }
+        for (const key of result.items)
+          names.push(key.name || key.prefix)
         cursor = result.nextCursor || undefined
-        if (cursor && seen.has(cursor))
+        if (cursor && seen.has(cursor)) {
+          repeatedKeyCursor.value = true
           return
+        }
         if (cursor)
           seen.add(cursor)
       } while (cursor)
@@ -316,6 +318,7 @@ export function useAccountGroups() {
     disabling,
     updatingStatusGroupIds,
     referencedKeyNames,
+    repeatedKeyCursor,
     openCreate,
     openEdit,
     save,

@@ -150,6 +150,19 @@ async fn pending_authorization(
 ) -> Result<PendingAuthorizationMutation, AdminError> {
     let proxy;
     let mut proxy_id = None;
+    let siwc = provider_kind.as_str() == "openai"
+        && command.authentication_kind.as_deref() == Some("siwc");
+    if command
+        .authentication_kind
+        .as_deref()
+        .is_some_and(|kind| provider_kind.as_str() != "openai" || !matches!(kind, "oauth" | "siwc"))
+        || (siwc && command.reauthorization.is_none()) != command.agent_name.is_some()
+        || command.agent_name.as_ref().is_some_and(|name| {
+            name.trim().is_empty() || name.len() > 512 || name.chars().any(char::is_control)
+        })
+    {
+        return Err(AdminError::invalid("授权方式或智能体名称无效"));
+    }
     let mut credential_proxy_id = command.credential_proxy_id.clone();
     let target = match &command.reauthorization {
         Some(account_id) => {
@@ -196,6 +209,8 @@ async fn pending_authorization(
         ),
     )
     .with_outbound_proxy(proxy)
+    .with_agent_name(command.agent_name.clone())
+    .with_authentication_kind(command.authentication_kind.clone())
     .with_credential_proxy(credential_proxy.map(|reservation| reservation.binding.proxy))
     .with_credential_proxy_id(credential_proxy_id)
     .with_outbound_proxy_id(proxy_id))

@@ -1557,7 +1557,9 @@ impl CodexCredentialQuotaService {
         authority: QuotaRefreshAuthority,
         request_used_quota: bool,
     ) -> Result<bool, CodexCredentialQuotaError> {
-        if observations.is_empty() {
+        if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+            || observations.is_empty()
+        {
             return Ok(false);
         }
         for _ in 0..QUOTA_MERGE_ATTEMPTS {
@@ -1618,21 +1620,23 @@ impl CodexCredentialQuotaService {
                 })
                 .next();
             let plan_type = observed_account_plan(current_plan, observed_plan);
-            let existing = existing
+            let mut existing = existing
                 .map(|observation| observation.quota.into_inner())
                 .unwrap_or_default();
             if !has_quota_facts && existing_state.is_none() {
                 return Ok(false);
             }
             let prior = existing_state.unwrap_or_else(|| account.quota());
+            if let Some(previous) = &previous {
+                previous.write_weekly_readings(&mut existing);
+            }
             let (mut quota, updated_default) = merge_passive_quota(
                 existing,
-                rate_limits.iter().zip(&fresh).map(|(limits, observation)| {
-                    (
-                        limits,
-                        request_used_quota.then_some(observation.observed_at),
-                    )
-                }),
+                rate_limits
+                    .iter()
+                    .zip(&fresh)
+                    .map(|(limits, observation)| (limits, Some(observation.observed_at))),
+                request_used_quota,
             );
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
@@ -1926,6 +1930,7 @@ impl CodexCredentialQuotaService {
             object.remove(RECOVERY_FIELD);
             object.remove(BUCKET_USAGE_FIELD);
             object.remove(LIMIT_EVIDENCE_FIELD);
+            object.remove(snapshot::WEEKLY_READINGS_FIELD);
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
                 account.revision(),
@@ -1974,6 +1979,7 @@ impl CodexCredentialQuotaService {
                         .with_observed_at(observed_at),
                 });
             }
+            snapshot.retain_weekly_readings(previous.as_ref(), &mut object);
             snapshot.retain_limit_evidence(
                 account.quota_settings(),
                 previous.as_ref(),
@@ -2294,7 +2300,7 @@ pub(crate) fn observed_quota_window(
     key: &str,
 ) -> Option<CodexQuotaWindow> {
     // 只解释本次响应，不借用当前快照补全旧观测或把具名桶镜像当作账号额度
-    let (quota, _) = merge_passive_quota(Map::new(), std::iter::once((parsed, None)));
+    let (quota, _) = merge_passive_quota(Map::new(), std::iter::once((parsed, None)), false);
     snapshot::quota_windows(&quota)
         .ok()?
         .into_iter()
@@ -2304,10 +2310,11 @@ pub(crate) fn observed_quota_window(
 fn merge_passive_quota<'a>(
     mut quota: Map<String, Value>,
     observations: impl IntoIterator<Item = (&'a ParsedRateLimits, Option<SystemTime>)>,
+    request_used_quota: bool,
 ) -> (Map<String, Value>, bool) {
     let mut updated_default = false;
     let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
-    for (rate_limits, used_at) in observations {
+    for (rate_limits, observed_at) in observations {
         let default_is_named_alias = default_limit_is_named_alias(rate_limits);
         let mut resolved_limit_ids = BTreeMap::new();
         for (wire_limit_id, details) in &rate_limits.limits {
@@ -2322,7 +2329,12 @@ fn merge_passive_quota<'a>(
             let Some(rate_limit) = passive_rate_limit_snapshot(details) else {
                 continue;
             };
-            updated_default |= limit_id == DEFAULT_CODEX_LIMIT_ID;
+            if limit_id == DEFAULT_CODEX_LIMIT_ID {
+                updated_default = true;
+                if let Some(at) = observed_at {
+                    snapshot::observe_passive_weekly(&mut quota, details, at);
+                }
+            }
             snapshots.upsert(&limit_id, details, rate_limit);
             resolved_limit_ids.insert(wire_limit_id.as_str(), limit_id);
         }
@@ -2338,7 +2350,7 @@ fn merge_passive_quota<'a>(
             })
             .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
         if let Some(active_limit) = active_limit {
-            if let Some(used_at) = used_at {
+            if let Some(used_at) = observed_at.filter(|_| request_used_quota) {
                 let usage = quota
                     .entry(BUCKET_USAGE_FIELD)
                     .or_insert_with(|| serde_json::json!({}));

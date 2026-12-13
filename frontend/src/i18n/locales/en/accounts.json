@@ -3,6 +3,8 @@
     "quota": {
       "general": "General quota",
       "resets": "Resets: {resetAtDisplay}",
+      "cumulative": "Cumulative usage",
+      "notProvided": "Quota data is not provided by the upstream service",
       "unobserved": "Awaiting quota data",
       "dailyRequests": "Daily requests",
       "requests": "{localRequestLabel}: {localRequestDisplay} requests",
@@ -385,7 +387,11 @@
       "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar.",
       "fullCallbackPlaceholder": "Paste the full callback URL containing code and state",
       "notesPlaceholder": "Up to 500 characters",
-      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports."
+      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports.",
+      "siwcAgentName": "Agent name",
+      "siwcAgentNameInvalid": "Enter a valid agent name (up to 512 bytes)",
+      "siwcAgentNamePlaceholder": "Agent name shown in ChatGPT",
+      "siwcDescription": "Authorize use of your ChatGPT plan"
     },
     "importTasks": {
       "needProcessing": "Need processing",
@@ -612,7 +618,8 @@
       "nextAttempt": ", next attempt: {nextRefreshDisplay}",
       "clickOrFocusToViewDetails": "{title}, {description}{retry}, click or focus to view details",
       "resumeDetection": "Resume detection",
-      "expectedToRecover": "Expected to recover"
+      "expectedToRecover": "Expected to recover",
+      "refreshRetry": "Refresh retry"
     },
     "fields": {
       "platformType": "Provider",
@@ -684,7 +691,7 @@
       "duty": {
         "onDuty": "Schedule · On duty",
         "offDuty": "Schedule · Off duty",
-        "quotaReached": "Schedule · Off duty, daily quota threshold reached"
+        "quotaReached": "Schedule · Off duty, weekly quota threshold reached"
       },
       "entry": "Account schedules",
       "title": "Account schedules",
@@ -696,10 +703,10 @@
       "keepUsage": "When a session keeps its account, it continues using that account’s quota",
       "rebind": "Reassign",
       "keep": "Keep account",
-      "earlyFinish": "Daily quota cutoff",
+      "earlyFinish": "Weekly quota cutoff",
       "quotaHelp": "About early finish",
-      "quotaEffect": "Stop accepting new sessions for the day when the share of daily quota used reaches this threshold. Accounts without a daily quota follow normal scheduling",
-      "threshold": "Daily quota used",
+      "quotaEffect": "New sessions pause at this percentage of weekly quota used and resume when usage falls below it. Accounts without a weekly quota follow their shifts",
+      "threshold": "Weekly quota used",
       "cutoffOn": "On",
       "cutoffOff": "Off",
       "accountsUnit": "accounts",
@@ -779,8 +786,8 @@
           "description": "When no personal or group shift is active, new sessions pause. On their next request, existing sessions are reassigned or keep their account according to policy"
         },
         "quota": {
-          "title": "Daily quota cutoff",
-          "description": "When enabled, scheduled accounts that reach the configured percentage stop taking new sessions for the day. Accounts without a daily quota follow their shifts"
+          "title": "Weekly quota cutoff",
+          "description": "Scheduled accounts stop taking new sessions at the weekly threshold. They resume when reported usage falls below it, even if the day has changed. Accounts without a weekly quota are unaffected"
         },
         "disabled": {
           "title": "Scheduling turned off",

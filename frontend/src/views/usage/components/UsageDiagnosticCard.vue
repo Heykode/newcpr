@@ -234,8 +234,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
           <span v-else>—</span>
         </template>
         <template #accountPlanType="{ row }">
-          <AccountPlanBadge v-if="row.accountPlanTypeDisplay" :plan-type="row.accountPlanType" :plan-type-display="row.accountPlanTypeDisplay" size="sm" />
-          <span v-else class="text-cp-text-quaternary">—</span>
+          <AccountPlanBadge :authentication-kind="row.authenticationKind" :plan-type="row.accountPlanType" :plan-type-display="row.accountPlanTypeDisplay || ''" size="sm" />
         </template>
         <template #requestCount="{ row }">
           <span

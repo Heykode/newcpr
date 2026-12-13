@@ -66,7 +66,7 @@ async function requestSave() {
           size="lg"
         />
         <div class="flex shrink-0 items-center gap-3">
-          <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
+          <AccountPlanBadge :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
           <ProviderIconGroup
             :platform-icon="account.platformIcon" :provider="account.provider"
             :authentication-kind="account.authenticationKind"

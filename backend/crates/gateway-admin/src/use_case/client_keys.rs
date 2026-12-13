@@ -34,6 +34,10 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Client Key 管理服务。
 #[async_trait]
 pub trait ClientKeyService: Send + Sync {
+    async fn list_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> Result<ClientKeyOptionsPage, AdminError>;
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
@@ -179,6 +183,21 @@ impl DefaultClientKeyService {
 
 #[async_trait]
 impl ClientKeyService for DefaultClientKeyService {
+    async fn list_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> Result<ClientKeyOptionsPage, AdminError> {
+        if query.cursor.as_ref().is_some_and(|cursor| {
+            cursor.sort != ClientKeyOptionsQuery::SORT
+                || !matches!(cursor.value, ClientKeyCursorValue::CreatedAt(_))
+        }) {
+            return Err(AdminError::invalid("API Key 分页游标不合法"));
+        }
+        self.store
+            .list_client_key_options(query)
+            .await
+            .map_err(|error| map_store_error(error, "client API key"))
+    }
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
@@ -474,3 +493,5 @@ fn validate_peer_sharing(
         })
     })
 }
+
+use crate::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};

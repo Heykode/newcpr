@@ -366,14 +366,11 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
         assert!(!debug.contains(secret));
     }
     let value = export.into_value();
-    assert_eq!(value["version"], 1);
-    assert_eq!(value["type"], "oauth-account-bundle");
-    assert!(value.get("exportedAt").is_some());
-    assert!(value.get("exported_at").is_none());
-    assert_eq!(value["accounts"][0]["platform"], "grok");
-    assert_eq!(value["accounts"][0]["type"], "oauth");
+    assert_eq!(value["accounts"][0]["authenticationKind"], "oauth");
+    assert_eq!(value["accounts"][0]["credentials"]["schemaVersion"], 2);
+    assert!(value["accounts"][0]["credentials"].get("baseUrl").is_none());
     assert_eq!(
-        value["accounts"][0]["credentials"]["baseUrl"],
+        value["accounts"][0]["connection"]["baseUrl"],
         provider_xai::GROK_CLI_BASE_URL
     );
     assert_eq!(
@@ -425,7 +422,7 @@ async fn oauth_bundle_export_is_provider_owned_canonical_and_debug_redacted() {
             .get("expiresAt")
             .is_none()
     );
-    assert_eq!(value["proxies"], serde_json::json!([]));
+    assert!(value.get("proxies").is_none());
     let imported = provider_xai::GrokOAuthImportDocument::parse_json(
         &serde_json::to_vec(&value).expect("JSON"),
     )

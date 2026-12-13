@@ -3846,5 +3846,61 @@
     "file_sha256": "8692c159a3c87272120ea938564eac2b4a4f5be6a75134d64b406a43b00981ab",
     "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
     "reason": "Verified the unchanged public numeric TOTP example against its decoded test vector and the prior pending-enrollment test. Only the later team task test changed to check persisted timing and legacy defaults."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 109,
+    "file_sha256": "a60953683a82623978ebce1ed0fd43dac101976e96bc20bcf1f60a75424c9fd7",
+    "line_sha256": "05d89b4df3a4f65f2e9099ae7ccd18b0f07bc27a3581c139da0ef893ab85b149",
+    "reason": "Rechecked the mapped documentation IPv4 rejection fixture. The parser test is unchanged; only the weekly quota signal changed in another test."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 110,
+    "file_sha256": "a60953683a82623978ebce1ed0fd43dac101976e96bc20bcf1f60a75424c9fd7",
+    "line_sha256": "126f7e34cdcf2e64e4165af6d03bceb76dc979de37bd316e3032c0b0164d7fcb",
+    "reason": "Rechecked the unchanged link-local IPv6 rejection case after the weekly quota change. Only used for address parsing, not an endpoint."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 111,
+    "file_sha256": "a60953683a82623978ebce1ed0fd43dac101976e96bc20bcf1f60a75424c9fd7",
+    "line_sha256": "abf54a266f9141c37476c644e9c9a11de98856acf1241ba8b563d7d7e6b5c838",
+    "reason": "Rechecked the unchanged multicast IPv6 rejection case after the weekly quota change. The assertion makes no network request."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 112,
+    "file_sha256": "a60953683a82623978ebce1ed0fd43dac101976e96bc20bcf1f60a75424c9fd7",
+    "line_sha256": "3205b3a46a19d6eb2fea5855b6f7792ada9cf87e5ceb7af955077f4a4b8a5e3d",
+    "reason": "Rechecked the unchanged deprecated site-local IPv6 rejection case after the weekly quota change. Used only in local source-address validation."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 119,
+    "file_sha256": "a60953683a82623978ebce1ed0fd43dac101976e96bc20bcf1f60a75424c9fd7",
+    "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
+    "reason": "Rechecked the documentation and unique-local IPv6 positive cases against the previous parser-only test. The weekly quota change does not touch that test."
+  },
+  {
+    "path": "backend/crates/providers/antigravity/src/credential/oauth.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 206,
+    "file_sha256": "675e7a27e1c7b1bd1a118467bede74efc99ab97abcf190a087a7374b5f84bf9c",
+    "line_sha256": "adf2f6106f4ff9c6d9e9b625f8e0e27fd6ee7f031c3a99063481f75e6929990e",
+    "reason": "Rechecked the installed-client registration distributed with Antigravity Desktop. The public registration block is byte-identical to the reviewed version; the credential schema decoder shifted its position. Not a deployment or account secret."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/native_catalog_local.rs",
+    "rule": "authenticated-url",
+    "line": 609,
+    "file_sha256": "d57e096278f271b26fb23566c1cb0b170301bb7041dcb22f1c9c41e3abf47e6b",
+    "line_sha256": "df037a1268a2fe553e47104c6feee56ef05f531030847103b46d3a4582695472",
+    "reason": "Rechecked the unchanged synthetic proxy fixture and its ephemeral loopback listener. Earlier native-model assertions shifted the test; no real proxy credentials or external calls."
   }
 ]

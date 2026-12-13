@@ -138,7 +138,6 @@ impl<'a> RefreshFailureContext<'a> {
 
 pub struct DueCodexCredential {
     pub account: ProviderAccount,
-    pub secret: CodexOAuthSecret,
 }
 
 impl std::fmt::Debug for DueCodexCredential {
@@ -146,7 +145,6 @@ impl std::fmt::Debug for DueCodexCredential {
         formatter
             .debug_struct("DueCodexCredential")
             .field("account", &self.account)
-            .field("secret", &"<redacted>")
             .finish()
     }
 }
@@ -319,27 +317,71 @@ impl CodexCredentialRefreshService {
             }
         };
         // The candidate predates the lease; never exchange a superseded refresh token.
-        match self.repository.load_complete_data(&due.account).await {
-            Ok(_) => {}
+        let data = match self.repository.load_complete_data(&due.account).await {
+            Ok(data) if data.authentication_kind() == due.account.authentication_kind() => data,
+            Ok(_) => return Err(CodexCredentialRefreshError::InvalidRefreshResponse),
             Err(CredentialRepositoryError::RevisionConflict(_)) => {
                 return Ok(CodexCredentialRefreshOutcome::Stale { account_id });
             }
             Err(error) => return Err(error.into()),
-        }
-        let refresh_token = due
-            .secret
-            .refresh_token
-            .as_ref()
-            .ok_or(CodexCredentialRefreshError::InvalidRefreshResponse)?;
-        let refresh_result = self
-            .refresher
-            .refresh_for_account(
-                due.account.id(),
-                refresh_token.expose_secret(),
-                due.account.outbound_proxy(),
-            )
-            .await;
-        if recovery_window_exhausted && let Err(failure) = &refresh_result {
+        };
+        let account = &due.account;
+        let failure = match data {
+            super::CodexCredentialData::Siwc(data) => {
+                match super::siwc::refresh(data, account.outbound_proxy()).await {
+                    Ok(grant) => {
+                        let expires_at = grant.expires_at;
+                        let next_refresh_at = grant.next_refresh_at;
+                        let update = grant
+                            .rotation(account)
+                            .map_err(|_| CodexCredentialRefreshError::InvalidRefreshResponse)?
+                            .credential
+                            .with_account_state(
+                                CredentialState::Ready,
+                                SystemTime::now(),
+                                None,
+                                None,
+                            );
+                        let result = super::repository::cas_revision(
+                            self.repository
+                                .store()
+                                .compare_and_swap_credential(update)
+                                .await
+                                .map_err(CredentialRepositoryError::from)?,
+                        );
+                        return self
+                            .rotation_outcome(account, result, Some(expires_at), next_refresh_at)
+                            .await;
+                    }
+                    Err(failure) => failure,
+                }
+            }
+
+            super::CodexCredentialData::OAuth(data) => {
+                let secret = CodexOAuthSecret {
+                    access_token: SecretString::from(data.access_token),
+                    refresh_token: data.refresh_token.map(SecretString::from),
+                    id_token: data.id_token.map(SecretString::from),
+                };
+                let refresh_token = secret
+                    .refresh_token
+                    .as_ref()
+                    .ok_or(CodexCredentialRefreshError::InvalidRefreshResponse)?;
+                match self
+                    .refresher
+                    .refresh_for_account(
+                        account.id(),
+                        refresh_token.expose_secret(),
+                        account.outbound_proxy(),
+                    )
+                    .await
+                {
+                    Ok(tokens) => return self.persist_success(due, secret, tokens).await,
+                    Err(failure) => failure,
+                }
+            }
+        };
+        if recovery_window_exhausted {
             let message = failure.message().map(str::to_owned);
             let upstream = failure.upstream();
             return match failure {
@@ -375,9 +417,8 @@ impl CodexCredentialRefreshService {
                 }
             };
         }
-        match refresh_result {
-            Ok(tokens) => self.persist_success(due, tokens).await,
-            Err(RefreshFailure::InvalidGrant { message, upstream }) => {
+        match failure {
+            RefreshFailure::InvalidGrant { message, upstream } => {
                 self.persist_terminal(
                     &due.account,
                     CredentialState::Expired,
@@ -391,7 +432,7 @@ impl CodexCredentialRefreshService {
                 )
                 .await
             }
-            Err(RefreshFailure::Banned { message, upstream }) => {
+            RefreshFailure::Banned { message, upstream } => {
                 self.persist_terminal(
                     &due.account,
                     CredentialState::Banned,
@@ -401,11 +442,11 @@ impl CodexCredentialRefreshService {
                 )
                 .await
             }
-            Err(RefreshFailure::RetryableTransport { message }) => {
+            RefreshFailure::RetryableTransport { message } => {
                 self.defer_refresh(&due.account, "transport-not-sent", Some(&message), None)
                     .await
             }
-            Err(RefreshFailure::Transport { message, upstream }) => {
+            RefreshFailure::Transport { message, upstream } => {
                 // 上游瞬态（429/5xx/超时/畸形响应等）保留现有凭据、
                 // 记录最近一次失败并推进有界退避。
                 self.defer_refresh(
@@ -463,24 +504,27 @@ impl CodexCredentialRefreshService {
                 continue;
             }
             let account_id = loaded.account.id().to_string();
+            if loaded.account.authentication_kind() == super::SIWC
+                && !loaded.account.needs_authentication_refresh()
+                && loaded
+                    .account
+                    .access_token_expires_at()
+                    .is_some_and(|expiry| !super::siwc::refresh_due(expiry, now))
+            {
+                continue;
+            }
             match self.repository.decode_runtime_credential(&loaded) {
                 Ok(runtime)
                     if runtime
                         .authentication
                         .oauth()
-                        .is_some_and(|secret| secret.refresh_token.is_some()) =>
+                        .is_none_or(|secret| secret.refresh_token.is_some()) =>
                 {
-                    let Some(secret) = runtime.authentication.oauth() else {
-                        unreachable!("OAuth runtime authentication was checked above")
-                    };
                     due.push(DueCodexCredential {
                         account: loaded.account,
-                        secret: secret.clone(),
                     });
                 }
-                Ok(_) | Err(_) => {
-                    failures.push(CodexCredentialRefreshOutcome::Failed { account_id });
-                }
+                _ => failures.push(CodexCredentialRefreshOutcome::Failed { account_id }),
             }
         }
         Ok((due, failures))
@@ -489,6 +533,7 @@ impl CodexCredentialRefreshService {
     async fn persist_success(
         &self,
         due: DueCodexCredential,
+        secret: CodexOAuthSecret,
         tokens: TokenPair,
     ) -> Result<CodexCredentialRefreshOutcome, CodexCredentialRefreshError> {
         let TokenPair {
@@ -504,7 +549,7 @@ impl CodexCredentialRefreshService {
             access_token: current_access_token,
             refresh_token: current_refresh_token,
             id_token: current_id_token,
-        } = due.secret;
+        } = secret;
         let refresh_token = rotated_refresh_token
             .map(SecretString::from)
             .or(current_refresh_token);
@@ -538,6 +583,22 @@ impl CodexCredentialRefreshService {
                 next_refresh_at,
             )
             .await;
+        self.rotation_outcome(
+            &due.account,
+            result,
+            access_token_expires_at,
+            next_refresh_at,
+        )
+        .await
+    }
+
+    async fn rotation_outcome(
+        &self,
+        account: &ProviderAccount,
+        result: Result<gateway_core::account::CredentialRevision, CredentialRepositoryError>,
+        access_token_expires_at: Option<SystemTime>,
+        next_refresh_at: Option<SystemTime>,
+    ) -> Result<CodexCredentialRefreshOutcome, CodexCredentialRefreshError> {
         match result {
             Ok(revision) => {
                 if let Some(runtime) = &self.egress_runtime
@@ -552,23 +613,23 @@ impl CodexCredentialRefreshService {
                 // 凭据完整成功轮换后清零连续失败计数，退避窗口重新从 base 起步。
                 let _ = self
                     .credential_state
-                    .clear_refresh_backoff(due.account.id())
+                    .clear_refresh_backoff(account.id())
                     .await;
                 tracing::info!(
-                    account_id = %due.account.id(),
+                    account_id = %account.id(),
                     credential_revision = revision.get(),
                     access_token_expires_at = ?access_token_expires_at.map(DateTime::<Utc>::from),
                     refresh_retry_not_before = ?next_refresh_at.map(DateTime::<Utc>::from),
                     "OpenAI OAuth refresh succeeded"
                 );
                 Ok(CodexCredentialRefreshOutcome::Refreshed {
-                    account_id: due.account.id().to_string(),
+                    account_id: account.id().to_string(),
                     credential_revision: revision.get(),
                 })
             }
             Err(CredentialRepositoryError::RevisionConflict(_)) => {
                 Ok(CodexCredentialRefreshOutcome::Stale {
-                    account_id: due.account.id().to_string(),
+                    account_id: account.id().to_string(),
                 })
             }
             Err(error) => Err(error.into()),

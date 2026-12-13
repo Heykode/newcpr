@@ -120,12 +120,15 @@ unrecovered; it does not represent currently schedulable accounts.
   imports retain old semantics. Clearing selection keeps the filled draft but stops
   applying the template; reopen resets it. Do not display an obsolete template summary
   beside edited form values.
-- OAuth/2FA reuse prefilled settings through their existing APIs, not template-import
-  flags. OAuth freezes provider, purchase inputs, scheduling and monitoring-template
+- OAuth, SIWC and 2FA reuse prefilled settings through their existing APIs, not template-import
+  flags. OAuth and SIWC freeze provider, authentication method, purchase inputs, scheduling and monitoring-template
   revision when the link is generated. Closing or switching provider, mode, step or proxy
   aborts the modal request and ignores stale results; expiry does not cancel an
   in-flight completion. Reauthorization remains settings-free; 2FA existing-account behavior remains
   credential-only. Do not restore the retired State control.
+- New OpenAI SIWC registrations require an independent `agentName`, not the local account
+  name. Changing it invalidates the link and callback. Reauthorization uses the issued
+  registration without asking for a new name. Report the method used by the completed flow.
 - Verify form/submission regressions and `browser/account-import-template.mjs` with
   synthetic data on desktop/mobile, including manual edits, back/reopen and final payload.
 
@@ -1297,7 +1300,13 @@ shared UI clock and account table layout. No new request-side work is introduced
 
 ## Daily Schedule Editor
 
-- The policy dialog edits off-shift session handling and daily-quota cutoff only.
+- The policy dialog edits off-shift session handling and the account-wide weekly quota
+  cutoff. Preserve `earlyFinish` and `limitPercent`. Missing weekly usage follows the
+  shift; daily, short and model-specific windows do not trigger the cutoff. Do not
+  infer recovery from midnight, an expected reset or use of a reset credit.
+  Use the translated weekly threshold as the number control's `label` and `%` as
+  its unit. The API requires an integer from 1 to 100; `step` alone does not round
+  typed fractional input. Verify the submitted policy and its revision after editing.
   Its removed availability preview must not reintroduce minute-based server queries.
   Derive the current planned count from coverage bands and the sampled server clock;
   refresh when that clock expires, preserving the existing background/draft guards.

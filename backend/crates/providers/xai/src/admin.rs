@@ -608,7 +608,7 @@ impl ProviderAdmin for XaiAdminProvider {
                     tracing::warn!(
                         target: "xai_admin",
                         account = account.name.as_str(),
-                        "已验证条目本地入册失败，已跳过；其 refresh token 已被轮换，需重新授权该账号"
+                        "已验证条目本地入册失败，已跳过，刷新令牌可能已轮换"
                     );
                     first_failure.get_or_insert_with(|| map_repository_error(error));
                     continue;
@@ -625,7 +625,7 @@ impl ProviderAdmin for XaiAdminProvider {
                     tracing::warn!(
                         target: "xai_admin",
                         account = account.name.as_str(),
-                        "已验证条目序列化失败，已跳过；其 refresh token 已被轮换，需重新授权该账号"
+                        "已验证条目序列化失败，已跳过，刷新令牌可能已轮换"
                     );
                     first_failure.get_or_insert(error);
                 }
@@ -1262,9 +1262,9 @@ fn project_quota(
         }
     };
     ProviderQuota {
-        daily_used_percent: snapshot
+        weekly_used_percent: snapshot
             .as_ref()
-            .and_then(GrokQuotaSnapshot::daily_used_percent),
+            .and_then(GrokQuotaSnapshot::weekly_used_percent),
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,

@@ -326,10 +326,10 @@ defineExpose({ focus: () => panel.value?.focus() })
 </template>
 
 <style scoped>
-/* 外层透明度会阻断子元素对页面的背景采样，遮罩直接过渡底色和模糊 */
+/* 遮罩与面板整体淡入淡出，固定背景采样，避免分层过渡时闪动。 */
 .cp-modal-enter-active,
 .cp-modal-leave-active {
-  transition-property: background-color, backdrop-filter;
+  transition-property: opacity;
   transition-duration: var(--cp-motion-base);
   transition-timing-function: var(--cp-ease-enter);
 }
@@ -340,24 +340,21 @@ defineExpose({ focus: () => panel.value?.focus() })
 
 .cp-modal-enter-active .cp-modal-panel,
 .cp-modal-leave-active .cp-modal-panel {
-  transition-property: opacity, transform;
+  transition-property: transform;
   transition-duration: inherit;
   transition-timing-function: inherit;
 }
 
 .cp-modal-enter-from,
 .cp-modal-leave-to {
-  background-color: transparent;
-  backdrop-filter: none;
+  opacity: 0;
 }
 
 .cp-modal-enter-from .cp-modal-panel {
-  opacity: 0;
   transform: translate3d(0, 8px, 0) scale(0.985);
 }
 
 .cp-modal-leave-to .cp-modal-panel {
-  opacity: 0;
   transform: translate3d(0, 4px, 0) scale(0.99);
 }
 

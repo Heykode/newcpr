@@ -67,6 +67,15 @@ impl ClientKeyStore for UnusedClientKeyStore {
     ) -> AdminStoreResult<()> {
         Ok(())
     }
+    async fn list_client_key_options(
+        &self,
+        _: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        Ok(ClientKeyOptionsPage {
+            items: Vec::new(),
+            next_cursor: None,
+        })
+    }
     async fn list_client_keys(&self, query: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         assert_eq!(query.page_size.get(), u16::MAX);
         Ok(ClientKeyPage {
@@ -276,3 +285,5 @@ async fn clearing_an_unregistered_provider_profile_is_rejected_before_writing() 
         AdminErrorKind::Invalid
     );
 }
+
+use gateway_admin::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};

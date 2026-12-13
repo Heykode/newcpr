@@ -450,6 +450,9 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
                 .insert("quality_quota_recovered_at".into(), Value::Null)
                 .is_none()
         );
+        // 0119 versions both empty credential documents without changing their owners.
+        assert_eq!(account["provider_credentials_json"], json!({}));
+        account["provider_credentials_json"] = json!({"schema_version": 2});
     }
     assert_eq!(accounts_after, expected_accounts);
     let deadlines: Vec<(String,bool)> = sqlx::query_as("select id,case when provider_kind='antigravity' then quota_exhaustion_deadline=quota_access_observed_at+interval '5 minutes' else quota_exhaustion_deadline is null end from provider_accounts order by id").fetch_all(&db.pool).await.unwrap();

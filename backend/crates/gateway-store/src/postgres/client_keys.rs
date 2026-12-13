@@ -817,6 +817,61 @@ impl ClientKeyStore for PgAdminClientKeyStore {
             .map_err(|error| admin_store_error(ENTITY, error))
     }
 
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        let mut statement = QueryBuilder::<Postgres>::new(
+            "select k.id, k.name, left(k.key, least(10, length(k.key) / 2)) as prefix, k.enabled, k.created_at",
+        );
+        statement.push(" from client_api_keys k where true");
+        if let Some(group_id) = &query.group_id {
+            statement.push(" and exists (select 1 from client_api_key_groups g where g.client_api_key_id = k.id and g.account_group_id = ");
+            statement.push_bind(group_id.as_str()).push(")");
+        }
+        let sort = store_client_key_sort(ClientKeyOptionsQuery::SORT);
+        if let Some(cursor) = query.cursor {
+            push_client_key_cursor(&mut statement, &store_client_key_cursor(cursor, sort)?);
+        }
+        push_client_key_order(&mut statement, sort);
+        statement
+            .push(" limit ")
+            .push_bind(i64::from(query.page_size.get()) + 1);
+        let mut rows = statement
+            .build_query_as::<(String, String, String, bool, DateTime<Utc>)>()
+            .fetch_all(&self.keys.pool)
+            .await
+            .map_err(|source| {
+                admin_store_error(
+                    ENTITY,
+                    postgres_unavailable("list client key options").with_source(source),
+                )
+            })?;
+        let mut next_cursor = None;
+        if rows.len() > usize::from(query.page_size.get()) {
+            rows.pop();
+            if let Some((id, _, _, _, created_at)) = rows.last() {
+                next_cursor = Some(AdminClientKeyCursor {
+                    sort: ClientKeyOptionsQuery::SORT,
+                    value: AdminClientKeyCursorValue::CreatedAt(*created_at),
+                    id: admin_client_key_id(id.clone())?,
+                });
+            }
+        }
+        let items = rows
+            .into_iter()
+            .map(|(id, name, prefix, enabled, _)| {
+                Ok(ClientKeyOption {
+                    id: admin_client_key_id(id)?,
+                    name,
+                    prefix,
+                    enabled,
+                })
+            })
+            .collect::<AdminStoreResult<Vec<_>>>()?;
+        Ok(ClientKeyOptionsPage { items, next_cursor })
+    }
+
     async fn list_client_keys(
         &self,
         query: AdminClientKeyListQuery,
@@ -1796,4 +1851,11 @@ fn invalid(message: &str) -> StoreError {
         entity: ENTITY,
         message: message.to_owned(),
     }
+}
+
+use gateway_admin::model::client_keys::{
+    ClientKeyOption, ClientKeyOptionsPage, ClientKeyOptionsQuery,
+};
+fn admin_client_key_id(id: String) -> AdminStoreResult<ClientApiKeyId> {
+    ClientApiKeyId::new(id).map_err(|_| admin_store_error(ENTITY, invalid("invalid client key id")))
 }

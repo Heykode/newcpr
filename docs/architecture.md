@@ -64,7 +64,7 @@ flowchart LR
 | `gateway-api` | HTTP/WS/SSE 解码与交付、Admin wire、静态管理端；不直接访问 Store 或具体 Provider |
 | `gateway-store` | PostgreSQL、Redis、S3/R2、`pg_dump` 适配器；不拥有业务策略 |
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督和系统更新 |
-| `providers/openai` | OpenAI OAuth、账号选择、目录、额度、Responses/Images/Search transport |
+| `providers/openai` | Codex OAuth、Sign in with ChatGPT（SIWC）、账号选择、目录、额度、Responses/Images/Search transport |
 | `providers/xai` | xAI OAuth session、账号选择、目录、额度和 Grok/Responses 转换 |
 | `providers/antigravity` | Google OAuth、账号目录/额度/亲和、Cloud Code transport、GenAI及兼容协议转换 |
 | `frontend` | Vue 管理端，仅通过 Admin API 读写状态 |
@@ -240,7 +240,26 @@ Images 与 standalone Search 是 OpenAI Provider 自有端点：两者都不参�
 Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 canonical event，不读取 Provider SDK
 类型。Provider 独占 credential schema、OAuth、账号选择、模型目录、额度投影和上游 transport。
 
-- OpenAI 是透明边界。Responses 请求保留未知字段和字段顺序；SSE、WebSocket、Images 与 standalone
+内置平台共用版本化账号文件外壳，认证材料由各 Provider 严格解析。迁移 0119 只转换已知旧版
+JSON 字段，不变更账号 ID、凭据 revision、轮换时间或绑定关系。凭据版本不是授权流程版本。
+迁移 0120 只在购入成本账本中为 OpenAI SIWC 主体保留空工作区键。账号创建、导入或身份变更
+在同一事务更新绑定，普通 OAuth 仍须有工作区。已有 SIWC 不改凭据、旧请求成本快照或累计消费；
+无法可靠归属的历史标记为不完整。旧版授权文件显式声明 SIWC 时不得回退到 OAuth 令牌解析。
+SIWC 注册使用独立的 PKCE、回调、签名及主体校验；授权交换沿用凭据维护出口，后台刷新沿用账号出口。
+业务只走固定 HTTP 路径，显式拒绝依赖连接的续接。目录合并区分原生与适配条目，相同模型优先保留原生元数据；
+仍须经过请求冻结的分组与模型权限。SIWC 不参与 Codex 专用的账号额度、重置或托管状态操作。
+独立 Compact 保留模型筛选但仅走 Codex JSON，不能复用 SIWC；Images、Search、Live 和 Guardian 同样隔离。
+需要 WebSocket 时，选号和等待重查凭据传输类型，候选缓存按端点资格区分；传输类型只能在同一
+请求和凭据版本内复用，不能代替租前的实际凭据重读。SIWC 在映射和隐私规则执行后再次收敛
+出站头和正文，不遍历改写用户输入及工具结果，不把返回的 Cookie 或 turn state 带到其他会话。
+
+Core 将流故障的重试判断、交付屏障与单次尝试的成本记录分开。模糊发送不是安全重放证明，
+只能按 Provider 明确允许的同账号传输恢复执行，不能据此普通换号重放。租约取得前重新核对账号资格，
+容量等待重查不得丢失周额度、冷却、排班或请求截止约束。
+OpenAI 在原额度文档及其版本校验内保存排班周读数。每次按通用周窗实际采集时间判断有效性，
+不借用其他桶或整批响应的最后时间。保留的读数只供排班和管理端班次判断，不拼回额度访问或容量排序窗口。
+
+- 原生 Codex 是透明边界。Responses 请求保留未知字段和字段顺序；SSE、WebSocket、Images 与 standalone
   Search 的业务正文按原始字节转发。canonical facts 从同一数据旁路提取，只用于路由、观测和计费。
 - Responses 的业务扩展头保留原始多值字节；传输头与下游环境头分别由 `gateway-protocol/http` 分类。
   API 仅应用传输边界；环境头由 OpenAI/xAI Provider 出站过滤，Codex 会话别名单独处理。下游链路元数据和压缩协商不跨越该边界，

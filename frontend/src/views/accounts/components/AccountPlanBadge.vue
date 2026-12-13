@@ -5,6 +5,7 @@ import { stableVisualIndex } from '../utils/visualTone'
 
 const props = withDefaults(
   defineProps<{
+    authenticationKind?: string | null
     planType?: string | null
     planTypeDisplay: string
     count?: number
@@ -52,7 +53,9 @@ const planPalettes = new Map([
   ['academic researchers plus', palettes.cyanStrong],
 ])
 
-const displayText = computed(() => props.planTypeDisplay)
+const displayText = computed(() => props.authenticationKind === 'siwc' && !props.planType?.trim()
+  ? 'Agent'
+  : props.planTypeDisplay)
 
 const sizes = {
   xs: { text: 'text-[10px] font-bold', singleLine: 'h-4.5 px-1.5' },
@@ -69,8 +72,9 @@ const appearanceClasses = computed(() => {
 </script>
 
 <template>
+  <span v-if="!displayText" class="text-cp-text-quaternary">—</span>
   <span
-    v-if="wrap"
+    v-else-if="wrap"
     class="line-clamp-3 max-w-full text-center text-balance wrap-anywhere whitespace-normal"
     :class="[sizes[size].text, size === 'xs' ? 'py-0.5 leading-3.5' : 'py-0.75 leading-4']"
   >

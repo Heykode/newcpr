@@ -47,7 +47,7 @@ const presentation = computed(() =>
 </script>
 
 <template>
-  <BasePopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="top-start">
+  <BasePopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="right" :offset="12">
     <template #trigger="{ open }">
       <component
         :is="presentation.hasDetail ? 'button' : 'span'"
@@ -117,6 +117,11 @@ const presentation = computed(() =>
           </span>
         </div>
 
+        <div v-if="presentation.protectionDetail" class="grid gap-1 rounded-cp bg-cp-fill-quaternary px-3 py-2 wrap-anywhere">
+          <strong>{{ presentation.protectionDetail.title }} · {{ presentation.protectionDetail.time }}</strong>
+          <span>{{ presentation.protectionDetail.description }}</span>
+          <span>{{ presentation.protectionDetail.hint }}</span>
+        </div>
         <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
           <span class="text-cp-xs font-emphasis text-cp-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
           <BaseScrollbar max-height="192px">
@@ -138,7 +143,7 @@ const presentation = computed(() =>
           v-if="presentation.nextRefreshDisplay"
           class="flex items-center justify-between gap-3 rounded-cp bg-cp-fill-quaternary px-3 py-2"
         >
-          <span class="font-heavy text-cp-text-tertiary">{{ t('accounts.status.tryNextTime') }}</span>
+          <span class="font-heavy text-cp-text-tertiary">{{ t('accounts.status.refreshRetry') }}</span>
           <span class="font-mono font-emphasis tabular-nums text-cp-text">
             {{ presentation.nextRefreshDisplay }}
           </span>

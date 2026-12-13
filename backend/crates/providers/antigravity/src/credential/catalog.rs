@@ -237,11 +237,10 @@ impl CatalogService {
             .map(|(id, (_, body))| {
                 Ok(ProviderModelDescriptor {
                     model: UpstreamModelId::new(id).map_err(|_| unsent(Kind::Protocol))?,
-                    payload: RawJsonPayload::new(
-                        gateway_protocol::genai::GENAI_PROTOCOL,
-                        body.into(),
-                    )
-                    .map_err(|_| unsent(Kind::Protocol))?,
+                    content: gateway_core::routing::ProviderModelContent::Native(
+                        RawJsonPayload::new(gateway_protocol::genai::GENAI_PROTOCOL, body.into())
+                            .map_err(|_| unsent(Kind::Protocol))?,
+                    ),
                 })
             })
             .collect()

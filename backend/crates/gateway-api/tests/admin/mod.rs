@@ -1050,6 +1050,34 @@ impl ClientKeyStore for MemoryClientKeyStore {
     ) -> AdminStoreResult<()> {
         Ok(())
     }
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        let items = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|key| {
+                query
+                    .group_id
+                    .as_ref()
+                    .is_none_or(|id| key.groups.iter().any(|group| &group.id == id))
+            })
+            .map(|key| gateway_admin::model::client_keys::ClientKeyOption {
+                id: key.id.clone(),
+                name: key.name.clone(),
+                prefix: key.prefix.clone(),
+                enabled: key.enabled,
+            })
+            .collect();
+        Ok(ClientKeyOptionsPage {
+            items,
+            next_cursor: None,
+        })
+    }
+
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         Ok(ClientKeyPage {
             config_revision: Revision::new(1).expect("revision"),
@@ -2027,3 +2055,5 @@ impl gateway_admin::ports::pricing::PricingSource for OfflinePricing {
         ))
     }
 }
+
+use gateway_admin::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};

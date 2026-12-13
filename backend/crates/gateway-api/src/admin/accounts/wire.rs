@@ -1250,7 +1250,21 @@ impl AccountExportData {
         Self(value)
     }
 
-    pub(super) fn from_result(bundle: AccountExportBundle) -> Self {
+    pub(super) fn from_result(
+        bundle: AccountExportBundle,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> Self {
+        let filename = format!(
+            "cpr-accounts-{}.json",
+            timezone.local(bundle.exported_at).format("%Y-%m-%d")
+        );
+        let local_accounts = bundle.local_accounts.into_iter().map(|item| {
+            serde_json::json!({
+                "id": item.id, "provider": item.provider.as_str(), "index": item.index, "status": item.status,
+                "createdAt": timezone.local(item.created_at).to_rfc3339(),
+                "updatedAt": timezone.local(item.updated_at).to_rfc3339(),
+            })
+        }).collect::<Vec<_>>();
         let relogin = bundle
             .relogin
             .into_iter()
@@ -1267,14 +1281,24 @@ impl AccountExportData {
             .documents
             .into_iter()
             .map(|document| {
-                serde_json::json!({
-                    "provider": document.provider_kind.to_string(),
-                    "document": provider_document_value(document.document),
-                })
+                let provider = document.provider_kind.to_string();
+                let mut data = provider_document_value(document.document);
+                // 仅展开标准账号列表，其他 Provider 文档保持原样
+                if let Some(object) = data.as_object_mut()
+                    && object.len() == 1
+                    && object.get("accounts").is_some_and(Value::is_array)
+                {
+                    object.insert("provider".into(), Value::String(provider));
+                    return data;
+                }
+                serde_json::json!({"provider": provider, "document": data})
             })
             .collect::<Vec<_>>();
         Self::new(serde_json::json!({
+            "version": 1,
             "exportedAt": bundle.exported_at.to_rfc3339(),
+            "fileName": filename,
+            "localAccounts": local_accounts,
             "documents": documents,
             "relogin": relogin,
         }))
@@ -1385,6 +1409,16 @@ mod account_export_data_tests {
         let secret = "JBSWY3DPEHPK3PXP";
         let bundle = AccountExportBundle {
             exported_at: Utc::now(),
+            local_accounts: vec![
+                gateway_admin::model::provider_credentials::AccountExportMetadata {
+                    id: "acct_export".into(),
+                    provider: ProviderKind::new("openai").unwrap(),
+                    index: 0,
+                    status: "active",
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                },
+            ],
             documents: vec![ProviderExport {
                 provider_kind: ProviderKind::new("openai").unwrap(),
                 account_ids: vec![ProviderAccountId::new("acct_export").unwrap()],
@@ -1400,10 +1434,20 @@ mod account_export_data_tests {
                 mfa_secret: secret.to_owned(),
             }],
         };
-        let data = AccountExportData::from_result(bundle);
+        let data = AccountExportData::from_result(bundle, Default::default());
         assert!(!format!("{data:?}").contains(secret));
         let value = serde_json::to_value(data).unwrap();
         assert_eq!(value["documents"][0]["provider"], "openai");
+        assert_eq!(value["version"], 1);
+        assert!(
+            value["fileName"]
+                .as_str()
+                .unwrap()
+                .starts_with("cpr-accounts-")
+        );
+        assert_eq!(value["localAccounts"][0]["id"], "acct_export");
+        assert_eq!(value["localAccounts"][0]["status"], "active");
+        assert!(value["localAccounts"][0].get("credentials").is_none());
         assert_eq!(value["relogin"][0]["accountId"], "acct_export");
         assert_eq!(value["relogin"][0]["mfaSecret"], secret);
     }

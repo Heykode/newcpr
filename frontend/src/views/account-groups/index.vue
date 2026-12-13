@@ -35,6 +35,7 @@ const {
   disabling,
   updatingStatusGroupIds,
   referencedKeyNames,
+  repeatedKeyCursor,
   openCreate,
   openEdit,
   clearForm,
@@ -212,6 +213,9 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
       </p>
       <p v-else-if="pendingDisableGroup?.clientKeyCount" class="mt-2 mb-0 text-cp-warning-text">
         {{ t('groups.page.affectedKeys', { count: pendingDisableGroup.clientKeyCount }) }}
+      </p>
+      <p v-if="repeatedKeyCursor" role="status" class="mt-2 mb-0 wrap-anywhere text-cp-warning-text">
+        {{ t('keys.repeatedCursor') }}
       </p>
     </BaseConfirmModal>
 

@@ -172,6 +172,8 @@ impl CodexProvider {
                         },
                         None,
                         session_affinity.as_ref(),
+                        // Compact needs model eligibility but uses a Codex-only JSON endpoint.
+                        ResponsesEligibility::CodexOnly,
                     )
                     .await
             }

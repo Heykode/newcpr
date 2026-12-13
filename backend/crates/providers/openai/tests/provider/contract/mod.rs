@@ -8391,7 +8391,9 @@ async fn provider_compiles_catalog_presentation_for_codex_models() {
         .expect("native catalog")
         .expect("supported");
     let original: Value = serde_json::from_slice(OFFICIAL_FIXTURE).expect("fixture");
-    let document: Value = serde_json::from_slice(native[0].payload.body()).expect("document");
+    let document: Value =
+        serde_json::from_slice(native[0].content.native().expect("native model").body())
+            .expect("document");
     assert_eq!(document, original["models"][0]);
     assert!(
         server
@@ -9494,6 +9496,229 @@ async fn exhaust_account_quota(store: &Arc<MemoryAccountStore>, account_id: &str
         })
         .await
         .expect("exhaust account quota");
+}
+
+fn required_websocket_operation() -> Operation {
+    let payload = ProtocolPayload::json_object(
+        "openai",
+        json!({"model":"gpt-5.4","input":"hello","store":false,"stream":true})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([
+        ("use_websocket".to_owned(), json!(true)),
+        (
+            "downstream_websocket_connection_id".to_owned(),
+            json!("test-connection"),
+        ),
+    ]));
+    Operation::Generate(GenerateRequest::from_protocol_payload(payload))
+}
+
+#[tokio::test]
+async fn websocket_transport_snapshot_conflicts_retry_before_acquiring_a_lease() {
+    use std::sync::atomic::Ordering;
+    for wait in [false, true] {
+        for (conflicts, after_acquire) in [(3, false), (4, false), (3, true)] {
+            if after_acquire && !wait {
+                continue;
+            }
+            let store = Arc::new(MemoryAccountStore::default());
+            create_account(&store, "acct_subagent_a").await;
+            let server = MockServer::start().await;
+            let leases = Arc::new(TestLeaseCoordinator::default());
+            if after_acquire {
+                let refreshed = store.clone();
+                *leases.capacity.after_acquire.lock().unwrap() = Some(Box::new(move || {
+                    refreshed.credential_conflicts.store(1, Ordering::SeqCst);
+                }));
+            }
+            let provider = provider_with_affinity_and_base_url_and_leases(
+                &store,
+                Arc::default(),
+                server.uri(),
+                leases.clone(),
+            );
+            store
+                .credential_conflicts
+                .store(conflicts, Ordering::SeqCst);
+            let result = provider
+                .execute(
+                    planned_request("openai", required_websocket_operation()),
+                    context("req_ws_snapshot", CancellationToken::new()).with_request_tuning(
+                        gateway_core::routing::RequestTuning {
+                            account_busy_wait_enabled: wait,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await;
+            if conflicts == 3 && !after_acquire {
+                let stream = result.unwrap_or_else(|e| panic!("wait={wait}: {e:?}"));
+                assert_eq!(
+                    stream.metadata().provider_account_id().as_str(),
+                    "acct_subagent_a"
+                );
+                assert_eq!(leases.requests.lock().unwrap().len(), 1);
+            } else {
+                let error = result
+                    .err()
+                    .expect("the fourth snapshot conflict must fail");
+                assert_eq!(
+                    error.kind(),
+                    ProviderErrorKind::ProviderInfrastructureUnavailable
+                );
+                assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+                assert_eq!(
+                    store.credential_loads.load(Ordering::SeqCst),
+                    4 + usize::from(after_acquire)
+                );
+                assert_eq!(
+                    leases.requests.lock().unwrap().len(),
+                    usize::from(after_acquire)
+                );
+                assert!(
+                    leases
+                        .capacity
+                        .signals
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .all(|signal| signal.in_flight == 0)
+                );
+                assert!(server.received_requests().await.unwrap().is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_selection_distinguishes_http_only_accounts_from_exhausted_quota() {
+    for wait in [false, true] {
+        for (siwc, http_exhausted, compatible) in [
+            (false, false, None),
+            (true, false, None),
+            (false, false, Some(false)),
+            (true, false, Some(false)),
+            (false, true, Some(false)),
+            (true, false, Some(true)),
+            (false, false, Some(true)),
+        ] {
+            let store = Arc::new(MemoryAccountStore::default());
+            if siwc {
+                store.seed_siwc("acct_subagent_a").await;
+            } else {
+                create_account(&store, "acct_subagent_a").await;
+                store.set_http_transport("acct_subagent_a");
+            }
+            if http_exhausted {
+                exhaust_account_quota(&store, "acct_subagent_a").await;
+            }
+            if let Some(available) = compatible {
+                create_account(&store, "acct_subagent_b").await;
+                if !available {
+                    exhaust_account_quota(&store, "acct_subagent_b").await;
+                }
+            }
+            let server = MockServer::start().await;
+            let leases = Arc::new(TestLeaseCoordinator::default());
+            let provider = provider_with_affinity_and_base_url_and_leases(
+                &store,
+                Arc::default(),
+                server.uri(),
+                leases.clone(),
+            );
+            let result = provider
+                .execute(
+                    planned_request("openai", required_websocket_operation()),
+                    context("req_http_ws_chain", CancellationToken::new()).with_request_tuning(
+                        gateway_core::routing::RequestTuning {
+                            account_busy_wait_enabled: wait,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await;
+            if compatible == Some(true) {
+                let stream = result.expect("compatible OAuth remains available");
+                assert_eq!(
+                    stream.metadata().provider_account_id().as_str(),
+                    "acct_subagent_b"
+                );
+                continue;
+            }
+            let error = result
+                .err()
+                .expect("connection-local chains require WebSocket");
+            if http_exhausted {
+                assert_eq!(error.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+            } else {
+                assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+                let gateway = gateway_core::error::GatewayError::from_provider(&error);
+                assert_eq!(
+                    gateway.client_error_code(),
+                    Some("websocket_account_unavailable")
+                );
+                assert!(gateway.client_message().contains("HTTP/SSE"));
+                assert_eq!(
+                    gateway.client_message().contains("exhausted their quota"),
+                    compatible == Some(false)
+                );
+            }
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+            assert!(leases.requests.lock().unwrap().is_empty());
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn siwc_stateful_input_is_a_client_error_without_a_lease_or_an_outbound_request() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store.seed_siwc("acct_subagent_a").await;
+    let server = MockServer::start().await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::default(),
+        server.uri(),
+        leases.clone(),
+    );
+    for wait in [false, true] {
+        for key in ["conversation", "previous_response_id", "prompt"] {
+            let payload = ProtocolPayload::json_object(
+                "openai",
+                Map::from_iter([
+                    ("model".into(), json!("gpt-5.4")),
+                    ("input".into(), json!("hello")),
+                    (key.into(), json!("synthetic")),
+                ]),
+            )
+            .unwrap();
+            let error = provider
+                .execute(
+                    planned_request(
+                        "openai",
+                        Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                    ),
+                    context("req_siwc_history", CancellationToken::new()).with_request_tuning(
+                        gateway_core::routing::RequestTuning {
+                            account_busy_wait_enabled: wait,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await
+                .err()
+                .expect("SIWC does not accept stateful inputs");
+            assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest, "{key}");
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        }
+    }
+    assert!(leases.requests.lock().unwrap().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

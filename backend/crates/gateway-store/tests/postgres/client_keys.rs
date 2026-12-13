@@ -1132,3 +1132,72 @@ async fn validity_upgrade_preserves_existing_keys_settings_and_retired_route_fac
     }
     db.close().await;
 }
+
+#[tokio::test]
+async fn client_key_options_filter_bindings_before_paging_with_tied_timestamps() {
+    use gateway_admin::model::client_keys::ClientKeyOptionsQuery;
+    use gateway_core::routing::AccountGroupId;
+
+    let Some(database) = TestDatabase::create("client_key_options").await else {
+        return;
+    };
+    let group = AccountGroupId::new(format!("grp_{}", "a".repeat(32))).unwrap();
+    sqlx::query(
+        "insert into account_groups (id, name, color, created_at, updated_at)
+         values ($1, 'Options', '#123456FF', now(), now())",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into client_api_keys (id, name, key, enabled, created_at, updated_at)
+         select 'key_' || lpad(n::text, 5, '0'), 'Name ' || n, 'sk_' || lpad(n::text, 43, '0'), n != 5, now(), now()
+         from generate_series(1, 10000) n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into client_api_key_groups (client_api_key_id, account_group_id, created_at)
+         select id, $1, now() from client_api_keys where id in ('key_00001','key_00005','key_06230')",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let store = PgAdminClientKeyStore::new(database.pool.clone());
+    let mut query = ClientKeyOptionsQuery {
+        group_id: Some(group),
+        cursor: None,
+        page_size: ClientKeyPageSize::new(200).unwrap(),
+    };
+    let all = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["key_06230", "key_00005", "key_00001"]
+    );
+    assert!(all.next_cursor.is_none());
+    assert!(!all.items[1].enabled);
+    assert_eq!(all.items[1].name, "Name 5");
+    assert_eq!(all.items[1].prefix, "sk_0000000");
+
+    query.page_size = ClientKeyPageSize::new(2).unwrap();
+    let first = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(first.items, all.items[..2]);
+    query.cursor = first.next_cursor;
+    let last = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(last.items, all.items[2..]);
+    assert!(last.next_cursor.is_none());
+
+    query.cursor = None;
+    query.group_id = None;
+    let global = store.list_client_key_options(query).await.unwrap();
+    assert_eq!(global.items[0].id.as_str(), "key_10000");
+    assert!(global.next_cursor.is_some());
+    database.close().await;
+}

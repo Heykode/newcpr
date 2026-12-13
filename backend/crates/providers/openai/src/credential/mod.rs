@@ -15,6 +15,9 @@ mod repository;
 mod scheduling_projection;
 mod security;
 mod selector;
+mod siwc;
+pub(crate) use siwc::SIWC;
+pub use siwc::SiwcCredential;
 pub mod token_client;
 mod types;
 
@@ -68,10 +71,12 @@ pub use selector::{
     AccountWaitFailure, CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector,
     CredentialSelectionError, SelectCodexCredential,
 };
-pub(crate) use selector::{CodexCyberPolicyScope, SelectCodexProviderEndpointCredential};
+pub(crate) use selector::{
+    CodexCyberPolicyScope, ResponsesEligibility, SelectCodexProviderEndpointCredential,
+};
 pub(crate) use types::oauth_identity_key;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    RuntimeCodexCookie, UpsertCodexCookie,
+    ResponsesTransport, RuntimeCodexCookie, UpsertCodexCookie,
 };

@@ -2,12 +2,18 @@
 
 #[cfg(test)]
 mod connection_tests {
+    use super::super::protocol::responses::CodexResponsesRequest;
     use super::*;
     use gateway_core::engine::connection::ConnectionBudget;
+    use serde_json::{Value, json};
     use std::{cell::Cell, time::Instant};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
+    };
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
     };
 
     thread_local! { static NOW: Cell<Instant> = Cell::new(Instant::now()); }
@@ -27,6 +33,167 @@ mod connection_tests {
         )
         .with_default_http_client()
         .with_connection_budget(budget)
+    }
+
+    async fn siwc_client(posts: u64) -> (MockServer, CodexBackendClient) {
+        let server = MockServer::start().await;
+        let mut client = test_client(server.uri(), ConnectionBudget::with_clock(now)).with_siwc();
+        assert_eq!(client.base_url, "https://api.openai.com/v1");
+        client.base_url = format!("{}/v1", server.uri());
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .insert_header("set-cookie", "oai-did=synthetic; Secure")
+                    .insert_header("x-codex-turn-state", "synthetic")
+                    .set_body_string("data: [DONE]\n\n"),
+            )
+            .expect(posts)
+            .mount(&server)
+            .await;
+        (server, client)
+    }
+
+    #[tokio::test]
+    async fn siwc_drops_account_and_turn_fields_without_touching_tool_output() {
+        let (server, client) = siwc_client(1).await;
+        let input =
+            json!([{"type":"function_call_output","call_id":"call","output":"account_id=fixture"}]);
+        let body = json!({
+            "input":input,"model":"fixture","account_id":"old","cookie":"synthetic",
+            "access_token":"synthetic","authorization":"synthetic","installationId":"old",
+            "turnMetadata":{"account_id":"old"},"turn_state":"old","responseId":"old",
+            "x-codex-turn-state":"old","client_metadata":{"installation_id":"old"}
+        });
+        let request = CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
+        let context = CodexRequestContext::auxiliary("Bearer synthetic", None, "req_fixture", None);
+        client
+            .create_response_stream_http_sse(&request, context)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].body_json::<Value>().unwrap(),
+            json!({"model":"fixture","input":input,"store":false,"stream":true})
+        );
+    }
+
+    #[tokio::test]
+    async fn siwc_http_normalizes_inputs_and_preserves_tool_history() {
+        let (server, client) = siwc_client(2).await;
+        let context = CodexRequestContext::auxiliary("Bearer synthetic", None, "req_fixture", None);
+        let mut body = json!({"input":"Hello","store":true,"temperature":0.2,"max_output_tokens":200,"metadata":{"a":"b"}});
+        let encode =
+            |body: &Value| CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
+        client
+            .create_response_stream_http_sse(&encode(&body), context)
+            .await
+            .unwrap();
+        body["input"] = json!([{"type":"message","role":"system","content":"Guide"},{"type":"function_call_output","call_id":"call","output":"ok"},{"type":"message","role":"assistant","content":"Answer"}]);
+        client
+            .create_response_stream_http_sse(&encode(&body), context)
+            .await
+            .unwrap();
+        body["previous_response_id"] = json!("resp_id");
+        assert!(matches!(
+            client
+                .create_response_stream_http_sse(&encode(&body), context)
+                .await,
+            Err(CodexClientError::Privacy(_))
+        ));
+        body["previous_response_id"] = Value::Null;
+        body["background"] = json!(true);
+        assert!(matches!(
+            client
+                .create_response_stream_http_sse(&encode(&body), context)
+                .await,
+            Err(CodexClientError::Privacy(_))
+        ));
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].body_json::<Value>().unwrap(),
+            json!({"input":[{"role":"user","content":"Hello"}],"store":false,"stream":true})
+        );
+        body["input"][0] = json!({"role":"developer","content":"Guide"});
+        assert_eq!(
+            requests[1].body_json::<Value>().unwrap(),
+            json!({"input":body["input"],"store":false,"stream":true})
+        );
+    }
+
+    #[tokio::test]
+    async fn siwc_http_and_catalog_use_only_authorization_and_protocol_headers() {
+        let (server, client) = siwc_client(1).await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"data":[{"id":"fixture","extra":"discard"}]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut context = CodexRequestContext::auxiliary(
+            "Bearer synthetic",
+            Some("fixture"),
+            "req_fixture",
+            Some("installation"),
+        );
+        context.cookie_header = Some("oai-did=synthetic");
+        context.session_id = Some("session");
+        let snapshot = client
+            .fetch_models_with_context(context, Some("0.1.0"))
+            .await
+            .unwrap();
+        let (models, archive, _) = snapshot.into_parts();
+        assert_eq!(archive[0], 1);
+        assert!(!String::from_utf8_lossy(&archive).contains("discard"));
+        let restored = super::super::catalog::CodexModelCatalogSnapshot::restore(&archive).unwrap();
+        assert_eq!(restored.models(), models.as_slice());
+        let request = CodexResponsesRequest::from_body(
+            json!({
+                "model":"fixture","input":"hello".repeat(2000), "client_metadata":{"v":"fixture"},
+                "metadata":{"a":1}, "store":true,"temperature":1,
+                "account_id":"old","turn_state":"old","installation_id":"old","cookie":"synthetic"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let response = client
+            .create_response_stream_http_sse(&request, context)
+            .await
+            .unwrap();
+        assert!(response.set_cookie_headers.is_empty() && response.turn_state.is_none());
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert_eq!(request.headers["authorization"], "Bearer synthetic");
+            assert!(request.url.query().is_none());
+            for name in request.headers.keys() {
+                assert!(
+                    matches!(
+                        name.as_str(),
+                        "accept"
+                            | "accept-encoding"
+                            | "authorization"
+                            | "host"
+                            | "content-type"
+                            | "content-length"
+                            | "connection"
+                    ),
+                    "unexpected SIWC header: {name}"
+                );
+            }
+        }
+        let body = requests[1].body_json::<serde_json::Value>().unwrap();
+        assert_eq!(
+            body,
+            json!({"model":"fixture","input":[{"role":"user","content":"hello".repeat(2000)}],"store":false,"stream":true})
+        );
     }
 
     #[tokio::test]
@@ -958,6 +1125,7 @@ pub(super) struct RecoveryAttemptRoute {
 /// Codex HTTP/SSE 上游客户端。
 #[derive(Clone)]
 pub struct CodexBackendClient {
+    pub(super) siwc: bool,
     pub(super) privacy: Option<(
         Arc<dyn gateway_core::settings::privacy::CompiledPrivacyPolicy>,
         gateway_core::lifecycle::CancellationToken,
@@ -989,6 +1157,13 @@ pub struct CodexBackendClient {
 }
 
 impl CodexBackendClient {
+    pub(crate) fn with_siwc(mut self) -> Self {
+        self.siwc = true;
+        self.base_url = crate::SIWC_RESOURCE.to_owned();
+        self.routing_affinity = None;
+        self.fedramp_routing = false;
+        self
+    }
     pub(crate) fn with_fedramp_routing(mut self, enabled: bool) -> Self {
         self.fedramp_routing = enabled;
         self

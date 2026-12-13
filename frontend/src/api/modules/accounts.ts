@@ -625,6 +625,8 @@ interface CreateAccountImportTaskParam {
 }
 
 interface AccountOAuthStartParam {
+  authenticationKind?: 'oauth' | 'siwc'
+  agentName?: string
   credentialProxyId?: string | null
   outboundProxyId?: string
   provider: string
@@ -654,7 +656,7 @@ export function getAccounts(data: AccountListParams, options: RequestOptions = {
 }
 
 export function exportAccounts(data: AccountExportParam, options: RequestOptions = {}) {
-  return request<unknown>({
+  return request<{ fileName?: string }>({
     url: '/api/admin/accounts/export',
     method: 'GET',
     params: data,

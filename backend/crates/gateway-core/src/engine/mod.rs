@@ -10,6 +10,8 @@ pub mod coordinator;
 pub mod execution;
 mod key_wait;
 mod observation;
+mod retry;
+use crate::error;
 pub mod probe;
 pub mod provider;
 mod recent_request_persistence;

@@ -6,6 +6,126 @@ use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown
 use gateway_core::routing::UpstreamModelId;
 
 impl CodexCredentialSelector {
+    /// Only a healthy, in-scope HTTP account can explain a WebSocket rejection.
+    pub(super) async fn retain_transport_eligible(
+        &self,
+        accounts: &mut Vec<ProviderAccount>,
+        request: &CredentialSelectionInput<'_>,
+        mut wait_retries: Option<&mut u32>,
+    ) -> Result<bool, CredentialSelectionError> {
+        use super::super::ResponsesTransport;
+        let attempt = request.attempt;
+        let pinned = attempt
+            .required_account()
+            .or_else(|| match attempt.continuation_attempt() {
+                ContinuationAttempt::Native => attempt
+                    .continuation()
+                    .and_then(gateway_core::engine::continuation::ContinuationBinding::pinned)
+                    .map(|pin| pin.account()),
+                ContinuationAttempt::ReplayOwner => attempt
+                    .account_state_owner()
+                    .filter(|owner| owner.provider() == &self.provider_kind)
+                    .map(|owner| owner.account()),
+                _ => None,
+            });
+        if request.eligibility == ResponsesEligibility::Stateful {
+            let mut rejected = false;
+            accounts.retain(|account| {
+                let siwc = account.authentication_kind() == super::super::SIWC;
+                rejected |= siwc && pinned.is_none_or(|id| id == account.id());
+                !siwc
+            });
+            if rejected && (accounts.is_empty() || pinned.is_some()) {
+                return Err(CredentialSelectionError::FullInputRequired);
+            }
+            return Ok(false);
+        }
+        if request.eligibility != ResponsesEligibility::WebSocket {
+            return Ok(false);
+        }
+        let mut rejected = false;
+        let mut compatible = Vec::with_capacity(accounts.len());
+        'candidate: for mut account in accounts.drain(..) {
+            if pinned.is_some_and(|id| id != account.id()) {
+                continue;
+            }
+            let transport = loop {
+                // Queue rescans can reuse the transport setting, never the credential itself.
+                let cached = request
+                    .transport_by_revision
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(account.id())
+                    .copied()
+                    .filter(|(revision, _)| *revision == account.revision());
+                if let Some((_, transport)) = cached {
+                    break transport;
+                }
+                let runtime = match self.repository.reload_selected_credential(&account).await {
+                    Ok((current, runtime)) => {
+                        account = current;
+                        runtime
+                    }
+                    Err(CredentialRepositoryError::RevisionConflict(_)) => {
+                        // Direct selection retries the entire snapshot. A waiter must keep
+                        // its original deadline, queue position and post-lease retry budget.
+                        let Some(retries) = wait_retries.as_deref_mut() else {
+                            return Err(CredentialSelectionError::AccountSnapshotChanged);
+                        };
+                        super::capacity_wait::retry_account_snapshot(
+                            request.attempt,
+                            &account,
+                            retries,
+                        )?;
+                        let Some(current) = self
+                            .repository
+                            .store()
+                            .get_account(account.id())
+                            .await
+                            .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
+                            .filter(|current| self.account_in_scope(current, request))
+                        else {
+                            continue 'candidate;
+                        };
+                        let mut qualified = vec![current];
+                        self.retain_model_eligible(&mut qualified, request).await;
+                        let Some(current) = qualified.pop() else {
+                            continue 'candidate;
+                        };
+                        account = current;
+                        continue;
+                    }
+                    Err(CredentialRepositoryError::InvalidCredentialData(_))
+                        if pinned.is_none() =>
+                    {
+                        continue 'candidate;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                request
+                    .transport_by_revision
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(
+                        account.id().clone(),
+                        (account.revision(), runtime.transport),
+                    );
+                break runtime.transport;
+            };
+            if transport == ResponsesTransport::Http {
+                rejected |= (attempt.is_diagnostic_required_account()
+                    || account.status_projection(SystemTime::now(), None).status
+                        == AccountStatus::Normal)
+                    && !attempt.excluded_accounts().contains(account.id())
+                    && !attempt.excludes_proxy(account.outbound_proxy());
+            } else {
+                compatible.push(account);
+            }
+        }
+        *accounts = compatible;
+        Ok(rejected)
+    }
+
     pub(super) async fn scheduling_cooldowns(
         &self,
         accounts: &[ProviderAccount],

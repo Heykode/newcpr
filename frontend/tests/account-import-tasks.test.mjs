@@ -162,7 +162,7 @@ function mountOnboarding(t, api = {}, globals = {}) {
     state.createForm.value.provider = provider
     state.createForm.value.mode = mode
     state.createForm.value.step = 'import'
-    if (mode !== 'oauth')
+    if (mode !== 'oauth' && mode !== 'siwc')
       state.createForm.value.importTexts[mode] = value
   }
   return { state, input, submissions, created, oauthStarts, oauthCompletions, enrollments, qualityApplications, notifications, reloads: () => reloads }
@@ -728,6 +728,29 @@ test('JSON documents retain metadata and provider filtering while splitting Open
     assert.deepEqual(h.submissions[0].items.map(entry => entry.provider), provider === 'batch' ? ['openai', 'openai', 'xai'] : documents.map(() => provider))
     assert.ok(h.submissions[0].items.every(entry => entry.outboundProxyId === undefined))
     assert.ok(h.submissions[0].items.every(entry => entry.settings.customName === 'JSON batch'))
+  }
+})
+
+test('versioned CPR files preserve registration and reject invalid envelopes before submitting', async (t) => {
+  const entry = { authenticationKind: 'siwc', credentials: { clientId: 'fixture', schemaVersion: 2 } }
+  const document = { provider: 'openai', accounts: [entry] }
+  for (const data of [
+    { version: 2, documents: [document] },
+    { version: 1, documents: [{ ...document, document: {} }] },
+    { version: 1, documents: [{ ...document, accounts: [entry, { ...entry, credentials: { schemaVersion: 3 } }] }] },
+    { version: 1, documents: [{ ...document, accounts: [] }] },
+  ]) {
+    const h = mountOnboarding(t)
+    h.input('batch', 'json', JSON.stringify(data))
+    await h.state.handleCreate()
+    assert.equal(h.submissions.length, 0)
+    assert.equal(h.notifications.errors.length, 1)
+  }
+  for (const provider of ['batch', 'openai']) {
+    const h = mountOnboarding(t)
+    h.input(provider, 'json', JSON.stringify({ version: 1, documents: [document] }))
+    await h.state.handleCreate()
+    assert.deepEqual(h.submissions[0].items[0].data, { accounts: [entry] })
   }
 })
 
@@ -1559,6 +1582,60 @@ test('imported accounts show their own email, retain duplicates, and safely fall
     assert.ok(html.includes(id), id)
   assert.match(html, /&lt;script&gt;@example\.com/)
   assert.doesNotMatch(html, /acct_first|acct_second|acct_escaped|unrelated@example|<script>/)
+})
+
+test('SIWC and Codex OAuth report the actual authorization method after creation', async (t) => {
+  for (const [mode, label] of [['oauth', 'OAuth'], ['siwc', 'SIWC']]) {
+    const h = mountOnboarding(t)
+    h.input('openai', mode)
+    if (mode === 'siwc')
+      h.state.createForm.value.agentName = 'Studio'
+    await h.state.handleAuthorizeOAuth()
+    h.state.createForm.value.oauthCallback = 'synthetic'
+    await h.state.handleCreate()
+    assert.equal(h.oauthCompletions.length, 1)
+    assert.equal(h.notifications.successes.at(-1), `Codex ${label} 账号已添加`)
+  }
+})
+
+test('SIWC separates the registration name, invalidates old flows and preserves the issued client on reauthorization', async (t) => {
+  const h = mountOnboarding(t)
+  h.input('openai', 'siwc')
+  for (const name of ['', '  ', 'a\nb', '名'.repeat(171)]) {
+    h.state.createForm.value.agentName = name
+    await h.state.handleAuthorizeOAuth()
+    assert.equal(h.notifications.errors.at(-1), '请填写有效的智能体名称（最多 512 字节）')
+  }
+  assert.equal(h.oauthStarts.length, 0)
+  h.state.createForm.value.agentName = '  Studio 名  '
+  h.state.createForm.value.customName = 'Local'
+  await h.state.handleAuthorizeOAuth()
+  assert.equal(h.oauthStarts[0].authenticationKind, 'siwc')
+  assert.equal(h.oauthStarts[0].agentName, 'Studio 名')
+  assert.equal(h.oauthStarts[0].name, '')
+  assert.ok(h.state.createForm.value.oauthAuthUrl)
+  h.state.createForm.value.oauthCallback = 'synthetic'
+  h.state.createForm.value.agentName = 'Other'
+  assert.equal(h.state.createForm.value.oauthCallback, '')
+  assert.equal(h.state.createForm.value.oauthAuthUrl, '')
+  await h.state.handleCreate()
+  assert.equal(h.oauthCompletions.length, 0)
+  await h.state.handleAuthorizeOAuth()
+  h.state.createForm.value.mode = 'oauth'
+  assert.equal(h.state.createForm.value.oauthFlowId, '')
+  await h.state.handleAuthorizeOAuth()
+  assert.equal(h.oauthStarts[2].agentName, undefined)
+  assert.equal(h.oauthStarts[2].authenticationKind, undefined)
+  h.state.showCreateModal.value = false
+  h.state.openReauthorizeAccount({ id: 'acct_test', provider: 'openai', name: 'Local', authenticationKind: 'siwc', capabilities: { reauthorize: true } })
+  await flush()
+  assert.equal(h.state.createForm.value.mode, 'siwc')
+  assert.equal(h.oauthStarts[3].accountId, 'acct_test')
+  assert.equal(h.oauthStarts[3].agentName, undefined)
+  h.state.createForm.value.oauthCallback = 'synthetic'
+  await h.state.handleCreate()
+  assert.equal(h.oauthCompletions.length, 1)
+  assert.equal(h.oauthCompletions[0].settings, undefined)
 })
 
 test('Google and Codex OAuth freeze template settings and purchase inputs when generating the link', async (t) => {

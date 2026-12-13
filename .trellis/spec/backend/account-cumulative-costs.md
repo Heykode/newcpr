@@ -5,8 +5,12 @@
 - 原 `cumulativeCosts` 仍按本地账号 ID，不改变原费用、调度、指纹或出口行为。
 - 新 `purchaseCost` 独立按 provider / upstream user / workspace 关联。Antigravity
   使用经过验证的 Google subject，不要求该平台不存在的工作区；仅成本账本以空 workspace
-  作为规范键，账号凭据身份保持原样。Codex 仍要求 user 和 workspace 均非空。删除账号、重导、
+  作为规范键，账号凭据身份保持原样。OpenAI OAuth 仍要求 user 和 workspace 均非空。删除账号、重导、
   重登及日志保留不删除此账本。身份未知不得用邮箱猜测。
+- 0120 仅为 `openai` 的 `siwc` 主体绑定空 workspace 成本键。导入可能只更新认证方式，
+  所以绑定触发器也须监听 `authentication_kind`。缺少主体不建绑定，普通 OAuth 缺工作区
+  仍整批回滚；旧 SIWC 只绑定后续消费，已有未归属 USD 时标记历史不完整。覆盖授权回执回滚、
+  同主体混合导入与重导、0119 升级、认证方式切换、删号后再次绑定和跨平台隔离。
 - 复用累计 entry 的 request_id 去重和交付条件，在同事务写每身份每日 USD 消费。
   每个新 attempt 记录所选账号时快照身份，在途终态不被后来工作区更改重新归属；
   同一 local ID 发起新 attempt 时也要更新快照。

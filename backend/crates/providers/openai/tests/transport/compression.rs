@@ -120,6 +120,7 @@ async fn http_compression_at_every_size_preserves_identity_and_bytes_across_prof
                 sent.len(),
             );
             let decoded = if compressed {
+                assert_eq!(zstd::decompressed_size(sent), None);
                 zstd::stream::decode_all(sent).expect("valid ZSTD frame")
             } else {
                 sent.to_vec()

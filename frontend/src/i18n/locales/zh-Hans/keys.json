@@ -1,5 +1,6 @@
 {
   "keys": {
+    "repeatedCursor": "服务返回了重复的分页位置",
     "configuration": {
       "description": "保存或合并下方配置后重启 Codex",
       "platform": "平台",

@@ -1796,6 +1796,82 @@ mod response {
     }
 
     #[tokio::test]
+    async fn quota_actions_match_list_and_detail_capabilities_for_each_authentication() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        for (auth, readable, refresh, forecast) in [
+            ("siwc", false, false, false),
+            ("oauth", true, false, false),
+            ("oauth", true, true, false),
+            ("oauth", true, true, true),
+        ] {
+            let mut account = account_fixture();
+            account.account.authentication_kind = auth.into();
+            account.capabilities.quota = readable;
+            account.capabilities.quota_refresh = refresh;
+            account.capabilities.quota_forecast = forecast;
+            account.capabilities.credential_refresh = true;
+            account.capabilities.reauthorize = true;
+            account.capabilities.quota_settings_supported = readable;
+            if !readable {
+                account.quota = Default::default();
+            }
+            *fixture.account.lock().unwrap() = Some(account);
+            let list = account_response(&fixture, Method::GET, "/api/admin/accounts", true).await;
+            let caps = &list["capabilities"];
+            assert_eq!(caps["quota"], readable);
+            assert_eq!(caps["quotaRefresh"], refresh);
+            assert_eq!(caps["quotaForecast"], forecast);
+            assert_eq!(caps["credentialRefresh"], true);
+            assert_eq!(caps["reauthorize"], true);
+            assert_eq!(caps["automaticReset"], auth == "oauth");
+            for path in [
+                "/api/admin/accounts/detail?accountId=acct_cost",
+                "/api/admin/accounts/quota?accountId=acct_cost",
+            ] {
+                let detail = account_response(&fixture, Method::GET, path, false).await;
+                assert_eq!(&detail["capabilities"], caps);
+                if !readable {
+                    assert!(detail["quota"]["refreshedAt"].is_null());
+                    assert_eq!(detail["usage"]["windowKind"], "general");
+                }
+            }
+            for (method, path, allowed) in [
+                (Method::POST, "/api/admin/accounts/quota/refresh", refresh),
+                (
+                    Method::GET,
+                    "/api/admin/accounts/quota-forecast?accountId=acct_cost",
+                    forecast,
+                ),
+            ] {
+                let response = request_account(&fixture, method, path).await;
+                assert_eq!(
+                    response.status(),
+                    if allowed {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    },
+                    "{auth} {path}"
+                );
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                if !allowed {
+                    assert!(value["data"].is_null());
+                    assert!(value["message"].is_string());
+                } else if path.contains("quota-forecast") {
+                    assert_eq!(value["data"]["accountId"], "acct_cost");
+                    for (index, period) in ["weekly", "monthly"].iter().enumerate() {
+                        assert_eq!(value["data"]["forecasts"][index]["period"], *period);
+                    }
+                } else {
+                    assert_eq!(&value["data"]["account"]["capabilities"], caps);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn read_only_quota_allows_read_but_rejects_refresh_and_forecast() {
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
@@ -2055,7 +2131,7 @@ mod response {
                 models: vec![],
             }),
             quota: ProviderQuota {
-                daily_used_percent: None,
+                weekly_used_percent: None,
                 paused_windows: Default::default(),
                 credits: None,
                 plan_type_display: None,
@@ -2254,6 +2330,39 @@ mod actions {
                 .field(),
             "creditId"
         );
+    }
+
+    #[test]
+    fn siwc_registration_is_selected_only_at_start_for_openai() {
+        let valid = json!({"provider":"openai","name":"local","authenticationKind":"siwc","agentName":"Studio"});
+        let request: StartAccountAuthorizationRequest =
+            serde_json::from_value(valid.clone()).unwrap();
+        request.validate().unwrap();
+        assert_eq!(request.agent_name.as_deref(), Some("Studio"));
+        assert_eq!(request.name, "local");
+        for (key, value) in [
+            ("agentName", json!("  ")),
+            ("agentName", json!("bad\nname")),
+            ("agentName", json!("x".repeat(513))),
+            ("agentName", json!(null)),
+            ("accountId", json!("acct_existing")),
+            ("authenticationKind", json!("oauth")),
+            ("authenticationKind", json!("other")),
+            ("provider", json!("xai")),
+            ("provider", json!("antigravity")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = value;
+            assert!(
+                serde_json::from_value::<StartAccountAuthorizationRequest>(invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+        assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(json!({
+            "provider":"openai","flowId":"flow","callbackUrl":"http://localhost/","authenticationKind":"siwc"
+        })).is_err());
     }
 
     #[test]

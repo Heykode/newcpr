@@ -827,6 +827,7 @@ impl ProviderAdmin for FakeProviderAdmin {
 }
 
 pub(super) struct FakeAccountStore {
+    lifetime_queries: Mutex<Vec<AccountUsageWindowQuery>>,
     list_queries: Mutex<Vec<AccountListQuery>>,
     pub(super) deletion_library:
         Mutex<Option<Arc<dyn gateway_admin::ports::relogin::ReloginStore>>>,
@@ -885,6 +886,7 @@ impl FakeAccountStore {
             audit_requests: Mutex::new(Vec::new()),
             import_settings: Mutex::new(Vec::new()),
             quota_window_usage: Mutex::new(Vec::new()),
+            lifetime_queries: Mutex::new(Vec::new()),
             quota_window_queries: Mutex::new(Vec::new()),
             rolling_usage: Mutex::default(),
             usage_queries: Mutex::default(),
@@ -1131,6 +1133,12 @@ impl AccountStore for FakeAccountStore {
         &self,
         windows: &[AccountUsageWindowQuery],
     ) -> AdminStoreResult<Vec<AccountUsageWindowResult>> {
+        self.lifetime_queries.lock().unwrap().extend(
+            windows
+                .iter()
+                .filter(|w| w.key == "account-lifetime")
+                .cloned(),
+        );
         *self
             .quota_window_queries
             .lock()
@@ -2708,7 +2716,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     let events = events();
     let openai = FakeProviderAdmin::new("openai", events.clone());
     openai.set_quota(ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -3011,7 +3019,7 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
 async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -3128,7 +3136,7 @@ async fn retired_state_metadata_is_absent_from_account_list_and_detail_in_every_
 async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4132,7 +4140,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::hours(1);
     provider.set_quota(ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4295,7 +4303,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::days(7);
     let mut quota = ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4610,7 +4618,7 @@ pub(super) fn document() -> ProviderDocument {
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        daily_used_percent: None,
+        weekly_used_percent: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -5195,4 +5203,62 @@ async fn quota_read_refresh_and_forecast_are_independent() {
     service.accounts().quota(&id, false).await.unwrap();
     provider.capabilities.lock().unwrap().quota_forecast = true;
     service.accounts().quota_forecast(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn siwc_list_and_detail_accumulate_usage_since_creation() {
+    use gateway_admin::model::provider_credentials::AccountUsagePeriod;
+    {
+        let provider = FakeProviderAdmin::new("openai", events());
+        let mut account = account_record("openai");
+        account.authentication_kind = "siwc".to_owned();
+        account.created_at = Utc::now() - TimeDelta::days(60);
+        let added_at = account.created_at;
+        let store = FakeAccountStore::with_account(account, events());
+        *store.rolling_usage.lock().unwrap() = vec![quota_local_usage("acct_test", 17)];
+        store.set_quota_window_usage(vec![AccountUsageWindowResult {
+            account_id: "acct_test".to_owned(),
+            key: "account-lifetime".to_owned(),
+            usage: quota_local_usage("acct_test", 4_330_000),
+        }]);
+        let services = accounts_service(provider, store.clone()).await;
+        let page = services
+            .accounts()
+            .list(AccountListQuery {
+                page: 1,
+                page_size: gateway_admin::model::PageSize::new(20).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: None,
+                plan_type: None,
+                sort: None,
+            })
+            .await
+            .unwrap();
+        assert!(page.items[0].quota.windows.is_empty());
+        assert_eq!(
+            page.items[0].usage_period,
+            Some(AccountUsagePeriod::General)
+        );
+        assert_eq!(
+            page.items[0].usage.as_ref().unwrap().total_tokens,
+            Some(4_330_000)
+        );
+        let queries = store.lifetime_queries.lock().unwrap().clone();
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].range.start, added_at);
+        assert!(queries[0].range.end > added_at + TimeDelta::days(59));
+        let detail = services
+            .accounts()
+            .quota(&ProviderAccountId::new("acct_test").unwrap(), false)
+            .await
+            .unwrap();
+        assert_eq!(detail.usage, page.items[0].usage);
+        assert_eq!(detail.usage_period, Some(AccountUsagePeriod::General));
+        assert!(detail.quota.windows.is_empty());
+        let queries = store.lifetime_queries.lock().unwrap();
+        assert_eq!(queries.len(), 2);
+        assert_eq!(queries[1].range.start, added_at);
+    }
 }

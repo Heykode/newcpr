@@ -26,7 +26,8 @@ interface AccountStatusStyle {
 }
 
 export interface AccountStatusPresentation {
-  mode: AccountStatusDisplayMode
+  protectionDetail: { title: string, description: string, time: string | null, hint: string } | null
+  mode: AccountStatus
   statusStyle: AccountStatusStyle
   label: string
   title: string
@@ -154,59 +155,46 @@ export function resolveAccountStatusPresentation(
       untilDisplay: limit.untilDisplay,
     }
   })
-  if (input.errorProtection && input.status !== 'error') {
-    const state = input.errorProtection
-    const pending = state.requiresProbe && Date.parse(state.until) <= input.now
-    const description = state.rules.map(rule => rule.name).join('、')
-    const label = input.status === 'disabled' ? '已暂停 · 错误保护' : pending ? '等待恢复探测' : '错误保护'
-    return {
-      mode: input.status,
-      statusStyle: statusStyles.warning,
-      label,
-      title: label,
-      description: description || '匹配错误规则，暂时停止调度',
-      recoveryHint: state.requiresProbe ? '冷却到期后探测成功才解除保护；其他暂停与额度状态独立保留。' : '冷却到期解除保护；其他暂停与额度状态独立保留。',
-      icon: Timer,
-      hasDetail: true,
-      errorText: null,
-      nextRefreshDisplay: null,
-      rateLimitRecovery: pending ? '等待探测' : remainingTime(state.until, input.now),
-      triggerLabel: label,
-      modelRateLimits,
-    }
-  }
+  const protection = input.errorProtection
+  const protectionDetail = protection
+    ? {
+        title: protection.requiresProbe && Date.parse(protection.until) <= input.now ? '等待恢复探测' : '错误保护',
+        description: protection.rules.map(rule => rule.name).join('、') || '匹配错误规则，暂时停止调度',
+        time: protection.requiresProbe && Date.parse(protection.until) <= input.now ? '等待探测' : remainingTime(protection.until, input.now),
+        hint: protection.requiresProbe ? '冷却到期后探测成功才解除保护；其他暂停与额度状态独立保留。' : '冷却到期解除保护；其他暂停与额度状态独立保留。',
+      }
+    : null
   const nextRefreshTimestamp = input.nextRefreshAt === null
     ? null
     : parseTimestamp(input.nextRefreshAt)
   const isBackoff = input.status !== 'disabled'
-    && (!input.errorReason || input.errorReason === 'access_token_expired')
     && nextRefreshTimestamp !== null
     && nextRefreshTimestamp > input.now
-  const mode: AccountStatusDisplayMode = isBackoff && input.status !== 'quota_paused' ? 'refresh_backoff' : input.status
+  const mode = input.status
   const definition = mode === 'rate_limited' && modelRateLimits.length && !input.rateLimitedUntil
     ? { ...displayDefinitions.rate_limited, description: '' }
-    : displayDefinitions[mode]
+    : mode === 'normal' && isBackoff ? displayDefinitions.refresh_backoff : displayDefinitions[mode]
   const paused = mode === 'quota_paused' ? input.quota?.pausedWindows.map(key => input.quota?.windows.find(window => window.key === key)).filter(window => window !== undefined) ?? [] : []
   const description = paused.length ? `已达到 ${paused.map(window => quotaWindowLabel(window)).join(' / ')} 使用上限。` : definition.description
   const nextRefreshDisplay = isBackoff ? formatDateTime(nextRefreshTimestamp) : null
   const reasonLabel = input.errorReason ? errorReasonLabels[input.errorReason] : null
-  const title = definition.title ?? reasonLabel ?? definition.label
+  const label = statusLabels[mode]
+  const title = mode === 'error' ? reasonLabel ?? label : definition.title ?? label
   const rateLimitRecovery = input.status === 'rate_limited'
     ? remainingTime(input.rateLimitedUntil, input.now)
     : null
-  const recoveryHint = mode !== 'refresh_backoff'
-    && mode !== 'rate_limited'
-    && input.errorReason
-    ? errorRecoveryHints[input.errorReason]
+  const recoveryHint = mode === 'error' && input.errorReason
+    ? isBackoff && input.errorReason === 'access_token_expired' ? displayDefinitions.refresh_backoff.recoveryHint : errorRecoveryHints[input.errorReason]
     : definition.recoveryHint
-  const hasDetail = modelRateLimits.length > 0 || mode === 'quota_paused' || input.status === 'error' || rateLimitRecovery !== null || isBackoff
+  const hasDetail = !!protectionDetail || mode === 'rate_limited' || modelRateLimits.length > 0 || mode === 'quota_paused' || input.status === 'error' || rateLimitRecovery !== null || isBackoff
   const retry = nextRefreshDisplay ? ` 下次尝试：${nextRefreshDisplay}。` : ''
-  const triggerLabel = `${title}。${description || modelRateLimits.map(limit => limit.model).join(' / ')}${retry} 点击或聚焦查看详情。`
+  const triggerLabel = `${title === label ? label : `${label} · ${title}`}。${protectionDetail?.title ?? ''}${description || modelRateLimits.map(limit => limit.model).join(' / ')}${retry} 点击或聚焦查看详情。`
 
   return {
     mode,
-    statusStyle: statusStyles[definition.tone],
-    label: definition.label,
+    protectionDetail,
+    statusStyle: statusStyles[statusTones[mode]],
+    label,
     title,
     description,
     recoveryHint,

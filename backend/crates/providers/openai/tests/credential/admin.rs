@@ -105,6 +105,49 @@ async fn import_default_proxy_preserves_explicit_account_exits() {
 }
 
 #[tokio::test]
+async fn legacy_siwc_tokens_never_fall_back_to_oauth() {
+    let service = CodexCredentialAdminService::new(
+        Arc::new(UnusedRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+    );
+    let result = service
+        .prepare_import_document(serde_json::json!({"accounts": [{
+            "authentication_kind": "siwc",
+            "credentials": {
+                "access_token": "sample-access", "refresh_token": "sample-refresh",
+                "client_id": "sample-client", "subject": "sample-subject"
+            }
+        }]}))
+        .await;
+    assert!(matches!(
+        result,
+        Err(provider_openai::credential::CodexCredentialAdminError::InvalidCredential)
+    ));
+}
+
+#[tokio::test]
+async fn invalid_siwc_in_a_mixed_document_fails_before_any_token_refresh() {
+    let service = CodexCredentialAdminService::new(
+        Arc::new(UnusedRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+    );
+    let result = service.prepare_import_document(serde_json::json!({"accounts":[
+        {"refreshToken":"must-not-refresh"},
+        {"authenticationKind":"siwc", "userId":"fixture", "credentials":{
+            "schemaVersion":2, "subject":"fixture","installationId":uuid::Uuid::new_v4().to_string(),
+            "clientId":"dynamic_agent_client","accessToken":"sample","refreshToken":"sample",
+            "accessTokenExpiresAt":chrono::Utc::now(),"scopes":["chatgpt.tokens.use.direct"]
+        }}
+    ]})).await;
+    assert!(matches!(
+        result,
+        Err(provider_openai::credential::CodexCredentialAdminError::InvalidCredential)
+    ));
+}
+
+#[tokio::test]
 async fn sub2api_invalid_proxy_bindings_are_rejected_before_any_token_refresh() {
     let service = CodexCredentialAdminService::new(
         Arc::new(UnusedRefresher),

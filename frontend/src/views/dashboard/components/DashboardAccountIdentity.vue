@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { dashboardSnapshotView } from '../composables/useDashboard'
 import { Key, LinkAlt } from '@boxicons/vue'
+import { Bot } from '@lucide/vue'
 import { computed } from 'vue'
 
 import { accountPlatform } from '@/providers/catalog'
@@ -22,6 +23,8 @@ const normalizedAuthenticationKind = computed(() =>
 const platform = computed(() => accountPlatform(props.account))
 
 const authenticationLabel = computed(() => {
+  if (normalizedAuthenticationKind.value === 'siwc')
+    return 'SIWC'
   if (normalizedAuthenticationKind.value === 'oauth')
     return 'OAuth'
   if (normalizedAuthenticationKind.value === 'api_key')
@@ -50,6 +53,7 @@ const avatarToneClass = computed(() =>
         class="absolute -right-1 -bottom-1 inline-flex size-4 items-center justify-center rounded-[5px] bg-cp-bg-container text-cp-text shadow-cp-tertiary"
       >
         <LinkAlt v-if="normalizedAuthenticationKind === 'oauth'" class="size-2.5" />
+        <Bot v-else-if="normalizedAuthenticationKind === 'siwc'" class="size-2.5" />
         <Key v-else-if="normalizedAuthenticationKind === 'api_key'" class="size-2.5" />
         <span v-else class="text-[8px] font-heavy text-cp-text-quaternary">?</span>
         <span class="sr-only">{{ authenticationLabel }}</span>
@@ -61,7 +65,7 @@ const avatarToneClass = computed(() =>
         <strong class="min-w-0 truncate text-cp leading-[1.15] font-heavy text-cp-text">
           {{ displayTitle }}
         </strong>
-        <AccountPlanBadge wrap class="max-w-2/3! shrink-0" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="xs" />
+        <AccountPlanBadge wrap class="max-w-2/3! shrink-0" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="xs" />
       </span>
       <span
         class="mt-0.5 block min-w-0 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary"

@@ -13,7 +13,10 @@ use gateway_core::account::{
 };
 use serde_json::{Value, json};
 
-use super::{MemoryAccountStore, QuotaRefreshAuthority, create_account, quota_service};
+use super::{
+    CodexRateLimitObservation, MemoryAccountStore, QuotaRefreshAuthority, create_account,
+    quota_service,
+};
 
 async fn persist_snapshot(
     store: &Arc<MemoryAccountStore>,
@@ -49,33 +52,232 @@ fn timestamp(time: SystemTime) -> u64 {
 }
 
 #[tokio::test]
-async fn only_current_account_wide_daily_quota_supplies_shift_threshold() {
+async fn only_account_wide_weekly_quota_supplies_shift_threshold() {
     let store = Arc::new(MemoryAccountStore::default());
     let now = SystemTime::now();
+    let future = timestamp(now + Duration::from_secs(3600));
     for (id, seconds, reset, expected) in [
-        (
-            "acct_daily",
-            86400,
-            now + Duration::from_secs(3600),
-            Some(79),
-        ),
-        ("acct_weekly", 604800, now + Duration::from_secs(3600), None),
-        ("acct_expired", 86400, now - Duration::from_secs(60), None),
+        ("acct_weekly", 604_800, future, Some(79)),
+        ("acct_short", 18_000, future, None),
+        ("acct_daily", 86_400, future, None),
+        ("acct_monthly", 2_592_000, future, None),
+        ("acct_expired", 604_800, timestamp(now) - 60, None),
     ] {
-        let account = persist_snapshot(&store, id, now, json!({
-            "allowed": true, "primary_window": {
-                "used_percent": 79.9, "limit_window_seconds": seconds, "reset_at": timestamp(reset)
-            }
-        })).await;
+        let account = persist_snapshot(
+            &store,
+            id,
+            now,
+            json!({
+                "allowed": true, "primary_window": {
+                    "used_percent": 79.9, "limit_window_seconds": seconds, "reset_at": reset
+                }
+            }),
+        )
+        .await;
         let service = quota_service(&store);
         service
             .prepare_scheduling(std::slice::from_ref(&account))
             .await;
         let percent = service
             .scheduling_signals(&account)
-            .and_then(|signals| signals.daily_used_percent());
+            .and_then(|signals| signals.weekly_used_percent());
         assert_eq!(percent, expected, "{id}");
     }
+}
+
+#[tokio::test]
+async fn named_quota_cannot_clear_a_weekly_cutoff_or_renew_an_unbounded_reading() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    for (id, reset, expected) in [
+        ("acct_weekly_named", Some(timestamp(now) - 60), Some(90)),
+        ("acct_weekly_no_reset", None, None),
+    ] {
+        let mut window = json!({"used_percent":90, "limit_window_seconds":604_800});
+        if let Some(reset) = reset {
+            window["reset_at"] = json!(reset);
+        }
+        let account = persist_snapshot(
+            &store,
+            id,
+            now - Duration::from_secs(3600),
+            json!({"secondary_window":window}),
+        )
+        .await;
+        let service = quota_service(&store);
+        service
+            .prepare_scheduling(std::slice::from_ref(&account))
+            .await;
+        let percent = |s: &super::CodexCredentialQuotaService| {
+            s.scheduling_signals(&account)
+                .and_then(|q| q.weekly_used_percent())
+        };
+        assert_eq!(percent(&service), expected);
+        service
+            .synchronize_passive_headers(
+                &account,
+                &[
+                    ("x-codex-active-limit".into(), "codex_bengalfox".into()),
+                    (
+                        "x-codex-bengalfox-primary-window-minutes".into(),
+                        "10080".into(),
+                    ),
+                    ("x-codex-bengalfox-primary-used-percent".into(), "1".into()),
+                    (
+                        "x-codex-bengalfox-primary-reset-at".into(),
+                        (timestamp(now) + 50000).to_string(),
+                    ),
+                ],
+                now,
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap();
+        let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+        assert_eq!(snapshot.observed_at(), now);
+        assert!(
+            snapshot
+                .windows()
+                .iter()
+                .any(|w| w.is_account_wide() && w.used_percent() == Some(90.0))
+        );
+        assert!(
+            snapshot
+                .windows()
+                .iter()
+                .any(|w| !w.is_account_wide() && w.used_percent() == Some(1.0))
+        );
+        let cold = quota_service(&store);
+        cold.prepare_scheduling(std::slice::from_ref(&account))
+            .await;
+        assert_eq!(
+            (percent(&service), percent(&cold)),
+            (expected, expected),
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn weekly_cutoff_uses_capture_time_even_in_a_partial_buffered_batch() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    let id = "acct_weekly_buffered";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let service = quota_service(&store);
+    let reading = |minutes: &str, percent: &str, at, reset: u64| {
+        CodexRateLimitObservation::from_headers(
+            &[
+                ("x-codex-primary-window-minutes".into(), minutes.into()),
+                ("x-codex-primary-used-percent".into(), percent.into()),
+                ("x-codex-primary-reset-at".into(), reset.to_string()),
+            ],
+            at,
+        )
+        .unwrap()
+    };
+    let earlier = now - Duration::from_secs(120);
+    let later = now - Duration::from_secs(5);
+    service
+        .synchronize_passive_rate_limits(
+            &account,
+            &[
+                reading("300", "2", later, timestamp(now) + 3600),
+                reading(
+                    "10080",
+                    "-1",
+                    earlier + Duration::from_secs(1),
+                    timestamp(now) + 604_800,
+                ),
+                reading("10080", "93", earlier, timestamp(now) - 60),
+            ],
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await
+        .unwrap();
+    let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(
+        snapshot.windows().len(),
+        1,
+        "do not synthesize a quota window"
+    );
+    let cold = quota_service(&store);
+    cold.prepare_scheduling(std::slice::from_ref(&account))
+        .await;
+    for source in [&service, &cold] {
+        assert_eq!(
+            source
+                .scheduling_signals(&account)
+                .unwrap()
+                .weekly_used_percent(),
+            Some(93)
+        );
+    }
+    cold.synchronize_passive_rate_limits(
+        &account,
+        &[reading("10080", "0", now, timestamp(now) + 604_800)],
+        QuotaRefreshAuthority::ObserveAccess,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cold.scheduling_signals(&account)
+            .unwrap()
+            .weekly_used_percent(),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn weekly_cutoff_waits_for_a_new_reading_without_ranking_an_expired_window() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let now = SystemTime::now();
+    let account = persist_snapshot(
+        &store,
+        "acct_weekly_reset",
+        now - Duration::from_secs(3600),
+        json!({"secondary_window": {
+            "used_percent": 90, "limit_window_seconds": 604_800, "reset_at": timestamp(now) - 60
+        }}),
+    )
+    .await;
+    let service = quota_service(&store);
+    service
+        .prepare_scheduling(std::slice::from_ref(&account))
+        .await;
+    let signals = service.scheduling_signals(&account).unwrap();
+    assert_eq!(signals.weekly_used_percent(), Some(90));
+    assert_eq!((signals.reset_at(), signals.remaining_rank()), (None, None));
+
+    let headers = vec![
+        ("x-codex-active-limit".to_owned(), "codex".to_owned()),
+        (
+            "x-codex-secondary-window-minutes".to_owned(),
+            "10080".to_owned(),
+        ),
+        ("x-codex-secondary-used-percent".to_owned(), "0".to_owned()),
+        (
+            "x-codex-secondary-reset-at".to_owned(),
+            (timestamp(now) + 604_800).to_string(),
+        ),
+    ];
+    service
+        .synchronize_passive_headers(
+            &account,
+            &headers,
+            now,
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .weekly_used_percent(),
+        Some(0)
+    );
 }
 
 #[tokio::test]
@@ -117,7 +319,7 @@ async fn old_weekly_quota_should_outweigh_one_in_flight_title_request() {
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
-                daily_used_percent: None,
+                weekly_used_percent: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 rate_limited_until: None,
@@ -191,7 +393,17 @@ async fn old_quota_should_drop_reset_short_window_and_keep_weekly_window() {
 
 #[tokio::test]
 async fn undated_quota_should_expire_independently_of_dated_weekly_quota() {
-    for (age_minutes, expected_remaining) in [(1, 100), (41, 2600)] {
+    for (age_minutes, seconds, expected_remaining, expected_weekly) in [
+        (1, None, 100, 74),
+        (41, None, 2600, 74),
+        (1, Some(18_000), 100, 74),
+        (1, Some(604_800), 100, 99),
+        (41, Some(604_800), 2600, 74),
+    ] {
+        let mut primary = json!({"used_percent": 99});
+        if let Some(seconds) = seconds {
+            primary["limit_window_seconds"] = json!(seconds);
+        }
         let store = Arc::new(MemoryAccountStore::default());
         let now = SystemTime::now();
         let account = persist_snapshot(
@@ -199,7 +411,7 @@ async fn undated_quota_should_expire_independently_of_dated_weekly_quota() {
             "acct_undated_window",
             now - Duration::from_secs(age_minutes * 60),
             json!({
-                "primary_window": {"used_percent": 99},
+                "primary_window": primary,
                 "secondary_window": {
                     "used_percent": 74,
                     "reset_at": timestamp(now + Duration::from_secs(6 * 3600)),
@@ -212,12 +424,11 @@ async fn undated_quota_should_expire_independently_of_dated_weekly_quota() {
         service
             .prepare_scheduling(std::slice::from_ref(&account))
             .await;
+        let signals = service.scheduling_signals(&account).unwrap();
         assert_eq!(
-            service
-                .scheduling_signals(&account)
-                .and_then(|s| s.remaining_rank()),
-            Some(expected_remaining),
-            "observation age: {age_minutes} minutes"
+            (signals.remaining_rank(), signals.weekly_used_percent()),
+            (Some(expected_remaining), Some(expected_weekly)),
+            "observation age: {age_minutes} minutes, primary duration: {seconds:?}"
         );
     }
 }
@@ -345,7 +556,7 @@ async fn weekly_window_prefers_the_first_weekly_reset_independently_of_short_res
                 recent_requests: 0,
                 last_started_at: None,
                 quota_reset_at: None,
-                daily_used_percent: None,
+                weekly_used_percent: None,
                 quota_reset_windows: None,
                 quota_remaining_rank: None,
                 rate_limited_until: None,

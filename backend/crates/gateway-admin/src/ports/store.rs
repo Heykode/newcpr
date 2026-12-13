@@ -508,6 +508,10 @@ pub trait AuthStore: Send + Sync {
 /// Client API Key 管理写入。
 #[async_trait]
 pub trait ClientKeyStore: Send + Sync {
+    async fn list_client_key_options(
+        &self,
+        query: crate::model::client_keys::ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<crate::model::client_keys::ClientKeyOptionsPage>;
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,

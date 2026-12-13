@@ -525,7 +525,7 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
             "allowed": true,
             "limit_reached": false,
             "primary": {
-                "used_percent": 2,
+                "used_percent": 96,
                 "window_minutes": 10080,
                 "reset_at": 1900000100
             },
@@ -536,7 +536,7 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
                 "allowed": true,
                 "limit_reached": false,
                 "primary": {
-                    "used_percent": 2,
+                    "used_percent": 96,
                     "window_minutes": 10080,
                     "reset_at": 1900000100
                 },
@@ -568,7 +568,14 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
     );
     assert_eq!(
         by_limit_id["codex_bengalfox"]["primary_window"]["used_percent"],
-        json!(2.0)
+        json!(96.0)
+    );
+    assert_eq!(
+        service
+            .scheduling_signals(&account)
+            .unwrap()
+            .weekly_used_percent(),
+        Some(84)
     );
     assert_eq!(persisted["active_limit"], json!("codex_bengalfox"));
     assert_eq!(by_limit_id.len(), 2);
@@ -912,7 +919,10 @@ async fn missing_window_keeps_its_confirmed_limit_across_refresh_and_restart() {
         server.reset().await;
         Mock::given(method("GET"))
             .and(path("/api/codex/usage"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"rate_limit":rate})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "rate_limit": rate,
+                "_cpr_weekly_readings": [{"percent": 100, "expires_at": null}]
+            })))
             .mount(&server)
             .await;
         if blocked {
@@ -933,6 +943,14 @@ async fn missing_window_keeps_its_confirmed_limit_across_refresh_and_restart() {
             account.status_projection(SystemTime::now(), None).status == AccountStatus::QuotaPaused,
             blocked
         );
+        for source in [&service, &restarted] {
+            assert_eq!(
+                source
+                    .scheduling_signals(&account)
+                    .and_then(|q| q.weekly_used_percent()),
+                Some(if blocked { 95 } else { 0 })
+            );
+        }
     }
 }
 

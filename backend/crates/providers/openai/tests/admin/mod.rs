@@ -248,6 +248,21 @@ async fn openai_quota_capabilities_require_oauth() {
     let id = ProviderAccountId::new("acct_quota").unwrap();
     let oauth = provider.account_capabilities(&id, "oauth");
     assert!(oauth.quota && oauth.quota_refresh && oauth.quota_forecast);
+    let siwc = provider.account_capabilities(&id, "siwc");
+    assert!(siwc.credential_refresh && siwc.reauthorize && siwc.credential_export);
+    assert!(provider.is_direct_account("siwc") && provider.is_direct_account("oauth"));
+    assert!(
+        !siwc.model_catalog_download && !siwc.quota && !siwc.quota_refresh && !siwc.quota_forecast
+    );
+    assert!(
+        !siwc.profile
+            && !siwc.subscription
+            && !siwc.avatar
+            && !siwc.reset_credits
+            && !siwc.consume_reset_credit
+            && !siwc.quota_settings_supported
+            && !siwc.quota_credits
+    );
     let unknown = provider.account_capabilities(&id, "unknown");
     assert!(!unknown.quota && !unknown.quota_refresh && !unknown.quota_forecast);
 }
@@ -964,15 +979,15 @@ async fn openai_admin_provider_projects_cached_quota_models_and_canonical_export
         .expect("canonical export");
     assert_eq!(exported.account_ids, vec![account_id]);
     let document = exported.document.expose_to_provider().expose_to_provider();
-    assert_eq!(
-        document.get("sourceFormat").and_then(Value::as_str),
-        Some("cpr")
-    );
+    assert!(document.get("sourceFormat").is_none());
     let exported_account = document
         .get("accounts")
         .and_then(Value::as_array)
         .and_then(|accounts| accounts.first())
         .expect("exported OAuth account");
+    assert_eq!(exported_account["authenticationKind"], "oauth");
+    let exported_account = &exported_account["credentials"];
+    assert_eq!(exported_account["schemaVersion"], 2);
     assert_eq!(
         exported_account.get("accessToken").and_then(Value::as_str),
         Some("admin-projection-access")
@@ -1763,8 +1778,8 @@ async fn rotation_accepts_relogin_document_and_preserves_the_device() {
         let old = old.oauth().unwrap();
         assert_eq!(new.installation_id, old.installation_id);
         assert_eq!(new.cookies, old.cookies);
-        assert_eq!(new.oauth_client_id, old.oauth_client_id);
-        assert_eq!(new.oauth_scope, old.oauth_scope);
+        assert_eq!(new.client_id, old.client_id);
+        assert_eq!(new.scopes, old.scopes);
         assert_eq!(new.access_token, access);
         assert_eq!(new.refresh_token.as_deref(), Some("synthetic-new-RT"));
         assert_eq!(new.id_token.as_deref(), Some(token.as_str()));
@@ -2014,8 +2029,8 @@ async fn rotation_same_principal_refreshes_metadata_and_preserves_the_device() {
         let old = old.oauth().unwrap();
         assert_eq!(new.installation_id, old.installation_id);
         assert_eq!(new.cookies, old.cookies);
-        assert_eq!(new.oauth_client_id, old.oauth_client_id);
-        assert_eq!(new.oauth_scope, old.oauth_scope);
+        assert_eq!(new.client_id, old.client_id);
+        assert_eq!(new.scopes, old.scopes);
         assert_eq!(
             new.principal.as_ref().unwrap().oauth_subject,
             old.principal.as_ref().unwrap().oauth_subject
@@ -3706,5 +3721,153 @@ async fn codex_plan_filters_cover_every_display_alias_without_merging_pro_tiers(
     for unknown in ["", "future-plan", "supergrok"] {
         assert!(admin.plan_type_aliases(unknown).is_none());
         assert_eq!(admin.plan_type_display(unknown).as_deref(), Some(unknown));
+    }
+}
+
+#[tokio::test]
+async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mixed_files() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let siwc = store.seed_siwc("acct_siwc").await;
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_oauth".to_owned(),
+            name: "oauth".to_owned(),
+            secret: secret("test-oauth-access"),
+            verified_account: profile("chatgpt-oauth"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let config = valid_config();
+    let admin = provider_openai::initialize(
+        config.config.clone(),
+        provider_ports_with(store.clone(), Arc::new(TestOAuthPending::default())),
+    )
+    .await
+    .unwrap()
+    .admin_provider();
+    let earliest = Utc::now() + chrono::Duration::minutes(30);
+    let mut inputs = Vec::new();
+    for account in [&siwc, &store.account("acct_oauth").unwrap()] {
+        let mut record = account_record(account);
+        let mut material = store
+            .load_current_credential(account.id())
+            .await
+            .unwrap()
+            .credential
+            .into_inner();
+        if account.id() == siwc.id() {
+            record.next_refresh_at = Some(earliest);
+            record.email = Some("siwc@example.org".to_owned());
+            material.insert("earliest_refresh_at".into(), json!(earliest));
+        } else if account.authentication_kind() == "oauth" {
+            material.insert("client_id".into(), json!("test-client"));
+            material.insert("scopes".into(), json!(["profile", "offline_access"]));
+            material.insert("transport".into(), json!("http"));
+            material.insert("cookies".into(),json!([{
+                "name":"oai-did", "value":"fixture-cookie-value", "domain":"chatgpt.com", "path":"/",
+                "secure":true, "host_only":true, "expires_at":null
+            }]));
+        }
+        inputs.push(ProviderExportCredentialInput {
+            account: record,
+            provider_material: ProviderDocument::new(OpaqueProviderData::new(material)),
+        });
+    }
+    for selected in [&inputs[..1], &inputs[..]] {
+        let exported = admin.export_credentials(selected.to_vec()).await.unwrap();
+        assert_eq!(exported.account_ids.len(), selected.len());
+        assert!(!format!("{exported:?}").contains("opaque-test-"));
+        assert!(!format!("{exported:?}").contains("fixture-cookie-value"));
+        let items = &exported.document.expose_to_provider().expose_to_provider()["accounts"];
+        assert_eq!(items[0]["credentials"]["idToken"], "test-identity");
+        if selected.len() > 1 {
+            assert_eq!(items[1]["credentials"].get("idToken"), Some(&Value::Null));
+            assert_eq!(items[1]["credentials"]["cookies"][0]["hostOnly"], true);
+            assert_eq!(
+                items[1]["credentials"]["cookies"][0]["value"],
+                "fixture-cookie-value"
+            );
+        }
+        let imported = admin
+            .prepare_import(PrepareCredentialImport {
+                default_outbound_proxy: None,
+                credential_outbound_proxy: None,
+                document: exported.document.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.credentials.len(), selected.len());
+        for (original, restored) in selected.iter().zip(&imported.credentials) {
+            assert_eq!(
+                restored.authentication_kind,
+                original.account.authentication_kind
+            );
+            let source = original
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider();
+            let stored = restored
+                .provider_material
+                .expose_to_provider()
+                .expose_to_provider();
+            assert_eq!(source["installation_id"], stored["installation_id"]);
+            if restored.authentication_kind == "oauth" {
+                for field in [
+                    "access_token",
+                    "refresh_token",
+                    "client_id",
+                    "scopes",
+                    "transport",
+                ] {
+                    assert_eq!(stored[field], source[field]);
+                }
+                assert_eq!(stored.get("id_token"), source.get("id_token"));
+                assert_eq!(stored["cookies"], json!([]));
+                assert!(!stored.contains_key("principal"));
+            }
+        }
+        let restored = &imported.credentials[0];
+        assert_eq!(restored.provider_material, selected[0].provider_material);
+        assert_eq!(
+            restored.upstream_user_id,
+            selected[0].account.upstream_user_id
+        );
+        assert_eq!(restored.email, selected[0].account.email);
+        assert_eq!(
+            restored.access_token_expires_at,
+            selected[0].account.access_token_expires_at
+        );
+        assert_eq!(restored.next_refresh_at, Some(earliest));
+        assert!(restored.has_refresh_token);
+    }
+    let exported = admin
+        .export_credentials(vec![inputs.remove(0)])
+        .await
+        .unwrap();
+    let data = exported.document.expose_to_provider().expose_to_provider();
+    for (field, invalid) in [
+        ("/authenticationKind", json!("oauth")),
+        ("/credentials/schemaVersion", json!(10)),
+        ("/userId", json!("wrong-subject")),
+        ("/credentials/clientId", json!("dynamic_agent_client")),
+        ("/credentials/refreshToken", Value::Null),
+        ("/credentials/scopes", json!(["openid", "profile"])),
+        ("/credentials/accessTokenExpiresAt", Value::Null),
+    ] {
+        let mut item = data["accounts"][0].clone();
+        *item.pointer_mut(field).unwrap() = invalid;
+        let err = admin
+            .prepare_import(PrepareCredentialImport {
+                default_outbound_proxy: None,
+                credential_outbound_proxy: None,
+                document: ProviderDocument::new(OpaqueProviderData::new(
+                    item.as_object().unwrap().clone(),
+                )),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ProviderAdminErrorKind::Invalid);
+        assert!(!format!("{err:?}").contains("opaque-test-"));
     }
 }

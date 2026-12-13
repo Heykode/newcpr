@@ -229,7 +229,7 @@ pub(crate) struct GrokOAuthSecretWire<'a> {
     pub(crate) refresh_token: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) id_token: Option<&'a str>,
-    pub(crate) scope: &'a str,
+    pub(crate) scopes: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) refresh_token_expires_at: Option<DateTime<Utc>>,
 }
@@ -241,7 +241,7 @@ pub(crate) struct OwnedGrokOAuthSecretWire {
     pub(crate) access_token: String,
     pub(crate) refresh_token: String,
     pub(crate) id_token: Option<String>,
-    pub(crate) scope: String,
+    pub(crate) scopes: Vec<String>,
     #[zeroize(skip)]
     pub(crate) refresh_token_expires_at: Option<DateTime<Utc>>,
 }

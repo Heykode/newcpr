@@ -418,3 +418,32 @@ pub struct SetClientKeyBudgetWindow {
     pub expected_revision: u64,
     pub window: Option<ExplicitClientKeyBudgetWindow>,
 }
+
+/// 选择密钥或查看分组绑定时，包含已停用的密钥
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKeyOptionsQuery {
+    pub group_id: Option<AccountGroupId>,
+    pub cursor: Option<ClientKeyCursor>,
+    pub page_size: ClientKeyPageSize,
+}
+
+impl ClientKeyOptionsQuery {
+    pub const SORT: ClientKeySort = ClientKeySort {
+        field: ClientKeySortField::CreatedAt,
+        direction: SortDirection::Desc,
+    };
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKeyOption {
+    pub id: ClientApiKeyId,
+    pub name: String,
+    pub prefix: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientKeyOptionsPage {
+    pub items: Vec<ClientKeyOption>,
+    pub next_cursor: Option<ClientKeyCursor>,
+}

@@ -1,5 +1,6 @@
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { toc } from '@lobehub/icons-vue/es/toc'
 import { createServer } from 'vite'
 import { mobileAccounts } from './fixtures/mobile-account-data.mjs'
 import { accounts, reloginEntries } from './fixtures/relogin-count-data.mjs'
@@ -9,6 +10,8 @@ import { layoutEntries } from './fixtures/relogin-layout-data.mjs'
 async function main() {
   const server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)),
+    // Resolve the virtual icon catalog before a late optimizer reload can close an open dialog.
+    optimizeDeps: { include: toc.map(({ id }) => `@lobehub/icons-vue/es/${id}/components/Mono`) },
     server: { host: process.env.QA_HOST || '127.0.0.1', port: Number(process.env.QA_PORT || 5198), strictPort: true },
     plugins: [{
       name: 'local-relogin-count-fixture',

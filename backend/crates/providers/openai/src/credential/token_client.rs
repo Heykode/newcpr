@@ -314,6 +314,7 @@ impl fmt::Debug for AuthorizationCodeGrant {
 pub struct AuthorizationTokenSet {
     pub secret: crate::credential::CodexOAuthSecret,
     pub id_token: SecretString,
+    pub scopes: Option<Vec<String>>,
 }
 
 impl fmt::Debug for AuthorizationTokenSet {
@@ -583,6 +584,18 @@ pub fn openai_token_client(
     Ok(OpenAiTokenClient::new(client, config, profile))
 }
 
+pub(super) fn token_http_client(
+    proxy: Option<&gateway_core::account::OutboundProxy>,
+) -> Result<reqwest::Client, TokenClientBuildError> {
+    ensure_rustls_provider();
+    let builder = gateway_egress::http_client(proxy)
+        .map_err(|_| TokenClientBuildError)?
+        .redirect(Policy::none())
+        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
+        .timeout(TOKEN_REQUEST_TIMEOUT);
+    build_reqwest_native_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)
+}
+
 #[derive(Deserialize)]
 struct RefreshTokenResponse {
     access_token: Option<String>,
@@ -646,6 +659,7 @@ impl RefreshErrorResponse {
 
 #[derive(Deserialize)]
 struct AuthorizationCodeResponse {
+    scope: Option<String>,
     access_token: String,
     refresh_token: String,
     id_token: String,
@@ -828,6 +842,10 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
                 id_token: None,
             },
             id_token,
+            // 仅记录上游确认的范围，不能把请求范围当成授权结果
+            scopes: tokens
+                .scope
+                .map(|scope| scope.split_ascii_whitespace().map(str::to_owned).collect()),
         })
     }
 }
@@ -841,14 +859,14 @@ impl TokenTransportError {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum OAuthResponseReadError {
+pub(super) enum OAuthResponseReadError {
     #[error("failed to read OAuth response")]
     Transport(#[source] reqwest::Error),
     #[error("OpenAI OAuth response exceeded {MAX_OAUTH_RESPONSE_BYTES} bytes")]
     TooLarge,
 }
 
-async fn read_bounded_response(
+pub(super) async fn read_bounded_response(
     mut response: reqwest::Response,
 ) -> Result<(StatusCode, Vec<u8>), OAuthResponseReadError> {
     let status = response.status();

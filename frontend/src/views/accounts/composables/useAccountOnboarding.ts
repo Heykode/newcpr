@@ -10,6 +10,7 @@ import { applyQualityTemplate } from '@/api/modules/quality-ops'
 import { enrollRelogin } from '@/api/modules/relogin'
 import { toast } from '@/components/base/BaseToast'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { t } from '@/i18n'
 import { errorMessage } from '@/utils/async'
 import { isRecord } from '@/utils/object'
 import { formatProviderLabel, isSupportedProvider } from '@/utils/providers'
@@ -47,6 +48,7 @@ export function useAccountOnboarding(options: {
   let oauthController: AbortController | undefined
   let oauthContext: {
     provider: ImportProvider
+    siwc: boolean
     reauthorizing: boolean
     settings: ReturnType<typeof accountImportSettings> | undefined
     qualityTemplate: ReturnType<typeof accountImportQualityTemplate>
@@ -97,7 +99,7 @@ export function useAccountOnboarding(options: {
   }
 
   async function handleCreate() {
-    if (createForm.value.mode === 'oauth') {
+    if (createForm.value.mode === 'oauth' || createForm.value.mode === 'siwc') {
       await completeOAuth()
       return
     }
@@ -110,7 +112,7 @@ export function useAccountOnboarding(options: {
         if (proxyError)
           throw new Error(proxyError)
         const mode = createForm.value.mode
-        if (mode === 'oauth')
+        if (mode === 'oauth' || mode === 'siwc')
           throw new Error('请选择凭据导入方式')
         if (mode === 'two_fa') {
           if (createForm.value.provider !== 'openai' || reauthorizingAccount.value)
@@ -172,6 +174,10 @@ export function useAccountOnboarding(options: {
     await authorizingOAuthAction.run(
       async () => {
         const input = newAccountInput()
+        const siwc = createForm.value.mode === 'siwc'
+        const agentName = createForm.value.agentName
+        if (siwc && !reauthorizingAccount.value && (!agentName?.trim() || new TextEncoder().encode(agentName).length > 512 || /\p{Cc}/u.test(agentName)))
+          throw new Error(t('accounts.onboarding.siwcAgentNameInvalid'))
         const account = reauthorizingAccount.value
         const proxyError = accountProxyError(createForm.value)
         if (!account && proxyError)
@@ -182,6 +188,7 @@ export function useAccountOnboarding(options: {
         oauthController = controller
         const context = {
           provider: requireImportProvider(input.provider),
+          siwc,
           reauthorizing: !!account,
           settings: account ? undefined : accountImportSettings(createForm.value),
           qualityTemplate: account ? undefined : accountImportQualityTemplate(createForm.value),
@@ -189,6 +196,7 @@ export function useAccountOnboarding(options: {
         let result
         try {
           result = await startAccountOAuth({
+            ...(siwc && !account ? { authenticationKind: 'siwc' as const, agentName: agentName.trim() } : {}),
             ...(!account && input.provider === 'openai' && createForm.value.credentialProxyId !== undefined ? { credentialProxyId: createForm.value.credentialProxyId } : {}),
             ...input,
             outboundProxyId: !account && createForm.value.proxyMode === 'proxy' ? createForm.value.proxyId.trim() : undefined,
@@ -282,8 +290,8 @@ export function useAccountOnboarding(options: {
           return
         await finishCreate(
           context.reauthorizing
-            ? '账号重新授权成功'
-            : `${formatProviderLabel(context.provider)} OAuth 账号已添加`,
+            ? t('accounts.onboarding.reauthorized')
+            : `${formatProviderLabel(context.provider)} ${context.siwc ? 'SIWC' : 'OAuth'} ${t('accounts.onboarding.accountAdded')}`,
           templateWarning,
         )
       },
@@ -312,7 +320,7 @@ export function useAccountOnboarding(options: {
       ...emptyAccountCreateForm(),
       provider: account.provider,
       step: 'import',
-      mode: 'oauth',
+      mode: account.authenticationKind === 'siwc' ? 'siwc' : 'oauth',
     }
     showCreateModal.value = true
     void handleAuthorizeOAuth()
@@ -346,7 +354,8 @@ export function useAccountOnboarding(options: {
           : provider !== 'openai' && !['direct', 'proxy'].includes(createForm.value.proxyMode)
             ? 'direct'
             : createForm.value.proxyMode,
-        mode: createForm.value.provider === 'batch' ? 'json' : 'oauth',
+        mode: provider === 'batch' ? 'json' : reauthorizingAccount.value?.authenticationKind === 'siwc' ? 'siwc' : 'oauth',
+        agentName: '',
         importTexts: { access_token: '', refresh_token: '', json: '', two_fa: '' },
         replaceExisting2fa: false,
         oauthFlowId: '',
@@ -364,6 +373,7 @@ export function useAccountOnboarding(options: {
       () => createForm.value.credentialProxyId ?? null,
       () => createForm.value.provider,
       () => createForm.value.mode,
+      () => createForm.value.agentName,
       () => createForm.value.step,
     ],
     invalidateOAuth,
@@ -466,6 +476,8 @@ function parseMixedImportDocuments(value: unknown): MixedImportDocument[] {
   if (!isRecord(value) || !Array.isArray(value.documents))
     throw new Error('批量导入文件必须是 CPR 多平台导出文件')
 
+  if (value.version !== undefined && value.version !== 1)
+    throw new Error('不支持的 CPR 账号文件版本')
   const documents: MixedImportDocument[] = []
   for (const entry of value.documents) {
     if (!isRecord(entry))
@@ -473,7 +485,16 @@ function parseMixedImportDocuments(value: unknown): MixedImportDocument[] {
     const provider = entry.provider
     if (!isSupportedProvider(provider))
       throw new Error('批量导入文件包含无效的 Provider 文档')
-    if (!isRecord(entry.document))
+    if (value.version === 1 && Array.isArray(entry.accounts)) {
+      if ('document' in entry || entry.accounts.length === 0 || !entry.accounts.every(item =>
+        isRecord(item) && typeof item.authenticationKind === 'string'
+        && isRecord(item.credentials) && item.credentials.schemaVersion === 2)) {
+        throw new Error('账号文件包含无效的凭据或版本')
+      }
+      documents.push({ provider, document: { accounts: entry.accounts } })
+      continue
+    }
+    if ('accounts' in entry || !isRecord(entry.document))
       throw new Error('批量导入文件包含无效的 Provider 文档')
     documents.push({ provider, document: entry.document })
   }

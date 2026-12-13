@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures::executor::block_on;
+use futures::future::BoxFuture;
 use gateway_core::account::{
     AccountAffinity, AccountAttemptFeedback, AccountConcurrencyLimit, AccountErrorReason,
     AccountFeedbackStats, AccountSelectionPolicy, AccountStateChange, AccountWeight,
@@ -23,7 +24,9 @@ use gateway_core::engine::{
 use gateway_core::lifecycle::CancellationToken;
 use gateway_core::policy::ClientApiKeyId;
 use gateway_core::provider_ports::{
-    ProviderCooldownPort, ProviderSessionAffinityKey, ProviderSessionAffinityPort,
+    ProviderCooldownPort, ProviderLeaseAcquisition, ProviderLeaseGuard, ProviderLeasePort,
+    ProviderLeaseRequest, ProviderSchedulingState, ProviderSessionAffinityKey,
+    ProviderSessionAffinityPort, ProviderStoreError,
 };
 use gateway_core::routing::{
     ClientRoutingScope, FrozenAccountScope, ProviderKind, RuntimeAccount, RuntimeAccountDirectory,
@@ -148,7 +151,7 @@ pub(super) fn selector(
 
 fn selector_with_affinity(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
 ) -> CodexCredentialSelector {
     selector_with_runtime(
@@ -162,7 +165,7 @@ fn selector_with_affinity(
 
 fn selector_with_runtime(
     store: &Arc<MemoryAccountStore>,
-    leases: Arc<TestLeaseCoordinator>,
+    leases: Arc<impl ProviderLeasePort + 'static>,
     session_affinity: Arc<MemorySessionAffinity>,
     account_feedback: Arc<AccountFeedbackStats>,
     cooldowns: Arc<dyn ProviderCooldownPort>,
@@ -395,6 +398,56 @@ fn repository_round_trips_plaintext_runtime_secret() {
             .expose_secret(),
         "rt-at-primary"
     );
+}
+
+#[tokio::test]
+async fn selector_rechecks_expiry_after_credential_read_before_leasing() {
+    use futures::FutureExt;
+    let store = Arc::new(MemoryAccountStore::default());
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let expires_at = SystemTime::now() + Duration::from_secs(1);
+    let mut verified = profile("chatgpt-acct_primary");
+    verified.access_token_expires_at = Some(expires_at.into());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: "acct_primary".to_owned(),
+            name: "acct_primary".to_owned(),
+            secret: secret("at-primary"),
+            verified_account: verified,
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let attempt = attempt(BTreeSet::new());
+    let request = SelectCodexCredential {
+        upstream_model: "gpt-5.4",
+        request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        attempt: &attempt,
+        session_affinity_key: None,
+        guardian: false,
+    };
+    let resume = store.hold_next_current_credential_read();
+    let mut selection = Box::pin(selector.select(&request));
+    assert!(selection.as_mut().now_or_never().is_none());
+    assert_eq!(
+        store
+            .credential_loads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    tokio::time::sleep(
+        expires_at
+            .duration_since(SystemTime::now())
+            .unwrap_or_default(),
+    )
+    .await;
+    resume.send(()).unwrap();
+    assert!(matches!(
+        selection.await,
+        Err(CredentialSelectionError::NoEligibleCredential)
+    ));
+    assert!(leases.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -2097,7 +2150,7 @@ fn cookie_capture_deduplicates_scopes_and_preserves_unrelated_cookie_order() {
     let account = store.account("acct_primary").unwrap();
     let mut data = block_on(store.repository().load_complete_data(&account)).unwrap();
     let duplicate = data.cookies()[0].clone();
-    data.cookies_mut().push(duplicate);
+    data.cookies_mut().unwrap().push(duplicate);
     block_on(store.repository().compare_and_swap_data(&account, data)).unwrap();
     let account = store.account("acct_primary").unwrap();
     assert!(
@@ -2145,8 +2198,8 @@ fn state_binding_changes_for_tokens_device_principal_client_and_scope() {
             "id_token" => oauth.id_token = Some("synthetic-new".into()),
             "installation_id" => oauth.installation_id = uuid::Uuid::new_v4().to_string(),
             "principal" => oauth.principal.as_mut().unwrap().poid = Some("synthetic-other".into()),
-            "oauth_client_id" => oauth.oauth_client_id = Some("synthetic-client".into()),
-            "oauth_scope" => oauth.oauth_scope = Some("synthetic-scope".into()),
+            "oauth_client_id" => oauth.client_id = Some("synthetic-client".into()),
+            "oauth_scope" => oauth.scopes = Some(vec!["synthetic-scope".into()]),
             _ => unreachable!(),
         }
         block_on(store.repository().compare_and_swap_data(&account, data)).unwrap();
@@ -2167,6 +2220,7 @@ fn state_binding_ignores_cookie_material_updates() {
         let account = store.account("acct_primary").unwrap();
         let mut data = block_on(store.repository().load_complete_data(&account)).unwrap();
         data.cookies_mut()
+            .unwrap()
             .push(provider_openai::credential::CodexCookie {
                 name: name.into(),
                 value: "synthetic-cookie".into(),
@@ -4770,14 +4824,51 @@ async fn select_strict_round_robin_session(
         .to_owned()
 }
 
+// Record only completed releases, not asynchronous cleanup triggered by Drop.
+#[derive(Clone, Default)]
+struct ClaimLeases(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl ProviderLeaseGuard for ClaimLeases {
+    fn release(self: Box<Self>) -> BoxFuture<'static, Result<(), ProviderStoreError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push("release");
+            Ok(())
+        })
+    }
+}
+
+impl ProviderLeasePort for ClaimLeases {
+    fn load_state<'a>(
+        &'a self,
+        _: &'a ClientApiKeyId,
+        _: &'a ProviderKind,
+        _: &'a [ProviderAccountId],
+    ) -> BoxFuture<'a, Result<ProviderSchedulingState, ProviderStoreError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push("read");
+            Ok(ProviderSchedulingState::new(BTreeMap::new(), 0))
+        })
+    }
+
+    fn try_acquire(
+        &self,
+        _: ProviderLeaseRequest,
+    ) -> BoxFuture<'_, Result<ProviderLeaseAcquisition, ProviderStoreError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push("acquire");
+            Ok(ProviderLeaseAcquisition::Acquired(Box::new(self.clone())))
+        })
+    }
+}
+
 #[tokio::test]
 async fn round_robin_counts_concurrent_first_requests_as_one_session() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_first", "test-first");
     create_account(&store, "acct_second", "test-second");
-    let leases = Arc::new(TestLeaseCoordinator::default());
+    let leases = Arc::new(ClaimLeases::default());
     let affinity = Arc::new(MemorySessionAffinity::with_claim_barrier(2));
-    let selector = selector_with_affinity(&store, leases, affinity.clone());
+    let selector = selector_with_affinity(&store, leases.clone(), affinity.clone());
     let url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
     let mut winners = Vec::new();
     for key in ["session-1", "session-2"] {
@@ -4786,6 +4877,13 @@ async fn round_robin_counts_concurrent_first_requests_as_one_session() {
             select_strict_round_robin_session(&selector, &url, key),
         );
         assert_eq!(a, b);
+        assert_eq!(
+            *leases.0.lock().unwrap(),
+            [
+                "read", "acquire", "read", "acquire", "release", "read", "acquire"
+            ]
+        );
+        leases.0.lock().unwrap().clear();
         winners.push(a);
     }
     assert_eq!(affinity.binding_count(), 2);
@@ -5323,4 +5421,55 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
             "waiting={waiting}"
         );
     }
+}
+
+#[tokio::test]
+async fn siwc_and_oauth_share_rotation_and_honor_account_cooldowns() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let first = store.seed_siwc("acct_first").await;
+    store.seed_siwc("acct_second").await;
+    create_account(&store, "acct_other", "at-other");
+    store.seed_siwc("acct_outside_scope").await;
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
+    let mut selected = Vec::new();
+    // 冷却后再跑两轮，确认不会在下一次轮到该账号时重新选中
+    for _ in 0..8 {
+        let lease = selector
+            .select(&SelectCodexCredential {
+                guardian: false,
+                upstream_model: "gpt-5.4",
+                request_url: &request_url,
+                attempt: &round_robin_attempt(),
+                session_affinity_key: None,
+            })
+            .await
+            .unwrap();
+        selected.push(lease.account_id().as_str().to_owned());
+        if selected.len() == 4 {
+            assert_eq!(lease.account_id(), first.id());
+            selector
+                .record_failure(
+                    lease.account(),
+                    lease.authentication(),
+                    CodexAccountFailure::RateLimited {
+                        retry_after: Some(Duration::from_secs(60)),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(
+        &selected[..4],
+        ["acct_first", "acct_other", "acct_second", "acct_first"]
+    );
+    assert_eq!(
+        selected[4..]
+            .iter()
+            .map(String::as_str)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["acct_other", "acct_second"])
+    );
 }

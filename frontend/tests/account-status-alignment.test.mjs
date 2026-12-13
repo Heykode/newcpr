@@ -144,13 +144,13 @@ const past = new Date(now - 60_000).toISOString()
 const states = [
   { name: 'normal', props: { status: 'normal' }, label: '\u6B63\u5E38', text: 'text-cp-success-text', dot: 'bg-cp-success', detail: false },
   { name: 'quota exhausted', props: { status: 'quota_exhausted' }, label: '\u914D\u989D\u8017\u5C3D', text: 'text-cp-warning-text', dot: 'bg-cp-warning', detail: false },
-  { name: 'rate limited without recovery time', props: { status: 'rate_limited' }, label: '\u9650\u6D41\u4E2D', text: 'text-cp-warning-text', dot: 'bg-cp-warning', detail: false },
+  { name: 'rate limited without recovery time', props: { status: 'rate_limited' }, label: '\u9650\u6D41\u4E2D', text: 'text-cp-warning-text', dot: 'bg-cp-warning', detail: true },
   { name: 'rate limited with recovery time', props: { status: 'rate_limited', rateLimitedUntil: future }, label: '\u9650\u6D41\u4E2D', text: 'text-cp-warning-text', dot: 'bg-cp-warning', detail: true },
   { name: 'disabled ignores future retry', props: { status: 'disabled', nextRefreshAt: future }, label: '\u6682\u505C', text: 'text-cp-text-secondary', dot: 'bg-cp-text-quaternary', detail: false },
   { name: 'credential error', props: { status: 'error', errorReason: 'credential_invalid', errorMessage: 'upstream <blocked> & retry' }, label: '\u9519\u8BEF', text: 'text-cp-error-text', dot: 'bg-cp-error', detail: true },
-  { name: 'OAuth backoff', props: { status: 'error', nextRefreshAt: future }, label: '\u9000\u907F\u4E2D', text: 'text-cp-warning-text', dot: 'bg-cp-warning', detail: true },
+  { name: 'OAuth backoff', props: { status: 'error', nextRefreshAt: future }, label: '错误', text: 'text-cp-error-text', dot: 'bg-cp-error', detail: true },
   { name: 'expired backoff returns to error', props: { status: 'error', nextRefreshAt: past }, label: '\u9519\u8BEF', text: 'text-cp-error-text', dot: 'bg-cp-error', detail: true },
-  { name: 'terminal error ignores leftover retry time', props: { status: 'error', errorReason: 'credential_expired', nextRefreshAt: future }, label: '\u9519\u8BEF', text: 'text-cp-error-text', dot: 'bg-cp-error', detail: true },
+  { name: 'terminal error retains its label with retry time', props: { status: 'error', errorReason: 'credential_expired', nextRefreshAt: future }, label: '\u9519\u8BEF', text: 'text-cp-error-text', dot: 'bg-cp-error', detail: true },
 ]
 
 test('paused status and filter reuse the backend disabled value', () => {
@@ -194,7 +194,7 @@ for (const state of states) {
         assert.doesNotMatch(html, /size-1\.5 rounded-full/, 'plain status text has no decorative dot')
         assert.ok(html.includes(`>${state.label}</span>`), html)
         assert.match(html, /data-popover-trigger="hover-click"/)
-        assert.match(html, /data-popover-placement="top-start"/)
+        assert.match(html, /data-popover-placement="right"/)
         assert.ok(html.includes(`data-popover-disabled="${!state.detail}"`), html)
         assert.equal(html.includes('<section'), open && state.detail)
         if (state.detail) {
@@ -243,8 +243,24 @@ test('centered status retains recovery details, error escaping and bounded raw f
   assert.ok(limited.includes('\u5269\u4F59 1 \u5C0F\u65F6 15 \u5206'), limited)
 
   const backoff = await renderBadge({ status: 'error', align: 'center', nextRefreshAt: future })
-  assert.ok(backoff.includes('OAuth \u5237\u65B0\u9000\u907F'), backoff)
+  assert.ok(backoff.includes('错误'), backoff)
+  assert.doesNotMatch(backoff, /退避中/)
+  const normal = await renderBadge({ status: 'normal', nextRefreshAt: future })
+  assert.ok(normal.includes('正常') && normal.includes('OAuth 刷新退避'), normal)
   assert.ok(backoff.includes('\u4E0B\u6B21\u5C1D\u8BD5'), backoff)
+  assert.ok(backoff.includes('刷新重试'), backoff)
+})
+
+test('protection, per-model cooldown and refresh retry remain visible together', async () => {
+  popoverOpen.value = true
+  const detail = await renderBadge({
+    status: 'error',
+    errorProtection: { until: future, requiresProbe: true, rules: [{ name: 'fixture-protection' }] },
+    quota: { modelRateLimits: [{ model: 'fixture-model', until: future, untilDisplay: 'fixture-recovery' }] },
+    nextRefreshAt: future,
+  })
+  for (const text of ['fixture-protection', 'fixture-model', 'fixture-recovery', '刷新重试'])
+    assert.ok(detail.includes(text), detail)
 })
 
 test('model-only cooldown lists each model and never claims whole-account recovery', async () => {
