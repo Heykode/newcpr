@@ -27,6 +27,8 @@ export function useAccountEditor(options: {
   let initialPlatformIcon: string | undefined
   const customName = shallowRef('')
   const purchaseAmount = shallowRef('')
+  const salePrice = shallowRef('')
+  let initialSalePrice = ''
   const purchaseCycleStart = shallowRef('')
   let initialPurchase = ''
   let initialCustomName = ''
@@ -86,6 +88,8 @@ export function useAccountEditor(options: {
 
   function open(account: AccountRow) {
     purchaseAmount.value = trimAmount(account.purchaseCost?.amountCny ?? '')
+    salePrice.value = trimAmount(account.purchaseCost?.salePriceCnyPerUsd ?? '')
+    initialSalePrice = salePrice.value
     purchaseCycleStart.value = account.purchaseCost?.cycleAnchor ?? ''
     initialPurchase = JSON.stringify([purchaseAmount.value, purchaseCycleStart.value])
     editingAccountId.value = account.id
@@ -141,8 +145,15 @@ export function useAccountEditor(options: {
       if (platformIcon.value !== initialPlatformIcon)
         payload.platformIcon = platformIcon.value ?? ''
       const name = normalizeAccountName(customName.value)
-      if (JSON.stringify([purchaseAmount.value, purchaseCycleStart.value]) !== initialPurchase)
-        payload.purchaseCost = purchaseCostPatch(purchaseAmount.value, purchaseCycleStart.value)
+      const costChanged = JSON.stringify([purchaseAmount.value, purchaseCycleStart.value]) !== initialPurchase
+      const saleChanged = salePrice.value !== initialSalePrice
+      if (costChanged || saleChanged) {
+        payload.purchaseCost = purchaseCostPatch(
+          costChanged ? purchaseAmount.value : undefined,
+          costChanged ? purchaseCycleStart.value : '',
+          saleChanged ? salePrice.value : undefined,
+        )
+      }
       if (name !== normalizeAccountName(initialCustomName))
         payload.customName = name
       if (modelAccess.value && JSON.stringify(modelAccess.value) !== initialModelAccess)
@@ -160,6 +171,8 @@ export function useAccountEditor(options: {
     editingAccountId.value = null
     editingAccount.value = null
     purchaseAmount.value = ''
+    salePrice.value = ''
+    initialSalePrice = ''
     purchaseCycleStart.value = ''
     initialPurchase = ''
     platformIcon.value = undefined
@@ -179,6 +192,7 @@ export function useAccountEditor(options: {
 
   return {
     purchaseAmount,
+    salePrice,
     purchaseCycleStart,
     platformIcon,
     customName,

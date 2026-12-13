@@ -22,7 +22,8 @@ fn patch(ids: &[&str], amount: Option<&str>, date: Option<NaiveDate>) -> BatchUp
         quota_settings: Default::default(),
         auto_use_quota_credits: None,
         purchase_cost: Some(AccountPurchaseUpdate {
-            amount_cny: amount.map(str::to_owned),
+            amount_cny: Some(amount.map(str::to_owned)),
+            sale_price_cny_per_usd: None,
             cycle_start: date,
         }),
         account_ids: ids.iter().map(|id| (*id).into()).collect(),
@@ -58,7 +59,8 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: Some(AccountPurchaseUpdate {
-            amount_cny: Some("50.125".into()),
+            amount_cny: Some(Some("50.125".into())),
+            sale_price_cny_per_usd: Some(Some("0.40".into())),
             cycle_start: Some(month_start()),
         }),
         clear_outbound_proxy: false,
@@ -122,9 +124,15 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
     .unwrap();
     let preserved = view(&db.pool, "acct_purchase_import_a").await;
     assert_eq!(preserved.amount_cny.as_deref(), Some("50.1250000000"));
+    assert_eq!(
+        preserved.sale_price_cny_per_usd.as_deref(),
+        Some("0.4000000000")
+    );
+    assert_eq!(preserved.profit_cny.as_deref(), Some("-46.13"));
     assert_eq!(preserved.usage_usd, "10.0000000000");
     settings.purchase_cost = Some(AccountPurchaseUpdate {
-        amount_cny: Some("60".into()),
+        amount_cny: Some(Some("60".into())),
+        sale_price_cny_per_usd: None,
         cycle_start: None,
     });
     assert!(
@@ -168,6 +176,13 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
     assert_eq!(
         view(&db.pool, "acct_purchase_import_a").await.usage_usd,
         "10.0000000000"
+    );
+    assert_eq!(
+        view(&db.pool, "acct_purchase_import_a")
+            .await
+            .profit_cny
+            .as_deref(),
+        Some("-56.00")
     );
     db.close().await;
 }
@@ -461,6 +476,61 @@ async fn purchase_batch_is_atomic_and_does_not_mutate_account_configuration() {
             .await
             .breakeven_cny_per_usd
             .is_none()
+    );
+    let mut sale = patch(&["acct_purchase_a", "acct_purchase_b"], None, None);
+    sale.purchase_cost = Some(AccountPurchaseUpdate {
+        amount_cny: None,
+        sale_price_cny_per_usd: Some(Some("0.40".into())),
+        cycle_start: None,
+    });
+    store
+        .batch_update_accounts(sale, Default::default(), &context())
+        .await
+        .unwrap();
+    let a = view(&db.pool, "acct_purchase_a").await;
+    assert_eq!(a.amount_cny.as_deref(), Some("50.0000000000"));
+    assert_eq!(a.cycle_anchor, Some(month_start()));
+    assert_eq!(a.profit_cny.as_deref(), Some("30.00"));
+    assert_eq!(view(&db.pool, "acct_purchase_b").await.profit_cny, None);
+    for (price, profit) in [("0.25", "0.00"), ("0", "-50.00"), ("0.250025", "0.01")] {
+        let mut update = patch(&["acct_purchase_a"], None, None);
+        update.purchase_cost = Some(AccountPurchaseUpdate {
+            amount_cny: None,
+            sale_price_cny_per_usd: Some(Some(price.into())),
+            cycle_start: None,
+        });
+        store
+            .batch_update_accounts(update, Default::default(), &context())
+            .await
+            .unwrap();
+        assert_eq!(
+            view(&db.pool, "acct_purchase_a")
+                .await
+                .profit_cny
+                .as_deref(),
+            Some(profit)
+        );
+    }
+    let mut clear = patch(&["acct_purchase_a"], None, None);
+    clear.purchase_cost = Some(AccountPurchaseUpdate {
+        amount_cny: None,
+        sale_price_cny_per_usd: Some(None),
+        cycle_start: None,
+    });
+    store
+        .batch_update_accounts(clear, Default::default(), &context())
+        .await
+        .unwrap();
+    let cleared = view(&db.pool, "acct_purchase_a").await;
+    assert_eq!(cleared.sale_price_cny_per_usd, None);
+    assert_eq!(cleared.profit_cny, None);
+    assert_eq!(cleared.amount_cny, a.amount_cny);
+    assert_eq!(cleared.usage_usd, a.usage_usd);
+    assert_eq!(
+        view(&db.pool, "acct_purchase_b")
+            .await
+            .sale_price_cny_per_usd,
+        a.sale_price_cny_per_usd
     );
     db.close().await;
 }
@@ -873,7 +943,8 @@ async fn google_purchase_import_uses_verified_subject_without_codex_workspace() 
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: Some(AccountPurchaseUpdate {
-            amount_cny: Some("50.125".into()),
+            amount_cny: Some(Some("50.125".into())),
+            sale_price_cny_per_usd: Some(Some("0.40".into())),
             cycle_start: Some(month_start()),
         }),
         clear_outbound_proxy: false,
@@ -1006,13 +1077,10 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
     repo.insert_provider_account(google_account("acct_google_unverified", None))
         .await
         .unwrap();
-    let store = admin_account_store(&db.pool);
-    store
-        .batch_update_accounts(
-            patch(&["acct_codex_existing"], Some("70"), Some(month_start())),
-            Default::default(),
-            &context(),
-        )
+    // Seed the historical schema directly: the current store requires migration 0117.
+    sqlx::query("update account_purchase_identities set monthly_cost_cny=70, cycle_anchor=$1 where provider_kind='openai'")
+        .bind(month_start())
+        .execute(&db.pool)
         .await
         .unwrap();
     usage(
@@ -1031,7 +1099,12 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
         Utc::now(),
     )
     .await;
-    let codex_before = view(&db.pool, "acct_codex_existing").await;
+    let ledger =
+        "select to_jsonb(d) from account_purchase_daily_usage d order by identity_id,usage_date";
+    let codex_before: Vec<serde_json::Value> = sqlx::query_scalar(ledger)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
     let accounts_before: Vec<serde_json::Value> =
         sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
             .fetch_all(&db.pool)
@@ -1049,7 +1122,11 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
         ..sqlx::migrate::Migrator::DEFAULT
     };
     target.run(&db.pool).await.unwrap();
-    assert_eq!(view(&db.pool, "acct_codex_existing").await, codex_before);
+    let codex_after: Vec<serde_json::Value> = sqlx::query_scalar(ledger)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(codex_after, codex_before);
     let accounts_after: Vec<serde_json::Value> =
         sqlx::query_scalar("select to_jsonb(a) from provider_accounts a order by id")
             .fetch_all(&db.pool)
@@ -1058,6 +1135,13 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
     let identity_after: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(p) from account_purchase_identities p where provider_kind='openai' order by id").fetch_all(&db.pool).await.unwrap();
     assert_eq!(accounts_before, accounts_after);
     assert_eq!(identity_before, identity_after);
+    super::super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    let codex = view(&db.pool, "acct_codex_existing").await;
+    assert_eq!(codex.amount_cny.as_deref(), Some("70.0000000000"));
+    assert_eq!(codex.usage_usd, "10.0000000000");
+    assert_eq!(codex.sale_price_cny_per_usd, None);
+    assert_eq!(codex.profit_cny, None);
+    let store = admin_account_store(&db.pool);
     store
         .batch_update_accounts(
             patch(&["acct_google_existing"], Some("30"), Some(month_start())),

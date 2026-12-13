@@ -349,7 +349,8 @@ async fn google_authorization_cost_and_receipt_commit_together() {
         credential_proxy_id: None,
         template_proxy_mode: None,
         purchase_cost: Some(AccountPurchaseUpdate {
-            amount_cny: Some("25".into()),
+            amount_cny: Some(Some("25".into())),
+            sale_price_cny_per_usd: Some(Some("0.40".into())),
             cycle_start: None,
         }),
         clear_outbound_proxy: false,
@@ -401,6 +402,14 @@ async fn google_authorization_cost_and_receipt_commit_together() {
     assert_eq!(
         cost.values().next().unwrap().amount_cny.as_deref(),
         Some("25.0000000000")
+    );
+    assert_eq!(
+        cost.values()
+            .next()
+            .unwrap()
+            .sale_price_cny_per_usd
+            .as_deref(),
+        Some("0.4000000000")
     );
     db.close().await;
 }

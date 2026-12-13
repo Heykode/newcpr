@@ -110,12 +110,15 @@ export interface AccountCurrencyCost {
 }
 
 export interface AccountPurchaseUpdate {
-  amountCny: string | null
+  amountCny?: string | null
+  salePriceCnyPerUsd?: string | null
   cycleStart?: string | null
 }
 
 export interface AccountPurchaseCost {
   amountCny: string | null
+  salePriceCnyPerUsd?: string | null
+  profitCny?: string | null
   cycleAnchor: string | null
   periodStart: string | null
   periodEnd: string | null

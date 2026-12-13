@@ -2795,6 +2795,8 @@ async fn account_cumulative_costs_should_remain_independent_of_window_usage() {
     let store = FakeAccountStore::new("openai", events());
     let purchase = gateway_admin::model::account_purchase::AccountPurchaseView {
         amount_cny: Some("50".into()),
+        sale_price_cny_per_usd: Some("0.40".into()),
+        profit_cny: Some("30.00".into()),
         cycle_anchor: chrono::NaiveDate::from_ymd_opt(2026, 1, 31),
         period_start: chrono::NaiveDate::from_ymd_opt(2026, 9, 30),
         period_end: chrono::NaiveDate::from_ymd_opt(2026, 10, 31),

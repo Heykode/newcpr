@@ -106,10 +106,30 @@ function mountEditor(t, options = {}) {
 
 function assertNoUpdates(state) {
   assert.equal(state.updatePurchaseCost.value, false)
+  assert.equal(state.updateSalePrice.value, false)
   for (const field of updateFields)
     assert.equal(state[field].value, false, `${field} must require a fresh opt-in`)
   assert.equal(state.hasUpdates.value, false)
 }
+
+test('sale price has a separate opt-in and never clears unchecked costs or cycle dates', async (t) => {
+  const { state, requests, selectedIds } = mountEditor(t)
+  state.open()
+  state.salePrice.value = '0.38'
+  state.purchaseAmount.value = '100'
+  state.purchaseCycleStart.value = '2026-01-01'
+  assert.equal(state.hasUpdates.value, false)
+  state.updateSalePrice.value = true
+  await state.save()
+  assert.deepEqual(requests[0].purchaseCost, { salePriceCnyPerUsd: '0.38' })
+  selectedIds.value = new Set(['account-a'])
+  state.open()
+  assertNoUpdates(state)
+  assert.equal(state.salePrice.value, '')
+  state.updateSalePrice.value = true
+  await state.save()
+  assert.deepEqual(requests[1].purchaseCost, { salePriceCnyPerUsd: null })
+})
 
 test('purchase cost is opt-in, per account, preserves other settings and resets on reopen', async (t) => {
   const { state, requests, selectedIds } = mountEditor(t)

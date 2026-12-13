@@ -2,7 +2,8 @@ use super::*;
 
 fn purchase_cost(amount: &str) -> gateway_admin::model::account_purchase::AccountPurchaseUpdate {
     gateway_admin::model::account_purchase::AccountPurchaseUpdate {
-        amount_cny: Some(amount.into()),
+        amount_cny: Some(Some(amount.into())),
+        sale_price_cny_per_usd: Some(Some("0.40".into())),
         cycle_start: chrono::NaiveDate::from_ymd_opt(2026, 1, 31),
     }
 }
@@ -316,7 +317,8 @@ fn enrollment_serializes_and_replays_purchase_cost_without_changing_other_settin
         Some(purchase_cost("50.1234567890")),
         Some(
             gateway_admin::model::account_purchase::AccountPurchaseUpdate {
-                amount_cny: Some("25".into()),
+                amount_cny: Some(Some("25".into())),
+                sale_price_cny_per_usd: Some(Some("0.40".into())),
                 cycle_start: None,
             },
         ),

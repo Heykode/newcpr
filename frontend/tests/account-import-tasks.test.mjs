@@ -173,6 +173,7 @@ test('Google RT wraps every line in its provider document and retains cost, temp
   h.input('antigravity', 'refresh_token', ' synthetic-google-a \r\n\n synthetic-google-b ')
   Object.assign(h.state.createForm.value, {
     purchaseAmount: '12.50',
+    salePrice: '0.375',
     purchaseCycleStart: '2026-11-01',
     importTemplate: { id: 'template-google', revision: 2, config: {} },
     proxyMode: 'proxy',
@@ -193,7 +194,7 @@ test('Google RT wraps every line in its provider document and retains cost, temp
     assert.equal(item.provider, 'antigravity')
     assert.equal(item.outboundProxyId, 'proxy-google')
     assert.deepEqual(item.template, { id: 'template-google', revision: 2 })
-    assert.deepEqual(item.settings.purchaseCost, { amountCny: '12.50', cycleStart: '2026-11-01' })
+    assert.deepEqual(item.settings.purchaseCost, { amountCny: '12.50', salePriceCnyPerUsd: '0.375', cycleStart: '2026-11-01' })
     assert.equal(item.settings.concurrencyLimit, 6)
     assert.equal(item.settings.credentialProxyId, undefined)
     assert.equal(item.settings.egressMode, undefined)
@@ -446,7 +447,7 @@ test('first-step template prefill copies present settings and later edits win', 
   const { emptyAccountCreateForm, accountImportSettings, accountCreateEgress } = load('views/accounts/components/AccountCreateModal/model.ts')
   const { prefillAccountTemplate } = load('views/accounts/components/AccountCreateModal/template.ts')
   const base = emptyAccountCreateForm()
-  Object.assign(base, { provider: 'openai', customName: 'Keep name', purchaseAmount: '12', excelRecoveryInterval: '37' })
+  Object.assign(base, { provider: 'openai', customName: 'Keep name', purchaseAmount: '12', salePrice: '0.40', excelRecoveryInterval: '37' })
   const selected = vue.reactive({
     id: 'template-prefill',
     revision: 3,
@@ -473,6 +474,7 @@ test('first-step template prefill copies present settings and later edits win', 
   assert.equal(form.step, 'settings')
   assert.equal(form.customName, 'Keep name')
   assert.equal(form.purchaseAmount, '12')
+  assert.equal(form.salePrice, '0.40')
   assert.equal(form.platformIcon, 'DeepSeek')
   assert.equal(form.enabled, false)
   assert.equal(form.concurrencyLimit, '4')
@@ -1569,17 +1571,19 @@ test('Google and Codex OAuth freeze template settings and purchase inputs when g
     form.importTemplate = { id: 'template-a', revision: 3, config: { enabled: true } }
     form.qualityTemplate = { id: 'quality-a', revision: 2, name: 'Quality' }
     form.purchaseAmount = '25.50'
+    form.salePrice = '0.45'
     form.purchaseCycleStart = '2026-11-01'
     form.groupIds = ['group-original']
     await h.state.handleAuthorizeOAuth()
     h.state.createForm.value.purchaseAmount = '999'
+    h.state.createForm.value.salePrice = '9'
     h.state.createForm.value.groupIds.push('group-later')
     h.state.createForm.value.qualityTemplate = { id: 'quality-later', revision: 9, name: 'Later' }
     h.state.createForm.value.oauthCallback = 'http://localhost/callback?code=synthetic'
     await h.state.handleCreate()
     assert.equal(h.oauthCompletions.length, 1)
     assert.equal(h.oauthCompletions[0].provider, provider)
-    assert.deepEqual(h.oauthCompletions[0].settings.purchaseCost, { amountCny: '25.50', cycleStart: '2026-11-01' })
+    assert.deepEqual(h.oauthCompletions[0].settings.purchaseCost, { amountCny: '25.50', salePriceCnyPerUsd: '0.45', cycleStart: '2026-11-01' })
     assert.deepEqual(h.oauthCompletions[0].settings.groupIds, ['group-original'])
     assert.equal(h.qualityApplications[0].id, 'quality-a')
     if (provider === 'antigravity') {
