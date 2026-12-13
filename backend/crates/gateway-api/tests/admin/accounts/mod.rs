@@ -14,8 +14,13 @@ mod purchase_costs {
         let batch: BatchUpdateAccountsRequest =
             serde_json::from_value(json!({"accountIds":["acct_test"]})).unwrap();
         assert!(batch.purchase_cost.is_none());
-        for amount in [json!("50.0000000001"), json!(null)] {
-            let purchase = json!({"amountCny":amount,"cycleStart":"2026-01-31"});
+        for purchase in [
+            json!({"amountCny":"50.0000000001","cycleStart":"2026-01-31"}),
+            json!({"amountCny":null,"cycleStart":"2026-01-31"}),
+            json!({"salePriceCnyPerUsd":"0","cycleStart":null}),
+            json!({"salePriceCnyPerUsd":null,"cycleStart":null}),
+            json!({"amountCny":"50","salePriceCnyPerUsd":"0.40","cycleStart":"2026-01-31"}),
+        ] {
             let batch: BatchUpdateAccountsRequest =
                 serde_json::from_value(json!({"accountIds":["acct_test"],"purchaseCost":purchase}))
                     .unwrap();
@@ -37,6 +42,8 @@ mod purchase_costs {
             json!({"amountCny":3}),
             json!({"amountCny":"-1"}),
             json!({"amountCny":"1e3"}),
+            json!({"salePriceCnyPerUsd":"-1"}),
+            json!({"amountCny":"1","salePriceCnyPerUsd":"1e3"}),
             json!({"amountCny":"1","cycleStart":"2100-01-01"}),
         ] {
             let request = serde_json::from_value::<BatchUpdateAccountsRequest>(

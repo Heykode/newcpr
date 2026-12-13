@@ -116,3 +116,7 @@ unset CPR_DATABASE_URL CPR_REDIS_URL CPR_DATABASE_PASSWORD CPR_REDIS_PASSWORD
 `0116_quality_quota_recheck.sql` 为账号增加最近真实额度恢复事件时间，为质量规则增加
 最近完成探测的开始时间。仅为即时复测去重使用；不改写已有账号状态、额度、规则配置或历史。
 升级后新二进制依赖这两个可空列，部署需按迁移流程处理；不得绕过镜像和 schema 校验。
+
+`0117_account_sale_price.sql` 为已有成本身份增加可空的 `sale_price_cny_per_usd`。
+不回填售价或利润，不修改月成本、周期、消费记录或用户计费。列表和编辑依赖新列，
+升级按迁移流程处理，不能直接回退到缺少该迁移的旧镜像。

@@ -9,7 +9,12 @@ import { layoutEntries } from './fixtures/relogin-layout-data.mjs'
 async function main() {
   const server = await createServer({
     root: fileURLToPath(new URL('..', import.meta.url)),
-    server: { host: process.env.QA_HOST || '127.0.0.1', port: Number(process.env.QA_PORT || 5198), strictPort: true },
+    server: {
+      host: process.env.QA_HOST || '127.0.0.1',
+      port: Number(process.env.QA_PORT || 5198),
+      strictPort: true,
+      hmr: process.env.QA_DISABLE_HMR === '1' ? false : undefined,
+    },
     plugins: [{
       name: 'local-relogin-count-fixture',
       configResolved(config) {

@@ -20,6 +20,7 @@ export interface AccountCreateForm {
   qualityTemplate: Pick<QualityRuleTemplate, 'id' | 'revision' | 'name'> | null
   templateEgress?: { draft: AccountEgressDraft, patch: AccountEgressPatch }
   purchaseAmount: string
+  salePrice: string
   purchaseCycleStart: string
   customName: string
   provider: AccountCreateProvider | ''
@@ -47,6 +48,7 @@ export function emptyAccountCreateForm(): AccountCreateForm {
     importTemplate: null,
     qualityTemplate: null,
     purchaseAmount: '',
+    salePrice: '',
     purchaseCycleStart: '',
     customName: '',
     provider: '',
@@ -98,9 +100,11 @@ export function accountImportSettings(form: AccountCreateForm, provider = form.p
   if (!scheduling.valid)
     throw new Error(scheduling.message)
   const { requestProxySource, egressMode, outboundProxyId } = accountCreateEgress(form, provider === 'openai')
+  const amount = form.purchaseAmount.trim() || undefined
+  const salePrice = form.salePrice.trim() || undefined
   return {
     ...(outboundProxyId === '' ? { clearOutboundProxy: true } : {}),
-    ...(form.purchaseAmount.trim() ? { purchaseCost: purchaseCostPatch(form.purchaseAmount, form.purchaseCycleStart) } : {}),
+    ...(amount || salePrice ? { purchaseCost: purchaseCostPatch(amount, form.purchaseCycleStart, salePrice) } : {}),
     ...(form.platformIcon === undefined ? {} : { platformIcon: form.platformIcon }),
     ...(customName ? { customName } : {}),
     ...(provider === 'openai' && form.credentialProxyId !== undefined ? { credentialProxyId: form.credentialProxyId } : {}),

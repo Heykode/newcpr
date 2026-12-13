@@ -34,8 +34,11 @@ test('purchase inputs preserve decimals, support explicit clearing and reject in
   assert.deepEqual(plain(cost.purchaseCostPatch(' 50.0000000001 ', '2026-01-31')), { amountCny: '50.0000000001', cycleStart: '2026-01-31' })
   assert.deepEqual(plain(cost.purchaseCostPatch('', '')), { amountCny: null })
   assert.deepEqual(plain(cost.purchaseCostPatch('0', '')), { amountCny: '0' })
-  for (const invalid of ['-1', '1e3', 'NaN', 'Infinity', '0.00000000001', '10000000000'])
+  assert.deepEqual(plain(cost.purchaseCostPatch(undefined, '', '')), { salePriceCnyPerUsd: null })
+  for (const invalid of ['-1', '1e3', 'NaN', 'Infinity', '0.00000000001', '10000000000']) {
     assert.throws(() => cost.purchaseCostPatch(invalid, ''))
+    assert.throws(() => cost.purchaseCostPatch(undefined, '', invalid))
+  }
   for (const date of ['2026-02-30', '2100-01-01', '1999-01-01', '2026-2-1'])
     assert.throws(() => cost.purchaseCostPatch('50', date))
   assert.equal(cost.chinaToday(new Date('2026-09-30T16:00:00Z')), '2026-10-01')
@@ -45,13 +48,26 @@ test('breakeven presentation distinguishes unset, zero use, free and incomplete 
   for (const value of [undefined, null, { ...saved, amountCny: null }, { ...saved, breakevenCnyPerUsd: null }])
     assert.equal(cost.purchaseCostLabel(value), '—')
   assert.equal(cost.purchaseCostLabel(saved), '0.25')
-  assert.equal(cost.purchaseCostLabel({ ...saved, amountCny: '0', breakevenCnyPerUsd: '0' }), '0')
-  assert.equal(cost.purchaseCostLabel({ ...saved, breakevenCnyPerUsd: '0.000000001' }), '<0.000001')
+  assert.equal(cost.purchaseCostLabel({ ...saved, amountCny: '0', breakevenCnyPerUsd: '0' }), '0.00')
+  assert.equal(cost.purchaseCostLabel({ ...saved, breakevenCnyPerUsd: '0.000000001' }), '0.00')
+  assert.equal(cost.purchaseCostLabel({ ...saved, breakevenCnyPerUsd: '0.125' }), '0.13')
   assert.match(cost.purchaseCostTitle(saved), /每账号月成本：50 元/)
   assert.match(cost.purchaseCostTitle(saved), /200 美元/)
   assert.match(cost.purchaseCostTitle(saved), /2026-09-30 至 2026-10-31（不含结束日，上海时间）/)
   assert.match(cost.purchaseCostTitle(saved), /不换汇/)
   assert.match(cost.purchaseCostTitle({ ...saved, historyComplete: false }), /历史记录不完整/)
+})
+
+test('profit distinguishes missing data, zero and losses, keeping decimal cents', () => {
+  const priced = { ...saved, salePriceCnyPerUsd: '0.40', profitCny: '30.00' }
+  assert.equal(cost.purchaseProfitLabel(saved), '—')
+  assert.equal(cost.purchaseProfitLabel({ ...priced, profitCny: null }), '—')
+  assert.equal(cost.purchaseProfitLabel({ ...priced, breakevenCnyPerUsd: null }), '—')
+  assert.equal(cost.purchaseProfitLabel(priced), '30.00')
+  assert.equal(cost.purchaseProfitLabel({ ...priced, profitCny: '0' }), '0.00')
+  assert.equal(cost.purchaseProfitLabel({ ...priced, salePriceCnyPerUsd: '0', profitCny: '-50.00' }), '-50.00')
+  assert.equal(cost.purchaseProfitLabel({ ...priced, profitCny: '12345678901234567890.12' }), '12,345,678,901,234,567,890.12')
+  assert.match(cost.purchaseCostTitle(priced), /每账号售价：0.4 元／美元额度/)
 })
 
 test('import omits unspecified costs and gives each account the exact entered amount', () => {
@@ -69,6 +85,11 @@ test('import omits unspecified costs and gives each account the exact entered am
   assert.deepEqual(plain(creation.accountImportSettings(form).purchaseCost), { amountCny: '50', cycleStart: '2026-01-31' })
   form.purchaseAmount = ''
   assert.equal('purchaseCost' in creation.accountImportSettings(form), false)
+  form.salePrice = ' 0.4000000001 '
+  form.purchaseCycleStart = ''
+  assert.deepEqual(plain(creation.accountImportSettings(form).purchaseCost), { salePriceCnyPerUsd: '0.4000000001' })
+  form.salePrice = '0'
+  assert.deepEqual(plain(creation.accountImportSettings(form).purchaseCost), { salePriceCnyPerUsd: '0' })
 })
 
 test('single account editor preserves omitted costs, sends changes and clears without resetting the date', async (t) => {
@@ -115,4 +136,14 @@ test('single account editor preserves omitted costs, sends changes and clears wi
   await editor.save()
   assert.equal(updates.length, 3)
   assert.ok(errors.length > 0)
+  editor.open({ ...account, purchaseCost: { ...saved, salePriceCnyPerUsd: '0.4000000000' } })
+  assert.equal(editor.salePrice.value, '0.4')
+  editor.salePrice.value = ''
+  await editor.save()
+  assert.deepEqual(updates[3].purchaseCost, { salePriceCnyPerUsd: null })
+  editor.open(account)
+  assert.equal(editor.salePrice.value, '')
+  editor.salePrice.value = '0.25'
+  await editor.save()
+  assert.deepEqual(updates[4].purchaseCost, { salePriceCnyPerUsd: '0.25' })
 })

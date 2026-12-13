@@ -211,15 +211,18 @@ Correct: forward options through every layer and prove the actual click avoids a
 
 The `purchaseCost` column follows priority; column preferences migrate from v3 to v4
 once and respect later hiding. Shared fields serve import, single and opt-in batch
-edits. Blank import cost preserves existing metadata; explicit edit clearing sends
-`amountCny: null`. Reopening batch edit resets the opt-in and drafts. Single editing
-compares against the opened snapshot and omits unchanged cost settings.
+edits. Monthly cost and sale price are independent: blank imports omit the field;
+explicit edit clearing sends `amountCny: null` or `salePriceCnyPerUsd: null`.
+Reopening batch edit resets both opt-ins and drafts. Single editing compares against
+the opened snapshot and a sale-only edit must not resubmit the cost or cycle anchor.
+Keep the sale price in enrollment plans and OAuth snapshots, outside reusable templates.
 
 Use server decimal strings for calculation results. The unit is CNY per USD usage,
-not a dimensionless markup. Unknown cost or no usage displays a dash; known zero
-cost with usage displays zero. Keep the cell numeric-only (or a dash); put cost,
-usage, units, the Shanghai anniversary period and incomplete-history warnings in
-the tooltip. Reuse normal account-list refreshes.
+not a dimensionless markup. Render two lines in the same cell: 成本 (breakeven)
+and 利润 (`profitCny`, green with its sign), both with two decimals. Show a dash
+for missing values, including profit without a price or usage; known zero is 0.00.
+Keep precise values, units, the Shanghai anniversary period and incomplete-history
+warnings in the tooltip. Reuse normal account-list refreshes.
 Never infer principal identity from email or erase usage while editing a price.
 
 ## Unified Account Egress

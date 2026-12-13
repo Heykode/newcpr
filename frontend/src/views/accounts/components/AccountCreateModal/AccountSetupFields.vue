@@ -77,6 +77,6 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       :disabled="disabled"
       :proxy-error="proxyError"
     />
-    <AccountPurchaseFields v-model:amount="form.purchaseAmount" v-model:cycle-start="form.purchaseCycleStart" importing :disabled="disabled" />
+    <AccountPurchaseFields v-model:amount="form.purchaseAmount" v-model:sale-price="form.salePrice" v-model:cycle-start="form.purchaseCycleStart" importing :disabled="disabled" />
   </div>
 </template>

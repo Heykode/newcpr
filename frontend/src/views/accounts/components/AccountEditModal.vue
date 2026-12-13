@@ -30,6 +30,7 @@ const open = defineModel<boolean>({ required: true })
 const platformIcon = defineModel<string>('platformIcon')
 const customName = defineModel<string>('customName', { required: true })
 const purchaseAmount = defineModel<string>('purchaseAmount', { default: '' })
+const salePrice = defineModel<string>('salePrice', { default: '' })
 const purchaseCycleStart = defineModel<string>('purchaseCycleStart', { default: '' })
 const enabled = defineModel<boolean>('enabled', { required: true })
 const requestProxySource = defineModel<import('@/utils/request-proxy-source').RequestProxySource>('requestProxySource', { default: 'account' })
@@ -103,7 +104,7 @@ async function requestSave() {
         :current-proxy-id="account.outboundProxyId"
         :account-id="account.id"
       />
-      <AccountPurchaseFields v-model:amount="purchaseAmount" v-model:cycle-start="purchaseCycleStart" :disabled="saving || !account.purchaseCost" />
+      <AccountPurchaseFields v-model:amount="purchaseAmount" v-model:sale-price="salePrice" v-model:cycle-start="purchaseCycleStart" :disabled="saving || !account.purchaseCost" />
     </div>
 
     <template #footer>

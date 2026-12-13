@@ -26,6 +26,8 @@ export function useAccountBatchEditor(options: {
   const editingCount = shallowRef(0)
   const customName = shallowRef('')
   const purchaseAmount = shallowRef('')
+  const salePrice = shallowRef('')
+  const updateSalePrice = ref(false)
   const purchaseCycleStart = shallowRef('')
   const updatePurchaseCost = ref(false)
   const updateCustomName = ref(false)
@@ -50,6 +52,7 @@ export function useAccountBatchEditor(options: {
   const hasUpdates = computed(() =>
     updateCustomName.value
     || updatePurchaseCost.value
+    || updateSalePrice.value
     || updateEnabled.value
     || updateConcurrencyLimit.value
     || updateWeight.value
@@ -62,6 +65,8 @@ export function useAccountBatchEditor(options: {
 
   function resetUpdateSelection() {
     updatePurchaseCost.value = false
+    updateSalePrice.value = false
+    salePrice.value = ''
     purchaseAmount.value = ''
     purchaseCycleStart.value = ''
     updateCustomName.value = false
@@ -139,8 +144,13 @@ export function useAccountBatchEditor(options: {
       }
       if (updateCustomName.value)
         payload.customName = normalizeAccountName(customName.value)
-      if (updatePurchaseCost.value)
-        payload.purchaseCost = purchaseCostPatch(purchaseAmount.value, purchaseCycleStart.value)
+      if (updatePurchaseCost.value || updateSalePrice.value) {
+        payload.purchaseCost = purchaseCostPatch(
+          updatePurchaseCost.value ? purchaseAmount.value : undefined,
+          updatePurchaseCost.value ? purchaseCycleStart.value : '',
+          updateSalePrice.value ? salePrice.value : undefined,
+        )
+      }
       if (updateEnabled.value)
         payload.enabled = schedulingEnabled.value
       if (updateConcurrencyLimit.value)
@@ -191,6 +201,8 @@ export function useAccountBatchEditor(options: {
 
   return {
     purchaseAmount,
+    salePrice,
+    updateSalePrice,
     purchaseCycleStart,
     updatePurchaseCost,
     customName,
