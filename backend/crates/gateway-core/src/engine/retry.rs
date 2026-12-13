@@ -20,11 +20,18 @@ pub(super) struct StreamFailure {
     pub(super) connection_rotation_reserved: bool,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct AccountRetryCounts {
+    pub(super) transient: u32,
+    pub(super) endpoint_connect: usize,
+}
+
 pub(super) struct RetryBudget {
     pub(super) routing_attempts_left: u32,
     pub(super) can_rotate_account: bool,
     pub(super) credential_recovery_attempted: bool,
-    pub(super) transient_retries: u32,
+    pub(super) max_same_account_retries: u32,
+    pub(super) used: AccountRetryCounts,
     pub(super) client_retry_failed: bool,
     pub(super) max_retry_after: Duration,
     pub(super) connection_exhausted: bool,
@@ -36,6 +43,7 @@ pub(super) struct RetryBudget {
 pub(super) enum StreamRetry {
     SameAccount,
     Transient(Duration),
+    EndpointConnect(Duration),
     Transport {
         transport: AttemptTransport,
         delay: Duration,
@@ -54,6 +62,7 @@ pub(super) struct RetryPlan {
     pub(super) continuation: Option<ContinuationAttempt>,
     pub(super) same_account: bool,
     pub(super) transient_delay: Option<Duration>,
+    pub(super) endpoint_connect_delay: Option<Duration>,
     pub(super) transport: Option<(AttemptTransport, Duration)>,
     pub(super) rotate_connection: bool,
     pub(super) reserve_rotation: bool,
@@ -77,6 +86,9 @@ impl RetryPlan {
         }
         if let Some(delay) = self.transient_delay {
             return Some(StreamRetry::Transient(delay));
+        }
+        if let Some(delay) = self.endpoint_connect_delay {
+            return Some(StreamRetry::EndpointConnect(delay));
         }
         if let Some((transport, delay)) = self.transport {
             return Some(if self.rotate_connection {
@@ -168,7 +180,6 @@ impl StreamFailure {
         let suppress_transient = return_error && budget.client_retry_failed;
         let transient_delay = match retry {
             Some(PreDeliveryRetry::SameAccountTransientRetry {
-                max_retries,
                 initial_delay,
                 max_delay,
                 jitter,
@@ -177,18 +188,27 @@ impl StreamFailure {
                 && same_account_allowed
                 && !suppress_transient
                 && !retry_after_exceeded
-                && budget.transient_retries < max_retries.get() =>
+                && budget.used.transient < budget.max_same_account_retries =>
             {
                 // 服务器建议优先，不截断或追加抖动
                 Some(error.retry_after().unwrap_or_else(|| {
-                    let multiplier = 1_u32
-                        .checked_shl(budget.transient_retries)
-                        .unwrap_or(u32::MAX);
+                    let multiplier = 1_u32.checked_shl(budget.used.transient).unwrap_or(u32::MAX);
                     initial_delay
                         .saturating_mul(multiplier)
                         .min(max_delay)
                         .saturating_add(jitter)
                 }))
+            }
+            _ => None,
+        };
+        let endpoint_connect_delay = match retry {
+            Some(PreDeliveryRetry::SameAccountEndpointConnectRetry { delays })
+                if ordinary
+                    && same_account_allowed
+                    && self.attempt_send == UpstreamSendState::NotSent
+                    && error.send_state() == UpstreamSendState::NotSent =>
+            {
+                delays.get(budget.used.endpoint_connect).copied()
             }
             _ => None,
         };
@@ -202,6 +222,10 @@ impl StreamFailure {
             && !same_account
             && transient_delay.is_none()
             && !return_error
+            && !matches!(
+                retry,
+                Some(PreDeliveryRetry::SameAccountEndpointConnectRetry { .. })
+            )
             && transport.is_none()
             && (ordinary || explicit_rotation)
             && budget.can_rotate_account;
@@ -209,6 +233,7 @@ impl StreamFailure {
             continuation,
             same_account,
             transient_delay,
+            endpoint_connect_delay,
             transport,
             rotate_connection,
             reserve_rotation,

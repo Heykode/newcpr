@@ -1128,13 +1128,11 @@ pub(super) fn map_client_error(
                 send_state,
             );
             if transient_http_connect(error) {
-                mapped = mapped.with_replay_safe().with_transient_retry_policy(
-                    NonZeroU32::new(2).expect("nonzero retry limit"),
-                    Duration::from_millis(500),
-                    Duration::from_secs(2),
-                    Duration::ZERO,
-                    gateway_core::error::TransientRetryPolicy::RetryThenReturnError,
-                );
+                // 生成请求另有共享建连窗口；独立端点保留原来的两次同号退避。
+                const DELAYS: &[Duration] = &[Duration::from_millis(500), Duration::from_secs(1)];
+                mapped = mapped
+                    .with_replay_safe()
+                    .with_endpoint_connect_retry(DELAYS);
             } else if error.is_connect() || error.is_builder() {
                 mapped = mapped.with_retry_prohibited();
             }
@@ -1685,6 +1683,9 @@ pub(super) fn map_upstream_failure(
     };
     let mut error = provider_error(error_kind, send_state)
         .with_upstream_failure_fields(failure.upstream_fields.clone());
+    if category == CodexFailureCategory::ModelUnsupported {
+        error = error.with_account_model_unsupported();
+    }
     let replay_safe = failure.replay_is_safe() || cyber_policy_failure;
     let upgrade_required = failure.send_phase == CodexUpstreamSendPhase::BeforePayload
         && failure.status == Some(reqwest::StatusCode::UPGRADE_REQUIRED);
@@ -1741,23 +1742,20 @@ pub(super) fn map_upstream_failure(
     }
     if (capacity_unavailable || server_error_retry) && error.replay_is_safe() {
         use gateway_core::error::TransientRetryPolicy;
-        let (retries, max_delay, jitter, policy) = if capacity_unavailable {
+        let (max_delay, jitter, policy) = if capacity_unavailable {
             (
-                3,
                 Duration::from_secs(8),
                 Duration::ZERO,
                 TransientRetryPolicy::RetryThenRotateAccount,
             )
         } else {
             (
-                5,
                 Duration::from_secs(2),
                 crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
                 TransientRetryPolicy::RetryThenReturnError,
             )
         };
         error = error.with_transient_retry_policy(
-            NonZeroU32::new(retries).unwrap_or(NonZeroU32::MIN),
             Duration::from_millis(500),
             max_delay,
             jitter,

@@ -57,6 +57,51 @@ mod connection_tests {
     }
 
     #[test]
+    fn siwc_effort_preserves_wire_type_and_only_inherits_on_native_continuation() {
+        for effort in [
+            json!("xhigh"),
+            json!(0),
+            json!(64),
+            json!(null),
+            json!(" "),
+            json!(-1),
+            json!(1.5),
+            json!(true),
+        ] {
+            let mut request = json!({"previous_response_id":"resp_first","input":[
+                {"type":"configuration_update","reasoning":{"effort":"medium"}},
+                {"type":"configuration_update","reasoning":{"effort":effort}},
+                {"type":"message","role":"user","content":"configuration_update"}
+            ]});
+            let value = wire::prepare(request.as_object_mut().unwrap(), Some(&json!("high")));
+            assert_eq!(
+                request["input"],
+                json!([{"type":"message","role":"user","content":"configuration_update"}])
+            );
+            if !effort.is_u64() && effort != "xhigh" {
+                assert!(value.is_none());
+                assert!(request.get("reasoning").is_none());
+                continue;
+            }
+            assert_eq!(value.as_ref(), Some(&effort));
+            assert_eq!(request["reasoning"]["effort"], effort);
+            for id in [json!("resp_next"), json!(" "), Value::Null] {
+                let mut next = json!({"previous_response_id":id,"reasoning":{"effort":"low","summary":"auto"},"input":"next"});
+                wire::prepare(next.as_object_mut().unwrap(), value.as_ref());
+                let expected = if id == "resp_next" {
+                    effort.clone()
+                } else {
+                    json!("low")
+                };
+                assert_eq!(
+                    next["reasoning"],
+                    json!({"effort":expected, "summary":"auto"})
+                );
+            }
+        }
+    }
+
+    #[test]
     fn siwc_preserves_ws_continuation_and_output_limit_without_codex_metadata() {
         let mut body = json!({
             "previous_response_id":"resp_id", "client_metadata":{"session":"private"},
@@ -64,7 +109,7 @@ mod connection_tests {
             "input":[{"role":"system","content":"Guide"},{"type":"function_call_output","call_id":"call","output":"ok"}],
         });
         let input = body["input"].clone();
-        wire::prepare(body.as_object_mut().unwrap());
+        wire::prepare(body.as_object_mut().unwrap(), None);
         assert_eq!(
             body,
             json!({"previous_response_id":"resp_id","store":false,"max_output_tokens":16,"input":input})
@@ -152,6 +197,7 @@ mod connection_tests {
                 let frame: Value = serde_json::from_str(&text).unwrap();
                 assert_eq!(frame["type"], "response.create");
                 assert_eq!(frame["input"], json!([{"role":"user","content":content}]));
+                assert_eq!(frame["reasoning"], json!({"effort":64,"summary":"auto"}));
                 assert_eq!(frame["store"], false);
                 assert_eq!(frame["stream"], true);
                 assert_eq!(frame["max_output_tokens"], 16);
@@ -180,9 +226,17 @@ mod connection_tests {
         context.turn_state = Some("ignored");
         context.session_id = Some("session");
         let mut owner = None;
+        let mut previous_effort = None;
         tokio::time::timeout(Duration::from_secs(10), async {
             for (content, expected) in [("first","response.incomplete"), ("continue","response.completed")] {
-                let body=json!({"model":"fixture","stream":false,"store":false,"input":content,"max_output_tokens":16,"client_metadata":{"fixture":true}});
+                let mut body=json!({"model":"fixture","stream":false,"store":false,"input":content,"max_output_tokens":16,"client_metadata":{"fixture":true},"reasoning":{"effort":"low","summary":"auto"}});
+                if owner.is_none() {
+                    body["input"] = json!([
+                        {"type":"configuration_update","reasoning":{"effort":"high"}},
+                        {"role":"user","content":content},
+                        {"type":"configuration_update","reasoning":{"effort":64}}
+                    ]);
+                }
                 let mut request=CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
                 request.local_conversation_id=Some("fixture".to_owned());
                 request.downstream_websocket_connection_id=Some("ws".to_owned());
@@ -191,6 +245,8 @@ mod connection_tests {
                     request.set_previous_response_id(Some("resp_limit".to_owned()));
                     request.previous_response_scope=Some(PreviousResponseScope::ConnectionLocal);
                 }
+                previous_effort = wire::prepare(request.body_mut(), previous_effort.as_ref());
+                assert_eq!(previous_effort, Some(json!(64)));
                 let mut response=client.create_response_stream_with_pool_account(&request,context,Some("fixture")).await.unwrap();
                 assert!(response.set_cookie_headers.is_empty());
                 assert!(response.turn_state.is_none());
@@ -230,6 +286,34 @@ mod connection_tests {
             requests[0].body_json::<Value>().unwrap(),
             json!({"model":"fixture","input":input,"store":false,"stream":true})
         );
+    }
+
+    #[tokio::test]
+    async fn siwc_http_applies_only_the_last_effort_without_touching_tool_history() {
+        let (server, client) = siwc_client(1).await;
+        let tool = json!({"type":"custom_tool_call_output","call_id":"call","output":"configuration_update"});
+        let body = json!({
+            "reasoning":{"effort":"low","summary":"auto","context":"all_turns"},
+            "input":[
+                {"type":"configuration_update","reasoning":{"effort":"medium"}},
+                {"type":"message","role":"user","content":"hello"},
+                {"type":"configuration_update","reasoning":{"effort":"xhigh"}},
+                tool
+            ]
+        });
+        let request = CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
+        let context = CodexRequestContext::auxiliary("Bearer synthetic", None, "req_effort", None);
+        client
+            .create_response_stream_http_sse(&request, context)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let sent = requests[0].body_json::<Value>().unwrap();
+        assert_eq!(
+            sent["reasoning"],
+            json!({"effort":"xhigh","summary":"auto","context":"all_turns"})
+        );
+        assert_eq!(sent["input"], json!([body["input"][1], tool]));
     }
 
     #[tokio::test]

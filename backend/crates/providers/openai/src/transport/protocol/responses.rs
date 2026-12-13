@@ -895,18 +895,13 @@ impl CodexResponsesRequest {
 
     /// 提取 Codex 请求类型、子代理类型、推理预设与压缩语义。
     pub fn semantics(&self) -> CodexRequestSemantics {
-        self.semantics_with_override(None)
-    }
-
-    pub fn semantics_with_override(&self, previous: Option<&str>) -> CodexRequestSemantics {
-        gateway_protocol::openai::codex::codex_responses_request_semantics_with_continuation(
+        gateway_protocol::openai::codex::codex_responses_request_semantics_with_turn_metadata(
             self.body(),
             gateway_protocol::openai::observed_turn_metadata(
                 self.body(),
                 self.turn_metadata.as_deref(),
                 self.websocket_frame,
             ),
-            previous,
         )
     }
 

@@ -25,6 +25,8 @@ pub struct RequestTuningOverrides {
     pub account_error_protection: Option<gateway_core::account::AccountErrorProtection>,
     pub smart_scheduling: Option<gateway_core::account::scheduling::SmartSchedulingConfig>,
     pub max_account_switches: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_same_account_retries: Option<u32>,
     pub max_request_attempts: Option<u32>,
     pub websocket_max_retries: Option<u32>,
     pub stream_prefetch_bytes: Option<u64>,
@@ -58,6 +60,7 @@ impl<'de> Deserialize<'de> for RequestTuningOverrides {
             account_error_protection: Option<gateway_core::account::AccountErrorProtection>,
             smart_scheduling: Option<gateway_core::account::scheduling::SmartSchedulingConfig>,
             max_account_switches: Option<u32>,
+            max_same_account_retries: Option<u32>,
             max_request_attempts: Option<u32>,
             websocket_max_retries: Option<u32>,
             // Retired override: recovery follows the transport contract unconditionally.
@@ -133,6 +136,7 @@ impl<'de> Deserialize<'de> for RequestTuningOverrides {
             account_error_protection: wire.account_error_protection,
             smart_scheduling: wire.smart_scheduling,
             max_account_switches: wire.max_account_switches,
+            max_same_account_retries: wire.max_same_account_retries,
             max_request_attempts: wire.max_request_attempts,
             websocket_max_retries: wire.websocket_max_retries,
             stream_prefetch_bytes: wire.stream_prefetch_bytes,
@@ -168,8 +172,8 @@ impl RequestTuningOverrides {
             })
     }
 
-    pub const MAX_ACCOUNT_SWITCHES: u32 = 31;
-    pub const MAX_REQUEST_ATTEMPTS: u32 = 32;
+    pub const MAX_REQUEST_ATTEMPTS: u32 = gateway_core::routing::DEFAULT_MAX_REQUEST_ATTEMPTS;
+    pub const MAX_ACCOUNT_SWITCHES: u32 = Self::MAX_REQUEST_ATTEMPTS - 1;
     pub const MAX_WEBSOCKET_RETRIES: u32 = 100;
     pub const MAX_WEBSOCKET_MAX_AGE_MS: u64 = 86_400_000;
     pub const MAX_WEBSOCKET_IDLE_TIMEOUT_MS: u64 = 86_400_000;
@@ -198,6 +202,9 @@ impl RequestTuningOverrides {
             && self
                 .max_account_switches
                 .is_none_or(|value| value <= Self::MAX_ACCOUNT_SWITCHES)
+            && self
+                .max_same_account_retries
+                .is_none_or(|value| value < Self::MAX_REQUEST_ATTEMPTS)
             && self
                 .max_request_attempts
                 .is_none_or(|value| (1..=Self::MAX_REQUEST_ATTEMPTS).contains(&value))

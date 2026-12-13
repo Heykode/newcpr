@@ -549,8 +549,10 @@ impl Provider for CodexProvider {
         let Ok(encoded) = encode_generate_request(request, "observability", None) else {
             return ProviderRequestObservation::default();
         };
-        let previous_reasoning_effort_override =
-            decode_openai_session_state(request).and_then(|state| state.reasoning_effort_override);
+        let previous_reasoning_effort_override = decode_openai_session_state(request)
+            .and_then(|state| state.reasoning_effort_override)
+            .as_ref()
+            .and_then(gateway_protocol::openai::codex::reasoning_effort_text);
         let previous_response_id = encoded.previous_response_id();
         let continuation = ContinuationRequestObservation {
             affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
@@ -1256,6 +1258,20 @@ impl Provider for CodexProvider {
             upstream_request.use_websocket = false;
         }
         let requested_transport = selected_transport(&upstream_request, guardian_role);
+        // SIWC 会删除更新项，必须先保存可由原连接续接的覆盖值。
+        let previous_effort = previous_session
+            .as_ref()
+            .and_then(|state| state.reasoning_effort_override.as_ref());
+        let reasoning_effort_override = if siwc {
+            crate::transport::siwc::prepare(upstream_request.body_mut(), previous_effort)
+        } else {
+            crate::compat::normalize_responses_options(upstream_request.body_mut(), false);
+            gateway_protocol::openai::codex::reasoning_effort_override(
+                upstream_request.body(),
+                previous_effort,
+            )
+            .cloned()
+        };
         if context.account_eligibility()
             == gateway_core::account::AccountEligibilityPolicy::FreezeRecovery
             && let Some(effort) = lease.lowest_reasoning_effort(upstream_model)
@@ -1263,11 +1279,6 @@ impl Provider for CodexProvider {
             upstream_request
                 .body_mut()
                 .insert("reasoning".to_owned(), serde_json::json!({"effort":effort}));
-        }
-        if siwc {
-            crate::transport::siwc::prepare(upstream_request.body_mut());
-        } else {
-            crate::compat::normalize_responses_options(upstream_request.body_mut(), false);
         }
         let requirement = transport_requirement(&upstream_request);
         if siwc
@@ -1320,13 +1331,7 @@ impl Provider for CodexProvider {
             account_id: lease.account_id().as_str().to_owned(),
             oauth_identity,
             conversation_id: upstream_request.local_conversation_id.clone(),
-            reasoning_effort_override: upstream_request
-                .semantics_with_override(
-                    previous_session
-                        .as_ref()
-                        .and_then(|state| state.reasoning_effort_override.as_deref()),
-                )
-                .reasoning_effort_override,
+            reasoning_effort_override,
             response_store,
             oversized_http: false,
             continuation_scope: None,

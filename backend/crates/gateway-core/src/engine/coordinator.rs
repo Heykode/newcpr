@@ -17,7 +17,9 @@ use crate::engine::continuation::{
 };
 
 use super::budget::AttemptCosts;
-use super::retry::{RetryBudget, StreamFailure, StreamRetry, is_return_error_retry};
+use super::retry::{
+    AccountRetryCounts, RetryBudget, StreamFailure, StreamRetry, is_return_error_retry,
+};
 use crate::engine::provider::{Provider, ProviderCallMetadata, ProviderRequest, ProviderStream};
 use crate::engine::{
     AccountAttemptContext, AttemptContext, AttemptRecord, AttemptTransport, AttemptTrigger,
@@ -209,6 +211,7 @@ where
                     "strategy": plan.account_selection_policy().strategy().as_str(),
                     "affinity": plan.account_selection_policy().account_affinity().as_str(),
                     "maxAccountRotations": plan.request_tuning().max_account_switches,
+                    "maxSameAccountRetries": plan.request_tuning().max_same_account_retries,
                     "maxRoutingAttempts": plan.max_attempts().get(),
                     "maxConcurrentPerAccount": plan.account_selection_policy().max_concurrent_per_account().get(),
                     "accountBusyWaitEnabled": plan.request_tuning().account_busy_wait_enabled,
@@ -260,6 +263,7 @@ where
             attempts: 0,
             routing_attempts: 0,
             account_switches: 0,
+            pending_rotation_exempt: false,
             last_selected_account: None,
             candidate_index,
             excluded_accounts: BTreeSet::new(),
@@ -267,7 +271,7 @@ where
             credential_recovery_attempted_accounts: BTreeSet::new(),
             recovery_account: None,
             pending_retry: None,
-            transient_retry_counts: BTreeMap::new(),
+            account_retry_counts: BTreeMap::new(),
             connection_budget: super::connection::ConnectionBudget::default(),
             connection_retries: 0,
             connection_rotation: None,
@@ -413,8 +417,10 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     attempts: u32,
     /// 路由预算只统计正常选号/账号恢复，不被 Provider-owned 传输预算消耗。
     routing_attempts: u32,
-    /// 本次请求实际从一个账号切换到另一个账号的次数。
+    /// 只统计故障导致的实际换号，资格重选不扣减也不重置。
     account_switches: u32,
+    /// prepare 可改变重选原因，不能覆盖仍需交回客户端的上一次真实失败。
+    pending_rotation_exempt: bool,
     last_selected_account: Option<crate::account::ProviderAccountId>,
     candidate_index: usize,
     excluded_accounts: BTreeSet<crate::account::ProviderAccountId>,
@@ -426,8 +432,8 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     recovery_account: Option<crate::account::ProviderAccountId>,
     /// 提交前同账号退避/传输恢复共用的等待与钉选状态；业务重试消耗路由预算。
     pending_retry: Option<PendingAttemptRetry>,
-    /// 请求内按账号累计的瞬时拒绝重试次数，不能跨请求污染账号健康状态。
-    transient_retry_counts: BTreeMap<crate::account::ProviderAccountId, u32>,
+    /// 同一账号的业务拒绝与独立端点建连分别计数，只在本次请求内生效。
+    account_retry_counts: BTreeMap<crate::account::ProviderAccountId, AccountRetryCounts>,
     connection_budget: super::connection::ConnectionBudget,
     connection_retries: u32,
     connection_rotation: Option<PendingAttemptRetry>,
@@ -933,8 +939,8 @@ where
         }
     }
 
-    fn has_account_rotation_budget(&self) -> bool {
-        self.account_switches < self.plan.request_tuning().max_account_switches
+    fn can_rotate_account(&self, exempt: bool) -> bool {
+        exempt || self.account_switches < self.plan.request_tuning().max_account_switches
     }
 
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
@@ -1068,7 +1074,7 @@ where
         if !is_transport_recovery
             && pinned_account.is_none()
             && self.last_selected_account.is_some()
-            && self.account_switches >= self.plan.request_tuning().max_account_switches
+            && !self.can_rotate_account(self.pending_rotation_exempt)
         {
             return self.finish_exhausted_routing().await;
         }
@@ -1376,11 +1382,13 @@ where
             self.routing_attempts = self.routing_attempts.saturating_add(1);
             if let Some(previous) = self.last_selected_account.as_ref()
                 && previous != metadata.provider_account_id()
+                && !self.pending_rotation_exempt
             {
                 self.account_switches = self.account_switches.saturating_add(1);
             }
             self.last_selected_account = Some(metadata.provider_account_id().clone());
         }
+        self.pending_rotation_exempt = false;
         self.current = Some(CurrentAttempt {
             stream,
             metadata,
@@ -1461,6 +1469,7 @@ where
             account_unavailable || kind == ProviderErrorKind::SessionPolicyRestricted;
         let not_sent = error.send_state() == UpstreamSendState::NotSent;
         let retry_allowed = !error.retry_is_prohibited();
+        let exemption = error.account_rotation_exemption();
         if self.connection_rotation.is_some()
             && self
                 .last_retryable_failure
@@ -1487,6 +1496,7 @@ where
             return Ok(Some(PullOutcome::AttemptDiscarded));
         }
         if retry_allowed && self.prepare_unavailable_native_continuation_replay(&error) {
+            self.pending_rotation_exempt = exemption.is_some();
             if matches!(
                 self.continuation_attempt,
                 ContinuationAttempt::RotateForClientReplay(_)
@@ -1500,6 +1510,8 @@ where
                 json!({
                     "phase": "prepare", "retryable": true,
                     "continuationRetry": true,
+                    "accountRotationExempt": exemption.is_some(),
+                    "accountRotationExemption": exemption,
                     "accountSwitches": self.account_switches,
                 }),
             );
@@ -1513,14 +1525,18 @@ where
                 ContinuationAttempt::None | ContinuationAttempt::ReplayAny
             )
             && self.current_send_state() == UpstreamSendState::NotSent
-            && self.account_switches < self.plan.request_tuning().max_account_switches
+            && self.account_selection.required_account().is_none()
+            && self.can_rotate_account(exemption.is_some())
             && self.advance_provider_candidate()
         {
+            self.pending_rotation_exempt = exemption.is_some();
             attempt_trace.record(
                 "retry.decided",
                 json!({
                     "phase": "prepare", "retryable": true,
                     "advanceProvider": true,
+                    "accountRotationExempt": exemption.is_some(),
+                    "accountRotationExemption": exemption,
                     "accountSwitches": self.account_switches,
                     "accountWaitExhausted": self.account_wait_budget.is_exhausted(),
                 }),
@@ -1531,6 +1547,8 @@ where
             "retry.decided",
             json!({
                 "phase": "prepare", "retryable": false,
+                "accountRotationExempt": exemption.is_some(),
+                "accountRotationExemption": exemption,
                 "retryProhibited": error.retry_is_prohibited(),
                 "sendState": format!("{:?}", error.send_state()),
                 "accountSwitches": self.account_switches,
@@ -1703,18 +1721,20 @@ where
                     .is_some(),
             connection_rotation_reserved: current.connection_rotation_reserved,
         };
+        let exemption = error.account_rotation_exemption();
         let budget = RetryBudget {
             routing_attempts_left: self
                 .plan
                 .max_attempts()
                 .get()
                 .saturating_sub(self.routing_attempts),
-            can_rotate_account: self.has_account_rotation_budget(),
+            can_rotate_account: self.can_rotate_account(exemption.is_some()),
+            max_same_account_retries: self.plan.request_tuning().max_same_account_retries,
             credential_recovery_attempted: self
                 .credential_recovery_attempted_accounts
                 .contains(account),
-            transient_retries: self
-                .transient_retry_counts
+            used: self
+                .account_retry_counts
                 .get(account)
                 .copied()
                 .unwrap_or_default(),
@@ -1747,11 +1767,16 @@ where
         if plan.transport.is_some() && budget.connection_delay.is_some() {
             self.connection_retries += 1;
         }
-        if plan.transient_delay.is_some() {
-            self.transient_retry_counts
-                .insert(account.clone(), budget.transient_retries.saturating_add(1));
-        }
         let retry = plan.action();
+        let mut used = budget.used;
+        match retry {
+            Some(StreamRetry::Transient(_)) => used.transient += 1,
+            Some(StreamRetry::EndpointConnect(_)) => used.endpoint_connect += 1,
+            _ => {}
+        }
+        if used != budget.used {
+            self.account_retry_counts.insert(account.clone(), used);
+        }
         self.trace.attempt(current.index.get()).record("retry.decided", json!({
             "retryable": retry.is_some(),
             "phase": "execute",
@@ -1761,6 +1786,10 @@ where
             "connectionRotation": plan.rotate_connection,
             "reserveConnectionRotation": plan.reserve_rotation,
             "transientRetry": plan.transient_delay.is_some(),
+            "endpointConnectRetry": plan.endpoint_connect_delay.is_some(),
+            "maxSameAccountRetries": budget.max_same_account_retries,
+            "accountRotationExempt": exemption.is_some(),
+            "accountRotationExemption": exemption,
             "retryAfterExceeded": plan.retry_after_exceeded,
             "sameAccountRetryBlocked": error.same_account_retry_blocked(),
             "maxRetryAfterSeconds": budget.max_retry_after.as_secs(),
@@ -1770,7 +1799,7 @@ where
             "connectionRetries": self.connection_retries,
             "connectionBudgetRemainingMs": self.connection_budget.remaining().map(duration_ms),
             "connectionRecoveryAvailable": self.connection_budget.remaining().is_some(),
-            "delayMs": plan.transient_delay.or(plan.transport.filter(|_| !plan.rotate_connection).map(|(_, delay)| delay)).map(duration_ms),
+            "delayMs": plan.transient_delay.or(plan.endpoint_connect_delay).or(plan.transport.filter(|_| !plan.rotate_connection).map(|(_, delay)| delay)).map(duration_ms),
             "downstreamCommitted": self.response_commit.committed_at().is_some(),
             "replayBarrierReached": self.replay_barrier_reached,
             "deliveryPending": self.delivery_pending,
@@ -1781,7 +1810,8 @@ where
             "connectionBudgetExhausted": budget.connection_exhausted,
             "remainingRoutingAttempts": budget.routing_attempts_left,
             "maxAccountRotations": self.plan.request_tuning().max_account_switches,
-            "transientRetriesUsed": self.transient_retry_counts.get(account).copied().unwrap_or_default(),
+            "transientRetriesUsed": used.transient,
+            "endpointConnectRetriesUsed": used.endpoint_connect,
             "credentialRecoveryAttempted": budget.credential_recovery_attempted,
             "sendState": format!("{attempt_send_state:?}"),
         }));
@@ -1801,7 +1831,7 @@ where
                         .insert(account.clone());
                     self.recovery_account = Some(account.clone());
                 }
-                StreamRetry::Transient(delay) => {
+                StreamRetry::Transient(delay) | StreamRetry::EndpointConnect(delay) => {
                     self.pending_retry = Some(PendingAttemptRetry {
                         account: account.clone(),
                         transport: current.transport,
@@ -1843,6 +1873,7 @@ where
                 }
                 StreamRetry::Continuation => {}
             }
+            self.pending_rotation_exempt = exemption.is_some();
             self.last_retryable_failure_events = atomic_client_events;
             self.last_retryable_failure = Some(error);
             if let Some(error) = persistence_error {
@@ -2022,8 +2053,9 @@ where
         if error.retry_is_prohibited()
             || self.account_selection.required_account().is_some()
             || self.continuation_attempt != ContinuationAttempt::Native
+            || error.send_state() != UpstreamSendState::NotSent
             || self.current_send_state() != UpstreamSendState::NotSent
-            || !self.has_account_rotation_budget()
+            || !self.can_rotate_account(error.account_rotation_exemption().is_some())
             || self.replay_barrier_reached
             || self.delivery_pending
         {
@@ -2046,9 +2078,8 @@ where
 
         self.continuation_attempt = match error.kind() {
             ProviderErrorKind::ConcurrencyQueueTimeout
-                if error.send_state() == UpstreamSendState::NotSent
-                    && error.continuation_recovery_disposition()
-                        == Some(ContinuationRecoveryDisposition::ClientReplayRequired) =>
+                if error.continuation_recovery_disposition()
+                    == Some(ContinuationRecoveryDisposition::ClientReplayRequired) =>
             {
                 ContinuationAttempt::RotateForClientReplay(ClientReplayTrigger::AccountQueueTimeout)
             }

@@ -252,6 +252,15 @@ impl UpdateRuntimeSettingsRequest {
             self.min_codex_desktop_version.as_deref(),
             "minCodexDesktopVersion",
         )?;
+        if self
+            .request_tuning
+            .max_same_account_retries
+            .is_some_and(|value| value >= RequestTuningOverrides::MAX_REQUEST_ATTEMPTS)
+        {
+            return Err(WireValidationError::new(
+                "requestTuning.maxSameAccountRetries",
+            ));
+        }
         if !self.request_tuning.validate() {
             return Err(WireValidationError::new("requestTuning"));
         }
@@ -393,7 +402,14 @@ impl From<RuntimeSettings> for RuntimeSettingsView {
             usage_retention_days: u64::from(settings.usage_retention_days),
             ops_event_retention_days: u64::from(settings.ops_event_retention_days),
             audit_retention_days: u64::from(settings.audit_retention_days),
-            request_tuning: settings.request_tuning,
+            request_tuning: RequestTuningOverrides {
+                max_same_account_retries: Some(
+                    settings.request_tuning.max_same_account_retries.unwrap_or(
+                        gateway_core::routing::RequestTuning::defaults().max_same_account_retries,
+                    ),
+                ),
+                ..settings.request_tuning
+            },
             updated_at: settings.updated_at,
         }
     }

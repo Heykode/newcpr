@@ -308,10 +308,15 @@ editing prior entries.
   A source-bound IPv6 HTTP client must preserve typed TLS causes for the
   same classification. Keep pre-handshake source/configuration failures local
   and never fall back to IPv4 or change trust settings.
-- Converting a transient retry to connection recovery requires a Transport or
-  Timeout error in addition to the unsent/replay-safe checks. A WS opening may
-  return an explicit capacity or server rejection before payload; preserve its
-  business retry policy instead of overwriting it with a connection retry.
+- Convert the explicit HTTP connect marker to shared opening recovery only
+  with a Generate opening budget, Transport or Timeout, NotSent and replay
+  safety. A WS opening can return a business rejection before payload; never
+  replace its capacity or server retry policy with a connection retry.
+- Standalone OpenAI JSON and Live call creation do not borrow the Generate
+  opening window. For transient unsent HTTP connection failures, keep the
+  same-account delays (500 ms, 1 s) within the total routing limit. Do not
+  spend a business retry or rotate on exhaustion. Test both 0 and 31 business
+  retries as well as a lower total routing limit.
 - Shorten only connect_timeout, preserving subsecond time. Never apply this
   window as a whole-response timeout. Production default, account proxy and
   explicit source clients retain their existing TLS, CA and egress builders.

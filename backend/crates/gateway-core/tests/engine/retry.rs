@@ -3,7 +3,6 @@
 #[path = "../../src/engine/retry.rs"]
 mod implementation;
 
-use std::num::NonZeroU32;
 use std::time::Duration;
 
 use gateway_core::{
@@ -31,7 +30,8 @@ fn budget() -> RetryBudget {
         routing_attempts_left: 1,
         can_rotate_account: true,
         credential_recovery_attempted: false,
-        transient_retries: 0,
+        max_same_account_retries: 1,
+        used: Default::default(),
         client_retry_failed: false,
         max_retry_after: Duration::from_secs(5),
         connection_exhausted: false,
@@ -71,6 +71,32 @@ fn uncertain_send_only_allows_explicit_transport_recovery_before_output_or_effec
 }
 
 #[test]
+fn eligibility_is_not_replay_permission() {
+    let sent = UpstreamSendState::Sent;
+    let budget = budget();
+    for error in [
+        ProviderError::new(ProviderErrorKind::QuotaExhausted, sent),
+        ProviderError::new(ProviderErrorKind::Unsupported, sent).with_account_model_unsupported(),
+    ] {
+        let mut facts = failure(sent);
+        assert_eq!(facts.plan(&error, &budget).action(), None);
+        let safe = error.with_replay_safe();
+        assert_eq!(
+            facts.plan(&safe, &budget).action(),
+            Some(StreamRetry::ExcludeAccount)
+        );
+        facts.required_account = true;
+        assert_eq!(facts.plan(&safe, &budget).action(), None);
+        facts.required_account = false;
+        facts.external_effect = true;
+        assert_eq!(facts.plan(&safe, &budget).action(), None);
+        facts.external_effect = false;
+        facts.delivery_allows_replay = false;
+        assert_eq!(facts.plan(&safe, &budget).action(), None);
+    }
+}
+
+#[test]
 fn connection_recovery_depends_on_the_request_watermark_and_reserved_openings() {
     let mut failure = failure(UpstreamSendState::NotSent);
     let error = ProviderError::new(ProviderErrorKind::Transport, failure.attempt_send)
@@ -100,6 +126,38 @@ fn connection_recovery_depends_on_the_request_watermark_and_reserved_openings() 
 }
 
 #[test]
+fn endpoint_connect_retries_do_not_allow_replay_or_rotation() {
+    let mut budget = budget();
+    budget.max_same_account_retries = 0;
+    let error = |send| {
+        ProviderError::new(ProviderErrorKind::Transport, send)
+            .with_replay_safe()
+            .with_endpoint_connect_retry(&[Duration::ZERO])
+    };
+    let unsent = UpstreamSendState::NotSent;
+    let mut facts = failure(unsent);
+    assert_eq!(
+        facts.plan(&error(unsent), &budget).action(),
+        Some(StreamRetry::EndpointConnect(Duration::ZERO))
+    );
+    for state in [UpstreamSendState::Sent, UpstreamSendState::Ambiguous] {
+        assert_eq!(failure(state).plan(&error(unsent), &budget).action(), None);
+        assert_eq!(facts.plan(&error(state), &budget).action(), None);
+    }
+    for denied in [
+        error(unsent).with_retry_prohibited(),
+        error(unsent).with_same_account_retry_blocked(),
+    ] {
+        assert_eq!(facts.plan(&denied, &budget).action(), None);
+    }
+    facts.required_account = true;
+    assert_eq!(facts.plan(&error(unsent), &budget).action(), None);
+    facts.required_account = false;
+    budget.used.endpoint_connect = 1;
+    assert_eq!(facts.plan(&error(unsent), &budget).action(), None);
+}
+
+#[test]
 fn retry_after_limit_and_account_budget_apply_to_different_actions() {
     let failure = failure(UpstreamSendState::Sent);
     let mut budget = budget();
@@ -107,7 +165,6 @@ fn retry_after_limit_and_account_budget_apply_to_different_actions() {
     let rejection = ProviderError::new(ProviderErrorKind::Unavailable, failure.attempt_send)
         .with_replay_safe()
         .with_transient_retry_policy(
-            NonZeroU32::MIN,
             Duration::ZERO,
             Duration::ZERO,
             Duration::ZERO,

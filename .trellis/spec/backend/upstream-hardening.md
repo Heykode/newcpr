@@ -162,6 +162,15 @@ Only RetryThenReturnError transient retries are suppressed; never convert
 this into account cooldown, client rejection or a transport-recovery limit.
 Preserve capture factories when installing the retry port, in either order.
 
+Freeze `requestTuning.maxSameAccountRetries` per request (default 3, integer
+0–31, excluding the initial attempt). Count transient retries per account across
+both exhaustion policies. Overload/capacity may rotate, ordinary server errors
+return the last failure. Do not share this counter with connection openings,
+WS transport recovery or credential recovery. Preserve old clients' omitted or
+null override under the settings revision lock; an explicit zero is not omission.
+Count only actual fault switches, not eligibility reselections. Keep NewCPR's
+separate `maxAccountSwitches` and `maxRequestAttempts` limits.
+
 Group image policy is a frozen client-scope policy. Any bound group's denial
 applies even when the group is disabled for selection. Image input is not image
 generation. Missing update fields preserve the saved value.

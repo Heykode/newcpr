@@ -37,6 +37,7 @@ export const settingsLimits = {
   accountQueueTimeoutSeconds: { min: 1, max: 120 },
   websocketMaxRetries: { min: 0, max: 100 },
   maxAccountSwitches: { min: 0, max: 31 },
+  maxSameAccountRetries: { min: 0, max: 31 },
   maxRequestAttempts: { min: 1, max: 32 },
   maxRetryAfterSeconds: { min: 0, max: 4_294_967_295 },
   threshold: { min: 2, max: 1000 },

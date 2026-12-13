@@ -88,6 +88,7 @@ fn request_tuning_overrides_round_trip_all_live_fields() {
         smart_scheduling: Some(Default::default()),
         openai_request_location: None,
         max_account_switches: Some(7),
+        max_same_account_retries: Some(0),
         max_request_attempts: Some(8),
         websocket_max_retries: Some(9),
         stream_prefetch_bytes: Some(256 * 1024),
@@ -118,6 +119,7 @@ fn request_tuning_overrides_round_trip_all_live_fields() {
                 "resetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0}
             },
             "maxAccountSwitches": 7,
+            "maxSameAccountRetries": 0,
             "maxRequestAttempts": 8,
             "websocketMaxRetries": 9,
             "streamPrefetchBytes": 262144,
@@ -154,6 +156,18 @@ fn request_tuning_overrides_round_trip_all_live_fields() {
     assert_eq!(defaults["accountBusyWaitEnabled"], false);
     assert_eq!(defaults["maxWaitingPerAccount"], 10);
     assert_eq!(defaults["accountQueueTimeoutSeconds"], 30);
+    assert_eq!(defaults["maxSameAccountRetries"], 3);
+    let mut legacy = defaults;
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("maxSameAccountRetries");
+    assert_eq!(
+        serde_json::from_value::<RequestTuning>(legacy)
+            .unwrap()
+            .max_same_account_retries,
+        3
+    );
 }
 
 #[test]

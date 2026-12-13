@@ -266,7 +266,6 @@ mod client_retry {
             .with_status(503)
             .with_replay_safe()
             .with_transient_retry_policy(
-                NonZeroU32::new(5).unwrap(),
                 Duration::ZERO,
                 Duration::ZERO,
                 Duration::ZERO,
@@ -299,7 +298,7 @@ mod client_retry {
         block_on(coordinator.start(
             request,
             operation.clone(),
-            plan(&operation),
+            transient_retry_plan(&operation, 5),
             None,
             None,
             CancellationToken::new(),
@@ -366,7 +365,6 @@ mod client_retry {
                         Ok(GatewayEvent::Started(ResponseMeta::new("resp", "gpt-5"))),
                         Err(
                             atomic_response_failed("resp", "failed").with_transient_retry_policy(
-                                NonZeroU32::new(5).unwrap(),
                                 Duration::ZERO,
                                 Duration::ZERO,
                                 Duration::ZERO,
@@ -528,7 +526,6 @@ mod client_retry {
                     .with_status(429)
                     .with_replay_safe()
                     .with_transient_retry_policy(
-                        NonZeroU32::new(3).unwrap(),
                         Duration::ZERO,
                         Duration::ZERO,
                         Duration::ZERO,
@@ -839,6 +836,7 @@ enum Script {
 }
 
 struct ScriptedProvider {
+    name: &'static str,
     scripts: Mutex<VecDeque<Script>>,
     contexts: Mutex<Vec<AttemptContext>>,
     operations: Mutex<Vec<Operation>>,
@@ -857,6 +855,7 @@ impl Drop for TrackedLease {
 impl ScriptedProvider {
     fn new(scripts: Vec<Script>) -> Self {
         Self {
+            name: "openai",
             scripts: Mutex::new(scripts.into()),
             contexts: Mutex::new(Vec::new()),
             operations: Mutex::new(Vec::new()),
@@ -878,7 +877,7 @@ impl Provider for ScriptedProvider {
     }
 
     fn name(&self) -> &'static str {
-        "openai"
+        self.name
     }
 
     fn catalog_generation(&self) -> ProviderCatalogGeneration {
@@ -1203,6 +1202,15 @@ fn plan_with_tuning(
     account_selection_policy: AccountSelectionPolicy,
     tuning: gateway_core::routing::RequestTuning,
 ) -> RoutingPlan {
+    plan_with_extra_accounts(operation, account_selection_policy, tuning, &[])
+}
+
+fn plan_with_extra_accounts(
+    operation: &Operation,
+    account_selection_policy: AccountSelectionPolicy,
+    tuning: gateway_core::routing::RequestTuning,
+    extra: &[&str],
+) -> RoutingPlan {
     let provider = ProviderKind::new("openai").expect("provider");
     let public_model = PublicModelId::new("gpt-5").expect("public model");
     let capabilities = ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
@@ -1224,6 +1232,7 @@ fn plan_with_tuning(
             "acct_wrong",
         ]
         .into_iter()
+        .chain(extra.iter().copied())
         .map(|id| {
             (
                 ProviderAccountId::new(id).expect("account"),
@@ -3042,6 +3051,17 @@ fn queue_rejection_does_not_reopen_native_recovery() {
 
 #[test]
 fn local_prepare_recovery_respects_account_switch_budget() {
+    for kind in [
+        ProviderErrorKind::AccountPoolQuotaExhausted,
+        ProviderErrorKind::QuotaExhausted,
+    ] {
+        assert_account_wait_native_exit(
+            ProviderError::new(kind, UpstreamSendState::NotSent),
+            true,
+            0,
+            true,
+        );
+    }
     assert_account_wait_native_exit(
         ProviderError::new(
             ProviderErrorKind::AccountCapacityUnavailable,
@@ -3051,6 +3071,18 @@ fn local_prepare_recovery_respects_account_switch_budget() {
         0,
         false,
     );
+}
+
+#[test]
+fn eligibility_is_not_replay_permission_for_sent_or_ambiguous_native_preparation() {
+    for kind in [
+        ProviderErrorKind::AccountPoolQuotaExhausted,
+        ProviderErrorKind::QuotaExhausted,
+    ] {
+        for state in [UpstreamSendState::Sent, UpstreamSendState::Ambiguous] {
+            assert_account_wait_native_exit(ProviderError::new(kind, state), false, 0, false);
+        }
+    }
 }
 
 #[test]
@@ -5106,10 +5138,17 @@ fn transient_rejection() -> ProviderError {
         UpstreamSendState::Sent,
     )
     .with_replay_safe()
-    .with_transient_retry(
-        NonZeroU32::new(3).expect("retry budget"),
-        Duration::ZERO,
-        Duration::ZERO,
+    .with_transient_retry(Duration::ZERO, Duration::ZERO)
+}
+
+fn transient_retry_plan(operation: &Operation, retries: u32) -> RoutingPlan {
+    plan_with_tuning(
+        operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO),
+        gateway_core::routing::RequestTuning {
+            max_same_account_retries: retries,
+            ..Default::default()
+        },
     )
 }
 
@@ -5256,7 +5295,6 @@ fn excessive_retry_after_preserves_the_error_when_rotation_is_unavailable_or_dis
         (transient_rejection(), true),
         (
             transient_rejection().with_transient_retry_policy(
-                NonZeroU32::MIN,
                 Duration::ZERO,
                 Duration::ZERO,
                 Duration::ZERO,
@@ -5684,6 +5722,11 @@ fn connection_recovery_cannot_relax_native_continuation_ownership() {
 #[test]
 fn explicit_retry_prohibition_overrides_rotation_transient_and_transport_recovery() {
     for error in [
+        ProviderError::new(ProviderErrorKind::QuotaExhausted, UpstreamSendState::Sent)
+            .with_replay_safe(),
+        ProviderError::new(ProviderErrorKind::Unsupported, UpstreamSendState::Sent)
+            .with_replay_safe()
+            .with_account_model_unsupported(),
         transient_rejection(),
         transient_rejection().with_pre_delivery_transport_fallback(),
         transient_rejection().with_pre_delivery_retry(),
@@ -5723,7 +5766,7 @@ fn explicit_retry_prohibition_overrides_rotation_transient_and_transport_recover
 fn transient_server_error_exhaustion_returns_last_error_without_rotating() {
     use gateway_core::error::TransientRetryPolicy;
     let operation = generate_operation();
-    let route_plan = plan(&operation);
+    let route_plan = transient_retry_plan(&operation, 2);
     let scripts = (0..3)
         .map(|_| Script::Stream {
             account_id: "acct_first",
@@ -5733,7 +5776,6 @@ fn transient_server_error_exhaustion_returns_last_error_without_rotating() {
             )
             .with_replay_safe()
             .with_transient_retry_policy(
-                NonZeroU32::new(2).unwrap(),
                 Duration::ZERO,
                 Duration::ZERO,
                 Duration::ZERO,
@@ -5765,6 +5807,114 @@ fn transient_server_error_exhaustion_returns_last_error_without_rotating() {
         store.state.lock().unwrap().finalizations[0].attempt_count,
         3
     );
+}
+
+#[test]
+fn endpoint_connect_retries_do_not_spend_the_business_budget() {
+    let operation = generate_operation();
+    let route_plan = transient_retry_plan(&operation, 1);
+    let connect = ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
+        .with_replay_safe()
+        .with_endpoint_connect_retry(&[Duration::ZERO]);
+    let (coordinator, _, provider) = coordinator(vec![
+        Script::Stream {
+            account_id: "acct_first",
+            items: vec![Err(connect)],
+        },
+        Script::Stream {
+            account_id: "acct_first",
+            items: vec![Err(transient_rejection())],
+        },
+        Script::Stream {
+            account_id: "acct_first",
+            items: complete_stream(None),
+        },
+    ]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    block_on(session.collect_uncommitted()).unwrap();
+    let contexts = provider.contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 3);
+    for context in &contexts[1..] {
+        assert_eq!(context.required_account().unwrap().as_str(), "acct_first");
+        assert!(context.excluded_accounts().is_empty());
+    }
+}
+
+#[test]
+fn transient_policies_share_one_account_budget_and_keep_the_last_exhaustion_action() {
+    use gateway_core::error::TransientRetryPolicy::RetryThenReturnError;
+    for rotate in [false, true] {
+        let operation = generate_operation();
+        let route_plan = transient_retry_plan(&operation, 1);
+        let capacity = transient_rejection();
+        let service = ProviderError::new(ProviderErrorKind::Unavailable, UpstreamSendState::Sent)
+            .with_status(503)
+            .with_replay_safe()
+            .with_transient_retry_policy(
+                Duration::ZERO,
+                Duration::ZERO,
+                Duration::ZERO,
+                RetryThenReturnError,
+            );
+        let failures = if rotate {
+            [service, capacity]
+        } else {
+            [capacity, service]
+        };
+        let mut scripts = failures
+            .into_iter()
+            .map(|error| Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(error)],
+            })
+            .collect::<Vec<_>>();
+        if rotate {
+            scripts.push(Script::Stream {
+                account_id: "acct_second",
+                items: complete_stream(None),
+            });
+        }
+        let (coordinator, _, provider) = coordinator(scripts);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let result = block_on(session.collect_uncommitted());
+        if rotate {
+            result.unwrap();
+        } else {
+            assert!(
+                matches!(result, Err(EngineError::Provider(error)) if error.upstream_status() == Some(503))
+            );
+        }
+        let contexts = provider.contexts.lock().unwrap();
+        assert_eq!(contexts.len(), 2 + usize::from(rotate));
+        assert_eq!(
+            contexts[1].required_account().unwrap().as_str(),
+            "acct_first"
+        );
+        if rotate {
+            assert!(contexts[2].required_account().is_none());
+            assert!(
+                contexts[2]
+                    .excluded_accounts()
+                    .contains(&ProviderAccountId::new("acct_first").unwrap())
+            );
+        }
+    }
 }
 
 #[test]
@@ -5852,16 +6002,12 @@ fn transient_retries_back_off_on_the_same_account_then_rotate_with_a_fresh_budge
 #[test]
 fn transient_retries_consume_the_total_routing_budget() {
     let operation = generate_operation();
-    let route_plan = plan(&operation);
+    let route_plan = transient_retry_plan(&operation, 31);
     let max_attempts = route_plan.max_attempts();
     let scripts = (0..max_attempts.get())
         .map(|_| Script::Stream {
             account_id: "acct_first",
-            items: vec![Err(transient_rejection().with_transient_retry(
-                max_attempts,
-                Duration::ZERO,
-                Duration::ZERO,
-            ))],
+            items: vec![Err(transient_rejection())],
         })
         .collect();
     let (coordinator, store, provider) = coordinator(scripts);
@@ -5897,7 +6043,7 @@ fn transient_retry_intent_does_not_supply_replay_proof_or_override_ambiguous_sen
         let operation = generate_operation();
         let route_plan = plan(&operation);
         let mut error = ProviderError::new(ProviderErrorKind::Unavailable, send_state)
-            .with_transient_retry(NonZeroU32::MIN, Duration::ZERO, Duration::ZERO);
+            .with_transient_retry(Duration::ZERO, Duration::ZERO);
         if prove_safe {
             error = error.with_replay_safe();
         }
@@ -5929,7 +6075,6 @@ fn transient_backoff_obeys_request_deadline() {
     let (coordinator, _, provider) = coordinator(vec![Script::Stream {
         account_id: "acct_first",
         items: vec![Err(transient_rejection().with_transient_retry(
-            NonZeroU32::MIN,
             Duration::from_secs(60),
             Duration::from_secs(60),
         ))],
@@ -6034,7 +6179,6 @@ fn transient_backoff_can_be_cancelled_before_the_next_attempt() {
     let (coordinator, _, provider) = coordinator(vec![Script::Stream {
         account_id: "acct_first",
         items: vec![Err(transient_rejection().with_transient_retry(
-            NonZeroU32::MIN,
             Duration::from_secs(60),
             Duration::from_secs(60),
         ))],
@@ -7584,6 +7728,244 @@ fn deadline_before_first_event_records_no_provider_circuit_failure() {
 }
 
 #[test]
+fn prepare_quota_reselection_uses_current_cause_across_providers() {
+    use gateway_core::routing::RequestTuning;
+    use std::collections::BTreeMap;
+    for (kind, pinned, permitted) in [
+        (ProviderErrorKind::AccountPoolQuotaExhausted, false, true),
+        (ProviderErrorKind::AccountPoolQuotaExhausted, true, false),
+        (ProviderErrorKind::AccountCapacityUnavailable, false, false),
+        (ProviderErrorKind::NoEligibleAccount, false, false),
+    ] {
+        let operation = generate_operation();
+        let openai = ProviderKind::new("openai").unwrap();
+        let xai = ProviderKind::new("xai").unwrap();
+        let first = ProviderAccountId::new("acct_first").unwrap();
+        let second = ProviderAccountId::new("acct_second").unwrap();
+        let directory = Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([
+            (
+                first.clone(),
+                RuntimeAccount::new(openai.clone(), BTreeSet::new()),
+            ),
+            (second, RuntimeAccount::new(xai.clone(), BTreeSet::new())),
+        ])));
+        let providers = vec![openai, xai];
+        let models = providers
+            .iter()
+            .map(|provider| {
+                ProviderModel::new(
+                    provider.clone(),
+                    UpstreamModelId::new("gpt-5").unwrap(),
+                    ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
+                        .with_upstream_feature_validation(),
+                )
+            })
+            .collect();
+        let snapshot = RuntimeSnapshot::new(
+            ConfigRevision::new(1).unwrap(),
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO),
+            providers,
+            models,
+            Vec::new(),
+        )
+        .unwrap()
+        .with_request_tuning(RequestTuning {
+            max_account_switches: 0,
+            ..Default::default()
+        })
+        .with_account_directory(directory.clone());
+        let plan = snapshot
+            .plan(
+                &PublicModelId::new("gpt-5").unwrap(),
+                &operation,
+                Arc::new(FrozenAccountScope::new(
+                    directory,
+                    ClientRoutingScope::all_accounts(),
+                )),
+                &RoutingContext::default(),
+            )
+            .unwrap();
+        assert_eq!(plan.candidates().len(), 2);
+        let original = Arc::new(ScriptedProvider::new(vec![
+            Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::Unavailable,
+                    UpstreamSendState::NotSent,
+                )
+                .with_same_account_retry())],
+            },
+            Script::Error(ProviderError::new(kind, UpstreamSendState::NotSent)),
+        ]));
+        let alternate = Arc::new(ScriptedProvider {
+            name: "xai",
+            ..ScriptedProvider::new(vec![Script::Stream {
+                account_id: "acct_second",
+                items: complete_stream(None),
+            }])
+        });
+        let mut registry = ProviderRegistry::builder();
+        registry.register(original.clone()).unwrap();
+        registry.register(alternate.clone()).unwrap();
+        let coordinator = AttemptCoordinator::new(GatewayEngine::new(
+            Arc::new(FakeStore::default()),
+            registry.build(),
+        ));
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            plan,
+            pinned.then_some(first),
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let result = block_on(session.collect_uncommitted());
+        assert_eq!(original.contexts.lock().unwrap().len(), 2);
+        assert_eq!(
+            result.is_ok(),
+            permitted,
+            "{kind:?}, pinned={pinned}: {result:?}"
+        );
+        assert_eq!(
+            alternate.contexts.lock().unwrap().len(),
+            usize::from(permitted)
+        );
+        if !permitted {
+            assert!(
+                matches!(result, Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::Unavailable)
+            );
+        }
+    }
+}
+
+#[test]
+fn quota_and_model_reselection_neither_spend_nor_reset_fault_switches() {
+    let operation = generate_operation();
+    let route_plan = plan_with_tuning(
+        &operation,
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO),
+        gateway_core::routing::RequestTuning {
+            max_account_switches: 1,
+            max_same_account_retries: 2,
+            ..Default::default()
+        },
+    );
+    let rejected = |kind| ProviderError::new(kind, UpstreamSendState::Sent).with_replay_safe();
+    let failures = [
+        ("acct_first", rejected(ProviderErrorKind::QuotaExhausted)),
+        ("acct_second", rejected(ProviderErrorKind::RateLimited)),
+        (
+            "acct_other",
+            rejected(ProviderErrorKind::Unsupported).with_account_model_unsupported(),
+        ),
+        ("acct_one", rejected(ProviderErrorKind::QuotaExhausted)),
+        (
+            "acct_two",
+            rejected(ProviderErrorKind::RateLimited).with_status(429),
+        ),
+    ];
+    let scripts = failures
+        .into_iter()
+        .map(|(account_id, error)| Script::Stream {
+            account_id,
+            items: vec![Err(error)],
+        })
+        .collect();
+    let (coordinator, _, provider) = coordinator(scripts);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    let trace = session.trace();
+    assert!(matches!(block_on(session.collect_uncommitted()),
+        Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::RateLimited && error.upstream_status() == Some(429)));
+    let contexts = provider.contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 5);
+    for (index, context) in contexts.iter().enumerate() {
+        assert_eq!(context.excluded_accounts().len(), index);
+    }
+    let snapshot = trace.snapshot().unwrap();
+    let decisions = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["stage"] == "retry.decided")
+        .map(|event| &event["data"])
+        .collect::<Vec<_>>();
+    assert_eq!(decisions.len(), 5);
+    for (decision, (spent, reason)) in decisions.iter().zip([
+        (0, Some("quota_exhausted")),
+        (0, None),
+        (1, Some("account_model_unsupported")),
+        (1, Some("quota_exhausted")),
+        (1, None),
+    ]) {
+        assert_eq!(decision["maxSameAccountRetries"], 2);
+        assert_eq!(decision["accountRotations"], spent);
+        assert_eq!(decision["accountRotationExempt"], reason.is_some());
+        assert_eq!(decision["accountRotationExemption"], json!(reason));
+    }
+}
+
+#[test]
+fn quota_reselection_with_zero_switches_obeys_the_configured_total_routing_limit() {
+    const ACCOUNTS: [&str; 33] = [
+        "acct_00", "acct_01", "acct_02", "acct_03", "acct_04", "acct_05", "acct_06", "acct_07",
+        "acct_08", "acct_09", "acct_10", "acct_11", "acct_12", "acct_13", "acct_14", "acct_15",
+        "acct_16", "acct_17", "acct_18", "acct_19", "acct_20", "acct_21", "acct_22", "acct_23",
+        "acct_24", "acct_25", "acct_26", "acct_27", "acct_28", "acct_29", "acct_30", "acct_31",
+        "acct_32",
+    ];
+    for limit in [1, 3, 32] {
+        let operation = generate_operation();
+        let route_plan = plan_with_extra_accounts(
+            &operation,
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO),
+            gateway_core::routing::RequestTuning {
+                max_account_switches: 0,
+                max_request_attempts: limit,
+                ..Default::default()
+            },
+            &ACCOUNTS,
+        );
+        let scripts = ACCOUNTS
+            .into_iter()
+            .map(|account_id| Script::Stream {
+                account_id,
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::QuotaExhausted,
+                    UpstreamSendState::Sent,
+                )
+                .with_status(429)
+                .with_replay_safe())],
+            })
+            .collect();
+        let (coordinator, store, provider) = coordinator(scripts);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        assert!(matches!(block_on(session.collect_uncommitted()),
+        Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::QuotaExhausted && error.upstream_status() == Some(429)));
+        assert_eq!(provider.contexts.lock().unwrap().len(), limit as usize);
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.finalizations.len(), 1);
+        assert_eq!(state.finalizations[0].attempt_count, limit);
+    }
+}
+
+#[test]
 fn account_switch_budget_preserves_last_upstream_response() {
     let operation = generate_operation();
     let route_plan = plan_with_tuning(
@@ -8088,7 +8470,6 @@ fn no_more_retry_skips_same_account_wait_even_when_retry_after_is_short() {
         (
             transient_rejection()
                 .with_transient_retry_policy(
-                    NonZeroU32::MIN,
                     Duration::ZERO,
                     Duration::ZERO,
                     Duration::ZERO,

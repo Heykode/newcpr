@@ -145,6 +145,109 @@ impl ExecutionStore for NoopExecutionStore {
 }
 
 #[tokio::test]
+async fn retry_settings_separate_account_eligibility_from_transient_failures() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let quota = json!({"type":"usage_limit_reached","message":"usage limit reached","resets_at":1_900_000_000});
+    let unsupported = json!({"type":"invalid_request_error","code":"model_not_found",
+        "message":"The 'gpt-5.4' model is not supported when using Codex with a ChatGPT account."});
+    let overloaded = json!({"code":"server_is_overloaded","message":"overloaded"});
+    let server_error = json!({"code":"server_error","message":"temporarily unavailable"});
+    let rate_limit = json!({"type":"rate_limit_error","message":"rate limited"});
+    let spend_limit =
+        json!({"code":"project_spend_limit_exceeded","message":"spend limit reached"});
+    for (status, detail, retries, rotations, failures, switches) in [
+        (429, quota, Some(0), 0, 1, true),
+        (400, unsupported, Some(0), 0, 1, true),
+        (429, rate_limit, None, 0, 1, false),
+        (429, spend_limit, None, 1, 1, false),
+        (503, overloaded.clone(), Some(0), 1, 1, true),
+        (503, overloaded.clone(), Some(2), 1, 3, true),
+        (503, overloaded, None, 0, 4, false),
+        (503, server_error.clone(), Some(0), 1, 1, false),
+        (503, server_error.clone(), Some(2), 1, 3, false),
+        (503, server_error, None, 1, 4, false),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        for id in ["acct_provider_contract", "acct_subagent_b"] {
+            create_account(&store, id).await;
+        }
+        let upstream = MockServer::start().await;
+        let calls = AtomicUsize::new(0);
+        let failure = ResponseTemplate::new(status)
+            .insert_header("retry-after", "0")
+            .set_body_json(json!({"error": detail}));
+        Mock::given(method("POST"))
+            .and(path("/codex/responses"))
+            .respond_with(move |_: &wiremock::Request| {
+                if calls.fetch_add(1, Ordering::SeqCst) < failures {
+                    failure.clone()
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream")
+                }
+            })
+            .expect((failures + usize::from(switches)) as u64)
+            .mount(&upstream)
+            .await;
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::new(MemorySessionAffinity::default()),
+            upstream.uri(),
+            leases.clone(),
+        );
+        let providers = ProviderRegistry::new([
+            Arc::new(provider) as Arc<dyn gateway_core::engine::provider::Provider>
+        ])
+        .unwrap();
+        let coordinator =
+            AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+        let operation = http_generate_operation();
+        let mut tuning = gateway_core::routing::RequestTuning {
+            max_account_switches: rotations,
+            ..Default::default()
+        };
+        if let Some(value) = retries {
+            tuning.max_same_account_retries = value;
+        }
+        let plan = execution_plan_with_settings(&operation, tuning);
+        let mut session = coordinator
+            .start(
+                execution_request("req_retry_limits", &operation, Duration::from_secs(15)),
+                operation,
+                plan,
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let result = session.collect_uncommitted().await;
+        assert_eq!(
+            result.is_ok(),
+            switches,
+            "{detail}, retries={retries:?}: {result:?}"
+        );
+        if !switches {
+            assert!(
+                matches!(result, Err(EngineError::Provider(error)) if error.upstream_status() == Some(status))
+            );
+        }
+        let attempts = leases.requests.lock().unwrap();
+        assert_eq!(attempts.len(), failures + usize::from(switches), "{detail}");
+        assert!(
+            attempts[..failures]
+                .iter()
+                .all(|attempt| attempt.account_id() == attempts[0].account_id())
+        );
+        if switches {
+            assert_ne!(attempts[failures].account_id(), attempts[0].account_id());
+        }
+    }
+}
+
+#[tokio::test]
 async fn refused_connections_respect_the_same_rotation_limit_over_http_and_websocket() {
     let upstream = MockServer::start().await;
     for websocket in [false, true] {
@@ -197,6 +300,7 @@ async fn refused_connections_respect_the_same_rotation_limit_over_http_and_webso
             ));
             let settings = gateway_core::routing::RequestTuning {
                 max_account_switches: rotations,
+                max_same_account_retries: 0,
                 ..Default::default()
             };
             let plan = execution_plan_with_settings(&operation, settings);

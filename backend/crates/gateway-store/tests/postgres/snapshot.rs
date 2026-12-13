@@ -192,6 +192,7 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
     };
     let defaults = compiler.compile().await.expect("compile fresh settings");
     assert_eq!(defaults.request_tuning(), initial);
+    assert_eq!(defaults.request_tuning().max_same_account_retries, 3);
     assert_eq!(defaults.request_location(), None);
     let location = gateway_core::account::RequestLocation::default();
     let expected = RequestTuning {
@@ -200,7 +201,7 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
         max_waiting_per_account: 7,
         account_concurrency_wait_timeout_seconds: 120,
         max_request_attempts: 8,
-
+        max_same_account_retries: 31,
         stream_prefetch_bytes: 256 * 1024,
         max_retry_after_seconds: 400,
         ..RequestTuning::default()
@@ -215,7 +216,7 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
             expected.account_concurrency_wait_timeout_seconds,
         ),
         max_request_attempts: Some(expected.max_request_attempts),
-
+        max_same_account_retries: Some(expected.max_same_account_retries),
         stream_prefetch_bytes: Some(expected.stream_prefetch_bytes),
         max_retry_after_seconds: Some(expected.max_retry_after_seconds),
         ..Default::default()
@@ -243,6 +244,7 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
         switch_account_on_queue_failure: None,
 
         stream_prefetch_bytes: Some(0),
+        max_same_account_retries: Some(0),
         max_retry_after_seconds: Some(0),
         ..overrides
     }))
@@ -260,6 +262,7 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
             account_busy_wait_enabled: false,
 
             stream_prefetch_bytes: 0,
+            max_same_account_retries: 0,
             max_retry_after_seconds: 0,
             ..expected
         }
@@ -290,6 +293,7 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
             "maxWaitingPerAccount": null,
             "accountConcurrencyWaitTimeoutSeconds": null,
             "maxRetryAfterSeconds": null,
+            "maxSameAccountRetries": null,
         }),
     ] {
         sqlx::query(
@@ -307,6 +311,13 @@ async fn runtime_snapshot_compiles_account_busy_wait_defaults_overrides_and_froz
                 .request_tuning(),
             RequestTuning::default()
         );
+    }
+    for invalid in [json!(-1), json!(32), json!(1.5)] {
+        sqlx::query("update runtime_settings set request_tuning_json = $1, config_revision = config_revision + 1 where id = 1")
+            .bind(sqlx::types::Json(json!({"maxSameAccountRetries": invalid})))
+            .execute(&database.pool).await.unwrap();
+        assert!(compiler.compile().await.is_err());
+        assert_eq!(enabled.request_tuning(), expected);
     }
     database.close().await;
 }

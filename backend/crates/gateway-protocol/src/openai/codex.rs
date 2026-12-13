@@ -152,10 +152,8 @@ fn codex_identity_field(
 /// 从 OpenAI Responses 请求中提取的稳定 Codex 请求语义。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodexResponsesRequestSemantics {
-    /// 客户端原始选择的推理强度。
+    /// 本次请求观测到的推理强度。
     pub reasoning_effort: Option<String>,
-    /// Latest conversation configuration update, inherited only by native continuation.
-    pub reasoning_effort_override: Option<String>,
     /// Codex turn metadata 中的请求类型。
     pub request_kind: Option<String>,
     /// Codex turn metadata 中的子代理类型。
@@ -184,26 +182,17 @@ pub fn codex_responses_request_semantics_with_turn_metadata(
     codex_responses_request_semantics_with_continuation(body, turn_metadata, None)
 }
 
-/// Resolve observation-only effort updates without rewriting the wire request.
+/// 观测和出站共用更新优先级；只有观测结果转换为文本。
 #[must_use]
 pub fn codex_responses_request_semantics_with_continuation(
     body: &Map<String, Value>,
     turn_metadata: Option<&str>,
     previous_reasoning_effort_override: Option<&str>,
 ) -> CodexResponsesRequestSemantics {
-    let reasoning_effort_override = input_items(body)
-        .iter()
-        .rev()
-        .find(|item| item.get("type").and_then(Value::as_str) == Some("configuration_update"))
-        .map(|item| reasoning_effort(item.get("reasoning")))
-        .unwrap_or_else(|| {
-            previous_reasoning_effort_override
-                .filter(|_| non_empty_string(body.get("previous_response_id")).is_some())
-                .map(ToOwned::to_owned)
-        });
-    let reasoning_effort = reasoning_effort_override
-        .clone()
-        .or_else(|| reasoning_effort(body.get("reasoning")));
+    let previous = previous_reasoning_effort_override.map(Value::from);
+    let reasoning_effort = reasoning_effort_override(body, previous.as_ref())
+        .or_else(|| body.get("reasoning")?.get("effort"))
+        .and_then(reasoning_effort_text);
     let parsed_turn_metadata = parsed_turn_metadata(body, turn_metadata);
     let turn_field = |key: &str| non_empty_string(parsed_turn_metadata.as_ref()?.get(key));
     let mut request_kind = turn_field("request_kind").map(ToOwned::to_owned);
@@ -227,7 +216,6 @@ pub fn codex_responses_request_semantics_with_continuation(
 
     CodexResponsesRequestSemantics {
         reasoning_effort,
-        reasoning_effort_override,
         request_kind,
         subagent_kind,
         reasoning_preset,
@@ -235,8 +223,28 @@ pub fn codex_responses_request_semantics_with_continuation(
     }
 }
 
-fn reasoning_effort(reasoning: Option<&Value>) -> Option<String> {
-    let effort = reasoning?.get("effort")?;
+/// 最后一条更新即使为空也会取消之前的覆盖。原生续接保留数字档位的类型。
+#[must_use]
+pub fn reasoning_effort_override<'a>(
+    body: &'a Map<String, Value>,
+    previous: Option<&'a Value>,
+) -> Option<&'a Value> {
+    let update = input_items(body)
+        .iter()
+        .rev()
+        .find(|item| item.get("type").and_then(Value::as_str) == Some("configuration_update"));
+    let effort = match update {
+        Some(item) => item.get("reasoning")?.get("effort")?,
+        None => {
+            non_empty_string(body.get("previous_response_id"))?;
+            previous?
+        }
+    };
+    (effort.is_u64() || non_empty_string(Some(effort)).is_some()).then_some(effort)
+}
+
+#[must_use]
+pub fn reasoning_effort_text(effort: &Value) -> Option<String> {
     non_empty_string(Some(effort))
         .map(ToOwned::to_owned)
         .or_else(|| effort.as_u64().map(|value| value.to_string()))

@@ -512,6 +512,10 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     tuning.account_error_protection = tuning
         .account_error_protection
         .or(previous.account_error_protection);
+    // 旧管理端整表保存时不认识这个字段，显式 0 才关闭同号业务重试。
+    tuning.max_same_account_retries = tuning
+        .max_same_account_retries
+        .or(previous.max_same_account_retries);
     if !tuning.validate() {
         return Err(StoreError::InvalidData {
             entity: "runtime settings",

@@ -170,7 +170,7 @@ impl CodexBackendClient {
                                 "SIWC requires full input over HTTP.",
                             ));
                         }
-                        crate::transport::siwc::prepare(object);
+                        crate::transport::siwc::prepare(object, None);
                         Ok(())
                     })
                     .map_err(|_| {
@@ -466,7 +466,7 @@ impl CodexBackendClient {
                     },
                 ));
             }
-            super::siwc::prepare(&mut privacy_body);
+            super::siwc::prepare(&mut privacy_body, None);
             privacy_body.insert("stream".to_owned(), serde_json::Value::Bool(true));
             headers = self.request_headers_for_websocket_response(request, context)?;
         }

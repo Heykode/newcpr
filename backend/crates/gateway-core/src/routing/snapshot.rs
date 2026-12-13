@@ -790,6 +790,9 @@ async fn compile_runtime_snapshot(
 
     let model_mappings = facts.settings.model_mappings;
     let request_tuning = facts.settings.request_tuning;
+    if request_tuning.max_same_account_retries >= super::DEFAULT_MAX_REQUEST_ATTEMPTS {
+        return Err(RuntimeSnapshotCompileError::InvalidData);
+    }
     let min_client_versions = CodexClientMinVersions::new(
         facts
             .settings

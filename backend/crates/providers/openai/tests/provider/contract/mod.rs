@@ -6772,8 +6772,8 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
             assert!(error.replay_is_safe());
             assert!(
                 matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                max_retries, initial_delay, max_delay, ..
-            }) if max_retries.get() == 3 && initial_delay == Duration::from_millis(500) && max_delay == Duration::from_secs(8))
+                initial_delay, max_delay, jitter, policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount
+            }) if initial_delay == Duration::from_millis(500) && max_delay == Duration::from_secs(8) && jitter.is_zero())
             );
             assert!(provider_openai::openai_failure_affects_account_score(
                 &error
@@ -9375,12 +9375,18 @@ fn request_observation_only_inherits_native_openai_session_configuration() {
     let store = Arc::new(MemoryAccountStore::default());
     let provider = provider(&store);
     let client = ClientApiKeyId::new("key_session_observation").unwrap();
-    for (owner, expected) in [("openai", Some("high")), ("xai", None)] {
+    for (owner, effort, expected) in [
+        ("openai", json!("high"), Some("high")),
+        ("openai", json!(64), Some("64")),
+        ("openai", json!(0), Some("0")),
+        ("openai", json!(false), None),
+        ("xai", json!("high"), None),
+    ] {
         let state = ProviderSessionState::new(
             owner,
             json!({
                 "account_id":"acct_observation", "conversation_id":"session",
-                "reasoning_effort_override":"high", "continuation_scope":"persisted"
+                "reasoning_effort_override":effort, "continuation_scope":"persisted"
             })
             .as_object()
             .unwrap()

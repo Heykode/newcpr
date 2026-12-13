@@ -10,6 +10,78 @@ use std::sync::atomic::Ordering;
 const FIRST: &str = "acct_scope_old";
 const SPARE: &str = "acct_scope_new";
 
+#[tokio::test]
+async fn compact_connect_retries_keep_their_own_limit_and_respect_total_attempts() {
+    use gateway_core::operation::CompactRequest;
+
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    for (business, total, expected) in [(0, 4, 3), (31, 4, 3), (0, 2, 2)] {
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::default(),
+            format!("http://{}", socket.local_addr().unwrap()),
+            leases.clone(),
+        );
+        let providers = ProviderRegistry::new([
+            Arc::new(provider) as Arc<dyn gateway_core::engine::provider::Provider>
+        ])
+        .unwrap();
+        let coordinator =
+            AttemptCoordinator::new(GatewayEngine::new(Arc::new(NoopExecutionStore), providers));
+        let operation = Operation::Compact(CompactRequest::from_raw_json(
+            RawJsonPayload::new(
+                "openai",
+                Bytes::from_static(br#"{"model":"gpt-5.4","input":[]}"#),
+            )
+            .unwrap(),
+        ));
+        let plan = execution_plan_with_settings(
+            &operation,
+            RequestTuning {
+                max_same_account_retries: business,
+                max_request_attempts: total,
+                max_account_switches: 0,
+                ..Default::default()
+            },
+        );
+        let mut request =
+            execution_request("req_compact_connect", &operation, Duration::from_secs(10));
+        request.endpoint = "responses/compact".to_owned();
+        request.client_transport = "http_json".to_owned();
+        request.compact = true;
+        let mut session = coordinator
+            .start(
+                request,
+                operation,
+                plan,
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let Err(EngineError::Provider(error)) = session.collect_uncommitted().await else {
+            panic!("expected an unsent connection failure");
+        };
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(
+            error.diagnostic().unwrap().code(),
+            Some("connection_refused")
+        );
+        let requests = leases.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            expected,
+            "business={business}, total={total}"
+        );
+        assert!(requests.iter().all(|r| r.account_id().as_str() == FIRST));
+    }
+}
+
 async fn recover(
     base: String,
     source_bound: bool,

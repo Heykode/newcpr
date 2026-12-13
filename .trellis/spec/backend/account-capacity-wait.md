@@ -280,11 +280,12 @@ owner 全归还可提前结束，超时保留告警和 TTL 回收。未归还等
 等待不制造上游 attempt、熔断观测或 SSE 首包。`QueueRejection::provider_kind()`
 同时用于 xAI；API 通过 `GatewayError::from_provider` 保留分类。
 
-Native prepare 恢复按官方完整分支：只处理未发送时的无候选、容量不可用或额度耗尽，
-要求仍有换号预算和 Provider 会话状态；required account、retry prohibited 仍禁止换号。
+Native prepare 恢复须确认当前错误和请求发送水位均为 `NotSent`，才处理无候选、容量不可用或额度耗尽，
+要求持有 Provider 会话状态；无候选或容量不可用要求仍有故障换号次数，明确账号或整池额度耗尽
+不扣故障换号次数。required account、retry prohibited 仍禁止换号，已交付输出或有待交付事件不恢复。
 队满/超时不直接进入此 Native 恢复分支。流内的 exact-owner/client-replay disposition
 仍按独立流内恢复逻辑处理，不能拿它给所有 prepare 阶段额外上锁。
-跨 Provider 候选推进独立检查未发送状态、续写模式、retry prohibited 和换号预算，
+跨 Provider 候选推进独立检查未发送状态、固定账号、续写模式、retry prohibited 和当前失败的换号资格，
 不能仅因账号排队预算到期而禁止推进。普通 retry 的 `account_state_owner` 本身不构成硬绑定。
 
 严格根会话队满/超时后的重选仍由既有开关控制，释放队位后仅立即尝试一次，取得租约
@@ -323,7 +324,7 @@ API 不为账号排队提前提交 SSE 或发送业务 payload。
 | Redis | 普通池单账号上限、Reserved 免此上限、每 Provider/池/进程总量 1024、晋升/取消释放名额、原子晋升不超卖和独立 member TTL |
 | 取消 | 准入/晋升前中后取消、未 poll future、成功响应丢失、取消先到、重复 release、旧 token 不删新 owner |
 | 停机 P1 | 持有执行 guard、申请响应未返回、本实例与他实例隔离、官方 2 秒预算；Host 外层更短截止仍可 abort/join，失败依 TTL |
-| Native/协议 | 队满/超时不进入 Native 跨号重放；本地无候选等仅按官方 prepare 分支恢复；耗尽等待但立即空闲可准入，换号预算为零仍禁止恢复；等待时零上游调用且无提前 SSE |
+| Native/协议 | 队满/超时不进入 Native 跨号重放；本地无候选等仅按官方 prepare 分支恢复；耗尽等待但立即空闲可准入，故障换号为零不允许容量恢复但允许明确额度耗尽重选；等待时零上游调用且无提前 SSE |
 
 对应回归位于 Core `tests/account/selection.rs`、`tests/engine/capacity_wait.rs`、
 `tests/engine/coordinator.rs`，Store `tests/redis/capacity_wait.rs`，以及 OpenAI
@@ -348,7 +349,7 @@ API 不为账号排队提前提交 SSE 或发送业务 payload。
 
 - 严格模式已有主绑定因并发满且开启等待时，只等待原账号；关闭普通等待允许改选并迁移。
   仅间隔阻塞不锁定主账号，进入 fallback 后仍可发现新空闲账号；required/native 和子线程归属不变。
-  Core 允许错误恢复且剩余换号预算足够时，排除旧根账号后可选新账号并在发送前 CAS；
+  Core 允许错误恢复且剩余换号预算足够或满足资格重选时，排除旧根账号后可选新账号并在发送前 CAS；
   请求完成不写主绑定。严格子线程沿 follow-only 等根恢复/迁移。
 - RootChanged 不消耗 snapshot conflict 重试预算，但必须清理旧 sticky_tried 集合、
   重读完整冻结候选和当前绑定并保留原 deadline；A→B→A 不能误入一般 fallback。

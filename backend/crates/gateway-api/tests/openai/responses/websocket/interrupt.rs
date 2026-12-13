@@ -248,7 +248,7 @@ impl Provider for InterruptProvider {
 }
 
 #[derive(Default)]
-struct InterruptAdmissions {
+pub(super) struct InterruptAdmissions {
     active: AtomicUsize,
     release_started: tokio::sync::Notify,
     release_gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -292,21 +292,21 @@ impl ClientAdmissionPort for InterruptAdmissions {
 
 type TestSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-struct Server(tokio::task::JoinHandle<()>);
+pub(super) struct Server(pub(super) tokio::task::JoinHandle<()>);
 impl Drop for Server {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
 
-async fn send(socket: &mut TestSocket, value: Value) {
+pub(super) async fn send(socket: &mut TestSocket, value: Value) {
     socket
         .send(ClientMessage::Text(value.to_string().into()))
         .await
         .unwrap();
 }
 
-async fn next(socket: &mut TestSocket) -> Value {
+pub(super) async fn next(socket: &mut TestSocket) -> Value {
     loop {
         let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
             .await

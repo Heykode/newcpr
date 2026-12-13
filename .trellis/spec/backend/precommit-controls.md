@@ -102,9 +102,10 @@ through transport diagnostics, Provider classification and Core recovery.
 It prevents same-account connection/transport fallback, transient and credential
 retries, including a short Retry-After wait. Keep it in both full failure evidence
 and compact recovery diagnostics. It is not blanket retry prohibition: another
-account still requires the existing safe-send, continuation, output, account-switch
-and request-attempt budgets. The signal cannot override a fixed owner or authorize
-replaying already delivered output.
+account still requires safe-send, continuation, output and total routing checks.
+Only quota exhaustion or a provider-confirmed account-model rejection can waive
+the fault-switch count, never a generic 429, permission, overload or transport error.
+Neither signal can override a fixed owner, retry prohibition or delivered output.
 
 ## Quota Error Contract
 

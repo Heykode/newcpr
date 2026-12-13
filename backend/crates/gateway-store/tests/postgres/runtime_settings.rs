@@ -1237,6 +1237,7 @@ async fn request_tuning_overrides_should_round_trip() {
         max_waiting_per_key: Some(8),
         key_concurrency_wait_timeout_seconds: Some(30),
         max_account_switches: Some(7),
+        max_same_account_retries: Some(0),
         max_request_attempts: Some(8),
         websocket_max_retries: Some(9),
 
@@ -1280,9 +1281,11 @@ async fn request_tuning_overrides_should_round_trip() {
     disabled.request_tuning = RequestTuningOverrides {
         account_busy_wait_enabled: Some(false),
         switch_account_on_queue_failure: None,
+        max_same_account_retries: None,
         ..expected
     };
-    let expected_disabled = disabled.request_tuning.clone();
+    let mut expected_disabled = disabled.request_tuning.clone();
+    expected_disabled.max_same_account_retries = Some(0);
     repository
         .update_runtime_settings(disabled)
         .await

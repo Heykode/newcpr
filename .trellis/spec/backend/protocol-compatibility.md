@@ -78,6 +78,10 @@ wire payload; synthetic success is not proof of a particular production 500 caus
 
 ## Native Effort Alias And Invalid Encrypted History
 
+- SIWC uses the last `configuration_update` item, not the last valid value.
+  Missing/invalid effort clears the override. Preserve nonempty strings and unsigned
+  integers (including zero) on the wire and in native state; only observations use
+  text. Strip update items only on SIWC; never strip messages or tool results.
 - Native OAuth Generate normalizes explicit string `none` to `low` only when the
   selected account/revision/plan and actual upstream model's cached catalog contains
   `low` but not `none` (official `8d4b0496e20c249b312ba61ef7b311d28c5619bb`).
@@ -492,7 +496,8 @@ events, then use the existing encoder and single execution finalization.
   the same `finish_retained_failure` path as empty account selection. Preserve raw
   response, status and atomic terminal events exactly once, without another attempt.
   Cancellation/deadline and unrelated provider infrastructure errors keep their own
-  semantics; existing replay-proof gates and retry budgets are unchanged.
+  semantics. Quota exhaustion or explicit account-model rejection can exempt a
+  reselection from the fault-switch count, never from replay proof or total attempts.
 - Tests cover typed HTTP classification, HTTP-SSE/WS parameter failures and unchanged
   account health, original response bodies, atomic terminal delivery, complete message
   IDs versus references/opaque history, and lossless versus unrecognized reasoning parts.

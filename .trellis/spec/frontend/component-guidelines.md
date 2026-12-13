@@ -123,6 +123,9 @@ Questions to answer:
 - `BaseIconButton.pressed` 未提供时省略 `aria-pressed`，显式 false 必须保留为 `aria-pressed="false"`。
 - 新增表单项不在尚未编辑时显示必填错误；失焦或提交后提示，提交始终完整验证。
   动态规则使用稳定身份，删除前项不能把后项的输入状态移到其他规则。
+- 运行设置的 `maxSameAccountRetries`（默认 3）与 `maxAccountSwitches`（默认 31）是独立的
+  0–31 整数；`maxRequestAttempts` 为 1–32。清空不是 0，折叠后保存仍须校验。
+  三语提示区分故障换号、资格重选和 WS 传输恢复；浏览器验证显式 0、保存及刷新回读。
 - API Key 安装 ID 默认空，生成只填草稿，保存后发送；清空删除该 Key 覆盖。
   代理测试结果放选择器旁，出口 IP 放详情，不新增说明卡片。
 

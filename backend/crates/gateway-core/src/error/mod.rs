@@ -142,8 +142,6 @@ pub enum PreDeliveryRetry {
     AccountRotation,
     /// 上游明确拒绝后的同账号退避；耗尽后仍由普通安全重放规则决定是否换号。
     SameAccountTransientRetry {
-        /// 每个账号在本请求中的重试上限，同时受总路由预算约束。
-        max_retries: NonZeroU32,
         /// 指数退避的起始间隔。
         initial_delay: Duration,
         /// 本地退避上限；上游 Retry-After 不受此上限截断。
@@ -164,6 +162,8 @@ pub enum PreDeliveryRetry {
     SameAccountConnectionRetry {
         transport: crate::engine::AttemptTransport,
     },
+    /// 独立端点不使用生成请求的建连窗口，按原号退避且计入总路由次数。
+    SameAccountEndpointConnectRetry { delays: &'static [Duration] },
 }
 
 /// 已由 Provider 从结构化上游错误中提取、仅供原客户端协议展示的错误详情。
@@ -534,6 +534,7 @@ pub struct ProviderError {
 
 #[derive(Clone, Default)]
 struct ProviderErrorUpstreamValues {
+    account_model_unsupported: bool,
     failure_fields: Option<crate::upstream::UpstreamFailureFields>,
     code: Option<OpaqueUpstreamValue>,
     request_id: Option<OpaqueUpstreamValue>,
@@ -750,6 +751,32 @@ impl ProviderError {
         self
     }
 
+    /// 明确的账号模型资格拒绝；不能仅凭 HTTP 状态或通用 Unsupported 推断。
+    #[must_use]
+    pub fn with_account_model_unsupported(mut self) -> Self {
+        self.upstream_values_mut().account_model_unsupported = true;
+        self
+    }
+
+    /// 只豁免故障换号成本，不是重放许可。
+    pub(crate) fn account_rotation_exemption(&self) -> Option<&'static str> {
+        if self.retry_is_prohibited() {
+            return None;
+        }
+        match self.kind() {
+            ProviderErrorKind::QuotaExhausted => Some("quota_exhausted"),
+            ProviderErrorKind::AccountPoolQuotaExhausted => Some("account_pool_quota_exhausted"),
+            _ if self
+                .upstream_values
+                .as_ref()
+                .is_some_and(|v| v.account_model_unsupported) =>
+            {
+                Some("account_model_unsupported")
+            }
+            _ => None,
+        }
+    }
+
     /// Provider 明确禁止本请求的任何重试或传输回退。
     #[must_use]
     pub const fn with_retry_prohibited(mut self) -> Self {
@@ -847,6 +874,14 @@ impl ProviderError {
         self
     }
 
+    #[must_use]
+    pub fn with_endpoint_connect_retry(mut self, delays: &'static [Duration]) -> Self {
+        self.pre_delivery_retry = Some(Box::new(
+            PreDeliveryRetry::SameAccountEndpointConnectRetry { delays },
+        ));
+        self
+    }
+
     /// 允许 Core 为瞬时建连失败预留换号机会，不授予重放资格或增加传输重试次数
     pub fn allow_connection_rotation(&mut self) {
         self.connection_rotation_allowed = true;
@@ -860,14 +895,8 @@ impl ProviderError {
 
     /// 请求有界同账号退避；该意图本身不提供安全重放证据。
     #[must_use]
-    pub fn with_transient_retry(
-        self,
-        max_retries: NonZeroU32,
-        initial_delay: Duration,
-        max_delay: Duration,
-    ) -> Self {
+    pub fn with_transient_retry(self, initial_delay: Duration, max_delay: Duration) -> Self {
         self.with_transient_retry_policy(
-            max_retries,
             initial_delay,
             max_delay,
             Duration::ZERO,
@@ -878,14 +907,12 @@ impl ProviderError {
     #[must_use]
     pub fn with_transient_retry_policy(
         mut self,
-        max_retries: NonZeroU32,
         initial_delay: Duration,
         max_delay: Duration,
         jitter: Duration,
         policy: TransientRetryPolicy,
     ) -> Self {
         self.pre_delivery_retry = Some(Box::new(PreDeliveryRetry::SameAccountTransientRetry {
-            max_retries,
             initial_delay,
             max_delay,
             jitter,

@@ -312,6 +312,9 @@ fn to_core_request_tuning(
         max_account_switches: overrides
             .max_account_switches
             .unwrap_or(defaults.max_account_switches),
+        max_same_account_retries: overrides
+            .max_same_account_retries
+            .unwrap_or(defaults.max_same_account_retries),
         max_request_attempts: overrides
             .max_request_attempts
             .unwrap_or(defaults.max_request_attempts),

@@ -190,6 +190,35 @@ async function verify(page, width, label) {
     page.waitForResponse(response => response.url().endsWith('/notifications/channels')),
     page.goto(`${base}/settings`),
   ])
+  const advanced = button('共享重试与原生连接高级参数')
+  const retries = page.getByRole('spinbutton', { name: '同账号重试次数', exact: true })
+  const switches = page.getByRole('spinbutton', { name: '最大换号次数', exact: true })
+  const attempts = page.getByRole('spinbutton', { name: '单个请求最多路由尝试次数', exact: true })
+  const limit = width === 1440 ? '31' : '0'
+  await press(advanced)
+  await fits(advanced)
+  assert.equal(await retries.inputValue(), '3')
+  assert.equal(await switches.inputValue(), '31')
+  assert.equal(await attempts.inputValue(), '32')
+  for (const [name, text] of [['同账号重试次数说明', '普通 503 服务错误直接返回'], ['最大换号次数说明', '不占故障换号次数']]) {
+    await press(button(name))
+    const help = page.getByRole('dialog', { name, exact: true })
+    await help.waitFor()
+    assert.ok((await help.textContent()).includes(text))
+    await fits(help)
+    await page.keyboard.press('Escape')
+    await help.waitFor({ state: 'hidden' })
+  }
+  await retries.fill('')
+  await retries.blur()
+  assert.equal(await retries.inputValue(), '')
+  await retries.fill(limit)
+  await switches.fill('0')
+  await attempts.fill('8')
+  await retries.evaluate(el => el.scrollIntoView({ block: 'center' }))
+  for (const field of [retries, switches, attempts])
+    await fits(field)
+  await page.screenshot({ path: `${output}/${label}-retries.png` })
   await press(page.getByText('工作区隐私', { exact: true }).first())
   async function checkRule(dialog, name, size) {
     const field = dialog.getByRole('textbox', { name: '规则名称', exact: true })
@@ -229,9 +258,20 @@ async function verify(page, width, label) {
   await page.getByText('设置已保存', { exact: true }).waitFor()
   assert.equal(saves.length, 1)
   assert.equal(saves[0].configRevision, 1)
+  assert.equal(saves[0].requestTuning.maxSameAccountRetries, Number(limit))
+  assert.equal(saves[0].requestTuning.maxAccountSwitches, 0)
+  assert.equal(saves[0].requestTuning.maxRequestAttempts, 8)
+  assert.equal(saves[0].requestTuning.websocketMaxRetries, 5)
   assert.deepEqual(saves[0].quotaResetWindowWeights, settings.quotaResetWindowWeights)
   assert.deepEqual(saves[0].codexPrivacyPolicy, { enabled: false, onError: 'skip_rule', rules: [previews[0].rules[0], previews[1].rules[0]] })
-  await page.reload()
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/settings') && response.request().resourceType() !== 'document'),
+    page.reload(),
+  ])
+  await press(advanced)
+  assert.equal(await retries.inputValue(), limit)
+  assert.equal(await switches.inputValue(), '0')
+  assert.equal(await attempts.inputValue(), '8')
   await press(page.getByText('工作区隐私', { exact: true }).first())
   await press(button('编辑按账号与会话匿名化工作区'))
   await checkRule(edit, '按账号与会话匿名化工作区', 6)

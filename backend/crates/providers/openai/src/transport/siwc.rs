@@ -21,13 +21,24 @@ pub(crate) fn validate(body: &Map<String, Value>) -> Result<(), ProviderError> {
     Ok(())
 }
 
-pub(crate) fn prepare(body: &mut Map<String, Value>) {
+pub(crate) fn prepare(body: &mut Map<String, Value>, previous: Option<&Value>) -> Option<Value> {
+    let effort =
+        gateway_protocol::openai::codex::reasoning_effort_override(body, previous).cloned();
+    if let Some(value) = &effort {
+        let reasoning = body.entry("reasoning").or_insert(Value::Null);
+        if reasoning.is_null() || reasoning.is_object() {
+            reasoning["effort"] = value.clone();
+        }
+    }
     crate::transport::request::strip_siwc_identity(body);
     if let Some(input) = body.get_mut("input") {
         if input.is_string() {
             *input = json!([{"role":"user","content":input.take()}]);
         }
         if let Some(items) = input.as_array_mut() {
+            items.retain(|item| {
+                item.get("type").and_then(Value::as_str) != Some("configuration_update")
+            });
             for item in items {
                 if let Some(message) = item.as_object_mut()
                     && message.get("type").and_then(Value::as_str) == Some("message")
@@ -62,6 +73,7 @@ pub(crate) fn prepare(body: &mut Map<String, Value>) {
         body.shift_remove("previous_response_id");
     }
     body.insert("store".to_owned(), Value::Bool(false));
+    effort
 }
 
 /// SIWC 达到输出上限后可以在原连接显式续接，其他不完整终态不能据此恢复

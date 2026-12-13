@@ -38,8 +38,6 @@ async fn response_json(response: axum::response::Response) -> Value {
 fn update_body() -> Value {
     let mut body = json!({
         "configRevision": 7,
-        "openaiRequestSettings": gateway_core::settings::OpenAiRequestSettings::default(),
-        "openaiWebsocketPool": gateway_core::settings::OpenAiWebSocketPoolSettings::default(),
         "turnStateInjectionEnabled": false,
         "turnStateModels": ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"],
         "turnStateProbeProxyId": null,
@@ -63,6 +61,7 @@ fn update_body() -> Value {
         "auditRetentionDays": 91,
         "requestTuning": {
             "maxAccountSwitches": 7,
+            "maxSameAccountRetries": 3,
             "maxRequestAttempts": 8,
             "websocketMaxRetries": 9,
             "streamPrefetchBytes": 262144,
@@ -83,6 +82,9 @@ fn update_body() -> Value {
             "accountQueueTimeoutSeconds": 120,
         }
     });
+    body["openaiRequestSettings"] = json!(gateway_core::settings::OpenAiRequestSettings::default());
+    body["openaiWebsocketPool"] =
+        json!(gateway_core::settings::OpenAiWebSocketPoolSettings::default());
     body["promptRewriteRules"] = json!([]);
     body["providerRequestProfiles"] = json!({});
     body["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
@@ -486,6 +488,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
             smart_scheduling: None,
             openai_request_location: None,
             max_account_switches: Some(7),
+            max_same_account_retries: Some(3),
             max_request_attempts: Some(8),
             websocket_max_retries: Some(9),
             stream_prefetch_bytes: Some(256 * 1024),
@@ -534,6 +537,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
         "auditRetentionDays": 91,
         "requestTuning": {
             "maxAccountSwitches": 7,
+            "maxSameAccountRetries": 3,
             "maxRequestAttempts": 8,
             "websocketMaxRetries": 9,
             "streamPrefetchBytes": 262144,
@@ -886,6 +890,69 @@ async fn retired_large_request_threshold_does_not_reappear_in_runtime_settings()
 }
 
 #[tokio::test]
+async fn same_account_retries_round_trip_and_reject_invalid_updates_atomically() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
+    let read = || async {
+        let response = router
+            .clone()
+            .oneshot(request(Method::GET, "/api/admin/settings", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response_json(response).await["data"].clone()
+    };
+    assert_eq!(read().await["requestTuning"]["maxSameAccountRetries"], 3);
+    for value in [0, 2, 31] {
+        let mut body = with_current_revision(&fixture, update_body()).await;
+        body["requestTuning"]["maxSameAccountRetries"] = json!(value);
+        let response = router
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await["data"]["requestTuning"]["maxSameAccountRetries"],
+            value
+        );
+        let saved = read().await;
+        assert_eq!(saved["requestTuning"]["maxSameAccountRetries"], value);
+        assert_eq!(saved["requestTuning"]["maxAccountSwitches"], 7);
+        assert_eq!(saved["requestTuning"]["websocketMaxRetries"], 9);
+    }
+    let before = read().await;
+    for (invalid, expected) in [
+        (json!(32), StatusCode::BAD_REQUEST),
+        (json!(-1), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!(1.5), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!("3"), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!(false), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let mut body = with_current_revision(&fixture, update_body()).await;
+        body["requestTuning"]["maxSameAccountRetries"] = invalid;
+        let response = router
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let after = read().await;
+        assert_eq!(after["configRevision"], before["configRevision"]);
+        assert_eq!(after["requestTuning"], before["requestTuning"]);
+    }
+}
+
+#[tokio::test]
 async fn smart_reset_windows_round_trip_and_reject_invalid_weights() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -1028,7 +1095,9 @@ async fn account_busy_wait_settings_should_round_trip_enabled_disabled_and_inher
         let body = with_current_revision(&fixture, body).await;
         let decoded: UpdateRuntimeSettingsRequest =
             serde_json::from_value(body.clone()).expect("decode settings");
-        let expected = serde_json::to_value(decoded.request_tuning).expect("serialize overrides");
+        let mut expected =
+            serde_json::to_value(decoded.request_tuning).expect("serialize overrides");
+        expected["maxSameAccountRetries"] = json!(3);
         let response = app(fixture.state())
             .oneshot(request(
                 Method::POST,

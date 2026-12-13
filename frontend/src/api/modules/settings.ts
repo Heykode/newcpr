@@ -41,6 +41,7 @@ export function defaultSmartScheduling(): SmartSchedulingConfig {
 export interface RequestTuning {
   smartScheduling: SmartSchedulingConfig
   maxAccountSwitches: number
+  maxSameAccountRetries: number
   maxRequestAttempts: number
   websocketMaxRetries: number
   streamPrefetchBytes: number

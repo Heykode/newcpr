@@ -113,6 +113,8 @@ pub struct RequestTuning {
     #[serde(default)]
     pub smart_scheduling: crate::account::scheduling::SmartSchedulingConfig,
     pub max_account_switches: u32,
+    #[serde(default = "default_max_same_account_retries")]
+    pub max_same_account_retries: u32,
     pub max_request_attempts: u32,
     pub websocket_max_retries: u32,
     /// 提交前原始上游字节缓冲阈值；零关闭额外缓冲，不限制请求大小。
@@ -154,6 +156,10 @@ const fn default_stream_prefetch_bytes() -> u64 {
     128 * 1024
 }
 
+const fn default_max_same_account_retries() -> u32 {
+    3
+}
+
 const fn default_max_retry_after_seconds() -> u32 {
     240
 }
@@ -182,6 +188,7 @@ impl RequestTuning {
         Self {
             smart_scheduling: crate::account::scheduling::SmartSchedulingConfig::defaults(),
             max_account_switches: DEFAULT_MAX_REQUEST_ATTEMPTS - 1,
+            max_same_account_retries: default_max_same_account_retries(),
             max_request_attempts: DEFAULT_MAX_REQUEST_ATTEMPTS,
             websocket_max_retries: 5,
             stream_prefetch_bytes: default_stream_prefetch_bytes(),
