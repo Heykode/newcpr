@@ -2385,6 +2385,71 @@ async fn reset_credit_admin(
 }
 
 #[tokio::test]
+async fn admin_daybreak_matches_native_models_without_hiding_catalog_entries() {
+    use gateway_protocol::request::Daybreak;
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/codex/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[
+            {"slug":"grok-4.7","display_name":"Other","available_access_programs":{"cyber":["daybreak_red"]}},
+            {"slug":"gpt-5.4","display_name":"Native","available_access_programs":{"cyber":["daybreak_blue"]}}
+        ]})))
+        .expect(1)
+        .mount(&server).await;
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_daybreak_directory";
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: id.into(),
+            name: "directory".into(),
+            secret: secret("directory-fixture"),
+            verified_account: profile("directory"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let account = store.account(id).unwrap();
+    let mut config = valid_config();
+    config.config.api.base_url = server.uri();
+    let bundle =
+        provider_openai::initialize(config.config.clone(), provider_ports_with_accounts(store))
+            .await
+            .unwrap();
+    let admin = bundle.admin_provider();
+    for refresh in [true, false] {
+        let catalog = admin.models(account.id(), refresh).await.unwrap();
+        let tiers = |id: &str| {
+            catalog
+                .models
+                .iter()
+                .find(|m| m.id.as_str() == id)
+                .unwrap()
+                .daybreak
+                .clone()
+        };
+        assert_eq!(
+            (
+                admin.cached_daybreak_tiers(&account_record(&account)),
+                tiers("grok-4.7"),
+                tiers("gpt-5.4")
+            ),
+            (vec![Daybreak::Blue], vec![], vec![Daybreak::Blue]),
+        );
+    }
+    let mut denied = account_record(&account);
+    denied.model_access = serde_json::from_value(json!({
+        "mode":"denylist", "models":["gpt-5.4"]
+    }))
+    .unwrap();
+    assert!(admin.cached_daybreak_tiers(&denied).is_empty());
+    let mut legacy = account_record(&account);
+    legacy.responses_upstream = gateway_core::account::ResponsesUpstream::Excel;
+    legacy.effective_excel_models = vec!["gpt-5.4".to_owned()].try_into().unwrap();
+    assert!(admin.cached_daybreak_tiers(&legacy).is_empty());
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn quality_model_catalog_exact_uses_selected_identity_while_cached_mode_never_fetches() {
     let server = MockServer::start().await;
     Mock::given(method("GET")).and(path("/codex/models"))
@@ -3760,6 +3825,7 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
             record.next_refresh_at = Some(earliest);
             record.email = Some("siwc@example.org".to_owned());
             material.insert("earliest_refresh_at".into(), json!(earliest));
+            material.insert("transport".into(), json!("http"));
         } else if account.authentication_kind() == "oauth" {
             material.insert("client_id".into(), json!("test-client"));
             material.insert("scopes".into(), json!(["profile", "offline_access"]));
@@ -3781,6 +3847,7 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
         assert!(!format!("{exported:?}").contains("fixture-cookie-value"));
         let items = &exported.document.expose_to_provider().expose_to_provider()["accounts"];
         assert_eq!(items[0]["credentials"]["idToken"], "test-identity");
+        assert_eq!(items[0]["connection"], json!({"transport":"http"}));
         if selected.len() > 1 {
             assert_eq!(items[1]["credentials"].get("idToken"), Some(&Value::Null));
             assert_eq!(items[1]["credentials"]["cookies"][0]["hostOnly"], true);
@@ -3846,7 +3913,31 @@ async fn siwc_export_restores_registration_and_refresh_schedule_alone_and_in_mix
         .await
         .unwrap();
     let data = exported.document.expose_to_provider().expose_to_provider();
+    let mut legacy = data["accounts"][0].clone();
+    legacy.as_object_mut().unwrap().remove("connection");
+    let imported = admin
+        .prepare_import(PrepareCredentialImport {
+            default_outbound_proxy: None,
+            credential_outbound_proxy: None,
+            document: ProviderDocument::new(OpaqueProviderData::new(
+                legacy.as_object().unwrap().clone(),
+            )),
+        })
+        .await
+        .unwrap();
+    assert!(
+        !imported.credentials[0]
+            .provider_material
+            .expose_to_provider()
+            .expose_to_provider()
+            .contains_key("transport")
+    );
     for (field, invalid) in [
+        (
+            "/connection",
+            json!({"transport":"http","baseUrl":"https://other.example"}),
+        ),
+        ("/connection/transport", json!("invalid")),
         ("/authenticationKind", json!("oauth")),
         ("/credentials/schemaVersion", json!(10)),
         ("/userId", json!("wrong-subject")),

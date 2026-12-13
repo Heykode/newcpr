@@ -38,7 +38,7 @@ export interface AccountStatusPresentation {
   errorText: string | null
   nextRefreshDisplay: string | null
   rateLimitRecovery: string | null
-  modelRateLimits: { model: string, remaining: string, untilDisplay: string }[]
+  modelRateLimits: { model: string, reason: string, timing: string, untilDisplay: string }[]
   triggerLabel: string
 }
 
@@ -149,10 +149,19 @@ export function resolveAccountStatusPresentation(
     const seconds = Math.max(0, Math.ceil((Date.parse(limit.until) - input.now) / 1000))
     return {
       model: limit.model,
-      remaining: seconds > 0
-        ? t('accounts.status.modelCooldownRemaining', { seconds })
-        : t('accounts.status.modelCooldownEnded'),
-      untilDisplay: limit.untilDisplay,
+      reason: limit.recoveryProbeRequired
+        ? t('accounts.status.modelQuotaReached')
+        : t('accounts.status.modelRateLimited'),
+      timing: limit.recoveryProbeRequired
+        ? seconds > 0
+          ? t('accounts.status.nextModelProbe')
+          : t('accounts.status.modelProbePending')
+        : seconds > 0
+          ? t('accounts.status.modelCooldownRemaining', { seconds })
+          : t('accounts.status.modelCooldownEnded'),
+      untilDisplay: seconds > 0
+        ? limit.untilDisplay
+        : '',
     }
   })
   const protection = input.errorProtection
@@ -172,7 +181,13 @@ export function resolveAccountStatusPresentation(
     && nextRefreshTimestamp > input.now
   const mode = input.status
   const definition = mode === 'rate_limited' && modelRateLimits.length && !input.rateLimitedUntil
-    ? { ...displayDefinitions.rate_limited, description: '' }
+    ? {
+        ...displayDefinitions.rate_limited,
+        description: t('accounts.status.modelLimitScope'),
+        recoveryHint: input.quota?.modelRateLimits.some(limit => limit.recoveryProbeRequired)
+          ? t('accounts.status.modelProbeHelp')
+          : displayDefinitions.rate_limited.recoveryHint,
+      }
     : mode === 'normal' && isBackoff ? displayDefinitions.refresh_backoff : displayDefinitions[mode]
   const paused = mode === 'quota_paused' ? input.quota?.pausedWindows.map(key => input.quota?.windows.find(window => window.key === key)).filter(window => window !== undefined) ?? [] : []
   const description = paused.length ? `已达到 ${paused.map(window => quotaWindowLabel(window)).join(' / ')} 使用上限。` : definition.description
@@ -188,7 +203,7 @@ export function resolveAccountStatusPresentation(
     : definition.recoveryHint
   const hasDetail = !!protectionDetail || mode === 'rate_limited' || modelRateLimits.length > 0 || mode === 'quota_paused' || input.status === 'error' || rateLimitRecovery !== null || isBackoff
   const retry = nextRefreshDisplay ? ` 下次尝试：${nextRefreshDisplay}。` : ''
-  const triggerLabel = `${title === label ? label : `${label} · ${title}`}。${protectionDetail?.title ?? ''}${description || modelRateLimits.map(limit => limit.model).join(' / ')}${retry} 点击或聚焦查看详情。`
+  const triggerLabel = `${title === label ? label : `${label} · ${title}`}。${protectionDetail?.title ?? ''}${[description, ...modelRateLimits.map(limit => limit.model)].filter(Boolean).join(' · ')}${retry} 点击或聚焦查看详情。`
 
   return {
     mode,

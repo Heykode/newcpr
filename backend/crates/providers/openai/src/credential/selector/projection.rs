@@ -49,6 +49,7 @@ impl CodexCredentialSelector {
                     model: model.to_owned(),
                     policy: request.attempt.account_selection_policy(),
                     eligibility: request.eligibility,
+                    daybreak: request.daybreak,
                     guardian: request.guardian,
                     concurrency_pool: request.concurrency_pool(),
                     provider_route: request.attempt.provider_route().map(str::to_owned),

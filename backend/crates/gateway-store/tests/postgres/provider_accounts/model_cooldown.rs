@@ -3,6 +3,112 @@
 use super::*;
 
 #[tokio::test]
+async fn transport_edit_keeps_pending_model_quota_and_fences_old_probes() {
+    use gateway_admin::model::accounts::{AccountConnection, AccountTransport};
+    use gateway_core::provider_ports::{
+        ModelQuotaProbe, ProviderCooldownPort, ProviderCooldownScope, ProviderScopedCooldown,
+    };
+    use gateway_store::redis::RedisCredentialCooldownRepository;
+    use std::sync::Arc;
+    let Some(url) = crate::support::test_env("CPR_TEST_REDIS_URL") else {
+        return;
+    };
+    let Some(database) = TestDatabase::create("transport_quota").await else {
+        return;
+    };
+    let connection = redis::Client::open(url)
+        .unwrap()
+        .get_connection_manager()
+        .await
+        .unwrap();
+    let namespace = format!("transport-quota-{}", uuid::Uuid::new_v4());
+    let redis = Arc::new(RedisCredentialCooldownRepository::new(connection, &namespace).unwrap());
+    let repository = PgProviderAccountRepository::new(database.pool.clone())
+        .with_error_protection(redis.clone());
+    let configured = PgAdminAccountStore::with_repository(
+        database.pool.clone(),
+        repository.clone(),
+        Some(redis.clone()),
+        super::super::observability_query_budget(),
+    );
+    let direct = PgAdminAccountStore::new(
+        database.pool.clone(),
+        Some(redis.clone()),
+        super::super::observability_query_budget(),
+    );
+    let id = ProviderAccountId::new("acct_transport_quota").unwrap();
+    let mut seed = account(id.as_str(), id.as_str());
+    seed.authentication_kind = "siwc".into();
+    repository.insert_provider_account(seed).await.unwrap();
+    let scope = ProviderCooldownScope::upstream_model(
+        gateway_core::routing::UpstreamModelId::new("gpt-5.4").unwrap(),
+    );
+    let until: SystemTime =
+        chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis() + 90_000)
+            .unwrap()
+            .into();
+    let initial = CredentialRevision::new(1).unwrap();
+    let ordinary = ProviderScopedCooldown::new(id.clone(), initial, scope.clone(), until)
+        .with_rate_limited_until(Some(until));
+    redis.put_scoped_if_later(ordinary.clone()).await.unwrap();
+    redis
+        .put_scoped_if_later(ordinary.with_quota_probe(Some(ModelQuotaProbe::schedule(
+            SystemTime::now(),
+            2,
+            None,
+        ))))
+        .await
+        .unwrap();
+    let mut before = redis.read_scoped(&id, &scope).await.unwrap().unwrap();
+    for (store, revision, transport) in [
+        (&configured, 1, AccountTransport::Http),
+        (&direct, 2, AccountTransport::PreferWebsocket),
+    ] {
+        let command = UpdateAccount {
+            connection: Some(AccountConnection {
+                transport,
+                credential_revision: revision,
+            }),
+            account_id: id.to_string(),
+            enabled: true,
+            turn_state_injection_enabled: None,
+            platform_icon: None,
+            credential_proxy_id: None,
+            purchase_cost: None,
+            egress_mode: None,
+            model_access: None,
+            custom_name: None,
+            request_proxy_source: None,
+            concurrency_limit: None,
+            weight: gateway_core::account::AccountWeight::DEFAULT,
+            group_ids: vec![],
+            outbound_proxy: None,
+        };
+        let context = MutationContext {
+            actor: MutationActor::System,
+            request_id: format!("transport-quota-{revision}"),
+        };
+        store
+            .update_account(command.clone(), &context)
+            .await
+            .unwrap();
+        let next = redis.read_scoped(&id, &scope).await.unwrap().unwrap();
+        assert_eq!(next.credential_revision().get(), revision + 1);
+        assert_eq!(next.rate_limited_until(), Some(until));
+        let probe = next.quota_probe().unwrap();
+        assert_eq!(probe.step, 2);
+        assert_eq!(probe.at, before.quota_probe().unwrap().at);
+        assert_ne!(probe.generation, before.quota_probe().unwrap().generation);
+        assert!(store.update_account(command, &context).await.is_err());
+        assert!(!redis.put_scoped_if_later(before).await.unwrap());
+        assert_eq!(redis.read_scoped(&id, &scope).await.unwrap().unwrap(), next);
+        before = next;
+    }
+    redis.clear_all(&id).await.unwrap();
+    database.close().await;
+}
+
+#[tokio::test]
 async fn overdraft_model_cooldown_keeps_status_filter_summary_and_detail_consistent() {
     use gateway_admin::model::codex_quota_overdraft::CodexQuotaOverdraftOutcome;
     use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};

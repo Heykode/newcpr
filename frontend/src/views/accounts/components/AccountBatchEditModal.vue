@@ -20,6 +20,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  catalogRefreshed: []
   save: []
 }>()
 
@@ -81,6 +82,7 @@ const egressMode = defineModel<string>('egressMode', { required: true })
       :request-proxy-available="requestProxyAvailable"
       :disabled="saving"
       batch
+      @catalog-refreshed="emit('catalogRefreshed')"
     />
 
     <AccountPurchaseFields v-model:amount="purchaseAmount" v-model:cycle-start="purchaseCycleStart" v-model:apply="updatePurchaseCost" class="mt-5" batch :disabled="saving" />

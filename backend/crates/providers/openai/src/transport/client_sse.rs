@@ -154,12 +154,25 @@ impl CodexBackendClient {
             // 隐私规则可以编辑输入，但不能把会话字段或额外业务头带到另一种授权协议。
             headers = self.request_headers_for_http_response(upstream_request, context)?;
             if let Some(object) = upstream_body.as_object_mut() {
-                crate::provider::siwc::prepare(object).map_err(|_| {
-                    CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
-                        rule_index: 0,
-                        reason: "SIWC 不支持续接或后台请求",
+                crate::transport::siwc::validate(object)
+                    .and_then(|()| {
+                        if object
+                            .get("previous_response_id")
+                            .is_some_and(|v| !v.is_null())
+                        {
+                            return Err(gateway_core::error::ProviderError::invalid_request(
+                                "SIWC requires full input over HTTP.",
+                            ));
+                        }
+                        crate::transport::siwc::prepare(object);
+                        Ok(())
                     })
-                })?;
+                    .map_err(|_| {
+                        CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
+                            rule_index: 0,
+                            reason: "SIWC 不支持续接或后台请求",
+                        })
+                    })?;
                 object.insert("stream".to_owned(), serde_json::Value::Bool(true));
             }
         }
@@ -387,7 +400,7 @@ impl CodexBackendClient {
                 "requirement": requirement.as_str(),
             }),
         );
-        if self.siwc || requirement == TransportRequirement::HttpRequired {
+        if requirement == TransportRequirement::HttpRequired {
             return Ok(PreparedResponseTransport {
                 attempt_client: None,
                 requirement,
@@ -400,10 +413,11 @@ impl CodexBackendClient {
         }
 
         // Preserve the original seed for the subsequent opening-header projection too.
-        let mut websocket_request = super::qx_application::project_response_request(
-            &websocket_upstream_request(request),
-            context,
-        );
+        let mut websocket_request = websocket_upstream_request(request, self.siwc);
+        if !self.siwc {
+            websocket_request =
+                super::qx_application::project_response_request(&websocket_request, context);
+        }
         let mut headers =
             self.request_headers_for_websocket_response(&websocket_request, context)?;
         if let Some(affinity) = &self.routing_affinity {
@@ -431,12 +445,29 @@ impl CodexBackendClient {
                 },
             ));
         };
+        let mut privacy_body = privacy_body;
+        if self.siwc {
+            let same_id = privacy_body.get("previous_response_id")
+                == request.body().get("previous_response_id");
+            if !same_id || super::siwc::validate(&privacy_body).is_err() {
+                return Err(CodexClientError::Privacy(
+                    gateway_core::settings::privacy::PrivacyError {
+                        rule_index: 0,
+                        reason: "SIWC 续接范围不一致",
+                    },
+                ));
+            }
+            super::siwc::prepare(&mut privacy_body);
+            privacy_body.insert("stream".to_owned(), serde_json::Value::Bool(true));
+            headers = self.request_headers_for_websocket_response(request, context)?;
+        }
         *websocket_request.body_mut() = privacy_body;
         let mut websocket_create = CodexWebSocketConnection::response_create_opening(
             &self.base_url,
             &generate_key(),
             websocket_header_pairs(&headers),
             &websocket_request,
+            self.siwc,
         );
         websocket_create.connection.outbound_proxy = self.outbound_proxy.clone();
         websocket_create.connection.session_proxy = self
@@ -517,7 +548,10 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+            socket.prepare_continuation(
+                can_reduce_history.then_some(&mut websocket_request),
+                self.siwc,
+            );
         }
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
@@ -909,8 +943,12 @@ impl CodexBackendClient {
                     ),
                     transport: CodexBackendTransport::WebSocket,
                     websocket_connection_id: Some(exchange.websocket_connection_id),
-                    turn_state: exchange.turn_state,
-                    set_cookie_headers: exchange.set_cookie_headers,
+                    turn_state: if self.siwc { None } else { exchange.turn_state },
+                    set_cookie_headers: if self.siwc {
+                        Vec::new()
+                    } else {
+                        exchange.set_cookie_headers
+                    },
                     rate_limit_headers: exchange.rate_limit_headers,
                     rate_limit_observed_at: exchange.rate_limit_observed_at,
                     rate_limit_updates: Some(exchange.rate_limit_updates),

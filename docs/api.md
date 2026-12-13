@@ -618,10 +618,13 @@ concurrent proxy mutations return 409. OAuth commits still reject a deleted, cha
 策略为 `{enabled,offShiftSession,earlyFinish,limitPercent}`，默认
 `{enabled:true,offShiftSession:"keep",earlyFinish:false,limitPercent:80}`。
 `keep` 允许已有会话保留原账号，`rebind` 按正常选号规则重新分配；仍受账号资格与容量约束。
-`earlyFinish` 开启后，只要任一已知账号级周额度用量达到 `limitPercent`（1–100），即停止接收新会话。
-日额度、短窗和模型专用额度不参与。无可用周读数时按班次判定。跨天、预计重置时间经过或使用重置卡
-本身不代表额度已恢复；重新观测后各有效周窗均低于阈值才解除额度截断。无重置边界的窗口遵循快照有效期。
-OpenAI 仅更新模型专属额度、短窗或元数据时，沿用上次有效的账号周读数，不延长无边界读数的有效期。
+`earlyFinish` 开启后，任一账号级周额度窗口的**当日增量**达到 `limitPercent`（1–100）即停止接收新会话。
+同日多班次共用限额，按部署时区零点清零，不结转余额。昨日最后读数为今日增量起点，例如从 10% 到 35%
+计 25%。新接入时仅当周窗在今天开启才从零计算，否则首条读数只作基线。周窗重置或读数下降不抵扣当日
+已用量。日窗、短窗和模型专用额度不参与；无周读数时只按班次判断。账号实际额度和暂停策略独立生效。
+OpenAI 的主、副周窗分别累计，取当日增量的最大值。只更新一个窗口、模型专属额度、短窗或元数据时，
+缺报周窗保留自己的排班进度，不补入本次额度展示或排序。xAI 账单缺少周比例时也保留已确认的进度；
+明确改为其他周期后，直到重新取得有效周读数才参与提前下班。局部刷新不延长无重置时间读数的有效期。
 账号列表的可选 `scheduleDuty` 为 `onDuty`、`offDuty`、`quotaReached`。
 固定账号的质量复测和连接诊断不受排班限制；普通账号请求并发与 WS 建连名额合同不变。
 
@@ -868,18 +871,34 @@ OAuth start 使用：
 `http://127.0.0.1:1455/auth/callback`，需保留 `code`、`state` 和注册返回的 `client_id`。
 重新授权按已存注册和主体校验，不切换认证方式。未授予 `chatgpt.tokens.use.direct` 时不能入池。
 
-SIWC 使用完整输入的 HTTP Responses，不接受依赖原连接的请求、后台生成、`previous_response_id`、
-`conversation` 或托管 `prompt`。它不使用 Codex Cookie、专用账号头或账号自定义端点，不提供
+SIWC 默认优先 WebSocket，可在单账号编辑中选择 HTTP/SSE。两种传输都使用固定 Responses 端点，
+强制 `store:false`，保留 `max_output_tokens`，拒绝后台生成、`conversation` 和托管 `prompt`。
+只有原 WebSocket 连接可使用 `previous_response_id`，包括明确因输出上限结束且有响应 ID 的情况；
+HTTP、外部响应 ID 或原连接丢失时需携带完整历史重发。它不使用 Codex Cookie、专用账号头或账号自定义端点，不提供
 Codex 额度、重置卡或个人资料能力。账号用量为创建以来的本地累计值，不作为周额度读数。
 授权创建、文件导入和批量编辑支持 `purchaseCost`。SIWC 的购入成本按 OpenAI 主体关联，
 与同一主体的 OAuth 工作区分账。重导时省略成本会保留已有价格和周期，升级前无法确认归属的消费不补记。
 独立 Compact、Images、Search、Live、Guardian 及透支探测不会租用 SIWC。普通 Chat 仍先转换成
 完整 Responses；保留工具调用和工具输出，出站只清除顶层账号、设备、跟踪和会话标识。
 
-要求上游 WebSocket 的预热、新链和原连接续接不能降级到 HTTP。SIWC 和显式配置
-`connection.transport: "http"` 的 OAuth 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
+要求上游 WebSocket 的预热、新链和原连接续接不能降级到 HTTP。显式配置
+`connection.transport: "http"` 的 OAuth 和 SIWC 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
 可用的 WebSocket 账号，返回 `websocket_account_unavailable`，提示可改用 HTTP/SSE；
 已失效或已耗尽的纯 HTTP 账号不能单独触发这一提示。
+
+OpenAI OAuth 和 SIWC 在账号列表、详情及单账号更新中使用 `connection: {transport,credentialRevision}`。
+`transport` 只接受 `prefer_websocket` 和 `http`。不修改时省略；更新使用打开表单时的凭据版本，
+版本冲突则整次保存回滚。批量编辑不接受该设置。账号文件的 `connection` 只含传输方式，旧版 SIWC 缺省时优先 WS。
+
+SIWC 遇到 `subscription_sharing_usage_limit_exceeded` 时仅限制该账号的目标模型；其他模型仍按各自资格调度。
+`quota.modelRateLimits[].recoveryProbeRequired` 为真时，`until` 表示计划探测时间，不是解禁时间。
+后台或手动测试同一模型成功后才能清除匹配的限制，不清除独立的整号保护或普通限流。
+仅切换 SIWC 传输偏好不会解除待探测的模型限制。新版本沿用探测时间和退避进度，切换前的探测结果不能解除新版本的限制。
+
+`access_programs.cyber` 显式选择 `daybreak_blue` 或 `daybreak_red` 时，必须有当前账号及实际目标模型的
+原生目录授权。别名按映射后的模型判断，客户端密钥的分组与模型限制仍然有效。无匹配项时不降为标准档。
+管理端模型目录的 `daybreak` 数组只显示该账号允许且可原生使用的 `blue`、`red` 档位，
+账号汇总取这些档位的并集。无资格的模型仍保留目录条目，档位为空；原始目录下载不变。
 
 ### OpenAI 身份、额度与状态
 

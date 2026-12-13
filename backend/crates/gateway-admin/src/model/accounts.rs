@@ -439,9 +439,25 @@ pub struct AccountPage {
     pub summary: AccountSummary,
 }
 
+/// 账号编辑只读写显式传输偏好，版本号防止旧表单覆盖刷新后的账号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccountConnection {
+    pub transport: AccountTransport,
+    pub credential_revision: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountTransport {
+    Http,
+    PreferWebsocket,
+}
+
 /// 同一状态快照下的账号事实与唯一状态投影。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountPageItem {
+    pub connection: Option<AccountConnection>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
     pub account: AccountRecord,
@@ -469,6 +485,7 @@ pub struct AccountSummary {
 /// 账号可编辑事实的一次性替换命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateAccount {
+    pub connection: Option<AccountConnection>,
     pub platform_icon: Option<String>,
     /// Absent preserves the binding; explicit null follows the account route.
     pub credential_proxy_id: Option<Option<String>>,

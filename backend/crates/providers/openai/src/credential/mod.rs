@@ -19,6 +19,7 @@ mod siwc;
 pub(crate) use siwc::SIWC;
 pub use siwc::SiwcCredential;
 pub mod token_client;
+mod transport;
 mod types;
 
 pub(crate) use affinity::{
@@ -74,9 +75,28 @@ pub use selector::{
 pub(crate) use selector::{
     CodexCyberPolicyScope, ResponsesEligibility, SelectCodexProviderEndpointCredential,
 };
+pub use transport::ResponsesTransport;
 pub(crate) use types::oauth_identity_key;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    ResponsesTransport, RuntimeCodexCookie, UpsertCodexCookie,
+    RuntimeCodexCookie, UpsertCodexCookie,
 };
+
+fn requires_api_key(model: &str) -> bool {
+    let model = model.rsplit('/').next().unwrap_or(model);
+    model.eq_ignore_ascii_case("grok")
+        || model
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
+}
+
+pub(crate) fn native_daybreak_model(
+    account: &gateway_core::account::ProviderAccount,
+    model: &str,
+) -> bool {
+    account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+        && !requires_api_key(model)
+        && account.responses_upstream_for_model(model)
+            == gateway_core::account::ResponsesUpstream::Codex
+}

@@ -145,7 +145,7 @@ fn automatic_quota(
 ) -> gateway_admin::model::provider_credentials::ProviderQuota {
     use gateway_admin::model::provider_credentials::*;
     ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         plan_type_display: None,
         plan_type: None,

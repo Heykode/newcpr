@@ -54,7 +54,7 @@ use crate::support::{
 
 #[tokio::test]
 async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
-    let mut bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let mut bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
 
@@ -77,7 +77,7 @@ async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
 
 #[tokio::test]
 async fn xai_quota_capabilities_require_oauth() {
-    let bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .unwrap();
     let provider = bundle.admin_provider();
@@ -90,7 +90,7 @@ async fn xai_quota_capabilities_require_oauth() {
 
 #[tokio::test]
 async fn xai_quota_catalog_worker_treats_empty_account_pool_as_idle() {
-    let mut bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let mut bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
 
@@ -106,6 +106,7 @@ async fn xai_quota_catalog_worker_preserves_store_failures() {
     let mut bundle = provider_xai::initialize(
         xai_config(),
         provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -145,7 +146,7 @@ async fn run_quota_catalog_cycle(
 
 #[tokio::test]
 async fn xai_admin_provider_validates_known_billing_breakdown() {
-    let bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
     let admin = bundle.admin_provider();
@@ -208,6 +209,7 @@ async fn xai_admin_provider_restores_full_pending_envelope_and_binds_owner() {
             Arc::new(MemoryProviderAccountStore::default()),
             Arc::clone(&pending),
         ),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -308,6 +310,7 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
             Arc::new(TestOAuthPending::default()),
             catalog_cache,
         ),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -414,6 +417,7 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
     let bundle = provider_xai::initialize(
         xai_config(),
         provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -576,6 +580,7 @@ async fn xai_admin_provider_preserves_conflict_for_changed_account_identity() {
     let bundle = provider_xai::initialize(
         xai_config(),
         provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -631,6 +636,7 @@ async fn xai_admin_provider_preserves_conflict_for_in_progress_authorization() {
             Arc::new(MemoryProviderAccountStore::default()),
             pending.clone(),
         ),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -820,7 +826,7 @@ impl ProviderLeasePort for TestLeases {
                     (
                         account,
                         AccountRuntimeSignals {
-                            weekly_used_percent: None,
+                            shift_usage: None,
                             in_flight: 0,
                             recent_requests: 0,
                             last_started_at: None,

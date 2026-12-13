@@ -1082,35 +1082,21 @@ impl CodexCredentialSelector {
                         })
                         .map(|candidate| candidate.account.clone())
                         .collect::<Vec<_>>();
-                    let (cooldowns, models) = control
+                    let cooldowns = control
                         .run(async { Ok(self.scheduling_cooldowns(&eligible, request).await) })
                         .await?;
-                    let retry = models
+                    let retry = cooldowns
+                        .rate_limited
                         .iter()
-                        .filter_map(|id| cooldowns.get(id))
+                        .filter_map(|id| cooldowns.limits.get(id))
                         .filter_map(|until| until.duration_since(SystemTime::now()).ok())
                         .min();
-                    let mut statuses = candidates
-                        .iter()
-                        .filter(|candidate| {
-                            !state
-                                .context
-                                .excluded_accounts
-                                .contains(candidate.account.id())
-                        })
-                        .map(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(
-                                    context.now,
-                                    candidate.signals.rate_limited_until,
-                                )
-                                .status
-                        });
-                    let quota_exhausted = request.eligibility == ResponsesEligibility::WebSocket
-                        && !request.attempt.is_quality_check()
-                        && statuses.next() == Some(AccountStatus::QuotaExhausted)
-                        && statuses.all(|status| status == AccountStatus::QuotaExhausted);
+                    let quota_exhausted = !request.attempt.is_quality_check()
+                        && cooldowns.pool_exhausted(
+                            &candidates,
+                            &state.context.excluded_accounts,
+                            context.now,
+                        );
                     return Err(if let Some(delay) = retry {
                         CredentialSelectionError::CapacityUnavailable {
                             retry_after: Some(delay),
@@ -1242,11 +1228,11 @@ impl CodexCredentialSelector {
             .await?;
         let planned_resets = self.planned_resets(request, &accounts, false).await;
         self.quota.prepare_scheduling(&accounts).await;
-        let (cooldowns, _) = self.scheduling_cooldowns(&accounts, request).await;
+        let cooldowns = self.scheduling_cooldowns(&accounts, request).await;
         let quota_priority = request.attempt.account_selection_policy().strategy()
             == gateway_core::account::RotationStrategy::QuotaResetPriority;
         for account in accounts {
-            let cooldown = cooldowns.get(account.id()).copied();
+            let cooldown = cooldowns.limits.get(account.id()).copied();
             let health = self
                 .account_feedback
                 .scheduling_signals(&self.provider_kind, account.id());

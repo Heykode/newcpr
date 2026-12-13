@@ -375,6 +375,8 @@ impl CompleteAccountAuthorizationRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateAccountRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<gateway_admin::model::accounts::AccountConnection>,
     pub platform_icon: Option<String>,
     #[serde(
         default,
@@ -473,6 +475,7 @@ impl UpdateAccountRequest {
     pub(super) fn into_command(self) -> Result<UpdateAccount, WireValidationError> {
         self.validate()?;
         Ok(UpdateAccount {
+            connection: self.connection,
             platform_icon: self.platform_icon,
             credential_proxy_id: self.credential_proxy_id,
             purchase_cost: self.purchase_cost,

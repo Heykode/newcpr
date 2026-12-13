@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
 import process from 'node:process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { toc } from '@lobehub/icons-vue/es/toc'
 import { createServer } from 'vite'
 import { accounts as fixtures } from '../fixtures/relogin-count-data.mjs'
 
@@ -15,6 +16,7 @@ async function main() {
     ? null
     : await createServer({
         root: fileURLToPath(new URL('../..', import.meta.url)),
+        optimizeDeps: { include: toc.map(({ id }) => `@lobehub/icons-vue/es/${id}/components/Mono`) },
         server: { host: '127.0.0.1', port: 0 },
         plugins: [{ name: 'isolated-model-access', configResolved(config) { config.server.proxy = {} } }],
       })
@@ -23,7 +25,7 @@ async function main() {
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-model-access-qa'
   await mkdir(output, { recursive: true })
   const reducedMotion = process.env.QA_REDUCED_MOTION || 'reduce'
-  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, reducedMotion })
+  const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 1000 }, reducedMotion, hasTouch: true })
   const accounts = fixtures.map(account => ({
     ...structuredClone(account),
     turnStateInjectionEnabled: false,
@@ -61,7 +63,7 @@ async function main() {
     else if (path === '/api/admin/accounts/models' || path === '/api/admin/accounts/models/refresh') {
       catalogRequests += 1
       status = catalogFails ? 503 : 200
-      data = { models: (catalogMissing ? ['model-b'] : ['model-a', 'model-b', `long-model-${'x'.repeat(100)}`]).map(id => ({ id, label: id })), observedAt, observedAtDisplay }
+      data = { models: (catalogMissing ? ['model-b'] : ['model-a', 'model-b', `long-model-${'x'.repeat(100)}`]).map(id => ({ id, label: id, daybreak: id.startsWith('long-model-') ? ['blue', 'red'] : [] })), observedAt, observedAtDisplay }
     }
     else if (path === '/api/admin/accounts/update' || path === '/api/admin/accounts/batch-update') {
       const body = request.postDataJSON()
@@ -108,7 +110,7 @@ async function main() {
       const trigger = document.querySelector('button[aria-label="模型目录说明"]')
       return trigger === document.activeElement && trigger?.getAttribute('aria-expanded') === 'true'
     })
-    await page.getByRole('tooltip').filter({ hasText: '目录仅提供模型 ID' }).waitFor()
+    await page.getByRole('tooltip').filter({ hasText: '目录展示模型 ID 和上游声明的档位' }).waitFor()
     return help
   }
   async function layouts(label) {
@@ -117,7 +119,7 @@ async function main() {
       assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1))
       if (label === 'catalog-help') {
         await openCatalogHelp()
-        const tooltip = page.getByRole('tooltip').filter({ hasText: '目录仅提供模型 ID' })
+        const tooltip = page.getByRole('tooltip').filter({ hasText: '目录展示模型 ID 和上游声明的档位' })
         await tooltip.waitFor()
         const bounds = await tooltip.boundingBox()
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1)
@@ -135,6 +137,16 @@ async function main() {
     await dialog.getByRole('radio', { name: '白名单', exact: true }).click()
     await dialog.getByRole('checkbox', { name: 'model-a', exact: true }).locator('..').click()
     await dialog.getByText(observedAtDisplay, { exact: true }).waitFor()
+    const longModel = dialog.getByRole('checkbox', { name: /long-model-.*Daybreak Blue.*Daybreak Red/ })
+    await longModel.locator('..').tap()
+    const hint = page.locator('[data-cp-placement]').filter({ hasText: /long-model-.*Daybreak Blue.*Daybreak Red/ })
+    await hint.waitFor()
+    assert.equal(await longModel.isChecked(), true)
+    await longModel.locator('..').tap()
+    assert.equal(await longModel.isChecked(), false)
+    await longModel.press('Escape')
+    await hint.waitFor({ state: 'hidden' })
+    assert.equal(await dialog.isVisible(), true)
     await layouts('catalog-help')
     const help = await openCatalogHelp()
     assert.equal(await help.getAttribute('aria-expanded'), 'true', 'help must be open when Escape is sent')

@@ -49,6 +49,8 @@ pub struct LogGuard {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LogError {
+    #[error(transparent)]
+    Config(#[from] crate::config::ConfigError),
     #[error("log IO failed")]
     Io(#[from] io::Error),
     #[error("logging filter is invalid")]
@@ -242,6 +244,7 @@ fn create_file_writer(
     health: Arc<LogHealth>,
     timezone: DeploymentTimeZone,
 ) -> Result<(FileLogSink, FileLogGuard), LogError> {
+    let (queue_capacity, queue_bytes) = config.file.queue_limits()?;
     let maximum_bytes = config
         .file
         .max_file_size_mb
@@ -254,6 +257,13 @@ fn create_file_writer(
         0,
         Arc::clone(&health),
         timezone,
+        config.file.async_compression,
     )?;
-    Ok(FileLogSink::spawn(writer, thread_name, health)?)
+    Ok(FileLogSink::spawn(
+        writer,
+        thread_name,
+        health,
+        queue_capacity,
+        queue_bytes,
+    )?)
 }

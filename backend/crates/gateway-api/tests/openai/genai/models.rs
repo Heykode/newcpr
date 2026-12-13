@@ -276,6 +276,7 @@ async fn native_catalog_preserves_metadata_and_aliases_for_every_client() {
         catalog: Some(Ok(["model-a", "model-b", "model-c", "alias-a"]
             .into_iter()
             .map(|id| PublicModelDescriptor::Native {
+                features: Default::default(),
                 model: PublicModelId::new(id).unwrap(),
                 payload: payload.clone(),
             })
@@ -411,6 +412,7 @@ async fn native_catalog_returns_unavailable_for_read_and_payload_errors() {
     use gateway_core::operation::RawJsonPayload;
     let entry = |protocol, body: &'static [u8]| {
         Ok(vec![PublicModelDescriptor::Native {
+            features: Default::default(),
             model: PublicModelId::new("model-a").unwrap(),
             payload: RawJsonPayload::new(protocol, bytes::Bytes::from_static(body)).unwrap(),
         }])
@@ -446,6 +448,7 @@ async fn native_catalog_filters_unexecutable_models() {
         catalog: Some(Ok(["model-a", "not-authorized", "unreachable/name"]
             .into_iter()
             .map(|id| PublicModelDescriptor::Native {
+                features: Default::default(),
                 model: PublicModelId::new(id).unwrap(),
                 payload: RawJsonPayload::new(GENAI_PROTOCOL, bytes::Bytes::from_static(b"{}"))
                     .unwrap(),

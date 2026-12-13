@@ -721,7 +721,7 @@ test('real SummaryCell shows every known percentage without local requests or co
     ])
     assert.match(textContent(root), /OAuth/)
     assert.match(textContent(root), /消费：—/)
-    assert.match(textContent(root), /— Tokens/)
+    assert.doesNotMatch(textContent(root), /Tokens/)
     assert.doesNotMatch(textContent(root), /预计总额|使用率|账号不可用/)
     assert.equal(descendants(root, node => node.props.title === '暂无统计数据，不代表账号不可用').length, 1)
   }

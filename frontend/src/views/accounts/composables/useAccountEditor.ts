@@ -1,5 +1,5 @@
 import type { Ref } from 'vue'
-import type { AccountModelAccess, getAccounts } from '@/api'
+import type { AccountConnection, AccountModelAccess, getAccounts } from '@/api'
 import type { AccountEgressDraft, AccountEgressReadState } from '@/utils/account-egress'
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 
@@ -25,6 +25,8 @@ export function useAccountEditor(options: {
   const editingAccountId = shallowRef<string | null>(null)
   const platformIcon = shallowRef<string>()
   let initialPlatformIcon: string | undefined
+  const selectedTransport = shallowRef<AccountConnection['transport'] | ''>('')
+  let initialConnection: AccountConnection | undefined
   const customName = shallowRef('')
   const purchaseAmount = shallowRef('')
   const purchaseCycleStart = shallowRef('')
@@ -89,7 +91,13 @@ export function useAccountEditor(options: {
     purchaseCycleStart.value = account.purchaseCost?.cycleAnchor ?? ''
     initialPurchase = JSON.stringify([purchaseAmount.value, purchaseCycleStart.value])
     editingAccountId.value = account.id
-    editingAccount.value = { ...account }
+    initialConnection = account.provider === 'openai' && ['oauth', 'siwc'].includes(account.authenticationKind)
+      && account.connection && ['http', 'prefer_websocket'].includes(account.connection.transport)
+      && Number.isSafeInteger(account.connection.credentialRevision)
+      ? { ...account.connection }
+      : undefined
+    selectedTransport.value = initialConnection?.transport ?? ''
+    editingAccount.value = { ...account, connection: initialConnection }
     credentialProxyId.value = account.credentialProxyId ?? null
     platformIcon.value = account.platformIcon ?? undefined
     initialPlatformIcon = platformIcon.value
@@ -138,6 +146,8 @@ export function useAccountEditor(options: {
         weight: scheduling.values.weight,
         groupIds: [...new Set(selectedGroupIds.value)],
       }
+      if (initialConnection && selectedTransport.value && initialConnection.transport !== selectedTransport.value)
+        payload.connection = { ...initialConnection, transport: selectedTransport.value }
       if (platformIcon.value !== initialPlatformIcon)
         payload.platformIcon = platformIcon.value ?? ''
       const name = normalizeAccountName(customName.value)
@@ -159,6 +169,8 @@ export function useAccountEditor(options: {
       return
     editingAccountId.value = null
     editingAccount.value = null
+    initialConnection = undefined
+    selectedTransport.value = ''
     purchaseAmount.value = ''
     purchaseCycleStart.value = ''
     initialPurchase = ''
@@ -184,6 +196,7 @@ export function useAccountEditor(options: {
     customName,
     showEditModal,
     editingAccount,
+    selectedTransport,
     schedulingEnabled,
     requestProxySource,
     concurrencyLimit,

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
+use gateway_core::account::duty::{ShiftUsage, WeeklyQuotaProgress};
 use gateway_core::account::{
     AccountQuotaResetWindow, AccountQuotaSignals, CredentialRevision, ProviderAccountId,
     QuotaEvidence, QuotaObservation, QuotaResetPeriod, QuotaState,
@@ -137,14 +138,24 @@ impl<'de> Deserialize<'de> for BucketTimestamp {
 pub(super) const WEEKLY_READINGS_FIELD: &str = "_cpr_weekly_readings";
 
 /// 排班只记最后一次有效的通用周读数，不把旧窗口拼回访问、排序或展示快照。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct WeeklyReading {
-    percent: u8,
+    percent: f64,
+    #[serde(default)]
+    window_key: Option<String>,
+    #[serde(default)]
+    start: Option<DateTime<Utc>>,
     expires_at: Option<DateTime<Utc>>,
 }
 
 impl WeeklyReading {
-    fn new(used: f64, reset: Option<DateTime<Utc>>, at: SystemTime) -> Option<Self> {
+    fn new(
+        used: f64,
+        reset: Option<DateTime<Utc>>,
+        at: SystemTime,
+        seconds: u64,
+        role: CodexQuotaWindowRole,
+    ) -> Option<Self> {
         if !used.is_finite() || used < 0.0 {
             return None;
         }
@@ -153,10 +164,30 @@ impl WeeklyReading {
             Some(_) => None,
             None => Some(at.checked_add(QUOTA_SCHEDULING_TTL)?.into()),
         };
+        // 排班私有键始终携带槽位。展示和额度设置仍用原始窗口键。
+        let slot = match role {
+            CodexQuotaWindowRole::Primary => "primary_window",
+            CodexQuotaWindowRole::Secondary => "secondary_window",
+            CodexQuotaWindowRole::Monthly => return None,
+        };
         Some(Self {
-            percent: used.min(100.0).floor() as u8,
+            percent: used.min(100.0),
+            window_key: Some(format!("codex:{seconds}s:{slot}")),
+            start: reset
+                .and_then(|end| end.checked_sub_signed(chrono::Duration::seconds(seconds as i64))),
             expires_at,
         })
+    }
+
+    fn key(&self) -> &str {
+        self.window_key.as_deref().unwrap_or("codex:604800s")
+    }
+
+    fn identity(&self) -> (&str, Option<&str>) {
+        match self.key().rsplit_once(':') {
+            Some((period, slot @ ("primary_window" | "secondary_window"))) => (period, Some(slot)),
+            _ => (self.key(), None),
+        }
     }
 }
 
@@ -165,25 +196,118 @@ pub(super) fn observe_passive_weekly(
     quota: &mut Map<String, Value>,
     details: &RateLimitDetails,
     at: SystemTime,
-) {
-    let readings: Vec<_> = [details.primary, details.secondary]
-        .into_iter()
-        .flatten()
-        .filter(|w| {
-            quota_window_kind(w.window_minutes.and_then(|m| m.checked_mul(60)))
-                == CodexQuotaWindowKind::Weekly
-        })
-        .filter_map(|w| {
-            let reset = match w.reset_at {
-                Some(seconds) => Some(DateTime::from_timestamp(seconds, 0)?),
-                None => None,
-            };
-            WeeklyReading::new(w.used_percent, reset, at)
-        })
-        .collect();
+    timezone: gateway_core::time::DeploymentTimeZone,
+) -> Result<(), CodexCredentialQuotaError> {
+    let mut readings: Vec<_> = [
+        (CodexQuotaWindowRole::Primary, details.primary),
+        (CodexQuotaWindowRole::Secondary, details.secondary),
+    ]
+    .into_iter()
+    .filter_map(|(slot, w)| Some((slot, w?)))
+    .filter(|(_, w)| {
+        quota_window_kind(w.window_minutes.and_then(|m| m.checked_mul(60)))
+            == CodexQuotaWindowKind::Weekly
+    })
+    .filter_map(|(slot, w)| {
+        let reset = match w.reset_at {
+            Some(seconds) => Some(DateTime::from_timestamp(seconds, 0)?),
+            None => None,
+        };
+        WeeklyReading::new(
+            w.used_percent,
+            reset,
+            at,
+            w.window_minutes?.checked_mul(60)?,
+            slot,
+        )
+    })
+    .collect();
     if !readings.is_empty() {
+        let previous = read_progress(quota)?;
+        let last = stored_readings(quota)?.unwrap_or_default();
+        let progress = update_progress(&mut readings, &last, &previous, at, timezone);
+        quota.insert(
+            super::WEEKLY_PROGRESS_FIELD.into(),
+            serde_json::json!(progress),
+        );
         quota.insert(WEEKLY_READINGS_FIELD.into(), serde_json::json!(readings));
     }
+    Ok(())
+}
+
+fn stored_readings(
+    object: &Map<String, Value>,
+) -> Result<Option<Vec<WeeklyReading>>, CodexCredentialQuotaError> {
+    object
+        .get(WEEKLY_READINGS_FIELD)
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)
+}
+
+fn read_progress(
+    object: &Map<String, Value>,
+) -> Result<BTreeMap<String, WeeklyQuotaProgress>, CodexCredentialQuotaError> {
+    object
+        .get(super::WEEKLY_PROGRESS_FIELD)
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)
+        .map(Option::unwrap_or_default)
+}
+
+fn update_progress(
+    readings: &mut Vec<WeeklyReading>,
+    last: &[WeeklyReading],
+    previous: &BTreeMap<String, WeeklyQuotaProgress>,
+    observed_at: SystemTime,
+    timezone: gateway_core::time::DeploymentTimeZone,
+) -> BTreeMap<String, WeeklyQuotaProgress> {
+    let at = DateTime::<Utc>::from(observed_at);
+    let mut progress = BTreeMap::new();
+    let mut unmatched = last.iter().collect::<Vec<_>>();
+    for reading in readings.iter() {
+        // 只有时长在前后各自唯一时才能换槽承接，同长双窗不能共用基线。
+        let (period, _) = reading.identity();
+        let index = unmatched
+            .iter()
+            .position(|old| old.key() == reading.key())
+            .or_else(|| {
+                let unique = |windows: &[WeeklyReading]| {
+                    windows.iter().filter(|w| w.identity().0 == period).count() == 1
+                };
+                unmatched.iter().position(|old| {
+                    let (duration, slot) = old.identity();
+                    duration == period && (slot.is_none() || (unique(last) && unique(readings)))
+                })
+            });
+        let baseline = index
+            .and_then(|i| previous.get(unmatched.remove(i).key()))
+            .copied();
+        progress.insert(
+            reading.key().to_owned(),
+            WeeklyQuotaProgress::observe(baseline, at, reading.percent, reading.start, timezone),
+        );
+    }
+    if let [current] = readings.as_slice() {
+        let (_, slot) = current.identity();
+        // 当前窗可能刚换到缺报窗原来的槽位，不能据此删掉另一时长的基线。
+        let matched = unmatched.len() < last.len();
+        if let Some(old) = unmatched.into_iter().find(|r| {
+            let (_, prior_slot) = r.identity();
+            prior_slot.is_some() && (matched || prior_slot != slot)
+        }) && let Some(mut prior) = previous.get(old.key()).copied()
+        {
+            // 缺报不是一次新观测。保留原有效期和跨日基线，但昨天的高值不能盖过今天。
+            let captured = prior.usage().observed_at;
+            if timezone.local(captured).date_naive() != timezone.local(at).date_naive() {
+                prior = WeeklyQuotaProgress::baseline(captured, old.percent);
+            }
+            progress.insert(old.key().to_owned(), prior);
+            readings.push(old.clone());
+        }
+    }
+    progress
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -199,37 +323,57 @@ pub struct CodexAccountQuotaSnapshot {
     windows: Vec<CodexQuotaWindow>,
     weekly_readings: Vec<WeeklyReading>,
     unconfirmed_limits: BTreeMap<String, f64>,
+    weekly_progress: BTreeMap<String, WeeklyQuotaProgress>,
     pub(super) last_used_at: BTreeMap<String, BucketTimestamp>,
     pub(super) recovery: Option<QuotaRecovery>,
 }
 
 impl CodexAccountQuotaSnapshot {
-    pub(crate) fn weekly_used_percent(&self) -> Option<u8> {
+    pub(crate) fn shift_usage(&self) -> Option<ShiftUsage> {
         let now = SystemTime::now();
         self.weekly_readings
             .iter()
             .filter(|r| r.expires_at.is_none_or(|end| SystemTime::from(end) > now))
-            .map(|r| r.percent)
-            .max()
+            .filter_map(|r| self.weekly_progress.get(r.key()).copied())
+            .map(WeeklyQuotaProgress::usage)
+            .max_by_key(|usage| (usage.used_percent, usage.observed_at))
     }
 
     pub(super) fn write_weekly_readings(&self, document: &mut Map<String, Value>) {
         if !self.weekly_readings.is_empty() {
-            document
-                .entry(WEEKLY_READINGS_FIELD)
-                .or_insert_with(|| serde_json::json!(self.weekly_readings));
+            document.insert(
+                WEEKLY_READINGS_FIELD.into(),
+                serde_json::json!(self.weekly_readings),
+            );
+            document.insert(
+                super::WEEKLY_PROGRESS_FIELD.into(),
+                serde_json::json!(self.weekly_progress),
+            );
         }
     }
 
-    pub(super) fn retain_weekly_readings(
+    pub(super) fn record_weekly_usage(
         &mut self,
         previous: Option<&Self>,
+        timezone: gateway_core::time::DeploymentTimeZone,
         document: &mut Map<String, Value>,
     ) {
-        if self.weekly_readings.is_empty()
-            && let Some(previous) = previous
-        {
-            self.weekly_readings.clone_from(&previous.weekly_readings);
+        if let Some(last) = previous {
+            self.weekly_progress.clone_from(&last.weekly_progress);
+        }
+        // 局部刷新没有新周读数，既不丢失进度，也不延长旧读数的有效期。
+        if self.weekly_readings.is_empty() {
+            if let Some(last) = previous {
+                self.weekly_readings.clone_from(&last.weekly_readings);
+            }
+        } else {
+            self.weekly_progress = update_progress(
+                &mut self.weekly_readings,
+                previous.map_or(&[], |last| last.weekly_readings.as_slice()),
+                &self.weekly_progress,
+                self.observed_at,
+                timezone,
+            );
         }
         self.write_weekly_readings(document);
     }
@@ -434,6 +578,19 @@ pub(crate) fn quota_snapshot_from_observation(
         &Value::Object(quota.expose_to_provider().clone()),
     )
     .ok()?;
+    // 存量观测没有每日进度，仅用作下一次增量的起点
+    if snapshot.weekly_progress.is_empty() {
+        snapshot.weekly_progress = snapshot
+            .weekly_readings
+            .iter()
+            .map(|r| {
+                (
+                    r.key().to_owned(),
+                    WeeklyQuotaProgress::baseline(observed_at.into(), r.percent),
+                )
+            })
+            .collect();
+    }
     // 归一化列是持久化权威事实；raw JSON 只负责 Provider 展示结构。
     snapshot.quota = observation.state;
     Some(snapshot)
@@ -463,7 +620,7 @@ pub(crate) fn quota_projection_ttl(snapshot: &CodexAccountQuotaSnapshot) -> Opti
         })
         .filter(|ttl| !ttl.is_zero())
         .map(|ttl| ttl.min(QUOTA_SCHEDULING_TTL))
-        .or_else(|| snapshot.weekly_used_percent().map(|_| QUOTA_SCHEDULING_TTL))
+        .or_else(|| snapshot.shift_usage().map(|_| QUOTA_SCHEDULING_TTL))
 }
 
 fn quota_window_ttl(
@@ -485,7 +642,7 @@ pub(crate) fn scheduling_signals_from_snapshot(
     snapshot: &CodexAccountQuotaSnapshot,
 ) -> Option<AccountQuotaSignals> {
     let now = SystemTime::now();
-    let weekly_used = snapshot.weekly_used_percent();
+    let shift_usage = snapshot.shift_usage();
     let mut remaining_rank: Option<u64> = None;
     let mut reset_at: Option<SystemTime> = None;
     let mut reset_windows = Vec::new();
@@ -518,15 +675,81 @@ pub(crate) fn scheduling_signals_from_snapshot(
             }
         }
     }
-    if remaining_rank.is_some() || reset_at.is_some() || weekly_used.is_some() {
+    if remaining_rank.is_some() || reset_at.is_some() || shift_usage.is_some() {
         Some(
             AccountQuotaSignals::new(reset_at, remaining_rank)
-                .with_weekly_used_percent(weekly_used)
+                .with_shift_usage(shift_usage)
                 .with_reset_windows(reset_windows),
         )
     } else {
         None
     }
+}
+
+fn weekly_readings(
+    object: &Map<String, Value>,
+    windows: &[CodexQuotaWindow],
+    observed_at: SystemTime,
+    progress: &mut BTreeMap<String, WeeklyQuotaProgress>,
+) -> Result<Vec<WeeklyReading>, CodexCredentialQuotaError> {
+    let raw = || {
+        windows
+            .iter()
+            .filter(|w| w.is_account_wide() && w.kind() == CodexQuotaWindowKind::Weekly)
+            .filter_map(|w| {
+                WeeklyReading::new(
+                    w.used_percent()?,
+                    w.reset_at(),
+                    observed_at,
+                    w.window_seconds()?,
+                    w.role(),
+                )
+            })
+    };
+    let Some(mut stored) = stored_readings(object)? else {
+        return Ok(raw().collect());
+    };
+    if stored.iter().all(|r| r.identity().1.is_some()) {
+        return Ok(stored);
+    }
+
+    // 旧读数只保存整数，用同一快照中能核实的窗口恢复实际周期和小数。
+    // 局部刷新可能已经替换原窗口，不可借用别的读数或给无边界窗口续期。
+    let mut candidates = raw().collect::<Vec<_>>();
+    let dual = stored.len() == 2;
+    for (index, reading) in stored.iter_mut().enumerate() {
+        if reading.identity().1.is_some() {
+            continue;
+        }
+        let old_key = reading.key().to_owned();
+        // 旧版被动双窗按主、副次序写入。同一整数可能对应两个不同的小数。
+        let legacy_slot = (dual && reading.window_key.is_none()).then_some(if index == 0 {
+            "primary_window"
+        } else {
+            "secondary_window"
+        });
+        if let Some(i) = candidates.iter().position(|r| {
+            r.expires_at.is_some() == reading.expires_at.is_some()
+                && legacy_slot.is_none_or(|slot| r.identity().1 == Some(slot))
+                && if reading.window_key.is_none() {
+                    r.percent.floor() == reading.percent
+                } else {
+                    r.identity().0 == old_key && r.percent == reading.percent
+                }
+        }) {
+            let mut matched = candidates.remove(i);
+            matched.expires_at = reading.expires_at;
+            *reading = matched;
+        } else if let Some(slot) = legacy_slot {
+            reading.window_key = Some(format!("{old_key}:{slot}"));
+        }
+        if reading.key() != old_key
+            && let Some(prior) = progress.remove(&old_key)
+        {
+            progress.insert(reading.key().to_owned(), prior);
+        }
+    }
+    Ok(stored)
 }
 
 pub(crate) fn parse_account_quota_snapshot(
@@ -546,15 +769,8 @@ pub(crate) fn parse_account_quota_snapshot(
     let credits_usable = has_usable_credits(&object);
     let quota = authoritative_quota_state(&object, &windows, observed_at)?;
     // 旧文档尚无独立读数，首次合并前以原观测时间解释，不能借用后续具名桶的时钟。
-    let weekly_readings = match object.get(WEEKLY_READINGS_FIELD) {
-        Some(value) => serde_json::from_value(value.clone())
-            .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)?,
-        None => windows
-            .iter()
-            .filter(|w| w.is_account_wide() && w.kind() == CodexQuotaWindowKind::Weekly)
-            .filter_map(|w| WeeklyReading::new(w.used_percent()?, w.reset_at(), observed_at))
-            .collect(),
-    };
+    let mut weekly_progress = read_progress(&object)?;
+    let weekly_readings = weekly_readings(&object, &windows, observed_at, &mut weekly_progress)?;
     let recovery = object
         .get(RECOVERY_FIELD)
         .map(|value| serde_json::from_value(value.clone()))
@@ -586,6 +802,7 @@ pub(crate) fn parse_account_quota_snapshot(
         quota,
         windows,
         weekly_readings,
+        weekly_progress,
         unconfirmed_limits: object
             .get(super::LIMIT_EVIDENCE_FIELD)
             .map(|v| serde_json::from_value(v.clone()))

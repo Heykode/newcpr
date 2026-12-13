@@ -1253,6 +1253,7 @@ impl DefaultExecutionService {
             upstream_response,
         );
         if let EngineError::Provider(provider_error) = error {
+            failure.retry_after = provider_error.retry_after();
             if source == AccountProbeErrorSource::Provider {
                 failure.proxy_hint = provider_error
                     .diagnostic()
@@ -1452,6 +1453,16 @@ impl ExecutionService for DefaultExecutionService {
                     }
                     continue;
                 };
+                let project = |model, source: &crate::routing::ProviderModelDescriptor| {
+                    source.for_public_model(model, |feature, accounts| {
+                        client
+                            .snapshot
+                            .supports_native_feature(kind, &source.model, feature)
+                            && accounts
+                                .iter()
+                                .any(|id| scope.allows_model(id, source.model.as_str()))
+                    })
+                };
                 // 保留上游顺序；映射只选择完整的目标对象，不能跨账号/模型混拼字段。
                 let by_id = models
                     .iter()
@@ -1475,7 +1486,7 @@ impl ExecutionService for DefaultExecutionService {
                         continue;
                     }
                     if seen.insert(model.clone()) {
-                        result.push(source.content.for_public_model(model));
+                        result.push(project(model, source));
                     }
                 }
                 for model in client.snapshot.public_models_for_provider(kind) {
@@ -1494,7 +1505,7 @@ impl ExecutionService for DefaultExecutionService {
                     }
                     if let Some(source) = by_id.get(target.as_str()) {
                         seen.insert(model.clone());
-                        result.push(source.content.for_public_model(model));
+                        result.push(project(model, source));
                     }
                 }
             }

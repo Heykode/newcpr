@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::stream::BoxStream;
+use gateway_core::provider_ports::{ModelQuotaProbe, ProviderScopedCooldown};
 use gateway_core::routing::ProviderKind;
 
 use super::backup::BackupStorePorts;
@@ -404,6 +405,19 @@ pub trait AccountStore: Send + Sync {
 /// 可丢失账号运行态的管理读端口；跨存储编排由 Admin application service 拥有。
 #[async_trait]
 pub trait AccountRuntimeStore: Send + Sync {
+    async fn pending_model_probes(&self) -> AdminStoreResult<Vec<ProviderScopedCooldown>> {
+        Ok(Vec::new())
+    }
+
+    /// 恢复结果只更新对应代次的模型额度，保留其他冷却
+    async fn finish_model_probe(
+        &self,
+        _expected: &ProviderScopedCooldown,
+        _next: Option<ModelQuotaProbe>,
+    ) -> AdminStoreResult<bool> {
+        Ok(false)
+    }
+
     async fn account_protections(
         &self,
         _accounts: &[(String, Revision)],

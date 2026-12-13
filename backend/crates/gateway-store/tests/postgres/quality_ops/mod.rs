@@ -1014,6 +1014,7 @@ async fn quality_account_rename_keeps_recovery_ownership() {
     super::admin_account_store(&db.pool)
         .update_account(
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,

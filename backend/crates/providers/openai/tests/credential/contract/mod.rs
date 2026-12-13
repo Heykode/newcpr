@@ -3687,13 +3687,17 @@ async fn capacity_wait_never_classifies_non_capacity_blockers_as_busy() {
             1,
         ));
         let attempt = attempt(exclusions).with_request_tuning(capacity_tuning());
-        assert!(
-            matches!(
-                capacity_select(&selector, &attempt, None).await,
-                Err(CredentialSelectionError::NoEligibleCredential)
-            ),
-            "{blocked}"
-        );
+        let error = capacity_select(&selector, &attempt, None)
+            .await
+            .expect_err("a blocked account cannot be leased");
+        if blocked == "quota" {
+            assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
+        } else {
+            assert!(
+                matches!(error, CredentialSelectionError::NoEligibleCredential),
+                "{blocked}: {error:?}"
+            );
+        }
         assert!(
             leases.capacity.waits.lock().unwrap().is_empty(),
             "{blocked}"

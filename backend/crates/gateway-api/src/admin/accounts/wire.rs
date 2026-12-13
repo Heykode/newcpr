@@ -343,6 +343,10 @@ pub struct AccountSummaryView {
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<gateway_admin::model::accounts::AccountConnection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub platform_icon: Option<String>,
     pub capabilities: AccountCapabilitiesView,
@@ -953,6 +957,8 @@ fn default_connection_test_prompt() -> String {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountModelView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: String,
     pub label: String,
 }
@@ -1503,6 +1509,7 @@ impl AccountCapabilitiesView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelRateLimitView {
+    pub recovery_probe_required: bool,
     pub model: String,
     pub until: String,
     pub until_display: String,

@@ -122,9 +122,22 @@ impl MemoryAccountStore {
     }
 
     pub(crate) async fn seed_siwc(&self, id: &str) -> ProviderAccount {
+        self.seed_siwc_with_transport(
+            id,
+            provider_openai::credential::ResponsesTransport::PreferWebsocket,
+        )
+        .await
+    }
+
+    pub(crate) async fn seed_siwc_with_transport(
+        &self,
+        id: &str,
+        transport: provider_openai::credential::ResponsesTransport,
+    ) -> ProviderAccount {
         let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
             serde_json::from_value(serde_json::json!({
                 "installation_id": uuid::Uuid::new_v4().to_string(),
+                "transport": transport,
                 "client_id": "app_issued", "id_token": "test-identity",
                 "subject": format!("user-{id}"),
                 "access_token": format!("opaque-test-access-{id}"),
@@ -1228,7 +1241,7 @@ impl TestCapacityState {
 
 fn empty_capacity_signals() -> AccountRuntimeSignals {
     AccountRuntimeSignals {
-        weekly_used_percent: None,
+        shift_usage: None,
         in_flight: 0,
         recent_requests: 0,
         last_started_at: None,
@@ -1374,7 +1387,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                             .get(account)
                             .cloned()
                             .unwrap_or(AccountRuntimeSignals {
-                                weekly_used_percent: None,
+                                shift_usage: None,
                                 in_flight: 0,
                                 recent_requests: 0,
                                 last_started_at: None,
@@ -2383,7 +2396,7 @@ impl ProviderCooldownPort for MemoryCooldownPort {
             let mut scoped = self.scoped.lock().expect("scoped cooldown lock");
             let key = (cooldown.account_id().clone(), cooldown.scope().clone());
             let current = scoped.get(&key);
-            if cooldown.until() <= SystemTime::now()
+            if (cooldown.quota_probe().is_none() && cooldown.until() <= SystemTime::now())
                 || current.is_some_and(|current| {
                     current.credential_revision() > cooldown.credential_revision()
                 })
@@ -2393,6 +2406,7 @@ impl ProviderCooldownPort for MemoryCooldownPort {
             let changed = current.is_none_or(|current| {
                 current.credential_revision() < cooldown.credential_revision()
                     || current.until() < cooldown.until()
+                    || cooldown.quota_probe().is_some()
             });
             if changed {
                 scoped.insert(key, cooldown);

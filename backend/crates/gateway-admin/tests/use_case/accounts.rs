@@ -745,7 +745,15 @@ impl ProviderAdmin for FakeProviderAdmin {
         _: bool,
     ) -> Result<ProviderModels, ProviderAdminError> {
         Ok(ProviderModels {
-            models: Vec::new(),
+            models: ["other-model", "snapshot-model"]
+                .map(
+                    |model| gateway_admin::model::provider_credentials::ProviderModel {
+                        id: gateway_core::routing::UpstreamModelId::new(model).unwrap(),
+                        name: model.to_owned(),
+                        daybreak: Vec::new(),
+                    },
+                )
+                .into(),
             observed_at: None,
         })
     }
@@ -983,6 +991,7 @@ impl FakeAccountStore {
             last_error_message: account.last_error_message.clone(),
         };
         AccountPageItem {
+            connection: None,
             model_cooldowns: Vec::new(),
             platform_icon: None,
             account,
@@ -1047,7 +1056,7 @@ impl AccountStore for FakeAccountStore {
     async fn load_account(
         &self,
         account_id: &str,
-        _: AccountRuntimeSnapshot,
+        runtime: AccountRuntimeSnapshot,
     ) -> AdminStoreResult<Option<AccountPageItem>> {
         self.record("store.load_account");
         // probe 后的账号状态覆盖只对同一 id 生效；其余按账号列表查询。
@@ -1066,7 +1075,25 @@ impl AccountStore for FakeAccountStore {
                     .cloned()
             });
         Ok(account.map(|account| {
+            let cooldowns = runtime
+                .model_cooldowns
+                .get(&account.id)
+                .into_iter()
+                .flatten()
+                .filter(|entry| {
+                    entry.credential_revision().get() == account.credential_revision.get()
+                        && (entry.quota_probe().is_some()
+                            || entry.until() > std::time::SystemTime::now())
+                })
+                .cloned()
+                .collect::<Vec<_>>();
             let mut item = Self::page_item(account);
+            item.model_cooldowns = cooldowns;
+            if !item.model_cooldowns.is_empty()
+                && item.projection.status == gateway_core::account::AccountStatus::Normal
+            {
+                item.projection.status = gateway_core::account::AccountStatus::RateLimited;
+            }
             if let Some(status) = *self.projection_override.lock().unwrap() {
                 item.projection.status = status;
             }
@@ -2356,6 +2383,7 @@ async fn accounts_update_should_commit_then_release_disabled_account_and_publish
         .update(
             &context("update-request"),
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
@@ -2401,6 +2429,7 @@ async fn accounts_update_should_not_notify_provider_when_store_commit_fails() {
         .update(
             &context("update-failure"),
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
@@ -2716,7 +2745,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     let events = events();
     let openai = FakeProviderAdmin::new("openai", events.clone());
     openai.set_quota(ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -3019,7 +3048,7 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
 async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -3136,7 +3165,7 @@ async fn retired_state_metadata_is_absent_from_account_list_and_detail_in_every_
 async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4140,7 +4169,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::hours(1);
     provider.set_quota(ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4303,7 +4332,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::days(7);
     let mut quota = ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,
@@ -4618,7 +4647,7 @@ pub(super) fn document() -> ProviderDocument {
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
         plan_type_display: None,

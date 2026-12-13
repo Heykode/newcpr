@@ -1,6 +1,7 @@
 //! OpenAI 账号模型目录的聚合、缓存与调度资格
 
 mod cookies;
+mod daybreak;
 mod refresh;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -24,6 +25,7 @@ use gateway_core::routing::{
     FrozenAccountScope, ModelPresentation, ProviderCatalogGeneration, ProviderKind,
     ProviderModelContent, ProviderModelDescriptor, UpstreamModelId,
 };
+use gateway_protocol::request::Daybreak;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 use tokio::sync::Notify;
@@ -89,26 +91,38 @@ impl CodexCatalogScope {
     }
 }
 
+type AccountDaybreakModels = BTreeMap<Daybreak, BTreeSet<String>>;
+
 /// Redis TTL cache 中一条可重建的账号模型目录
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexAccountCatalog {
     scope: ProviderCatalogScope,
     observed_at: DateTime<Utc>,
     models: Vec<String>,
+    daybreak: AccountDaybreakModels,
 }
 
 impl CodexAccountCatalog {
     #[must_use]
-    pub const fn new(
+    fn from_content(
         scope: ProviderCatalogScope,
         observed_at: DateTime<Utc>,
-        models: Vec<String>,
+        content: &CatalogContent,
     ) -> Self {
         Self {
             scope,
             observed_at,
-            models,
+            models: content.ids.clone(),
+            daybreak: content.daybreak.clone(),
         }
+    }
+
+    #[must_use]
+    pub fn daybreak(&self, model: &str) -> Vec<Daybreak> {
+        self.daybreak
+            .iter()
+            .filter_map(|(tier, ids)| ids.contains(model).then_some(*tier))
+            .collect()
     }
 
     #[must_use]
@@ -128,6 +142,7 @@ impl CodexAccountCatalog {
 }
 
 pub(super) struct CatalogContent {
+    daybreak: AccountDaybreakModels,
     models: Vec<CodexCatalogModel>,
     ids: Vec<String>,
     native_ids: Option<Vec<String>>,
@@ -150,16 +165,17 @@ impl CatalogContent {
                 digest.update(model.document().body());
             }
         }
+        let native = (document.first() == Some(&0))
+            .then(|| crate::transport::CodexModelCatalogSnapshot::restore(document).ok())
+            .flatten();
         Self {
+            daybreak: native
+                .as_ref()
+                .map(|s| s.daybreak.clone())
+                .unwrap_or_default(),
             digest: digest.finalize().into(),
             ids: model_ids(&models),
-            native_ids: if document.first() == Some(&0) {
-                crate::transport::CodexModelCatalogSnapshot::restore(document)
-                    .ok()
-                    .map(|snapshot| model_ids(&snapshot.into_parts().0))
-            } else {
-                None
-            },
+            native_ids: native.map(|snapshot| model_ids(snapshot.models())),
             models,
         }
     }
@@ -446,6 +462,11 @@ impl CodexCredentialCatalogService {
             } else {
                 continue;
             }
+            // 同一正文下，不同账号的授权范围、模型级上游路由仍可能不同。
+            if !content.daybreak.is_empty() {
+                candidates.extend(members.iter().filter(|id| scope.allows(id)).cloned());
+                continue;
+            }
             for id in &content.ids {
                 if let Some(account) = members
                     .iter()
@@ -513,11 +534,23 @@ impl CodexCredentialCatalogService {
                     account.id(),
                     position,
                 );
+                let daybreak = &entry.content.daybreak;
                 let slot = selected
                     .entry(model.request_model())
-                    .or_insert((order, model));
+                    .or_insert_with(|| (order, model, BTreeMap::new()));
                 if order < slot.0 {
-                    *slot = (order, model);
+                    (slot.0, slot.1) = (order, model);
+                }
+                for (tier, ids) in daybreak {
+                    if ids.contains(id)
+                        && model.document().protocol() == "codex"
+                        && super::native_daybreak_model(account, id)
+                    {
+                        slot.2
+                            .entry(gateway_core::operation::Feature::Daybreak(*tier))
+                            .or_insert_with(Vec::new)
+                            .push(account.id().clone());
+                    }
                 }
             }
         }
@@ -525,10 +558,11 @@ impl CodexCredentialCatalogService {
             return Err(CodexCredentialCatalogError::NoEligibleCredential);
         }
         let mut models: Vec<_> = selected.into_values().collect();
-        models.sort_unstable_by_key(|(order, _)| *order);
+        models.sort_unstable_by_key(|(order, ..)| *order);
         let descriptors = models
             .into_iter()
-            .map(|(_, model)| ProviderModelDescriptor {
+            .map(|(_, model, feature_sources)| ProviderModelDescriptor {
+                feature_sources,
                 model: model.request_model().clone(),
                 content: if model.document().protocol() == "codex" {
                     ProviderModelContent::Native(model.document().clone())
@@ -688,11 +722,8 @@ impl CodexCredentialCatalogService {
         }
         let content = Arc::new(CatalogContent::new(fetched.models, &fetched.document));
         // Redis 仅为管理端短期缓存，失败不能撤销已持久化的目录
-        let catalog = CodexAccountCatalog::new(
-            scope.cache_scope()?,
-            observed_at.into(),
-            content.ids.clone(),
-        );
+        let catalog =
+            CodexAccountCatalog::from_content(scope.cache_scope()?, observed_at.into(), &content);
         if let Err(error) = self.replace_account_catalog(&catalog).await {
             tracing::warn!(%error,"OpenAI account catalog cache write failed");
         }
@@ -739,10 +770,10 @@ impl CodexCredentialCatalogService {
             .await?
             && let Some(entry) = snapshot.entries.get(&scope)
         {
-            return Ok(Some(CodexAccountCatalog::new(
+            return Ok(Some(CodexAccountCatalog::from_content(
                 key,
                 entry.observed_at.into(),
-                entry.content.ids.clone(),
+                &entry.content,
             )));
         }
         self.read_cached_catalog(&key).await
@@ -865,6 +896,9 @@ fn encode_account_catalog(catalog: &CodexAccountCatalog) -> OpaqueProviderData {
                 .collect(),
         ),
     );
+    if !catalog.daybreak.is_empty() {
+        document.insert("daybreak".to_owned(), serde_json::json!(catalog.daybreak));
+    }
     OpaqueProviderData::new(document)
 }
 
@@ -895,6 +929,13 @@ fn decode_account_catalog(
         .and_then(|value| value.as_array().cloned())
         .filter(|models| !models.is_empty() && models.len() <= MAX_ACCOUNT_CATALOG_MODELS)
         .ok_or(CodexCredentialCatalogError::Cache)?;
+    // 旧缓存只记录模型 ID，缺少档位时不推断任何资格
+    let daybreak: AccountDaybreakModels = fields
+        .remove("daybreak")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| CodexCredentialCatalogError::Cache)?
+        .unwrap_or_default();
     if !fields.is_empty() {
         return Err(CodexCredentialCatalogError::Cache);
     }
@@ -911,7 +952,15 @@ fn decode_account_catalog(
         }
         models.push(model.as_str().to_owned());
     }
-    Ok(CodexAccountCatalog::new(scope.clone(), observed_at, models))
+    if daybreak.values().any(|ids| !ids.is_subset(&seen)) {
+        return Err(CodexCredentialCatalogError::Cache);
+    }
+    Ok(CodexAccountCatalog {
+        scope: scope.clone(),
+        observed_at,
+        models,
+        daybreak,
+    })
 }
 
 fn validate_response_etag(etag: &str) -> Result<(), CodexCredentialCatalogError> {

@@ -19,6 +19,7 @@ pub(super) struct SchedulingProjectionKey {
     pub client_key: ClientApiKeyId,
     pub scope: Arc<FrozenAccountScope>,
     pub model: String,
+    pub daybreak: Option<gateway_protocol::request::Daybreak>,
     pub policy: AccountSelectionPolicy,
     pub eligibility: super::ResponsesEligibility,
     pub guardian: bool,

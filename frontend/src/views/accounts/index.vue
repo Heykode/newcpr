@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountRow } from './constants'
 import { CalendarClock, ChevronDown, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
-import { useLocalStorage, useMediaQuery } from '@vueuse/core'
+import { useElementSize, useLocalStorage, useMediaQuery } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
 import { getRelogin } from '@/api/modules/relogin'
@@ -14,6 +14,7 @@ import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
+import { resolveColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { toast } from '@/components/base/BaseToast'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
@@ -351,6 +352,7 @@ const {
   proxyMode: editingProxyMode,
   proxyId: editingProxyId,
   credentialProxyId: editingCredentialProxyId,
+  selectedTransport,
   egressMode: editingEgressMode,
   egressReadState: editingEgressReadState,
   selectedGroupIds: editingGroupIds,
@@ -375,6 +377,19 @@ const visibleAccountColumns = computed(() => accountColumns.filter(column =>
   ['expander', 'selection', 'actions'].includes(column.key)
   || visibleColumnKeys.value.includes(column.key),
 ))
+const { width: tableWidth } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
+const tableColumns = computed(() => {
+  if (isMobile.value)
+    return accountColumns
+  const columns = visibleAccountColumns.value
+  if (!tableWidth.value)
+    return columns
+  const resolved = resolveColumns(columns)
+  const available = resolved.reduce((width, column) => column.sticky && column.key !== 'identity' ? width - column.basisWidth : width, tableWidth.value)
+  return resolved.map(column => column.key === 'identity' && available < column.basisWidth
+    ? { ...column, width: Math.max(108, available) }
+    : column)
+})
 const { cache: forecastCache } = useAccountListForecast(accounts)
 
 async function replaceAccount(account: AccountRow, options?: Parameters<typeof replaceAccountQuery>[1]) {
@@ -520,14 +535,14 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       </template>
 
       <template #body>
-        <div class="flex min-h-0 flex-col xl:h-full">
+        <div ref="tableArea" class="flex min-h-0 flex-col max-[22.5rem]:-mx-4 xl:h-full">
           <component
             :is="isMobile ? AccountMobileList : BaseTable"
             ref="accountTable"
             :class="[isMobile ? undefined : 'account-table h-100! min-h-100 flex-none [--cp-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1', { 'select-none': isDragging }]"
             v-bind="isMobile ? { hasTotp: hasReloginTotp } : {}"
             column-layout="content"
-            :columns="isMobile ? accountColumns : visibleAccountColumns"
+            :columns="tableColumns"
             :rows="accounts"
             :loading="loading"
             :selected-row-keys="selectedRowKeys"
@@ -794,6 +809,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:weight="editingWeight"
       v-model:model-access="editingModelAccess"
       v-model:proxy-mode="editingProxyMode"
+      v-model:selected-transport="selectedTransport"
       v-model:egress-mode="editingEgressMode"
       v-model:proxy-id="editingProxyId"
       v-model:credential-proxy-id="editingCredentialProxyId"
@@ -803,6 +819,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       :groups-loading="groupsLoading"
       :saving="savingAccountEdit"
       :egress-read-state="editingEgressReadState"
+      @catalog-refreshed="refreshAccountsSilently"
       @save="saveAccountEdit"
       @after-leave="clearAccountEdit"
     />
@@ -851,6 +868,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       :groups="groups"
       :groups-loading="groupsLoading"
       :saving="savingBatchEdit"
+      @catalog-refreshed="refreshAccountsSilently"
       @save="saveBatchEdit"
       @after-leave="clearBatchEdit"
     />

@@ -23,6 +23,7 @@ use gateway_core::provider_ports::{
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use gateway_core::runtime::AccountConcurrencyHandle;
+use gateway_protocol::request::Daybreak;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 use url::Url;
@@ -118,10 +119,13 @@ pub(crate) enum ResponsesEligibility {
     FullInput,
     CodexOnly,
     Stateful,
+    StatefulWebSocket,
+    WithoutStorage,
     WebSocket,
 }
 
 struct CredentialSelectionInput<'a> {
+    daybreak: Option<Daybreak>,
     upstream_model: Option<&'a str>,
     responses_model: bool,
     eligibility: ResponsesEligibility,
@@ -448,13 +452,7 @@ impl CodexCredentialSelector {
                 || (account.authentication_kind() == super::SIWC
                     && !request.guardian
                     && request.eligibility != ResponsesEligibility::CodexOnly))
-            && !(request.upstream_model.is_some_and(|model| {
-                let model = model.rsplit('/').next().unwrap_or(model);
-                model.eq_ignore_ascii_case("grok")
-                    || model
-                        .get(..5)
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
-            }))
+            && !request.upstream_model.is_some_and(super::requires_api_key)
             && (!request.image_request
                 || account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH
                 || !account
@@ -501,7 +499,7 @@ impl CodexCredentialSelector {
         &self,
         request: &SelectCodexCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
-        self.select_with_cyber_policy(request, None, None, ResponsesEligibility::FullInput)
+        self.select_with_cyber_policy(request, None, None, ResponsesEligibility::FullInput, None)
             .await
     }
 
@@ -511,8 +509,10 @@ impl CodexCredentialSelector {
         cyber_policy_session_key: Option<&ProviderSessionAffinityKey>,
         session_affinity_observation: Option<&CodexSessionAffinity>,
         eligibility: ResponsesEligibility,
+        daybreak: Option<Daybreak>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak,
             cache_preference_disabled: std::sync::atomic::AtomicBool::new(false),
             image_borrowing: std::sync::atomic::AtomicBool::new(false),
             upstream_model: Some(request.upstream_model),
@@ -540,6 +540,7 @@ impl CodexCredentialSelector {
         request: &SelectCodexProviderEndpointCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: None,
             cache_preference_disabled: std::sync::atomic::AtomicBool::new(false),
             image_borrowing: std::sync::atomic::AtomicBool::new(false),
             upstream_model: request.upstream_model,
@@ -823,7 +824,7 @@ impl CodexCredentialSelector {
         if !diagnostic {
             self.quota.prepare_scheduling(&accounts).await;
         }
-        let (rate_limits, model_rate_limited_accounts) = if diagnostic {
+        let cooldowns = if diagnostic {
             Default::default()
         } else {
             self.scheduling_cooldowns(&accounts, request).await
@@ -854,7 +855,7 @@ impl CodexCredentialSelector {
                     .get(account.id())
                     .cloned()
                     .unwrap_or(AccountRuntimeSignals {
-                        weekly_used_percent: None,
+                        shift_usage: None,
                         in_flight: 0,
                         recent_requests: 0,
                         last_started_at: None,
@@ -866,7 +867,7 @@ impl CodexCredentialSelector {
                         first_output_latency_ms: None,
                     })
                     .with_provider_quota(self.quota.scheduling_signals(&account))
-                    .with_rate_limit(rate_limits.get(account.id()).copied())
+                    .with_rate_limit(cooldowns.limits.get(account.id()).copied())
                     .with_runtime_health(health.0, health.1);
                 signals.recent_requests = self.account_feedback.recent_requests(
                     &self.provider_kind,
@@ -1124,9 +1125,7 @@ impl CodexCredentialSelector {
             let Some(selection) = selection else {
                 let cooldown_retry = candidates
                     .iter()
-                    .filter(|candidate| {
-                        model_rate_limited_accounts.contains(candidate.account.id())
-                    })
+                    .filter(|candidate| cooldowns.rate_limited.contains(candidate.account.id()))
                     .filter(|candidate| !context.excluded_accounts.contains(candidate.account.id()))
                     .filter(|candidate| {
                         context
@@ -1147,33 +1146,7 @@ impl CodexCredentialSelector {
                 shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
                 let quota_exhausted = !diagnostic
                     && !quality
-                    && candidates
-                        .iter()
-                        .filter(|candidate| !base_excluded.contains(candidate.account.id()))
-                        .map(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(
-                                    context.now,
-                                    candidate.signals.rate_limited_until,
-                                )
-                                .status
-                        })
-                        .next()
-                        == Some(AccountStatus::QuotaExhausted)
-                    && candidates
-                        .iter()
-                        .filter(|candidate| !base_excluded.contains(candidate.account.id()))
-                        .all(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(
-                                    context.now,
-                                    candidate.signals.rate_limited_until,
-                                )
-                                .status
-                                == AccountStatus::QuotaExhausted
-                        });
+                    && cooldowns.pool_exhausted(&candidates, &base_excluded, context.now);
                 return if capacity_unavailable || shortest_retry.is_some() {
                     Err(CredentialSelectionError::CapacityUnavailable {
                         retry_after: shortest_retry,
@@ -2501,6 +2474,35 @@ impl CodexCredentialLease {
             })
     }
 
+    pub(crate) fn lowest_reasoning_effort(&self, model: &UpstreamModelId) -> Option<&'static str> {
+        let entry = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.model(model));
+        // SIWC 的标准模型列表可能只有 ID。主动探测显式请求关闭推理，不能依赖模型默认档
+        let Some(entry) = entry.filter(|entry| {
+            entry.capabilities().reasoning()
+                != crate::transport::CodexCatalogCapabilityEvidence::Unknown
+        }) else {
+            return Some("none");
+        };
+        // 目录顺序不代表推理成本，明确不支持推理的模型不发送该参数
+        let levels = entry.capabilities().reasoning_efforts();
+        [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ]
+        .into_iter()
+        .find(|effort| levels.iter().any(|level| level == effort))
+    }
+
     pub(crate) fn should_replace_none_with_low(&self, model: &UpstreamModelId) -> bool {
         self.catalog
             .as_ref()
@@ -2762,7 +2764,7 @@ mod tests {
     fn quality_selection_bypasses_only_business_concurrency() {
         let last_started_at = SystemTime::now();
         let ordinary = AccountRuntimeSignals {
-            weekly_used_percent: None,
+            shift_usage: None,
             in_flight: 7,
             recent_requests: 0,
             last_started_at: Some(last_started_at),

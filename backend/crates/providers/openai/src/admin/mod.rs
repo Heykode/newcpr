@@ -261,6 +261,30 @@ impl ProviderAdmin for OpenAiAdminProvider {
             })
     }
 
+    fn cached_daybreak_tiers(
+        &self,
+        record: &AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        let (Ok(Some(snapshot)), Ok(account)) =
+            (self.catalog.cached(), account_from_record(record))
+        else {
+            return Vec::new();
+        };
+        let account = account
+            .with_responses_upstream(record.responses_upstream)
+            .with_excel_models(record.effective_excel_models.clone());
+        snapshot
+            .daybreak_models(&account)
+            .into_iter()
+            .flatten()
+            .filter_map(|(tier, ids)| {
+                ids.iter()
+                    .any(|id| admin_daybreak_model(&account, id))
+                    .then_some(*tier)
+            })
+            .collect()
+    }
+
     fn account_capabilities(
         &self,
         _account_id: &ProviderAccountId,
@@ -1053,7 +1077,15 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .map(|model| {
                 let id = UpstreamModelId::new(model.clone())
                     .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Internal))?;
-                Ok(ProviderModel { id, name: model })
+                Ok(ProviderModel {
+                    daybreak: if admin_daybreak_model(&account, &model) {
+                        catalog.daybreak(&model)
+                    } else {
+                        Vec::new()
+                    },
+                    id,
+                    name: model,
+                })
             })
             .collect::<Result<Vec<_>, ProviderAdminError>>()?;
         Ok(ProviderModels {
@@ -1344,6 +1376,10 @@ fn validate_account_record(
     Ok(())
 }
 
+fn admin_daybreak_model(account: &ProviderAccount, model: &str) -> bool {
+    crate::credential::native_daybreak_model(account, model) && account.model_access().allows(model)
+}
+
 fn account_from_record(account: &AccountRecord) -> Result<ProviderAccount, ProviderAdminError> {
     let account_id = ProviderAccountId::new(account.id.clone())
         .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
@@ -1428,7 +1464,7 @@ fn account_matches_record(account: &ProviderAccount, record: &AccountRecord) -> 
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         plan_type_display: None,
         plan_type: None,
@@ -1504,7 +1540,7 @@ fn project_quota_snapshot(snapshot: CodexAccountQuotaSnapshot) -> ProviderQuota 
     // 在窗口全部过期后继续维持限流。
     let limit_reached = quota_windows_limit_reached(&windows);
     ProviderQuota {
-        weekly_used_percent: snapshot.weekly_used_percent(),
+        shift_usage: snapshot.shift_usage(),
         paused_windows: Vec::new(),
         plan_type_display: None,
         plan_type: snapshot.plan_type().map(str::to_owned),

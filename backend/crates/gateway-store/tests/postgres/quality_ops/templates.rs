@@ -1207,6 +1207,7 @@ async fn ordinary_account_edits_preserve_template_recovery_only_for_unchanged_po
         accounts
             .update_account(
                 UpdateAccount {
+                    connection: None,
                     platform_icon: matches!(change, "owned_icon" | "unowned_icon")
                         .then(|| "Gemini".into()),
                     credential_proxy_id: None,

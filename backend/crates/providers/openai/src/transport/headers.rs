@@ -170,7 +170,11 @@ impl CodexBackendClient {
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<HeaderMap> {
-        let mut headers = self.response_headers(request, context)?;
+        let mut headers = if self.siwc {
+            self.model_request_headers(&self.profile.snapshot(), context)?
+        } else {
+            self.response_headers(request, context)?
+        };
         headers.remove("x-codex-turn-state");
         headers.insert(
             HeaderName::from_static("openai-beta"),

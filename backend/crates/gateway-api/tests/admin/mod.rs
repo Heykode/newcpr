@@ -1177,6 +1177,7 @@ impl AccountStore for UnusedStore {
         Ok(AccountPage {
             config_revision: Revision::new(1).expect("revision"),
             items: vec![AccountPageItem {
+                connection: account.connection,
                 model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
                 account: account.account,
@@ -1210,6 +1211,7 @@ impl AccountStore for UnusedStore {
             .ok_or_else(|| unavailable("account"))?;
         Ok(
             (account.account.id == account_id).then_some(AccountPageItem {
+                connection: account.connection,
                 model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
                 account: account.account,
@@ -1665,6 +1667,19 @@ impl UnusedProvider {
 
 #[async_trait]
 impl ProviderAdmin for UnusedProvider {
+    fn cached_daybreak_tiers(
+        &self,
+        account: &gateway_admin::model::accounts::AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        self.account
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|row| row.account.id == account.id)
+            .map(|row| row.daybreak.clone())
+            .unwrap_or_default()
+    }
+
     fn account_capabilities(
         &self,
         id: &ProviderAccountId,

@@ -1018,7 +1018,7 @@ pub struct ProviderQuotaReadRequest<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderQuota {
     /// 与 Provider 选号使用同一账号级周额度观测，不依据预计重置时间推断恢复
-    pub weekly_used_percent: Option<u8>,
+    pub shift_usage: Option<gateway_core::account::duty::ShiftUsage>,
     pub paused_windows: Vec<String>,
     /// 上游额度响应明确提供的套餐，可用于补全账号展示。
     pub plan_type: Option<String>,
@@ -1338,6 +1338,7 @@ fn is_week_window(seconds: u64) -> bool {
 /// Provider 实时模型目录的一项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderModel {
+    pub daybreak: Vec<gateway_core::operation::Daybreak>,
     pub id: UpstreamModelId,
     pub name: String,
 }
@@ -1398,6 +1399,9 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    pub connection: Option<super::accounts::AccountConnection>,
+    /// 只返回确认过的档位，逐模型资格由账号模型目录提供
+    pub daybreak: Vec<gateway_core::operation::Daybreak>,
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,

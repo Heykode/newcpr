@@ -544,16 +544,23 @@ fn planned_request_with_fast_policy(
         )
         .with_fast_mode_override(disable_fast.then_some(gateway_core::account::FastMode::Disabled)),
     );
+    let mut capabilities = ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
+        .with_upstream_feature_validation();
+    if let Operation::Generate(request) = &operation
+        && let Some(tier) = request.daybreak()
+    {
+        capabilities = capabilities
+            .with_generation_protocol(gateway_protocol::openai::OPENAI_PROTOCOL)
+            .with_feature(
+                gateway_core::operation::Feature::Daybreak(tier),
+                gateway_core::routing::SupportLevel::Native,
+            );
+    }
     let snapshot = RuntimeSnapshot::new(
         ConfigRevision::new(1).expect("revision"),
         account_policy(),
         vec![provider.clone()],
-        vec![ProviderModel::new(
-            provider,
-            upstream_model,
-            ModelCapabilities::new(BTreeSet::from([operation.kind()]), Some(32_000))
-                .with_upstream_feature_validation(),
-        )],
+        vec![ProviderModel::new(provider, upstream_model, capabilities)],
         Vec::new(),
     )
     .expect("snapshot");
@@ -9608,7 +9615,12 @@ async fn websocket_selection_distinguishes_http_only_accounts_from_exhausted_quo
         ] {
             let store = Arc::new(MemoryAccountStore::default());
             if siwc {
-                store.seed_siwc("acct_subagent_a").await;
+                store
+                    .seed_siwc_with_transport(
+                        "acct_subagent_a",
+                        provider_openai::credential::ResponsesTransport::Http,
+                    )
+                    .await;
             } else {
                 create_account(&store, "acct_subagent_a").await;
                 store.set_http_transport("acct_subagent_a");
@@ -9687,13 +9699,17 @@ async fn siwc_stateful_input_is_a_client_error_without_a_lease_or_an_outbound_re
         leases.clone(),
     );
     for wait in [false, true] {
-        for key in ["conversation", "previous_response_id", "prompt"] {
+        for (key, value) in [
+            ("conversation", json!("synthetic")),
+            ("prompt", json!({"id":"synthetic"})),
+            ("background", json!(true)),
+        ] {
             let payload = ProtocolPayload::json_object(
                 "openai",
                 Map::from_iter([
                     ("model".into(), json!("gpt-5.4")),
                     ("input".into(), json!("hello")),
-                    (key.into(), json!("synthetic")),
+                    (key.into(), value),
                 ]),
             )
             .unwrap();
@@ -9718,6 +9734,40 @@ async fn siwc_stateful_input_is_a_client_error_without_a_lease_or_an_outbound_re
         }
     }
     assert!(leases.requests.lock().unwrap().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn siwc_external_response_requires_client_replay_before_sending() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store.seed_siwc("acct_provider_contract").await;
+    let server = MockServer::start().await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let payload = ProtocolPayload::json_object(
+        "openai",
+        Map::from_iter([
+            ("model".into(), json!("gpt-5.4")),
+            ("input".into(), json!("continue")),
+            ("previous_response_id".into(), json!("resp_external")),
+        ]),
+    )
+    .unwrap();
+    let error = provider
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            ),
+            context("req_siwc_external", CancellationToken::new()),
+        )
+        .await
+        .err()
+        .expect("no connection owns the external response");
+    assert_eq!(
+        error.kind(),
+        ProviderErrorKind::ContinuationRecoveryRequired
+    );
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 

@@ -1340,13 +1340,13 @@ impl RuntimeSnapshot {
         &self,
         id: &ProviderAccountId,
         now: std::time::SystemTime,
-        weekly_used_percent: Option<u8>,
+        shift_usage: Option<crate::account::duty::ShiftUsage>,
     ) -> Option<crate::account::duty::ScheduleDuty> {
         self.account_directory.schedules.duty(
             id,
             self.account_directory.account(id)?,
             now,
-            weekly_used_percent,
+            shift_usage,
         )
     }
 
@@ -1771,6 +1771,19 @@ impl RuntimeSnapshot {
             self.contains_public_model_for_provider(public_model, provider)
                 && self.catalog_model_allowed_for_scope(provider, public_model, scope)
         })
+    }
+
+    pub(crate) fn supports_native_feature(
+        &self,
+        provider: &ProviderKind,
+        model: &UpstreamModelId,
+        feature: crate::operation::Feature,
+    ) -> bool {
+        self.provider_models
+            .get(provider)
+            .and_then(|models| models.get(model))
+            .and_then(|capabilities| capabilities.features.get(&feature))
+            == Some(&super::SupportLevel::Native)
     }
 
     fn model_group(&self, provider: &ProviderKind, model: &str) -> Option<&ModelCapabilities> {

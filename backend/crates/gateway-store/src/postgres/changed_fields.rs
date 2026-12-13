@@ -37,6 +37,7 @@ impl EditableRows {
             'request_proxy_source', a.request_proxy_source, 'model_access', a.model_access_json,
             'outbound_proxy', jsonb_build_array(a.outbound_proxy_id, sha256(convert_to(a.outbound_proxy_url, 'UTF8'))),
             'credential_proxy_id', a.credential_proxy_id,
+            'transport', coalesce(a.provider_credentials_json->>'transport','prefer_websocket'),
             'custom_name', a.custom_name, 'auto_use_quota_credits', a.auto_use_quota_credits,
             'quota_settings', a.quota_settings, 'egress_mode', e.mode,
             'purchase_cost', jsonb_build_array(trim_scale(p.monthly_cost_cny)::text, p.cycle_anchor),

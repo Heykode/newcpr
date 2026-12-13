@@ -34,10 +34,10 @@ const tokenDisplay = computed(() => {
   const window = representativeQuotaWindow(recentUsageEntry.value) ?? recentUsageEntry.value?.windows[0]
   if (window) {
     const tokens = quotaWindowTokens(window)
-    return tokens?.total === 0 ? null : tokens?.display ?? '—'
+    return tokens && tokens.total > 0 ? tokens.display : null
   }
   const usage = props.account.usage
-  return usage.totalTokens !== 0 && usage.windowKind === 'recent_week' ? usage.totalTokensDisplay : null
+  return (usage.totalTokens ?? 0) > 0 && usage.windowKind === 'recent_week' ? usage.totalTokensDisplay : null
 })
 const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length - 1, 0))
 const usdCost = computed(() => props.account.usage.costs.find(cost => cost.currency.toUpperCase() === 'USD'))
@@ -99,7 +99,7 @@ const accountTypeLabel = computed(() => {
     </template>
     <div v-else-if="account.usage.windowKind === 'recent_week' || account.authenticationKind === 'siwc'" class="flex flex-wrap items-baseline justify-between gap-2 text-cp-xs">
       <span class="text-cp-text-secondary">{{ account.authenticationKind === 'siwc' ? t('accounts.quota.cumulative') : account.usage.windowLabelDisplay }}</span>
-      <span class="font-mono tabular-nums">{{ account.usage.totalTokensDisplay }} Tokens</span>
+      <span v-if="(account.usage.totalTokens ?? 0) > 0" class="font-mono tabular-nums">{{ account.usage.totalTokensDisplay }} Tokens</span>
     </div>
     <AccountUsageWindow v-else variant="compact" />
     <div :class="comfortable ? 'flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1' : 'contents'" :data-account-inline-billing="comfortable || undefined">

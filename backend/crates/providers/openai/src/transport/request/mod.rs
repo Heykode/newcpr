@@ -95,7 +95,9 @@ pub(crate) fn strip_siwc_identity(body: &mut Map<String, Value>) {
         .chain(TURN_STATE_KEYS)
         .chain(CROSS_ACCOUNT_CLIENT_HEADERS)
     {
-        body.shift_remove(*key);
+        if *key != "previous_response_id" {
+            body.shift_remove(*key);
+        }
     }
 }
 
@@ -124,7 +126,10 @@ pub fn encode_generate_request(
     upstream_model: &str,
     location: &CodexRequestLocation,
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
-    encode_generate_request_with_location(request, upstream_model, Some(location))
+    let mut encoded =
+        encode_generate_request_with_location(request, upstream_model, Some(location))?;
+    crate::compat::normalize_responses_options(encoded.body_mut(), false);
+    Ok(encoded)
 }
 
 pub fn encode_generate_request_with_location(

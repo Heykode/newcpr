@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub(crate) struct AdminAccountPageRows {
     pub(crate) config_revision: AdminRevision,
-    pub(crate) accounts: Vec<(ProviderAccountSummary, Option<String>)>,
+    pub(crate) accounts: Vec<(ProviderAccountSummary, Option<String>, Option<String>)>,
     pub(crate) total: u64,
     pub(crate) summary: AccountSummary,
 }
@@ -166,6 +166,7 @@ pub(crate) async fn load_admin_account_page(
             (select case when auto_location then detected_location_json -> 'location' else request_location_json end from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id and enabled) as request_location_json,
                 a.credential_proxy_id, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.custom_name, a.platform_icon, a.email, a.upstream_user_id,
                 a.upstream_account_id, a.plan_type, a.authentication_kind,
+                a.provider_credentials_json ->> 'transport' as response_transport,
                 a.credential_revision, a.turn_state_binding_revision, a.relogin_count, a.last_relogin_at,
                 a.has_refresh_token, a.access_token_expires_at,
                 a.next_refresh_at, a.enabled, a.turn_state_injection_enabled, a.responses_upstream, a.excel_models, a.excel_models_follow_global, excel_cache_creation_as_input, excel_ignore_encrypted_content, request_proxy_source, excel_auto_disable_on_403, excel_403_action, excel_auto_disabled_at, excel_403_warning_at, excel_mode_disabled_at,
@@ -282,7 +283,8 @@ pub(crate) async fn load_admin_account_page(
         })
         .map(|row| {
             let icon = get(&row, "platform_icon")?;
-            Ok((account_summary_from_row(row)?, icon))
+            let transport = get(&row, "response_transport")?;
+            Ok((account_summary_from_row(row)?, icon, transport))
         })
         .collect::<StoreResult<Vec<_>>>()
         .map_err(|error| admin_store_error(ENTITY, error))?;

@@ -60,6 +60,7 @@ pub(super) fn account_models_data(
             .map(|model| {
                 let id = model.id.to_string();
                 AccountModelView {
+                    daybreak: model.daybreak,
                     label: id.clone(),
                     id,
                 }
@@ -79,6 +80,8 @@ pub(super) fn account_view(
     timezone: DeploymentTimeZone,
 ) -> AccountView {
     let AccountDirectoryItem {
+        connection,
+        daybreak,
         schedule_duty,
         model_cooldowns,
         platform_icon,
@@ -115,8 +118,10 @@ pub(super) fn account_view(
     quota.model_rate_limits = model_cooldowns
         .into_iter()
         .map(|cooldown| {
-            let until: DateTime<Utc> = cooldown.until().into();
+            let probe = cooldown.quota_probe();
+            let until: DateTime<Utc> = probe.map_or(cooldown.until(), |probe| probe.at).into();
             AccountModelRateLimitView {
+                recovery_probe_required: probe.is_some(),
                 model: cooldown.scope().value().to_owned(),
                 until: timezone.local(until).to_rfc3339(),
                 until_display: timezone
@@ -127,6 +132,8 @@ pub(super) fn account_view(
         })
         .collect();
     AccountView {
+        connection,
+        daybreak,
         schedule_duty,
         platform_icon,
         capabilities: AccountCapabilitiesView::for_account(capabilities, &account),

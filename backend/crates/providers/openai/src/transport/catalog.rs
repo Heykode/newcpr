@@ -1,11 +1,12 @@
 //! Codex 官方模型目录 wire 与安全快照。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bytes::Bytes;
 use gateway_core::operation::RawJsonPayload;
 use gateway_core::routing::{ModelServiceTier, UpstreamModelId};
+use gateway_protocol::request::Daybreak;
 use reqwest::header::{ETAG, HeaderMap};
 use serde::Deserialize;
 
@@ -234,6 +235,7 @@ impl CodexCatalogModel {
 /// 一次完整成功的 Codex 远端模型快照。
 #[derive(Clone, PartialEq, Eq)]
 pub struct CodexModelCatalogSnapshot {
+    pub(crate) daybreak: BTreeMap<Daybreak, BTreeSet<String>>,
     document: Bytes,
     models: Vec<CodexCatalogModel>,
     etag: Option<String>,
@@ -258,6 +260,7 @@ impl CodexModelCatalogSnapshot {
             Some((1, body)) => parse_siwc_catalog(body, None),
             // Local managed adapter without a native catalog; never native entitlement evidence.
             Some((3, [])) => Ok(Self {
+                daybreak: Default::default(),
                 models: Vec::new(),
                 document: Bytes::from_static(&[3]),
                 etag: None,
@@ -381,6 +384,7 @@ pub fn parse_codex_model_catalog(
     let etag = etag.map(validate_etag).transpose()?;
     let mut seen = BTreeSet::new();
     let mut models = Vec::with_capacity(wire.models.len());
+    let mut daybreak = BTreeMap::<Daybreak, BTreeSet<String>>::new();
     for model in wire.models {
         let wire =
             CodexModelWire::deserialize(&model).map_err(|_| CodexModelCatalogError::InvalidWire)?;
@@ -391,11 +395,21 @@ pub fn parse_codex_model_catalog(
             ),
         )
         .map_err(|_| CodexModelCatalogError::InvalidWire)?;
-        let standard_cyber = model
+        let cyber = model
             .get("available_access_programs")
             .and_then(|programs| programs.get("cyber"))
             .and_then(serde_json::Value::as_array)
-            .is_some_and(|programs| programs.iter().any(|program| program == "standard"));
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str);
+        // 资格只来自明确的档位声明，daybreak_availability 不能代替逐模型授权
+        let mut standard_cyber = false;
+        for program in cyber {
+            standard_cyber |= program == "standard";
+            if let Some(tier) = Daybreak::parse(program) {
+                daybreak.entry(tier).or_default().insert(wire.slug.clone());
+            }
+        }
         let model = normalize_model(wire, document, standard_cyber)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
@@ -403,6 +417,7 @@ pub fn parse_codex_model_catalog(
         models.push(model);
     }
     Ok(CodexModelCatalogSnapshot {
+        daybreak,
         document,
         models,
         etag,
@@ -678,6 +693,7 @@ pub(super) fn parse_siwc_catalog(
         models.push(normalize_model(model, payload, false)?);
     }
     Ok(CodexModelCatalogSnapshot {
+        daybreak: Default::default(),
         document: document.into(),
         models,
         etag: etag.map(validate_etag).transpose()?,

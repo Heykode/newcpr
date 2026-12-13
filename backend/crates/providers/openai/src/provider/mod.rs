@@ -109,7 +109,6 @@ mod live;
 mod observation;
 mod quality_probe;
 mod request_proxy;
-pub(crate) mod siwc;
 mod workers;
 pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
 
@@ -172,12 +171,14 @@ impl CodexProvider {
         cyber_policy_key: Option<&ProviderSessionAffinityKey>,
         affinity: Option<&CodexSessionAffinity>,
         eligibility: ResponsesEligibility,
+        daybreak: Option<gateway_protocol::request::Daybreak>,
     ) -> Result<CodexCredentialLease, ProviderError> {
         let selection = self.selector.select_with_cyber_policy(
             request,
             cyber_policy_key,
             affinity,
             eligibility,
+            daybreak,
         );
         // Only re-selection after an opening shares its deadline. In particular,
         // neither the initial account queue nor the response stream is shortened.
@@ -580,11 +581,15 @@ impl Provider for CodexProvider {
                 provider_error(ProviderErrorKind::Unavailable, UpstreamSendState::NotSent)
             })?;
         let mut accounts = snapshot.model_catalog_accounts();
+        let mut daybreak = snapshot.daybreak_tiers();
         Ok(snapshot
             .models()
             .iter()
             .map(|model| {
-                compile_model_capabilities(model).with_catalog_accounts(
+                let tiers = daybreak
+                    .remove(model.request_model().as_str())
+                    .unwrap_or_default();
+                compile_model_capabilities(model, tiers).with_catalog_accounts(
                     accounts
                         .remove(model.request_model().as_str())
                         .unwrap_or_default(),
@@ -699,6 +704,7 @@ impl Provider for CodexProvider {
                     None,
                     chat_affinity.as_ref(),
                     ResponsesEligibility::FullInput,
+                    generate.daybreak(),
                 )
                 .await?;
             selected_chat = Some((
@@ -940,19 +946,30 @@ impl Provider for CodexProvider {
             selected
         } else {
             let selection_started_at = Instant::now();
-            let eligibility = if transport_requirement(&upstream_request).requires_websocket()
-                || (context.continuation_attempt() == ContinuationAttempt::Native
-                    && native_scope == PreviousResponseScope::ConnectionLocal)
+            use crate::transport::protocol::responses::WebSocketRequirement;
+            let eligibility = if quota_overdraft_probe {
+                ResponsesEligibility::CodexOnly
+            } else if crate::transport::siwc::validate(generate.protocol_payload().body()).is_err()
+            {
+                if WebSocketRequirement::for_request(&upstream_request)
+                    == WebSocketRequirement::Required
+                    || (context.continuation_attempt() == ContinuationAttempt::Native
+                        && native_scope == PreviousResponseScope::ConnectionLocal)
+                {
+                    ResponsesEligibility::StatefulWebSocket
+                } else {
+                    ResponsesEligibility::Stateful
+                }
+            } else if context.continuation_attempt() == ContinuationAttempt::Native
+                && native_scope == PreviousResponseScope::ConnectionLocal
             {
                 ResponsesEligibility::WebSocket
-            } else if !upstream_request.generate() || quota_overdraft_probe {
-                ResponsesEligibility::CodexOnly
-            } else if continuation_requested
-                || !siwc::accepts_full_input(generate.protocol_payload().body())
-            {
-                ResponsesEligibility::Stateful
             } else {
-                ResponsesEligibility::FullInput
+                match WebSocketRequirement::for_request(&upstream_request) {
+                    WebSocketRequirement::Required => ResponsesEligibility::WebSocket,
+                    WebSocketRequirement::WithoutStorage => ResponsesEligibility::WithoutStorage,
+                    WebSocketRequirement::Optional => ResponsesEligibility::FullInput,
+                }
             };
             let lease = self
                 .select_generate_credential(
@@ -966,6 +983,7 @@ impl Provider for CodexProvider {
                     cyber_policy_session_key.as_ref(),
                     account_affinity,
                     eligibility,
+                    generate.daybreak(),
                 )
                 .await
                 .map_err(|error| {
@@ -1008,23 +1026,12 @@ impl Provider for CodexProvider {
             lease.authentication(),
             crate::credential::CodexRuntimeAuthentication::Siwc(_)
         );
-        if siwc
-            && (direct_model
-                || !upstream_request.generate()
-                || transport_requirement(&upstream_request).requires_websocket())
-        {
+        if siwc && direct_model {
             lease.release().await.map_err(map_selection_error)?;
-            return Err(ProviderError::invalid_request(
-                "Sign in with ChatGPT requires a complete Responses request.",
-            ));
+            return Err(ProviderError::invalid_request("Unsupported SIWC model."));
         }
         let lease = Arc::new(lease);
         let payload = generate.protocol_payload();
-        if siwc && !siwc::accepts_full_input(payload.body()) {
-            return Err(ProviderError::invalid_request(
-                "Sign in with ChatGPT requires full input history over HTTP.",
-            ));
-        }
         if !rewrite_chat_message
             && let Some(edit) = context.prompt_rewrite_edit(payload.protocol(), payload.body())
         {
@@ -1047,10 +1054,11 @@ impl Provider for CodexProvider {
 
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let oauth_identity = matches!(
-            lease.authentication(),
-            crate::credential::CodexRuntimeAuthentication::OAuth(_)
-        )
+        let oauth_identity = (siwc
+            || matches!(
+                lease.authentication(),
+                crate::credential::CodexRuntimeAuthentication::OAuth(_)
+            ))
         .then(|| crate::credential::oauth_identity_key(lease.account()));
         let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
         let state_owner_cross_account = native_owner
@@ -1116,6 +1124,9 @@ impl Provider for CodexProvider {
             })
         {
             return Err(continuation_replay_required_error("scope_unavailable"));
+        }
+        if siwc {
+            crate::transport::siwc::validate(upstream_request.body())?;
         }
         let trace = context.trace();
         let before = trace
@@ -1244,12 +1255,27 @@ impl Provider for CodexProvider {
             upstream_request.force_http_sse = true;
             upstream_request.use_websocket = false;
         }
+        let requested_transport = selected_transport(&upstream_request, guardian_role);
+        if context.account_eligibility()
+            == gateway_core::account::AccountEligibilityPolicy::FreezeRecovery
+            && let Some(effort) = lease.lowest_reasoning_effort(upstream_model)
+        {
+            upstream_request
+                .body_mut()
+                .insert("reasoning".to_owned(), serde_json::json!({"effort":effort}));
+        }
         if siwc {
-            siwc::prepare(upstream_request.body_mut())?;
-            upstream_request.force_http_sse = true;
-            upstream_request.use_websocket = false;
+            crate::transport::siwc::prepare(upstream_request.body_mut());
+        } else {
+            crate::compat::normalize_responses_options(upstream_request.body_mut(), false);
         }
         let requirement = transport_requirement(&upstream_request);
+        if siwc
+            && upstream_request.previous_response_id().is_some()
+            && requirement != TransportRequirement::ExactWebSocketContinuation
+        {
+            return Err(continuation_replay_required_error("scope_unavailable"));
+        }
         if lease.transport == crate::credential::ResponsesTransport::Http
             && requirement.requires_websocket()
         {
@@ -1258,7 +1284,6 @@ impl Provider for CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        let requested_transport = selected_transport(&upstream_request, guardian_role);
         let session_http_fallback = requirement.allows_pre_send_http_fallback()
             && transport_affinity_key
                 .as_ref()
@@ -1287,8 +1312,7 @@ impl Provider for CodexProvider {
             lease.capacity_snapshot(),
         ));
         let response_store = upstream_request.store();
-        let session_capture = (!siwc
-            && upstream_request.quality_probe.is_none()
+        let session_capture = (upstream_request.quality_probe.is_none()
             && (!continuation_requested || previous_session.is_some()))
         .then(|| OpenAiSessionCapture {
             reviewer_model,

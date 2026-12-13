@@ -504,7 +504,7 @@ impl CodexOAuthAdmin for CodexOAuthAdminService {
                 {
                     return Err(CodexOAuthAdminError::NotFound);
                 }
-                let (installation_id, client_id) = registration(&current)?;
+                let (installation_id, client_id, _) = registration(&current)?;
                 registered = client_id;
                 if mutation
                     .authentication_kind()
@@ -581,6 +581,7 @@ impl CodexOAuthAdminService {
         {
             return Err(CodexOAuthAdminError::Conflict);
         }
+        let mut transport = super::ResponsesTransport::oauth_default();
         let mut registered = None;
         let current = if let Some(target) = pending.reauthorization() {
             let current = self
@@ -588,8 +589,9 @@ impl CodexOAuthAdminService {
                 .load_current_credential(target)
                 .await
                 .map_err(map_store_error)?;
-            let (installation_id, client_id) = registration(&current)?;
+            let (installation_id, client_id, saved_transport) = registration(&current)?;
             registered = client_id;
+            transport = saved_transport;
             if installation_id != pending.installation_id()
                 || registered.is_some() != (pending.mutation.authentication_kind() == Some(SIWC))
             {
@@ -616,7 +618,7 @@ impl CodexOAuthAdminService {
         }
         if pending.mutation.authentication_kind() == Some(SIWC) {
             let client_id = siwc::callback_client_id(&url, registered.as_deref())?;
-            let grant = siwc::exchange(
+            let mut grant = siwc::exchange(
                 pending.installation_id(),
                 pending.nonce().expose_secret(),
                 pending.code_verifier().expose_secret(),
@@ -626,6 +628,7 @@ impl CodexOAuthAdminService {
             )
             .await?;
             let credential = if let Some(current) = current {
+                grant.data.transport = transport;
                 CompletedCodexOAuthCredential::Reauthorize(Box::new(
                     grant
                         .rotation(&current.account)
@@ -871,15 +874,17 @@ impl CodexOAuthAdminService {
 
 fn registration(
     current: &LoadedCredential,
-) -> Result<(String, Option<String>), CodexOAuthAdminError> {
+) -> Result<(String, Option<String>, super::ResponsesTransport), CodexOAuthAdminError> {
     let data = CodexCredentialCodec::decode_complete(&current.credential)
         .map_err(|_| CodexOAuthAdminError::Credential)?;
     if data.authentication_kind() != current.account.authentication_kind() {
         return Err(CodexOAuthAdminError::Credential);
     }
     match data {
-        CodexCredentialData::OAuth(data) => Ok((data.installation_id, None)),
-        CodexCredentialData::Siwc(data) => Ok((data.installation_id, Some(data.client_id))),
+        CodexCredentialData::OAuth(data) => Ok((data.installation_id, None, data.transport)),
+        CodexCredentialData::Siwc(data) => {
+            Ok((data.installation_id, Some(data.client_id), data.transport))
+        }
     }
 }
 

@@ -743,16 +743,14 @@ impl DefaultAccountsService {
         }
         let default_concurrency = self.default_concurrency_limit().await?;
         Ok(AccountDirectoryItem {
+            connection: stored.connection,
+            daybreak: provider.cached_daybreak_tiers(&stored.account),
             schedule_duty: self
                 .published
                 .as_ref()
                 .and_then(|p| p.acquire().ok())
                 .and_then(|snapshot| {
-                    snapshot.account_schedule_duty(
-                        account_id,
-                        now.into(),
-                        quota.weekly_used_percent,
-                    )
+                    snapshot.account_schedule_duty(account_id, now.into(), quota.shift_usage)
                 }),
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
@@ -971,15 +969,17 @@ impl AccountsService for DefaultAccountsService {
                     })
                     .unwrap_or_default();
                 AccountDirectoryItem {
+                    connection: item.connection,
+                    daybreak: self
+                        .providers
+                        .require(&item.account.provider_kind)
+                        .map(|p| p.cached_daybreak_tiers(&item.account))
+                        .unwrap_or_default(),
                     schedule_duty: published.as_ref().and_then(|snapshot| {
                         ProviderAccountId::new(item.account.id.clone())
                             .ok()
                             .and_then(|id| {
-                                snapshot.account_schedule_duty(
-                                    &id,
-                                    now.into(),
-                                    quota.weekly_used_percent,
-                                )
+                                snapshot.account_schedule_duty(&id, now.into(), quota.shift_usage)
                             })
                     }),
                     model_cooldowns: item.model_cooldowns,
@@ -1270,6 +1270,9 @@ impl AccountsService for DefaultAccountsService {
         }
         if command.egress_mode.is_some() && item.account.provider_kind.as_str() != "openai" {
             return Err(AdminError::invalid("IPv6 出口策略仅支持 OpenAI 账号"));
+        }
+        if command.connection.is_some() && item.connection.is_none() {
+            return Err(AdminError::invalid("该账号不支持编辑传输方式"));
         }
         let enabled = command.enabled;
         let result = self
@@ -1886,6 +1889,14 @@ impl AccountsService for DefaultAccountsService {
         let (stored, provider) = self.provider_for_account(&account_id).await?;
         let account = stored.account;
         let model = upstream_model.as_str().to_owned();
+        // 只允许手动测试解除开始前已存在的同模型限制，普通推理和整号探测均不参与
+        let pending = stored.model_cooldowns.into_iter().find(|item| {
+            account.enabled
+                && item.credential_revision().get() == account.credential_revision.get()
+                && item.scope().value() == model
+                && item.quota_probe().is_some()
+        });
+        let runtime = Arc::clone(&self.account_runtime);
         let operation = provider
             .connection_test_operation_with_options(&upstream_model, &input_text, endpoint, stream)
             .map_err(|error| map_provider_error(error, "provider connection test"))?;
@@ -1912,6 +1923,12 @@ impl AccountsService for DefaultAccountsService {
                     operation,
                 })
                 .await;
+            if result.is_ok()
+                && let Some(expected) = pending
+                && let Err(error) = runtime.finish_model_probe(&expected, None).await
+            {
+                tracing::warn!(error = %error, "手动测试后解除模型额度限制失败");
+            }
             match result {
                 Ok(result) => {
                     let text = if stream || result.text.is_empty() {
@@ -1970,7 +1987,7 @@ fn map_reset_credits_error_after_refresh(
 /// 账号目录中单个账号 quota 读取失败时使用的空额度投影。
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        weekly_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,

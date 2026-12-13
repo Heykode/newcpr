@@ -364,10 +364,10 @@ async fn disabled_account_refresh_discovers_models_with_the_pinned_account() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "application/json")
-                .set_body_raw(
-                    br#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4"}]}"#.to_vec(),
-                    "application/json",
-                ),
+                .set_body_json(serde_json::json!({"models":[
+                    {"slug":"gpt-5.4","display_name":"GPT-5.4","available_access_programs":{"cyber":["standard","daybreak_blue","daybreak_red"]}},
+                    {"slug":"gpt-5.5","display_name":"GPT-5.5","available_access_programs":{"cyber":["standard"]}}
+                ]})),
         )
         .expect(1)
         .mount(&server)
@@ -379,7 +379,15 @@ async fn disabled_account_refresh_discovers_models_with_the_pinned_account() {
         .await
         .expect("disabled account refresh still discovers models");
 
-    assert_eq!(catalog.models(), ["gpt-5.4"]);
+    use gateway_protocol::request::Daybreak;
+    assert_eq!(catalog.models(), ["gpt-5.4", "gpt-5.5"]);
+    assert_eq!(catalog.daybreak("gpt-5.4"), [Daybreak::Blue, Daybreak::Red]);
+    assert!(catalog.daybreak("gpt-5.5").is_empty());
+    let cached = service
+        .cached_or_refresh_account_catalog(&account)
+        .await
+        .unwrap();
+    assert_eq!(cached, catalog);
     server.verify().await;
 }
 

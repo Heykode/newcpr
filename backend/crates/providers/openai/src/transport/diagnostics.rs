@@ -294,6 +294,12 @@ impl CodexUpstreamFailure {
                 ))
     }
 
+    pub(crate) fn subscription_sharing_limited(&self) -> bool {
+        self.code
+            .as_deref()
+            .is_some_and(is_subscription_sharing_limit)
+    }
+
     pub(crate) fn persistable_code(&self) -> Option<&'static str> {
         self.code
             .as_deref()
@@ -304,6 +310,11 @@ impl CodexUpstreamFailure {
                     .and_then(persistable_upstream_code)
             })
     }
+}
+
+fn is_subscription_sharing_limit(code: &str) -> bool {
+    code.trim()
+        .eq_ignore_ascii_case("subscription_sharing_usage_limit_exceeded")
 }
 
 struct ParsedUpstreamError {
@@ -497,7 +508,7 @@ fn classify_upstream_failure(
         return CodexFailureCategory::FlexUnavailable;
     }
     // 应用共享限额也使用 usage_limit_reached，不代表整个套餐耗尽。
-    if code == "subscription_sharing_usage_limit_exceeded" {
+    if is_subscription_sharing_limit(&code) {
         return CodexFailureCategory::RateLimited;
     }
     if code == "turn_rate_limit_exceeded" {

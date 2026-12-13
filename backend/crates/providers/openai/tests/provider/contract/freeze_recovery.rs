@@ -55,6 +55,77 @@ fn cookie_provider(store: &Arc<MemoryAccountStore>, base_url: String) -> Arc<Cod
 }
 
 #[tokio::test]
+async fn automatic_recovery_uses_the_lowest_advertised_effort_only() {
+    for (levels, expected) in [
+        (Some(vec!["high", "minimal", "low"]), json!("minimal")),
+        (Some(vec!["medium", "low"]), json!("low")),
+        (Some(vec!["low", "none"]), json!("none")),
+        (Some(vec![]), Value::Null),
+        (None, json!("none")),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let id = "acct_provider_contract";
+        create_account(&store, id).await;
+        let levels = levels.map(|levels| {
+            levels
+                .into_iter()
+                .map(|effort| json!({"effort":effort}))
+                .collect::<Vec<_>>()
+        });
+        super::reasoning_effort::save_catalog(
+            &store,
+            id,
+            json!({"models":[
+                {"slug":"gpt-5.4","display_name":"target","supported_reasoning_levels":levels}
+            ]}),
+        )
+        .await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let (provider, _, catalog) = provider_services_with_profile(
+            &store,
+            Arc::default(),
+            server.uri(),
+            Arc::default(),
+            0,
+            wire_profile(),
+        );
+        catalog.restore().await.unwrap();
+        let account = store.account(id).unwrap().id().clone();
+        for target in [
+            AccountProbeTarget::FreezeRecovery(account.clone()),
+            AccountProbeTarget::ConnectionTest(account),
+        ] {
+            let mut stream = provider
+                .execute(
+                    planned_request("openai", http_generate_operation()),
+                    probe_context("req_model_quota_effort", target),
+                )
+                .await
+                .unwrap();
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            captured_request_body(&requests[0])["reasoning"]["effort"],
+            expected
+        );
+        assert_eq!(
+            captured_request_body(&requests[1])["reasoning"]["effort"],
+            Value::Null
+        );
+    }
+}
+
+#[tokio::test]
 async fn freeze_recovery_receives_upstream_outcome_without_rotating_response_cookies() {
     let completed_sse = format!(
         "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_scope_capture\",\"model\":\"gpt-5.4\"}}}}\n\n{CAPTURE_COMPLETED_SSE}"

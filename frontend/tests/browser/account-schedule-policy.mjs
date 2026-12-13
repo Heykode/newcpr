@@ -6,9 +6,9 @@ import { createInterface } from 'node:readline'
 import { pathToFileURL } from 'node:url'
 
 const cases = [
-  ['zh-Hans', 1440, '按周额度提前下班'],
-  ['zh-Hant', 390, '依週額度提前下班'],
-  ['en', 320, 'Weekly quota cutoff'],
+  ['zh-Hans', 1440, '按当天消耗的周额度提前下班'],
+  ['zh-Hant', 390, '依當天消耗的週額度提前下班'],
+  ['en', 320, 'Daily share of weekly quota'],
 ]
 
 async function checkPolicy(browser, base, locale, width, heading) {

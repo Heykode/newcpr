@@ -74,7 +74,7 @@ fn candidate(id: &str, in_flight: u32, remaining: Option<u64>) -> AccountCandida
         planned_weekly_reset: None,
         account: account(id),
         signals: AccountRuntimeSignals {
-            weekly_used_percent: None,
+            shift_usage: None,
             in_flight,
             recent_requests: 0,
             last_started_at: None,
@@ -162,7 +162,7 @@ fn passed_overdraft_only_overrides_quota_exhaustion_when_request_allows_it() {
         planned_weekly_reset: None,
         account: exhausted,
         signals: AccountRuntimeSignals {
-            weekly_used_percent: None,
+            shift_usage: None,
             in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
@@ -413,7 +413,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             None,
         ),
         signals: AccountRuntimeSignals {
-            weekly_used_percent: None,
+            shift_usage: None,
             in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
@@ -435,7 +435,7 @@ fn diagnostic_selection_bypasses_all_local_account_eligibility() {
             None,
         ),
         signals: AccountRuntimeSignals {
-            weekly_used_percent: None,
+            shift_usage: None,
             in_flight: 0,
             recent_requests: 0,
             last_started_at: None,
@@ -830,7 +830,7 @@ fn provider_quota_overlay_should_preserve_store_concurrency_facts() {
     let reset_at = SystemTime::now() + Duration::from_secs(60);
     let last_started_at = SystemTime::now();
     let signals = AccountRuntimeSignals {
-        weekly_used_percent: None,
+        shift_usage: None,
         in_flight: 2,
         recent_requests: 0,
         last_started_at: Some(last_started_at),

@@ -236,6 +236,7 @@ impl CatalogService {
             .into_iter()
             .map(|(id, (_, body))| {
                 Ok(ProviderModelDescriptor {
+                    feature_sources: BTreeMap::new(),
                     model: UpstreamModelId::new(id).map_err(|_| unsent(Kind::Protocol))?,
                     content: gateway_core::routing::ProviderModelContent::Native(
                         RawJsonPayload::new(gateway_protocol::genai::GENAI_PROTOCOL, body.into())
@@ -423,6 +424,7 @@ fn admin_models(
         .into_iter()
         .map(|(id, m)| {
             Ok(ProviderModel {
+                daybreak: Vec::new(),
                 name: if m.name().is_empty() {
                     id.clone()
                 } else {

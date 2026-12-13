@@ -3902,5 +3902,45 @@
     "file_sha256": "d57e096278f271b26fb23566c1cb0b170301bb7041dcb22f1c9c41e3abf47e6b",
     "line_sha256": "df037a1268a2fe553e47104c6feee56ef05f531030847103b46d3a4582695472",
     "reason": "Rechecked the unchanged synthetic proxy fixture and its ephemeral loopback listener. Earlier native-model assertions shifted the test; no real proxy credentials or external calls."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 109,
+    "file_sha256": "856d3bb325d359b401b54e89c73620e88400e2b55a063733190b5dea42abed12",
+    "line_sha256": "05d89b4df3a4f65f2e9099ae7ccd18b0f07bc27a3581c139da0ef893ab85b149",
+    "reason": "Verified the mapped documentation IPv4 negative case against the prior reviewed parser test. Only the unrelated shift usage field changed."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 110,
+    "file_sha256": "856d3bb325d359b401b54e89c73620e88400e2b55a063733190b5dea42abed12",
+    "line_sha256": "126f7e34cdcf2e64e4165af6d03bceb76dc979de37bd316e3032c0b0164d7fcb",
+    "reason": "Rechecked the unchanged link-local rejection fixture after the shift usage rename. It is parsed locally and not used for a connection."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 111,
+    "file_sha256": "856d3bb325d359b401b54e89c73620e88400e2b55a063733190b5dea42abed12",
+    "line_sha256": "abf54a266f9141c37476c644e9c9a11de98856acf1241ba8b563d7d7e6b5c838",
+    "reason": "Rechecked the multicast negative fixture in the byte-identical address validation test. The daily shift signal is in a separate test."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 112,
+    "file_sha256": "856d3bb325d359b401b54e89c73620e88400e2b55a063733190b5dea42abed12",
+    "line_sha256": "3205b3a46a19d6eb2fea5855b6f7792ada9cf87e5ceb7af955077f4a4b8a5e3d",
+    "reason": "Rechecked the unchanged deprecated site-local rejection fixture. This remains a parser-only test, unaffected by daily quota accounting."
+  },
+  {
+    "path": "backend/crates/gateway-core/tests/provider_ports/mod.rs",
+    "rule": "non-example-ip",
+    "line": 119,
+    "file_sha256": "856d3bb325d359b401b54e89c73620e88400e2b55a063733190b5dea42abed12",
+    "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
+    "reason": "Compared the documentation and unique-local positive cases to the prior approved source validation test. Both are unchanged parser inputs, not operational endpoints."
   }
 ]

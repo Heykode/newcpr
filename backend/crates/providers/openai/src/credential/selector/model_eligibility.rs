@@ -5,6 +5,41 @@ use gateway_core::account::ResponsesUpstream;
 use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
 use gateway_core::routing::UpstreamModelId;
 
+#[derive(Default)]
+pub(super) struct SchedulingCooldowns {
+    pub(super) limits: HashMap<ProviderAccountId, SystemTime>,
+    pub(super) rate_limited: BTreeSet<ProviderAccountId>,
+    pending: BTreeSet<ProviderAccountId>,
+}
+
+impl SchedulingCooldowns {
+    pub(super) fn pool_exhausted(
+        &self,
+        candidates: &[AccountCandidate],
+        excluded: &BTreeSet<ProviderAccountId>,
+        now: SystemTime,
+    ) -> bool {
+        let mut statuses = candidates
+            .iter()
+            .filter(|c| !excluded.contains(c.account.id()))
+            .map(|candidate| {
+                let status = candidate
+                    .account
+                    .status_projection(now, candidate.signals.rate_limited_until)
+                    .status;
+                if status == AccountStatus::RateLimited
+                    && self.pending.contains(candidate.account.id())
+                {
+                    AccountStatus::QuotaExhausted
+                } else {
+                    status
+                }
+            });
+        statuses.next() == Some(AccountStatus::QuotaExhausted)
+            && statuses.all(|status| status == AccountStatus::QuotaExhausted)
+    }
+}
+
 impl CodexCredentialSelector {
     /// Only a healthy, in-scope HTTP account can explain a WebSocket rejection.
     pub(super) async fn retain_transport_eligible(
@@ -28,7 +63,10 @@ impl CodexCredentialSelector {
                     .map(|owner| owner.account()),
                 _ => None,
             });
-        if request.eligibility == ResponsesEligibility::Stateful {
+        if matches!(
+            request.eligibility,
+            ResponsesEligibility::Stateful | ResponsesEligibility::StatefulWebSocket
+        ) {
             let mut rejected = false;
             accounts.retain(|account| {
                 let siwc = account.authentication_kind() == super::super::SIWC;
@@ -38,15 +76,25 @@ impl CodexCredentialSelector {
             if rejected && (accounts.is_empty() || pinned.is_some()) {
                 return Err(CredentialSelectionError::FullInputRequired);
             }
-            return Ok(false);
         }
-        if request.eligibility != ResponsesEligibility::WebSocket {
+        if !matches!(
+            request.eligibility,
+            ResponsesEligibility::StatefulWebSocket
+                | ResponsesEligibility::WebSocket
+                | ResponsesEligibility::WithoutStorage
+        ) {
             return Ok(false);
         }
         let mut rejected = false;
         let mut compatible = Vec::with_capacity(accounts.len());
         'candidate: for mut account in accounts.drain(..) {
             if pinned.is_some_and(|id| id != account.id()) {
+                continue;
+            }
+            if request.eligibility == ResponsesEligibility::WithoutStorage
+                && account.authentication_kind() != super::super::SIWC
+            {
+                compatible.push(account);
                 continue;
             }
             let transport = loop {
@@ -130,10 +178,7 @@ impl CodexCredentialSelector {
         &self,
         accounts: &[ProviderAccount],
         request: &CredentialSelectionInput<'_>,
-    ) -> (
-        HashMap<ProviderAccountId, SystemTime>,
-        std::collections::BTreeSet<ProviderAccountId>,
-    ) {
+    ) -> SchedulingCooldowns {
         let ids = accounts
             .iter()
             .map(|account| account.id().clone())
@@ -167,6 +212,7 @@ impl CodexCredentialSelector {
         );
         let now = SystemTime::now();
         let mut limits = HashMap::with_capacity(accounts.len());
+        let mut pending = BTreeSet::new();
         let mut protected_accounts = std::collections::BTreeSet::new();
         let mut model_rate_limited = std::collections::BTreeSet::new();
         for ((id, cooldown), protection) in ids.iter().zip(cooldowns).zip(protections) {
@@ -188,8 +234,24 @@ impl CodexCredentialSelector {
         }
         for (account, cooldown) in native.into_iter().zip(models) {
             if let Some(cooldown) = cooldown.ok().flatten().filter(|value| {
-                value.credential_revision() == account.revision() && value.until() > now
+                value.credential_revision() == account.revision()
+                    && (value.quota_probe().is_some() || value.until() > now)
             }) {
+                if let Some(probe) = cooldown.quota_probe() {
+                    // 到期只允许后台探测，不能作为普通请求的自动解禁时间。
+                    if !limits.contains_key(account.id()) {
+                        pending.insert(account.id().clone());
+                    }
+                    let until = probe
+                        .at
+                        .max(request.attempt.deadline().lease_deadline())
+                        .max(cooldown.until());
+                    limits
+                        .entry(account.id().clone())
+                        .and_modify(|v| *v = (*v).max(until))
+                        .or_insert(until);
+                    continue;
+                }
                 if cooldown.rate_limited_until() == Some(cooldown.until())
                     && !protected_accounts.contains(account.id())
                 {
@@ -201,7 +263,11 @@ impl CodexCredentialSelector {
                     .or_insert(cooldown.until());
             }
         }
-        (limits, model_rate_limited)
+        SchedulingCooldowns {
+            limits,
+            rate_limited: model_rate_limited,
+            pending,
+        }
     }
 
     fn native_model<'a>(
@@ -226,6 +292,19 @@ impl CodexCredentialSelector {
             .await
             .ok()
             .flatten();
+        if let Some(tier) = request.daybreak {
+            // 显式权限不能通过白名单、缺失缓存或其他账号继承。
+            accounts.retain(|account| {
+                request.upstream_model.is_some_and(|model| {
+                    account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                        && Self::request_upstream(account, request) == ResponsesUpstream::Codex
+                        && snapshot
+                            .as_ref()
+                            .is_some_and(|s| s.supports_daybreak(account, model, tier))
+                })
+            });
+            return snapshot;
+        }
         let Some(model) = request.upstream_model.filter(|_| {
             request.responses_model && !request.attempt.is_diagnostic_required_account()
         }) else {

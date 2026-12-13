@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod connection_tests {
     use super::super::protocol::responses::CodexResponsesRequest;
+    use super::super::siwc as wire;
     use super::*;
     use gateway_core::engine::connection::ConnectionBudget;
     use serde_json::{Value, json};
@@ -53,6 +54,157 @@ mod connection_tests {
             .mount(&server)
             .await;
         (server, client)
+    }
+
+    #[test]
+    fn siwc_preserves_ws_continuation_and_output_limit_without_codex_metadata() {
+        let mut body = json!({
+            "previous_response_id":"resp_id", "client_metadata":{"session":"private"},
+            "store":true, "max_output_tokens":16, "metadata":{"key":"value"},
+            "input":[{"role":"system","content":"Guide"},{"type":"function_call_output","call_id":"call","output":"ok"}],
+        });
+        let input = body["input"].clone();
+        wire::prepare(body.as_object_mut().unwrap());
+        assert_eq!(
+            body,
+            json!({"previous_response_id":"resp_id","store":false,"max_output_tokens":16,"input":input})
+        );
+        assert!(wire::validate(body.as_object().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn siwc_only_resumes_output_limit_with_an_id() {
+        for (kind, reason, id, expected) in [
+            (
+                "response.incomplete",
+                "max_output_tokens",
+                "resp_limit",
+                Some("resp_limit"),
+            ),
+            ("response.incomplete", "max_output_tokens", "", None),
+            (
+                "response.incomplete",
+                "content_filter",
+                "resp_filtered",
+                None,
+            ),
+            ("response.incomplete", "unknown", "resp_unknown", None),
+            ("response.failed", "max_output_tokens", "resp_failure", None),
+        ] {
+            let event =
+                json!({"type":kind,"response":{"id":id,"incomplete_details":{"reason":reason}}});
+            assert_eq!(wire::output_limit_id(&event), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn siwc_websocket_resumes_only_on_the_owner_after_output_limit() {
+        use crate::transport::protocol::responses::PreviousResponseScope;
+        use futures::{SinkExt, StreamExt};
+        use tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+            protocol::WebSocketConfig,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut config = WebSocketConfig::default();
+            config.extensions.permessage_deflate = Some(Default::default());
+            let mut ws = tokio_tungstenite::accept_hdr_async_with_config(
+                stream,
+                |req: &Request, mut response: Response| {
+                    assert_eq!(req.uri().path(), "/v1/responses");
+                    assert_eq!(req.headers()["authorization"], "Bearer synthetic");
+                    for name in [
+                        "cookie",
+                        "chatgpt-account-id",
+                        "x-codex-turn-state",
+                        "session_id",
+                        "originator",
+                    ] {
+                        assert!(!req.headers().contains_key(name), "{name}");
+                    }
+                    response
+                        .headers_mut()
+                        .insert("x-codex-turn-state", "ignored".parse().unwrap());
+                    response
+                        .headers_mut()
+                        .insert("set-cookie", "ignored=1".parse().unwrap());
+                    Ok(response)
+                },
+                Some(config),
+            )
+            .await
+            .unwrap();
+            for (content, event) in [
+                (
+                    "first",
+                    json!({"type":"response.incomplete","response":{"id":"resp_limit","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}),
+                ),
+                (
+                    "continue",
+                    json!({"type":"response.completed","response":{"id":"resp_next","status":"completed","output":[]}}),
+                ),
+            ] {
+                let text = ws.next().await.unwrap().unwrap().into_text().unwrap();
+                let frame: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(frame["type"], "response.create");
+                assert_eq!(frame["input"], json!([{"role":"user","content":content}]));
+                assert_eq!(frame["store"], false);
+                assert_eq!(frame["stream"], true);
+                assert_eq!(frame["max_output_tokens"], 16);
+                assert!(frame.get("client_metadata").is_none());
+                assert_eq!(
+                    frame.get("previous_response_id").and_then(Value::as_str),
+                    (content == "continue").then_some("resp_limit")
+                );
+                ws.send(Message::Text(event.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+        });
+        let pool = Arc::new(CodexWebSocketPool::new(Duration::from_secs(60)));
+        let mut client = test_client(base.clone(), ConnectionBudget::with_clock(now))
+            .with_websocket_pool(pool.clone())
+            .with_siwc();
+        client.base_url = base;
+        let mut context = CodexRequestContext::auxiliary(
+            "Bearer synthetic",
+            Some("fixture"),
+            "req_ws",
+            Some("installation"),
+        );
+        context.cookie_header = Some("ignored=1");
+        context.turn_state = Some("ignored");
+        context.session_id = Some("session");
+        let mut owner = None;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            for (content, expected) in [("first","response.incomplete"), ("continue","response.completed")] {
+                let body=json!({"model":"fixture","stream":false,"store":false,"input":content,"max_output_tokens":16,"client_metadata":{"fixture":true}});
+                let mut request=CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
+                request.local_conversation_id=Some("fixture".to_owned());
+                request.downstream_websocket_connection_id=Some("ws".to_owned());
+                request.use_websocket=true;
+                if owner.is_some() {
+                    request.set_previous_response_id(Some("resp_limit".to_owned()));
+                    request.previous_response_scope=Some(PreviousResponseScope::ConnectionLocal);
+                }
+                let mut response=client.create_response_stream_with_pool_account(&request,context,Some("fixture")).await.unwrap();
+                assert!(response.set_cookie_headers.is_empty());
+                assert!(response.turn_state.is_none());
+                let id = response.websocket_connection_id.unwrap();
+                assert_eq!(*owner.get_or_insert(id), id);
+                let mut events=Vec::new();
+                while let Some(chunk) = response.body.next().await {
+                    events.extend_from_slice(&chunk.unwrap());
+                }
+                assert!(String::from_utf8(events).unwrap().contains(expected));
+            }
+            server.await.unwrap();
+        }).await.unwrap();
+        pool.shutdown().await;
     }
 
     #[tokio::test]
@@ -115,12 +267,12 @@ mod connection_tests {
         assert_eq!(requests.len(), 2);
         assert_eq!(
             requests[0].body_json::<Value>().unwrap(),
-            json!({"input":[{"role":"user","content":"Hello"}],"store":false,"stream":true})
+            json!({"input":[{"role":"user","content":"Hello"}],"store":false,"stream":true,"max_output_tokens":200})
         );
         body["input"][0] = json!({"role":"developer","content":"Guide"});
         assert_eq!(
             requests[1].body_json::<Value>().unwrap(),
-            json!({"input":body["input"],"store":false,"stream":true})
+            json!({"input":body["input"],"store":false,"stream":true,"max_output_tokens":200})
         );
     }
 
@@ -1160,6 +1312,11 @@ impl CodexBackendClient {
     pub(crate) fn with_siwc(mut self) -> Self {
         self.siwc = true;
         self.base_url = crate::SIWC_RESOURCE.to_owned();
+        self.websocket_origin_key = format!(
+            "{}:{}",
+            websocket_origin_key(&self.base_url),
+            self.egress_key
+        );
         self.routing_affinity = None;
         self.fedramp_routing = false;
         self
@@ -1596,16 +1753,21 @@ pub(super) async fn read_error_response_body(
 // 请求辅助函数
 // ---------------------------------------------------------------------------
 
-pub(super) fn websocket_upstream_request(request: &CodexResponsesRequest) -> CodexResponsesRequest {
+pub(super) fn websocket_upstream_request(
+    request: &CodexResponsesRequest,
+    siwc: bool,
+) -> CodexResponsesRequest {
     let mut request = request.clone();
-    super::request::normalize_generate_upstream_body(request.body_mut());
+    if !siwc {
+        super::request::normalize_generate_upstream_body(request.body_mut());
+        project_websocket_client_metadata(&mut request);
+    }
     // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应。
     if !request.stream() {
         request
             .body_mut()
             .insert("stream".to_owned(), Value::Bool(true));
     }
-    project_websocket_client_metadata(&mut request);
     request
 }
 

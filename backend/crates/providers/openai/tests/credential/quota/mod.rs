@@ -574,8 +574,9 @@ async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core(
         service
             .scheduling_signals(&account)
             .unwrap()
-            .weekly_used_percent(),
-        Some(84)
+            .shift_usage()
+            .map(|usage| usage.used_percent),
+        Some(0)
     );
     assert_eq!(persisted["active_limit"], json!("codex_bengalfox"));
     assert_eq!(by_limit_id.len(), 2);
@@ -947,8 +948,8 @@ async fn missing_window_keeps_its_confirmed_limit_across_refresh_and_restart() {
             assert_eq!(
                 source
                     .scheduling_signals(&account)
-                    .and_then(|q| q.weekly_used_percent()),
-                Some(if blocked { 95 } else { 0 })
+                    .and_then(|q| q.shift_usage().map(|usage| usage.used_percent)),
+                Some(0)
             );
         }
     }

@@ -587,7 +587,7 @@ impl CodexCredentialAdmin {
                             "nextRefreshAt": next,
                             "scopes": data.scopes,
                         }),
-                        None,
+                        Some(json!({"transport": data.transport})),
                     )
                 }
                 CodexCredentialData::OAuth(data)
@@ -1382,14 +1382,16 @@ fn parse_file_authentication(
     const INVALID: CodexCredentialAdminError = CodexCredentialAdminError::InvalidCredential;
     match value.get("authenticationKind").and_then(Value::as_str) {
         Some(super::SIWC) => {
-            let entry =
-                FileAccount::<SiwcFileCredentials>::deserialize(value).map_err(|_| INVALID)?;
+            let entry = FileAccount::<SiwcFileCredentials, OAuthConnection>::deserialize(value)
+                .map_err(|_| INVALID)?;
             let data = entry.credentials;
-            if entry.connection.is_some() || entry.user_id.as_deref() != Some(data.subject.as_str())
-            {
+            if entry.user_id.as_deref() != Some(data.subject.as_str()) {
                 return Err(INVALID);
             }
             let credentials = super::SiwcCredential {
+                transport: entry
+                    .connection
+                    .map_or_else(ResponsesTransport::oauth_default, |c| c.transport),
                 schema_version: data.schema_version,
                 installation_id: data.installation_id,
                 client_id: data.client_id,

@@ -283,9 +283,10 @@ impl CodexCredentialCodec {
         credential: &PlaintextCredential,
     ) -> Result<CodexRuntimeCredential, CodexCredentialDataError> {
         let data = Self::decode_complete(credential)?;
-        let transport = data
-            .oauth()
-            .map_or(super::ResponsesTransport::Http, |oauth| oauth.transport);
+        let transport = match &data {
+            CodexCredentialData::Siwc(data) => data.transport,
+            CodexCredentialData::OAuth(data) => data.transport,
+        };
         let (authentication, principal, installation_id, cookies, client_id, scopes) = match data {
             CodexCredentialData::Siwc(data) => (
                 CodexRuntimeAuthentication::Siwc(SecretString::from(data.access_token)),
@@ -353,6 +354,7 @@ impl CodexCredentialCodec {
                     && incoming.subject == existing.subject =>
             {
                 incoming.installation_id = existing.installation_id;
+                incoming.transport = existing.transport;
             }
             (CodexCredentialData::Siwc(_), _) | (_, CodexCredentialData::Siwc(_)) => {
                 return Err(CodexCredentialDataError::Invalid);

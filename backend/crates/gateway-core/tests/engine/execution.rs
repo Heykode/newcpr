@@ -1812,6 +1812,20 @@ impl Provider for NativeCatalogProvider {
                 .into_iter()
                 .map(|id| gateway_core::routing::ProviderModelDescriptor {
                     model: UpstreamModelId::new(id).expect("id"),
+                    feature_sources: BTreeMap::from([
+                        (
+                            gateway_core::operation::Feature::Daybreak(
+                                gateway_protocol::request::Daybreak::Blue,
+                            ),
+                            vec![ProviderAccountId::new("acct_start").unwrap()],
+                        ),
+                        (
+                            gateway_core::operation::Feature::Daybreak(
+                                gateway_protocol::request::Daybreak::Red,
+                            ),
+                            vec![ProviderAccountId::new("acct_other").unwrap()],
+                        ),
+                    ]),
                     content: gateway_core::routing::ProviderModelContent::Native(
                         RawJsonPayload::new(
                             protocol,
@@ -1831,6 +1845,68 @@ impl Provider for NativeCatalogProvider {
         _: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
         panic!("catalog must not use metered execution")
+    }
+}
+
+#[test]
+fn client_catalog_only_projects_published_features_from_authorized_accounts() {
+    use gateway_core::operation::Feature;
+    use gateway_protocol::request::Daybreak;
+    let blue = Feature::Daybreak(Daybreak::Blue);
+    let red = Feature::Daybreak(Daybreak::Red);
+    let original = start_snapshot();
+    let kind = ProviderKind::new("openai").unwrap();
+    for published in [vec![red], vec![blue, red]] {
+        let mut caps = ModelCapabilities::new([OperationKind::Generate].into(), None);
+        for &tier in &published {
+            caps = caps.with_feature(tier, gateway_core::routing::SupportLevel::Native);
+        }
+        let snapshot = RuntimeSnapshot::new(
+            ConfigRevision::new(1).unwrap(),
+            AccountSelectionPolicy::new(
+                RotationStrategy::Smart,
+                std::num::NonZeroU32::new(1).unwrap(),
+                Duration::from_millis(1),
+            ),
+            vec![kind.clone()],
+            vec![ProviderModel::new(
+                kind.clone(),
+                UpstreamModelId::new("gpt-start").unwrap(),
+                caps,
+            )],
+            original.client_policies().cloned().collect(),
+        )
+        .unwrap()
+        .with_model_mappings(BTreeMap::from([(
+            "alias".to_owned(),
+            "gpt-start".to_owned(),
+        )]));
+        let service = DefaultExecutionService::new(
+            RuntimeSnapshotHandle::new(snapshot),
+            Arc::new(TrackingExecutionStore::default()),
+            ProviderRegistry::new([Arc::new(NativeCatalogProvider {
+                fail: false,
+                protocol: "codex",
+            }) as Arc<dyn Provider>])
+            .unwrap(),
+            Arc::new(UnusedAdmissions),
+            Arc::new(UnusedCircuits),
+            Arc::new(UnusedContinuation),
+            Arc::new(RecordingClientApiKeyUsage::default()),
+        );
+        let client = service.authenticate("sk_start_test").unwrap();
+        let entries = block_on(service.client_model_catalog(&client, "codex", "0.154.0")).unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in entries {
+            let gateway_core::routing::PublicModelDescriptor::Native { features, .. } = entry
+            else {
+                panic!("native")
+            };
+            assert_eq!(
+                features,
+                published.iter().copied().filter(|f| *f == blue).collect()
+            );
+        }
     }
 }
 
@@ -1871,7 +1947,8 @@ fn client_catalog_forwards_scope_maps_whole_objects_and_omits_unroutable_models(
         let pairs = models
             .iter()
             .map(|entry| {
-                let gateway_core::routing::PublicModelDescriptor::Native { model, payload } = entry
+                let gateway_core::routing::PublicModelDescriptor::Native { model, payload, .. } =
+                    entry
                 else {
                     panic!("native required")
                 };

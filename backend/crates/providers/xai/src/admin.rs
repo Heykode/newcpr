@@ -850,6 +850,7 @@ impl ProviderAdmin for XaiAdminProvider {
             .iter()
             .map(|model| {
                 Ok(ProviderModel {
+                    daybreak: Vec::new(),
                     id: UpstreamModelId::new(model.clone())
                         .map_err(|_| provider_error(ProviderAdminErrorKind::Internal))?,
                     name: model.clone(),
@@ -1262,9 +1263,7 @@ fn project_quota(
         }
     };
     ProviderQuota {
-        weekly_used_percent: snapshot
-            .as_ref()
-            .and_then(GrokQuotaSnapshot::weekly_used_percent),
+        shift_usage: snapshot.as_ref().and_then(GrokQuotaSnapshot::shift_usage),
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,

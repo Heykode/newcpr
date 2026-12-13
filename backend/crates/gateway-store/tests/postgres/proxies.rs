@@ -39,6 +39,7 @@ fn success() -> ProxyTestResult {
 
 fn update(account_id: &str, selection: AccountProxySelection) -> UpdateAccount {
     UpdateAccount {
+        connection: None,
         platform_icon: None,
         credential_proxy_id: None,
         purchase_cost: None,
