@@ -859,12 +859,19 @@ pool ownership, TLS and egress remain account-scoped. Cross-account continuation
 cleanup still runs, including the reviewed local object-metadata cleanup.
 
 - Equal original session/thread/parent/cache references use the same mapping.
+  Include `prediction_source_thread_id` and `guardian_classifier_source_thread_id`
+  in this domain, including encoded metadata; preserve `prediction_source_turn_id`
+  like other turn references.
   Only `window_id`, `x-codex-window-id` and `codexWindowId` with a UUID plus a
   canonical u64 suffix preserve a composite thread window. `context_window_id`
   is independent; malformed windows map as opaque values. Do not force metadata
   aliases onto a different root identity or hash an already projected value.
-- Preserve an explicit prompt cache key independently from thread identity; equal
-  explicit keys may share across sessions within the same Client Key scope.
+- Ordinary explicit prompt cache keys are independent of thread identity; equal
+  keys may share across sessions within the same Client Key scope. Only link
+  `guardian:<uuid>` for a reviewer matching the original metadata parent and
+  `guardian-v2:<uuid>` for a classifier matching its encoded source thread.
+  Use the decoded role, not the model-dependent header. Preserve the prefix
+  and scope its UUID once; treat all other keys as opaque, even on reprojection.
   Omitted keys remain omitted. Local frozen seeds still stabilize wire session
   headers and owned replay, but must not synthesize an outbound cache key.
 - Turn, parent-turn and root-turn IDs stay unchanged in headers, outer metadata
@@ -878,10 +885,16 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   account routing authoritative, including omission/null versus explicit empty.
   Apply across API decoding, Provider filtering, JSON span editing, final HTTP/WS
   projection and Live. Trace-only changes keep existing socket/cache identity;
-  account/Key/UA changes remain isolated. Do not reintroduce privacy policies.
+  account/Key/UA changes remain isolated. Explicit privacy rules run separately.
 - Only recognized complete Desktop Git context is edited, with XML node/byte
-  bounds and explicit content classification respected. Map only sessionId and
-  threadId; leave turnId, workspace paths and other content intact. Historical
+  bounds and explicit content classification respected. Support the legacy wrapper
+  and a standalone `agent` / `codex_git_state` function output with no `call_id`.
+  On the HTTP/WS copy, sync existing string/null appServerVersion and appVersion
+  from the frozen Responses profile first (null application version for CLI).
+  Then map only sessionId and threadId as correlations, before explicit rules.
+  Each pass enforces the 1 MiB limit on its own input and output, so a shorter
+  version can leave room for expanded IDs. Skip both projections for SIWC.
+  Leave turnId, workspace paths and other content intact by default. Historical
   current_date is preserved rather than rewritten to the gateway wall clock.
 - Native Search/images/compact use lossless known-field JSON span edits. Search
   root `id` is a thread reference; other endpoint root IDs stay unchanged. Preserve

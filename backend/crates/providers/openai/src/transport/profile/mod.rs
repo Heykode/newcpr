@@ -86,6 +86,31 @@ fn stable_cli_version(value: &str) -> Option<semver::Version> {
 }
 
 impl CodexWireProfile {
+    pub(crate) fn apply_context_versions(&self, body: &mut Value) {
+        // CLI 原始 UA 可携带继承的 Desktop 发布资料，不能把它当作实际应用版本。
+        let desktop = !self.desktop_version.is_empty()
+            && (self.raw_user_agent.is_none() || self.originator == baseline::DESKTOP_ORIGINATOR);
+        crate::automatic_context::map_git_contexts(body, |git| {
+            let mut changed = 0;
+            for (name, version) in [
+                ("appServerVersion", Some(&self.codex_version)),
+                ("appVersion", desktop.then_some(&self.desktop_version)),
+            ] {
+                let Some(current) = git.get_mut(name) else {
+                    continue;
+                };
+                if current.is_string() || current.is_null() {
+                    let next = version.cloned().map_or(Value::Null, Value::String);
+                    if *current != next {
+                        *current = next;
+                        changed += 1;
+                    }
+                }
+            }
+            changed
+        });
+    }
+
     fn set_cli_version(&mut self, version: &str) {
         let Some(raw) = &self.raw_user_agent else {
             return;

@@ -20,9 +20,7 @@ use gateway_host::serve::{ConnectionTracker, bind_listener};
 
 #[test]
 fn host_bundle_serve_is_a_consuming_process_entrypoint() {
-    let _serve = HostBundle::serve;
-
-    assert_eq!(std::mem::size_of_val(&_serve), 0);
+    let _: fn(HostBundle, Router, std::future::Ready<()>) -> _ = HostBundle::serve;
 }
 
 #[tokio::test(start_paused = true)]
@@ -117,7 +115,7 @@ fn http_drain_keeps_writer_running_until_the_request_finishes() {
             let probe = start_workers(&host, false);
             probe.started.cancelled().await;
             let (router, entered, finish_request) = request_router(&host, &probe);
-            let server = tokio::spawn(host.serve(router));
+            let server = tokio::spawn(host.serve(router, handoff(&probe, &cancellation)));
             let mut client = connect_request(address).await;
             entered.cancelled().await;
 
@@ -136,7 +134,7 @@ fn http_drain_keeps_writer_running_until_the_request_finishes() {
             server.await.unwrap().unwrap();
 
             assert!(response.starts_with("HTTP/1.1 200 OK"));
-            assert_eq!(*probe.writes.lock().unwrap(), [1]);
+            assert_eq!(*probe.writes.lock().unwrap(), [1, 8]);
             assert!(probe.finished.is_cancelled());
         },
     );
@@ -154,7 +152,7 @@ fn drain_timeout_starts_a_separate_worker_shutdown_phase() {
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
             let (router, entered, finish_request) = request_router(&host, &probe);
-            let server = tokio::spawn(host.serve(router));
+            let server = tokio::spawn(host.serve(router, handoff(&probe, &cancellation)));
             let client = connect_request(address).await;
             entered.cancelled().await;
 
@@ -167,11 +165,40 @@ fn drain_timeout_starts_a_separate_worker_shutdown_phase() {
             assert!(!probe.finished.is_cancelled());
             probe.finish_shutdown.add_permits(1);
             server.await.unwrap().unwrap();
+            assert_eq!(*probe.writes.lock().unwrap(), [8]);
             assert!(probe.finished.is_cancelled());
 
             // 超时后真实连接可以仍在 axum 任务中；释放测试端，避免遗留挂起 handler
             drop(client);
             finish_request.add_permits(1);
+        },
+    );
+}
+
+#[test]
+fn stalled_execution_handoff_shares_the_worker_shutdown_budget() {
+    run_in_child(
+        "serve::stalled_execution_handoff_shares_the_worker_shutdown_budget",
+        async {
+            let directory = tempfile::tempdir().unwrap();
+            let (host, address) = listening_host(directory.path()).await;
+            let cancellation = host.cancellation();
+            let probe = start_workers(&host, true);
+            probe.started.cancelled().await;
+            let (router, entered, _finish) = request_router(&host, &probe);
+            let server = tokio::spawn(host.serve(router, std::future::pending()));
+            let _client = connect_request(address).await;
+            entered.cancelled().await;
+
+            tokio::time::pause();
+            let started = tokio::time::Instant::now();
+            cancellation.cancel();
+            probe.cancelled.cancelled().await;
+            assert!((1500..1550).contains(&started.elapsed().as_millis()));
+            server.await.unwrap().unwrap();
+            probe.dropped.cancelled().await;
+            assert!((2000..2050).contains(&started.elapsed().as_millis()));
+            assert!(!probe.finished.is_cancelled());
         },
     );
 }
@@ -189,7 +216,9 @@ fn bind_failure_cancels_and_joins_workers_before_returning() {
             let probe = start_workers(&host, false);
             probe.started.cancelled().await;
 
-            let result = host.serve(Router::new()).await;
+            let result = host
+                .serve(Router::new(), handoff(&probe, &cancellation))
+                .await;
 
             assert!(matches!(
                 result,
@@ -198,6 +227,7 @@ fn bind_failure_cancels_and_joins_workers_before_returning() {
                 ))
             ));
             assert!(cancellation.is_cancelled());
+            assert_eq!(*probe.writes.lock().unwrap(), [8]);
             assert!(probe.finished.is_cancelled());
         },
     );
@@ -213,7 +243,7 @@ fn dropping_serve_cancels_public_operations_and_aborts_workers() {
             let cancellation = host.cancellation();
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
-            let server = tokio::spawn(host.serve(Router::new()));
+            let server = tokio::spawn(host.serve(Router::new(), std::future::ready(())));
             let client = connect_request(address).await;
 
             server.abort();
@@ -237,7 +267,7 @@ fn dropping_serve_during_worker_shutdown_aborts_the_joined_worker() {
             let cancellation = host.cancellation();
             let probe = start_workers(&host, true);
             probe.started.cancelled().await;
-            let server = tokio::spawn(host.serve(Router::new()));
+            let server = tokio::spawn(host.serve(Router::new(), std::future::ready(())));
             let client = connect_request(address).await;
 
             cancellation.cancel();
@@ -290,6 +320,20 @@ async fn connect_request(address: std::net::SocketAddr) -> tokio::net::TcpStream
 async fn wait_for_draining(connections: &dyn gateway_core::lifecycle::ConnectionLifecycle) {
     while !connections.is_draining() {
         tokio::task::yield_now().await;
+    }
+}
+
+fn handoff(
+    probe: &Arc<WriterProbe>,
+    cancellation: &CancellationToken,
+) -> impl Future<Output = ()> + use<> {
+    let writer = Arc::clone(probe);
+    let shutdown = cancellation.clone();
+    async move {
+        assert!(shutdown.is_cancelled());
+        tokio::task::yield_now().await;
+        assert!(!writer.cancelled.is_cancelled());
+        writer.sender.send(8).unwrap();
     }
 }
 

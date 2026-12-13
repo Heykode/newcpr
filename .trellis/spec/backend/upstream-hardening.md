@@ -254,8 +254,11 @@ the request interval or replace a hard continuation owner.
   the existing status resolver, including disabled-account priority. Bounded
   Redis reads (128 per batch) preserve every result and order; they are not a
   model-request concurrency limit. Synthetic account IDs must use `acct_`.
-- HTTP drain keeps writer workers and managed egress alive. Then stop/join the
-  workers under the existing deadline and stop egress. Dropping the host or its
+- HTTP drain keeps writer workers and managed egress alive. After drain, close
+  Core admission, cancel registered executions and wait for pending admissions,
+  sessions and detached finalization before closing writer queues. Limit this
+  handoff to min(2 seconds, half the worker budget), then stop/join workers
+  with the remaining budget and stop egress. Dropping the host or its
   shutdown future must cancel/abort owned tasks, including handles already moved
   into a join loop. Use isolated child processes for global logging/signal tests.
 - The downstream WS read/write futures belong to one managed pump task. Blocked

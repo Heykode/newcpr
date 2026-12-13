@@ -17,6 +17,7 @@ import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { toast } from '@/components/base/BaseToast'
+import ProxyCountryFlag from '@/components/ProxyCountryFlag.vue'
 import RowActionMenu from '@/components/RowActionMenu.vue'
 import TextDetail from '@/components/TextDetail.vue'
 import { useAsyncAction } from '@/composables/useAsyncAction'
@@ -422,7 +423,10 @@ onMounted(() => void query.execute())
             </template>
             <template #location="{ row }">
               <div class="grid min-w-0 gap-1">
-                <span class="text-cp-xs text-cp-text-quaternary">{{ row.autoLocation ? '自动' : row.requestLocation ? '自定义' : '默认' }}</span>
+                <span class="flex items-center gap-1.5 text-cp-xs text-cp-text-quaternary">
+                  <ProxyCountryFlag :proxy="row" />
+                  {{ row.autoLocation ? '自动' : row.requestLocation ? '自定义' : '默认' }}
+                </span>
                 <span class="truncate text-cp-xs text-cp-text-secondary">{{ proxyLocationMessage(row) }}</span>
               </div>
             </template>

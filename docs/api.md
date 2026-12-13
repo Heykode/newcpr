@@ -247,8 +247,23 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 `x-codex-installation-id`，配置的 Responses 上游同样适用。Guardian sampler 不补该头；
 模型目录与独立 Images/JSON、Live 不发送安装头，也不接受下游伪造值。
 正文设备身份和账号/Key 隔离保留。真实 UUIDv7 关联标识保留创建时间，其他值使用稳定 UUIDv4；
-合法 UUID 加规范 u64 的窗口保留后缀，context window 独立映射。显式缓存键独立于线程，
+合法 UUID 加规范 u64 的窗口保留后缀，context window 独立映射。普通显式缓存键独立于线程，
 同 scope 的相同原值映射相同；没有传缓存键时不补造。turn 引用和加密内容保持原值。
+常规 Responses、Images 和 Search 的 `prediction_source_thread_id`、`guardian_classifier_source_thread_id` 与线程、父线程、派生来源
+`forked_from_thread_id` 共用下游 Client Key 的映射域。同一 Key 换账号不改变映射，
+`prediction_source_turn_id` 和 `clientUserMessageId` 仍取客户端原值。选号、续接归属使用原始锚点。
+
+常规 Responses 的 `prompt_cache_key` 有两种明确引用线程的例外：Guardian 审核请求的
+`guardian:<uuid>` 必须匹配 `client_metadata.x-codex-parent-thread-id`；分类请求的
+`guardian-v2:<uuid>` 必须匹配 `client_metadata` 下字符串 `x-codex-turn-metadata` 中的
+`guardian_classifier_source_thread_id`。匹配时保留前缀，后缀与对应线程一起映射。
+角色、前缀或来源不符、UUID 无效时仍按普通键整体映射，不因角色头或模型名推断关联。
+
+常规 Responses 的 HTTP 和 WS 出站副本先按本次画像同步自动 Git 快照的 `appServerVersion`、`appVersion`，
+再映射 `sessionId`、`threadId`，最后应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
+只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
+完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
+`fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。SIWC 仍走独立传输合同。
 Responses 转发当前请求回传的 turn-state；不从历史会话补取，明确换号时清除。
 `x-codex-turn-id` 按普通业务扩展头透传，不再提取为内部轮次字段；正文、`client_metadata` 和 `x-codex-turn-metadata` 的轮次信息继续有效。
 WS 握手的轮次状态与元数据头仅用于首次执行，当前帧的状态优先；帧元数据和原始请求头分别转发。
@@ -1618,8 +1633,27 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 | POST | `/api/admin/settings/pricing/sync` | 按确认的预览与选中模型重新校验后保存 |
 | POST | `/api/admin/settings/privacy/preview` | 预览隐私规则，执行策略通过运行设置保存 |
 
-`codexPrivacyPolicy` 默认关闭；规则按请求快照编译，项目名、用户名、Git远端和提交元数据动作独立。
-预览不写配置。最终出站正文和头在 HTTP/WS 路径执行；同账号/会话重试保持稳定，不改历史账单。
+`codexPrivacyPolicy` 默认关闭；规则按请求快照编译，预览不写配置。启用时在 HTTP/WS 最终出站副本上执行，
+先于 WebSocket 历史复用判断。新建预设默认不启用，不自动追加步骤到已保存的旧规则。
+
+「按账号与会话匿名化工作区」依次执行以下六步。「清理 Git 元数据」只执行第 3 至 6 步，保留原路径。
+
+1. 按 Client Key、账号、会话和原路径对 `turn_metadata` 的 `$.workspaces` 项目名生成稳定化名。
+2. 替换工作区路径键中的用户名；不改实际执行目录、正文或工具参数。
+3. 删除 `$.workspaces.*.associated_remote_urls`。
+4. 删除 `$.workspaces.*.latest_git_commit_hash`。
+5. 删除 `$.workspaces.*.has_changes`，保留其他字段，空对象仍为 `{}`。
+6. 在 `desktop_git_context` 用 `$.*` 清空快照，包括分支、版本、会话和工作树标识，保留消息顺序和 XML，`<git>` 内变为 `{}`。
+
+自动 Git 快照包括原有用户消息中的 `<external_codex_git_state>` 包裹，以及 `namespace=agent`、
+`name=codex_git_state`、没有 `call_id` 的 `function_call_output` 字符串输出中的 `<environment_context>`。
+显式携带 `call_id`（即使为 null）的工具输出不属于自动快照。损坏的已识别副本会使整条规则失败：
+`skip_rule` 撤销同一规则在所有副本上的修改，包括前面完成的路径匿名化；`reject_request` 拒绝请求。
+
+`$.workspace_kind`、`$.prediction_source_thread_id` 和 `$.prediction_source_turn_id` 属于 `turn_metadata`。
+WS 正文会话字段用 `request_body` 的 `$.client_metadata.ws_request_header_oai_client_session` 匹配；
+自定义轮次元数据若也带同名字段，需要另配 `turn_metadata` 的 `$.ws_request_header_oai_client_session`。
+
 价目档位由各平台声明，参考价格不会增加可用模型。图片缓存价与文本缓存价分别记录并用于费用推算；
 历史账单优先读取请求当时保存的快照，不使用当前价目重算。
 同步外部价目时，音频输入价与同档文本输入价相等可共用单价。任一档音频输入异价或无法解析时，
@@ -1870,6 +1904,9 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 - 代理创建、更新和查询支持 `requestLocation`。更新时省略表示保留，`null` 表示
   清除，完整对象表示替换。国家代码必须是两个大写 ASCII 字母，地区和城市须为
   1 至 128 个非控制字符，时区必须是有效的 IANA 时区。
+- 账号出站隧道按代理 ID 绑定，`accountCount` 为绑定数。国旗只取 `detectedLocation`：
+  `lastTest` 成功、IPv4 和 IPv6 均与探测快照一致且没有地区失败或冲突。不从手动配置推断实际出口。
+  目标站测试另要求本次出口 IP 命中该快照。
 - 选中账号所绑定代理的地区优先，其次为已开启的全局地区；两者都没有时保留
   客户端原请求。更换或移除代理会清除账号对象中旧代理的地区。
 - 按官方规则改写结构化环境/客户端时间上下文的时区和 Web Search 位置，

@@ -127,13 +127,11 @@ impl CodexBackendClient {
         }
         let profile = self.profile.snapshot();
         let mut headers = self.request_headers_for_http_response(upstream_request, context)?;
-        // 身份投影先完成，再按最终 JSON 大小决定是否使用 zstd。
         // Codex 上游只交付 SSE；即使下游请求 `stream: false`，也要上游流式执行，
         // 再由 API 层收集 canonical events 并返回完整 JSON。不能把下游的传输偏好
         // 直接透传给 Codex，否则上游会以 400 拒绝非流式请求。
         let mut body = upstream_request.body().clone();
         if !self.siwc {
-            super::qx_application::project_response_body(&mut body, upstream_request, context);
             normalize_generate_upstream_body(&mut body);
         }
         body.insert("stream".to_owned(), serde_json::Value::Bool(true));
@@ -149,6 +147,14 @@ impl CodexBackendClient {
             affinity.apply(&endpoint, &mut headers);
         }
         let mut upstream_body = serde_json::Value::Object(body);
+        if !self.siwc {
+            super::qx_application::project_response_body(
+                &mut upstream_body,
+                upstream_request,
+                context,
+                &profile,
+            );
+        }
         self.apply_privacy(&mut upstream_body, &mut headers)?;
         if self.siwc {
             // 隐私规则可以编辑输入，但不能把会话字段或额外业务头带到另一种授权协议。
@@ -415,8 +421,11 @@ impl CodexBackendClient {
         // Preserve the original seed for the subsequent opening-header projection too.
         let mut websocket_request = websocket_upstream_request(request, self.siwc);
         if !self.siwc {
-            websocket_request =
-                super::qx_application::project_response_request(&websocket_request, context);
+            websocket_request = super::qx_application::project_response_copy(
+                websocket_request,
+                context,
+                Some(&self.profile.snapshot()),
+            );
         }
         let mut headers =
             self.request_headers_for_websocket_response(&websocket_request, context)?;

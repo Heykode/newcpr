@@ -3942,5 +3942,13 @@
     "file_sha256": "856d3bb325d359b401b54e89c73620e88400e2b55a063733190b5dea42abed12",
     "line_sha256": "866bff72cf6ad4b537e5f863f4ded96b3cf59862650e132cbcde1167ef1d25a6",
     "reason": "Compared the documentation and unique-local positive cases to the prior approved source validation test. Both are unchanged parser inputs, not operational endpoints."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/privacy/mod.rs",
+    "rule": "personal-home-path",
+    "line": 145,
+    "file_sha256": "78db6ecab77a39059a78146752c4eb1eff96d35c6e39c239be81fe5e033cde72",
+    "line_sha256": "672e8c043762f0d19731edafc8593ae53d3e2ceed9684b233c709941e6c6a91e",
+    "reason": "Rechecked the unchanged rename-key pattern after adding Git snapshot steps. The negated character class matches an arbitrary path segment in a synthetic example, not a personal directory."
   }
 ]

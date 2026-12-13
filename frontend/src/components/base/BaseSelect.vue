@@ -187,21 +187,24 @@ defineExpose({ focus: () => triggerRef.value?.focus(), blur: () => triggerRef.va
           @blur="emit('blur', $event); validate('blur')"
           @keydown="handleTriggerKeydown"
         >
-        <span
-          v-else-if="!hasTags"
-          aria-hidden="true"
-          class="min-w-0 truncate"
-          :class="[selectedOption?.description ? 'max-w-1/2 shrink-0' : 'flex-1', !disabled && !selectedOption && 'text-cp-text-quaternary']"
-        >
-          {{ selectedOption?.label ?? placeholder ?? locale.select.placeholder }}
-        </span>
-        <span
-          v-if="!filterable && selectedOption?.description"
-          class="min-w-0 flex-1 truncate font-normal"
-          :class="disabled ? 'text-cp-text-disabled' : 'text-cp-text-tertiary'"
-        >
-          {{ selectedOption.description }}
-        </span>
+        <slot v-else-if="!multiple && selectedOption && $slots.selection" name="selection" :option="selectedOption" />
+        <template v-else>
+          <span
+            v-if="!hasTags"
+            aria-hidden="true"
+            class="min-w-0 truncate"
+            :class="[selectedOption?.description ? 'max-w-1/2 shrink-0' : 'flex-1', !disabled && !selectedOption && 'text-cp-text-quaternary']"
+          >
+            {{ selectedOption?.label ?? placeholder ?? locale.select.placeholder }}
+          </span>
+          <span
+            v-if="selectedOption?.description"
+            class="min-w-0 flex-1 truncate font-normal"
+            :class="disabled ? 'text-cp-text-disabled' : 'text-cp-text-tertiary'"
+          >
+            {{ selectedOption.description }}
+          </span>
+        </template>
       </div>
       <span
         data-select-indicator

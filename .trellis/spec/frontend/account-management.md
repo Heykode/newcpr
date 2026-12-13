@@ -228,8 +228,16 @@ Never infer principal identity from email or erase usage while editing a price.
 ## Unified Account Egress
 
 - `AccountOutboundField` is shared by editing, bulk editing, onboarding and templates.
-  It selects direct, a saved proxy by name, Mihomo pool
+  It selects the deployment default, a saved proxy by ID, Mihomo pool
   or IPv6 pool. Request exit selection remains independent from the removed Excel route.
+- Options and the selected proxy show the same endpoint, linked account count
+  (including zero) and successful latency. Only show a flag for a matching,
+  successfully tested pair of detected exits without failed/conflicting detection.
+  Never infer it from manual location. Clicking a count or latency inside an
+  option must still select it. Do not nest buttons or change credential routing.
+  The closed selector stays compact; expanded options wrap the full label and
+  endpoint without hover. Check actual text bounds and selection by ID on touch
+  devices with two same-endpoint names that differ only after a long prefix.
 - Ordinary proxy-pool allocation is no longer offered in either egress selector.
   A saved `proxy_pool` value remains visible as a disabled current-setting option
   until explicitly changed; never silently convert it to direct or guess a proxy ID.
@@ -241,7 +249,7 @@ Never infer principal identity from email or erase usage while editing a price.
 - IPv6 has fixed/round-robin and reused/fresh connection options. Keep the existing
   global inheritance choice inside the IPv6 secondary selector, serialized as null.
   Legacy top-level `inherit` drafts remain readable without an automatic write.
-  Direct is labeled `直连`; ordinary proxies appear by name in the primary selector.
+  Direct is labeled `部署默认出口`; ordinary proxies appear by name in the primary selector.
   Only disabled proxies are unselectable; last-test failures remain advisory.
   Keep the existing
   global rotation and historical fixed bindings. Single-account editing has one atomic

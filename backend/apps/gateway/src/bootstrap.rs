@@ -187,7 +187,7 @@ pub async fn run() -> Result<(), BootstrapError> {
     plan.extend(admin.take_worker_contributions());
     host.start_workers(plan, store.worker_leader_lease())?;
     host.report_startup_ready("Workers");
-    host.serve(api.router()).await?;
+    host.serve(api.router(), core.shutdown_executions()).await?;
     Ok(())
 }
 

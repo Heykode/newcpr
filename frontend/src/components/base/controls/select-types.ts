@@ -48,6 +48,7 @@ export interface SelectEmits<Multiple extends boolean = false, Value extends Sel
 }
 
 export interface SelectSlots<Value extends SelectOptionValue = string> {
+  selection?: (props: { option: SelectOption<Value> }) => unknown
   option?: (props: { option: SelectOption<Value>, index: number, selected: boolean, disabled: boolean }) => unknown
   empty?: (props: { search: string }) => unknown
 }

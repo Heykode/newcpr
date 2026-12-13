@@ -413,7 +413,11 @@ pub(super) async fn send_completion(
     }
 }
 
-async fn capture_downstream_request(original: Value, websocket: bool, lite: bool) -> Value {
+pub(super) async fn capture_downstream_request(
+    original: Value,
+    websocket: bool,
+    lite: bool,
+) -> Value {
     let http = MockServer::start().await;
     let (base_url, websocket_server) = if websocket {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -481,6 +485,54 @@ async fn capture_downstream_request(original: Value, websocket: bool, lite: bool
             "compatibility must run before the first send, without retry"
         );
         captured_request_body(&requests[0])
+    }
+}
+
+#[tokio::test]
+async fn automatic_git_snapshot_does_not_break_custom_history_pairing() {
+    let snapshot = json!({
+        "type":"function_call_output", "namespace":"agent", "name":"codex_git_state",
+        "output":"<environment_context><git>{}</git></environment_context>"
+    });
+    for websocket in [false, true] {
+        for (patch, repair) in [
+            (json!({}), true),
+            (json!({"call_id":null}), false),
+            (json!({"call_id":"unpaired"}), false),
+            (json!({"name":"other_tool"}), false),
+            (json!({"namespace":"other"}), false),
+            (json!({"output":[]}), false),
+            (
+                json!({"output":"<environment_context><git>bad</git></environment_context>"}),
+                false,
+            ),
+            (json!({"encrypted_content":"opaque"}), false),
+            (
+                json!({"extra":{"type":"item_reference","id":"fc_old"}}),
+                false,
+            ),
+        ] {
+            let mut item = snapshot.clone();
+            item.as_object_mut()
+                .unwrap()
+                .extend(patch.as_object().unwrap().clone());
+            let mut input = json!([
+                item,
+                {"role":"user","content":"Continue the tool history."},
+                {"type":"custom_tool_call","id":"fc_old","call_id":"call_fixture","name":"fixture","input":"exact input"},
+                {"type":"custom_tool_call_output","call_id":"call_fixture","output":"exact output"}
+            ]);
+            let sent = capture_downstream_request(
+                json!({"model":"gpt-5.4","input":input,"tools":[{"type":"custom","name":"fixture"}]}),
+                websocket,
+                false,
+            )
+            .await;
+            if repair {
+                input[2].as_object_mut().unwrap().remove("id");
+            }
+            assert_eq!(sent["input"], input, "websocket={websocket} patch={patch}");
+        }
     }
 }
 
