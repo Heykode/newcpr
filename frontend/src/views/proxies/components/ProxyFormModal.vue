@@ -20,6 +20,7 @@ const props = defineProps<{
   proxy: OutboundProxyRecord | null
   saving: boolean
   testing: boolean
+  batchTesting?: boolean
 }>()
 const emit = defineEmits<{
   save: []
@@ -35,6 +36,7 @@ const locationEnabled = defineModel<boolean>('locationEnabled', { required: true
 const location = defineModel<RequestLocation>('location', { required: true })
 const showSecret = shallowRef(false)
 const busy = computed(() => props.saving || props.testing)
+const probeDisabled = computed(() => busy.value || props.batchTesting)
 const formRef = useTemplateRef<InstanceType<typeof BaseForm>>('formElement')
 const form = computed(() => ({ name: name.value, proxyUrl: proxyUrl.value, maxWebsocketConnections: maxWebsocketConnections.value, location: location.value }))
 const rules = computed<FormRules>(() => ({
@@ -47,7 +49,7 @@ async function requestSave() {
     emit('save')
 }
 async function requestProbe(detect = false) {
-  if (busy.value || !await formRef.value?.validateField('proxyUrl').catch(() => false))
+  if (probeDisabled.value || !await formRef.value?.validateField('proxyUrl').catch(() => false))
     return
   if (detect)
     emit('detectLocation')
@@ -101,7 +103,10 @@ watch(open, (isOpen) => {
       </p>
       <BaseSwitch v-model="locationEnabled" label="手动独立地区" show-label :disabled="busy || autoLocation" />
       <RequestLocationFields v-if="locationEnabled" v-model="location" :form-prop="autoLocation ? undefined : 'location'" :disabled="busy || autoLocation" />
-      <BaseButton variant="secondary" :disabled="busy" @click="requestProbe(true)">
+      <p v-if="batchTesting" role="status" class="m-0 text-cp-sm text-cp-text-secondary">
+        {{ t('proxies.batchTest.probesPaused') }}
+      </p>
+      <BaseButton variant="secondary" :disabled="probeDisabled" @click="requestProbe(true)">
         <template #icon>
           <MapPin class="size-4" />
         </template>
@@ -112,7 +117,7 @@ watch(open, (isOpen) => {
       <BaseButton variant="secondary" :disabled="busy" @click="open = false">
         {{ t('common.actions.cancel') }}
       </BaseButton>
-      <BaseButton variant="secondary" :loading="testing" :disabled="saving" @click="requestProbe()">
+      <BaseButton variant="secondary" :loading="testing" :disabled="probeDisabled" @click="requestProbe()">
         <template #icon>
           <Wifi class="size-4" />
         </template>

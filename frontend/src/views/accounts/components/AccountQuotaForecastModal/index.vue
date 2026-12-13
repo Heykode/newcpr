@@ -30,6 +30,7 @@ const { report, loading, refreshing, error, load, refresh } = useAccountQuotaFor
   open,
   account => emit('accountUpdated', account),
   props.cache,
+  () => props.account.capabilities?.quotaRefresh === true,
 )
 const { now, pause, resume } = useNow({ scheduler: callback => useIntervalFn(callback, 30_000), controls: true })
 watch(now, () => {
@@ -158,7 +159,7 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <BaseButton variant="secondary" @click="open = false">
         {{ t('common.actions.close') }}
       </BaseButton>
-      <BaseButton variant="primary" :loading="refreshing" :disabled="loading" @click="refresh">
+      <BaseButton v-if="account.capabilities?.quotaRefresh" variant="primary" :loading="refreshing" :disabled="loading" @click="refresh">
         <template #loading>
           <RefreshCw class="size-3.5 motion-safe:animate-spin" />
         </template>

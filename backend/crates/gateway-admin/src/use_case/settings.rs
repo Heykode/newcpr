@@ -483,6 +483,10 @@ impl SettingsService for DefaultSettingsService {
 }
 
 fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError> {
+    crate::model::settings::validate_request_profiles(
+        command.request_profile_updates.values().map(Option::as_ref),
+    )
+    .map_err(AdminError::invalid)?;
     for rule in command.prompt_rewrite_rules.iter().flatten() {
         rule.validate()
             .map_err(|_| AdminError::invalid("正则表达式无效或超出编译大小限制"))?;

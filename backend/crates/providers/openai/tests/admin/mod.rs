@@ -239,6 +239,20 @@ async fn request_credit_indicator_requires_exhaustion_of_the_active_limit_and_av
 }
 
 #[tokio::test]
+async fn openai_quota_capabilities_require_oauth() {
+    let config = valid_config();
+    let bundle = provider_openai::initialize(config.config.clone(), provider_ports())
+        .await
+        .unwrap();
+    let provider = bundle.admin_provider();
+    let id = ProviderAccountId::new("acct_quota").unwrap();
+    let oauth = provider.account_capabilities(&id, "oauth");
+    assert!(oauth.quota && oauth.quota_refresh && oauth.quota_forecast);
+    let unknown = provider.account_capabilities(&id, "unknown");
+    assert!(!unknown.quota && !unknown.quota_refresh && !unknown.quota_forecast);
+}
+
+#[tokio::test]
 async fn quota_forecast_observation_reuses_protocol_parser_and_keeps_window_identity() {
     let config = valid_config();
     let bundle = provider_openai::initialize(config.config.clone(), provider_ports())

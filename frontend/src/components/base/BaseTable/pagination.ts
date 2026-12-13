@@ -7,9 +7,11 @@ export interface BaseTablePagination {
   pageSizes?: number[]
 }
 
-export type PagerItem = number | 'ellipsis'
+export type PagerItem = number | 'prev' | 'next'
 
 const DEFAULT_PAGE_SIZES = [10, 20, 50, 100]
+const PAGER_COUNT = 7
+export const PAGE_JUMP = PAGER_COUNT - 2
 
 export function getTotalPages(pagination?: BaseTablePagination) {
   if (!pagination) {
@@ -31,41 +33,28 @@ export function getCurrentPage(pagination: BaseTablePagination | undefined, tota
   return clamp(pagination.currentPage, 1, totalPages)
 }
 
-export function getPageSizeOptions(pagination?: BaseTablePagination) {
+export function getPageSizeOptions(pagination: BaseTablePagination, label: (count: number) => string) {
   const pageSizes = pagination?.pageSizes?.length ? pagination.pageSizes : DEFAULT_PAGE_SIZES
 
   return pageSizes.map(pageSize => ({
-    label: `${pageSize} 条/页`,
+    label: label(pageSize),
     value: String(pageSize),
   }))
 }
 
 export function getPagerItems(total: number, current: number): PagerItem[] {
-  if (total <= 7) {
+  if (total <= PAGER_COUNT)
     return range(1, total + 1)
-  }
 
-  const pages = new Set<number>([1, total, current, current - 1, current + 1])
-  if (current <= 3) {
-    pages.add(2)
-    pages.add(3)
-    pages.add(4)
-  }
-  if (current >= total - 2) {
-    pages.add(total - 1)
-    pages.add(total - 2)
-    pages.add(total - 3)
-  }
-
-  const sorted = [...pages].filter(page => page >= 1 && page <= total).sort((a, b) => a - b)
-  const items: PagerItem[] = []
-  for (const page of sorted) {
-    const previous = items[items.length - 1]
-    if (typeof previous === 'number' && page - previous > 1) {
-      items.push('ellipsis')
-    }
-    items.push(page)
-  }
-
+  // 首尾页固定，中间一组连续页码也是省略号的跳转步长
+  const start = clamp(current - Math.floor(PAGE_JUMP / 2), 2, total - PAGE_JUMP)
+  const end = start + PAGE_JUMP
+  const items: PagerItem[] = [1]
+  if (start > 2)
+    items.push('prev')
+  items.push(...range(start, end))
+  if (end < total)
+    items.push('next')
+  items.push(total)
   return items
 }

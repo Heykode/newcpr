@@ -1046,7 +1046,7 @@ pub(crate) fn dashboard_view_with_timezone(
     }
     let unavailable_accounts = provider_accounts
         .total
-        .saturating_sub(provider_accounts.normal);
+        .saturating_sub(provider_accounts.available);
 
     DashboardDataView {
         analytics: observation.analytics.into(),
@@ -1054,8 +1054,8 @@ pub(crate) fn dashboard_view_with_timezone(
             credentials: DashboardCredentialsCardView {
                 total: provider_accounts.total.to_string(),
                 total_value: provider_accounts.total,
-                available: provider_accounts.normal.to_string(),
-                available_value: provider_accounts.normal,
+                available: provider_accounts.available.to_string(),
+                available_value: provider_accounts.available,
                 unavailable: unavailable_accounts.to_string(),
                 unavailable_value: unavailable_accounts,
             },

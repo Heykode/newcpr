@@ -74,6 +74,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
           @account-updated="emit('accountUpdated', $event)"
         />
         <BaseIconButton
+          v-if="account.capabilities?.quotaRefresh"
           variant="ghost"
           size="sm"
           :label="t('accounts.quotaForecast.refreshQuota')"

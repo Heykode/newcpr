@@ -12,8 +12,13 @@ export function useProxyBatchTesting(options: { test: ProxyTestExecutor, reload:
   const tests = useProxyBatchTest(options.test)
 
   async function start(ids: string[]) {
-    if (request.loading.value || !ids.length)
+    if (!ids.length)
       return
+    if (request.loading.value || tests.running.value) {
+      toast.warning(t('proxies.page.underTest'))
+      return
+    }
+    tests.reset()
     const wanted = new Set(ids)
     const requestId = request.start()
     const collected = new Map<string, OutboundProxyRecord>()
@@ -77,5 +82,12 @@ export function useProxyBatchTesting(options: { test: ProxyTestExecutor, reload:
     }
   }
 
-  return { busy: request.loading, start, tests }
+  function stop() {
+    if (tests.running.value)
+      tests.stop()
+    else
+      request.invalidate()
+  }
+
+  return { busy: request.loading, start, stop, tests }
 }

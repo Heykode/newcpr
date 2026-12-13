@@ -2,7 +2,7 @@ import type { SystemUpdateChannel, SystemUpdatePolicy, SystemUpdateStatus } from
 import { until, useEventSource, useTimeoutPoll } from '@vueuse/core'
 import { delay } from 'es-toolkit'
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 
 import {
   getSystemUpdateDetail,
@@ -98,6 +98,39 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   let unconfirmedPreviousId: string | null | undefined
   const statusPoll = useTimeoutPoll(refreshUpdateStatus, updateStatusPollIntervalMs, { immediate: false })
 
+  let session = new AbortController()
+
+  function startTracking() {
+    if (session.signal.aborted)
+      session = new AbortController()
+  }
+
+  function stopTracking() {
+    if (session.signal.aborted)
+      return
+    session.abort()
+    statusGeneration += 1
+    detailGeneration += 1
+    runningSummaryGeneration += 1
+    statusPoll.pause()
+    disconnectUpdateEvents()
+    statusRequest = undefined
+    loadVersionPromise = undefined
+    loadSystemPromise = undefined
+    submitting = false
+    unconfirmedPreviousId = undefined
+    version.value = null
+    updateInfo.value = null
+    updateStatus.value = null
+    statusAvailable.value = false
+    policy.value = null
+    updateStreaming.value = false
+    resetUpdateResult()
+    clearUpdateLogs()
+    setPhase({ kind: 'idle' })
+  }
+  onScopeDispose(stopTracking)
+
   const phaseKind = computed(() => phase.value.kind)
   const loading = computed(() => phaseKind.value === 'loading')
   const checking = computed(() => phaseKind.value === 'checking')
@@ -154,18 +187,20 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   watch(updateEventStatus, (status) => {
+    if (session.signal.aborted)
+      return
     updateStreaming.value = status === 'OPEN'
     if (status === 'OPEN')
       updateStreamError.value = ''
   })
 
   watch(updateEventError, (error) => {
-    if (error)
+    if (!session.signal.aborted && error)
       updateStreamError.value = t('systemUpdate.logs.disconnected')
   })
 
   watch(updateEventMessage, (message) => {
-    if (!message?.raw)
+    if (session.signal.aborted || !updateEventSource.value || !message?.raw)
       return
     try {
       const event = JSON.parse(message.raw) as SystemUpdateEvent
@@ -181,6 +216,9 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   })
 
   async function connectUpdateEvents(force = false) {
+    const { signal } = session
+    if (signal.aborted)
+      return false
     if (force) {
       disconnectUpdateEvents()
     }
@@ -200,6 +238,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
         timeout: updateEventReadyTimeoutMs,
       })
     }
+    if (signal.aborted)
+      return false
     const connected = updateEventStatus.value === 'OPEN'
     if (!connected)
       updateStreamError.value = t('systemUpdate.logs.timeout')
@@ -246,14 +286,15 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function refreshUpdateStatus() {
-    if (submitting || restarting.value)
+    if (session.signal.aborted || submitting || restarting.value)
       return
     if (statusRequest)
       return statusRequest
+    const { signal } = session
     const generation = statusGeneration
     statusRequest = (async () => {
       try {
-        const status = await getSystemUpdateStatus({ silent: true, timeout: updateStatusTimeoutMs })
+        const status = await getSystemUpdateStatus({ signal, silent: true, timeout: updateStatusTimeoutMs })
         if (generation !== statusGeneration)
           return
         updateStreamError.value = ''
@@ -278,7 +319,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
           statusPoll.resume()
       }
       finally {
-        statusRequest = undefined
+        if (!signal.aborted)
+          statusRequest = undefined
       }
     })()
     return statusRequest
@@ -293,7 +335,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function loadDetail(refresh: boolean, generation: number, channel?: SystemUpdateChannel) {
-    const detail = await getSystemUpdateDetail({ refresh, channel }).catch((error: unknown) => {
+    const detail = await getSystemUpdateDetail({ refresh, channel }, { signal: session.signal }).catch((error: unknown) => {
       if (generation === detailGeneration)
         updateInfo.value = null
       throw error
@@ -324,16 +366,20 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
 
   async function loadSidebarVersion() {
     const generation = runningSummaryGeneration
+    if (session.signal.aborted)
+      return
     const local = await loadVersion()
     if (local.updateCached || generation !== runningSummaryGeneration)
       return
-    const detail = await getSystemUpdateDetail({ summaryOnly: true }, { silent: true })
+    const detail = await getSystemUpdateDetail({ summaryOnly: true }, { silent: true, signal: session.signal })
     // 弹窗已写入运行通道的新结果时，迟到的侧栏请求不再覆盖
     if (generation === runningSummaryGeneration)
       applyRunningSummary(detail)
   }
 
   async function loadSystem(refresh = false) {
+    if (session.signal.aborted)
+      return
     if (loadSystemPromise)
       return loadSystemPromise
     if (updating.value || restarting.value)
@@ -354,9 +400,11 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       await loadSystemPromise
     }
     finally {
-      if (phaseKind.value === 'loading')
-        settlePhase()
-      loadSystemPromise = undefined
+      if (generation === detailGeneration) {
+        if (phaseKind.value === 'loading')
+          settlePhase()
+        loadSystemPromise = undefined
+      }
     }
   }
 
@@ -365,7 +413,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       return loadVersionPromise
 
     const generation = runningSummaryGeneration
-    loadVersionPromise = getSystemVersion({ silent: true })
+    const { signal } = session
+    loadVersionPromise = getSystemVersion({ silent: true, signal })
     try {
       const versionData = await loadVersionPromise
       if (generation === runningSummaryGeneration)
@@ -373,12 +422,13 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       return versionData
     }
     finally {
-      loadVersionPromise = undefined
+      if (!signal.aborted)
+        loadVersionPromise = undefined
     }
   }
 
   async function checkUpdates(refresh = true) {
-    if (UPDATE_BUSY_PHASES.has(phaseKind.value))
+    if (session.signal.aborted || UPDATE_BUSY_PHASES.has(phaseKind.value))
       return updateInfo.value
 
     const generation = ++detailGeneration
@@ -427,6 +477,7 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function updateNow(targetVersion: string, channel: SystemUpdateChannel) {
+    const { signal } = session
     const confirmedTargetVersion = normalizeSystemVersion(targetVersion)
     if (!canUpdate.value || !confirmedTargetVersion || channel !== selectedChannel.value
       || confirmedTargetVersion !== normalizeSystemVersion(updateInfo.value?.latestVersion)) {
@@ -443,12 +494,18 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     setPhase({ kind: 'updating' })
     try {
       await connectUpdateEvents(true)
-      const result = await performSystemUpdate({ targetVersion: confirmedTargetVersion, channel }, { silent: true })
+      if (signal.aborted)
+        return null
+      const result = await performSystemUpdate({ targetVersion: confirmedTargetVersion, channel }, { silent: true, signal })
+      if (signal.aborted)
+        return null
       activeOperationId = result.operationId
       updateLogs.value = updateLogs.value.filter(event => event.operationId === result.operationId)
       return result
     }
     catch (error: unknown) {
+      if (signal.aborted)
+        return null
       if (error instanceof ApiError && (error.status === 0 || error.status >= 500 || error.status === 408)) {
         unconfirmedPreviousId = previousId
         updateStreamError.value = t('systemUpdate.status.confirmingStart')
@@ -462,24 +519,26 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       throw error
     }
     finally {
-      submitting = false
-      if (updating.value) {
+      if (!signal.aborted)
+        submitting = false
+      if (!signal.aborted && updating.value) {
         statusPoll.resume()
         // 提交前的查询可能仍在返回，先丢弃旧代次结果，再读取本次任务。
         await statusRequest
-        await refreshUpdateStatus()
+        if (!signal.aborted)
+          await refreshUpdateStatus()
       }
     }
   }
 
-  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string) {
+  async function waitForServiceAndReload(expectedVersion: string, previousInstanceId: string, signal: AbortSignal) {
     const deadline = Date.now() + restartReadyTimeoutMs
 
-    while (Date.now() < deadline) {
+    while (!signal.aborted && Date.now() < deadline) {
       try {
-        const readyVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true })
+        const readyVersion = await getSystemVersion({ timeout: restartProbeTimeoutMs, silent: true, signal })
         // 同版本重启时，旧实例仍可能响应探测，必须等到新实例接管
-        if (readyVersion.instanceId && readyVersion.instanceId !== previousInstanceId
+        if (!signal.aborted && readyVersion.instanceId && readyVersion.instanceId !== previousInstanceId
           && normalizeSystemVersion(readyVersion.version) === expectedVersion) {
           window.location.reload()
           return
@@ -495,15 +554,19 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
       }
     }
 
+    if (signal.aborted)
+      return
     updateError.value = t('systemUpdate.errors.startTimeout', { version: expectedVersion })
     setPhase({ kind: 'failed' })
   }
 
   async function prepareRestart(signal?: AbortSignal): Promise<NativeRestartPlan> {
+    signal = signal ? AbortSignal.any([signal, session.signal]) : session.signal
     const [running, status] = await Promise.all([
       getSystemVersion({ silent: true, signal }),
       getSystemUpdateStatus({ silent: true, signal }),
     ])
+    signal.throwIfAborted()
     if (!running.restartSupported || status.operation.status === 'running')
       throw new Error(t('systemUpdate.restart.unsupported'))
     const targetVersion = normalizeSystemVersion(status.needRestart ? status.currentVersion : running.version)
@@ -513,7 +576,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
   }
 
   async function restartNow(plan?: NativeRestartPlan) {
-    if (!canRestart.value)
+    const { signal } = session
+    if (signal.aborted || !canRestart.value)
       return
 
     statusGeneration += 1
@@ -524,21 +588,25 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
 
     try {
       // 先确认运行实例，避免将外部重启误判为本次完成。
-      const currentPlan = await prepareRestart()
+      const currentPlan = await prepareRestart(signal)
+      if (signal.aborted)
+        return
       if (plan && (plan.targetVersion !== currentPlan.targetVersion || plan.instanceId !== currentPlan.instanceId))
         throw new Error('重启目标已变化，请重新确认')
       const expectedVersion = currentPlan.targetVersion
       try {
-        await restartSystem({ silent: true })
+        await restartSystem({ silent: true, signal })
       }
       catch (error: unknown) {
         // 进程退出可能使响应丢失；只探测，不重复提交重启。
         if (!(error instanceof ApiError) || error.status > 0)
           throw error
       }
-      await waitForServiceAndReload(expectedVersion, currentPlan.instanceId)
+      await waitForServiceAndReload(expectedVersion, currentPlan.instanceId, signal)
     }
     catch (error: unknown) {
+      if (signal.aborted)
+        return
       setPhase({ kind: 'failed' })
       updateError.value = errorMessage(error)
       throw error
@@ -568,6 +636,8 @@ export const useSystemUpdateStore = defineStore('system-update', () => {
     hasCandidateUpdate,
     canUpdate,
     canRestart,
+    startTracking,
+    stopTracking,
     loadSidebarVersion,
     loadSystem,
     checkUpdates,

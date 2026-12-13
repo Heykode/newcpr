@@ -76,6 +76,19 @@ async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
 }
 
 #[tokio::test]
+async fn xai_quota_capabilities_require_oauth() {
+    let bundle = provider_xai::initialize(xai_config(), provider_ports())
+        .await
+        .unwrap();
+    let provider = bundle.admin_provider();
+    let id = ProviderAccountId::new("acct_quota").unwrap();
+    let oauth = provider.account_capabilities(&id, "oauth");
+    assert!(oauth.quota && oauth.quota_refresh && oauth.quota_forecast);
+    let unknown = provider.account_capabilities(&id, "unknown");
+    assert!(!unknown.quota && !unknown.quota_refresh && !unknown.quota_forecast);
+}
+
+#[tokio::test]
 async fn xai_quota_catalog_worker_treats_empty_account_pool_as_idle() {
     let mut bundle = provider_xai::initialize(xai_config(), provider_ports())
         .await

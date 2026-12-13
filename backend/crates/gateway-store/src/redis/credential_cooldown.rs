@@ -949,6 +949,20 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
         })
     }
 
+    fn list_model_cooldowns<'a>(
+        &'a self,
+        account_id: &'a ProviderAccountId,
+    ) -> futures::future::BoxFuture<'a, Result<Vec<ProviderScopedCooldown>, ProviderStoreError>>
+    {
+        Box::pin(async move {
+            self.read_model_cooldowns(account_id.as_str())
+                .await
+                .map_err(|source| {
+                    provider_unavailable("list account model cooldowns").with_source(source)
+                })
+        })
+    }
+
     fn read_scoped<'a>(
         &'a self,
         account_id: &'a ProviderAccountId,

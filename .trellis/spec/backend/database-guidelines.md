@@ -61,6 +61,15 @@ to make an old snapshot pass. For example, an account without quality history ga
 after 0116 while its existing fields remain intact. Include the historical upgrade
 regressions whenever extending the migration chain, even for nullable metadata columns.
 
+### Global request profiles
+
+Both global write paths enforce 64 KiB per compact JSON object. Migration `0118`
+retains the UA mode checks and excludes only structural formatting spaces added
+by `jsonb::text`. Test upgrades with saved rows, nested JSON at the limit, and
+one byte over. A reset restores the default without erasing `legacy_selection`.
+Under the settings revision lock, include an actual legacy UA reset in the
+profile field audit, but never the UA value, omitted entries or repeated resets.
+
 ---
 
 ## Naming Conventions

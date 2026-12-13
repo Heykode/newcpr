@@ -103,6 +103,8 @@ function harness(t, initialStatus = status()) {
   }
   runInNewContext(outputText, {
     exports,
+    AbortController,
+    AbortSignal,
     window: { location: { reload() { network.reloads++ } } },
     require: name => dependencies[name] ?? require(name),
   })
@@ -266,4 +268,35 @@ test('restart precheck pins pending version and prevents submitting a changed ta
   assert.equal(posts, 0)
   assert.equal(h.network.reloads, 0)
   assert.equal(h.store.restarting, false)
+})
+
+test('stopping a session cancels polling and discards late status from the old session', async (t) => {
+  const h = harness(t, status('running', 'previous'))
+  await h.store.loadSystem()
+  assert.equal(h.poll.isActive.value, true)
+  const late = Promise.withResolvers()
+  h.network.get = () => late.promise
+  const pending = h.poll.tick()
+  h.store.stopTracking()
+  assert.equal(h.event.eventSource.value, null)
+  assert.equal(h.poll.isActive.value, false)
+  h.store.startTracking()
+  h.network.get = async () => status()
+  await h.store.loadSystem()
+  late.resolve(status('succeeded', 'previous'))
+  await pending
+  assert.equal(h.store.needRestart, false)
+  assert.equal(h.store.phase.kind, 'ready')
+  assert.equal(h.poll.isActive.value, false)
+})
+
+test('closing a session during event connection cannot submit an update', async (t) => {
+  const h = harness(t)
+  await h.store.loadSystem()
+  const pending = h.store.updateNow('3.2.0', 'stable')
+  h.store.stopTracking()
+  assert.equal(await pending, null)
+  assert.equal(h.calls.includes('post'), false)
+  assert.equal(h.poll.isActive.value, false)
+  assert.equal(h.store.version, null)
 })

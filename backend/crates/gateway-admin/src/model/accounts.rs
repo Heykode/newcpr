@@ -618,6 +618,7 @@ pub struct ProviderAccountCapabilities {
     pub quota_credits: bool,
     pub quota: bool,
     pub quota_refresh: bool,
+    pub quota_forecast: bool,
     pub profile: bool,
     pub subscription: bool,
     pub avatar: bool,

@@ -34,6 +34,19 @@ pub mod relogin_templates;
 pub mod request_capture;
 pub mod reset_credits;
 pub mod settings;
+
+/// 按 UTC 整天回溯，未启用按天清理或窗口覆盖全部可表示时间时没有截止点
+#[must_use]
+pub fn retention_cutoff(
+    now: chrono::DateTime<chrono::Utc>,
+    days: u32,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if days == 0 {
+        return None;
+    }
+    now.checked_sub_days(chrono::Days::new(u64::from(days)))
+}
+
 pub mod system;
 pub mod team_maintenance;
 pub mod user_agent;

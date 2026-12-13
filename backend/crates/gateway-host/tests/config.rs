@@ -22,6 +22,21 @@ fn system_update_defaults_should_use_host_build_metadata_and_fork_repository() {
 }
 
 #[test]
+fn startup_and_updater_require_a_parseable_running_version() {
+    let source = std::path::Path::new("deploy");
+    let assets = std::path::Path::new("deploy/../web/dist");
+    for version in ["", " ", "release", "1.2", "v1.2.3-"] {
+        let mut config = valid_config();
+        config.system_update.version = version.to_owned();
+        assert!(config.system_update.running_version().is_err());
+        assert!(config.resolve_and_validate(source, assets).is_err());
+    }
+    let mut config = valid_config();
+    config.system_update.version = "v1.2.3-rc.2".to_owned();
+    config.resolve_and_validate(source, assets).unwrap();
+}
+
+#[test]
 fn updater_inherits_resolved_assets_and_only_resolves_explicit_overrides() {
     let source = std::path::Path::new("deploy");
     let assets = std::path::Path::new("deploy/../web/dist");

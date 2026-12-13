@@ -390,3 +390,29 @@ impl fmt::Debug for RegeneratedAdminApiKey {
             .finish()
     }
 }
+
+/// 适用于单次更新、合并结果及 Provider 首次初始化
+pub const MAX_REQUEST_PROFILES: u16 = 256;
+
+/// 全局与 Key 画像共用数量及编码大小限制，显式删除也占一个更新项
+pub fn validate_request_profiles<'a>(
+    profiles: impl ExactSizeIterator<Item = Option<&'a gateway_core::account::OpaqueProviderData>>,
+) -> Result<(), &'static str> {
+    validate_request_profile_count(profiles.len())?;
+    for profile in profiles.flatten() {
+        if serde_json::to_vec(profile.expose_to_provider())
+            .map_or(true, |encoded| encoded.len() > 64 * 1024)
+        {
+            return Err("单个客户端身份配置不能超过 64 KiB");
+        }
+    }
+    Ok(())
+}
+
+/// 局部更新与保留项合并后仍需满足总量约束
+pub fn validate_request_profile_count(count: usize) -> Result<(), &'static str> {
+    if count > usize::from(MAX_REQUEST_PROFILES) {
+        return Err("客户端身份配置不能超过 256 项");
+    }
+    Ok(())
+}

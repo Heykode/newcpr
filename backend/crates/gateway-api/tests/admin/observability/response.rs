@@ -256,9 +256,10 @@ async fn dashboard_summary_should_include_quota_exhaustion_in_unavailable_headli
         provider_accounts: AccountPoolMetrics {
             quota_paused: Default::default(),
             total: 1002,
-            normal: 943,
+            available: 943,
+            normal: 942,
             quota_exhausted: 52,
-            rate_limited: 0,
+            rate_limited: 1,
             disabled: 3,
             error: 4,
         },

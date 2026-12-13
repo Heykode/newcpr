@@ -466,10 +466,18 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             .map(|profile| BTreeMap::from([(openai.clone(), profile)]))
             .unwrap_or_default(),
     };
-    let (_, unchanged) = store
+    let (unchanged_revision, unchanged) = store
         .update_client_key(update(None), &context)
         .await
         .unwrap();
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision=$1",
+    )
+    .bind(i64::try_from(unchanged_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(fields.is_empty(), "{fields:?}");
     assert_eq!(
         unchanged.request_profile_overrides.get(&openai),
         Some(&profile)
@@ -510,6 +518,47 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
         .await
         .unwrap();
     assert!(snapshot.client_api_keys[0].request_profiles.is_empty());
+    sqlx::query(
+        "update client_api_keys set provider_request_profiles_json = (
+        select jsonb_object_agg('provider_' || n, '{}'::jsonb) from generate_series(1,256) n
+    ) where id = $1",
+    )
+    .bind(id.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let before =
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        store
+            .update_client_key(update(Some(Some(profile.clone()))), &context)
+            .await
+            .unwrap_err()
+            .kind(),
+        gateway_admin::ports::store::AdminStoreErrorKind::Invalid,
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap(),
+        before
+    );
+    let mut replace = update(Some(Some(profile.clone())));
+    let replaced = gateway_core::routing::ProviderKind::new("provider_1").unwrap();
+    replace
+        .request_profile_override_updates
+        .insert(replaced.clone(), None);
+    let (_, record) = store.update_client_key(replace, &context).await.unwrap();
+    assert_eq!(record.request_profile_overrides.len(), 256);
+    assert_eq!(
+        record.request_profile_overrides.get(&openai),
+        Some(&profile)
+    );
+    assert!(!record.request_profile_overrides.contains_key(&replaced));
     database.close().await;
 }
 
@@ -558,6 +607,22 @@ async fn batch_key_changes_preserve_unselected_fields_and_roll_back_the_whole_se
         .batch_update_client_keys(command.clone(), Box::new(|_| Ok(())), &context)
         .await
         .unwrap();
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision=$1",
+    )
+    .bind(i64::try_from(first_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fields,
+        [
+            "enabled",
+            "group_ids",
+            "peer_sharing_json",
+            "routing_scope:all->groups"
+        ]
+    );
     for id in &ids {
         let record = store.get_client_key(id).await.unwrap().unwrap();
         assert!(!record.enabled);

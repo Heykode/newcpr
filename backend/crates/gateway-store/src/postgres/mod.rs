@@ -20,6 +20,7 @@ mod admin_security_audit;
 mod admission_recovery;
 mod backup;
 mod billing_snapshot;
+mod changed_fields;
 mod client_budget_buffer;
 mod client_budget_windows;
 mod client_budgets;
@@ -248,12 +249,16 @@ impl ControlPlaneRepository for PgControlPlaneRepository {
                     kind: crate::ConflictKind::StaleRevision,
                 });
             }
-            let revision =
+            let previous = load_runtime_settings_in_transaction(&mut transaction).await?;
+            let (revision, profile_reset) =
                 update_runtime_settings_in_transaction(&mut transaction, &replacement.settings)
                     .await?;
-            append_admin_audit_event_in_transaction(&mut transaction, replacement.audit, revision)
-                .await?;
-            load_control_plane_in_transaction(&mut transaction).await
+            let saved = load_control_plane_in_transaction(&mut transaction).await?;
+            let mut audit = replacement.audit;
+            audit.changed_fields =
+                runtime_settings::changed_settings(&previous, &saved.settings, profile_reset);
+            append_admin_audit_event_in_transaction(&mut transaction, audit, revision).await?;
+            Ok(saved)
         }
         .await;
         match result {
@@ -361,6 +366,21 @@ impl PgControlPlaneRepository {
         })?;
         let result = async {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
+            let key_ids: Vec<String> = match &mutation {
+                ControlPlaneMutation::BatchUpdateClientKeys(command, _) => command
+                    .ids
+                    .iter()
+                    .map(|id| id.as_str().to_owned())
+                    .collect(),
+                ControlPlaneMutation::UpdateClientApiKey(key) => vec![key.id.clone()],
+                ControlPlaneMutation::SetClientApiKeyEnabled { id, .. } => vec![id.clone()],
+                _ => Vec::new(),
+            };
+            let before = if key_ids.is_empty() {
+                None
+            } else {
+                Some(changed_fields::EditableRows::keys(&mut transaction, &key_ids).await?)
+            };
             match mutation {
                 ControlPlaneMutation::BatchUpdateClientKeys(command, merge_profiles) => {
                     client_keys::batch_update_client_keys_in_transaction(
@@ -379,26 +399,6 @@ impl PgControlPlaneRepository {
                     insert_client_api_key_in_transaction(&mut transaction, &key).await?;
                 }
                 ControlPlaneMutation::UpdateClientApiKey(key) => {
-                    let previously_restricted = sqlx::query_scalar::<_, bool>(
-                        "select exists(
-                           select 1 from client_api_key_groups where client_api_key_id = $1
-                         )",
-                    )
-                    .bind(&key.id)
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(|_| {
-                        postgres_unavailable("load client API key routing scope for audit")
-                    })?;
-                    if previously_restricted && key.group_ids.is_empty() {
-                        audit
-                            .changed_fields
-                            .push("routing_scope:groups->all".to_owned());
-                    } else if !previously_restricted && !key.group_ids.is_empty() {
-                        audit
-                            .changed_fields
-                            .push("routing_scope:all->groups".to_owned());
-                    }
                     update_client_api_key_in_transaction(&mut transaction, &key).await?;
                 }
                 ControlPlaneMutation::SetClientApiKeyEnabled { id, enabled } => {
@@ -411,6 +411,10 @@ impl PgControlPlaneRepository {
                 ControlPlaneMutation::SetAdminApiKey(key) => {
                     update_admin_api_key_in_transaction(&mut transaction, key).await?;
                 }
+            }
+            if let Some(before) = before {
+                let saved = changed_fields::EditableRows::keys(&mut transaction, &key_ids).await?;
+                audit.changed_fields = before.changes(&saved);
             }
             append_admin_audit_event_in_transaction(&mut transaction, audit, revision).await?;
             Ok(revision)

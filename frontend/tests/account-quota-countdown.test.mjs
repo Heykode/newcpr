@@ -153,6 +153,7 @@ function textContent(node) {
 function quotaAccount(windows, usage = {}) {
   return {
     authenticationKind: 'oauth',
+    capabilities: { quota: true, quotaRefresh: true, quotaForecast: true },
     quota: { windows },
     usage: {
       requestCount: 4,
@@ -870,6 +871,14 @@ for (const [label, windows, usage, expectedCost] of [
     }
   })
 }
+
+test('real SummaryCell hides unsupported forecasts without removing quota details', (context) => {
+  const account = quotaAccount([quotaWindow(130)])
+  account.capabilities.quotaForecast = false
+  const { root } = mountComponent(context, 'AccountQuotaSummaryCell/index.vue', { account })
+  assert.doesNotMatch(textContent(root), /预计周额度/)
+  assert.equal(descendants(root, node => node.tag === 'button' && /^查看.*详情$/.test(node.props['aria-label'] ?? '')).length, 1)
+})
 
 test('real SummaryCell emits only explicit forecast clicks with the current account and preserves quota details', async (context) => {
   const events = []

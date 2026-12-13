@@ -18,7 +18,7 @@
       "pending": "Pending",
       "issueCountsEmpty": "Disabled: — · Errors: —",
       "availableDescription": "Account is currently available",
-      "limitedDescription": "Account requests are temporarily restricted",
+      "limitedDescription": "Includes accounts with limits on individual models. Other models remain available.",
       "issueCounts": "Disabled: {disabled} · Errors: {error}",
       "title": "Account status",
       "description": "Account pool health",

@@ -411,7 +411,7 @@ test('quota forecast is loaded only on demand and cannot replace another account
       getAccountQuotaForecast: (params, options) => new Promise(resolve => pending.push({ ...params, ...options, resolve })),
       refreshAccountQuota: async ({ accountId }) => {
         refreshes += 1
-        return { account: { id: accountId } }
+        return { account: { id: accountId, capabilities: { quotaRefresh: true, quotaForecast: true } } }
       },
     },
     '@/components/base/BaseToast': { toast: { success: () => {} } },

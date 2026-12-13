@@ -75,7 +75,7 @@ const forecastOpen = ref(false)
 const googleProfilesOpen = ref(false)
 
 function openQuotaForecast(account: AccountRow) {
-  if (account.provider === 'antigravity')
+  if (!account.capabilities?.quotaForecast)
     return
   forecastAccount.value = account
   forecastOpen.value = true
@@ -161,9 +161,24 @@ const {
   request: requestRelogin,
 } = useAccountRelogin({ accounts, reload: refreshAccountsSilently })
 
+function syncForecastAccount(account: AccountRow) {
+  if (forecastAccount.value?.id !== account.id)
+    return
+  if (!account.capabilities?.quotaForecast)
+    forecastOpen.value = false
+  forecastAccount.value = account
+}
+
+watch(accounts, (rows) => {
+  if (!forecastOpen.value)
+    return
+  const latest = rows.find(row => row.id === forecastAccount.value?.id)
+  if (latest)
+    syncForecastAccount(latest)
+})
+
 async function applyForecastAccount(account: AccountRow) {
-  if (forecastAccount.value?.id === account.id)
-    forecastAccount.value = account
+  syncForecastAccount(account)
   await replaceAccountQuery(account)
 }
 
@@ -355,6 +370,7 @@ const visibleColumnKeys = useLocalStorage<string[]>(
   accountColumnOptions.map(column => column.key),
   { serializer: { read: readAccountColumnKeys, write: writeAccountColumnKeys } },
 )
+const usageColumn = accountColumns.find(column => column.key === 'usage')
 const visibleAccountColumns = computed(() => accountColumns.filter(column =>
   ['expander', 'selection', 'actions'].includes(column.key)
   || visibleColumnKeys.value.includes(column.key),
@@ -605,6 +621,10 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
               <AccountHealthTimeline :buckets="row.healthTimeline" />
             </template>
 
+            <template #header-usage>
+              <span :title="t('accounts.fields.usageSort')">{{ usageColumn?.label }}</span>
+            </template>
+
             <template #usage="{ row }">
               <AccountQuotaSummaryCell
                 :account="row"
@@ -691,7 +711,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
     </BaseCard>
 
     <AccountQuotaForecastModal
-      v-if="forecastAccount"
+      v-if="forecastAccount?.capabilities?.quotaForecast"
       v-model="forecastOpen"
       :account="forecastAccount"
       :cache="forecastCache"

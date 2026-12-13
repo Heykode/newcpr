@@ -1795,18 +1795,47 @@ mod response {
         }
     }
 
-    async fn account_response(
+    #[tokio::test]
+    async fn read_only_quota_allows_read_but_rejects_refresh_and_forecast() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let mut account = account_fixture();
+        account.capabilities.quota_refresh = false;
+        account.capabilities.quota_forecast = false;
+        *fixture.account.lock().unwrap() = Some(account);
+        let row = account_response(
+            &fixture,
+            Method::GET,
+            "/api/admin/accounts/quota?accountId=acct_cost",
+            false,
+        )
+        .await;
+        assert_eq!(row["capabilities"]["quota"], true);
+        assert_eq!(row["capabilities"]["quotaRefresh"], false);
+        assert_eq!(row["capabilities"]["quotaForecast"], false);
+        for (method, path) in [
+            (Method::POST, "/api/admin/accounts/quota/refresh"),
+            (
+                Method::GET,
+                "/api/admin/accounts/quota-forecast?accountId=acct_cost",
+            ),
+        ] {
+            let response = request_account(&fixture, method, path).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+    }
+
+    async fn request_account(
         fixture: &AdminTestFixture,
         method: Method,
         path: &str,
-        is_list: bool,
-    ) -> Value {
+    ) -> axum::response::Response {
         let body = if method == Method::POST {
             Body::from(json!({"accountId": "acct_cost"}).to_string())
         } else {
             Body::empty()
         };
-        let response = gateway_api::admin::accounts::router::<AdminTestState>()
+        gateway_api::admin::accounts::router::<AdminTestState>()
             .with_state(fixture.state())
             .oneshot(
                 Request::builder()
@@ -1819,8 +1848,17 @@ mod response {
                     .expect("account request"),
             )
             .await
-            .expect("account response");
-        assert_eq!(response.status(), StatusCode::OK);
+            .expect("account response")
+    }
+
+    async fn account_response(
+        fixture: &AdminTestFixture,
+        method: Method,
+        path: &str,
+        is_list: bool,
+    ) -> Value {
+        let response = request_account(fixture, method, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
         let body = to_bytes(response.into_body(), 64 * 1024)
             .await
             .expect("account response body");
@@ -1916,6 +1954,9 @@ mod response {
             model_cooldowns: Default::default(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
+                quota: true,
+                quota_refresh: true,
+                quota_forecast: true,
                 quota_settings_supported: true,
                 ..Default::default()
             },

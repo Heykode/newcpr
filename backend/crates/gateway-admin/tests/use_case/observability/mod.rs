@@ -436,6 +436,28 @@ async fn health_timeline_counts_incomplete_and_preserves_status_precedence() {
 }
 
 #[tokio::test]
+async fn missing_slot_detail_counts_model_limited_accounts_as_available() {
+    let range = observation_range(Utc::now());
+    let mut store = FixtureObservabilityStore::new(range);
+    store.accounts = AccountPoolMetrics {
+        total: 2,
+        rate_limited: 2,
+        available: 1,
+        ..Default::default()
+    };
+    let services = observability_services(Arc::new(store)).await;
+    let capacity = services
+        .observability()
+        .dashboard_summary(range, TrendKind::Usage)
+        .await
+        .unwrap()
+        .capacity;
+    assert_eq!(capacity.total_slots, 1);
+    assert_eq!(capacity.used_slots, None);
+    assert_eq!(capacity.available_slots, None);
+}
+
+#[tokio::test]
 async fn dashboard_summary_should_project_rebuildable_runtime_slots() {
     let now = Utc::now();
     let store = Arc::new(FixtureObservabilityStore::new(observation_range(now)));
@@ -779,6 +801,7 @@ async fn usage_insights_rejects_unavailable_projection_without_partial_costs() {
 }
 
 struct FixtureObservabilityStore {
+    accounts: AccountPoolMetrics,
     trend: Mutex<Vec<RequestMetricPoint>>,
     overview: Mutex<UsageOverview>,
     projected_costs: Mutex<Vec<gateway_admin::model::observability::UsageProjectedCostPoint>>,
@@ -802,6 +825,7 @@ struct FixtureObservabilityStore {
 impl FixtureObservabilityStore {
     fn new(range: TimeRange) -> Self {
         Self {
+            accounts: AccountPoolMetrics::default(),
             trend: Mutex::new(Vec::new()),
             overview: Mutex::new(UsageOverview {
                 analytics: gateway_admin::model::observability::AnalyticsMetadata {
@@ -987,7 +1011,7 @@ impl ObservabilityStore for FixtureObservabilityStore {
             },
             range,
             totals: Default::default(),
-            provider_accounts: AccountPoolMetrics::default(),
+            provider_accounts: self.accounts.clone(),
             trend: self
                 .trend
                 .lock()

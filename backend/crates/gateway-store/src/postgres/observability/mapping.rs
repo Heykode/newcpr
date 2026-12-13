@@ -282,6 +282,7 @@ pub(crate) const fn admin_account_pool_metrics(
     admin_observability::AccountPoolMetrics {
         quota_paused: metrics.quota_paused,
         total: metrics.total,
+        available: metrics.available,
         normal: metrics.normal,
         quota_exhausted: metrics.quota_exhausted,
         rate_limited: metrics.rate_limited,

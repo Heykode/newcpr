@@ -346,6 +346,14 @@ struct CurrentAttempt {
 }
 
 impl CurrentAttempt {
+    // Provider 可在建流后切换传输，未收到响应观测时才沿用准备阶段的选择
+    fn upstream_transport(&self) -> &crate::upstream::UpstreamTransport {
+        self.response_observation.as_ref().map_or_else(
+            || self.metadata.transport(),
+            ProviderResponseObservation::transport,
+        )
+    }
+
     fn upstream_request_id(&self) -> Option<&str> {
         self.response_observation
             .as_ref()
@@ -2205,6 +2213,18 @@ where
             .and_then(ProviderResponseObservation::status_code);
         let (upstream_transport, http_version, websocket_pool) =
             self.current_transport_observation();
+        let session_transport_recovery = self.current.as_ref().and_then(|current| {
+            let provider = current.metadata.provider();
+            let failed_transport = self
+                .engine
+                .providers()
+                .get(provider)?
+                .recovered_session_transport(current.upstream_transport())?;
+            Some(super::SessionTransportRecovery {
+                provider: provider.clone(),
+                failed_transport,
+            })
+        });
         let service_tier = self.current_service_tier();
         let provider_metadata_json = self.current_provider_metadata_json();
         self.record_final_usage();
@@ -2228,6 +2248,7 @@ where
                 upstream_request_id,
                 upstream_response_id: self.observation.upstream_response_id.clone(),
                 upstream_transport,
+                session_transport_recovery,
                 http_version,
                 websocket_pool,
                 service_tier,
@@ -2446,6 +2467,7 @@ where
                 upstream_request_id: finalization.upstream_request_id.or(upstream_request_id),
                 upstream_response_id: self.observation.upstream_response_id.clone(),
                 upstream_transport,
+                session_transport_recovery: None,
                 http_version,
                 websocket_pool,
                 service_tier,

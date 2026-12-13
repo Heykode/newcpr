@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { Menu } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import FestivalScene from '@/components/festival/index.vue'
 
 import { t } from '@/i18n'
+import { useAuthStore } from '@/stores/modules/auth'
 import { useSystemUpdateStore } from '@/stores/modules/system-update'
 import { useThemeStore } from '@/stores/modules/theme'
 import { useUiStore } from '@/stores/modules/ui'
@@ -20,6 +21,7 @@ import { useSidebarFocus } from './useSidebarFocus'
 const uiStore = useUiStore()
 const themeStore = useThemeStore()
 const systemUpdateStore = useSystemUpdateStore()
+const auth = useAuthStore()
 const { sidebarCollapsed } = storeToRefs(uiStore)
 const { toggleSidebar } = uiStore
 const route = useRoute()
@@ -49,7 +51,6 @@ const mobileSidebarPanel = ref<HTMLElement | null>(null)
 const { restoreFocus } = useSidebarFocus(mobileSidebarPanel, mobileSidebarOpen)
 const aboutOpen = shallowRef(false)
 const systemUpdateOpen = shallowRef(false)
-const systemUpdateOpening = shallowRef(false)
 
 function openMobileSidebar() {
   mobileSidebarOpen.value = true
@@ -59,30 +60,25 @@ function closeMobileSidebar() {
   mobileSidebarOpen.value = false
 }
 
-async function openSystemUpdate() {
-  if (systemUpdateOpen.value || systemUpdateOpening.value)
-    return
-
-  systemUpdateOpening.value = true
-  try {
-    await systemUpdateStore.loadSystem(false)
-  }
-  catch {
-    // 弹窗打开后由弹窗内的加载逻辑提示失败原因。
-  }
-  finally {
-    systemUpdateOpening.value = false
+function openSystemUpdate() {
+  if (auth.isAuthenticated)
     systemUpdateOpen.value = true
-  }
 }
 
-onMounted(() => {
-  void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
-})
+function stopTracking() {
+  systemUpdateOpen.value = false
+  systemUpdateStore.stopTracking()
+}
 
-onBeforeUnmount(() => {
-  systemUpdateStore.disconnectUpdateEvents()
-})
+watch(() => auth.isAuthenticated, (active) => {
+  if (!active) {
+    stopTracking()
+    return
+  }
+  systemUpdateStore.startTracking()
+  void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(stopTracking)
 
 watch(
   () => route.fullPath,

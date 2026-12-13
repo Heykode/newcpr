@@ -115,7 +115,7 @@ const accountTypeLabel = computed(() => {
           消费：{{ usdCost?.estimatedAmountDisplay ?? '—' }}
         </span>
         <button
-          v-if="account.provider !== 'antigravity'"
+          v-if="account.capabilities?.quotaForecast"
           type="button"
           class="min-w-0 cursor-pointer text-left wrap-anywhere text-cp-primary-text underline decoration-dotted underline-offset-2"
           aria-haspopup="dialog"

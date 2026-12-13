@@ -925,6 +925,10 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         })?;
         let result = async {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
+            lock_account_egress_in_transaction(&mut transaction).await?;
+            let before = super::super::changed_fields::EditableRows::accounts(
+                &mut transaction, &command.account_ids,
+            ).await?;
             // Optional policy patches and explicit scheduling actions retain their
             // intent fences, even when writing the same value. Ordinary full-form
             // saves may carry unchanged enabled/weight/groups alongside a new name.
@@ -933,8 +937,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 && command.outbound_proxy.is_none()
                 && command.model_access.is_none()
                 && command.turn_state_injection_enabled.is_none()
-                && command.request_proxy_source.is_none()
-;
+                && command.request_proxy_source.is_none();
             let recovery_owners = if preserve_recovery {
                 super::super::quality_ops::capture_edit_owners(
                     &mut transaction,
@@ -982,7 +985,9 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     .bind(&command.account_ids).bind(enabled).execute(&mut *transaction).await
                     .map_err(|_| postgres_unavailable("set account quota credits policy"))?;
             }
-            set_platform_icon(&mut transaction, &command.account_ids, command.platform_icon.as_deref()).await?;
+            let icon_changed = set_platform_icon(
+                &mut transaction, &command.account_ids, command.platform_icon.as_deref(),
+            ).await?;
             if let Some(name) = &command.custom_name {
                 update_custom_name_in_transaction(
                     &mut transaction,
@@ -1002,7 +1007,16 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             if let Some(cost) = &command.purchase_cost {
                 super::purchase_costs::update(&mut transaction, &command.account_ids, cost).await?;
             }
-            append_admin_audit_event_in_transaction(&mut transaction, command.audit, revision)
+            let saved = super::super::changed_fields::EditableRows::accounts(
+                &mut transaction, &command.account_ids,
+            ).await?;
+            let mut audit = command.audit;
+            audit.changed_fields = before.changes(&saved);
+            if icon_changed {
+                audit.changed_fields.push("platform_icon".to_owned());
+                audit.changed_fields.sort_unstable();
+            }
+            append_admin_audit_event_in_transaction(&mut transaction, audit, revision)
                 .await?;
             super::super::quality_ops::preserve_edit_owners(&mut transaction, recovery_owners)
                 .await
@@ -1629,15 +1643,19 @@ async fn set_platform_icon(
     transaction: &mut Transaction<'_, Postgres>,
     ids: &[String],
     icon: Option<&str>,
-) -> StoreResult<()> {
-    let Some(icon) = icon else { return Ok(()) };
-    sqlx::query("update provider_accounts set platform_icon=nullif($2, '') where id=any($1)")
-        .bind(ids)
-        .bind(icon)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|source| postgres_unavailable("set account platform icon").with_source(source))?;
-    Ok(())
+) -> StoreResult<bool> {
+    // Older purchase-ledger snapshots predate the optional icon column.
+    let Some(icon) = icon else { return Ok(false) };
+    let result = sqlx::query(
+        "update provider_accounts set platform_icon=nullif($2, '')
+        where id=any($1) and platform_icon is distinct from nullif($2, '')",
+    )
+    .bind(ids)
+    .bind(icon)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("set account platform icon").with_source(source))?;
+    Ok(result.rows_affected() != 0)
 }
 
 async fn update_custom_name_in_transaction(

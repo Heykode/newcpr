@@ -25,7 +25,7 @@ export function useOpsErrorsTable(options: UseOpsErrorsTableOptions) {
   // 时间、平台和搜索共同构成分页快照，避免翻页混入另一组筛选结果。
   let tableParams = snapshot()
   const filterKey = () => JSON.stringify([search.value, options.filters?.value])
-  let tableFilterKey = filterKey()
+  let tableFilterKey: string | undefined
 
   function snapshot() {
     return {
@@ -69,8 +69,6 @@ export function useOpsErrorsTable(options: UseOpsErrorsTableOptions) {
   function reloadLatest() {
     tableParams = snapshot()
     tableFilterKey = filterKey()
-    // 筛选失败不能继续展示上一范围的数据，错误态由面板单独呈现。
-    query.items.value = []
     return query.reloadFromStart()
   }
 
@@ -92,12 +90,13 @@ export function useOpsErrorsTable(options: UseOpsErrorsTableOptions) {
       if (!disposed && options.active.value && tableFilterKey !== filterKey())
         void reloadLatest()
     },
-    { debounce: 250 },
+    { debounce: 250, flush: 'sync' },
   )
 
   watch(filterKey, () => {
-    query.invalidate()
-    query.items.value = []
+    // 清空列表后，即使在防抖期内撤销筛选，也需要重新加载原条件。
+    tableFilterKey = undefined
+    query.reset()
   }, { flush: 'sync' })
 
   watch([options.timeRangeParams, options.provider, options.active], () => {

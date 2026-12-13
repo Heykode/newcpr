@@ -537,6 +537,8 @@ pub struct RequestMetricPoint {
 /// 账号池的统一五态统计。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountPoolMetrics {
+    /// 整号仍可调度的账号数，包含仅部分模型限流的账号。
+    pub available: u64,
     pub quota_paused: u64,
     pub total: u64,
     pub normal: u64,

@@ -92,7 +92,7 @@ const accountStatusCounts = computed(() => {
     rateLimited,
     disabled,
     error,
-    unavailable: quotaPaused + quotaExhausted + rateLimited + disabled + error,
+    unavailable: p.unavailable,
   }
 })
 

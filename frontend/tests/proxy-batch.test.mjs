@@ -23,6 +23,33 @@ function load(path, dependencies = {}) {
 const exports = load('../src/views/proxies/utils/batch.ts')
 const { parseProxyBatch, proxyBatchInputError } = exports
 
+test('batch tests ignore late results after stop and reject mismatched records', async (t) => {
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const { useProxyBatchTest } = load('../src/views/proxies/composables/useProxyBatchTest.ts', { '../utils/batch': exports })
+  const pending = Promise.withResolvers()
+  let calls = 0
+  let signal
+  const batch = scope.run(() => useProxyBatchTest(async (_, options) => {
+    calls++
+    signal = options.signal
+    return pending.promise
+  }))
+  const rows = ['a', 'b', 'c'].map(id => ({ id, name: id }))
+  const run = batch.run(rows)
+  await batch.run(rows)
+  batch.stop()
+  pending.resolve(rows.slice(0, 2).reverse().map(row => ({ status: 'succeeded', data: { ...row, lastTest: { success: true } } })))
+  await run
+  assert.equal(signal.aborted, true)
+  assert.equal(calls, 1)
+  assert.equal(batch.items.value[0].status, 'unknown')
+  assert.equal(batch.items.value[2].status, 'skipped')
+  await batch.run(rows.slice(0, 2))
+  assert.equal(calls, 2)
+  assert.ok(batch.items.value.every(item => item.status === 'unknown' && !item.record))
+})
+
 test('official proxy catalog cancels disposed reads and respects the returned page size', async (t) => {
   const dependencies = { '@/utils/async': { errorMessage: error => error.message } }
   dependencies['./useRequestState'] = load('../src/composables/useRequestState.ts', dependencies)

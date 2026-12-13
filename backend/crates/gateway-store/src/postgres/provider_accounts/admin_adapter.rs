@@ -1035,39 +1035,6 @@ impl AccountStore for PgAdminAccountStore {
                 "invalid provider account ID",
             )
         })?;
-        let mut changed_fields = vec![
-            "enabled".to_owned(),
-            "concurrency_limit".to_owned(),
-            "weight".to_owned(),
-            "groups".to_owned(),
-        ];
-        if command.credential_proxy_id.is_some() {
-            changed_fields.push("credential_proxy_id".to_owned());
-        }
-        if command.outbound_proxy.is_some() {
-            changed_fields.push("outbound_proxy".to_owned());
-        }
-        if command.egress_mode.is_some() {
-            changed_fields.push("egress_mode".to_owned());
-        }
-        if command.turn_state_injection_enabled.is_some() {
-            changed_fields.push("turn_state_injection_enabled".to_owned());
-        }
-        if command.request_proxy_source.is_some() {
-            changed_fields.push("request_proxy_source".to_owned());
-        }
-        if command.platform_icon.is_some() {
-            changed_fields.push("platform_icon".to_owned());
-        }
-        if command.custom_name.is_some() {
-            changed_fields.push("custom_name".to_owned());
-        }
-        if command.purchase_cost.is_some() {
-            changed_fields.push("purchase_cost".to_owned());
-        }
-        if command.model_access.is_some() {
-            changed_fields.push("model_access".to_owned());
-        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
@@ -1094,7 +1061,7 @@ impl AccountStore for PgAdminAccountStore {
                     "update",
                     "provider_account",
                     &command.account_id,
-                    changed_fields,
+                    Vec::new(),
                 ),
             })
             .await
@@ -1165,45 +1132,6 @@ impl AccountStore for PgAdminAccountStore {
         } else {
             "provider_accounts".to_owned()
         };
-        let mut changed_fields = Vec::new();
-        for (changed, field) in [
-            (command.purchase_cost.is_some(), "purchase_cost"),
-            (
-                command.request_proxy_source.is_some(),
-                "request_proxy_source",
-            ),
-            (command.egress_mode.is_some(), "egress_mode"),
-            (
-                command.auto_use_quota_credits.is_some(),
-                "auto_use_quota_credits",
-            ),
-            (command.quota_settings.is_some(), "quota_settings"),
-            (command.enabled.is_some(), "enabled"),
-            (
-                command.turn_state_injection_enabled.is_some(),
-                "turn_state_injection_enabled",
-            ),
-            (command.concurrency_limit.is_some(), "concurrency_limit"),
-            (command.weight.is_some(), "weight"),
-            (command.group_ids.is_some(), "groups"),
-            (command.model_access.is_some(), "model_access"),
-        ] {
-            if changed {
-                changed_fields.push(field.to_owned());
-            }
-        }
-        if command.credential_proxy_id.is_some() {
-            changed_fields.push("credential_proxy_id".to_owned());
-        }
-        if command.outbound_proxy.is_some() {
-            changed_fields.push("outbound_proxy".to_owned());
-        }
-        if command.platform_icon.is_some() {
-            changed_fields.push("platform_icon".to_owned());
-        }
-        if command.custom_name.is_some() {
-            changed_fields.push("custom_name".to_owned());
-        }
         let config_revision = self
             .accounts
             .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
@@ -1230,7 +1158,7 @@ impl AccountStore for PgAdminAccountStore {
                     "batch_update",
                     "provider_account",
                     &audit_target,
-                    changed_fields,
+                    Vec::new(),
                 ),
             })
             .await

@@ -276,6 +276,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
             quota_credits: oauth,
             quota: oauth,
             quota_refresh: oauth,
+            quota_forecast: oauth,
             profile: oauth,
             subscription: oauth,
             avatar: oauth,

@@ -12,10 +12,8 @@ use gateway_core::{
 
 use super::{AdminModelError, Revision, account_groups::AccountGroupRef};
 
-pub type ProviderRequestProfileOverrides =
-    std::collections::BTreeMap<ProviderKind, gateway_core::account::OpaqueProviderData>;
-pub type ProviderRequestProfileOverrideUpdates =
-    std::collections::BTreeMap<ProviderKind, Option<gateway_core::account::OpaqueProviderData>>;
+pub type ProviderRequestProfileOverrides = super::settings::ProviderRequestProfiles;
+pub type ProviderRequestProfileOverrideUpdates = super::settings::ProviderRequestProfileUpdates;
 
 /// Client Key 列表保持旧 HTTP 合同允许的完整非零 `u16` 页大小。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

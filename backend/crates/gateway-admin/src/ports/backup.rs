@@ -71,8 +71,16 @@ pub trait BackupRepository: Send + Sync {
         context: &MutationContext,
     ) -> AdminStoreResult<BackupRecord>;
 
-    /// 幂等插入 scheduled 任务；同一时间点或活跃冲突时返回 `false`（调用方推进游标即可）。
-    async fn insert_scheduled_record(&self, seed: BackupRecordSeed) -> AdminStoreResult<bool>;
+    /// 同事务检查计划、推进游标并入队；计划已变则不推进，任务冲突时只推进游标。
+    async fn insert_scheduled_record(
+        &self,
+        seed: BackupRecordSeed,
+        next_run_at: Option<DateTime<Utc>>,
+        expected_cron: &str,
+        expected_timezone: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
+        expected_retention_days: u32,
+    ) -> AdminStoreResult<bool>;
 
     /// 分页查询记录。
     async fn list_backup_records(
@@ -90,7 +98,11 @@ pub trait BackupRepository: Send + Sync {
     async fn list_pending_deletions(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>>;
 
     /// 读取 `expires_at` 已到期且非活跃的记录（completed/failed），供保留清理。
-    async fn list_expired_records(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>>;
+    async fn list_expired_records(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>>;
 
     /// 原子领取最旧的 queued 任务并迁移到 dumping；无任务返回 `None`。
     async fn claim_next_queued(&self, now: DateTime<Utc>)
@@ -123,6 +135,7 @@ pub trait BackupRepository: Send + Sync {
         next_run_at: DateTime<Utc>,
         expected_cron: &str,
         expected_timezone: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
     ) -> AdminStoreResult<bool>;
 
     /// 按完成时间及 ID 倒序分页读取 completed 计划备份，offset 相对完整集合
@@ -310,7 +323,15 @@ impl BackupRepository for UnavailableBackupRepository {
     ) -> AdminStoreResult<BackupRecord> {
         Err(disabled_store())
     }
-    async fn insert_scheduled_record(&self, _seed: BackupRecordSeed) -> AdminStoreResult<bool> {
+    async fn insert_scheduled_record(
+        &self,
+        _seed: BackupRecordSeed,
+        _next_run_at: Option<DateTime<Utc>>,
+        _expected_cron: &str,
+        _expected_timezone: &str,
+        _expected_next_run_at: Option<DateTime<Utc>>,
+        _expected_retention_days: u32,
+    ) -> AdminStoreResult<bool> {
         Err(disabled_store())
     }
     async fn list_backup_records(
@@ -328,7 +349,11 @@ impl BackupRepository for UnavailableBackupRepository {
     async fn list_pending_deletions(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
         Err(disabled_store())
     }
-    async fn list_expired_records(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
+    async fn list_expired_records(
+        &self,
+        _now: DateTime<Utc>,
+        _limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>> {
         Err(disabled_store())
     }
     async fn claim_next_queued(
@@ -363,6 +388,7 @@ impl BackupRepository for UnavailableBackupRepository {
         _next_run_at: DateTime<Utc>,
         _expected_cron: &str,
         _expected_timezone: &str,
+        _expected_next_run_at: Option<DateTime<Utc>>,
     ) -> AdminStoreResult<bool> {
         Err(disabled_store())
     }

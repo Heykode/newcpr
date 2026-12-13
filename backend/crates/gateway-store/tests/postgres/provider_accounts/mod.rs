@@ -2623,12 +2623,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
             (
                 "update".to_owned(),
                 i64::try_from(initial_revision + 1).expect("revision"),
-                vec![
-                    "enabled".to_owned(),
-                    "concurrency_limit".to_owned(),
-                    "weight".to_owned(),
-                    "groups".to_owned(),
-                ],
+                vec!["enabled".to_owned()],
             ),
             (
                 "delete".to_owned(),

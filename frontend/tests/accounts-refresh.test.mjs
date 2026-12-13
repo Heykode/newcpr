@@ -887,10 +887,22 @@ function toggleHarness(harness, row) {
   return { state, writes, selectedIds }
 }
 
+test('a read-only quota never sends a refresh request', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse()
+  initial.items[0].capabilities = { quota: true, quotaRefresh: false }
+  await mountLoaded(h, initial)
+  const { state, writes } = toggleHarness(h, initial.items[0])
+  const task = state.handleRefreshQuota(initial.items[0].id)
+  assert.equal(writes.length, 0)
+  await task
+})
+
 for (const action of ['handleRefreshQuota', 'handleRecover']) {
   test(`${action} forwards a complete returned row and its starting snapshot without a list reload`, async (t) => {
     const h = createHarness(t)
     const initial = accountResponse()
+    initial.items[0].capabilities = { quota: true, quotaRefresh: true }
     await mountLoaded(h, initial)
     const row = initial.items[0]
     const { state, writes, selectedIds } = toggleHarness(h, row)

@@ -1455,6 +1455,14 @@ pub trait ProviderCooldownPort: Send + Sync {
         cooldown: ProviderScopedCooldown,
     ) -> BoxFuture<'_, Result<bool, ProviderStoreError>>;
 
+    /// 仅用于状态展示；模型冷却不能作为整号阻断信号。
+    fn list_model_cooldowns<'a>(
+        &'a self,
+        _account_id: &'a ProviderAccountId,
+    ) -> BoxFuture<'a, Result<Vec<ProviderScopedCooldown>, ProviderStoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn read_scoped<'a>(
         &'a self,
         account_id: &'a ProviderAccountId,

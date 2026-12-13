@@ -1110,6 +1110,11 @@ Store 统计使用同一只读重复读快照，每条 SQL 最多 2 秒。监控
 - 卡片使用个人估值优先；本周期多个个人窗口已合格时选增量较大者，否则选最近学成的个人窗口。
   只有参考值时从有参考的窗口中选择当前使用率较大者。余额为该窗口容量乘剩余比例，重置时间也来自该窗口。
   已学成的 5 小时窗口可独立显示，不被尚未学成的周窗口遮蔽。完全无可估算账号时显示“学习中”，混合分组显示已知小计。
+- `capabilities.quota`、`quotaRefresh` 和 `quotaForecast` 分别表示额度读取、主动刷新和整号预测。
+  `POST /api/admin/accounts/quota/refresh` 和 `GET /api/admin/accounts/quota-forecast` 分别校验对应能力；
+  不支持时返回 `400`，不以空报告冒充成功。有预测能力但样本不足时仍返回带原因的报告。
+  OpenAI、xAI 的 OAuth 账号支持预测；Antigravity 模型组额度可读、可刷新，不参与整号预测。
+  账号用量列按保留期内累计 Token 排序，单行仍展示所属额度窗口的用量。
 - `GET /api/admin/accounts/quota-forecast` 保持原周/月格式；近期配对样本只预测剩余 Token，
   预计总量为本周期已记录 Token 加预测剩余。单条历史 reset 时间偏移不截断累计；
   缺少套餐的读数跳过，明确套餐变化或独立请求确认新周期后才重建累计。
@@ -1527,6 +1532,12 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 
 `providerRequestProfiles` 按 `openai`、`xai`、`antigravity` 保存全局画像；管理端后台操作使用全局画像，
 下游 Key 可按平台独立覆盖推理画像。未知平台的配置或清空操作均拒绝，不能静默写入。
+全局和每个下游 Key 分别限制为 256 项，每项紧凑 JSON 编码后最多 64 KiB；提交项和合并后的
+结果分别检查。省略保留，显式清空占一次提交项，但不再占留存名额。批量编辑按各 Key 的
+原有覆盖独立合并，任一失败则整批回滚。设置、账号和下游 Key 编辑审计记录实际变化的字段名，
+批量取并集；同值保存可以有审计事件，但不应列出未变化字段或记录配置值。
+全局画像显式传 `null` 也会将旧版固定或自动跟随版本的自定义 UA 恢复为默认值。
+实际重置仅记录 `provider_request_profiles_json` 字段名；已是默认或没有覆盖时不重复标记。
 
 | 方法 | 路由 | 作用 |
 | --- | --- | --- |
@@ -1605,8 +1616,11 @@ id, triggerKind, status, scheduledAt, objectKey, sizeBytes, sha256, attemptCount
 errorCode, errorMessage, startedAt, completedAt, expiresAt, createdAt, updatedAt
 ```
 
-`expiresAt` 在创建时确定：手动备份来自 `expiresInDays`，计划备份来自当时的
-`retentionDays`；到期后由 Worker 进入删除流程。
+对象键与 `expiresAt` 均以实际 `createdAt` 为基准；补跑不使用过去的 `scheduledAt` 起算寿命。
+手动使用 `expiresInDays`，计划使用当时的 `retentionDays`，零天不设到期时间。
+无法表示的到期时间返回 `400`；手动任务生成后、入队前存储版本变化返回 `409`。
+计划入队同时核对启用状态、Cron、时区、原游标、保留天数和存储版本；过期计划不推进游标。
+Worker 按 `expiresAt <= 当前时间` 判定到期。
 
 连接测试响应：
 
@@ -1759,6 +1773,10 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 | `GET` | `/api/admin/system/update/status` | 无 | 查询当前更新或回滚状态 |
 | `POST` | `/api/admin/system/rollback` | 无 | 回滚到保留的上一版本 |
 | `POST` | `/api/admin/system/restart` | 无 | 请求进程重启 |
+
+运行版本在启动、查询和安装检查中统一解析。更新必须显式提交非空、可解析的目标版本；
+目标与通道不兼容时在下载或写入更新状态前拒绝。关闭弹窗不停止已接受任务的跟踪；
+登出、会话失效或管理布局卸载时关闭本会话的 SSE 和轮询，不取消服务器任务。
 
 版本接口另返回进程级 `instanceId` 和 `restartSupported`。启用在线重启时，即使无更新也可手动确认重启；未启用时按钮禁用。重启前重新读取实例，提交后须等到不同 instanceId 和目标版本才刷新页面；POST 响应丢失只探测、不重复提交。
 

@@ -688,6 +688,7 @@ fn detached_early_failure_resumes_cancelled_store_write_and_settles_once_for_all
 
 struct ChargedProvider {
     fail: bool,
+    observed_http: bool,
 }
 
 fn known_charge() -> Decimal {
@@ -696,6 +697,13 @@ fn known_charge() -> Decimal {
 
 #[async_trait]
 impl Provider for ChargedProvider {
+    fn recovered_session_transport(
+        &self,
+        transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        (transport.as_str() == "http_sse").then(|| UpstreamTransport::new("websocket").unwrap())
+    }
+
     fn name(&self) -> &'static str {
         "openai"
     }
@@ -731,8 +739,14 @@ impl Provider for ChargedProvider {
         } else {
             Ok(GatewayEvent::Completed(response.clone()).into())
         };
+        let mut started: ProviderEvent = GatewayEvent::Started(response).into();
+        if self.observed_http {
+            started.attach_observation(gateway_core::event::ProviderResponseObservation::new(
+                UpstreamTransport::new("http_sse").unwrap(),
+            ));
+        }
         let events: Vec<Result<ProviderEvent, ProviderError>> = vec![
-            Ok(GatewayEvent::Started(response).into()),
+            Ok(started),
             Ok(GatewayEvent::ProviderCost(
                 ProviderReportedCost::from_usd_ticks(known_charge().scaled()).unwrap(),
             )
@@ -755,7 +769,11 @@ fn charged_service(
     let service = DefaultExecutionService::new(
         RuntimeSnapshotHandle::new(start_snapshot()),
         Arc::new(TrackingExecutionStore::default()),
-        ProviderRegistry::new([Arc::new(ChargedProvider { fail }) as Arc<dyn Provider>]).unwrap(),
+        ProviderRegistry::new([Arc::new(ChargedProvider {
+            fail,
+            observed_http: false,
+        }) as Arc<dyn Provider>])
+        .unwrap(),
         admissions,
         Arc::new(UnusedCircuits),
         Arc::new(UnusedContinuation),
@@ -790,6 +808,51 @@ fn assert_cleanup_completed(admissions: &Admissions, budget: &Budget, request_id
     assert_eq!(charges[0].request_id, *request_id);
     assert_eq!(charges[0].key_id.as_str(), "key_start_test");
     assert_eq!(charges[0].amount_usd, known_charge());
+}
+
+#[test]
+fn recovery_uses_the_observed_transport_only_on_success() {
+    block_on(async {
+        for (observed_http, fail) in [(false, false), (true, false), (true, true)] {
+            let store = Arc::new(TrackingExecutionStore::default());
+            let service = DefaultExecutionService::new(
+                RuntimeSnapshotHandle::new(start_snapshot()),
+                store.clone(),
+                ProviderRegistry::new([Arc::new(ChargedProvider {
+                    fail,
+                    observed_http,
+                }) as Arc<dyn Provider>])
+                .unwrap(),
+                Arc::new(Admissions::default()),
+                Arc::new(UnusedCircuits),
+                Arc::new(UnusedContinuation),
+                Arc::new(RecordingClientApiKeyUsage::default()),
+            );
+            let mut started = service
+                .start(request(&service, ClientTransport::HttpSse))
+                .await
+                .unwrap();
+            consume_charged_prefix(started.session.as_mut()).await;
+            let terminal = started.session.next_event().await;
+            assert_eq!(terminal.is_err(), fail);
+            if !fail {
+                assert!(started.session.next_event().await.unwrap().is_none());
+            }
+            started.session.detach_finalize().await;
+            let records = store.finalizations.lock().unwrap();
+            assert_eq!(records.len(), 1);
+            let recovery = records[0].session_transport_recovery.as_ref();
+            assert_eq!(
+                recovery.map(|value| (value.provider.as_str(), value.failed_transport.as_str())),
+                (observed_http && !fail).then_some(("openai", "websocket"))
+            );
+            // No observation leaves the original attempt transport in the store.
+            assert_eq!(
+                records[0].upstream_transport.as_deref(),
+                observed_http.then_some("http_sse")
+            );
+        }
+    });
 }
 
 #[test]
@@ -1020,9 +1083,10 @@ fn delivery_failure_cleanup_resumes_each_write_and_settles_once_for_all_transpor
                 let service = DefaultExecutionService::new(
                     RuntimeSnapshotHandle::new(start_snapshot()),
                     store.clone(),
-                    ProviderRegistry::new([
-                        Arc::new(ChargedProvider { fail: false }) as Arc<dyn Provider>
-                    ])
+                    ProviderRegistry::new([Arc::new(ChargedProvider {
+                        fail: false,
+                        observed_http: false,
+                    }) as Arc<dyn Provider>])
                     .unwrap(),
                     admissions.clone(),
                     Arc::new(UnusedCircuits),

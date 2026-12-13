@@ -44,9 +44,20 @@ async fn concurrent_price_edits_preserve_other_models_and_sync_preserves_manual_
         request_id: "pricing-test".to_owned(),
     };
     let draft = gateway_store::postgres::PgControlPlaneRepository::new(database.pool.clone());
-    let saved = gateway_store::postgres::ControlPlaneRepository::load_control_plane(&draft)
+    let initial = gateway_store::postgres::ControlPlaneRepository::load_control_plane(&draft)
         .await
         .unwrap();
+    // Pin the same non-default draft on both sides of the price changes.
+    let saved = gateway_store::postgres::ControlPlaneRepository::replace_control_plane(
+        &draft,
+        super::runtime_settings::settings_replacement(
+            initial.settings.settings_revision,
+            "pricing-initial",
+            initial.settings.refresh_margin_seconds,
+        ),
+    )
+    .await
+    .unwrap();
     let pricing: ModelPriceOverride = serde_json::from_value(json!({
         "multiplierBps":12500,
         "bands":{"standard":{"input":"2","output":"10","cacheRead":"0","cacheWrite":"1"}}
@@ -78,6 +89,13 @@ async fn concurrent_price_edits_preserve_other_models_and_sync_preserves_manual_
     )
     .await
     .expect("pricing edits preserve the runtime settings draft");
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where id = 'pricing-draft'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(fields.is_empty(), "{fields:?}");
     let stored = settings.load_pricing().await.unwrap();
     assert_eq!(stored.overrides["openai"].len(), 2);
 

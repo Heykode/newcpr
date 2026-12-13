@@ -352,6 +352,19 @@ async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
 }
 
 #[tokio::test]
+async fn model_group_quota_capabilities_exclude_account_forecasts() {
+    let f = Fixture::new("http://127.0.0.1");
+    let bundle = provider_antigravity::initialize(f.store.ports(), std::env::temp_dir())
+        .await
+        .unwrap();
+    let id = gateway_core::account::ProviderAccountId::new("acct_quota").unwrap();
+    let oauth = bundle.admin.account_capabilities(&id, "oauth");
+    assert!(oauth.quota && oauth.quota_refresh && !oauth.quota_forecast);
+    let unknown = bundle.admin.account_capabilities(&id, "unknown");
+    assert!(!unknown.quota && !unknown.quota_refresh && !unknown.quota_forecast);
+}
+
+#[tokio::test]
 async fn platform_query_settings_select_new_accounts_in_a_mixed_commit() {
     use gateway_admin::ports::provider::AccountFactsChange;
     use gateway_core::account::{OpaqueProviderData, ProviderAccountId};

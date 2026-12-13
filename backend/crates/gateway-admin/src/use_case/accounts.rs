@@ -602,6 +602,13 @@ impl DefaultAccountsService {
     ) -> Result<AccountDirectoryItem, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
         let account = &stored.account;
+        if refresh_quota
+            && !provider
+                .account_capabilities(account_id, &account.authentication_kind)
+                .quota_refresh
+        {
+            return Err(AdminError::invalid("该账号不支持刷新额度"));
+        }
         let mut protections = self
             .account_runtime
             .account_protections(&[(account.id.clone(), account.credential_revision)])
@@ -1440,6 +1447,12 @@ impl AccountsService for DefaultAccountsService {
         account_id: &ProviderAccountId,
     ) -> Result<AccountQuotaForecastReport, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
+        if !provider
+            .account_capabilities(account_id, &stored.account.authentication_kind)
+            .quota_forecast
+        {
+            return Err(AdminError::invalid("该账号不支持额度预测"));
+        }
         let mut quota = provider
             .quota(ProviderQuotaRequest {
                 account_id: account_id.clone(),

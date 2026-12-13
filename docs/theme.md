@@ -389,6 +389,12 @@ utility / arbitrary variant；Vue Transition、跨浏览器 Range、动态富文
 - Card 和选项默认不增加装饰性边框；键盘焦点必须保留可见反馈。
 - 阴影保持中性，`shadowStrength` 只调节层级强弱，不给阴影染品牌色。
 
+## 表格分页
+
+内置 `BaseTablePagination` 按真实可用宽度选择密度。宽屏至多显示七个数字页码，省略号为
+前后跳五页的按钮，焦点和悬停显示方向。窄屏逐步收缩到相邻页或当前页，保留上下页按钮；
+隐藏布局不参与交互。当前页由父级控制，沿用本仓分页选中背景和前景色。
+
 ## 共享侧栏
 
 `BaseSidebar`、`SidebarNav` 与 `SidebarEntry` 移植官方 UI v0.9.0 的实现；`AppSidebar` 提供

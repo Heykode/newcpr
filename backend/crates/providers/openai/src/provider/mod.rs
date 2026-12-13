@@ -417,6 +417,16 @@ impl Provider for CodexProvider {
         false
     }
 
+    fn recovered_session_transport(
+        &self,
+        transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        match transport.as_str() {
+            HTTP_SSE_TRANSPORT => UpstreamTransport::new(WEBSOCKET_TRANSPORT).ok(),
+            _ => None,
+        }
+    }
+
     fn request_observation(
         &self,
         operation: &Operation,
@@ -1215,12 +1225,7 @@ impl Provider for CodexProvider {
         let session = upstream_request
             .local_conversation_id
             .as_deref()
-            .or_else(|| {
-                upstream_request
-                    .body()
-                    .get("prompt_cache_key")
-                    .and_then(Value::as_str)
-            })
+            .or_else(|| gateway_protocol::request::prompt_cache_key(upstream_request.body()))
             .or_else(|| {
                 upstream_request
                     .body()

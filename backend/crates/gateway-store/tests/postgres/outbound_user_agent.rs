@@ -1,13 +1,66 @@
 use chrono::Utc;
 use gateway_core::provider_ports::ProviderRuntimePolicyPort as _;
 use gateway_core::{provider_ports::ProviderUserAgentOverride, routing::ProviderKind};
-use gateway_store::postgres::RuntimeSnapshotRepository as _;
 use gateway_store::postgres::{
     AdminAuditActorKind, AdminAuditEvent, PgControlPlaneRepository, PgRuntimeSettingsRepository,
     RuntimeSettingsRepository,
 };
+use gateway_store::postgres::{ControlPlaneRepository as _, RuntimeSnapshotRepository as _};
 
 use super::TestDatabase;
+
+#[tokio::test]
+async fn concurrent_profile_writes_reserve_the_last_slot_once_and_audit_only_changes() {
+    let Some(database) = TestDatabase::create("ua_profile_capacity").await else {
+        return;
+    };
+    let repository = PgControlPlaneRepository::new(database.pool.clone());
+    sqlx::query(
+        "insert into provider_outbound_user_agents (provider_kind,mode,configuration_json)
+        select 'profile_' || n, 'configuration', '{}'::jsonb from generate_series(1,255) n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let profile = ProviderUserAgentOverride::Configuration {
+        document: gateway_core::account::OpaqueProviderData::new(Default::default()),
+    };
+    let first = ProviderKind::new("first").unwrap();
+    let second = ProviderKind::new("second").unwrap();
+    let (a, b) = tokio::join!(
+        repository.replace_user_agent_override(&first, profile.clone(), audit("ua-first")),
+        repository.replace_user_agent_override(&second, profile.clone(), audit("ua-second")),
+    );
+    let winner = match (a, b) {
+        (Ok(_), Err(gateway_store::StoreError::InvalidData { .. })) => first,
+        (Err(gateway_store::StoreError::InvalidData { .. }), Ok(_)) => second,
+        other => panic!("unexpected profile write results: {other:?}"),
+    };
+    repository
+        .replace_user_agent_override(&winner, profile, audit("ua-same"))
+        .await
+        .unwrap();
+    let fields: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events order by config_revision",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0], ["mode", "configuration_json"]);
+    assert!(fields[1].is_empty());
+    assert_eq!(
+        repository
+            .load_control_plane()
+            .await
+            .unwrap()
+            .settings
+            .request_profiles
+            .len(),
+        256
+    );
+    database.close().await;
+}
 
 #[tokio::test]
 async fn structured_profile_round_trips_without_changing_runtime_settings() {

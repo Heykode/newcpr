@@ -309,7 +309,10 @@ impl NewClientApiKey {
         require_nonempty(ENTITY, "id", &self.id)?;
         require_nonempty(ENTITY, "name", &self.name)?;
         validate_group_ids(&self.group_ids)?;
-        validate_request_profiles(self.request_profile_overrides.values())?;
+        gateway_admin::model::settings::validate_request_profiles(
+            self.request_profile_overrides.values().map(Some),
+        )
+        .map_err(invalid)?;
         self.peer_sharing
             .validate(!self.group_ids.is_empty())
             .map_err(|_| invalid("invalid peer sharing scope"))?;
@@ -337,11 +340,12 @@ impl UpdateClientApiKeyDetails {
         if self.validity.is_some_and(|range| !range.is_valid()) {
             return Err(invalid("invalid key validity period"));
         }
-        validate_request_profiles(
+        gateway_admin::model::settings::validate_request_profiles(
             self.request_profile_override_updates
                 .values()
-                .filter_map(Option::as_ref),
-        )?;
+                .map(Option::as_ref),
+        )
+        .map_err(invalid)?;
         require_nonempty(ENTITY, "id", &self.id)?;
         require_nonempty(ENTITY, "name", &self.name)?;
         validate_group_ids(&self.group_ids)?;
@@ -933,32 +937,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                     daily_limit_usd: command.daily_limit_usd,
                     weekly_limit_usd: command.weekly_limit_usd,
                 },
-                mutation_audit(
-                    context,
-                    "update",
-                    "client_api_key",
-                    id.as_str(),
-                    [
-                        "peer_sharing_json",
-                        "provider_request_profiles",
-                        "name",
-                        "label",
-                        "group_ids",
-                        "max_concurrency",
-                        "requests_per_minute",
-                        "daily_limit_usd",
-                        "weekly_limit_usd",
-                    ]
-                    .into_iter()
-                    .chain(
-                        command
-                            .validity
-                            .into_iter()
-                            .flat_map(|_| ["starts_at", "expires_at"]),
-                    )
-                    .map(str::to_owned)
-                    .collect(),
-                ),
+                mutation_audit(context, "update", "client_api_key", id.as_str(), Vec::new()),
             )
             .await
             .map_err(|error| admin_store_error(ENTITY, error))?;
@@ -971,42 +950,12 @@ impl ClientKeyStore for PgAdminClientKeyStore {
         merge_profiles: BatchClientKeyProfileMerger,
         context: &MutationContext,
     ) -> AdminStoreResult<gateway_admin::model::Revision> {
-        let mut fields = Vec::new();
-        if let Some(groups) = &command.group_ids {
-            fields.push("group_ids".to_owned());
-            fields.push(
-                if groups.is_empty() {
-                    "routing_scope:all"
-                } else {
-                    "routing_scope:groups"
-                }
-                .to_owned(),
-            );
-        }
-        fields.extend(
-            [
-                (!command.peer_sharing.is_empty(), "peer_sharing_json"),
-                (command.enabled.is_some(), "enabled"),
-                (command.max_concurrency.is_some(), "max_concurrency"),
-                (command.requests_per_minute.is_some(), "requests_per_minute"),
-                (command.daily_limit_usd.is_some(), "daily_limit_usd"),
-                (command.weekly_limit_usd.is_some(), "weekly_limit_usd"),
-                (
-                    !command.request_profile_override_updates.is_empty()
-                        || command.installation_seed.is_some(),
-                    "provider_request_profiles_json",
-                ),
-            ]
-            .into_iter()
-            .filter(|(changed, _)| *changed)
-            .map(|(_, field)| field.to_owned()),
-        );
         let audit = mutation_audit(
             context,
             "batch_update",
             "client_api_key",
             "client_api_keys",
-            fields,
+            Vec::new(),
         );
         self.control_plane
             .batch_update_client_keys(command, merge_profiles, audit)
@@ -1031,7 +980,7 @@ impl ClientKeyStore for PgAdminClientKeyStore {
                     if command.enabled { "enable" } else { "disable" },
                     "client_api_key",
                     id.as_str(),
-                    vec!["enabled".to_owned()],
+                    Vec::new(),
                 ),
             )
             .await
@@ -1251,6 +1200,23 @@ pub(crate) async fn update_client_api_key_in_transaction(
             })
         })
         .collect::<BTreeMap<_, _>>();
+    if !removed_profiles.is_empty() {
+        let retained: i64 = sqlx::query_scalar(
+            "select count(*) from client_api_keys k,
+        lateral jsonb_object_keys(k.provider_request_profiles_json - $2::text[]) where k.id=$1",
+        )
+        .bind(&key.id)
+        .bind(&removed_profiles)
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(|error| postgres_unavailable("count retained key profiles").with_source(error))?;
+        gateway_admin::model::settings::validate_request_profile_count(
+            usize::try_from(retained)
+                .map_err(|_| invalid("invalid profile count"))?
+                .saturating_add(replacement_profiles.len()),
+        )
+        .map_err(invalid)?;
+    }
     let result = sqlx::query(
         "update client_api_keys
          set name = $2, label = $3, max_concurrency = $4,
@@ -1334,6 +1300,13 @@ pub(super) async fn batch_update_client_keys_in_transaction(
     command: &BatchUpdateClientKeys,
     merge_profiles: &BatchClientKeyProfileMerger,
 ) -> StoreResult<()> {
+    gateway_admin::model::settings::validate_request_profiles(
+        command
+            .request_profile_override_updates
+            .values()
+            .map(Option::as_ref),
+    )
+    .map_err(invalid)?;
     let ids: Vec<_> = command
         .ids
         .iter()
@@ -1398,7 +1371,10 @@ async fn update_client_key_chunk(
                 merge_profiles(&mut profiles).map_err(|source| {
                     invalid("invalid client key request profile").with_source(source)
                 })?;
-                validate_request_profiles(profiles.values())?;
+                gateway_admin::model::settings::validate_request_profiles(
+                    profiles.values().map(Some),
+                )
+                .map_err(invalid)?;
                 profiles_by_id.insert(id, encode_request_profiles(&profiles));
             }
         }
@@ -1501,20 +1477,6 @@ fn validate_key(key: &str) -> StoreResult<()> {
             "key must be sk_ followed by 43 URL-safe characters",
         ))
     }
-}
-
-fn validate_request_profiles<'a>(
-    profiles: impl IntoIterator<Item = &'a OpaqueProviderData>,
-) -> StoreResult<()> {
-    for (index, profile) in profiles.into_iter().enumerate() {
-        if index >= 256
-            || serde_json::to_vec(profile.expose_to_provider())
-                .map_or(true, |encoded| encoded.len() > 64 * 1024)
-        {
-            return Err(invalid("request profiles exceed the supported bounds"));
-        }
-    }
-    Ok(())
 }
 
 fn encode_request_profiles(

@@ -654,7 +654,6 @@ fn normalize_request_profile_overrides(
     let normalized = profiles
         .into_iter()
         .map(|(provider, profile)| {
-            validate_request_profile_size(&profile)?;
             Ok((
                 ProviderKind::new(provider)
                     .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?,
@@ -663,6 +662,8 @@ fn normalize_request_profile_overrides(
         })
         .collect::<Result<gateway_admin::model::client_keys::ProviderRequestProfileOverrides, _>>(
         )?;
+    gateway_admin::model::settings::validate_request_profiles(normalized.values().map(Some))
+        .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?;
     Ok(normalized)
 }
 
@@ -675,9 +676,6 @@ fn normalize_request_profile_override_updates(
     let normalized = profiles
         .into_iter()
         .map(|(provider, profile)| {
-            if let Some(profile) = profile.as_ref() {
-                validate_request_profile_size(profile)?;
-            }
             Ok((
                 ProviderKind::new(provider).map_err(|_| {
                     WireValidationError::new("providerRequestProfileOverrides")
@@ -689,16 +687,11 @@ fn normalize_request_profile_override_updates(
             gateway_admin::model::client_keys::ProviderRequestProfileOverrideUpdates,
             _,
         >>()?;
+    gateway_admin::model::settings::validate_request_profiles(
+        normalized.values().map(Option::as_ref),
+    )
+    .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?;
     Ok(normalized)
-}
-
-fn validate_request_profile_size(
-    profile: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), WireValidationError> {
-    if serde_json::to_vec(profile).map_or(true, |encoded| encoded.len() > 64 * 1024) {
-        return Err(WireValidationError::new("providerRequestProfileOverrides"));
-    }
-    Ok(())
 }
 
 fn validate_required_text(value: &str, field: &'static str) -> Result<(), WireValidationError> {

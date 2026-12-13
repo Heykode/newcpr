@@ -139,6 +139,7 @@ impl FakeProviderAdmin {
                 gateway_admin::model::accounts::ProviderAccountCapabilities {
                     credential_export: true,
                     quota_refresh: true,
+                    quota_forecast: true,
                     ..Default::default()
                 },
             ),
@@ -5171,4 +5172,27 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
             assert!(range.end - range.start < TimeDelta::days(7));
         }
     }
+}
+
+#[tokio::test]
+async fn quota_read_refresh_and_forecast_are_independent() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let store = FakeAccountStore::new("openai", events.clone());
+    let service = accounts_service(provider.clone(), store).await;
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    provider.capabilities.lock().unwrap().quota_refresh = false;
+    provider.capabilities.lock().unwrap().quota_forecast = false;
+    let refresh = service.accounts().quota(&id, true).await.unwrap_err();
+    let forecast = service.accounts().quota_forecast(&id).await.unwrap_err();
+    for error in [refresh, forecast] {
+        assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Invalid);
+    }
+    assert_eq!(
+        recorded(&events),
+        ["store.load_account", "store.load_account"]
+    );
+    service.accounts().quota(&id, false).await.unwrap();
+    provider.capabilities.lock().unwrap().quota_forecast = true;
+    service.accounts().quota_forecast(&id).await.unwrap();
 }

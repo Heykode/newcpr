@@ -209,6 +209,222 @@ async fn fresh_concurrency_defaults_reach_runtime_snapshot() {
 }
 
 #[tokio::test]
+async fn request_profiles_upgrade_preserves_rows_and_accepts_compact_byte_limit() {
+    use gateway_core::{
+        account::OpaqueProviderData, provider_ports::ProviderUserAgentOverride,
+        routing::ProviderKind,
+    };
+    let old = settings_migrator_through(117);
+    let Some(db) = TestDatabase::create_with_migrator("profile_bytes", &old).await else {
+        return;
+    };
+    sqlx::query(
+        "insert into provider_outbound_user_agents
+         (provider_kind,mode,custom_user_agent,configuration_json) values
+         ('fixed','custom','exact UA',null),('auto','custom-auto-version','automatic UA',null),
+         ('empty','default',null,null),('saved','configuration',null,'{\"client\":\"cli\"}')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let rows = "select to_jsonb(u) from provider_outbound_user_agents u order by provider_kind";
+    let before: Vec<Value> = sqlx::query_scalar(rows).fetch_all(&db.pool).await.unwrap();
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    let after: Vec<Value> = sqlx::query_scalar(rows).fetch_all(&db.pool).await.unwrap();
+    assert_eq!(before, after);
+
+    let repository = PgControlPlaneRepository::new(db.pool.clone());
+    let revision = repository
+        .load_control_plane()
+        .await
+        .unwrap()
+        .settings
+        .settings_revision;
+    let kind = ProviderKind::new("antigravity").unwrap();
+    let document = |value: &Value| OpaqueProviderData::new(value.as_object().unwrap().clone());
+    let prompt = document(&json!({
+        "client":"cli","platform":"linux","versionMode":"latest","systemPrompt":"a".repeat(16384)
+    }));
+    let mut update = settings_replacement(revision, "prompt", 700);
+    update
+        .settings
+        .request_profile_updates
+        .insert(kind.clone(), Some(prompt.clone()));
+    let saved = repository.replace_control_plane(update).await.unwrap();
+    assert_eq!(saved.settings.request_profiles.get(&kind), Some(&prompt));
+
+    // Do not subtract punctuation or spaces inside quoted keys and values.
+    let mut boundary = json!({"key: x":[{},[],{"nested":"中, : \"\\\n"},true,null],"text":""});
+    let padding = 65536 - serde_json::to_vec(&boundary).unwrap().len();
+    boundary["text"] = json!("x".repeat(padding));
+    let selection = ProviderUserAgentOverride::Configuration {
+        document: document(&boundary),
+    };
+    repository
+        .replace_user_agent_override(
+            &kind,
+            selection.clone(),
+            settings_replacement(revision, "boundary", 700).audit,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repository.load_user_agent_override(&kind).await.unwrap(),
+        selection
+    );
+    let saved = repository.load_control_plane().await.unwrap();
+    boundary["text"] = json!("x".repeat(padding + 1));
+    let mut oversized = settings_replacement(saved.settings.settings_revision, "oversized", 700);
+    oversized
+        .settings
+        .request_profile_updates
+        .insert(kind, Some(document(&boundary)));
+    assert!(matches!(
+        repository.replace_control_plane(oversized).await,
+        Err(gateway_store::StoreError::InvalidData { .. })
+    ));
+    for invalid in [boundary, json!([])] {
+        let error = sqlx::query("update provider_outbound_user_agents set configuration_json=$1 where provider_kind='antigravity'")
+            .bind(invalid).execute(&db.pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("provider_outbound_user_agent_selection")
+        );
+    }
+    assert_eq!(repository.load_control_plane().await.unwrap(), saved);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn request_profiles_reset_audits_legacy_overrides_once_and_preserves_archive() {
+    use gateway_core::routing::ProviderKind;
+    let Some(db) = TestDatabase::create("profile_reset").await else {
+        return;
+    };
+    let repository = PgControlPlaneRepository::new(db.pool.clone());
+    sqlx::query(
+        "insert into provider_outbound_user_agents
+         (provider_kind,mode,custom_user_agent,legacy_selection) values
+         ('openai','custom','fixed UA','{\"mode\":\"custom\"}'),
+         ('xai','custom-auto-version','automatic UA',null),('other','default',null,null)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut revision = repository
+        .load_control_plane()
+        .await
+        .unwrap()
+        .settings
+        .settings_revision;
+    for (id, kinds) in [
+        ("omitted", &[][..]),
+        ("fixed", &["openai"]),
+        ("automatic", &["xai"]),
+        ("unchanged", &["openai", "xai", "other", "missing"]),
+    ] {
+        let mut update = settings_replacement(revision, id, 700);
+        for kind in kinds {
+            update
+                .settings
+                .request_profile_updates
+                .insert(ProviderKind::new(*kind).unwrap(), None);
+        }
+        revision = repository
+            .replace_control_plane(update)
+            .await
+            .unwrap()
+            .settings
+            .settings_revision;
+    }
+    let fields: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events order by config_revision",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields.len(), 4);
+    assert!(
+        !fields[0]
+            .iter()
+            .any(|f| f == "provider_request_profiles_json")
+    );
+    assert_eq!(fields[1], ["provider_request_profiles_json"]);
+    assert_eq!(fields[2], ["provider_request_profiles_json"]);
+    assert!(fields[3].is_empty());
+    let archive: Value = sqlx::query_scalar(
+        "select legacy_selection from provider_outbound_user_agents where provider_kind='openai'
+         and mode='default' and custom_user_agent is null and configuration_json is null",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(archive, json!({"mode":"custom"}));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn request_profiles_check_retained_entries_and_audit_actual_changes() {
+    use gateway_core::{account::OpaqueProviderData, routing::ProviderKind};
+    let Some(database) = TestDatabase::create("profiles_capacity").await else {
+        return;
+    };
+    let repository = PgControlPlaneRepository::new(database.pool.clone());
+    sqlx::query(
+        "insert into provider_outbound_user_agents (provider_kind,mode,configuration_json)
+        select 'provider_' || n, 'configuration', '{}'::jsonb from generate_series(1,256) n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let initial = repository.load_control_plane().await.unwrap();
+    let revision = initial.settings.settings_revision;
+    let profile = OpaqueProviderData::new(Default::default());
+    let new_kind = ProviderKind::new("newprovider").unwrap();
+    let mut update = settings_replacement(revision, "overflow", 700);
+    update
+        .settings
+        .request_profile_updates
+        .insert(new_kind.clone(), Some(profile.clone()));
+    assert!(matches!(
+        repository.replace_control_plane(update).await,
+        Err(gateway_store::StoreError::InvalidData { .. })
+    ));
+    assert_eq!(repository.load_control_plane().await.unwrap(), initial);
+    let mut replace = settings_replacement(revision, "replace", 700);
+    replace
+        .settings
+        .request_profile_updates
+        .insert(new_kind.clone(), Some(profile.clone()));
+    replace
+        .settings
+        .request_profile_updates
+        .insert(ProviderKind::new("provider_1").unwrap(), None);
+    let saved = repository.replace_control_plane(replace).await.unwrap();
+    assert_eq!(saved.settings.request_profiles.len(), 256);
+    assert_eq!(
+        saved.settings.request_profiles.get(&new_kind),
+        Some(&profile)
+    );
+    let repeated = settings_replacement(saved.settings.settings_revision, "repeat", 700);
+    repository.replace_control_plane(repeated).await.unwrap();
+    let fields: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events order by config_revision",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(
+        fields[0]
+            .iter()
+            .any(|field| field == "provider_request_profiles_json")
+    );
+    assert!(fields[1].is_empty(), "{fields:?}");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn settings_revision_rejects_stale_forms_without_writes_or_audit() {
     let Some(database) = TestDatabase::create("settings_revision_stale").await else {
         return;

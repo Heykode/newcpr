@@ -248,6 +248,8 @@ export function useAccountMutations(options: {
     await refreshingQuotaAccounts.run(accountId, async () => {
       try {
         const previous = options.accounts.value.find(account => account.id === accountId)
+        if (!previous?.capabilities?.quotaRefresh)
+          return
         const result = await withMinimumDuration(() => refreshAccountQuota({ accountId }))
         const remainsVisible = await options.replaceAccount(result.account, { authoritative: true, previous })
         if (!remainsVisible) {

@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret as _, SecretString};
-use sqlx::{PgPool, Postgres, Row as _, Transaction};
+use sqlx::{Acquire as _, PgPool, Postgres, Row as _, Transaction};
 
 use gateway_admin::model::backup::{
     BackupRecord, BackupRecordListQuery, BackupRecordPage, BackupRecordSeed, BackupSettings,
@@ -263,7 +263,8 @@ impl BackupRepository for PgBackupRepository {
             .await
             .map_err(|_| store_unavailable("begin backup record insert"))?;
         let result = async {
-            let _ = lock_settings_in_transaction(&mut transaction).await?;
+            let current = lock_settings_in_transaction(&mut transaction).await?;
+            require_storage_revision(&current, seed.storage_revision)?;
             let record = insert_queued_in_transaction(&mut transaction, &seed).await?;
             let audit = crate::mutation_audit(
                 context,
@@ -296,35 +297,72 @@ impl BackupRepository for PgBackupRepository {
         }
     }
 
-    async fn insert_scheduled_record(&self, seed: BackupRecordSeed) -> AdminStoreResult<bool> {
+    async fn insert_scheduled_record(
+        &self,
+        seed: BackupRecordSeed,
+        next_run_at: Option<DateTime<Utc>>,
+        expected_cron: &str,
+        expected_timezone: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
+        expected_retention_days: u32,
+    ) -> AdminStoreResult<bool> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .map_err(|_| store_unavailable("begin scheduled insert"))?;
-        match insert_queued_in_transaction(&mut transaction, &seed).await {
+        // 先锁定并核对计划，防止配置变更后仍排入旧计划任务
+        let advanced = sqlx::query(
+            "update backup_settings set next_run_at = $1
+             where id = 1 and schedule_enabled and cron_expression = $2
+               and schedule_timezone = $3 and next_run_at is not distinct from $4
+               and retention_days = $5 and storage_revision = $6",
+        )
+        .bind(next_run_at)
+        .bind(expected_cron)
+        .bind(expected_timezone)
+        .bind(expected_next_run_at)
+        .bind(i64::from(expected_retention_days))
+        .bind(i64::try_from(seed.storage_revision).map_err(|_| store_invalid("storage revision"))?)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| store_unavailable("guard scheduled insert"))?
+        .rows_affected()
+            > 0;
+        if !advanced {
+            transaction
+                .rollback()
+                .await
+                .map_err(|_| store_unavailable("rollback stale schedule"))?;
+            return Ok(false);
+        }
+        // 计划冲突不推进游标；已存在活动或同一时刻的任务时只撤销插入。
+        let mut insertion = transaction
+            .begin()
+            .await
+            .map_err(|_| store_unavailable("begin scheduled savepoint"))?;
+        let inserted = match insert_queued_in_transaction(&mut insertion, &seed).await {
             Ok(_) => {
-                transaction
+                insertion
                     .commit()
                     .await
-                    .map_err(|_| store_unavailable("commit scheduled insert"))?;
-                Ok(true)
+                    .map_err(|_| store_unavailable("release scheduled savepoint"))?;
+                true
             }
             Err(error) if is_active_or_scheduled_conflict(&error) => {
-                transaction
+                insertion
                     .rollback()
                     .await
-                    .map_err(|_| store_unavailable("rollback scheduled insert"))?;
-                Ok(false)
+                    .map_err(|_| store_unavailable("rollback scheduled savepoint"))?;
+                false
             }
-            Err(error) => {
-                transaction
-                    .rollback()
-                    .await
-                    .map_err(|_| store_unavailable("rollback scheduled insert"))?;
-                Err(error)
-            }
-        }
+            Err(error) => return Err(error),
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|_| store_unavailable("commit scheduled insert"))?;
+        Ok(inserted)
     }
 
     async fn list_backup_records(
@@ -430,9 +468,12 @@ impl BackupRepository for PgBackupRepository {
             .collect::<Result<Vec<_>, _>>()
     }
 
-    async fn list_expired_records(&self, limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
+    async fn list_expired_records(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>> {
         let limit = limit.clamp(1, 1000);
-        let now = Utc::now();
         let rows = sqlx::query(
             "select id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
                     attempt_count, error_code, error_message, started_at, completed_at, expires_at,
@@ -598,6 +639,7 @@ impl BackupRepository for PgBackupRepository {
         next_run_at: DateTime<Utc>,
         expected_cron: &str,
         expected_timezone: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
     ) -> AdminStoreResult<bool> {
         let result = sqlx::query(
             "update backup_settings
@@ -605,11 +647,12 @@ impl BackupRepository for PgBackupRepository {
               where id = 1
                 and schedule_enabled
                 and cron_expression = $2
-                and schedule_timezone = $3",
+                and schedule_timezone = $3 and next_run_at is not distinct from $4",
         )
         .bind(next_run_at)
         .bind(expected_cron)
         .bind(expected_timezone)
+        .bind(expected_next_run_at)
         .execute(&self.pool)
         .await
         .map_err(|_| store_unavailable("advance backup schedule cursor"))?;
@@ -707,16 +750,17 @@ async fn insert_queued_in_transaction(
     let row = sqlx::query(
         "insert into backup_records (
            id, trigger_kind, status, scheduled_at, object_key, expires_at, created_at, updated_at
-         ) values ($1, $2, 'queued', $3, $4, $5, now(), now())
+         ) values ($1, $2, 'queued', $3, $4, $5, $6, $6)
          returning id, trigger_kind, status, scheduled_at, object_key, size_bytes, sha256,
                    attempt_count, error_code, error_message, started_at, completed_at, expires_at,
                    created_at, updated_at",
     )
     .bind(&seed.id)
-    .bind(seed.trigger_kind.as_str())
+    .bind(seed.trigger_kind().as_str())
     .bind(seed.scheduled_at)
     .bind(&seed.object_key)
     .bind(seed.expires_at)
+    .bind(seed.created_at)
     .fetch_one(&mut **transaction)
     .await
     .map_err(map_insert_error)?;

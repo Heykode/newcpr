@@ -107,11 +107,7 @@ impl SettingsStore for AdminSettingsStoreAdapter {
                     "outbound_user_agent.replace",
                     "provider_outbound_user_agents",
                     provider_kind.as_str(),
-                    vec![
-                        "mode".to_owned(),
-                        "custom_user_agent".to_owned(),
-                        "configuration_json".to_owned(),
-                    ],
+                    Vec::new(),
                 ),
             )
             .await
@@ -141,7 +137,6 @@ impl SettingsStore for AdminSettingsStoreAdapter {
         let current = postgres::ControlPlaneRepository::load_control_plane(&self.control_plane)
             .await
             .map_err(|error| admin_store_error("runtime settings", error))?;
-        let has_prompt_rewrite_rules = command.prompt_rewrite_rules.is_some();
         let replacement = postgres::ControlPlaneReplacement {
             expected_revision: store_revision(command.expected_revision)?,
             settings: postgres::RuntimeSettingsUpdate {
@@ -206,30 +201,7 @@ impl SettingsStore for AdminSettingsStoreAdapter {
                 "settings.replace",
                 "runtime_settings",
                 "1",
-                vec![
-                    "provider_settings_json".to_owned(),
-                    "model_mappings_json".to_owned(),
-                    "turn_state_injection_enabled".to_owned(),
-                    "turn_state_models".to_owned(),
-                    "turn_state_probe_proxy_id".to_owned(),
-                    "turn_state_probe_concurrency".to_owned(),
-                    "responses_max_decompressed_body_bytes".to_owned(),
-                    "refresh_margin_seconds".to_owned(),
-                    "refresh_concurrency".to_owned(),
-                    "max_concurrent_per_account".to_owned(),
-                    "request_interval_ms".to_owned(),
-                    "session_affinity_ttl_hours".to_owned(),
-                    "account_affinity".to_owned(),
-                    "codex_quota_overdraft".to_owned(),
-                    "rotation_strategy".to_owned(),
-                    "quota_reset_window_weights_json".to_owned(),
-                    "min_codex_desktop_version".to_owned(),
-                    "min_codex_cli_version".to_owned(),
-                    "retention".to_owned(),
-                ]
-                .into_iter()
-                .chain(has_prompt_rewrite_rules.then(|| "prompt_rewrite_rules_json".to_owned()))
-                .collect(),
+                Vec::new(),
             ),
         };
         let snapshot = postgres::ControlPlaneRepository::replace_control_plane(
