@@ -23,7 +23,7 @@ export interface ReloginPoolAccount {
   errorMessage: string | null
 }
 export interface ReloginEgress {
-  kind: 'default' | 'proxy' | 'ipv6' | 'unavailable' | 'multiple'
+  kind: 'default' | 'proxy' | 'ipv6' | 'unavailable' | 'multiple' | 'proxy_pool' | 'mihomo'
   label: string
   source: 'account' | 'import' | 'default' | 'credential'
   accountId: string | null

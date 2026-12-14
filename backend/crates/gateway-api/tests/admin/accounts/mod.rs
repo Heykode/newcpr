@@ -1558,9 +1558,7 @@ mod response {
     #[tokio::test]
     async fn model_rate_limits_reach_list_detail_and_quota_refresh_without_account_cooldown() {
         use gateway_admin::model::accounts::{AccountConnection, AccountTransport};
-        use gateway_core::provider_ports::{
-            ModelQuotaProbe, ProviderCooldownScope, ProviderScopedCooldown,
-        };
+        use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
         use gateway_protocol::request::Daybreak;
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
@@ -1582,17 +1580,6 @@ mod response {
             )
             .with_rate_limited_until(Some(until.into())),
         );
-        item.model_cooldowns.push(
-            ProviderScopedCooldown::new(
-                gateway_core::account::ProviderAccountId::new("acct_cost").unwrap(),
-                gateway_core::account::CredentialRevision::new(1).unwrap(),
-                ProviderCooldownScope::upstream_model(
-                    gateway_core::routing::UpstreamModelId::new("model-pending").unwrap(),
-                ),
-                until.into(),
-            )
-            .with_quota_probe(Some(ModelQuotaProbe::schedule(until.into(), 0, None))),
-        );
         *fixture.account.lock().unwrap() = Some(item);
         for (method, path, is_list) in [
             (Method::GET, "/api/admin/accounts", true),
@@ -1608,10 +1595,7 @@ mod response {
                 value["quota"]["modelRateLimits"],
                 json!([{
                     "model": "gpt-6-astra", "until": "2026-12-04T20:00:00+08:00",
-                    "untilDisplay": "2026-12-04 20:00:00", "recoveryProbeRequired": false
-                }, {
-                    "model": "model-pending", "until": "2026-12-04T20:05:00+08:00",
-                    "untilDisplay": "2026-12-04 20:05:00", "recoveryProbeRequired": true
+                    "untilDisplay": "2026-12-04 20:00:00"
                 }]),
                 "{path}"
             );
@@ -1863,17 +1847,16 @@ mod response {
     }
 
     #[tokio::test]
-    async fn quota_actions_match_list_and_detail_capabilities_for_each_authentication() {
+    async fn oauth_quota_actions_match_list_and_detail_capabilities() {
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
-        for (auth, readable, refresh, forecast) in [
-            ("siwc", false, false, false),
-            ("oauth", true, false, false),
-            ("oauth", true, true, false),
-            ("oauth", true, true, true),
+        for (readable, refresh, forecast) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
         ] {
             let mut account = account_fixture();
-            account.account.authentication_kind = auth.into();
             account.capabilities.quota = readable;
             account.capabilities.quota_refresh = refresh;
             account.capabilities.quota_forecast = forecast;
@@ -1891,7 +1874,11 @@ mod response {
             assert_eq!(caps["quotaForecast"], forecast);
             assert_eq!(caps["credentialRefresh"], true);
             assert_eq!(caps["reauthorize"], true);
-            assert_eq!(caps["automaticReset"], auth == "oauth");
+            assert_eq!(caps["automaticReset"], true);
+            if !readable {
+                assert_eq!(list["usage"]["windowKind"], "daily");
+                assert!(list["usage"]["quotaWindow"].is_null());
+            }
             for path in [
                 "/api/admin/accounts/detail?accountId=acct_cost",
                 "/api/admin/accounts/quota?accountId=acct_cost",
@@ -1900,7 +1887,9 @@ mod response {
                 assert_eq!(&detail["capabilities"], caps);
                 if !readable {
                     assert!(detail["quota"]["refreshedAt"].is_null());
-                    assert_eq!(detail["usage"]["windowKind"], "general");
+                    assert_eq!(detail["usage"]["windowKind"], list["usage"]["windowKind"]);
+                    assert!(detail["usage"]["quotaWindow"].is_null());
+                    assert!(detail["usage"]["totalTokens"].is_null());
                 }
             }
             for (method, path, allowed) in [
@@ -1919,7 +1908,7 @@ mod response {
                     } else {
                         StatusCode::BAD_REQUEST
                     },
-                    "{auth} {path}"
+                    "oauth {path}"
                 );
                 let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
                 let value: Value = serde_json::from_slice(&bytes).unwrap();
@@ -2406,32 +2395,16 @@ mod actions {
     }
 
     #[test]
-    fn siwc_registration_is_selected_only_at_start_for_openai() {
-        let valid = json!({"provider":"openai","name":"local","authenticationKind":"siwc","agentName":"Studio"});
-        let request: StartAccountAuthorizationRequest =
-            serde_json::from_value(valid.clone()).unwrap();
-        request.validate().unwrap();
-        assert_eq!(request.agent_name.as_deref(), Some("Studio"));
-        assert_eq!(request.name, "local");
+    fn oauth_rejects_retired_registration_fields() {
         for (key, value) in [
-            ("agentName", json!("  ")),
-            ("agentName", json!("bad\nname")),
-            ("agentName", json!("x".repeat(513))),
-            ("agentName", json!(null)),
-            ("accountId", json!("acct_existing")),
-            ("authenticationKind", json!("oauth")),
+            ("authenticationKind", json!("siwc")),
             ("authenticationKind", json!("other")),
-            ("provider", json!("xai")),
-            ("provider", json!("antigravity")),
+            ("agentName", json!("Studio")),
+            ("agentName", json!(null)),
         ] {
-            let mut invalid = valid.clone();
+            let mut invalid = json!({"provider":"openai","name":"local"});
             invalid[key] = value;
-            assert!(
-                serde_json::from_value::<StartAccountAuthorizationRequest>(invalid)
-                    .unwrap()
-                    .validate()
-                    .is_err()
-            );
+            assert!(serde_json::from_value::<StartAccountAuthorizationRequest>(invalid).is_err());
         }
         assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(json!({
             "provider":"openai","flowId":"flow","callbackUrl":"http://localhost/","authenticationKind":"siwc"

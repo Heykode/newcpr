@@ -4,11 +4,10 @@ import type { AccountCreateForm, AccountImportMode } from './model'
 import type { AccountGroup } from '@/api'
 import { GoogleAntigravity, Openai, Xai } from '@boxicons/vue'
 import { Copy, LayoutGrid, Settings2 } from '@lucide/vue'
-import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, useTemplateRef, watch } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
-import BaseInput from '@/components/base/BaseInput.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { toast } from '@/components/base/BaseToast'
@@ -40,7 +39,6 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ create: [], generateOauth: [] }>()
 const open = defineModel<boolean>({ default: false })
-const agentNameId = useId()
 const form = defineModel<AccountCreateForm>('form', { required: true })
 const copyWithToast = useCopyText()
 const accountCopyValue = computed(() =>
@@ -82,13 +80,10 @@ const mode = computed({
       form.value.mode = value as AccountImportMode
   },
 })
-const invalidAgentName = computed(() => mode.value === 'siwc' && !props.reauthorizing
-  && (!form.value.agentName.trim() || new TextEncoder().encode(form.value.agentName).length > 512
-    || /\p{Cc}/u.test(form.value.agentName)))
 const importText = computed({
-  get: () => form.value.mode === 'oauth' || form.value.mode === 'siwc' ? '' : form.value.importTexts[form.value.mode],
+  get: () => form.value.mode === 'oauth' ? '' : form.value.importTexts[form.value.mode],
   set: (value: string) => {
-    if (form.value.mode !== 'oauth' && form.value.mode !== 'siwc')
+    if (form.value.mode !== 'oauth')
       form.value.importTexts[form.value.mode] = value
   },
 })
@@ -110,7 +105,7 @@ async function importExample() {
     accountImportSettings(form.value)
     await previewPlanCommand({ mode: 'import-sample', settings: enrollmentSettings(form.value), exit: accountCreateEgress(form.value, true) })
     open.value = false
-    toast.success('示例账号已提交，可在失效重登查看')
+    toast.success('示例账号已提交，可在账号维护查看')
   }
   catch (cause) { toast.error(errorMessage(cause)) }
   finally { importingExample.value = false }
@@ -203,20 +198,16 @@ async function importExample() {
           :disabled="busy"
           class="w-full [&_button]:px-0 sm:[&_button]:px-3"
         />
-        <div v-if="mode === 'siwc' && !reauthorizing" class="grid gap-2 text-cp-sm">
-          <span :id="agentNameId">{{ t('accounts.onboarding.siwcAgentName') }}</span>
-          <BaseInput v-model="form.agentName" :aria-labelledby="agentNameId" :disabled="busy" :placeholder="t('accounts.onboarding.siwcAgentNamePlaceholder')" :maxlength="512" />
-        </div>
         <AccountOAuthFields
-          v-if="mode === 'oauth' || mode === 'siwc'"
+          v-if="mode === 'oauth'"
           v-model="form.oauthCallback"
           :auth-url="view.oauth.authUrl"
-          :panel-title="mode === 'siwc' ? 'Sign in with ChatGPT' : `${view.providerLabel} OAuth ${reauthorizing ? '重新授权' : '授权'}`"
-          :panel-description="mode === 'siwc' ? t('accounts.onboarding.siwcDescription') : view.isXai ? '生成并打开授权链接、完成浏览器授权、粘贴回调地址或授权码' : '生成并打开授权链接、完成浏览器授权、粘贴完整回调地址（包括 code 和 state）'"
+          :panel-title="`${view.providerLabel} OAuth ${reauthorizing ? '重新授权' : '授权'}`"
+          :panel-description="view.isXai ? '生成并打开授权链接、完成浏览器授权、粘贴回调地址或授权码' : '生成并打开授权链接、完成浏览器授权、粘贴完整回调地址（包括 code 和 state）'"
           :loading="oauthLoading"
           :callback-label="view.oauth.callbackLabel"
           :callback-placeholder="view.oauth.callbackPlaceholder"
-          :disabled="busy || invalidAgentName"
+          :disabled="busy"
           @regenerate="emit('generateOauth')"
         />
         <AccountImportFields

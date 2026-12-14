@@ -1,6 +1,6 @@
 ---
 name: codex-proxy-rs
-description: Codex Proxy RS 仓库开发与审计指南。Use for its Rust gateway, Vue admin, OpenAI/xAI providers, account routing, Responses/Images transport, PostgreSQL/Redis state, workers, deployment, release, CI, or project documentation.
+description: NewCPR 仓库开发与审计指南。Use for its Rust gateway, Vue admin, OpenAI, xAI and Antigravity providers, Chat, routing, transport, PostgreSQL/Redis, workers, deployment, release, CI, or project documentation.
 ---
 
 # Codex Proxy RS
@@ -12,8 +12,7 @@ description: Codex Proxy RS 仓库开发与审计指南。Use for its Rust gatew
 3. 先确定事实属于 API、Core、Admin、Store、Host、Provider 还是 frontend，不跨 owner 打补丁。
 4. 行为与文档冲突时以当前源码、配置和测试为准，并在同一任务中修正文档。
 
-仓库根目录没有 Cargo manifest；后端命令必须进入 `backend/` 或显式传
-`--manifest-path backend/Cargo.toml`。
+后端命令在 `backend/` 中运行，使 rustup 读取 `rust-toolchain.toml`。仅指定 manifest 路径不会切换工具链。
 
 ## 文档路由
 
@@ -37,17 +36,17 @@ README 保持用户导向；不要把上游 URL、重试常量、数据库字段
 - Provider 的一次 `execute` 只选择一个 credential。换号、业务 retry 和跨 Provider fallback 只能由 Core
   在发送/交付边界内决定。
 - PostgreSQL 是持久化权威；Redis 只保存可重建、可过期的协调状态。
-- 当前只有 `openai` 与 `xai`，不存在 Provider Instance 层；Client Key 绑定账号分组而不是 Provider。
+- 内置 `openai`、`xai` 和 `antigravity`，不存在 Provider Instance 层；Client Key 绑定账号分组而不是 Provider。
 - 已应用迁移按字节冻结；schema 变化新增编号迁移，并同步 `.frozen-sha256`。
 - 真实 secret 不进入普通日志、Debug、fixture、audit details 或文档示例；明文 Admin 响应只能出现在
   账号导出、Key reveal、备份设置等明确敏感合同中。
-- 后端测试放在各 package 的 `tests/`，统一挂载到单一 `main` 集成测试目标；生产 `src` 不写 test-only 代码。
+- 后端行为测试默认放在各 package 的 `tests/`，挂到单一 `main` 集成测试目标。`src/` 内私有单测仅限[架构约定](../../docs/architecture.md#31-rust-模块组织约定)及架构检查明确允许的例外，不为测试扩大生产 API。验证同时覆盖 `--lib` 和 `--test main`。
 - 不添加兼容 shim、第二套状态机、重复配置或跨层旁路。
 
 ## 当前关键合同
 
-- 数据面公开 Responses JSON/SSE/WS（含 Codex 子代理语义）、Images generation/edit、standalone Search 和模型目录；不提供 Chat Completions。
-- OpenAI Responses/Images/Search 保持业务 wire 透明；xAI 在 Provider 内完成 Grok/Responses 转换。
+- 原生 Responses 由 Codex/xAI 提供，原生 GenAI 由 Antigravity 提供；另有 Images、standalone Search 和模型目录。路由存在不等于内置账号支持所有协议。
+- Chat Completions 按原始协议路由和选号，随后由 Provider 转换为 Responses 或 GenAI，返回 Chat JSON/SSE。重试不得更换响应身份或重复交付角色帧。
 - Images 固定走 OpenAI Provider 自有端点，不要求模型，也不参与文本模型映射。
 - Codex 生图模板保留代理密钥 `auth.json`，使用服务端托管认证标记；该标记不能代替 Bearer 鉴权，
   并在 API 与 Provider 层被过滤。客户端 WebSocket 开关与上游传输策略相互独立。
@@ -65,20 +64,11 @@ README 保持用户导向；不要把上游 URL、重试常量、数据库字段
 - `frontend/src/api` 只保留 wire DTO 与请求函数；页面查询、缓存和交互状态留在对应 view/composable。
 - 修改页面前先检查共享组件和相邻调用方；复用既有视觉语言，保持紧凑、低噪声和键盘可访问。
 - 上游查询不得由列表渲染或隐藏轮询意外触发。不可逆动作需要明确确认、loading 和不确定结果恢复路径。
-- 当前不维护前端测试代码或独立测试命令，使用 lint、类型检查、构建和必要的界面核验。
+- 维护 `frontend/tests` 单测和 `frontend/tests/browser` 交互回归。按[前端质量规范](../../.trellis/spec/frontend/quality-guidelines.md)核验实际界面。
 
 ## 验证
 
-按改动风险选择相关命令；完整门禁为：
-
-```bash
-cargo +1.97.0 fmt --all --manifest-path backend/Cargo.toml -- --check
-RUST_MIN_STACK=16777216 cargo +1.97.0 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
-RUST_MIN_STACK=16777216 cargo +1.97.0 test --manifest-path backend/Cargo.toml --test main --locked
-pnpm --dir frontend format:check
-pnpm --dir frontend build
-docker compose -f deploy/compose.yaml config --quiet
-```
+按[后端质量规范](../../.trellis/spec/backend/quality-guidelines.md)和[错误处理](../../.trellis/spec/backend/error-handling.md)核对实际调用链，在授权环境执行[对应验证命令](../../docs/architecture.md#12-修改与验收)。
 
 `gateway-store` 的 PostgreSQL/Redis 集成测试使用 `CPR_TEST_DATABASE_URL` 和 `CPR_TEST_REDIS_URL`；
 本地未设置时静默跳过，CI 缺失则失败。自动化测试不发送真实对话、不轮换生产 RT。

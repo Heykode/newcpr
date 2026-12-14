@@ -835,7 +835,7 @@ async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refresh
         (
             "s",
             "openai",
-            "siwc",
+            "oauth",
             Some("unknown"),
             Some(json!({"plan_type": "pro"})),
         ),
@@ -925,7 +925,7 @@ async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refresh
     assert_eq!(quota.plan_type.as_deref(), Some("paid"));
     assert_eq!(quota.plan_type_display.as_deref(), Some("Cloud Plus"));
     let mut expected = [
-        "s", "a", "t", "g", "f", "p", "x", "u1", "u2", "u3", "u4", "u5",
+        "a", "t", "g", "f", "p", "s", "x", "u1", "u2", "u3", "u4", "u5",
     ]
     .map(|id| format!("acct_{id}"));
     for direction in [SortDirection::Asc, SortDirection::Desc] {

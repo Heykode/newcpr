@@ -328,9 +328,6 @@ impl DefaultAccountsService {
     ) -> Result<Vec<AccountUsage>, crate::ports::store::AdminStoreError> {
         let mut groups = BTreeMap::<AccountUsageLookback, Vec<String>>::new();
         for item in items {
-            if cumulative_usage(item) {
-                continue;
-            }
             let lookback = self
                 .providers
                 .require(&item.account.provider_kind)
@@ -351,29 +348,6 @@ impl DefaultAccountsService {
                 )
             })?;
             usage.extend(self.accounts.load_account_usage(range, &ids).await?);
-        }
-        let windows = items
-            .iter()
-            .filter(|item| cumulative_usage(item) && item.account.created_at < now)
-            .map(|item| AccountUsageWindowQuery {
-                models: None,
-                account_id: item.account.id.clone(),
-                key: "account-lifetime".to_owned(),
-                range: TimeRange {
-                    start: item.account.created_at,
-                    end: now,
-                },
-            })
-            .collect::<Vec<_>>();
-        if !windows.is_empty() {
-            usage.extend(
-                self.accounts
-                    .load_account_usage_by_windows(&windows)
-                    .await?
-                    .into_iter()
-                    .filter(|item| item.key == "account-lifetime")
-                    .map(|result| result.usage),
-            );
         }
         Ok(usage)
     }
@@ -712,35 +686,9 @@ impl DefaultAccountsService {
             std::slice::from_mut(&mut quota),
         )
         .await?;
-        let (usage, usage_period) = resolve_account_usage(&stored, &quota, rolling_usage, lookback);
+        let (usage, usage_period) = resolve_account_usage(&quota, rolling_usage, lookback);
         let mut overdraft = codex_quota_overdraft.remove(account_id.as_str());
-        if let Some(state) = overdraft.as_mut() {
-            let mut active_windows = Vec::new();
-            for window in &mut state.windows {
-                let label = window.window_key.clone();
-                let seconds = match window.window_key.as_str() {
-                    "5h" => 18_000,
-                    "7d" => 604_800,
-                    _ => continue,
-                };
-                if let Some(projected) = quota
-                    .windows
-                    .iter()
-                    .find(|projected| projected.window_seconds == Some(seconds))
-                {
-                    window.active &= projected.limit_reached;
-                    window.window_key = projected.key.clone();
-                    if window.active {
-                        active_windows.push(label);
-                    }
-                }
-            }
-            state.quota_window = match active_windows.as_slice() {
-                [window] => window.clone(),
-                [_, _, ..] => "multiple".to_owned(),
-                [] => state.quota_window.clone(),
-            };
-        }
+        project_overdraft(overdraft.as_mut(), &quota);
         let default_concurrency = self.default_concurrency_limit().await?;
         Ok(AccountDirectoryItem {
             connection: stored.connection,
@@ -919,33 +867,7 @@ impl AccountsService for DefaultAccountsService {
             .zip(quotas)
             .map(|(mut item, quota)| {
                 let mut overdraft = codex_quota_overdraft.remove(&item.account.id);
-                if let Some(overdraft) = overdraft.as_mut() {
-                    let mut active_windows = Vec::new();
-                    for window in &mut overdraft.windows {
-                        let label = window.window_key.clone();
-                        let seconds = match window.window_key.as_str() {
-                            "5h" => 18_000,
-                            "7d" => 604_800,
-                            _ => continue,
-                        };
-                        if let Some(projected) = quota
-                            .windows
-                            .iter()
-                            .find(|projected| projected.window_seconds == Some(seconds))
-                        {
-                            window.active &= projected.limit_reached;
-                            window.window_key = projected.key.clone();
-                            if window.active {
-                                active_windows.push(label);
-                            }
-                        }
-                    }
-                    overdraft.quota_window = match active_windows.as_slice() {
-                        [window] => window.clone(),
-                        [_, _, ..] => "multiple".to_owned(),
-                        [] => overdraft.quota_window.clone(),
-                    };
-                }
+                project_overdraft(overdraft.as_mut(), &quota);
                 let health_timeline = health_usage
                     .get(&item.account.id)
                     .map(|usage| usage.request_buckets.clone())
@@ -955,12 +877,8 @@ impl AccountsService for DefaultAccountsService {
                     .require(&item.account.provider_kind)
                     .map(|provider| provider.account_usage_lookback())
                     .unwrap_or_default();
-                let (usage, usage_period) = resolve_account_usage(
-                    &item,
-                    &quota,
-                    rolling_usage.remove(&item.account.id),
-                    lookback,
-                );
+                let (usage, usage_period) =
+                    resolve_account_usage(&quota, rolling_usage.remove(&item.account.id), lookback);
                 let capabilities = self
                     .providers
                     .require(&item.account.provider_kind)
@@ -1895,14 +1813,6 @@ impl AccountsService for DefaultAccountsService {
         let (stored, provider) = self.provider_for_account(&account_id).await?;
         let account = stored.account;
         let model = upstream_model.as_str().to_owned();
-        // 只允许手动测试解除开始前已存在的同模型限制，普通推理和整号探测均不参与
-        let pending = stored.model_cooldowns.into_iter().find(|item| {
-            account.enabled
-                && item.credential_revision().get() == account.credential_revision.get()
-                && item.scope().value() == model
-                && item.quota_probe().is_some()
-        });
-        let runtime = Arc::clone(&self.account_runtime);
         let operation = provider
             .connection_test_operation_with_options(&upstream_model, &input_text, endpoint, stream)
             .map_err(|error| map_provider_error(error, "provider connection test"))?;
@@ -1929,12 +1839,6 @@ impl AccountsService for DefaultAccountsService {
                     operation,
                 })
                 .await;
-            if result.is_ok()
-                && let Some(expected) = pending
-                && let Err(error) = runtime.finish_model_probe(&expected, None).await
-            {
-                tracing::warn!(error = %error, "手动测试后解除模型额度限制失败");
-            }
             match result {
                 Ok(result) => {
                     let text = if stream || result.text.is_empty() {
@@ -1991,6 +1895,39 @@ fn map_reset_credits_error_after_refresh(
 }
 
 /// 账号目录中单个账号 quota 读取失败时使用的空额度投影。
+fn project_overdraft(
+    state: Option<&mut crate::model::codex_quota_overdraft::CodexQuotaOverdraftState>,
+    quota: &ProviderQuota,
+) {
+    if let Some(state) = state {
+        let mut active_windows = Vec::new();
+        for window in &mut state.windows {
+            let label = window.window_key.clone();
+            let seconds = match window.window_key.as_str() {
+                "5h" => 18_000,
+                "7d" => 604_800,
+                _ => continue,
+            };
+            if let Some(projected) = quota
+                .windows
+                .iter()
+                .find(|projected| projected.window_seconds == Some(seconds))
+            {
+                window.active &= projected.limit_reached;
+                window.window_key = projected.key.clone();
+                if window.active {
+                    active_windows.push(label);
+                }
+            }
+        }
+        state.quota_window = match active_windows.as_slice() {
+            [window] => window.clone(),
+            [_, _, ..] => "multiple".to_owned(),
+            [] => state.quota_window.clone(),
+        };
+    }
+}
+
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
         shift_usage: None,
@@ -2028,19 +1965,11 @@ fn quota_usage_window(
     })
 }
 
-fn cumulative_usage(item: &AccountPageItem) -> bool {
-    item.account.provider_kind.as_str() == "openai" && item.account.authentication_kind == "siwc"
-}
-
 fn resolve_account_usage(
-    item: &AccountPageItem,
     quota: &ProviderQuota,
     rolling_usage: Option<AccountUsage>,
     lookback: AccountUsageLookback,
 ) -> (Option<AccountUsage>, Option<AccountUsagePeriod>) {
-    if cumulative_usage(item) {
-        return (rolling_usage, Some(AccountUsagePeriod::General));
-    }
     if let Some((window, period)) = quota.usage_window() {
         return (window.local_usage.clone(), Some(period));
     }

@@ -176,6 +176,10 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
+Codex 转换为 Chat 流时，收到首个无输出的 `response.created` 或 `response.in_progress` 就发送
+`role: assistant`。如果只有这个角色帧，且满足既有安全重试条件和预算，仍可重试或换号。
+同一请求沿用响应 ID、创建时间和原始模型，角色帧只发一次。交付正文、推理或工具调用等实际输出后不再透明重试。
+
 API 接收 Provider 返回的 Chat wire，并用官方累加器及交付校验器检查身份、工具、终态、usage 和 DONE。未知辅助事件按目标转换合同处理，终态后继续产生业务输出失败。缺少用量保持未知，结算不造数。
 HTTP 提交前保留可下发的上游状态、正文和头；转换/无效响应失败沿官方错误边界返回。提交后只发送 Chat error 和一次 DONE。成功 finish/usage 等待执行收尾，不在取消、提交失败或缺少终态时伪造成功。
 API 的旧 Chat→Responses 转换及旧拒绝字段清单已退役。原生 Responses 的独立恢复规则保持。具体接入与验证见 `docs/chat-official-parity.md`。
@@ -263,7 +267,7 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 再映射 `sessionId`、`threadId`，最后应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
 只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
 完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
-`fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。SIWC 仍走独立传输合同。
+`fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。
 Responses 转发当前请求回传的 turn-state；不从历史会话补取，明确换号时清除。
 `x-codex-turn-id` 按普通业务扩展头透传，不再提取为内部轮次字段；正文、`client_metadata` 和 `x-codex-turn-metadata` 的轮次信息继续有效。
 WS 握手的轮次状态与元数据头仅用于首次执行，当前帧的状态优先；帧元数据和原始请求头分别转发。
@@ -419,7 +423,7 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `GET` | `/api/admin/accounts/detail` | `accountId` | 查询账号详情、额度和本地用量 |
 | `GET` | `/api/admin/accounts/export` | `accountIds`、`confirm=export_sensitive_accounts` | 显式导出最多 200 个账号的敏感 Provider 文档 |
 | `POST` | `/api/admin/accounts/import` | `{ provider, data, settings?, outboundProxyId? }` | 导入或按上游身份更新账号，可同时应用调度、分组设置与默认代理 |
-| `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 按账号认证方式刷新凭据（包括 OpenAI SIWC），不刷新额度 |
+| `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 按账号认证方式刷新凭据，不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号仅启用；已启用账号显式清除本地错误/额度/cooldown，不访问上游 |
 | `POST` | `/api/admin/accounts/rotate` | OpenAI rotation 字段 | 手工替换 OpenAI OAuth token |
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
@@ -435,7 +439,7 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `GET` | `/api/admin/accounts/models` | `accountId` | 优先读取 Provider 模型目录缓存，缺失时有限实时拉取；返回 `{ models, observedAt, observedAtDisplay }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `POST` | `/api/admin/accounts/connection-test` | JSON：`accountId`、`modelId`、`interface`、`stream`、`prompt` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
-| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, credentialProxyId?, authenticationKind?, agentName? }` | 创建授权流程；仅 OpenAI 新注册 SIWC 需要智能体名称；`accountId` 表示重新授权 |
+| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, credentialProxyId? }` | 创建授权流程；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
 模型目录查询和刷新响应中的 `observedAt` 表示 Provider 最近一次成功获取目录的时间，
@@ -467,7 +471,7 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 
 账号目录先筛选、排序，再分页。省略排序时按本地创建时间 `addedAt` 降序，时间相同按本地 ID
 降序（新号在前）。`sortBy=planType` 按套餐展示名排序，同名时依次比较创建时间和本地 ID，
-三项均遵循 `sortDirection`。无明确套餐的 SIWC 按徽标 `Agent` 归组，其余没有可用名称的账号
+三项均遵循 `sortDirection`。没有可用名称的账号
 按“未知套餐”归组。`planType` 筛选仍匹配账号保存的原始值；`openai:<原始值>` 匹配同名别名组，
 与 `provider` 取交集，不把额度快照补全值纳入筛选。
 
@@ -735,7 +739,7 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
 已有账号保留原有分组、权重与并发设置。重新授权不接受 `settings`，普通 credential refresh/rotation 也保留账号设置。
 
-管理端先配置账号设置，再选择 OAuth、SIWC、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
+管理端先配置账号设置，再选择 OAuth、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
 旧 OAuth 链接失效。文件中显式的出站配置优先于表单代理，未指定时使用表单代理。
 账号列表的每个 item 返回轻量 `groups: [{ id, name, enabled }]`。
 
@@ -892,40 +896,16 @@ OAuth start 使用：
 客户端不得提交 `credentialRevision`、旧 token 身份或其他并发控制字段。complete 请求也不重复提交
 `accountId`，后端通过 `flowId` 中保存的目标绑定完成授权。
 
-### Sign in with ChatGPT
-
-首次注册使用 `provider: "openai"`、`authenticationKind: "siwc"` 和单独的 `agentName`。
-名称不得为空、含控制字符或超过 512 个 UTF-8 字节，不以账号备注代替。回调固定为
-`http://127.0.0.1:1455/auth/callback`，需保留 `code`、`state` 和注册返回的 `client_id`。
-重新授权按已存注册和主体校验，不切换认证方式。未授予 `chatgpt.tokens.use.direct` 时不能入池。
-
-SIWC 默认优先 WebSocket，可在单账号编辑中选择 HTTP/SSE。两种传输都使用固定 Responses 端点，
-强制 `store:false`，保留 `max_output_tokens`，拒绝后台生成、`conversation` 和托管 `prompt`。
-只有原 WebSocket 连接可使用 `previous_response_id`，包括明确因输出上限结束且有响应 ID 的情况；
-HTTP、外部响应 ID 或原连接丢失时需携带完整历史重发。它不使用 Codex Cookie、专用账号头或账号自定义端点，不提供
-Codex 额度、重置卡或个人资料能力。账号用量为创建以来的本地累计值，不作为周额度读数。
-授权创建、文件导入和批量编辑支持 `purchaseCost`。SIWC 的购入成本按 OpenAI 主体关联，
-与同一主体的 OAuth 工作区分账。重导时省略成本会保留已有价格和周期，升级前无法确认归属的消费不补记。
-独立 Compact、Images、Search、Live、Guardian 及透支探测不会租用 SIWC。普通 Chat 仍先转换成
-完整 Responses；保留工具调用和工具输出，清除顶层账号、设备、跟踪和会话标识。
-SIWC 出站移除 `input` 中的所有 `configuration_update`，只看最后一条更新。其 `reasoning.effort`
-有效时写入请求顶层，保留其他推理字段；缺失、为空或类型非法时取消覆盖，恢复顶层基线；
-没有更新时，仅持有原生续接状态且有非空 `previous_response_id` 才继承。非空字符串和无符号整数
-（含 0）保留原类型，观测记录统一用文本。普通 OAuth 不移除更新项。
+### OpenAI OAuth 传输与模型授权
 
 要求上游 WebSocket 的预热、新链和原连接续接不能降级到 HTTP。显式配置
-`connection.transport: "http"` 的 OAuth 和 SIWC 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
+`connection.transport: "http"` 的 OAuth 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
 可用的 WebSocket 账号，返回 `websocket_account_unavailable`，提示可改用 HTTP/SSE；
 已失效或已耗尽的纯 HTTP 账号不能单独触发这一提示。
 
-OpenAI OAuth 和 SIWC 在账号列表、详情及单账号更新中使用 `connection: {transport,credentialRevision}`。
+OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {transport,credentialRevision}`。
 `transport` 只接受 `prefer_websocket` 和 `http`。不修改时省略；更新使用打开表单时的凭据版本，
-版本冲突则整次保存回滚。批量编辑不接受该设置。账号文件的 `connection` 只含传输方式，旧版 SIWC 缺省时优先 WS。
-
-SIWC 遇到 `subscription_sharing_usage_limit_exceeded` 时仅限制该账号的目标模型；其他模型仍按各自资格调度。
-`quota.modelRateLimits[].recoveryProbeRequired` 为真时，`until` 表示计划探测时间，不是解禁时间。
-后台或手动测试同一模型成功后才能清除匹配的限制，不清除独立的整号保护或普通限流。
-仅切换 SIWC 传输偏好不会解除待探测的模型限制。新版本沿用探测时间和退避进度，切换前的探测结果不能解除新版本的限制。
+版本冲突则整次保存回滚。批量编辑不接受该设置。账号文件的 `connection` 只含传输方式。
 
 `access_programs.cyber` 显式选择 `daybreak_blue` 或 `daybreak_red` 时，必须有当前账号及实际目标模型的
 原生目录授权。别名按映射后的模型判断，客户端密钥的分组与模型限制仍然有效。无匹配项时不降为标准档。
@@ -937,8 +917,11 @@ SIWC 遇到 `subscription_sharing_usage_limit_exceeded` 时仅限制该账号的
 - OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，内部统一保存为
   `accessToken`、`refreshToken`、`idToken`，不接受含义模糊的 `token`。
   仅有 refresh token 时先换取 access token。
-- SIWC 使用 `authenticationKind: "siwc"` 和版本 2 的完整凭据。旧式条目显式声明
-  `authentication_kind: "siwc"` 时拒绝导入，不能将其中的令牌按普通 OAuth 处理。
+- OpenAI 账号的认证类型只接受 `oauth`，适用于标准文件的 `authenticationKind` 和旧格式
+  显式提供的 `authentication_kind`。未声明认证方式的旧 OAuth 文件和下述 PAT 导入仍受支持。
+- 第三方混合文件按 `platform` 或 `provider` 识别平台，跳过其他平台的记录。明确标为
+  OpenAI 或 Codex 的记录若使用 `type=api_key`、`apikey` 或 `siwc`，即使带有 OAuth 字段，
+  也会在刷新前拒绝该导入文档。未标平台的旧格式仍按原有 `type` 规则筛选。
 - 普通 OAuth 的身份补全复用官方 `token_data.rs::parse_chatgpt_jwt_claims`：优先解析 `idToken`，缺失字段再由
   `accessToken` 补齐；`email` 优先 JWT 顶层值、其次 `https://api.openai.com/profile.email`，用户 ID
   优先 `chatgpt_user_id`、其次 `user_id`。该路径不调用 `whoami`，也不信任导入文档顶层的
@@ -994,11 +977,13 @@ SIWC 遇到 `subscription_sharing_usage_limit_exceeded` 时仅限制该账号的
 - 账号展开区的 Token 结构、模型排行和列表 Token 汇总优先使用账号级周额度窗口，无可统计的周窗口时
   使用月额度窗口；`usage.windowLabelDisplay` 随选中的窗口返回“周额度窗口”或“月额度窗口”。查询边界
   严格为 `[resetAt - windowSeconds, resetAt)`，不是自然周/月或最近 7/30 天；额度刷新若返回了更早的
-  重置时间，会按新边界重新聚合。没有边界完整、可归属到账号的周/月窗口时显示无数据，标签为
-  “周/月额度窗口”，不回退到 5 小时、日窗口或历史累计。各额度条与 Dashboard 的百分比选择不受影响。
+  重置时间，会按新边界重新聚合。没有可用的账号级周/月用量时，可使用账号级滚动日用量；
+  缺少可用窗口时，Codex/xAI 按最近 24 小时（`daily`）、AGY 按部署时区今天及前六天
+  （`recent_week`）展示本地用量。没有观测的数值保持为空，不使用 5 小时额度或历史累计替代。
+  各额度条与 Dashboard 的百分比选择不受影响。
   金额原值保持完整精度，USD 展示值
   小于 1 美元时最多保留四位小数，其余保留两位。
-- `usage.quotaWindow` 返回上述同一消费源窗口的 `key`、`period`（`weekly`/`monthly`）、
+- `usage.quotaWindow` 返回上述同一消费源窗口的 `key`、`period`（`weekly`/`monthly`/`daily`）、
   `usedPercent`、`resetAt` 以及后端统一计算的 `estimatedUsd`、`remainingUsd`；
   无可统计窗口时为 `null`。预计周额度使用本轮原始 USD 消费
   `* 100 / usedPercent`，只接受未过期周窗口、有限正金额和正百分比，不设 5% 门槛。
@@ -1347,7 +1332,7 @@ Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同�
 原生 GenAI SSE 不插入网关心跳，首帧前失败保留 HTTP 错误。搜索按目标原生工具和目录权限执行，不再提供旧 Responses web_search 独立转换入口。
 账号页展示 Google AI 点数及自动使用开关；默认不开启。套餐显示优先 Google 订阅描述，原始套餐 ID 继续用于策略；新用量/错误历史保存当时显示名，旧记录静态回退。
 
-账号目录/详情的 `usagePeriod=recent_week` 表示部署时区当天及前六天的本地统计，独立于模型分组额度周期。
+账号目录/详情的 `usage.windowKind=recent_week` 表示部署时区当天及前六天的本地统计，独立于模型分组额度周期。
 额度刷新会用同次目录确认模型组完整成员；5 小时/周窗口只汇总这些型号的本地 Token，已知无用量显示 0，成员无法确认仍为未知。
 模型组用量不参与整号容量预测、自动恢复或分组监控。开启后台刷新时，健康账号在快照达到五分钟且观测后有成功生成时补查。
 已使用且有明确重置时间的窗口在重置两分钟后另行复查，即使其他组仍可用、期间没有新请求也适用。
@@ -1972,8 +1957,8 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 - 握手 `x-models-etag` 只在该连接第一次实际生成时确认，`generate=false` 预热不消耗它，后续复用不重复确认旧目录。
 - 同用户、同工作区重新授权保留额度快照、耗尽、窗口提示、暂停与预热进度；更换身份清除。凭据版本仍前进，旧请求不能覆盖新凭据事实。
 - 停用的 OAuth 账号继续初始/周期额度维护，刷新成功保持停用。账号仍待恢复时显示最新实际比例，缺失为 null，不把所有窗口强制显示为 100%。
-- `subscription_sharing_usage_limit_exceeded` 即使同时返回 `type=usage_limit_reached`，也只按限流冷却处理，不推断整个套餐用尽；发送结果不明时不授予安全重放资格。
-- 其他已确认 `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时，原截止时间到达后需上游明确放行，覆盖所有已知通用窗口且比例已知、未触顶。
+- SIWC 退役后，HTTP 429 中的 `subscription_sharing_usage_limit_exceeded` 不再单独分类。只有该错误码时按临时限流处理；同时带有 `error.type=usage_limit_reached` 时按额度窗口耗尽处理。发送结果不明时均不授予安全重放资格。
+- 已确认 `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时，原截止时间到达后需上游明确放行，覆盖所有已知通用窗口且比例已知、未触顶。
 - 对原有 5 小时和 7 天通用窗口的账号，若拒绝指向周额度，或缺少时长提示且拒绝时距截止超过 5 小时、未超过 7 天，可提前确认周重置。连续两次手动或后台额度刷新都须满足上述放行和窗口条件，且周用量低于 10%，新周截止时间晚于旧截止时间，按 7 天反推的周期起点在本次拒绝后、观测时已到达。秒级截止时间允许 1 秒误差。具名额度在同一截止时间仍触顶时不能据此提前恢复。
 - 明确放行下，已匹配窗口两次新鲜、已知未满观测可解除限制，即使 reset 继续向后移动。旧时钟、缺比例、再次拒绝和触顶均不能凑恢复证据。
 - 共享错误处理识别结构化 `api_key_spend_limit_exceeded`、`project_spend_limit_exceeded`、`organization_spend_limit_exceeded`：HTTP/握手需 429，流内可无状态或 429。保留客户端错误码、标记选中账号额度拒绝并终止本次请求；不因 Retry-After 重试。这不增加上游 API Key 导入能力。

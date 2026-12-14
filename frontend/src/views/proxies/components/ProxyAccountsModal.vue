@@ -113,8 +113,9 @@ function clearRemove() {
               {{ row.initial }}
             </span>
             <div class="min-w-0 flex-1">
-              <div class="truncate text-cp font-heavy text-cp-text">
-                {{ row.displayName }}
+              <div class="flex items-center gap-2 text-cp font-heavy text-cp-text">
+                <span class="truncate">{{ row.displayName }}</span>
+                <span class="shrink-0 text-cp-xs font-normal text-cp-text-secondary">{{ row.maintenanceBound ? row.businessBound ? '业务 · 维护' : '维护' : '业务' }}</span>
               </div>
               <div v-if="row.email" class="mt-0.5 truncate font-mono text-cp-xs font-emphasis text-cp-text-quaternary">
                 {{ row.email }}
@@ -126,7 +127,7 @@ function clearRemove() {
           <ProviderIconGroup :platform-icon="row.platformIcon" :provider="row.provider" :authentication-kind="row.authenticationKind" />
         </template>
         <template #plan="{ row }">
-          <AccountPlanBadge v-if="(row.planType && row.planTypeDisplay) || row.authenticationKind === 'siwc'" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || ''" />
+          <AccountPlanBadge v-if="row.planType && row.planTypeDisplay" :authentication-kind="row.authenticationKind" :plan-type="row.planType" :plan-type-display="row.planTypeDisplay || ''" />
           <span v-else class="text-cp-xs text-cp-text-quaternary">—</span>
         </template>
         <template #groups="{ row }">
@@ -136,6 +137,7 @@ function clearRemove() {
         </template>
         <template #actions="{ row }">
           <BaseIconButton
+            v-if="row.businessBound !== false"
             size="sm"
             :label="t('proxies.accounts.removeAction')"
             :disabled="removing"
@@ -151,7 +153,7 @@ function clearRemove() {
   <ProxyAssignAccountsModal v-model="showAssignment" :proxy="proxy" @assigned="onAssigned" />
   <BaseConfirmModal v-model="showRemove" :title="t('proxies.accounts.removeAssociatedAccount')" :confirm-text="t('proxies.accounts.remove')" :loading="removing" @confirm="confirmRemove" @after-leave="clearRemove">
     <p class="m-0 break-words">
-      将“{{ pendingRemove?.name }}”从“{{ displayProxy?.name }}”移除后，该账号将改为直连。
+      解除“{{ pendingRemove?.name }}”及同一登录身份其他工作区对“{{ displayProxy?.name }}”的业务绑定。原经此代理的业务请求改用部署默认出口，独立维护绑定保持不变。
     </p>
   </BaseConfirmModal>
 </template>

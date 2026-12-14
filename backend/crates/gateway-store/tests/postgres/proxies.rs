@@ -58,6 +58,173 @@ fn update(account_id: &str, selection: AccountProxySelection) -> UpdateAccount {
 }
 
 #[tokio::test]
+async fn principal_routes_propagate_without_changing_workspace_settings() {
+    use gateway_core::account::ProviderAccountStore as _;
+    let Some(db) = TestDatabase::create("principal_routes").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    let proxies = PgProxyRepository::new(db.pool.clone());
+    let admin = admin_account_store(&db.pool);
+    for (id, user) in [
+        ("acct_ws_a", "u1"),
+        ("acct_ws_b", "u1"),
+        ("acct_ws_c", "u2"),
+    ] {
+        let mut row = account(id, user);
+        row.upstream_account_id = Some(id.into());
+        row.enabled = false;
+        repo.insert_provider_account(row).await.unwrap();
+    }
+    let mut ids = Vec::new();
+    for name in ["business", "maintenance"] {
+        let saved = proxies
+            .create(
+                NewProxy {
+                    auto_location: false,
+                    test: Some(success()),
+                    request_location: None,
+                    name: name.to_owned(),
+                    proxy: OutboundProxy::parse(&format!("http://{name}.example:8080")).unwrap(),
+                },
+                &context(),
+            )
+            .await
+            .unwrap();
+        ids.push(saved.record.id);
+    }
+    let mut edit = update("acct_ws_a", AccountProxySelection::Saved(ids[0].clone()));
+    edit.credential_proxy_id = Some(Some(ids[1].clone()));
+    let stale = repo
+        .get_account(&ProviderAccountId::new("acct_ws_b").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    admin
+        .update_account(edit.clone(), &context())
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.credential_refresh_proxy(&stale)
+            .await
+            .unwrap()
+            .unwrap()
+            .endpoint(),
+        proxies.get(&ids[1]).await.unwrap().proxy.endpoint()
+    );
+    let mut added = account("acct_ws_d", "u1");
+    added.upstream_account_id = Some("workspace-d".into());
+    repo.insert_provider_account(added).await.unwrap();
+    let inherited = repo
+        .load_provider_account("acct_ws_d")
+        .await
+        .unwrap()
+        .unwrap()
+        .summary;
+    assert_eq!(inherited.outbound_proxy_id.as_ref(), Some(&ids[0]));
+    assert_eq!(inherited.credential_proxy_id.as_ref(), Some(&ids[1]));
+    let other = repo
+        .load_provider_account("acct_ws_b")
+        .await
+        .unwrap()
+        .unwrap()
+        .summary;
+    assert_eq!(other.outbound_proxy_id.as_ref(), Some(&ids[0]));
+    assert_eq!(other.credential_proxy_id.as_ref(), Some(&ids[1]));
+    assert!(!other.enabled);
+    let unrelated = repo
+        .load_provider_account("acct_ws_c")
+        .await
+        .unwrap()
+        .unwrap()
+        .summary;
+    assert!(unrelated.outbound_proxy_id.is_none() && unrelated.credential_proxy_id.is_none());
+    sqlx::query("update provider_accounts set credential_proxy_id=null where id='acct_ws_b'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        admin
+            .update_account(edit.clone(), &context())
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::Conflict
+    );
+    assert!(repo.credential_refresh_proxy(&stale).await.is_err());
+    let reconcile = BatchUpdateAccounts {
+        account_ids: vec!["acct_ws_a".into(), "acct_ws_b".into(), "acct_ws_d".into()],
+        credential_proxy_id: Some(Some(ids[1].clone())),
+        platform_icon: None,
+        quota_settings: None,
+        auto_use_quota_credits: None,
+        purchase_cost: None,
+        egress_mode: None,
+        custom_name: None,
+        enabled: None,
+        turn_state_injection_enabled: None,
+        request_proxy_source: None,
+        concurrency_limit: None,
+        weight: None,
+        model_access: None,
+        group_ids: None,
+        outbound_proxy: None,
+    };
+    admin
+        .batch_update_accounts(reconcile, Default::default(), &context())
+        .await
+        .unwrap();
+    for enabled in [false, true] {
+        sqlx::query("update outbound_proxies set enabled=$2 where id=$1")
+            .bind(&ids[1])
+            .bind(enabled)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(repo.credential_refresh_proxy(&stale).await.is_ok(), enabled);
+    }
+    let maintenance = proxies.get(&ids[1]).await.unwrap();
+    proxies
+        .delete(&maintenance.id, maintenance.revision, &context())
+        .await
+        .unwrap();
+    assert!(repo.credential_refresh_proxy(&stale).await.is_err());
+    edit.credential_proxy_id = Some(None);
+    admin.update_account(edit, &context()).await.unwrap();
+    assert_eq!(
+        repo.credential_refresh_proxy(&stale)
+            .await
+            .unwrap()
+            .unwrap()
+            .endpoint(),
+        proxies.get(&ids[0]).await.unwrap().proxy.endpoint()
+    );
+    proxies
+        .remove_account(
+            &ids[0],
+            &ProviderAccountId::new("acct_ws_b").unwrap(),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let original = repo
+        .load_provider_account("acct_ws_a")
+        .await
+        .unwrap()
+        .unwrap()
+        .summary;
+    assert!(original.outbound_proxy_id.is_none());
+    assert!(original.credential_proxy_id.is_none());
+    assert!(
+        repo.credential_refresh_proxy(&stale)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn credential_maintenance_binding_is_independent_preserved_and_explicitly_clearable() {
     let Some(database) = TestDatabase::create("credential_route").await else {
         return;
@@ -100,6 +267,67 @@ async fn credential_maintenance_binding_is_independent_preserved_and_explicitly_
         Some(proxy.id.as_str())
     );
     assert!(stored.summary.outbound_proxy.is_none());
+    let page = proxies
+        .list_accounts(ProxyAccountListQuery {
+            proxy_id: proxy.id.clone(),
+            page: 1,
+            page_size: PageSize::new(20).unwrap(),
+            search: String::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert!(page.items[0].maintenance_bound && !page.items[0].business_bound);
+    sqlx::query("insert into account_relogin_entries(id,email,revision,material)
+        values ('pending','pending@example.invalid',1,jsonb_build_object('maintenance',
+            jsonb_build_object('import_egress',jsonb_build_object('proxy_id',$1::text,'credential_proxy_id',$1::text))))")
+        .bind(&proxy.id).execute(&database.pool).await.unwrap();
+    let catalog = proxies
+        .list(ProxyListQuery {
+            page: 1,
+            page_size: PageSize::new(20).unwrap(),
+            search: String::new(),
+        })
+        .await
+        .unwrap();
+    let item = &catalog.items[0];
+    assert_eq!(
+        (
+            item.account_count,
+            item.business_account_count,
+            item.maintenance_account_count,
+            item.pending_profile_count
+        ),
+        (1, 0, 1, Some(1))
+    );
+    sqlx::query("update provider_accounts set outbound_proxy_id=$1,outbound_proxy_url=$2 where id='acct_maintenance_route'")
+        .bind(&proxy.id).bind(proxy.proxy.expose_url()).execute(&database.pool).await.unwrap();
+    let both = proxies.get(&proxy.id).await.unwrap();
+    assert_eq!(
+        (
+            both.account_count,
+            both.business_account_count,
+            both.maintenance_account_count
+        ),
+        (1, 1, 1)
+    );
+    proxies
+        .remove_account(
+            &proxy.id,
+            &ProviderAccountId::new("acct_maintenance_route").unwrap(),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let remaining = proxies.get(&proxy.id).await.unwrap();
+    assert_eq!(
+        (
+            remaining.account_count,
+            remaining.business_account_count,
+            remaining.maintenance_account_count
+        ),
+        (1, 0, 1)
+    );
     let credential_revision = stored.summary.credential_revision;
     command.credential_proxy_id = None;
     command.custom_name = Some(Some("Preserved account name".into()));

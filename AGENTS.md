@@ -32,6 +32,19 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 - This target clarification does not authorize deployment or unfreeze excluded
   development branches.
 
+## Scope And Review
+
+- Select specs by behavior as well as file path. Start with the affected
+  [backend](.trellis/spec/backend/index.md) or [frontend](.trellis/spec/frontend/index.md)
+  guide; check both for a shared API. Recheck the final diff for new callers.
+- In a read-only review, distinguish observed facts, hypotheses and proposed
+  changes. Trace the first divergence from expected behavior. Do not turn
+  review or planning into edits, commits or remote mutations.
+- On resuming, verify the worktree, refs and remaining diff before reusing
+  results. Match evidence to the actual source, inputs and environment tested.
+  Use the [release guide](.trellis/spec/guides/upstream-integration-and-release.md)
+  for PR and publication boundaries.
+
 ## Upstream Integration Verification
 
 - For upstream merges or parity claims, follow `docs/upstream-integration-checklist.md`.

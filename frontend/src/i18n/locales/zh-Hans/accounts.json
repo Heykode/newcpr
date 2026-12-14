@@ -3,8 +3,6 @@
     "quota": {
       "general": "通用额度",
       "resets": "重置时间: {resetAtDisplay}",
-      "cumulative": "累计用量",
-      "notProvided": "上游未提供额度数据",
       "unobserved": "额度待观测",
       "dailyRequests": "日请求",
       "requests": "{localRequestLabel} {localRequestDisplay} 次",
@@ -391,11 +389,7 @@
       "failedToStartAuthorization": "启动授权失败",
       "fullCallbackHelp": "完成浏览器授权后，将地址栏中的完整回调地址粘贴到这里",
       "fullCallbackPlaceholder": "粘贴包含 code 和 state 的完整回调地址",
-      "notesPlaceholder": "最多 500 字",
-      "siwcAgentName": "智能体名称",
-      "siwcAgentNameInvalid": "请填写有效的智能体名称（最多 512 字节）",
-      "siwcAgentNamePlaceholder": "输入在 ChatGPT 中显示的智能体名称",
-      "siwcDescription": "授权使用 ChatGPT 套餐"
+      "notesPlaceholder": "最多 500 字"
     },
     "importTasks": {
       "needProcessing": "需处理",
@@ -455,7 +449,6 @@
         "noToolCalls": "暂无插件或技能调用记录",
         "daily": "每日",
         "weekly": "每周",
-        "cumulative": "累计",
         "tokenActivity": "Token 活动",
         "tokenActivityStatisticsMethod": "Token 活动统计方式",
         "noTokenActivityYet": "暂无 Token 活动",
@@ -609,12 +602,8 @@
       "retestHelp": "重新测试连接以获取最新状态",
       "rateLimitedHelp": "上游暂时限制了请求频率，系统正在冷却该账号",
       "limitedModels": "受限模型",
-      "modelQuotaReached": "额度已达上限",
       "modelRateLimited": "请求限流",
-      "nextModelProbe": "下次探测",
-      "modelProbePending": "等待探测结果",
       "modelLimitScope": "仅下列模型受限，其他模型仍可调度",
-      "modelProbeHelp": "系统会自动探测额度受限的模型，成功后恢复调度。也可用同一模型测试连接",
       "modelCooldownRemaining": "剩余 {seconds} 秒",
       "modelCooldownEnded": "冷却已结束",
       "cooldownHelp": "冷却结束后，系统会自动恢复调度",

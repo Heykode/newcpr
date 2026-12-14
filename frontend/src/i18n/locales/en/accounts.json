@@ -3,8 +3,6 @@
     "quota": {
       "general": "General quota",
       "resets": "Resets: {resetAtDisplay}",
-      "cumulative": "Cumulative usage",
-      "notProvided": "Quota data is not provided by the upstream service",
       "unobserved": "Awaiting quota data",
       "dailyRequests": "Daily requests",
       "requests": "{localRequestLabel}: {localRequestDisplay} requests",
@@ -392,11 +390,7 @@
       "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar.",
       "fullCallbackPlaceholder": "Paste the full callback URL containing code and state",
       "notesPlaceholder": "Up to 500 characters",
-      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports.",
-      "siwcAgentName": "Agent name",
-      "siwcAgentNameInvalid": "Enter a valid agent name (up to 512 bytes)",
-      "siwcAgentNamePlaceholder": "Agent name shown in ChatGPT",
-      "siwcDescription": "Authorize use of your ChatGPT plan"
+      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports."
     },
     "importTasks": {
       "needProcessing": "Need processing",
@@ -456,7 +450,6 @@
         "noToolCalls": "No plugin or skill calls",
         "daily": "Daily",
         "weekly": "Weekly",
-        "cumulative": "Cumulative",
         "tokenActivity": "Token activity",
         "tokenActivityStatisticsMethod": "Token activity statistics method",
         "noTokenActivityYet": "No token activity yet",
@@ -610,12 +603,8 @@
       "retestHelp": "Test the connection again to update the status",
       "rateLimitedHelp": "The upstream service rate limited this account, cooldown is in progress",
       "limitedModels": "Limited models",
-      "modelQuotaReached": "Quota reached",
       "modelRateLimited": "Rate limited",
-      "nextModelProbe": "Next probe",
-      "modelProbePending": "Waiting for probe result",
       "modelLimitScope": "Only the models below are affected. Other models remain available.",
-      "modelProbeHelp": "Models that hit their quota resume after a successful automatic probe. You can also test the connection with the same model.",
       "modelCooldownRemaining": "{seconds} seconds remaining",
       "modelCooldownEnded": "Cooldown ended",
       "cooldownHelp": "Scheduling resumes automatically after cooldown",

@@ -126,6 +126,8 @@ impl From<ProxyTestResult> for ProxyTestView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyAccountView {
+    business_bound: bool,
+    maintenance_bound: bool,
     platform_icon: Option<String>,
     id: String,
     name: String,
@@ -153,6 +155,10 @@ struct ProxyView {
     has_authentication: bool,
     revision: u64,
     account_count: u64,
+    business_account_count: u64,
+    maintenance_account_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_profile_count: Option<u64>,
     last_test_at: Option<String>,
     last_test: Option<ProxyTestView>,
     created_at: String,
@@ -176,6 +182,9 @@ impl From<ProxyRecord> for ProxyView {
             endpoint,
             revision: record.revision.get(),
             account_count: record.account_count,
+            business_account_count: record.business_account_count,
+            maintenance_account_count: record.maintenance_account_count,
+            pending_profile_count: record.pending_profile_count,
             last_test_at: record.last_test_at.map(|at| at.to_rfc3339()),
             last_test: record.last_test.map(Into::into),
             created_at: record.created_at.to_rfc3339(),
@@ -460,6 +469,8 @@ where
                 .items
                 .into_iter()
                 .map(|account| ProxyAccountView {
+                    business_bound: account.business_bound,
+                    maintenance_bound: account.maintenance_bound,
                     platform_icon: account.platform_icon,
                     id: account.id,
                     name: account.name,

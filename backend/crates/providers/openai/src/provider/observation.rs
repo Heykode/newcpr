@@ -974,9 +974,6 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
             ProviderErrorKind::NoEligibleAccount,
             UpstreamSendState::NotSent,
         ),
-        CredentialSelectionError::FullInputRequired => ProviderError::invalid_request(
-            "Sign in with ChatGPT requires full input history over HTTP.",
-        ),
         CredentialSelectionError::WebSocketUnavailable { quota_exhausted } => provider_error(
             ProviderErrorKind::NoEligibleAccount,
             UpstreamSendState::NotSent,

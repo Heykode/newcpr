@@ -584,6 +584,22 @@ async fn security_unknown_replaces_stale_enabled_state() {
 }
 
 #[tokio::test]
+async fn dynamic_request_policy_is_distinct_from_the_maintenance_base_route() {
+    use gateway_core::account::RequestProxySource;
+    let mut pooled = account(false);
+    let h = Harness::new(vec![]).await;
+    h.import("test@example.invalid").await;
+    for source in [RequestProxySource::Mihomo, RequestProxySource::ProxyPool] {
+        pooled.request_proxy_source = source;
+        h.accounts.set_accounts(vec![pooled.clone()]);
+        let view = h.services.relogin().list().await.unwrap().items.remove(0);
+        assert_eq!(view.egress.kind, source.as_str());
+        assert!(view.egress.address.is_none() && view.egress.exit_ip.is_none());
+        assert_eq!(view.credential_egress.kind, "default");
+    }
+}
+
+#[tokio::test]
 async fn maintenance_and_list_follow_current_account_proxy_and_explicit_removal() {
     use gateway_core::account::OutboundProxy;
     let mut pooled = account(false);
@@ -910,6 +926,7 @@ async fn new_account_push_template_route_overrides_or_preserves_import() {
         let id = h.import("test@example.invalid").await;
         let mut row = h.row(&id).await;
         row.maintenance.import_egress = Some(ReloginImportEgress {
+            request_proxy_source: None,
             credential_proxy_id: None,
             proxy_id: Some("proxy-import".into()),
             mode: None,
@@ -953,7 +970,7 @@ async fn new_account_push_template_route_overrides_or_preserves_import() {
 }
 
 #[tokio::test]
-async fn explicit_workspace_maintenance_keeps_its_proxy_when_other_workspace_differs() {
+async fn explicit_workspace_maintenance_blocks_divergent_routes_until_reconciled() {
     use gateway_core::account::OutboundProxy;
     let mut first = account(false);
     first.outbound_proxy = Some(OutboundProxy::parse("http://first.example:8080").unwrap());
@@ -961,7 +978,7 @@ async fn explicit_workspace_maintenance_keeps_its_proxy_when_other_workspace_dif
     second.id = "acct_second".into();
     second.upstream_account_id = Some("workspace-second".into());
     second.outbound_proxy = Some(OutboundProxy::parse("http://second.example:8080").unwrap());
-    let h = Harness::new(vec![first.clone(), second]).await;
+    let h = Harness::new(vec![first.clone(), second.clone()]).await;
     let id = h.import("test@example.invalid").await;
     assert_eq!(
         h.services.relogin().list().await.unwrap().items[0]
@@ -988,6 +1005,25 @@ async fn explicit_workspace_maintenance_keeps_its_proxy_when_other_workspace_dif
     h.services
         .relogin()
         .maintain(request, &context("workspace-route"))
+        .await
+        .unwrap();
+    h.cycle().await;
+    assert!(h.provider.maintenance_routes.lock().unwrap().is_empty());
+    assert!(
+        h.row(&id)
+            .await
+            .maintenance
+            .view
+            .message
+            .contains("工作区出口不同")
+    );
+    second.outbound_proxy = first.outbound_proxy.clone();
+    h.accounts.set_accounts(vec![first.clone(), second]);
+    let mut request = command(&h.row(&id).await, MaintenanceAction::SwitchWorkspace);
+    request.target = Some("workspace-second".into());
+    h.services
+        .relogin()
+        .maintain(request, &context("workspace-reconciled"))
         .await
         .unwrap();
     h.cycle().await;

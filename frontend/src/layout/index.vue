@@ -30,7 +30,6 @@ const pageLabel = computed(() => {
     'dashboard': 'overview',
     'accounts': 'accounts',
     'team-maintenance': 'teamMaintenance',
-    'relogin': 'relogin',
     'proxies': 'proxies',
     'ipv6-egress': 'ipv6',
     'account-groups': 'groups',

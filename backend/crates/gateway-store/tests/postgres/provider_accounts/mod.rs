@@ -2928,9 +2928,8 @@ async fn transport_edit_only_changes_preference_and_rejects_stale_forms_atomical
     };
     let repository = PgProviderAccountRepository::new(database.pool.clone());
     let store = admin_account_store(&database.pool);
-    for (id, auth) in [("acct_transport_a", "oauth"), ("acct_transport_b", "siwc")] {
-        let mut seed = account(id, id);
-        seed.authentication_kind = auth.into();
+    for id in ["acct_transport_a", "acct_transport_b"] {
+        let seed = account(id, id);
         let original = seed.provider_credentials_json.clone();
         repository.insert_provider_account(seed).await.unwrap();
         let initial = AccountConnection {
@@ -2963,7 +2962,7 @@ async fn transport_edit_only_changes_preference_and_rejects_stale_forms_atomical
         };
         let context = MutationContext {
             actor: MutationActor::System,
-            request_id: format!("transport-{auth}"),
+            request_id: format!("transport-{id}"),
         };
         let load = || async {
             store

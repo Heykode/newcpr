@@ -83,7 +83,7 @@ async function requestSave() {
         </div>
       </div>
 
-      <BaseFormItem v-if="account.provider === 'openai' && ['oauth', 'siwc'].includes(account.authenticationKind)" :label="t('accounts.editor.transportLabel')">
+      <BaseFormItem v-if="account.provider === 'openai' && account.authenticationKind === 'oauth'" :label="t('accounts.editor.transportLabel')">
         <BaseSegmented v-if="account.connection" v-model="selectedTransport" class="w-40" :label="t('accounts.editor.transportLabel')" :options="transportOptions" :disabled="saving" />
         <span v-else class="text-cp-sm text-cp-text-secondary">{{ t('accounts.editor.transportUnavailable') }}</span>
       </BaseFormItem>

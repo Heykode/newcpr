@@ -207,8 +207,6 @@ async fn openai_authorization_create_should_observe_initial_quota() {
     services
         .openai()
         .start_authorization(StartAuthorization {
-            agent_name: None,
-            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-start-openai-create"),
@@ -267,8 +265,6 @@ async fn openai_authorization_create_should_remain_successful_when_initial_quota
     services
         .openai()
         .start_authorization(StartAuthorization {
-            agent_name: None,
-            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-start-openai-quota-failure"),
@@ -312,8 +308,6 @@ async fn openai_authorization_store_failure_should_release_claim_for_retry() {
     services
         .openai()
         .start_authorization(StartAuthorization {
-            agent_name: None,
-            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-store-retry"),
@@ -384,8 +378,6 @@ async fn openai_reauthorization_should_commit_after_credential_revision_advances
     services
         .openai()
         .start_authorization(StartAuthorization {
-            agent_name: None,
-            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("oauth-start-openai"),
@@ -493,8 +485,6 @@ async fn oauth_preparation_failure_stops_reauthorization_before_commit_or_succes
         services
             .openai()
             .start_authorization(StartAuthorization {
-                agent_name: None,
-                authentication_kind: None,
                 credential_proxy_id: None,
                 outbound_proxy: None,
                 context: context("failed-reauthorization"),
@@ -563,8 +553,6 @@ async fn reauthorization_with_import_settings_releases_claim_without_committing(
     services
         .openai()
         .start_authorization(StartAuthorization {
-            agent_name: None,
-            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("reauthorization-settings"),
@@ -588,6 +576,20 @@ async fn reauthorization_with_import_settings_releases_claim_without_committing(
     assert!(store.import_settings().is_empty());
 }
 
+struct RecordingAccountPublication(super::accounts::EventLog);
+
+impl gateway_core::runtime::SnapshotControl for RecordingAccountPublication {
+    fn publish_committed(
+        &self,
+        revision: gateway_core::routing::ConfigRevision,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            assert_eq!(revision.get(), 2);
+            self.0.lock().unwrap().push("snapshot.publish_committed");
+        })
+    }
+}
+
 #[tokio::test]
 async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after_cleanup_failure() {
     for kind in ["openai", "antigravity"] {
@@ -596,10 +598,13 @@ async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after
         provider.fail_authorization_cleanup();
         provider.fail_next_quota(ProviderAdminErrorKind::Unavailable);
         let store = FakeAccountStore::new(kind, events.clone());
-        let services = service(provider.clone(), store.clone()).await;
+        let services = super::AdminHarness::new()
+            .provider(provider.clone())
+            .accounts(store.clone())
+            .snapshot(Arc::new(RecordingAccountPublication(events.clone())))
+            .build()
+            .await;
         let start = StartAuthorization {
-            agent_name: None,
-            authentication_kind: None,
             credential_proxy_id: None,
             outbound_proxy: None,
             context: context("receipt-start"),
@@ -633,7 +638,17 @@ async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after
         }
         .unwrap();
         await_quota_requests(&provider, 1).await;
-        let before = recorded(&events);
+        let mut expected = vec![
+            "provider.start_authorization",
+            "provider.complete_authorization",
+            "store.commit_authorization",
+            "authorization_guard.commit",
+            "provider.account_facts_changed",
+            "snapshot.publish_committed",
+            "store.credential_export_scopes",
+            "provider.quota",
+        ];
+        assert_eq!(recorded(&events), expected, "{kind}");
         let second = if kind == "openai" {
             services.openai().complete_authorization(command()).await
         } else {
@@ -646,9 +661,10 @@ async fn authorization_receipt_replay_skips_exchange_commit_and_quota_even_after
         .unwrap();
         tokio::task::yield_now().await;
         assert_eq!(first, second);
+        expected.push("snapshot.publish_committed");
         assert_eq!(
             recorded(&events),
-            before,
+            expected,
             "replay must not call provider or write the account again"
         );
         assert_eq!(provider.quota_requests().len(), 1);
@@ -696,8 +712,6 @@ async fn google_initial_quota_does_not_block_import_or_authorization() {
             if oauth {
                 native
                     .start_authorization(StartAuthorization {
-                        agent_name: None,
-                        authentication_kind: None,
                         credential_proxy_id: None,
                         outbound_proxy: None,
                         context: context("quota-start"),

@@ -11,7 +11,7 @@ async function main() {
   const base = `http://127.0.0.1:${port}`
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-team-maintenance'
   await mkdir(output, { recursive: true })
-  const server = spawn(process.execPath, ['tests/account-relogin-preview.mjs'], { env: { ...process.env, QA_PORT: port, QA_ENROLLMENT: '1', QA_DISABLE_HMR: '1' }, stdio: 'ignore' })
+  const server = spawn(process.execPath, ['tests/account-relogin-preview.mjs'], { env: { ...process.env, QA_PORT: port, QA_ENROLLMENT: '0', QA_DISABLE_HMR: '1' }, stdio: 'ignore' })
   const longName = '真实工作区名称'.repeat(8)
   const rows = ['mother', ...Array.from({ length: 27 }, (_, i) => `child-${i}`)].map(id => ({
     id,
@@ -41,6 +41,17 @@ async function main() {
     team: { mother: id === 'mother', batch: null, snapshot: null, history: [] },
     maintenance: { action: null, state: '', message: '', checkedAt: null, sessionState: 'valid', sessionCheckedAt: null, devices: [], workspaces: [{ id: 'workspace-team', name: longName, planType: 'business', available: true }, { id: 'personal', name: '个人空间', planType: 'free', available: true }], totpEnabled: true, passwordEnabled: true, pendingTotp: false, uncertain: false, loginPaused: false },
   }))
+  const twins = ['business-A123456', 'credential-B123456'].map((id, i) => {
+    const exitIpv4 = `192.0.2.${i + 1}`
+    return { id, name: '同名代理', endpoint: 'http://proxy.example:8100', enabled: true, accountCount: 1, lastTest: { success: true, latencyMs: 30, exitIpv4 }, detectedLocation: { exitIpv4, location: { country: i ? 'JP' : 'US' } } }
+  })
+  const route = proxy => ({ kind: 'proxy', label: proxy.name, proxyId: proxy.id, address: proxy.endpoint, exitIp: proxy.lastTest.exitIpv4, latencyMs: 30 })
+  rows[0].egress = { ...route(twins[0]), source: 'account' }
+  rows[0].credentialEgress = { ...route(twins[1]), source: 'credential' }
+  rows[1].reloginCount = 3
+  rows[1].lastReloginAt = '2026-01-01T00:00:00Z'
+  rows[1].egress = { ...rows[0].egress }
+  rows[1].credentialEgress = { ...rows[0].credentialEgress, exitIp: rows[1].egress.exitIp }
   const snapshot = {
     workspaceId: 'workspace-team',
     name: longName,
@@ -59,7 +70,11 @@ async function main() {
   const errors = []
   const external = []
   let blockDetail = false
+  let paused = false
   let qualityFailed = false
+  let qualityEnabled = true
+  let pendingDetail
+  let draft
   let qualityRequests = 0
   let browser, page
   try {
@@ -74,6 +89,11 @@ async function main() {
     browser = await (process.env.QA_BROWSER === 'webkit' ? webkit : chromium).launch({ headless: true })
     page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
     page.on('pageerror', error => errors.push(error.message))
+    page.on('response', (response) => {
+      const url = new URL(response.url())
+      if (response.status() >= 400 && !url.pathname.includes('/api/'))
+        console.error('Preview failed:', response.status(), url.pathname)
+    })
     await page.route('**/*', async (route) => {
       const url = new URL(route.request().url())
       if (url.origin !== base) {
@@ -84,14 +104,20 @@ async function main() {
       const path = url.pathname.replace(/^\/dev(?=\/api\/)/, '')
       let data
       if (path === '/api/admin/relogin' && route.request().method() === 'GET') {
-        data = { settings: { concurrency: 1, paused: false, maxRetries: 2, retryIntervalSeconds: 30 }, items: rows }
+        data = { settings: { concurrency: 1, paused, maxRetries: 2, retryIntervalSeconds: 30 }, items: rows }
       }
       else if (path === '/api/admin/team-maintenance/detail') {
+        if (pendingDetail)
+          await pendingDetail
         if (blockDetail) {
           await route.fulfill({ status: 503, json: { code: 503, message: '团队详情暂不可用' } })
           return
         }
         data = view
+      }
+      else if (path === '/api/admin/relogin/enrollment-plan') {
+        draft = route.request().postDataJSON()
+        data = null
       }
       else if (path === '/api/admin/team-maintenance/start') {
         const command = route.request().postDataJSON()
@@ -120,12 +146,15 @@ async function main() {
         registrations.push(command)
         const row = rows.find(row => row.id === command.id)
         row.team.mother = command.mother
-        row.team.proxyId = command.proxyId || null
+        if (command.proxyId !== undefined) {
+          row.team.proxyId = null
+          row.credentialEgress = command.proxyId ? { source: 'credential', kind: 'proxy', label: '维护测试代理', proxyId: command.proxyId } : row.egress
+        }
         row.revision++
         data = null
       }
       else if (path === '/api/admin/proxies') {
-        data = { page: { page: 1, pageSize: 200, total: 2, totalPages: 1 }, items: [{ id: 'maint-proxy', name: '维护测试代理', enabled: true }, { id: 'old-proxy', name: '旧测试代理', enabled: false }] }
+        data = { page: { page: 1, pageSize: 200, total: 4, totalPages: 1 }, items: [...twins, { id: 'maint-proxy', name: '维护测试代理', enabled: true }, { id: 'old-proxy', name: '旧测试代理', enabled: false }] }
       }
       else if (path === '/api/admin/relogin/maintain' || path === '/api/admin/relogin/maintain/batch') {
         const command = route.request().postDataJSON()
@@ -140,7 +169,7 @@ async function main() {
           await route.fulfill({ status: 503, json: { code: 503, message: '质量状态暂不可用' } })
           return
         }
-        data = { 'acct-child-0': { detectionMode: 'state_probe', ruleId: 'rule', revision: 1, enabled: true, running: false, pending: false, nextRunAt: '2099-01-01T00:00:00Z', lastStatus: 'correct', lastRunAt: null, lastAction: null } }
+        data = { 'acct-child-0': { detectionMode: 'state_probe', ruleId: 'rule', revision: 1, enabled: qualityEnabled, running: false, pending: false, nextRunAt: '2099-01-01T00:00:00Z', lastStatus: 'correct', lastRunAt: '2026-01-01T00:00:00Z', lastAction: null } }
       }
       else {
         await route.fallback()
@@ -148,9 +177,152 @@ async function main() {
       }
       await route.fulfill({ json: { code: 200, message: 'ok', data } })
     })
+    const chooseRole = async (name) => {
+      await page.getByRole('combobox', { name: '账号类型', exact: true }).click()
+      await page.getByRole('option', { name, exact: true }).click()
+    }
+    const teamAction = async (name) => {
+      await page.getByRole('button', { name: '团队操作', exact: true }).click()
+      await page.getByRole('button', { name, exact: true }).click()
+    }
+    const openMaintenance = async () => {
+      await page.getByRole('button', { name: '更多账号操作', exact: true }).first().click()
+      await page.getByText('登录与授权', { exact: true }).click()
+    }
+    await page.goto(`${base}/relogin?entry=child-0`)
+    await page.waitForURL(url => url.pathname === '/team-maintenance' && url.searchParams.get('entry') === 'child-0', { timeout: 90000 })
+    const linked = page.getByRole('dialog', { name: '账号维护', exact: true })
+    await linked.waitFor()
+    await linked.getByRole('button', { name: '关闭', exact: true }).click()
+    await linked.waitFor({ state: 'hidden' })
+    assert.equal(await page.getByRole('button', { name: '失效重登', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '账号维护', exact: true }).getAttribute('aria-current'), 'page')
+    for (const name of ['质量运维', '代理管理']) {
+      assert.equal(await page.getByRole('main').getByRole('link', { name, exact: true }).count(), 0)
+      assert.equal(await page.getByRole('button', { name, exact: true }).isVisible(), true)
+    }
+    qualityRequests = 0
     await page.goto(`${base}/team-maintenance`)
     await page.getByText('智商正常', { exact: true }).waitFor()
     assert.equal(qualityRequests, 1)
+    const mark = page.locator('[data-team-entry="mother"] [data-mother-mark]')
+    await mark.waitFor()
+    assert.equal((await mark.textContent()).trim(), '母号')
+    const exits = page.locator('tbody tr').filter({ has: mark }).locator('[data-account-exit]')
+    assert.equal(await exits.count(), 2)
+    for (const [i, proxy] of twins.entries()) {
+      assert.ok((await exits.nth(i).textContent()).includes(proxy.lastTest.exitIpv4))
+      assert.ok((await exits.nth(i).textContent()).includes(`#${proxy.id.slice(-7)}`))
+      await exits.nth(i).locator('img').waitFor({ timeout: 10000 })
+    }
+    const childRow = page.locator('tbody tr[data-row-key="child-0"]')
+    const count = childRow.locator('[data-column-key="automatic"] [title^="最近成功重登"]')
+    assert.equal((await count.textContent()).trim(), '3')
+    assert.match(await count.getAttribute('title'), /08:00:00.*UTC\+8/)
+    const sharedIp = childRow.locator('[data-account-exit]')
+    assert.equal(await sharedIp.count(), 2)
+    for (const [i, proxy] of twins.entries()) {
+      const value = await sharedIp.nth(i).textContent()
+      assert.ok(value.includes(rows[1].egress.exitIp))
+      assert.ok(value.includes(`#${proxy.id.slice(-7)}`))
+    }
+    assert.equal(await sharedIp.nth(1).locator('img').count(), 0)
+    await page.locator('tbody tr[data-row-key="mother"]').getByRole('button', { name: '安排入池', exact: true }).click()
+    const planDialog = page.getByRole('dialog', { name: '安排入池', exact: true })
+    await planDialog.getByText('同名代理', { exact: true }).first().waitFor()
+    assert.match(await planDialog.getByRole('combobox', { name: '出站隧道', exact: true }).textContent(), /保持当前/)
+    await planDialog.getByRole('button', { name: '保存草稿', exact: true }).click()
+    await planDialog.waitFor({ state: 'hidden' })
+    assert.equal(draft.newAccount.settings.credentialProxyId, twins[1].id)
+    assert.equal(draft.newAccount.settings.clearOutboundProxy, undefined)
+    const originalExit = rows[1].credentialEgress
+    rows[1].credentialEgress = { ...originalExit, kind: 'unavailable', label: '维护代理已停用' }
+    qualityEnabled = false
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await childRow.getByText(/监测暂停/).waitFor()
+    await childRow.getByText(/上次检测/).waitFor()
+    await childRow.getByText('历史 30 ms').waitFor()
+    await page.getByRole('button', { name: '出口 IP筛选', exact: true }).click()
+    for (const [name, expected] of [['出口不可用', 1], ['业务出口不可用', 0], ['维护出口不可用', 1]]) {
+      await page.getByRole('button', { name, exact: true }).click()
+      assert.equal(await page.locator('[data-team-entry]').count(), expected)
+    }
+    await page.getByRole('button', { name: '全部出口', exact: true }).click()
+    await page.keyboard.press('Escape')
+    rows[1].credentialEgress = originalExit
+    qualityEnabled = true
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await childRow.getByText('智商正常', { exact: true }).waitFor()
+    assert.equal(await page.locator('[data-mother-mark]').count(), 1)
+    const motherBox = page.getByRole('checkbox', { name: '选择 mother@example.invalid', exact: true })
+    await motherBox.locator('..').click()
+    assert.equal(await page.getByRole('button', { name: '团队操作', exact: true }).isDisabled(), true)
+    await chooseRole('子号')
+    assert.equal(await page.locator('[data-team-entry]').count(), 1)
+    assert.equal(await page.locator('[data-team-entry="child-0"]').count(), 1)
+    await page.getByRole('checkbox', { name: '选择 child-0@example.invalid', exact: true }).locator('..').click()
+    rows[0].revision++
+    let resolveDetail
+    pendingDetail = new Promise((resolve) => {
+      resolveDetail = resolve
+    })
+    const refreshing = page.waitForRequest(request => request.url().includes('/team-maintenance/detail'))
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await refreshing
+    await page.getByRole('button', { name: '批量维护', exact: true, disabled: true }).waitFor({ timeout: 4000 })
+    assert.equal(await childRow.getByRole('checkbox').isChecked(), true)
+    resolveDetail()
+    pendingDetail = undefined
+    await page.getByRole('button', { name: '批量维护', exact: true, disabled: false }).waitFor()
+    assert.equal(await childRow.getByRole('checkbox').isChecked(), true)
+    snapshot.membersUnavailable = true
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await page.getByText('当前工作区成员列表暂不可用', { exact: true }).waitFor()
+    assert.equal(await page.locator('[data-team-entry]').count(), 0)
+    await page.getByText('已选 0 项', { exact: true }).waitFor()
+    snapshot.membersUnavailable = false
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await page.locator('[data-team-entry="child-0"]').waitFor()
+    assert.equal(await page.locator('[data-team-entry]').count(), 1)
+    await chooseRole('普通账号')
+    assert.equal(await page.locator('[data-team-entry="child-0"]').count(), 0)
+    assert.equal(await page.locator('[data-mother-mark]').count(), 0)
+    await chooseRole('母号')
+    await mark.waitFor()
+    assert.equal(await motherBox.isChecked(), false)
+    assert.equal(await page.locator('[data-team-entry]').count(), 1)
+    await chooseRole('全部账号类型')
+    // The batch toolbar must not move the table while the pointer selects a range.
+    const handles = page.locator('tbody tr [data-swipe-select-handle]:first-child')
+    for (const count of [3, 0]) {
+      const first = await handles.first().boundingBox()
+      const third = await handles.nth(2).boundingBox()
+      await page.mouse.move(first.x + 8, first.y + 8)
+      await page.mouse.down()
+      await page.mouse.move(third.x + 8, third.y + 8, { steps: 8 })
+      await page.getByText(`已选 ${count} 项`, { exact: true }).waitFor()
+      assert.equal((await handles.first().boundingBox()).y, first.y)
+      await page.mouse.up()
+      assert.equal(await page.getByRole('checkbox', { name: /^选择 /, checked: true }).count(), count)
+      if (count)
+        assert.equal(await page.getByRole('button', { name: '团队操作', exact: true }).isDisabled(), true)
+    }
+    rows[0].displayName = '母号备注'.repeat(20)
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await page.locator('[data-team-entry="mother"]').getByText(rows[0].displayName, { exact: true }).waitFor()
+    for (const width of [1440, 390, 320]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.locator(width < 768 ? '[aria-label="重登账号卡片"]' : '.relogin-table').waitFor()
+      assert.equal(await mark.evaluate((el) => {
+        const b = el.getBoundingClientRect()
+        const n = el.previousElementSibling.getBoundingClientRect()
+        const outer = el.parentElement.getBoundingClientRect()
+        return b.width > 32 && b.left >= n.right && b.right <= outer.right + 1 && b.right < innerWidth && el.scrollWidth <= el.clientWidth + 1
+      }), true, `mother marker visible at ${width}`)
+      await page.screenshot({ path: `${output}/unified-${width}.png` })
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 })
+    rows[0].displayName = '母号备注'
     qualityFailed = true
     await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await page.getByText('质量状态刷新失败。', { exact: true }).waitFor()
@@ -169,6 +341,8 @@ async function main() {
     await importing.getByRole('checkbox', { name: '登记为母号', exact: true }).locator('..').click()
     await importing.getByRole('checkbox', { name: '确认替换已有资料', exact: true }).locator('..').click()
     await importing.getByRole('textbox', { name: '账号资料', exact: true }).fill('sample@example.invalid')
+    await importing.getByText('格式错误', { exact: true }).waitFor()
+    assert.equal(await importing.getByRole('button', { name: '保存资料', exact: true }).isDisabled(), true)
     await page.screenshot({ path: `${output}/team-import.png`, fullPage: true })
     await importing.getByRole('button', { name: '关闭', exact: true }).click()
     await importing.waitFor({ state: 'hidden' })
@@ -181,7 +355,7 @@ async function main() {
     await page.getByRole('checkbox', { name: '选择 child-0@example.invalid', exact: true }).locator('..').click()
     await page.getByRole('button', { name: '下一页', exact: true }).click()
     await page.getByRole('checkbox', { name: '选择 child-26@example.invalid', exact: true }).locator('..').click()
-    await page.getByRole('button', { name: '批量退出', exact: true }).click()
+    await teamAction('批量退出')
     const departure = page.getByRole('dialog', { name: '子号退出', exact: true })
     await departure.waitFor()
     await departure.getByText('child-0@example.invalid', { exact: true }).waitFor()
@@ -190,7 +364,7 @@ async function main() {
     await departure.getByRole('button', { name: '取消', exact: true }).click()
     await departure.waitFor({ state: 'hidden' })
     assert.equal(commands.length, 0)
-    await page.getByRole('button', { name: '空间合并任务', exact: true }).click()
+    await teamAction('空间合并任务')
     const multi = page.getByRole('dialog', { name: '空间合并任务', exact: true })
     await multi.getByText('批量自动合并', { exact: true }).waitFor()
     const multiSubmit = multi.getByRole('button', { name: '开始自动合并' })
@@ -204,7 +378,7 @@ async function main() {
     await multi.getByRole('button', { name: '取消', exact: true }).click()
     await multi.waitFor({ state: 'hidden' })
     assert.equal(commands.length, 0)
-    await page.getByRole('button', { name: '邀请并入队', exact: true }).click()
+    await teamAction('邀请并入队')
     const confirmation = page.getByRole('dialog', { name: '邀请并接受', exact: true })
     await confirmation.waitFor()
     await confirmation.getByText('child-0@example.invalid', { exact: true }).waitFor()
@@ -215,7 +389,7 @@ async function main() {
     assert.equal(await confirmation.getByRole('button', { name: '确认执行', exact: true }).isDisabled(), true)
     await confirmation.getByRole('button', { name: '取消', exact: true }).click()
     await confirmation.waitFor({ state: 'hidden' })
-    await page.getByRole('button', { name: '邀请并入队', exact: true }).click()
+    await teamAction('邀请并入队')
     await confirmation.getByText('child-26@example.invalid', { exact: true }).waitFor()
     await confirmation.getByRole('switch', { name: '加入后自动入池', exact: true }).locator('..').click()
     assert.equal(commands.length, 0)
@@ -260,6 +434,12 @@ async function main() {
     await page.getByText('邀请与入队申请暂不可用', { exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: '移出选中成员（0）', exact: true }).isDisabled(), true)
     assert.equal(await page.getByText('成员 0', { exact: true }).count(), 0)
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
+    await page.getByRole('combobox', { name: '账号类型', exact: true }).click()
+    for (const name of ['子号', '普通账号', '母号', '全部账号类型'])
+      assert.equal(await page.getByRole('option', { name, exact: true }).isDisabled(), ['子号', '普通账号'].includes(name))
+    await page.keyboard.press('Escape')
+    await page.getByRole('radio', { name: '工作区与成员', exact: true }).click()
     snapshot.members = originalMembers
     snapshot.membersUnavailable = false
     snapshot.invitationsUnavailable = false
@@ -273,17 +453,30 @@ async function main() {
     assert.equal(commands.at(-1).action, 'kick')
     assert.equal(commands.at(-1).targets.length, 1)
     assert.equal(commands.at(-1).targets[0].memberId, 'child-member')
-    await page.getByRole('radio', { name: '子号管理', exact: true }).click()
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
     await page.getByRole('checkbox', { name: '选择 child-26@example.invalid', exact: true }).locator('..').click()
-    await page.getByRole('button', { name: '申请并批准', exact: true }).click()
+    await teamAction('申请并批准')
     const requestJoin = page.getByRole('dialog', { name: '申请并批准', exact: true })
+    for (const [name, keep] of [['出站隧道', '保持当前'], ['凭据维护出口', '保留账号原设置']]) {
+      const select = requestJoin.getByRole('combobox', { name, exact: true })
+      await select.click()
+      await page.getByRole('option').filter({ hasText: '#B123456' }).click()
+      const selectedSuffix = select.locator('..').getByText('#B123456', { exact: true })
+      await selectedSuffix.waitFor({ state: 'visible' })
+      await select.click()
+      await page.getByRole('option').filter({ hasText: keep }).click()
+      await selectedSuffix.waitFor({ state: 'hidden' })
+    }
     await requestJoin.getByRole('button', { name: '确认执行', exact: true }).click()
     await requestJoin.waitFor({ state: 'hidden' })
     assert.equal(commands.at(-1).action, 'request_join')
     assert.ok(commands.at(-1).newAccount?.settings)
-    await page.getByRole('radio', { name: '子号管理', exact: true }).click()
+    assert.equal(commands.at(-1).newAccount.outboundProxyId, undefined)
+    for (const field of ['clearOutboundProxy', 'egressMode', 'credentialProxyId', 'requestProxySource'])
+      assert.equal(Object.hasOwn(commands.at(-1).newAccount.settings, field), false, field)
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
     await page.getByRole('checkbox', { name: '选择 child-26@example.invalid', exact: true }).locator('..').click()
-    await page.getByRole('button', { name: '个人空间合并', exact: true }).click()
+    await teamAction('个人空间合并')
     const merge = page.getByRole('dialog', { name: '个人空间合入团队', exact: true })
     await merge.getByRole('combobox', { name: '个人空间来源', exact: true }).click()
     await page.getByRole('option').filter({ hasText: '个人空间' }).click()
@@ -291,9 +484,9 @@ async function main() {
     await merge.waitFor({ state: 'hidden' })
     assert.equal(commands.at(-1).action, 'merge_personal')
     assert.equal(commands.at(-1).targets[0].sourceWorkspaceId, 'personal')
-    await page.getByRole('radio', { name: '子号管理', exact: true }).click()
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
     await page.getByRole('checkbox', { name: '选择 child-26@example.invalid', exact: true }).locator('..').click()
-    await page.getByRole('button', { name: '空间合并任务', exact: true }).click()
+    await teamAction('空间合并任务')
     const workflow = page.getByRole('dialog', { name: '空间合并任务', exact: true })
     await workflow.getByRole('combobox', { name: '个人空间来源', exact: true }).click()
     await page.getByRole('option').filter({ hasText: '个人空间' }).click()
@@ -336,9 +529,9 @@ async function main() {
     await finalRemove.getByRole('button', { name: '确认移出', exact: true }).click()
     await finalRemove.waitFor({ state: 'hidden' })
     assert.equal(controls.at(-1).removeAfterMerge, `batch-${commands.length}`)
-    await page.getByRole('radio', { name: '子号管理', exact: true }).click()
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
     await page.getByRole('checkbox', { name: '选择 child-26@example.invalid', exact: true }).locator('..').click()
-    await page.getByRole('button', { name: '空间合并任务', exact: true }).click()
+    await teamAction('空间合并任务')
     await workflow.getByRole('radio', { name: '自动合并', exact: true }).click()
     await workflow.getByRole('combobox', { name: '个人空间来源', exact: true }).click()
     await page.getByRole('option').filter({ hasText: '个人空间' }).click()
@@ -365,28 +558,38 @@ async function main() {
     assert.equal(commands.at(-1).timing.intervalSeconds, 17)
     assert.equal(commands.at(-1).newAccount, undefined)
     await page.getByRole('radio', { name: '母号管理', exact: true }).click()
-    await page.getByRole('button', { name: '设置代理', exact: true }).click()
-    const proxyDialog = page.getByRole('dialog', { name: '设置母号代理', exact: true })
-    await proxyDialog.getByRole('combobox', { name: '母号维护代理', exact: true }).click()
+    await page.getByRole('button', { name: '设置维护出口', exact: true }).click()
+    const proxyDialog = page.getByRole('dialog', { name: '设置维护出口', exact: true })
+    await proxyDialog.getByRole('combobox', { name: '凭据维护出口', exact: true }).click()
+    await page.getByRole('option').filter({ hasText: '#A123456' }).waitFor()
+    await page.getByRole('option').filter({ hasText: '#B123456' }).waitFor()
     await page.getByRole('option').filter({ hasText: '维护测试代理' }).click()
-    await proxyDialog.getByRole('button', { name: '保存代理', exact: true }).click()
+    await proxyDialog.getByRole('button', { name: '保存维护出口', exact: true }).click()
     await proxyDialog.waitFor({ state: 'hidden' })
-    await page.getByText('维护出口：维护测试代理', { exact: true }).waitFor()
+    await page.locator('[data-team-mother="mother"] [data-account-exit="维护"]').getByText('维护测试代理', { exact: true }).waitFor()
+    assert.equal(await page.locator('[data-account-exit="母号专用"]').count(), 0)
     assert.equal(registrations.at(-1).proxyId, 'maint-proxy')
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
+    await chooseRole('母号')
+    await chooseRole('全部账号类型')
+    await mark.waitFor()
+    await page.getByText(/任务已排队，可在任务记录查看逐账号结果/).waitFor({ state: 'hidden' })
     for (const theme of ['light', 'dark']) {
       await page.setViewportSize({ width: 1440, height: 1000 })
       if (await page.locator('html').getAttribute('data-theme') !== theme)
         await page.getByRole('button', { name: theme === 'dark' ? '切换暗黑模式' : '切换浅色模式', exact: true }).click()
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 })
-        for (const label of ['母号管理', '工作区与成员', '子号管理', '任务记录']) {
+        for (const label of ['母号管理', '工作区与成员', '账号管理', '任务记录']) {
           await page.getByRole('radio', { name: label, exact: true }).click()
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${theme}/${width}/${label}`)
           if (label !== '母号管理')
-            await page.screenshot({ path: `${output}/team-${label === '子号管理' ? 'children' : label === '工作区与成员' ? 'members' : 'history'}-${theme}-${width}.png`, fullPage: true })
+            await page.screenshot({ path: `${output}/team-${label === '账号管理' ? 'children' : label === '工作区与成员' ? 'members' : 'history'}-${theme}-${width}.png`, fullPage: true })
         }
-        await page.getByRole('radio', { name: '子号管理', exact: true }).click()
-        await page.getByRole('button', { name: '维护', exact: true }).first().click()
+        await page.getByRole('radio', { name: '账号管理', exact: true }).click()
+        await mark.waitFor()
+        await page.screenshot({ path: `${output}/directory-${theme}-${width}.png` })
+        await openMaintenance()
         const maintenance = page.getByRole('dialog', { name: '账号维护', exact: true })
         await maintenance.waitFor()
         for (const label of ['登录与授权', '设备', '工作区', '安全维护']) {
@@ -401,8 +604,8 @@ async function main() {
       }
     }
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.getByRole('radio', { name: '子号管理', exact: true }).click()
-    await page.getByRole('button', { name: '维护', exact: true }).first().click()
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
+    await openMaintenance()
     const maintenance = page.getByRole('dialog', { name: '账号维护', exact: true })
     await maintenance.waitFor()
     for (const [label, button, action] of [['登录与授权', '检查 Web 会话', 'check_session'], ['设备', '刷新设备', 'devices'], ['工作区', '刷新工作区', 'workspaces'], ['安全维护', '核对安全状态', 'security']]) {
@@ -427,13 +630,19 @@ async function main() {
     await register.getByRole('button', { name: '登记母号', exact: true }).click()
     await register.waitFor({ state: 'hidden' })
     assert.equal(registrations.at(-1).id, 'child-1')
+    await chooseRole('母号')
+    await page.locator('[data-team-entry="child-1"] [data-mother-mark]').waitFor()
     await page.getByRole('radio', { name: '母号管理', exact: true }).click()
     await page.locator('[data-team-mother="child-1"]').getByRole('button', { name: '取消登记', exact: true }).click()
     const unregister = page.getByRole('dialog', { name: '取消母号登记', exact: true })
     await unregister.getByRole('button', { name: '确认取消登记', exact: true }).click()
     await unregister.waitFor({ state: 'hidden' })
     assert.equal(registrations.at(-1).mother, false)
-    await page.getByRole('radio', { name: '子号管理', exact: true }).click()
+    await page.getByRole('radio', { name: '账号管理', exact: true }).click()
+    await chooseRole('全部账号类型')
+    await page.locator('[data-team-entry="child-1"]').waitFor()
+    assert.equal(await page.locator('[data-team-entry="child-1"] [data-mother-mark]').count(), 0)
+    await page.getByRole('button', { name: '下一页', exact: true }).click()
     await page.getByRole('combobox', { name: '母号', exact: true }).click()
     await page.getByRole('option').filter({ hasText: '母号备注' }).click()
     const workspace = page.getByRole('combobox', { name: '目标工作区', exact: true })
@@ -442,15 +651,44 @@ async function main() {
     rows[0].maintenance.workspaces = [{ id: 'workspace-new', name: '新工作区', planType: 'business', available: true }]
     await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await page.getByText('请重新选择工作区', { exact: true }).first().waitFor()
-    assert.equal(await page.getByRole('button', { name: '邀请并入队', exact: true }).isDisabled(), true)
+    assert.equal(await page.getByRole('button', { name: '团队操作', exact: true }).count(), 0)
     assert.equal(await page.getByRole('checkbox', { name: '选择 child-26@example.invalid', exact: true }).isChecked(), false)
+    rows[0].team.mother = false
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+    await workspace.waitFor({ state: 'hidden' })
+    await chooseRole('普通账号')
+    await page.locator('[data-team-entry="mother"]').waitFor()
+    assert.equal(await page.locator('[data-mother-mark]').count(), 0)
+    await page.getByText('28 / 28 个账号', { exact: true }).waitFor()
+    await motherBox.locator('..').click()
+    assert.equal(await page.getByRole('button', { name: '团队操作', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: '批量维护', exact: true }).isEnabled(), true)
+    await page.getByRole('button', { name: '更多操作', exact: true }).click()
+    await page.getByRole('button', { name: '批量开启自动重登', exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+    const requeue = page.getByRole('button', { name: '批量重登', exact: true })
+    await requeue.click()
+    const queueDialog = page.getByRole('dialog', { name: '立即重登', exact: true })
+    await queueDialog.getByRole('button', { name: '加入队列', exact: true }).waitFor()
+    paused = true
+    const pausedButton = queueDialog.getByRole('button', { name: '队列已暂停', exact: true })
+    await pausedButton.waitFor({ timeout: 10000 })
+    assert.equal(await pausedButton.isDisabled(), true)
+    await queueDialog.getByRole('button', { name: '取消', exact: true }).click()
+    await queueDialog.waitFor({ state: 'hidden' })
+    assert.equal(await requeue.isDisabled(), true)
+    await page.getByRole('button', { name: '维护设置', exact: true }).click()
+    const settings = page.getByRole('dialog', { name: '维护设置', exact: true })
+    await settings.getByRole('button', { name: '恢复重登队列', exact: true }).waitFor()
+    await settings.getByRole('button', { name: '取消', exact: true }).click()
+    await settings.waitFor({ state: 'hidden' })
     assert.deepEqual(errors, [])
     assert.deepEqual(external, [])
-    console.log('Team maintenance: frozen targets, import/register, membership actions, enrollment form, task controls/export, native read actions, selection protection and six theme/viewport layouts passed.')
+    console.log('Team maintenance: redirects, filters, badges, drag selection, frozen targets, import/register, membership actions, enrollment form, task controls/export, native reads, paused queue, no mothers and six theme/viewport layouts passed.')
   }
   catch (error) {
     console.log('Browser errors:', errors)
-    console.log('Visible page:', await page?.locator('body').textContent())
+    console.log('Current path:', page && new URL(page.url()).pathname)
     await page?.screenshot({ path: `${output}/team-failure.png`, fullPage: true })
     throw error
   }

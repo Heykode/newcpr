@@ -14,6 +14,7 @@ import AccountPlanBadge from '../../accounts/components/AccountPlanBadge.vue'
 import { canArrange } from '../enrollment-plan'
 import { maintenanceBusy, maintenanceResult, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt } from '../maintenance'
 import { recoveryCountdown, reloginDisplayName, reloginPlanDisplay, retryProgress, shortWorkspace, workspaceId, workspaceLabel } from '../presentation'
+import AccountName from './AccountName.vue'
 import EnrollmentPlanStatus from './EnrollmentPlanStatus.vue'
 import ReloginEgress from './ReloginEgress.vue'
 import ReloginSessionStatus from './ReloginSessionStatus.vue'
@@ -39,17 +40,20 @@ defineEmits<{
     <div class="flex min-w-0 items-start gap-2">
       <BaseCheckbox class="min-h-11 min-w-11 justify-center" :label="`选择 ${row.email}`" :model-value="selected" :disabled="busy" @update:model-value="$emit('select', $event)" />
       <button type="button" class="min-h-11 min-w-0 flex-1 text-left" title="查看 2FA / JSON" @click="$emit('credentials')">
-        <span class="block break-words font-semibold text-cp-link [overflow-wrap:anywhere]">{{ reloginDisplayName(row) }}</span>
+        <AccountName :row="row" class="text-cp-link" />
         <span v-if="reloginDisplayName(row) !== row.email" class="mt-1 block break-all text-cp-xs text-cp-text-secondary">
           {{ row.email }}
         </span>
       </button>
-      <div class="flex min-h-11 max-w-[38%] shrink-0 items-center">
+      <div v-if="!row.team?.mother" class="flex min-h-11 max-w-[38%] shrink-0 items-center">
         <AccountPlanBadge :plan-type="row.planType" :plan-type-display="reloginPlanDisplay(row)" size="sm" />
       </div>
     </div>
     <div class="mt-2 grid min-w-0 gap-1.5 rounded-cp bg-cp-fill-quaternary p-2.5">
       <div class="flex min-w-0 items-start gap-2">
+        <span v-if="row.team?.mother" class="max-w-[45%] shrink-0">
+          <AccountPlanBadge :plan-type="row.planType" :plan-type-display="reloginPlanDisplay(row)" size="sm" wrap />
+        </span>
         <Layers class="mt-0.5 size-3.5 shrink-0 text-cp-text-tertiary" />
         <span class="min-w-0 break-words text-cp-xs font-semibold text-cp-text-secondary [overflow-wrap:anywhere]">{{ workspaceLabel(row) === shortWorkspace(workspaceId(row)) ? '工作区' : workspaceLabel(row) }}</span>
       </div>
@@ -60,6 +64,7 @@ defineEmits<{
     </div>
     <div class="mt-3 grid min-w-0 gap-3 text-cp-sm">
       <ReloginSessionStatus :row="row" compact />
+      <slot v-if="row.poolAccountIds.length" name="quality" />
       <div class="flex min-w-0 items-start gap-3">
         <span class="shrink-0 pt-0.5 text-cp-xs text-cp-text-tertiary">出口</span>
         <ReloginEgress class="flex-1" :row="row" />

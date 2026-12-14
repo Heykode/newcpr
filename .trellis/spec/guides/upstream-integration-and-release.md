@@ -105,6 +105,24 @@ The following actions are separate authorizations:
 - Deploying or restarting a running instance requires explicit deployment
   authorization and is not implied by a successful release.
 
+For a PR description-only request, verify the target and diff, update only the
+requested text and read it back. Do not commit, push or edit the title. For
+review-only requests, report findings without posting or resolving threads.
+Check what a preview or dry run actually writes, uploads or triggers before
+using it. If a remote command times out, inspect the authoritative branch, PR,
+tag or run before retrying; lack of a reply does not mean nothing changed.
+
+When drafting an issue, use the matching [feedback form](../../../.github/ISSUE_TEMPLATE/)
+and look for existing open or closed reports and related PRs. Read the original
+discussion before replying. Keep client symptoms distinct from verified gateway
+responses. Drafting is not permission to post, upload evidence or close issues.
+Confirm the repository and sanitized text before posting, then verify the result.
+
+Write release notes for users: group related commits by outcome, mention changed
+defaults, compatibility, required migration or manual action and material limits.
+Omit internal workflow churn without user impact. Distinguish prepared notes,
+tags, published assets and verified deployments; confirm each before reporting it.
+
 Do not describe a local check as approval, a pushed branch as merged, or a
 generated artifact as a deployed instance. Do not add CI jobs, service
 matrices, or new automation merely to increase confidence; reuse the existing

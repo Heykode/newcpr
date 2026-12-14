@@ -244,6 +244,7 @@ async fn batch_logout_keeps_original_workspace_route_and_rechecks_identity() {
         let mut second = first.clone();
         second.id = "acct_second".into();
         second.upstream_account_id = Some("workspace-second".into());
+        second.upstream_user_id = Some("distinct-principal".into());
         second.outbound_proxy = Some(OutboundProxy::parse("http://second.example:8080").unwrap());
         let h = Harness::new(vec![first.clone(), second.clone()]).await;
         let id = h.import("test@example.invalid").await;

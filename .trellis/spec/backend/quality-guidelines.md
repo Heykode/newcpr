@@ -1,51 +1,36 @@
-# Quality Guidelines
+# Backend Quality Guidelines
 
-> Code quality standards for backend development.
+## Review the execution path
 
----
+- Start with the [workspace boundaries](../../../docs/architecture.md). Trace the
+  actual input to the first difference between expected and observed behavior,
+  then follow it through delivery, cancellation, cleanup and accounting.
+- Identify who supplies the fact, who decides and who executes. For example,
+  a Provider can identify a replaceable prelude; only Core decides whether
+  to retry. The API must not choose another account to repair a stream.
+- Reuse the existing owner and check every affected caller, including alternate
+  transports. Do not add speculative compatibility, duplicate defaults or a
+  second state machine. Explain why a new shared contract is needed.
+- Follow adjacent Rust modules: short Chinese `//!` file descriptions for new
+  modules and tests, local comments for reasons and invariants, not change logs.
 
-## Overview
+## Verify behavior
 
-<!--
-Document your project's quality standards here.
-
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
-
-(To be filled by the team)
-
----
-
-## Forbidden Patterns
-
-<!-- Patterns that should never be used and why -->
-
-(To be filled by the team)
-
----
-
-## Required Patterns
-
-<!-- Patterns that must always be used -->
-
-(To be filled by the team)
-
----
-
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+- Default to the owning package's `tests/main.rs` suite. Keep private unit
+  tests within the [architecture exceptions](../../../docs/architecture.md#31-rust-模块组织约定);
+  never expose a production API just for tests. Prefer a matrix of
+  meaningful inputs over duplicate fixtures. Keep tests in different layers
+  when they prove different facts: a converter test cannot prove wire delivery.
+- For a rejected input, start with a valid request, change one field and check
+  the actual rejection. For a retry, inspect outbound attempts and downstream
+  frames; a successful final status can hide a full replay or duplicated output.
+- Exercise positive and negative paths. Do not remove assertions to turn a
+  failure green. Check the original failure and retained coverage before
+  replacing a stale test. Update filters, subprocess names and test entry
+  points after moves; require the intended cases to run, not just exit code 0.
+- Preserve architecture checks and [migration checks](../../../backend/migrations/README.md).
+  Verify persistence against the complete schema with isolated PostgreSQL and
+  Redis as applicable. A missing service or ignored case is not a pass.
+- Use the [validation commands](../../../docs/architecture.md#12-修改与验收)
+  on the approved host. Recheck the diff, lockfiles, errors and documentation
+  against the same source. Report the scope and any unverified paths.

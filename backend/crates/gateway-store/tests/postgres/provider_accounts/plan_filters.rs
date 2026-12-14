@@ -35,7 +35,7 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
     let start = Utc::now() - TimeDelta::minutes(1);
     for (id, seconds, auth, plan, observed) in [
         ("z", 1, "oauth", None, "free"),
-        ("y", 2, "siwc", None, "free"),
+        ("y", 2, "oauth", None, "free"),
         ("x", 3, "oauth", Some("free"), "plus"),
         ("b", 4, "oauth", Some("unknown"), "free"),
         ("a", 4, "oauth", Some("plus"), "free"),
@@ -77,8 +77,8 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
     assert_eq!(missing.kind(), AdminStoreErrorKind::Invalid);
     for (direction, expected) in [
         (None, ["b", "a", "x", "y", "z"]),
-        (Some(SortDirection::Asc), ["y", "z", "x", "b", "a"]),
-        (Some(SortDirection::Desc), ["a", "b", "x", "z", "y"]),
+        (Some(SortDirection::Asc), ["z", "y", "x", "b", "a"]),
+        (Some(SortDirection::Desc), ["a", "b", "x", "y", "z"]),
     ] {
         let mut actual = Vec::new();
         for page in 1..=4 {

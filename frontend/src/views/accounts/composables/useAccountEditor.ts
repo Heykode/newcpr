@@ -95,7 +95,7 @@ export function useAccountEditor(options: {
     purchaseCycleStart.value = account.purchaseCost?.cycleAnchor ?? ''
     initialPurchase = JSON.stringify([purchaseAmount.value, purchaseCycleStart.value])
     editingAccountId.value = account.id
-    initialConnection = account.provider === 'openai' && ['oauth', 'siwc'].includes(account.authenticationKind)
+    initialConnection = account.provider === 'openai' && account.authenticationKind === 'oauth'
       && account.connection && ['http', 'prefer_websocket'].includes(account.connection.transport)
       && Number.isSafeInteger(account.connection.credentialRevision)
       ? { ...account.connection }

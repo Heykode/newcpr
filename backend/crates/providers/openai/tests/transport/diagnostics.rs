@@ -75,9 +75,23 @@ fn model_rejection_requires_the_official_code_and_status() {
 
 #[test]
 fn rate_limits_share_replay_rules_and_require_an_unambiguous_send() {
-    for body in [
-        r#"{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}}"#,
-        r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","type":"usage_limit_reached"}}"#,
+    for (body, expected) in [
+        (
+            r#"{"error":{"code":"rate_limit_exceeded","type":"rate_limit_error"}}"#,
+            CodexFailureCategory::RateLimited,
+        ),
+        (
+            r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}"#,
+            CodexFailureCategory::RateLimited,
+        ),
+        (
+            r#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","type":"usage_limit_reached"}}"#,
+            CodexFailureCategory::UsageLimitExhausted,
+        ),
+        (
+            r#"{"error":{"type":"usage_limit_reached"}}"#,
+            CodexFailureCategory::UsageLimitExhausted,
+        ),
     ] {
         for (phase, safe) in [
             (CodexUpstreamSendPhase::BeforePayload, true),
@@ -94,8 +108,8 @@ fn rate_limits_share_replay_rules_and_require_an_unambiguous_send() {
                 &[],
                 phase,
             );
-            assert_eq!(failure.category(), CodexFailureCategory::RateLimited);
-            assert_eq!(failure.replay_is_safe(), safe);
+            assert_eq!(failure.category(), expected, "{body} {phase:?}");
+            assert_eq!(failure.replay_is_safe(), safe, "{body} {phase:?}");
         }
     }
 }

@@ -113,7 +113,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
         :windows="entry.windows"
       />
       <p v-if="quotaEntries.length === 0" class="m-0 text-cp-sm font-emphasis text-cp-text-secondary">
-        {{ account.authenticationKind === 'siwc' ? t('accounts.quota.notProvided') : t('accounts.quota.unobserved') }}
+        {{ t('accounts.quota.unobserved') }}
       </p>
     </div>
   </section>

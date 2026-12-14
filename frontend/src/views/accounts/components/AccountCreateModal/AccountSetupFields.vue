@@ -13,6 +13,7 @@ import { prefillAccountTemplate } from './template'
 
 defineProps<{
   hideProvider?: boolean
+  preserveEgress?: boolean
   groups: AccountGroup[]
   groupsLoading: boolean
   disabled: boolean
@@ -73,7 +74,8 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       preserve-model-access
       :groups="groups"
       :groups-loading="groupsLoading"
-      :preserve-proxy="form.importTemplate !== null || form.proxyMode === 'preserve'"
+      :preserve-proxy="preserveEgress || form.importTemplate !== null || form.proxyMode === 'preserve'"
+      :template-egress="preserveEgress"
       :disabled="disabled"
       :proxy-error="proxyError"
     />

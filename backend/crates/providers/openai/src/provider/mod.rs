@@ -948,30 +948,13 @@ impl Provider for CodexProvider {
             selected
         } else {
             let selection_started_at = Instant::now();
-            use crate::transport::protocol::responses::WebSocketRequirement;
-            let eligibility = if quota_overdraft_probe {
-                ResponsesEligibility::CodexOnly
-            } else if crate::transport::siwc::validate(generate.protocol_payload().body()).is_err()
-            {
-                if WebSocketRequirement::for_request(&upstream_request)
-                    == WebSocketRequirement::Required
-                    || (context.continuation_attempt() == ContinuationAttempt::Native
-                        && native_scope == PreviousResponseScope::ConnectionLocal)
-                {
-                    ResponsesEligibility::StatefulWebSocket
-                } else {
-                    ResponsesEligibility::Stateful
-                }
-            } else if context.continuation_attempt() == ContinuationAttempt::Native
-                && native_scope == PreviousResponseScope::ConnectionLocal
+            let eligibility = if transport_requirement(&upstream_request).requires_websocket()
+                || (context.continuation_attempt() == ContinuationAttempt::Native
+                    && native_scope == PreviousResponseScope::ConnectionLocal)
             {
                 ResponsesEligibility::WebSocket
             } else {
-                match WebSocketRequirement::for_request(&upstream_request) {
-                    WebSocketRequirement::Required => ResponsesEligibility::WebSocket,
-                    WebSocketRequirement::WithoutStorage => ResponsesEligibility::WithoutStorage,
-                    WebSocketRequirement::Optional => ResponsesEligibility::FullInput,
-                }
+                ResponsesEligibility::FullInput
             };
             let lease = self
                 .select_generate_credential(
@@ -1024,14 +1007,6 @@ impl Provider for CodexProvider {
             lease.release().await.map_err(map_selection_error)?;
             return Err(continuation_replay_required_error("account_rotated"));
         }
-        let siwc = matches!(
-            lease.authentication(),
-            crate::credential::CodexRuntimeAuthentication::Siwc(_)
-        );
-        if siwc && direct_model {
-            lease.release().await.map_err(map_selection_error)?;
-            return Err(ProviderError::invalid_request("Unsupported SIWC model."));
-        }
         let lease = Arc::new(lease);
         let payload = generate.protocol_payload();
         if !rewrite_chat_message
@@ -1056,11 +1031,10 @@ impl Provider for CodexProvider {
 
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let oauth_identity = (siwc
-            || matches!(
-                lease.authentication(),
-                crate::credential::CodexRuntimeAuthentication::OAuth(_)
-            ))
+        let oauth_identity = matches!(
+            lease.authentication(),
+            crate::credential::CodexRuntimeAuthentication::OAuth(_)
+        )
         .then(|| crate::credential::oauth_identity_key(lease.account()));
         let native_owner = context.continuation().and_then(ContinuationBinding::pinned);
         let state_owner_cross_account = native_owner
@@ -1127,9 +1101,6 @@ impl Provider for CodexProvider {
         {
             return Err(continuation_replay_required_error("scope_unavailable"));
         }
-        if siwc {
-            crate::transport::siwc::validate(upstream_request.body())?;
-        }
         let trace = context.trace();
         let before = trace
             .is_enabled()
@@ -1160,8 +1131,7 @@ impl Provider for CodexProvider {
                 lease.account_id(),
                 lease.installation_id(),
             );
-        if !siwc
-            && upstream_request.generate()
+        if upstream_request.generate()
             && !upstream_request.body().contains_key("access_programs")
             && lease.advertises_standard_cyber(upstream_model)
         {
@@ -1170,9 +1140,7 @@ impl Provider for CodexProvider {
                 serde_json::json!({"cyber": "standard"}),
             );
         }
-        if !siwc {
-            scope_request_to_account(&mut upstream_request, &installation_id, account_scope);
-        }
+        scope_request_to_account(&mut upstream_request, &installation_id, account_scope);
         if guardian_role.is_some()
             && let Some(Value::Object(metadata)) =
                 upstream_request.body_mut().get_mut("client_metadata")
@@ -1258,14 +1226,11 @@ impl Provider for CodexProvider {
             upstream_request.use_websocket = false;
         }
         let requested_transport = selected_transport(&upstream_request, guardian_role);
-        // SIWC 会删除更新项，必须先保存可由原连接续接的覆盖值。
         let previous_effort = previous_session
             .as_ref()
             .and_then(|state| state.reasoning_effort_override.as_ref());
-        let reasoning_effort_override = if siwc {
-            crate::transport::siwc::prepare(upstream_request.body_mut(), previous_effort)
-        } else {
-            crate::compat::normalize_responses_options(upstream_request.body_mut(), false);
+        let reasoning_effort_override = {
+            crate::compat::normalize_responses_options(upstream_request.body_mut());
             gateway_protocol::openai::codex::reasoning_effort_override(
                 upstream_request.body(),
                 previous_effort,
@@ -1281,12 +1246,6 @@ impl Provider for CodexProvider {
                 .insert("reasoning".to_owned(), serde_json::json!({"effort":effort}));
         }
         let requirement = transport_requirement(&upstream_request);
-        if siwc
-            && upstream_request.previous_response_id().is_some()
-            && requirement != TransportRequirement::ExactWebSocketContinuation
-        {
-            return Err(continuation_replay_required_error("scope_unavailable"));
-        }
         if lease.transport == crate::credential::ResponsesTransport::Http
             && requirement.requires_websocket()
         {
@@ -1375,7 +1334,6 @@ impl Provider for CodexProvider {
                         .filter(|_| guardian_role == Some(CodexGuardianRole::Reviewer))
                         .and_then(|(_, parent)| parent.affinity),
                 );
-        let client = if siwc { client.with_siwc() } else { client };
         let client = if context.continuation_attempt() == ContinuationAttempt::None {
             client.with_connection_budget(context.connection_budget().clone())
         } else {

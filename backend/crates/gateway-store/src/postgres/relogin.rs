@@ -113,6 +113,82 @@ async fn save_row(
 
 #[async_trait]
 impl ReloginStore for PgReloginStore {
+    async fn save_profile_route(
+        &self,
+        entry: &ReloginEntry,
+        expected: u64,
+        account: Option<&gateway_admin::model::accounts::AccountRecord>,
+        context: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<Option<gateway_admin::model::Revision>> {
+        let proxy = &entry
+            .maintenance
+            .import_egress
+            .as_ref()
+            .ok_or_else(conflict)?
+            .credential_proxy_id;
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        let revision = if account.is_some() {
+            Some(
+                super::bump_config_revision_in_transaction(&mut tx)
+                    .await
+                    .map_err(unavailable)?,
+            )
+        } else {
+            None
+        };
+        sqlx::query("select id from provider_egress_settings where id=1 for update")
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        if let Some(id) = proxy {
+            super::proxies::resolve_proxy_selection(
+                &mut tx,
+                &gateway_admin::model::proxies::AccountProxySelection::Saved(id.clone()),
+            )
+            .await
+            .map_err(|e| crate::admin_store_error("proxy", e))?;
+        }
+        if let Some(row) = account {
+            let current = sqlx::query_scalar::<_, String>(
+                "select id from provider_accounts where id=$1 and provider_kind='openai'
+                 and authentication_kind='oauth' and lower(email)=lower($2)
+                 and upstream_user_id=$3 and upstream_account_id=$4
+                 and credential_proxy_id is not distinct from $5 and credential_revision=$6 for update",
+            ).bind(&row.id).bind(&entry.email).bind(&row.upstream_user_id)
+                .bind(&row.upstream_account_id).bind(&row.credential_proxy_id)
+                .bind(i64::try_from(row.credential_revision.get()).map_err(unavailable)?)
+                .fetch_optional(&mut *tx).await.map_err(unavailable)?.ok_or_else(conflict)?;
+            let ids = super::provider_accounts::principal_route_ids(&mut tx, &[current], false, true)
+                .await.map_err(|e| crate::admin_store_error("provider account", e))?;
+            sqlx::query("update provider_accounts set credential_proxy_id=$2,
+                         updated_at=greatest(now(),updated_at) where id=any($1)")
+                .bind(ids).bind(proxy).execute(&mut *tx).await.map_err(unavailable)?;
+        } else if sqlx::query_scalar::<_, bool>("select exists(select 1 from provider_accounts
+              where provider_kind='openai' and authentication_kind='oauth' and lower(email)=lower($1))")
+            .bind(&entry.email).fetch_one(&mut *tx).await.map_err(unavailable)? {
+            return Err(conflict());
+        }
+        save_row(&mut tx, entry, Some(expected), false).await?;
+        let audit = crate::mutation_audit(
+            context,
+            "update_relogin_material",
+            "relogin_entry",
+            &entry.id,
+            vec!["mother".to_owned(), "credential_proxy_id".to_owned()],
+        );
+        if let Some(revision) = revision {
+            super::append_admin_audit_event_in_transaction(&mut tx, audit, revision)
+                .await
+                .map_err(unavailable)?;
+        } else {
+            super::admin_security_audit::insert_admin_audit_event(&mut tx, audit)
+                .await
+                .map_err(unavailable)?;
+        }
+        tx.commit().await.map_err(unavailable)?;
+        revision.map(crate::admin_revision).transpose()
+    }
+
     async fn save_enrollment_plan(
         &self,
         entry: &ReloginEntry,
@@ -357,13 +433,13 @@ impl ReloginStore for PgReloginStore {
             }
         }
         if let Some(id) = &config.outbound_proxy_id {
-            let valid: bool = sqlx::query_scalar("select exists(select 1 from outbound_proxies where id=$1 and last_test_success=true)")
+            let valid: bool = sqlx::query_scalar("select exists(select 1 from outbound_proxies where id=$1 and enabled and last_test_success=true)")
                 .bind(id).fetch_one(&self.pool).await.map_err(unavailable)?;
             if !valid {
                 return Err(AdminStoreError::new(
                     AdminStoreErrorKind::Invalid,
                     "relogin templates",
-                    "模板中的代理不存在或未通过测试，请编辑模板",
+                    "模板中的代理不存在、已停用或未通过测试，请编辑模板",
                 ));
             }
         }

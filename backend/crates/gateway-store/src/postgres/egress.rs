@@ -123,11 +123,26 @@ async fn load_config_in_transaction(
     }
     let mut fixed_bindings = BTreeMap::new();
     for (id, address) in sqlx::query_as::<_, (String, String)>(
-        "select a.id, f.address from provider_accounts a
+        "with bindings as (
+         select a.id, f.address, a.authentication_kind, nullif(trim(a.upstream_user_id),'') as principal,
+                coalesce(o.mode, s.default_mode) as mode
+         from provider_accounts a
+         cross join provider_egress_settings s
+         left join provider_egress_account_overrides o on o.provider_account_id=a.id
          join provider_egress_fixed_affinity f
            on f.provider_kind = a.provider_kind
           and f.upstream_account_key = coalesce(a.upstream_account_id, '')
-          and f.upstream_user_key = coalesce(a.upstream_user_id, '')",
+          and f.upstream_user_key = coalesce(a.upstream_user_id, '')
+         where a.provider_kind='openai' and s.id=1
+         ), conflicts as (
+           select principal from bindings
+           where principal is not null and authentication_kind = 'oauth'
+           group by principal having count(distinct address::inet)>1
+         )
+         select id,address from bindings b
+         where mode not in ('fixed_ipv6_reuse','fixed_ipv6_fresh')
+            or authentication_kind <> 'oauth'
+            or not exists(select 1 from conflicts c where c.principal=b.principal)",
     )
     .fetch_all(&mut **transaction)
     .await
@@ -279,18 +294,49 @@ pub(crate) async fn ensure_fixed_affinity_in_transaction(
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|_| unavailable())?;
-    if let Some(address) = historical {
-        return address.parse().map(Some).map_err(|_| invalid());
-    }
     let mode = parse_mode(&mode)?;
     let fixed_mode = matches!(
         mode,
         EgressMode::FixedIpv6Reuse | EgressMode::FixedIpv6Fresh
     );
+    if !fixed_mode && let Some(address) = historical.as_ref() {
+        return address.parse().map(Some).map_err(|_| invalid());
+    }
+    // Reuse another active workspace's allocation, including disabled addresses.
+    // A disabled address remains unavailable until the administrator restores it.
+    let siblings = sqlx::query_scalar::<_, String>(
+        "select distinct f.address from provider_accounts a
+         join provider_egress_fixed_affinity f on f.provider_kind=a.provider_kind
+           and f.upstream_user_key=a.upstream_user_id and f.upstream_account_key=a.upstream_account_id
+         where a.provider_kind='openai' and a.upstream_user_id=$1
+           and a.authentication_kind = 'oauth' and a.id<>$2
+           and exists(select 1 from provider_accounts where id=$2 and authentication_kind = 'oauth')
+         limit 2",
+    )
+    .bind(&user_key)
+    .bind(account_id)
+    .fetch_all(&mut **transaction)
+    .await
+    .map_err(|_| unavailable())?;
+    if siblings.len() > 1 && fixed_mode {
+        return Err(conflict(account_id));
+    }
+    if let Some(address) = historical {
+        let address = address.parse::<Ipv6Addr>().map_err(|_| invalid())?;
+        if let Some(sibling) = siblings.first()
+            && sibling.parse::<Ipv6Addr>().map_err(|_| invalid())? != address
+        {
+            return Err(conflict(account_id));
+        }
+        return Ok(Some(address));
+    }
     // Non-fixed modes still receive import-time standby bindings, but their
     // occupancy is balanced separately from active fixed-mode accounts.
-    let address: Option<String> = sqlx::query_scalar(
-        "with occupancy as (
+    let address: Option<String> = if siblings.len() == 1 {
+        siblings.into_iter().next()
+    } else {
+        sqlx::query_scalar(
+            "with occupancy as (
              select f.address, count(*) as bound_accounts
              from provider_egress_fixed_affinity f
              join provider_accounts a
@@ -316,12 +362,13 @@ pub(crate) async fn ensure_fixed_affinity_in_transaction(
          order by coalesce(occupancy.bound_accounts, 0) asc,
                   p.position asc, p.id asc
          limit 1",
-    )
-    .bind(account_id)
-    .bind(fixed_mode)
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(|_| unavailable())?;
+        )
+        .bind(account_id)
+        .bind(fixed_mode)
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|_| unavailable())?
+    };
     let Some(address) = address else {
         return Ok(None);
     };
@@ -339,6 +386,41 @@ pub(crate) async fn ensure_fixed_affinity_in_transaction(
     .await
     .map_err(|_| unavailable())?;
     Ok(Some(address))
+}
+
+/// Only an explicit fixed-mode batch selecting every live workspace may reconcile
+/// a split. Keep the oldest binding, even when its address is currently disabled.
+pub(super) async fn reconcile_fixed_batch(
+    tx: &mut Transaction<'_, Postgres>,
+    selected: &[String],
+) -> StoreResult<()> {
+    if selected.len() < 2 {
+        return Ok(());
+    }
+    sqlx::query(
+        "with targets as (
+          select a.upstream_user_id,
+                 (array_agg(f.address order by f.created_at, a.id) filter (where f.address is not null))[1] as original
+          from provider_accounts a
+          left join provider_egress_fixed_affinity f on f.provider_kind=a.provider_kind
+            and f.upstream_account_key=a.upstream_account_id and f.upstream_user_key=a.upstream_user_id
+          where a.provider_kind='openai' and a.authentication_kind = 'oauth'
+            and nullif(trim(a.upstream_user_id),'') is not null
+          group by a.upstream_user_id
+          having bool_and(a.id=any($1::text[])) and count(distinct f.address::inet)>1
+        )
+        update provider_egress_fixed_affinity f set address=t.original
+        from targets t join provider_accounts a on a.upstream_user_id=t.upstream_user_id
+        where f.provider_kind='openai' and f.upstream_user_key=t.upstream_user_id
+          and f.upstream_account_key=a.upstream_account_id and a.id=any($1)
+          and a.provider_kind='openai' and a.authentication_kind = 'oauth'
+          and f.address<>t.original",
+    )
+    .bind(selected)
+    .execute(&mut **tx)
+    .await
+    .map_err(|_| unavailable())?;
+    Ok(())
 }
 
 async fn allocate_account_affinities(
@@ -456,40 +538,35 @@ impl ProviderEgressStore for PgProviderEgressRepository {
                 .execute(&mut *transaction)
                 .await
                 .map_err(|_| unavailable())?;
-            let provider: Option<String> =
-                sqlx::query_scalar("select provider_kind from provider_accounts where id = $1 for update")
-                    .bind(command.account_id.as_str())
-                    .fetch_optional(&mut *transaction)
-                    .await
-                    .map_err(|_| unavailable())?;
+            let provider: Option<String> = sqlx::query_scalar(
+                "select provider_kind from provider_accounts where id = $1 for update",
+            )
+            .bind(command.account_id.as_str())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| unavailable())?;
             if provider.as_deref() != Some("openai") {
                 return Err(invalid());
             }
-            if let Some(mode) = command.mode {
-                sqlx::query(
-                    "insert into provider_egress_account_overrides (provider_account_id, mode)
-                     values ($1, $2) on conflict (provider_account_id) do update set mode = excluded.mode",
-                )
-                .bind(command.account_id.as_str())
-                .bind(mode_text(mode))
-                .execute(&mut *transaction)
-                .await
-                .map_err(|_| unavailable())?;
-            } else {
-                sqlx::query("delete from provider_egress_account_overrides where provider_account_id = $1")
-                    .bind(command.account_id.as_str())
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(|_| unavailable())?;
+            let ids = super::provider_accounts::principal_route_ids(
+                &mut transaction,
+                &[command.account_id.to_string()],
+                true,
+                false,
+            )
+            .await?;
+            set_account_modes_in_transaction(&mut transaction, &ids, command.mode).await?;
+            validate_account_proxy_egress_in_transaction(&mut transaction, &ids).await?;
+            for id in &ids {
+                ensure_fixed_affinity_in_transaction(&mut transaction, id).await?;
             }
-            validate_account_proxy_egress_in_transaction(
-                &mut transaction, &[command.account_id.to_string()],
-            ).await?;
-            ensure_fixed_affinity_in_transaction(&mut transaction, command.account_id.as_str()).await?;
             append_admin_audit_event_in_transaction(
                 &mut transaction,
                 mutation_audit(
-                    context, "update", "provider_account", command.account_id.as_str(),
+                    context,
+                    "update",
+                    "provider_account",
+                    command.account_id.as_str(),
                     vec!["egress_mode".to_owned()],
                 ),
                 config_revision,

@@ -44,12 +44,10 @@ export function useProxyAccounts(options: {
     return await removeAction.run(async () => {
       await removeProxyAccount({ proxyId, accountId })
       options.onRemoved()
-      toast.success('账号已移出当前代理，改为直连')
+      toast.success('业务绑定已解除，独立维护绑定保持不变')
       if (options.isOpen() && options.proxyId() === proxyId) {
         query.invalidate()
-        query.items.value = query.items.value.filter(account => account.id !== accountId)
-        query.total.value = Math.max(0, query.total.value - 1)
-        // 复用分页查询，删除末页最后一项时自动回到有效页。
+        // A shared business route can remove several rows, or none for dual bindings.
         await query.execute()
       }
       return true

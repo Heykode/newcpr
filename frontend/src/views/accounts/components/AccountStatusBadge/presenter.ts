@@ -149,16 +149,10 @@ export function resolveAccountStatusPresentation(
     const seconds = Math.max(0, Math.ceil((Date.parse(limit.until) - input.now) / 1000))
     return {
       model: limit.model,
-      reason: limit.recoveryProbeRequired
-        ? t('accounts.status.modelQuotaReached')
-        : t('accounts.status.modelRateLimited'),
-      timing: limit.recoveryProbeRequired
-        ? seconds > 0
-          ? t('accounts.status.nextModelProbe')
-          : t('accounts.status.modelProbePending')
-        : seconds > 0
-          ? t('accounts.status.modelCooldownRemaining', { seconds })
-          : t('accounts.status.modelCooldownEnded'),
+      reason: t('accounts.status.modelRateLimited'),
+      timing: seconds > 0
+        ? t('accounts.status.modelCooldownRemaining', { seconds })
+        : t('accounts.status.modelCooldownEnded'),
       untilDisplay: seconds > 0
         ? limit.untilDisplay
         : '',
@@ -184,9 +178,6 @@ export function resolveAccountStatusPresentation(
     ? {
         ...displayDefinitions.rate_limited,
         description: t('accounts.status.modelLimitScope'),
-        recoveryHint: input.quota?.modelRateLimits.some(limit => limit.recoveryProbeRequired)
-          ? t('accounts.status.modelProbeHelp')
-          : displayDefinitions.rate_limited.recoveryHint,
       }
     : mode === 'normal' && isBackoff ? displayDefinitions.refresh_backoff : displayDefinitions[mode]
   const paused = mode === 'quota_paused' ? input.quota?.pausedWindows.map(key => input.quota?.windows.find(window => window.key === key)).filter(window => window !== undefined) ?? [] : []

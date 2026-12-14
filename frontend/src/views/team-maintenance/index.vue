@@ -1,25 +1,27 @@
 <script setup lang="ts">
 import type { QualityMonitoring } from '@/api/modules/quality-ops'
-import type { ReloginEntry } from '@/api/modules/relogin'
+import type { ReloginEntry, ReloginList } from '@/api/modules/relogin'
 import type { TeamAction, TeamCommand, TeamMember, TeamTarget, TeamView } from '@/api/modules/team-maintenance'
+import { ChevronDown, RefreshCw, Settings2, Upload, UserPlus } from '@lucide/vue'
 import { useIntervalFn } from '@vueuse/core'
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getQualityMonitoring } from '@/api/modules/quality-ops'
-import { getRelogin, importRelogin, maintainReloginBatch } from '@/api/modules/relogin'
+import { getRelogin, maintainReloginBatch } from '@/api/modules/relogin'
 import { controlTeamTask, getTeamDetail, registerTeamMother, startTeamTask } from '@/api/modules/team-maintenance'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
+import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
+import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
+import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
-import BaseTextarea from '@/components/base/BaseTextarea.vue'
 import { toast } from '@/components/base/BaseToast'
-import { qualityStatusColor, qualityVerdictLabel } from '@/components/quality-ops/presentation'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { useCopyText } from '@/composables/useCopyText'
 import { useDownload } from '@/composables/useDownload'
@@ -28,15 +30,22 @@ import { errorMessage } from '@/utils/async'
 import { formatDateTime } from '@/utils/date'
 import AccountSetupFields from '../accounts/components/AccountCreateModal/AccountSetupFields.vue'
 import { accountCreateEgress, accountImportQualityTemplate, accountImportSettings, accountProxyError, emptyAccountCreateForm } from '../accounts/components/AccountCreateModal/model'
-import ReloginCredentialsModal from '../relogin/components/ReloginCredentialsModal.vue'
-import ReloginMaintenanceModal from '../relogin/components/ReloginMaintenanceModal.vue'
+import MaintenanceProxySelect from '../accounts/components/MaintenanceProxySelect.vue'
+import AccountName from '../relogin/components/AccountName.vue'
+import ReloginEgress from '../relogin/components/ReloginEgress.vue'
 import ReloginSessionStatus from '../relogin/components/ReloginSessionStatus.vue'
+import { enrollmentPreview } from '../relogin/enrollment-plan'
+import AccountList from '../relogin/index.vue'
 import { maintenanceBusy } from '../relogin/maintenance'
+import { maintenanceProxies } from '../relogin/maintenance-egress'
 import { reloginDisplayName, shortWorkspace } from '../relogin/presentation'
 import { actionLabels, statusLabels, toggleSelection, workspaceName, workspaceOptions } from './presentation'
 
 const route = useRoute()
-const entries = shallowRef<ReloginEntry[]>([])
+const list = shallowRef<ReloginList>()
+const entries = computed(() => list.value?.items ?? [])
+const accountList = ref<InstanceType<typeof AccountList>>()
+const accountBusy = ref(false)
 const motherId = ref(typeof route.query.mother === 'string' ? route.query.mother : '')
 const workspaceId = ref('')
 const mothers = computed(() => entries.value.filter(e => e.team?.mother))
@@ -53,13 +62,15 @@ const loading = ref(false)
 const busy = ref(false)
 const failure = ref('')
 const detailFailure = ref('')
-const paused = ref(false)
-const tab = ref('children')
-const tabs = [{ value: 'mothers', label: '母号管理' }, { value: 'members', label: '工作区与成员' }, { value: 'children', label: '子号管理' }, { value: 'history', label: '任务记录' }]
+const paused = computed(() => list.value?.settings.paused ?? false)
+const tab = ref('accounts')
+const tabs = [{ value: 'accounts', label: '账号管理' }, { value: 'mothers', label: '母号管理' }, { value: 'members', label: '工作区与成员' }, { value: 'history', label: '任务记录' }]
 const snapshot = computed(() => detail.value?.snapshot?.workspaceId === workspaceId.value ? detail.value.snapshot : null)
-const taskBusy = computed(() => busy.value || (!!mother.value && maintenanceBusy(mother.value)))
+const taskBusy = computed(() => busy.value || accountBusy.value || (!!mother.value && maintenanceBusy(mother.value)))
 const current = computed(() => detail.value?.batch)
 const detailCurrent = computed(() => !!mother.value && mother.value.revision === detailRevision.value && !failure.value && !detailFailure.value)
+const membersRefreshing = computed(() => loading.value && !!mother.value && !!snapshot.value
+  && detailRevision.value !== undefined && !detailCurrent.value && !failure.value && !detailFailure.value)
 function needsFollowup(batch: TeamView['batch'] | undefined) {
   return ['uncertain', 'waiting'].includes(batch?.status ?? '') || (batch?.action === 'workspace_merge' && batch.status === 'failed')
 }
@@ -110,8 +121,7 @@ async function reload() {
     const value = await getRelogin({ signal: controller.signal, silent: true })
     if (!alive || controller.signal.aborted)
       return
-    entries.value = value.items
-    paused.value = value.settings.paused
+    list.value = value
     failure.value = ''
     selectingMother = true
     if (autoMother && !motherId.value && mothers.value[0])
@@ -161,7 +171,7 @@ watch(workspaceId, () => {
 })
 onMounted(reload)
 const { pause } = useIntervalFn(() => {
-  if (!busy.value && !loading.value)
+  if (!busy.value && !accountBusy.value && !loading.value && !document.hidden)
     void reload()
 }, 5000)
 onBeforeUnmount(() => {
@@ -172,27 +182,26 @@ onBeforeUnmount(() => {
   qualityController?.abort()
 })
 
-const search = ref('')
-const page = ref(1)
 const pageSize = 25
-const children = computed(() => entries.value.filter(e => !e.team?.mother && `${e.displayName ?? ''} ${e.email}`.toLowerCase().includes(search.value.trim().toLowerCase())))
-const visible = computed(() => children.value.slice((page.value - 1) * pageSize, page.value * pageSize))
+const visible = shallowRef<ReloginEntry[]>([])
+const memberEmails = computed(() => {
+  if (!mothers.value.length)
+    return new Set<string>()
+  if ((!detailCurrent.value && !membersRefreshing.value) || !snapshot.value || snapshot.value.membersUnavailable || detail.value?.snapshotError)
+    return null
+  return new Set(snapshot.value.members.filter(m => m.active && canSelectMember(m)).map(m => m.email.trim().toLowerCase()))
+})
+const selectedMother = computed(() => mothers.value.some(row => selected.value.has(row.id)))
+const teamDisabled = computed(() => blocked.value || selectedMother.value || !selected.value.size || selected.value.size > 500)
 const visibleMembers = computed(() => (snapshot.value?.members ?? []).slice((memberPage.value - 1) * pageSize, memberPage.value * pageSize))
 function canSelectMember(member: TeamMember) {
   return member.email.toLowerCase() !== mother.value?.email.toLowerCase() && ['standard-user', 'member', 'user'].includes(member.role)
 }
 const selectableMembers = computed(() => visibleMembers.value.filter(canSelectMember))
-watch(search, () => {
-  page.value = 1
-})
-watch(children, (rows) => {
-  selected.value = new Set([...selected.value].filter(id => rows.some(row => row.id === id) || entries.value.some(row => row.id === id && !row.team?.mother)))
-  page.value = Math.min(page.value, Math.max(1, Math.ceil(rows.length / pageSize)))
-})
 const quality = shallowRef<Record<string, QualityMonitoring>>({})
 const qualityError = ref(false)
 const qualityLoading = ref(false)
-const visibleAccountIds = computed(() => tab.value === 'children' ? [...new Set(visible.value.flatMap(row => row.poolAccountIds))].sort() : [])
+const visibleAccountIds = computed(() => tab.value === 'accounts' ? [...new Set(visible.value.flatMap(row => row.poolAccountIds))].sort() : [])
 async function loadQuality() {
   qualityController?.abort()
   const controller = new AbortController()
@@ -224,10 +233,7 @@ watch([() => visibleAccountIds.value.join(','), entries], ([ids], [previousIds])
   if (ids !== previousIds)
     quality.value = {}
   void loadQuality()
-})
-function qualityRows(row: ReloginEntry) {
-  return row.poolAccountIds.filter(id => quality.value[id]).map(id => ({ id, workspace: shortWorkspace(row.poolAccounts?.find(account => account.id === id)?.workspaceId ?? null), result: quality.value[id]! }))
-}
+}, { flush: 'post' })
 watch(snapshot, (value) => {
   selectedMembers.value = new Set([...selectedMembers.value].filter(id => value?.members.some(member => member.id === id && canSelectMember(member))))
   memberPage.value = Math.min(memberPage.value, Math.max(1, Math.ceil((value?.members.length ?? 0) / pageSize)))
@@ -236,82 +242,29 @@ const selectionCount = computed(() => selected.value.size)
 const copyText = useCopyText()
 const { downloadJson } = useDownload()
 
-const importing = ref(false)
-const importText = ref('')
-const replace = ref(false)
-const asMother = ref(false)
-const importError = ref('')
-const importProxy = ref('')
-const { proxies, loading: proxyLoading, loadProxies } = useProxyCatalog()
-const importCanSave = computed(() => !!importText.value.trim()
-  && (!asMother.value || (!proxyLoading.value && (!importProxy.value || proxies.value.some(p => p.id === importProxy.value && p.enabled)))))
-watch(importing, () => {
-  importText.value = ''
-  importError.value = ''
-  replace.value = false
-  asMother.value = false
-  importProxy.value = ''
-  if (importing.value)
-    void loadProxies()
-})
-async function saveImport() {
-  if (busy.value || !importCanSave.value)
-    return
-  busy.value = true
-  importError.value = ''
-  try {
-    const result = await importRelogin(importText.value, replace.value)
-    importText.value = ''
-    const failed: string[] = []
-    if (asMother.value) {
-      for (const [id, revision] of Object.entries(result.revisions ?? {})) {
-        try {
-          await registerTeamMother(id, revision, true, importProxy.value || undefined)
-        }
-        catch (error) {
-          failed.push(errorMessage(error))
-        }
-      }
-    }
-    if (failed.length) {
-      replace.value = false
-      asMother.value = false
-      importError.value = `资料已保存；${failed.length} 个母号登记未完成，请用“登记已有母号”继续。${failed[0]}`
-    }
-    else {
-      importing.value = false
-      toast.success('资料已保存，与失效重登共用')
-    }
-    await reload()
-  }
-  catch (error) {
-    importError.value = errorMessage(error)
-    await reload()
-  }
-  finally {
-    busy.value = false
-  }
-}
+const { proxies, loading: proxyLoading, loadProxies, suffixes } = useProxyCatalog()
+provide(maintenanceProxies, { byId: computed(() => new Map(proxies.value.map(p => [p.id, p]))), suffixes, loading: proxyLoading })
 const registering = ref(false)
 const registerId = ref('')
 const profile = shallowRef<ReloginEntry | null>(null)
 const unregister = ref(false)
 const proxy = ref('')
+const originalProxy = computed(() => profile.value?.credentialEgress?.source === 'credential' ? profile.value.credentialEgress.proxyId : null)
+const legacyProxy = computed(() => profile.value?.team?.proxyId)
+function proxyLabel(id: string) {
+  const item = proxies.value.find(p => p.id === id)
+  return item ? `${item.name} #${suffixes.value.get(id) || id}` : `不可用 #${id}`
+}
 const proxyOptions = computed(() => [
-  { value: '', label: '跟随原维护出口' },
-  ...proxies.value.map(p => ({ value: p.id, label: p.enabled ? p.name : `${p.name}（已停用）`, disabled: !p.enabled })),
+  { value: '', label: '跟随账号出口' },
+  ...proxies.value.map(p => ({ value: p.id, label: p.enabled ? p.name : `${p.name}（已停用）`, disabled: !p.enabled, proxy: p, description: p.endpoint, suffix: suffixes.value.get(p.id) })),
   ...(proxy.value && !proxies.value.some(p => p.id === proxy.value) ? [{ value: proxy.value, label: '原代理不可用', disabled: true }] : []),
 ])
-function proxyLabel(row: ReloginEntry) {
-  if (!row.team?.proxyId)
-    return row.credentialEgress?.label || '跟随原维护出口'
-  return proxyOptions.value.find(p => p.value === row.team?.proxyId)?.label || (proxyLoading.value ? '读取中' : '原代理不可用')
-}
 function editProfile(row?: ReloginEntry, remove = false) {
   registerId.value = row?.id || ''
   profile.value = row ?? null
   unregister.value = remove
-  proxy.value = row?.team?.proxyId || ''
+  proxy.value = originalProxy.value || legacyProxy.value || ''
   registering.value = true
   void loadProxies()
 }
@@ -333,7 +286,7 @@ async function register() {
     return
   busy.value = true
   try {
-    await registerTeamMother(row.id, row.revision, !unregister.value, unregister.value ? undefined : proxy.value)
+    await registerTeamMother(row.id, row.revision, !unregister.value, profile.value && !unregister.value ? proxy.value : undefined)
     if (!profile.value)
       motherId.value = row.id
     registering.value = false
@@ -383,13 +336,8 @@ async function refreshMembers() {
   }
 }
 
-const maintenanceId = ref('')
-const maintenanceOpen = ref(false)
-const credentialsOpen = ref(false)
-const maintenanceRow = computed(() => entries.value.find(e => e.id === maintenanceId.value) ?? null)
 function openMaintenance(row: ReloginEntry) {
-  maintenanceId.value = row.id
-  maintenanceOpen.value = true
+  accountList.value?.openMaintenance(row)
 }
 
 const pending = shallowRef<TeamCommand | null>(null)
@@ -439,13 +387,13 @@ const stale = computed(() => {
   if (cmd.id !== mother.value?.id || cmd.revision !== mother.value.revision || cmd.workspaceId !== workspaceId.value)
     return true
   const rows = new Map(entries.value.map(e => [e.id, e]))
-  return cmd.targets.some(t => (t.entryId && rows.get(t.entryId)?.revision !== t.revision)
+  return cmd.targets.some(t => (t.entryId && (rows.get(t.entryId)?.revision !== t.revision || (!t.memberId && rows.get(t.entryId)?.team?.mother)))
     || (t.memberId && !snapshot.value?.members.some(m => m.id === t.memberId && m.email === t.email && canSelectMember(m))))
 })
 const conflictingSource = computed(() => (automatic.value || pending.value?.action === 'merge_personal') && sourceRows.value.some(r => r.options.length > 1))
 const sourceValid = computed(() => !merging.value || (!conflictingSource.value && sourceRows.value.every((r, i) => r.options.some(w => w.value === sources.value[i])) && (!automatic.value || consent.value)))
 function ask(action: TeamAction, members = false) {
-  if (!mother.value || blocked.value)
+  if (!mother.value || blocked.value || (!members && teamDisabled.value))
     return
   let targets: TeamTarget[]
   if (members) {
@@ -455,7 +403,9 @@ function ask(action: TeamAction, members = false) {
     })
   }
   else {
-    targets = entries.value.filter(e => selected.value.has(e.id)).map(e => ({ entryId: e.id, revision: e.revision }))
+    targets = entries.value.filter(e => !e.team?.mother && selected.value.has(e.id)).map(e => ({ entryId: e.id, revision: e.revision }))
+    if (targets.length !== selected.value.size)
+      return
   }
   if (!targets.length || targets.length > 500) {
     toast.warning('请选择 1–500 个账号')
@@ -475,7 +425,7 @@ function ask(action: TeamAction, members = false) {
   removeAfter.value = false
   consent.value = false
   commandError.value = ''
-  form.value = { ...emptyAccountCreateForm(), provider: 'openai' }
+  form.value = { ...emptyAccountCreateForm(), provider: 'openai', proxyMode: 'preserve' }
   confirmation.value = true
 }
 async function execute() {
@@ -572,42 +522,42 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
 </script>
 
 <template>
-  <div class="team-maintenance space-y-5">
-    <BasePageHeader title="账号维护" class="pb-0">
+  <div class="team-maintenance flex min-w-0 flex-col gap-3" :class="{ 'md:max-h-(--page-height) md:overflow-auto': tab === 'accounts' }">
+    <BasePageHeader title="账号维护" class="maintenance-heading">
       <template #actions>
-        <BaseButton :disabled="busy" @click="importing = true">
-          导入账号资料
+        <BaseIconButton label="刷新页面" :disabled="busy || accountBusy" :loading="loading" @click="reload">
+          <RefreshCw class="size-4" />
+        </BaseIconButton>
+        <BaseIconButton label="维护设置" :disabled="busy || accountBusy" @click="accountList?.openRetrySettings()">
+          <Settings2 class="size-4" />
+        </BaseIconButton>
+        <BaseIconButton label="登记已有母号" class="md:hidden" :disabled="busy || accountBusy" @click="editProfile()">
+          <UserPlus class="size-4" />
+        </BaseIconButton>
+        <BaseButton class="max-md:hidden" variant="secondary" :disabled="busy || accountBusy" @click="editProfile()">
+          <template #icon>
+            <UserPlus class="size-4" />
+          </template>登记已有母号
         </BaseButton>
-        <BaseButton variant="secondary" :disabled="busy" @click="editProfile()">
-          登记已有母号
+        <BaseButton v-if="enrollmentPreview" :disabled="busy || accountBusy" @click="accountList?.addSampleDrafts()">
+          添加示例资料
         </BaseButton>
-        <BaseButton variant="secondary" :disabled="busy" :loading="loading" @click="reload">
-          刷新页面
+        <BaseButton variant="primary" aria-label="导入账号资料" :disabled="busy || accountBusy" @click="accountList?.openImport()">
+          <template #icon>
+            <Upload class="size-4" />
+          </template><span>导入<span class="hidden md:inline">账号资料</span></span>
         </BaseButton>
       </template>
     </BasePageHeader>
     <p v-if="failure || detailFailure" role="alert" class="text-cp-error">
       {{ failure || detailFailure }}（保留上次读取结果）
     </p>
-    <p v-if="paused" class="text-cp-warning">
-      维护队列已暂停，请在失效重登恢复队列。
+    <p v-if="paused && tab !== 'accounts'" class="text-cp-warning">
+      维护队列已暂停。
     </p>
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <BaseSegmented v-model="tab" :options="tabs" label="账号维护页面" size="sm" class="team-tabs" />
-      <nav class="flex flex-wrap gap-4 text-cp-sm text-cp-text-secondary" aria-label="关联页面">
-        <RouterLink to="/relogin" class="hover:text-cp-primary">
-          失效重登
-        </RouterLink>
-        <RouterLink to="/quality-ops" class="hover:text-cp-primary">
-          质量运维
-        </RouterLink>
-        <RouterLink to="/proxies" class="hover:text-cp-primary">
-          代理管理
-        </RouterLink>
-      </nav>
-    </div>
-    <section v-if="tab !== 'mothers'" class="grid min-w-0 gap-3 rounded-cp-lg border border-cp-border-secondary bg-cp-bg-container p-4">
-      <div class="grid min-w-0 gap-3 md:grid-cols-2">
+    <BaseSegmented v-model="tab" :options="tabs" label="账号维护页面" size="sm" class="team-tabs shrink-0 self-start" />
+    <section v-if="tab !== 'mothers' && (tab !== 'accounts' || mothers.length)" class="grid min-w-0 shrink-0 gap-3 border-b border-cp-border-secondary pb-3">
+      <div class="grid min-w-0 gap-3 md:grid-cols-2" :class="{ 'grid-cols-2': tab === 'accounts' }">
         <div class="min-w-0" :class="{ 'md:col-span-2': tab === 'history' }">
           <div id="team-mother-label" class="mb-1 block text-cp-sm">
             母号
@@ -619,9 +569,12 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
           </div><BaseSelect id="team-workspace" v-model="workspaceId" :options="workspaces" aria-labelledby="team-workspace-label" :placeholder="workspaces.length ? '请重新选择工作区' : '先刷新母号工作区'" :disabled="busy" />
         </div>
       </div>
-      <div v-if="mother && tab !== 'history'" class="flex flex-wrap items-center gap-2 text-cp-sm">
+      <div v-if="mother && tab === 'members'" class="flex flex-wrap items-center gap-2 text-cp-sm">
         <ReloginSessionStatus class="team-session" :row="mother" />
-        <span class="mr-auto break-all text-cp-text-secondary">维护出口：{{ proxyLabel(mother) }}</span>
+        <div class="mr-auto flex min-w-0 items-center gap-2 text-cp-text-secondary">
+          <span class="shrink-0">维护出口</span>
+          <ReloginEgress :row="mother" maintenance-only />
+        </div>
         <BaseButton size="sm" variant="secondary" :disabled="busy" @click="openMaintenance(mother)">
           登录与维护
         </BaseButton>
@@ -638,7 +591,7 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
       <BaseButton v-if="current && taskNeedsFollowup && tab !== 'history'" variant="link" size="sm" @click="tab = 'history'">
         {{ actionLabels[current.action] }} · {{ statusLabels[current.status] }}，查看任务
       </BaseButton>
-      <div v-if="workspaceId && tab !== 'history'" class="flex flex-wrap items-center gap-2 text-cp-xs text-cp-text-secondary">
+      <div v-if="workspaceId && tab === 'members'" class="flex flex-wrap items-center gap-2 text-cp-xs text-cp-text-secondary">
         <span class="break-all">工作区 ID：{{ workspaceId }}</span><BaseButton variant="link" size="sm" @click="copyText(workspaceId)">
           复制
         </BaseButton>
@@ -659,7 +612,7 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
       <div class="divide-y divide-cp-border-secondary rounded-cp-lg border border-cp-border-secondary bg-cp-bg-container">
         <article v-for="row in mothers" :key="row.id" :data-team-mother="row.id" class="grid min-w-0 items-center gap-3 p-4 text-cp-sm xl:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.2fr)]">
           <div class="min-w-0 break-all">
-            <strong>{{ reloginDisplayName(row) }}</strong>
+            <AccountName :row="row" />
             <div v-if="reloginDisplayName(row) !== row.email" class="text-cp-xs text-cp-text-secondary">
               {{ row.email }}
             </div>
@@ -675,7 +628,10 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
             <span v-if="!workspaceOptions(row).length" class="text-cp-text-secondary">暂无可用团队工作区</span>
           </div>
           <div class="min-w-0 break-all">
-            <div>维护出口：{{ proxyLabel(row) }}</div>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="shrink-0">维护出口</span>
+              <ReloginEgress :row="row" maintenance-only />
+            </div>
             <BaseButton v-if="row.team?.batch" size="sm" variant="link" @click="motherId = row.id; tab = 'history'">
               {{ actionLabels[row.team.batch.action] }} · {{ statusLabels[row.team.batch.status] }}
             </BaseButton>
@@ -688,7 +644,7 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
               登录与维护
             </BaseButton>
             <BaseButton size="sm" variant="secondary" :disabled="busy || maintenanceBusy(row)" @click="editProfile(row)">
-              设置代理
+              设置维护出口
             </BaseButton>
             <BaseButton size="sm" variant="link" :disabled="busy || maintenanceBusy(row) || needsFollowup(row.team?.batch)" @click="editProfile(row, true)">
               取消登记
@@ -744,64 +700,43 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
         点击“刷新成员与席位”加载。
       </p>
     </section>
-    <section v-else-if="tab === 'children'" class="space-y-3">
-      <BaseInput v-model="search" aria-label="搜索子号" placeholder="搜索昵称或邮箱" />
-      <div class="flex flex-wrap items-center gap-2">
-        <BaseCheckbox label="本页" show-label :disabled="!visible.length" :model-value="visible.length > 0 && visible.every(e => selected.has(e.id))" @update:model-value="value => selected = toggleSelection(selected, visible.map(e => e.id), value)" />
-        <span class="text-cp-sm">已选 {{ selectionCount }}</span>
-        <BaseButton variant="link" size="sm" :disabled="!selectionCount" @click="selected = new Set()">
-          清空选择
-        </BaseButton>
-        <BaseButton :disabled="!selectionCount || blocked" @click="ask('invite')">
-          邀请并入队
-        </BaseButton>
-        <BaseButton variant="secondary" :disabled="!selectionCount || blocked" @click="ask('request_join')">
-          申请并批准
-        </BaseButton>
-        <BaseButton variant="secondary" :disabled="!selectionCount || blocked" @click="ask('leave')">
-          批量退出
-        </BaseButton>
-        <BaseButton variant="secondary" :disabled="selectionCount !== 1 || blocked" @click="ask('merge_personal')">
-          个人空间合并
-        </BaseButton>
-        <BaseButton variant="secondary" :disabled="!selectionCount || blocked" @click="ask('workspace_merge')">
-          空间合并任务
-        </BaseButton>
-      </div>
-      <p v-if="qualityError" role="status" class="text-cp-sm text-cp-warning">
-        质量状态刷新失败。
-      </p>
-      <div class="divide-y divide-cp-border-secondary rounded-cp-lg border border-cp-border-secondary">
-        <div v-for="row in visible" :key="row.id" :data-team-entry="row.id" class="flex min-w-0 items-start gap-3 p-3">
-          <BaseCheckbox :model-value="selected.has(row.id)" :aria-label="`选择 ${row.email}`" @update:model-value="value => selected = toggleSelection(selected, [row.id], value)" />
-          <div class="min-w-0 flex-1">
-            <div class="break-words font-medium">
-              {{ reloginDisplayName(row) }}
-            </div><div v-if="reloginDisplayName(row) !== row.email" class="break-all text-cp-xs text-cp-text-secondary">
-              {{ row.email }}
-            </div><div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-cp-xs">
-              <ReloginSessionStatus class="team-session" :row="row" /><span v-if="row.workspaceId">当前授权 {{ shortWorkspace(row.workspaceId) }}</span><span v-if="row.poolAccountIds.length">已入池 {{ row.poolAccountIds.length }} 个工作区</span>
-            </div><div v-if="row.poolAccounts?.length" class="break-all text-cp-xs text-cp-text-secondary">
-              {{ row.poolAccounts.map(a => shortWorkspace(a.workspaceId)).join('、') }}
+    <AccountList
+      v-show="tab === 'accounts'" ref="accountList" v-model:selected="selected" v-model:busy="accountBusy"
+      :list="list" :active="tab === 'accounts'" :loading="loading" :refresh="reload" :member-emails="memberEmails" :members-refreshing="membersRefreshing"
+      :proxy-options="proxyOptions" :proxy-loading="proxyLoading"
+      :quality="quality" :quality-loading="qualityLoading" :quality-error="qualityError"
+      @refresh-proxies="loadProxies" @visible="visible = $event" @activate="tab = 'accounts'"
+    >
+      <template #team-actions>
+        <BasePopover v-if="mothers.length" trigger="click" placement="bottom-start">
+          <template #trigger>
+            <BaseButton variant="secondary" :disabled="teamDisabled" :title="selectedMother ? '团队操作不可选中母号' : undefined">
+              团队操作 <ChevronDown class="size-4" />
+            </BaseButton>
+          </template>
+          <template #default="{ close }">
+            <div class="min-w-40 p-1">
+              <BaseMenuItem :disabled="teamDisabled" @click="close(); ask('invite')">
+                邀请并入队
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="teamDisabled" @click="close(); ask('request_join')">
+                申请并批准
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="teamDisabled || selectionCount !== 1" @click="close(); ask('merge_personal')">
+                个人空间合并
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="teamDisabled" @click="close(); ask('workspace_merge')">
+                空间合并任务
+              </BaseMenuItem>
+              <BaseMenuItem tone="destructive" :disabled="teamDisabled" @click="close(); ask('leave')">
+                批量退出
+              </BaseMenuItem>
             </div>
-            <div v-for="item in qualityRows(row)" :key="item.id" class="text-cp-xs" :class="qualityStatusColor(item.result.lastStatus)">
-              <span v-if="row.poolAccountIds.length > 1">{{ item.workspace }} · </span>{{ qualityVerdictLabel(item.result.lastStatus, item.result.detectionMode) }}<span v-if="item.result.running"> · 检测中</span><span v-else-if="item.result.pending"> · 等待检测</span>
-            </div>
-            <div v-if="row.poolAccountIds.length && !qualityRows(row).length && !qualityError" class="text-cp-xs text-cp-text-secondary">
-              {{ qualityLoading ? '读取质量状态中' : '未配置质量检测' }}
-            </div>
-          </div>
-          <BaseButton size="sm" variant="secondary" @click="openMaintenance(row)">
-            维护
-          </BaseButton>
-        </div>
-        <p v-if="!visible.length" class="p-4 text-cp-text-secondary">
-          {{ loading ? '正在读取' : '没有匹配的子号' }}
-        </p>
-      </div>
-      <BaseTablePagination :pagination="{ currentPage: page, pageSize, pageSizes: [25], total: children.length }" :loading="false" @page-change="page = $event" />
-    </section>
-    <section v-else class="space-y-4">
+          </template>
+        </BasePopover>
+      </template>
+    </AccountList>
+    <section v-if="tab === 'history'" class="space-y-4">
       <div class="flex flex-wrap gap-2">
         <BaseButton variant="secondary" :disabled="!batches.length" @click="downloadJson(batches, 'team-maintenance-history.json')">
           导出结果
@@ -847,43 +782,31 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
       </p>
     </section>
 
-    <BaseModal v-model="importing" title="导入账号资料" size="lg" :dismissible="!busy">
-      <BaseTextarea v-model="importText" :rows="8" :disabled="busy" wrap="off" spellcheck="false" aria-label="账号资料" placeholder="邮箱----密码----2FA 密钥，每行一个；也支持已有 JSON 格式" />
-      <div class="mt-3 flex flex-wrap gap-4">
-        <BaseCheckbox v-model="asMother" :disabled="busy" label="登记为母号" show-label /><BaseCheckbox v-model="replace" :disabled="busy" label="确认替换已有资料" show-label />
-      </div>
-      <BaseSelect v-if="asMother" v-model="importProxy" class="mt-3" :options="proxyOptions" aria-label="母号维护代理" :disabled="busy || proxyLoading" />
-      <p v-if="importError" role="alert" class="text-cp-error">
-        {{ importError }}
-      </p>
-      <template #footer>
-        <BaseButton :loading="busy" :disabled="!importCanSave" @click="saveImport">
-          保存资料
-        </BaseButton>
-      </template>
-    </BaseModal>
-    <BaseModal v-model="registering" :title="unregister ? '取消母号登记' : profile ? '设置母号代理' : '登记已有母号'" :dismissible="!busy">
+    <BaseModal v-model="registering" :title="unregister ? '取消母号登记' : profile ? '设置维护出口' : '登记已有母号'" :dismissible="!busy">
       <div class="space-y-3">
         <p v-if="profile" class="break-all">
           {{ profile.email }}
         </p>
         <BaseSelect v-else v-model="registerId" :options="registerOptions" aria-label="选择已有账号资料" :disabled="busy" />
         <p v-if="unregister">
-          仅取消母号登记并解除专用代理，保留账号资料和历史记录。
+          仅取消母号登记，保留维护出口、账号资料和历史记录。
         </p>
-        <template v-else>
+        <template v-else-if="profile">
+          <p v-if="legacyProxy" class="break-all text-cp-sm text-cp-warning">
+            旧母号代理为 {{ proxyLabel(legacyProxy) }}，原维护出口为 {{ originalProxy ? proxyLabel(originalProxy) : '跟随账号出口' }}。请确认统一后的维护出口。
+          </p>
           <div class="text-cp-sm">
-            母号维护代理
+            凭据维护出口
           </div>
-          <BaseSelect v-model="proxy" :options="proxyOptions" aria-label="母号维护代理" :disabled="busy || proxyLoading" />
+          <MaintenanceProxySelect v-model="proxy" :options="proxyOptions" aria-label="凭据维护出口" :disabled="busy || proxyLoading" />
           <p class="text-cp-sm text-cp-text-secondary">
-            用于母号登录与团队维护，子号使用自己的出口。
+            此账号的所有工作区共用该维护出口，子号保留自己的设置。
           </p>
         </template>
       </div>
       <template #footer>
-        <BaseButton :loading="busy" :disabled="!registerId || (!unregister && (proxyLoading || (!!proxy && !proxies.some(p => p.id === proxy && p.enabled))))" @click="register">
-          {{ unregister ? '确认取消登记' : profile ? '保存代理' : '登记母号' }}
+        <BaseButton :loading="busy" :disabled="!registerId || (!!profile && !unregister && (proxyLoading || (!!proxy && !proxies.some(p => p.id === proxy && p.enabled))))" @click="register">
+          {{ unregister ? '确认取消登记' : profile ? '保存维护出口' : '登记母号' }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -935,7 +858,7 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
             <BaseSwitch v-model="enroll" :disabled="busy" aria-label="加入后自动入池" /><span>成员确认后自动授权入池</span>
           </div><p v-if="enroll" class="text-cp-xs text-cp-text-secondary">
             已入池账号保留设置；应用所选质量模板，自动重登跟随此团队。
-          </p><AccountSetupFields v-if="enroll" ref="fields" v-model="form" hide-provider :groups="groups" :groups-loading="groupsLoading" :disabled="busy" :proxy-error="accountProxyError(form)" />
+          </p><AccountSetupFields v-if="enroll" ref="fields" v-model="form" hide-provider preserve-egress :groups="groups" :groups-loading="groupsLoading" :disabled="busy" :proxy-error="accountProxyError(form)" />
         </template>
         <template v-if="merging">
           <template v-if="pending.action === 'workspace_merge'">
@@ -992,12 +915,32 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
         </BaseButton>
       </template>
     </BaseModal>
-    <ReloginMaintenanceModal v-model="maintenanceOpen" :entry="maintenanceRow" :mother-proxy-label="maintenanceRow ? proxyLabel(maintenanceRow) : undefined" @changed="reload" @credentials="credentialsOpen = true" />
-    <ReloginCredentialsModal v-model="credentialsOpen" :entry="maintenanceRow" @changed="reload" />
   </div>
 </template>
 
 <style scoped>
+.maintenance-heading {
+  padding-bottom: 0;
+}
+@media (max-width: 767px) {
+  .maintenance-heading {
+    gap: 6px;
+  }
+  .maintenance-heading :deep(> div:first-child) {
+    flex-basis: auto;
+  }
+  .maintenance-heading :deep(h1) {
+    font-size: 20px;
+  }
+  .maintenance-heading :deep(> div:last-child) {
+    gap: 2px;
+    margin-top: 0;
+  }
+  .maintenance-heading :deep(button) {
+    min-width: 40px;
+    min-height: 44px;
+  }
+}
 .team-session {
   display: flex;
   flex-wrap: wrap;

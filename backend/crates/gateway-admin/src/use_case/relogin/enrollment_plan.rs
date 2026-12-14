@@ -1,6 +1,21 @@
 use super::*;
 
 impl DefaultReloginService {
+    pub(super) async fn inherit_import_settings(
+        &self,
+        entry: &ReloginEntry,
+        enrollment: &mut ReloginEnrollment,
+    ) -> Result<(), AdminError> {
+        if let Some(route) = &entry.maintenance.import_egress {
+            let original = enrollment.config.clone();
+            team::inherit_egress(&mut enrollment.config, route);
+            if original != enrollment.config {
+                self.resolve_plan_settings(enrollment, None).await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn resolve_plan_settings(
         &self,
         enrollment: &mut ReloginEnrollment,
@@ -67,11 +82,13 @@ impl DefaultReloginService {
                     return Err(AdminError::conflict("资料已变化、已有安排或已入池"));
                 }
                 entry.validate_totp()?;
+                let mut enrollment = enrollment.clone();
+                self.inherit_import_settings(entry, &mut enrollment).await?;
                 Self::apply_enrollment_plan(
                     entry,
                     mode,
                     when,
-                    enrollment.clone(),
+                    enrollment,
                     template.clone(),
                     quota_trigger.clone(),
                     &pool,
@@ -224,6 +241,9 @@ impl DefaultReloginService {
                     .enrollment
                     .ok_or_else(|| AdminError::invalid("缺少入池设置"))?
             };
+            if !preserving && let Some(route) = &entry.maintenance.import_egress {
+                team::inherit_egress(&mut enrollment.config, route);
+            }
             self.resolve_plan_settings(
                 &mut enrollment,
                 if preserving {
@@ -285,12 +305,7 @@ impl DefaultReloginService {
         pool: &[AccountRecord],
     ) -> Result<(), AdminError> {
         entry.clear_enrollment();
-        entry.maintenance.import_egress =
-            Some(crate::model::relogin_maintenance::ReloginImportEgress {
-                proxy_id: enrollment.config.outbound_proxy_id.clone(),
-                credential_proxy_id: enrollment.config.credential_proxy_id.clone().flatten(),
-                mode: enrollment.config.egress_mode,
-            });
+        entry.maintenance.import_egress = Some((&enrollment.config).into());
         if mode != EnrollmentPlanMode::Draft {
             entry.maintenance.login_paused = false;
         }

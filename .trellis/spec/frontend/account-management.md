@@ -1,5 +1,14 @@
 # Account Management Contracts
 
+## Unified maintenance directory
+
+- Keep one sidebar entry at `/team-maintenance`. Redirect the old relogin route with its query intact. One directory poll feeds settings, account selection, team details and the responsive list.
+- Only explicit team.mother registration earns a visible, nonshrinking role marker. Preserve it after long names on narrow screens; do not infer registration from a plan. Workspaces with missing or failed snapshots do not establish member roles.
+- Preserve cross-page selection but clear it on role, mother and workspace changes. Do not silently drop registered mothers from mixed team commands: disable the whole action and recheck pending targets. Generic maintenance remains independent of the current team.
+- Compare managed proxy bindings by ID. Disambiguate duplicate names in the list and selectors. A shared test IP does not establish binding identity.
+- Show one maintenance route for a mother. Registration preserves it. Present the old mother proxy for explicit reconciliation only. Batch credential settings distinguish omission, explicit null and a selected proxy ID.
+- Team enrollment defaults to preserving both child routes. Allow returning to preservation after choosing an override. Omit unchanged fields and keep an explicit credential reset distinct from omission.
+
 ## Overview Codex quality count
 
 The overview summary shows `Codex 正常` using `summary.codexQualityNormal`, supplied by
@@ -120,15 +129,13 @@ unrecovered; it does not represent currently schedulable accounts.
   imports retain old semantics. Clearing selection keeps the filled draft but stops
   applying the template; reopen resets it. Do not display an obsolete template summary
   beside edited form values.
-- OAuth, SIWC and 2FA reuse prefilled settings through their existing APIs, not template-import
-  flags. OAuth and SIWC freeze provider, authentication method, purchase inputs, scheduling and monitoring-template
+- OAuth and 2FA reuse prefilled settings through their existing APIs, not template-import
+  flags. OAuth flows freeze provider, authentication method, purchase inputs, scheduling and monitoring-template
   revision when the link is generated. Closing or switching provider, mode, step or proxy
   aborts the modal request and ignores stale results; expiry does not cancel an
   in-flight completion. Reauthorization remains settings-free; 2FA existing-account behavior remains
   credential-only. Do not restore the retired State control.
-- New OpenAI SIWC registrations require an independent `agentName`, not the local account
-  name. Changing it invalidates the link and callback. Reauthorization uses the issued
-  registration without asking for a new name. Report the method used by the completed flow.
+- Do not expose SIWC registration or submit agentName or authenticationKind to OAuth start.
 - Verify form/submission regressions and `browser/account-import-template.mjs` with
   synthetic data on desktop/mobile, including manual edits, back/reopen and final payload.
 
@@ -1162,6 +1169,10 @@ match window statistics by exact stable window key.
 
 ### 部署默认出口（官方 v3.46.0）
 
+账号维护的「出口不可用」涵盖业务和维护。动态请求策略与基础维护线路分开显示。
+独立维护绑定单独计数，解除业务绑定时保留维护配置。未入池资料引用不计入池内账号数。
+同一母号和工作区刷新期间保留有效选择并暂时禁用相关操作，成员核对失败或范围变化时清除选择。
+
 账号出口选择器的内部 `direct` 值表示清除显式代理并写 `egressMode:unchanged`，保留模板、
 单账号与混合 Provider 批量保存合同；界面展示为“部署默认出口”。实际 HTTP/WS 无显式路由时
 跟随部署代理与绕过规则。探测将该选项映射到 `useDeploymentProxy:true`，强制直连探测独立保留。
@@ -1209,7 +1220,7 @@ quota-snapshot fallback to filtering. Raw queries retain single-value matching.
 
 `sortBy=planType` is independent of the filter. The server orders all matching
 rows by displayed plan, creation time and ID in the requested direction before
-paging. SIWC without a plan uses the `Agent` badge. Do not re-sort a page locally.
+paging. Do not re-sort a page locally.
 Persist the choice on desktop and mobile. A changed plan or display name on
 quota refresh requires reloading the current page, even if the ID is unchanged.
 

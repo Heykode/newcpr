@@ -65,8 +65,8 @@ onScopeDispose(stop)
     <div class="flex items-center justify-between gap-3">
       <span class="text-cp-sm font-medium">2FA导入 · {{ rows.filter(row => row.poolStatus === 'synced').length }}/{{ ids.length }} 已入池</span>
       <div class="flex items-center gap-3">
-        <RouterLink to="/relogin" class="text-cp-sm text-cp-primary-text">
-          查看失效重登
+        <RouterLink to="/team-maintenance" class="text-cp-sm text-cp-primary-text">
+          查看账号维护
         </RouterLink>
         <BaseButton size="sm" @click="emit('dismiss')">
           收起

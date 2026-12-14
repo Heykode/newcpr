@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import type { EnrollmentEntry } from './enrollment-plan'
-import type { ReloginBatchResult, ReloginEntry, ReloginPushSelection, ReloginWorkspaceMode } from '@/api/modules/relogin'
-import { CalendarClock, CheckCheck, Download, Funnel, GripVertical, MoreHorizontal, Pause, Play, RefreshCw, Save, Search, Settings2, Trash2, Upload, X } from '@lucide/vue'
+import type { QualityMonitoring } from '@/api/modules/quality-ops'
+import type { ReloginBatchResult, ReloginEntry, ReloginList, ReloginPushSelection, ReloginWorkspaceMode } from '@/api/modules/relogin'
+import { CalendarClock, ChevronDown, Funnel, GripVertical, MoreHorizontal, Pause, Play, RefreshCw, Save, Search, Upload, X } from '@lucide/vue'
 import { useIntervalFn, useMediaQuery, useNow } from '@vueuse/core'
 
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   cancelRelogin,
   configureRelogin,
   deleteRelogin,
   exportRelogin,
-  getRelogin,
   importRelogin,
   maintainRelogin,
   pushRelogin,
@@ -20,6 +20,7 @@ import {
   setReloginAutomatic,
   setReloginWorkspace,
 } from '@/api/modules/relogin'
+import { registerTeamMother } from '@/api/modules/team-maintenance'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
@@ -28,7 +29,6 @@ import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
-import BasePageHeader from '@/components/base/BasePageHeader.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
@@ -47,7 +47,10 @@ import { formatDateTime } from '@/utils/date'
 import AccountSetupFields from '../accounts/components/AccountCreateModal/AccountSetupFields.vue'
 import { accountCreateEgress, accountImportQualityTemplate, accountImportSettings, accountImportTemplate, accountProxyError, emptyAccountCreateForm } from '../accounts/components/AccountCreateModal/model'
 import AccountPlanBadge from '../accounts/components/AccountPlanBadge.vue'
+import MaintenanceProxySelect from '../accounts/components/MaintenanceProxySelect.vue'
 import { useAccountSwipeSelect } from '../accounts/composables/useAccountSwipeSelect'
+import AccountName from './components/AccountName.vue'
+import AccountQuality from './components/AccountQuality.vue'
 import EnrollmentPlanModal from './components/EnrollmentPlanModal.vue'
 import EnrollmentPlanStatus from './components/EnrollmentPlanStatus.vue'
 import ReloginBatchMaintenanceModal from './components/ReloginBatchMaintenanceModal.vue'
@@ -60,13 +63,36 @@ import ReloginMaintenanceModal from './components/ReloginMaintenanceModal.vue'
 import ReloginMobileCard from './components/ReloginMobileCard.vue'
 import ReloginSessionStatus from './components/ReloginSessionStatus.vue'
 import ReloginWorkspaceCard from './components/ReloginWorkspaceCard.vue'
-import { canArrange, enrollmentPreview, previewPlanCommand } from './enrollment-plan'
+import { canArrange, previewPlanCommand } from './enrollment-plan'
 import { importPreview } from './import-preview'
 import { knownMaintenanceWorkspaces, maintenanceBusy, maintenanceResult, matchesMaintenanceStatus, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt } from './maintenance'
+import { egressOptions, matchesEgress } from './maintenance-egress'
 import { matchesPool, processingStatus, recoveryCountdown, recoveryLabels, reloginDisplayName, reloginPlanDisplay, reloginPlanOptions, retryProgress, shortWorkspace, statusLabels, workspaceChoices, workspaceId, workspaceLabel } from './presentation'
 
+const props = defineProps<{
+  list?: ReloginList
+  loading: boolean
+  active: boolean
+  refresh: () => Promise<void>
+  memberEmails: Set<string> | null
+  membersRefreshing: boolean
+  quality: Record<string, QualityMonitoring>
+  qualityLoading: boolean
+  qualityError: boolean
+  proxyOptions: { value: string, label: string, disabled?: boolean }[]
+  proxyLoading: boolean
+}>()
+const emit = defineEmits<{ visible: [rows: ReloginEntry[]], activate: [], refreshProxies: [] }>()
+const selected = defineModel<Set<string>>('selected', { required: true })
+const working = defineModel<boolean>('busy', { required: true })
+const role = shallowRef('')
+const busy = computed({
+  get: () => working.value || (props.membersRefreshing && ['regular', 'child'].includes(role.value)),
+  set: (value: boolean) => { working.value = value },
+})
 const route = useRoute()
-const entries = shallowRef<EnrollmentEntry[]>([])
+const reload = props.refresh
+const entries = computed<EnrollmentEntry[]>(() => props.list?.items ?? [])
 const arranging = shallowRef<EnrollmentEntry | null>(null)
 const importedPlans = shallowRef<Record<string, number> | null>(null)
 const batchPlanRows = shallowRef<EnrollmentEntry[] | null>(null)
@@ -77,8 +103,11 @@ const maintenanceTab = shallowRef('session')
 let openedLinkedEntry = ''
 watch([entries, () => route.query.entry], () => {
   const id = typeof route.query.entry === 'string' ? route.query.entry : ''
+  if (!id)
+    openedLinkedEntry = ''
   const row = entries.value.find(e => e.id === id)
   if (row && openedLinkedEntry !== id) {
+    emit('activate')
     openedLinkedEntry = id
     maintenanceId.value = id
     maintenanceTab.value = 'session'
@@ -94,7 +123,7 @@ function openMaintenance(row: ReloginEntry, tab = 'session') {
 async function cancelTask(row: ReloginEntry) {
   try {
     await cancelRelogin(row.id, row.revision)
-    await reload(true)
+    await reload()
   }
   catch (error) { toast.error(errorMessage(error)) }
 }
@@ -113,11 +142,7 @@ const historyEntry = shallowRef<ReloginEntry | null>(null)
 const historyOpen = shallowRef(false)
 const credentialsEntry = shallowRef<ReloginEntry | null>(null)
 const credentialsOpen = shallowRef(false)
-const loading = shallowRef(false)
-const busy = shallowRef(false)
 const failure = shallowRef('')
-const loadFailure = shallowRef('')
-const selected = ref(new Set<string>())
 function arrangeSelected() {
   if (busy.value || !selected.value.size || selected.value.size > 500)
     return
@@ -127,7 +152,7 @@ function arrangeSelected() {
 async function batchPlansChanged(results?: ReloginBatchResult[]) {
   const completed = new Set(results?.filter(row => row.success).map(row => row.id))
   selected.value = new Set([...selected.value].filter(id => !completed.has(id)))
-  await reload(true)
+  await reload()
 }
 const exportOpen = shallowRef(false)
 const exportFormat = shallowRef<'json' | 'two_fa'>('json')
@@ -168,16 +193,36 @@ async function executeExport() {
   catch (error) { toast.error(errorMessage(error, '导出失败')) }
   finally { busy.value = false }
 }
+const roleOptions = computed(() => [
+  { value: '', label: '全部账号类型' },
+  { value: 'regular', label: '普通账号', disabled: props.memberEmails === null },
+  { value: 'child', label: '子号', disabled: props.memberEmails === null },
+  { value: 'mother', label: '母号' },
+])
+function matchesRole(row: ReloginEntry) {
+  if (!role.value)
+    return true
+  if (row.team?.mother)
+    return role.value === 'mother'
+  if (!props.memberEmails || role.value === 'mother')
+    return false
+  return props.memberEmails.has(row.email.trim().toLowerCase()) === (role.value === 'child')
+}
+const emptyText = computed(() => props.memberEmails === null && ['regular', 'child'].includes(role.value)
+  ? '当前工作区成员列表暂不可用'
+  : t('appearance.preview.components.noMatchingAccountYet'))
+watch(role, () => {
+  selected.value = new Set()
+})
 const search = shallowRef('')
 const egressFilter = shallowRef('')
-const egressOptions = [{ value: '', label: '全部出口' }, { value: 'proxy', label: '账号代理' }, { value: 'ipv6', label: 'IPv6 出口' }, { value: 'default', label: '部署默认出口' }, { value: 'unavailable', label: '出口不可用' }, { value: 'multiple', label: '多个工作区出口' }]
 const plan = shallowRef('')
 const status = shallowRef('')
 const pool = shallowRef('')
 const automatic = shallowRef('')
 const recent = shallowRef('')
 const recentOptions = [{ value: '', label: '全部时间' }, { value: '1', label: '最近 24 小时' }, { value: '7', label: '最近 7 天' }, { value: '30', label: '最近 30 天' }, { value: 'never', label: '尚未操作' }]
-const filterCount = computed(() => [plan.value, pool.value, automatic.value, recent.value, status.value, webSessionFilter.value, egressFilter.value].filter(Boolean).length)
+const filterCount = computed(() => [role.value, plan.value, pool.value, automatic.value, recent.value, status.value, webSessionFilter.value, egressFilter.value].filter(Boolean).length)
 const page = shallowRef(1)
 const pageSize = shallowRef(20)
 const concurrency = shallowRef('1')
@@ -203,88 +248,63 @@ const poolOptions = [
 const autoOptions = [{ value: '', label: '全部自动重登' }, { value: 'on', label: '允许自动重登' }, { value: 'off', label: '关闭自动重登' }]
 const plans = computed(() => reloginPlanOptions(entries.value))
 const filtered = computed(() => entries.value.filter(row =>
-  `${reloginDisplayName(row)} ${row.email}`.toLowerCase().includes(search.value.trim().toLowerCase())
+  matchesRole(row)
+  && `${reloginDisplayName(row)} ${row.email}`.toLowerCase().includes(search.value.trim().toLowerCase())
   && (!plan.value || reloginPlanDisplay(row) === plan.value)
   && matchesMaintenanceStatus(row, status.value)
   && (!webSessionFilter.value || (webSessionFilter.value === 'unknown' ? !['valid', 'expired'].includes(row.maintenance?.sessionState ?? '') : row.maintenance?.sessionState === webSessionFilter.value))
   && (!recent.value || (recent.value === 'never' ? !recentOperationAt(row) : Date.parse(recentOperationAt(row) ?? '') >= now.value.getTime() - Number(recent.value) * 86400000))
-  && (!egressFilter.value || row.egress?.kind === egressFilter.value)
+  && matchesEgress(row, egressFilter.value)
   && matchesPool(row, pool.value)
   && (!automatic.value || row.automatic === (automatic.value === 'on')),
 ))
 const visible = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+watch(visible, rows => emit('visible', rows), { immediate: true })
 const allSelected = computed(() => visible.value.length > 0 && visible.value.every(row => selected.value.has(row.id)))
 const partialSelected = computed(() => !allSelected.value && visible.value.some(row => selected.value.has(row.id)))
 const columns = defineTableColumns<EnrollmentEntry>([
   { key: 'selection', kind: 'selection' },
   { key: 'identity', label: '账号', kind: 'identity', size: 'xl' },
-  { key: 'plan', label: 'PLAN', kind: 'custom', size: 'lg' },
+  { key: 'plan', label: 'PLAN', kind: 'custom', size: 'md' },
   { key: 'credential', label: '登录状态', kind: 'status', size: 'lg', align: 'left' },
-  { key: 'egress', label: '出口 IP', kind: 'custom', size: 'lg' },
+  { key: 'egress', label: '出口 IP', kind: 'custom', size: 'xl' },
+  { key: 'quality', label: '质量检测', kind: 'custom', size: 'md' },
   { key: 'status', label: '最近操作', kind: 'custom', size: 'lg' },
   { key: 'automatic', label: '自动恢复', kind: 'status', size: 'md' },
   { key: 'actions', label: '操作', kind: 'actions', size: 'lg' },
 ])
 const table = shallowRef<{ getScrollElement: () => HTMLElement | undefined, getTableElement: () => HTMLTableElement | undefined }>()
 const rowIds = computed(() => visible.value.map(row => row.id))
-const { onMouseDown, overlayStyle } = useAccountSwipeSelect({
+const { onMouseDown, overlayStyle, isDragging } = useAccountSwipeSelect({
   getScrollElement: () => table.value?.getScrollElement(),
   getTableElement: () => table.value?.getTableElement(),
   rowIds,
   selectedIds: selected,
   disabled: busy,
 })
-let timer: ReturnType<typeof setTimeout> | undefined
+// Keep the table under the pointer while a drag changes the selection.
+const showBatchActions = computed<boolean>(previous => isDragging.value ? !!previous : selected.value.size > 0)
 let disposed = false
-let readController: AbortController | undefined
-let generation = 0
-
-async function reload(silent = false) {
-  readController?.abort()
-  const controller = new AbortController()
-  readController = controller
-  const owner = ++generation
-  loading.value = true
-  try {
-    const result = await getRelogin({ silent: true, signal: controller.signal })
-    if (disposed || owner !== generation)
-      return
-    entries.value = result.items
-    paused.value = result.settings.paused
-    if (concurrency.value === String(savedConcurrency.value))
-      concurrency.value = String(result.settings.concurrency)
-    savedConcurrency.value = result.settings.concurrency
-    savedRetrySettings.value = {
-      maxRetries: result.settings.maxRetries ?? 2,
-      retryIntervalSeconds: result.settings.retryIntervalSeconds ?? 30,
-    }
-    const ids = new Set(result.items.map(row => row.id))
-    const retainedSelection = new Set([...selected.value].filter(id => ids.has(id)))
-    if (retainedSelection.size !== selected.value.size)
-      selected.value = retainedSelection
-    loadFailure.value = ''
-  }
-  catch (error) {
-    if (!controller.signal.aborted && !disposed && owner === generation) {
-      loadFailure.value = errorMessage(error)
-      if (!silent)
-        toast.error(loadFailure.value)
-    }
-  }
-  finally {
-    if (owner === generation)
-      loading.value = false
-  }
-}
-
-async function poll() {
-  if (disposed)
+watch(() => props.list, (result) => {
+  if (!result)
     return
-  if (!busy.value && !loading.value && !document.hidden)
-    await reload(true)
-  if (!disposed)
-    timer = setTimeout(poll, 5000)
-}
+  paused.value = result.settings.paused
+  if (concurrency.value === String(savedConcurrency.value))
+    concurrency.value = String(result.settings.concurrency)
+  savedConcurrency.value = result.settings.concurrency
+  savedRetrySettings.value = {
+    maxRetries: result.settings.maxRetries ?? 2,
+    retryIntervalSeconds: result.settings.retryIntervalSeconds ?? 30,
+  }
+}, { immediate: true })
+watch([entries, () => props.memberEmails], () => {
+  if (!selected.value.size)
+    return
+  const ids = new Set(entries.value.filter(matchesRole).map(row => row.id))
+  const retained = new Set([...selected.value].filter(id => ids.has(id)))
+  if (retained.size !== selected.value.size)
+    selected.value = retained
+})
 
 async function action(operation: () => Promise<unknown>) {
   if (busy.value)
@@ -298,7 +318,7 @@ async function action(operation: () => Promise<unknown>) {
   finally {
     busy.value = false
     if (!disposed)
-      await reload(true)
+      await reload()
   }
 }
 
@@ -346,6 +366,8 @@ function queue(ids: string[]) {
   queueOpen.value = true
 }
 function executeQueue() {
+  if (paused.value)
+    return
   return action(async () => {
     if (queueMode.value.startsWith('workspace:') && queueEntry.value) {
       await maintainRelogin({ id: queueEntry.value.id, revision: queueEntry.value.revision, action: 'switch_workspace', target: queueMode.value.slice('workspace:'.length) })
@@ -412,7 +434,20 @@ const importing = shallowRef(false)
 const importText = shallowRef('')
 const replaceExisting = shallowRef(false)
 const fileInput = shallowRef<HTMLInputElement>()
+const asMother = shallowRef(false)
+const importProxy = shallowRef('')
+const importError = shallowRef('')
 const preview = computed(() => importPreview(importText.value))
+const canImport = computed(() => !!preview.value.length && preview.value.length <= 500 && preview.value.every(row => row.valid)
+  && (!asMother.value || (!props.proxyLoading && (!importProxy.value || props.proxyOptions.some(p => p.value === importProxy.value && !p.disabled)))))
+function openImport() {
+  importing.value = true
+}
+watch(asMother, (enabled) => {
+  importProxy.value = ''
+  if (enabled)
+    emit('refreshProxies')
+})
 async function readFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -431,13 +466,36 @@ async function readFile(event: Event) {
   catch { toast.error('文件读取失败') }
 }
 function saveImport() {
+  if (!canImport.value)
+    return
   return action(async () => {
-    const result = await importRelogin(importText.value, replaceExisting.value)
-    importing.value = false
+    importError.value = ''
+    const register = asMother.value
+    const proxy = importProxy.value || undefined
+    const result = await importRelogin(importText.value, replaceExisting.value).catch((error) => {
+      importError.value = errorMessage(error)
+      throw error
+    })
     importText.value = ''
+    if (register) {
+      const failed: string[] = []
+      for (const [id, revision] of Object.entries(result.revisions ?? {})) {
+        try {
+          await registerTeamMother(id, revision, true, proxy)
+        }
+        catch (error) { failed.push(errorMessage(error)) }
+      }
+      if (failed.length || !Object.keys(result.revisions ?? {}).length) {
+        replaceExisting.value = false
+        asMother.value = false
+        importError.value = `资料已保存；${failed.length || result.imported} 个母号登记未完成，请用“登记已有母号”继续。${failed[0] ?? ''}`
+        return
+      }
+    }
+    importing.value = false
     page.value = 1
     toast.success(`已导入 ${result.imported} 个账号`)
-    if (result.revisions && Object.keys(result.revisions).length && !disposed)
+    if (!register && result.revisions && Object.keys(result.revisions).length && !disposed)
       importedPlans.value = result.revisions
   })
 }
@@ -459,6 +517,9 @@ function confirm(mode: 'push' | 'delete', ids: string[]) {
   pushForm.value = { ...emptyAccountCreateForm(), provider: 'openai', proxyMode: 'preserve' }
   confirmMode.value = mode
   pendingRows.value = entries.value.filter(row => ids.includes(row.id)).map(row => ({ ...row }))
+  const single = pendingRows.value.length === 1 ? pendingRows.value[0] : undefined
+  if (single?.poolAccountIds.length === 0 && single.credentialEgress?.source === 'credential')
+    pushForm.value.credentialProxyId = single.credentialEgress.proxyId ?? undefined
   pushAccounts.value = Object.fromEntries(pendingRows.value.map((row) => {
     const targets = row.pushTargets?.filter(target => target.available) ?? []
     return [row.id, targets.length === 1 ? targets[0]!.accountId : '']
@@ -561,7 +622,7 @@ function saveWorkspace() {
     }
   })
 }
-watch([search, plan, status, pool, automatic, recent, webSessionFilter, egressFilter, pageSize], () => {
+watch([role, search, plan, status, pool, automatic, recent, webSessionFilter, egressFilter, pageSize], () => {
   page.value = 1
 })
 watch(() => filtered.value.length, (length) => {
@@ -571,46 +632,22 @@ watch(importing, (open) => {
   if (!open) {
     importText.value = ''
     replaceExisting.value = false
+    asMother.value = false
+    importError.value = ''
   }
-})
-onMounted(async () => {
-  await reload()
-  if (!disposed)
-    timer = setTimeout(poll, 5000)
 })
 onBeforeUnmount(() => {
   disposed = true
-  generation++
-  readController?.abort()
-  clearTimeout(timer)
   importText.value = ''
 })
+defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts })
 </script>
 
 <template>
-  <div class="flex min-w-0 flex-col gap-3 md:h-full md:min-h-0 md:gap-4 md:overflow-hidden">
-    <BasePageHeader class="relogin-page-header" :title="t('navigation.relogin')" :description="mobile ? undefined : '账号资料 · 登录会话 · 安全维护'">
-      <template #actions>
-        <RouterLink to="/team-maintenance" class="text-cp-sm text-cp-primary">
-          团队维护
-        </RouterLink>
-        <BaseIconButton label="刷新重登列表" :loading="loading" :disabled="busy" @click="reload()">
-          <RefreshCw class="size-4" />
-        </BaseIconButton>
-
-        <BaseIconButton label="维护设置" :disabled="busy" @click="openRetrySettings">
-          <Settings2 class="size-4" />
-        </BaseIconButton>
-        <BaseButton v-if="enrollmentPreview" variant="primary" :disabled="busy" @click="addSampleDrafts">
-          添加示例资料
-        </BaseButton>
-        <BaseButton v-else variant="primary" :disabled="busy" @click="importing = true">
-          <template #icon>
-            <Upload class="size-4" />
-          </template>导入
-        </BaseButton>
-      </template>
-    </BasePageHeader>
+  <div class="flex min-w-0 flex-1 flex-col gap-3 md:min-h-[25rem]">
+    <div v-if="props.active && qualityError" role="status" class="text-cp-sm text-cp-warning">
+      质量状态刷新失败。
+    </div>
     <div class="relogin-summary" aria-label="账号维护概览">
       <button v-for="item in summary" :key="item.key" type="button" class="relogin-summary-item" :class="{ active: status === item.key }" @click="status = item.key">
         <span>{{ item.label }}</span><strong>{{ item.count }}</strong>
@@ -620,6 +657,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div class="flex items-center gap-2 md:flex-wrap md:gap-3">
+      <BaseSelect v-if="!mobile" v-model="role" class="w-40 shrink-0" :options="roleOptions" aria-label="账号类型" />
       <BaseInput v-model="search" :class="mobile ? 'min-w-0 flex-1' : 'w-full sm:max-w-80'" aria-label="搜索账号名称或邮箱" placeholder="搜索账号名称或邮箱" clearable>
         <template #prefix>
           <Search class="size-4" />
@@ -630,31 +668,35 @@ onBeforeUnmount(() => {
           <Funnel class="size-4" />
         </template>筛选{{ filterCount ? ` ${filterCount}` : '' }}
       </BaseButton>
-      <span v-if="!mobile" class="ml-auto text-cp-xs tabular-nums text-cp-text-tertiary">{{ filtered.length }} / {{ entries.length }} 个账号</span>
-      <BaseButton v-if="!mobile" :disabled="!search && !filterCount" @click="search = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
+      <div v-if="!mobile" class="ml-auto flex items-center gap-3 whitespace-nowrap text-cp-xs tabular-nums text-cp-text-tertiary">
+        <span :class="{ 'font-semibold text-cp-primary': selected.size }">已选 {{ selected.size }} 项</span>
+        <span>{{ filtered.length }} / {{ entries.length }} 个账号</span>
+      </div>
+      <BaseButton v-if="!mobile" :disabled="!search && !filterCount" @click="search = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
         清除筛选{{ filterCount ? `（${filterCount}）` : '' }}
       </BaseButton>
     </div>
-    <div class="flex shrink-0 flex-wrap items-center gap-2 border-y border-cp-border py-1 md:py-2">
+    <div v-if="mobile || showBatchActions" class="flex shrink-0 flex-wrap items-center gap-2 border-y border-cp-border py-1 md:py-2">
       <BaseCheckbox class="min-h-11 min-w-8 justify-center md:hidden" label="全选当前页" :model-value="allSelected" :indeterminate="partialSelected" :disabled="busy" @update:model-value="selectPage" />
-      <span class="text-cp-sm text-cp-text-secondary">已选 {{ selected.size }} 项</span>
+      <span v-if="mobile" class="text-cp-sm text-cp-text-secondary">已选 {{ selected.size }} 项</span>
       <span v-if="mobile" class="ml-auto text-cp-xs tabular-nums text-cp-text-tertiary">{{ filtered.length }} / {{ entries.length }} 个账号</span>
-      <BaseButton v-if="mobile && (search || filterCount)" class="min-h-11 px-2" variant="ghost" @click="search = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
+      <BaseButton v-if="mobile && (search || filterCount)" class="min-h-11 px-2" variant="ghost" @click="search = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
         清除筛选
       </BaseButton>
-      <div v-if="selected.size" class="flex flex-wrap items-center gap-2">
+      <div v-if="showBatchActions" class="flex flex-wrap items-center gap-2">
         <BaseIconButton :label="t('settings.pricing.deselect')" :disabled="busy || !selected.size" @click="selected = new Set()">
           <X class="size-4" />
         </BaseIconButton>
         <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="batchMaintenanceIds = [...selected]">
-          账号维护
+          批量维护
         </BaseButton>
+        <slot name="team-actions" />
         <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="arrangeSelected">
           <template #icon>
             <CalendarClock class="size-4" />
           </template>批量安排
         </BaseButton>
-        <BaseButton :disabled="busy || !selected.size || selected.size > 500" @click="queue([...selected])">
+        <BaseButton :disabled="busy || paused || !selected.size || selected.size > 500" @click="queue([...selected])">
           <template #icon>
             <RefreshCw class="size-4" />
           </template>批量重登
@@ -664,42 +706,49 @@ onBeforeUnmount(() => {
             <Upload class="size-4" />
           </template>批量推送
         </BaseButton>
-        <BaseIconButton label="批量开启自动重登" :disabled="busy || !selected.size || selected.size > 500" @click="changeAutomatic([...selected], true)">
-          <CheckCheck class="size-4 text-cp-success" />
-        </BaseIconButton>
-        <BaseButton :disabled="busy || !selected.size || selected.size > 200" @click="copySelected">
-          复制 2FA
-        </BaseButton>
-        <BaseButton :disabled="busy || !selected.size || selected.size > 200" @click="confirmExport('json')">
-          <template #icon>
-            <Download class="size-4" />
-          </template>导出JSON
-        </BaseButton>
-        <BaseButton :disabled="busy || !selected.size || selected.size > 200" @click="confirmExport('two_fa')">
-          <template #icon>
-            <Download class="size-4" />
-          </template>导出2FA
-        </BaseButton>
-        <BaseIconButton label="批量关闭自动重登" :disabled="busy || !selected.size || selected.size > 500" @click="changeAutomatic([...selected], false)">
-          <Pause class="size-4" />
-        </BaseIconButton>
-        <BaseIconButton label="批量删除资料" :disabled="busy || !selected.size || selected.size > 500" @click="confirm('delete', [...selected])">
-          <Trash2 class="size-4 text-cp-error" />
-        </BaseIconButton>
+        <BasePopover trigger="click" placement="bottom-start">
+          <template #trigger>
+            <BaseButton :disabled="busy">
+              更多操作 <ChevronDown class="size-4" />
+            </BaseButton>
+          </template>
+          <template #default="{ close }">
+            <div class="min-w-40 p-1">
+              <BaseMenuItem :disabled="busy || selected.size > 500" @click="close(); changeAutomatic([...selected], true)">
+                批量开启自动重登
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="busy || selected.size > 500" @click="close(); changeAutomatic([...selected], false)">
+                批量关闭自动重登
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="busy || selected.size > 200" @click="close(); copySelected()">
+                复制 2FA
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="busy || selected.size > 200" @click="close(); confirmExport('json')">
+                导出JSON
+              </BaseMenuItem>
+              <BaseMenuItem :disabled="busy || selected.size > 200" @click="close(); confirmExport('two_fa')">
+                导出2FA
+              </BaseMenuItem>
+              <BaseMenuItem tone="destructive" :disabled="busy || selected.size > 500" @click="close(); confirm('delete', [...selected])">
+                批量删除资料
+              </BaseMenuItem>
+            </div>
+          </template>
+        </BasePopover>
       </div>
     </div>
-    <div v-if="failure || loadFailure" class="max-h-24 shrink-0 overflow-auto whitespace-pre-wrap break-words text-cp-sm text-cp-error" role="alert">
-      {{ failure || loadFailure }}
+    <div v-if="failure" class="max-h-24 shrink-0 overflow-auto whitespace-pre-wrap break-words text-cp-sm text-cp-error" role="alert">
+      {{ failure }}
     </div>
-    <ReloginMaintenanceModal v-model="maintenanceOpen" :entry="maintenanceEntry" :initial-tab="maintenanceTab" @changed="reload(true)" @credentials="credentialsEntry = maintenanceEntry; credentialsOpen = true" />
+    <ReloginMaintenanceModal v-model="maintenanceOpen" :entry="maintenanceEntry" :initial-tab="maintenanceTab" @changed="reload()" @credentials="credentialsEntry = maintenanceEntry; credentialsOpen = true" />
     <ReloginHistoryModal v-model="historyOpen" :entry="historyEntry" @after-leave="!historyOpen && (historyEntry = null)" />
-    <EnrollmentPlanModal v-if="arranging" :key="arranging.id" :row="arranging" :paused="paused" @close="arranging = null" @changed="reload(true)" />
-    <EnrollmentPlanModal v-if="importedPlans" :revisions="importedPlans" :paused="paused" @close="importedPlans = null" @changed="reload(true)" />
-    <ReloginBatchMaintenanceModal v-if="batchMaintenanceIds" :ids="batchMaintenanceIds" :entries="entries" @close="batchMaintenanceIds = null" @changed="reload(true)" @maintain="(row, tab) => { batchMaintenanceIds = null; openMaintenance(row, tab) }" />
+    <EnrollmentPlanModal v-if="arranging" :key="arranging.id" :row="arranging" :paused="paused" @close="arranging = null" @changed="reload()" />
+    <EnrollmentPlanModal v-if="importedPlans" :revisions="importedPlans" :paused="paused" @close="importedPlans = null" @changed="reload()" />
+    <ReloginBatchMaintenanceModal v-if="batchMaintenanceIds" :ids="batchMaintenanceIds" :entries="entries" @close="batchMaintenanceIds = null" @changed="reload()" @maintain="(row, tab) => { batchMaintenanceIds = null; openMaintenance(row, tab) }" />
     <EnrollmentPlanModal v-if="batchPlanRows" :batch-rows="batchPlanRows" :paused="paused" @close="batchPlanRows = null" @changed="batchPlansChanged" />
-    <ReloginCredentialsModal v-model="credentialsOpen" :entry="credentialsEntry" @changed="reload(true)" @after-leave="!credentialsOpen && (credentialsEntry = null)" />
+    <ReloginCredentialsModal v-model="credentialsOpen" :entry="credentialsEntry" @changed="reload()" @after-leave="!credentialsOpen && (credentialsEntry = null)" />
     <section v-if="!mobile" class="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-cp-card border border-cp-border-secondary bg-cp-bg-container">
-      <BaseTable ref="table" class="relogin-table min-h-0 flex-1" :columns="columns" :rows="visible" :selected-row-keys="[...selected]" :loading="loading && !entries.length" column-layout="proportional" :empty-text="t('appearance.preview.components.noMatchingAccountYet')" @mousedown="onMouseDown">
+      <BaseTable ref="table" class="relogin-table min-h-0 flex-1" :columns="columns" :rows="visible" :selected-row-keys="[...selected]" :loading="loading && !entries.length" column-layout="proportional" show-header-when-empty :empty-text="emptyText" @mousedown="onMouseDown">
         <template #header-selection>
           <BaseCheckbox label="全选当前页" :model-value="allSelected" :indeterminate="partialSelected" :disabled="busy" @update:model-value="selectPage" />
         </template>
@@ -711,13 +760,16 @@ onBeforeUnmount(() => {
             <span data-swipe-select-handle class="cursor-ns-resize p-1 text-cp-text-tertiary" title="拖动选择"><GripVertical class="size-4" /></span>
             <div class="min-w-0" data-swipe-select-handle>
               <button type="button" class="block max-w-full truncate text-left font-semibold text-cp-link hover:underline disabled:text-cp-text disabled:no-underline" title="查看 2FA / JSON" @mousedown.stop @click.stop="credentialsEntry = row; credentialsOpen = true">
-                {{ reloginDisplayName(row) }}
+                <AccountName :row="row" />
               </button>
               <div v-if="reloginDisplayName(row) !== row.email" class="truncate text-cp-xs text-cp-text-secondary" :title="row.email">
                 {{ row.email }}
               </div>
             </div>
           </div>
+        </template>
+        <template #quality="{ row }">
+          <AccountQuality :row="row" :quality="quality" :loading="qualityLoading" :failed="qualityError" />
         </template>
         <template #header-plan>
           <ReloginColumnFilter label="PLAN" :active="!!plan">
@@ -746,7 +798,7 @@ onBeforeUnmount(() => {
         </template>
         <template #plan="{ row }">
           <AccountPlanBadge :plan-type="row.planType" :plan-type-display="reloginPlanDisplay(row)" size="sm" />
-          <div class="mt-1 whitespace-normal break-words text-cp-xs text-cp-text-secondary [overflow-wrap:anywhere]" :title="workspaceId(row) ?? '自动选择工作区'">
+          <div class="mt-1 line-clamp-2 whitespace-normal break-words text-cp-xs text-cp-text-secondary [overflow-wrap:anywhere]" :title="[workspaceLabel(row), workspaceId(row)].filter(Boolean).join(' · ')">
             {{ workspaceLabel(row) }}
           </div>
         </template>
@@ -843,7 +895,7 @@ onBeforeUnmount(() => {
         正在读取账号
       </p>
       <p v-else-if="!visible.length" class="text-cp-text-secondary">
-        {{ t('appearance.preview.components.noMatchingAccountYet') }}
+        {{ emptyText }}
       </p>
       <ReloginMobileCard
         v-for="row in visible" :key="row.id" :row="row" :selected="selected.has(row.id)" :busy="busy" :paused="paused" :can-push="canPush(row)" :now="now.getTime()"
@@ -851,13 +903,20 @@ onBeforeUnmount(() => {
         @arrange="arranging = row"
         @credentials="credentialsEntry = row; credentialsOpen = true" @history="historyEntry = row; historyOpen = true"
         @cancel="cancelTask(row)" @queue="queue([row.id])" @maintain="openMaintenance(row, $event)" @push="confirm('push', [row.id])" @workspace="edit(row)" @delete="confirm('delete', [row.id])"
-      />
+      >
+        <template #quality>
+          <AccountQuality :row="row" :quality="quality" :loading="qualityLoading" :failed="qualityError" />
+        </template>
+      </ReloginMobileCard>
     </section>
     <BaseTablePagination :pagination="{ currentPage: page, pageSize, total: filtered.length }" :loading="busy" @page-change="page = $event" @page-size-change="pageSize = $event" />
     <div v-if="overlayStyle" :style="overlayStyle" class="pointer-events-none fixed z-50 border border-cp-primary bg-cp-primary/10" />
 
     <BaseModal v-model="mobileFiltersOpen" title="筛选账号" size="sm">
       <div class="grid gap-4">
+        <BaseFormItem label="账号类型">
+          <BaseSelect v-model="role" :options="roleOptions" aria-label="账号类型" />
+        </BaseFormItem>
         <BaseFormItem label="PLAN">
           <BaseSelect v-model="plan" :options="plans" aria-label="PLAN 筛选" />
         </BaseFormItem>
@@ -881,7 +940,7 @@ onBeforeUnmount(() => {
         </BaseFormItem>
       </div>
       <template #footer>
-        <BaseButton class="min-h-11" :disabled="!filterCount" @click="status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
+        <BaseButton class="min-h-11" :disabled="!filterCount" @click="role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
           重置筛选
         </BaseButton>
         <BaseButton class="min-h-11" variant="primary" @click="mobileFiltersOpen = false">
@@ -920,7 +979,7 @@ onBeforeUnmount(() => {
         </BaseButton>
       </template>
     </BaseModal>
-    <BaseModal v-model="importing" title="导入重登资料" size="lg" :dismissible="!busy">
+    <BaseModal v-model="importing" title="导入账号资料" size="lg" :dismissible="!busy">
       <div class="grid gap-3">
         <div class="flex items-center justify-between gap-2">
           <span class="text-cp-sm text-cp-text-secondary">邮箱----密码----2FA 密钥</span>
@@ -932,7 +991,12 @@ onBeforeUnmount(() => {
           <input ref="fileInput" type="file" accept=".txt,.tsv" aria-label="账号资料文件" class="hidden" @change="readFile">
         </div>
         <BaseTextarea v-model="importText" aria-label="账号资料" autocomplete="off" autocapitalize="off" wrap="off" class="[&_textarea]:overflow-x-auto [&_textarea]:whitespace-pre" :spellcheck="false" :rows="7" :disabled="busy" />
-        <BaseCheckbox v-model="replaceExisting" label="确认更新重复邮箱的密码和 2FA 资料" show-label :disabled="busy" />
+        <BaseCheckbox v-model="asMother" label="登记为母号" show-label :disabled="busy" />
+        <MaintenanceProxySelect v-if="asMother" v-model="importProxy" :options="proxyOptions" aria-label="母号维护代理" :disabled="busy || proxyLoading" />
+        <p v-if="importError" role="alert" class="break-words text-cp-sm text-cp-error">
+          {{ importError }}
+        </p>
+        <BaseCheckbox v-model="replaceExisting" label="确认替换已有资料" show-label :disabled="busy" />
         <div v-if="preview.length" class="max-h-40 overflow-auto text-cp-sm">
           <div class="mb-2 text-cp-text-secondary">
             {{ preview.length }} 行 / {{ preview.filter(row => row.valid).length }} 行格式完整
@@ -943,8 +1007,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <template #footer>
-        <BaseButton variant="primary" :loading="busy" :disabled="!preview.length || preview.length > 500 || preview.some(row => !row.valid)" @click="saveImport">
-          确认导入
+        <BaseButton variant="primary" :loading="busy" :disabled="busy || !canImport" @click="saveImport">
+          保存资料
         </BaseButton>
       </template>
     </BaseModal>
@@ -977,8 +1041,8 @@ onBeforeUnmount(() => {
         <BaseButton variant="secondary" :disabled="busy" @click="queueOpen = false">
           取消
         </BaseButton>
-        <BaseButton variant="primary" :loading="busy" @click="executeQueue">
-          加入队列
+        <BaseButton variant="primary" :loading="busy" :disabled="paused" @click="executeQueue">
+          {{ paused ? '队列已暂停' : '加入队列' }}
         </BaseButton>
       </template>
     </BaseModal>
@@ -1050,6 +1114,7 @@ onBeforeUnmount(() => {
             ref="pushFields"
             v-model="pushForm"
             hide-provider
+            preserve-egress
             :groups="pushGroups"
             :groups-loading="pushGroupsLoading"
             :disabled="busy"
@@ -1171,24 +1236,6 @@ onBeforeUnmount(() => {
   color: var(--cp-text-tertiary);
 }
 @media (max-width: 767px) {
-  .relogin-page-header {
-    gap: 8px;
-    padding-bottom: 0;
-  }
-  .relogin-page-header :deep(> div:first-child) {
-    flex-basis: auto;
-  }
-  .relogin-page-header :deep(h1) {
-    font-size: 20px;
-  }
-  .relogin-page-header :deep(> div:last-child) {
-    gap: 4px;
-    margin-top: 0;
-  }
-  .relogin-page-header :deep(button) {
-    min-height: 44px;
-    min-width: 44px;
-  }
   .relogin-summary {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1213,6 +1260,7 @@ onBeforeUnmount(() => {
 }
 
 .relogin-table :deep([data-column-key='plan']),
+.relogin-table :deep([data-column-key='egress']),
 .relogin-table :deep([data-column-key='credential']) {
   padding-left: 8px;
   padding-right: 8px;

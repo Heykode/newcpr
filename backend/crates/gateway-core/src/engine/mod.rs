@@ -383,6 +383,7 @@ pub struct RequestAttemptContext {
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     request_id: ModelRequestId,
     client_api_key_ref: ClientApiKeyId,
+    request_started_at: SystemTime,
     timing_started_at: Instant,
     trace: crate::diagnostics::TraceContext,
 }
@@ -516,6 +517,7 @@ impl RequestAttemptContext {
             request_location: None,
             openai_request_settings: Default::default(),
             request_profile: None,
+            request_started_at: SystemTime::now(),
             timing_started_at: Instant::now(),
             trace: crate::diagnostics::TraceContext::default(),
         }
@@ -524,6 +526,13 @@ impl RequestAttemptContext {
     #[must_use]
     pub fn with_trace(mut self, trace: crate::diagnostics::TraceContext) -> Self {
         self.trace = trace;
+        self
+    }
+
+    /// 入口时间用于对外响应身份，不能从当前尝试的单调计时反推
+    #[must_use]
+    pub fn with_request_started_at(mut self, started_at: SystemTime) -> Self {
+        self.request_started_at = started_at;
         self
     }
 
@@ -788,6 +797,11 @@ impl AttemptContext {
     #[must_use]
     pub const fn request_id(&self) -> &ModelRequestId {
         self.request.request_id()
+    }
+
+    #[must_use]
+    pub const fn request_started_at(&self) -> SystemTime {
+        self.request.request_started_at
     }
 
     /// 返回隔离 Provider 会话与缓存身份的下游租户引用。

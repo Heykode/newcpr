@@ -121,20 +121,13 @@ impl DefaultReloginService {
         }
         if let Some(enrollment) = enrollment {
             for (entry, _) in &mut changes {
+                let mut enrollment = enrollment.clone();
+                self.inherit_import_settings(entry, &mut enrollment).await?;
                 workspace::prepare_queue(entry, &pool, ReloginWorkspaceMode::Original)?;
                 entry.automatic_job = false;
                 entry.manual_push_context = None;
-                entry.maintenance.import_egress =
-                    Some(crate::model::relogin_maintenance::ReloginImportEgress {
-                        credential_proxy_id: enrollment
-                            .config
-                            .credential_proxy_id
-                            .clone()
-                            .flatten(),
-                        proxy_id: enrollment.config.outbound_proxy_id.clone(),
-                        mode: enrollment.config.egress_mode,
-                    });
-                entry.enrollment = Some(enrollment.clone());
+                entry.maintenance.import_egress = Some((&enrollment.config).into());
+                entry.enrollment = Some(enrollment);
                 entry.status = ReloginStatus::Queued;
                 entry.message = "等待登录验证并入池".to_owned();
             }

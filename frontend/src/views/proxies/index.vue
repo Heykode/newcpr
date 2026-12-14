@@ -49,7 +49,7 @@ const columns = defineTableColumns<OutboundProxyRecord>([
   { key: 'exitIp', label: '出口 IP', kind: 'custom', size: 'xl' },
   { key: 'location', label: '地区 / 时区', kind: 'custom' },
   { key: 'latency', label: '耗时', kind: 'custom', size: 'sm' },
-  { key: 'accounts', label: '关联账号', kind: 'custom', size: 'sm' },
+  { key: 'accounts', label: '关联账号', kind: 'custom', size: 'lg' },
   { key: 'testedAt', label: '测试时间', kind: 'datetime' },
   { key: 'actions', label: '操作', kind: 'actions' },
 ])
@@ -75,7 +75,8 @@ function cancelProbe() {
   formProbe?.abort()
   formProbe = undefined
 }
-watch([showForm, () => editing.value?.id, () => form.proxyUrl], cancelProbe, { flush: 'sync' })
+// A new test result replaces the record without changing the edited proxy.
+watch([() => showForm.value, () => editing.value?.id, () => form.proxyUrl], cancelProbe, { flush: 'sync' })
 onScopeDispose(cancelProbe)
 const testingForm = computed(() => formTestAction.loading.value || (editing.value !== null && testingIds.value.has(editing.value.id)))
 const showAccounts = shallowRef(false)
@@ -433,7 +434,10 @@ onMounted(() => void query.execute())
             <template #accounts="{ row }">
               <BaseButton variant="link" size="sm" class="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent p-0 text-cp-sm text-cp-text-secondary outline-none transition-colors hover:text-cp-primary-text focus-visible:ring-2 focus-visible:ring-cp-control-outline focus-visible:ring-offset-2 focus-visible:ring-offset-cp-bg-container" :aria-label="`查看 ${row.name} 的 ${row.accountCount} 个关联账号`" @click="inspected = row; showAccounts = true">
                 <Users class="size-3.5" aria-hidden="true" />
-                <span class="font-mono tabular-nums">{{ row.accountCount }}</span>
+                <span class="grid gap-0.5 text-left text-cp-xs tabular-nums">
+                  <span>业务 {{ row.businessAccountCount ?? row.accountCount }} · 维护 {{ row.maintenanceAccountCount ?? 0 }}</span>
+                  <span v-if="row.pendingProfileCount" class="text-cp-text-tertiary">未入池 {{ row.pendingProfileCount }}</span>
+                </span>
               </BaseButton>
             </template>
             <template #testedAt="{ row }">
@@ -497,12 +501,15 @@ onMounted(() => void query.execute())
     <BaseConfirmModal v-model="showDelete" :title="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">
       <p class="m-0">
         确定删除“{{ pendingDelete?.name }}”吗？
-        将自动解除 {{ pendingDelete?.accountCount ?? 0 }} 个账号的代理绑定，原来使用此代理的请求将改为直连。
+        将解除 {{ pendingDelete?.businessAccountCount ?? pendingDelete?.accountCount ?? 0 }} 个业务绑定，原经此代理的业务请求改用部署默认出口。
+        独立维护绑定（{{ pendingDelete?.maintenanceAccountCount ?? 0 }} 个）会保留，相关维护将中断，需重新设置出口。
+        <span v-if="pendingDelete?.pendingProfileCount">另有 {{ pendingDelete.pendingProfileCount }} 份未入池资料引用此代理，需重新设置。</span>
       </p>
     </BaseConfirmModal>
     <BaseConfirmModal v-model="showDisable" :title="t('proxies.actions.disableProxy')" :loading="disabling" @confirm="confirmDisable">
       <p class="m-0">
-        禁用“{{ pendingDisable?.name }}”后保留配置和 {{ pendingDisable?.accountCount ?? 0 }} 个账号的绑定，原来使用此代理的后续请求将改为直连。重新启用后恢复使用。
+        禁用“{{ pendingDisable?.name }}”后保留所有绑定。业务绑定（{{ pendingDisable?.businessAccountCount ?? pendingDisable?.accountCount ?? 0 }} 个）改用部署默认出口，独立维护绑定（{{ pendingDisable?.maintenanceAccountCount ?? 0 }} 个）将暂停维护。重新启用后恢复使用。
+        <span v-if="pendingDisable?.pendingProfileCount">另有 {{ pendingDisable.pendingProfileCount }} 份未入池资料引用此代理。</span>
       </p>
     </BaseConfirmModal>
     <ProxyAccountsModal v-model="showAccounts" :proxy="inspected" @changed="query.execute({ silent: true })" />

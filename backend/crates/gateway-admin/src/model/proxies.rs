@@ -28,6 +28,8 @@ pub struct ProxyListQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyAccountRef {
+    pub business_bound: bool,
+    pub maintenance_bound: bool,
     pub platform_icon: Option<String>,
     pub id: String,
     pub name: String,
@@ -114,6 +116,9 @@ pub struct ProxyRecord {
     pub proxy: OutboundProxy,
     pub revision: Revision,
     pub account_count: u64,
+    pub business_account_count: u64,
+    pub maintenance_account_count: u64,
+    pub pending_profile_count: Option<u64>,
     pub last_test_at: Option<DateTime<Utc>>,
     pub last_test: Option<ProxyTestResult>,
     pub created_at: DateTime<Utc>,

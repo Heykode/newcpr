@@ -51,6 +51,7 @@ pub(super) async fn snapshot(
             'enabled',a.enabled,'concurrency_limit',a.concurrency_limit,'weight',a.weight,
             'turn_state_injection_enabled',a.turn_state_injection_enabled,
             'request_proxy_source',a.request_proxy_source,
+            'credential_proxy_id',a.credential_proxy_id,
             'model_access_json',a.model_access_json,
             'outbound_proxy_id',a.outbound_proxy_id,'outbound_proxy_url',a.outbound_proxy_url)
             || case when $2 then jsonb_build_object('platform_icon',a.platform_icon) else '{}'::jsonb end,
@@ -70,6 +71,20 @@ pub(super) async fn snapshot(
 // Omitted fields (including pre-icon snapshots) are outside this owner's restore scope.
 fn owns_icon(snapshot: &Value) -> bool {
     snapshot["account"].get("platform_icon").is_some()
+}
+
+async fn matches_snapshot(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account: &str,
+    owned: &Value,
+) -> AdminStoreResult<bool> {
+    let mut current = snapshot(tx, account, owns_icon(owned)).await?;
+    if owned["account"].get("credential_proxy_id").is_none()
+        && let Some(fields) = current["account"].as_object_mut()
+    {
+        fields.remove("credential_proxy_id");
+    }
+    Ok(current == *owned)
 }
 
 pub(super) async fn record(
@@ -118,8 +133,7 @@ pub(super) async fn apply(
     if owner.scope != claim.action_scope
         || owner.identity != claim.account_identity
         || owner.model != claim.rule.config.model
-        || owner.after
-            != snapshot(tx, &claim.rule.config.account_id, owns_icon(&owner.after)).await?
+        || !matches_snapshot(tx, &claim.rule.config.account_id, &owner.after).await?
     {
         release(tx, &claim.rule.id).await?;
         return Ok(Some("template_recovery_released"));
@@ -127,9 +141,32 @@ pub(super) async fn apply(
     if status != "correct" || !claim.rule.config.auto_restore {
         return Ok(Some("already_applied"));
     }
-    if !safe || !references_exist(tx, &owner.before).await? {
+    let business = owner.before["egress"] != owner.after["egress"]
+        || [
+            "outbound_proxy_id",
+            "outbound_proxy_url",
+            "request_proxy_source",
+        ]
+        .iter()
+        .any(|key| owner.before["account"][*key] != owner.after["account"][*key]);
+    let maintenance = owner.before["account"].get("credential_proxy_id").is_some()
+        && owner.before["account"]["credential_proxy_id"]
+            != owner.after["account"]["credential_proxy_id"];
+    if !safe || !references_exist(tx, &owner.before, maintenance).await? {
         return Ok(Some("template_restore_blocked"));
     }
+    let ids = match super::super::provider_accounts::principal_route_ids(
+        tx,
+        std::slice::from_ref(&claim.rule.config.account_id),
+        business,
+        maintenance,
+    )
+    .await
+    {
+        Ok(ids) => ids,
+        Err(crate::StoreError::Conflict { .. }) => return Ok(Some("template_restore_blocked")),
+        Err(error) => return Err(unavailable(error)),
+    };
     // Restore and egress reconciliation are atomic. Invalidated egress settings
     // must preserve the probe result without a partially restored account.
     sqlx::query("savepoint quality_template_restore")
@@ -140,14 +177,12 @@ pub(super) async fn apply(
         tx,
         &claim.rule.config.account_id,
         &owner.before,
-        &owner.after,
+        &ids,
+        business,
+        maintenance,
     )
     .await?;
-    let result = super::super::synchronize_account_egress_in_transaction(
-        tx,
-        std::slice::from_ref(&claim.rule.config.account_id),
-    )
-    .await;
+    let result = super::super::synchronize_account_egress_in_transaction(tx, &ids).await;
     if let Err(error) = result {
         sqlx::query("rollback to savepoint quality_template_restore")
             .execute(&mut **tx)
@@ -192,15 +227,20 @@ pub(super) async fn apply(
 async fn references_exist(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     before: &Value,
+    maintenance: bool,
 ) -> AdminStoreResult<bool> {
     sqlx::query_scalar(
         "select not exists(select 1 from jsonb_array_elements($1->'groups') g
            where not exists(select 1 from account_groups where id=g->>'id'))
          and ($1->'account'->>'outbound_proxy_id' is null or exists(
            select 1 from outbound_proxies where id=$1->'account'->>'outbound_proxy_id'
-           and last_test_success and proxy_url=$1->'account'->>'outbound_proxy_url'))",
+           and last_test_success and proxy_url=$1->'account'->>'outbound_proxy_url'))
+         and (not $2 or $1->'account'->>'credential_proxy_id' is null or exists(
+           select 1 from outbound_proxies where id=$1->'account'->>'credential_proxy_id'
+           and enabled and last_test_success))",
     )
     .bind(before)
+    .bind(maintenance)
     .fetch_one(&mut **tx)
     .await
     .map_err(unavailable)
@@ -210,14 +250,15 @@ async fn restore(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account: &str,
     before: &Value,
-    _after: &Value,
+    ids: &[String],
+    business: bool,
+    maintenance: bool,
 ) -> AdminStoreResult<()> {
     sqlx::query(
         "update provider_accounts a set enabled=b.enabled,concurrency_limit=b.concurrency_limit,
          weight=b.weight,turn_state_injection_enabled=b.turn_state_injection_enabled,
-         request_proxy_source=b.request_proxy_source,model_access_json=b.model_access_json,
+         model_access_json=b.model_access_json,
          platform_icon=case when ($2->'account') ? 'platform_icon' then b.platform_icon else a.platform_icon end,
-         outbound_proxy_id=b.outbound_proxy_id,outbound_proxy_url=b.outbound_proxy_url,
          updated_at=greatest(now(),a.updated_at)
          from jsonb_populate_record(null::provider_accounts,$2->'account') b where a.id=$1",
     )
@@ -234,16 +275,32 @@ async fn restore(
     sqlx::query("insert into account_group_accounts(provider_account_id,account_group_id,created_at)
         select $1,g->>'id',(g->>'created_at')::timestamptz from jsonb_array_elements($2->'groups') g")
         .bind(account).bind(before).execute(&mut **tx).await.map_err(unavailable)?;
-    sqlx::query("delete from provider_egress_account_overrides where provider_account_id=$1")
-        .bind(account)
+    if business || maintenance {
+        sqlx::query(
+            "update provider_accounts a set
+             request_proxy_source=case when $3 then b.request_proxy_source else a.request_proxy_source end,
+             outbound_proxy_id=case when $3 then b.outbound_proxy_id else a.outbound_proxy_id end,
+             outbound_proxy_url=case when $3 then b.outbound_proxy_url else a.outbound_proxy_url end,
+             credential_proxy_id=case when $4 then b.credential_proxy_id else a.credential_proxy_id end,
+             updated_at=greatest(now(),a.updated_at)
+             from jsonb_populate_record(null::provider_accounts,$2->'account') b where a.id=any($1)",
+        )
+        .bind(ids).bind(before).bind(business).bind(maintenance)
+        .execute(&mut **tx).await.map_err(unavailable)?;
+    }
+    if !business {
+        return Ok(());
+    }
+    sqlx::query("delete from provider_egress_account_overrides where provider_account_id=any($1)")
+        .bind(ids)
         .execute(&mut **tx)
         .await
         .map_err(unavailable)?;
     sqlx::query(
         "insert into provider_egress_account_overrides(provider_account_id,mode)
-        select $1,$2->>'egress' where $2->>'egress' is not null",
+        select unnest($1::text[]),$2->>'egress' where $2->>'egress' is not null",
     )
-    .bind(account)
+    .bind(ids)
     .bind(before)
     .execute(&mut **tx)
     .await
@@ -280,7 +337,7 @@ pub(crate) async fn capture_edit_owners(
         let value: Value = row.try_get("owner").map_err(unavailable)?;
         let owner: Ownership = serde_json::from_value(value).map_err(unavailable)?;
         if owner.scope == action_scope(tx, &account).await?
-            && owner.after == snapshot(tx, &account, owns_icon(&owner.after)).await?
+            && matches_snapshot(tx, &account, &owner.after).await?
         {
             owners.push((
                 row.try_get("id").map_err(unavailable)?,
@@ -299,7 +356,7 @@ pub(crate) async fn preserve_edit_owners(
     owners: Vec<(String, String, Value)>,
 ) -> AdminStoreResult<()> {
     for (rule, account, before) in owners {
-        if before == snapshot(tx, &account, owns_icon(&before)).await? {
+        if matches_snapshot(tx, &account, &before).await? {
             let scope = action_scope(tx, &account).await?;
             sqlx::query(
                 "update quality_rules set recovery=jsonb_set(recovery,
@@ -335,13 +392,16 @@ pub(super) async fn baseline_for_reapply(
     if owner.scope != claim.action_scope
         || owner.identity != claim.account_identity
         || owner.model != claim.rule.config.model
-        || owner.after
-            != snapshot(tx, &claim.rule.config.account_id, owns_icon(&owner.after)).await?
+        || !matches_snapshot(tx, &claim.rule.config.account_id, &owner.after).await?
     {
         return Ok(current);
     }
     if owns_icon(&current) && !owns_icon(&owner.before) {
         owner.before["account"]["platform_icon"] = current["account"]["platform_icon"].clone();
+    }
+    if owner.before["account"].get("credential_proxy_id").is_none() {
+        owner.before["account"]["credential_proxy_id"] =
+            current["account"]["credential_proxy_id"].clone();
     }
     Ok(owner.before)
 }

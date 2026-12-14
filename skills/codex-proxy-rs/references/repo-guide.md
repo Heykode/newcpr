@@ -14,6 +14,8 @@
 | 快照与路由计划 | `backend/crates/gateway-core/src/routing/snapshot.rs` |
 | OpenAI Provider | `backend/crates/providers/openai/src/` |
 | xAI Provider | `backend/crates/providers/xai/src/` |
+| Antigravity Provider | `backend/crates/providers/antigravity/src/` |
+| Chat 转换和交付 | `backend/crates/gateway-protocol/src/chat_completions/`、`backend/crates/gateway-api/src/openai/chat/` |
 | PostgreSQL/Redis adapter | `backend/crates/gateway-store/src/` |
 | Worker 贡献与监督 | 各 Bundle 的 `worker_contributions`、`gateway-host/src/workers/` |
 | Vue 管理端 | `frontend/src/views/`、`frontend/src/components/base/` |
@@ -33,15 +35,17 @@
 | `gateway-host` | 配置、日志、serve/drain、worker、update | 数据面路由与 Provider 逻辑 |
 | `provider-openai` | OpenAI credential/quota/catalog/transport | Client Key admission、跨 Provider fallback |
 | `provider-xai` | xAI credential/quota/catalog/transport 与协议转换 | Client Key admission、跨 Provider fallback |
+| `provider-antigravity` | Google OAuth、GenAI 传输、目录、额度与 Chat 转换 | Client Key admission、跨 Provider fallback |
 | `apps/gateway` | 具体实现装配 | 业务状态机 |
 
-仓库根目录没有 Cargo manifest。后端 workspace 是 `backend/Cargo.toml`，Rust 版本为 1.97，edition 2024。
+仓库根目录没有 Cargo manifest。后端 workspace 是 `backend/Cargo.toml`，工具链以 `backend/rust-toolchain.toml` 为准。
 
 ## 数据面入口
 
-公开路由由 `gateway-api/src/openai/router.rs` 固定：
+`gateway-api/src/openai/router.rs` 中的常用路由包括：
 
 - Responses：`POST /v1/responses`、WebSocket `GET /v1/responses`；
+- Chat：`POST /v1/chat/completions`，由选中的平台负责转换；
 - Images：`POST /v1/images/generations`、`POST /v1/images/edits`；
 - Codex 独立搜索：`POST /v1/alpha/search`；
 - 模型：`GET /v1/models`、`GET /v1/models/{model_id}`。
@@ -66,12 +70,12 @@ gateway-api adapter
 重点边界：
 
 - `UpstreamSendState` 区分 `not_sent/sent/ambiguous`；
-- downstream commit 后不能重试；
+- 真实业务输出交付后不能透明重试；单独的可替换前导与 HTTP 状态提交不是业务输出；
 - Provider execute 一次只返回一个账号的一条冷流；
 - account retry 与跨 Provider 候选推进由 Core 管理；
 - response ID 和原始 wire 不因观测模型而重写。
 
-OpenAI 保持 Responses/SSE/WS/Images/Search 业务字节透明；xAI 在自己的 Provider 内完成 Grok/Responses 转换。
+Codex/xAI 提供原生 Responses，Antigravity 提供原生 GenAI。Chat 按原始协议选路后直转相应目标。
 Images 和 Search 固定调用 OpenAI Provider 自有端点，候选不带 `upstream_model`。
 
 ## 路由与 continuation
@@ -105,7 +109,7 @@ OpenAI continuation 按 native/replay-owner/replay-any 推进，xAI 使用客户
 - credential refresh、quota refresh、正常请求的 rate-limit 观测是独立链路。
 - 账号五态由 credential/quota + Redis cooldown 统一投影，不保存重复 `status`。
 - `/accounts/recover` 是管理员清除本地错误、quota 和 cooldown 的强制动作，不证明上游已经恢复。
-- 展开区用量按代表性额度窗口 `[reset_at - window_seconds, reset_at)` 聚合，不回退到全历史累计。
+- 展开区用量优先按账号级周/月额度窗口聚合，缺少窗口时按平台约定展示滚动日或近七日本地用量，不回退到全历史累计。
 
 ### 主动重置卡
 
@@ -133,7 +137,7 @@ continuation 等正确性依赖的协调写入不经该 best-effort 队列。
 
 ## Worker 与生命周期
 
-组合根按 Store → Core → OpenAI → xAI → Admin 收集 worker contributions，Host 统一校验、监督、健康
+组合根按 Store → Core → OpenAI → xAI → Antigravity → Admin 收集 worker contributions，Host 统一校验、监督、健康
 暴露和关闭：
 
 - Store：stale request recovery、retention、PostgreSQL/Redis flush daemons；
@@ -159,14 +163,7 @@ continuation 等正确性依赖的协调写入不经该 best-effort 队列。
 
 ## 验证与发布
 
-```bash
-cargo +1.97.0 fmt --all --manifest-path backend/Cargo.toml -- --check
-RUST_MIN_STACK=16777216 cargo +1.97.0 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
-RUST_MIN_STACK=16777216 cargo +1.97.0 test --manifest-path backend/Cargo.toml --test main --locked
-pnpm --dir frontend format:check
-pnpm --dir frontend build
-docker compose -f deploy/compose.yaml config --quiet
-```
+验证命令统一见[架构文档](../../../docs/architecture.md#12-修改与验收)。按影响选择 Rust、前端单测、浏览器及发布合同，确认筛选命中实际用例。
 
 PostgreSQL/Redis 集成测试需要 `CPR_TEST_DATABASE_URL`、`CPR_TEST_REDIS_URL`。发布使用
 `release/publish <version>`；不要把本地 commit、GitHub Release 和在线实例 revision 混为同一状态。

@@ -128,7 +128,6 @@ export function useAccountsQuery() {
     const now = Date.now()
     lastVisibleCheck = now
     if (query.items.value.some(account => account.scheduleDuty
-      || account.quota.modelRateLimits?.some(limit => limit.recoveryProbeRequired && Date.parse(limit.until) <= now)
       || account.quota.windows?.some((window) => {
         if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
           return false

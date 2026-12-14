@@ -898,7 +898,7 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   from the frozen Responses profile first (null application version for CLI).
   Then map only sessionId and threadId as correlations, before explicit rules.
   Each pass enforces the 1 MiB limit on its own input and output, so a shorter
-  version can leave room for expanded IDs. Skip both projections for SIWC.
+  version can leave room for expanded IDs.
   Leave turnId, workspace paths and other content intact by default. Historical
   current_date is preserved rather than rewritten to the gateway wall clock.
 - Native Search/images/compact use lossless known-field JSON span edits. Search

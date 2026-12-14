@@ -424,7 +424,7 @@ pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select
        and has_refresh_token
        and (
          (
-           provider_kind = 'openai' and authentication_kind in ('oauth', 'siwc')
+           provider_kind = 'openai' and authentication_kind = 'oauth'
            and credential_state = 'expired' and last_error_reason = 'access_token_expired'
            and (next_refresh_at is null or next_refresh_at <= $4)
          )

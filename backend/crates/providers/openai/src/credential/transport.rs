@@ -1,4 +1,4 @@
-//! Responses 连接偏好，OAuth 与 SIWC 默认优先 WebSocket
+//! Responses 连接偏好，OAuth 默认优先 WebSocket
 
 use serde::{Deserialize, Serialize};
 

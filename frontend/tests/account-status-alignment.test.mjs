@@ -263,20 +263,6 @@ test('protection, per-model cooldown and refresh retry remain visible together',
     assert.ok(detail.includes(text), detail)
 })
 
-test('a due model quota probe never implies recovery or hides account protection', async () => {
-  popoverOpen.value = true
-  const quota = { modelRateLimits: [{ model: 'fixture-model', recoveryProbeRequired: true, until: new Date(now - 1000).toISOString(), untilDisplay: 'past-date' }] }
-  const html = await renderBadge({ status: 'rate_limited', quota })
-  assert.match(html, /等待探测结果/)
-  assert.match(html, /额度已达上限/)
-  assert.match(html, /其他模型仍可调度/)
-  assert.match(html, /同一模型测试连接/)
-  assert.doesNotMatch(html, /冷却已结束|past-date/)
-  const protectedHtml = await renderBadge({ status: 'rate_limited', quota, rateLimitedUntil: future })
-  assert.doesNotMatch(protectedHtml, /其他模型仍可调度/)
-  assert.match(protectedHtml, /等待探测结果/)
-})
-
 test('model-only cooldown lists each model and never claims whole-account recovery', async () => {
   popoverOpen.value = true
   const quota = { modelRateLimits: [{ model: 'gpt-6-astra', until: new Date(now + 7000).toISOString(), untilDisplay: 'fixture recovery' }] }

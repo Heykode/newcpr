@@ -567,6 +567,179 @@ async fn team_private_context_and_credentials_are_absent_from_public_views() {
 }
 
 #[tokio::test]
+async fn team_enrollment_preserves_child_routes_unless_explicitly_reset() {
+    use gateway_admin::model::relogin_maintenance::ReloginImportEgress;
+    for (clear_business, follow_business) in
+        [(false, false), (true, true), (false, true), (true, false)]
+    {
+        let mut proxies = super::enrollment_plan::proxies(true);
+        let records = Arc::get_mut(&mut proxies)
+            .unwrap()
+            .records
+            .as_mut()
+            .unwrap();
+        let mut business = records[0].clone();
+        business.id = "business-proxy".into();
+        business.proxy =
+            gateway_core::account::OutboundProxy::parse("http://business.example:8080").unwrap();
+        records.push(business);
+        let h = Harness::with_proxies(vec![], Some(proxies)).await;
+        let mother = h.import("mother@example.invalid").await;
+        let child = h.import("child@example.invalid").await;
+        let service = h.services.relogin();
+        let ctx = context("team-test");
+        service
+            .team_register(&mother, h.row(&mother).await.revision, true, &ctx)
+            .await
+            .unwrap();
+        let proxy = Some("maintenance-proxy".to_owned());
+        {
+            let mut rows = h.store.rows.lock().unwrap();
+            let material = rows.get_mut(&child).unwrap();
+            material.maintenance.import_egress = Some(ReloginImportEgress {
+                request_proxy_source: Some(gateway_core::account::RequestProxySource::Mihomo),
+                proxy_id: Some("business-proxy".into()),
+                credential_proxy_id: proxy.clone(),
+                mode: None,
+            });
+        }
+        let mut verified = credential();
+        verified.email = "child@example.invalid".into();
+        *h.provider.relogin_result.lock().unwrap() = Some(verified);
+        *h.provider.team_script.lock().unwrap() = [
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(true)),
+            Ok(snapshot()),
+        ]
+        .into();
+        let mut cmd = command(&h, &mother, &child, TeamAction::Invite).await;
+        let mut settings = template_config().settings().unwrap();
+        settings.clear_outbound_proxy = clear_business;
+        settings.credential_proxy_id = follow_business.then_some(None);
+        settings.egress_mode = None;
+        cmd.enrollment = Some(ReloginEnrollment::new(settings, None, ctx.clone()).unwrap());
+        service.team_start(cmd, &ctx).await.unwrap();
+        h.cycle().await;
+        let expected = if follow_business {
+            (!clear_business).then_some("http://business.example:8080/")
+        } else {
+            Some("http://maintenance.example:8080/")
+        };
+        let calls = h.provider.team_calls.lock().unwrap().clone();
+        assert_eq!(
+            calls
+                .iter()
+                .find(|c| c.1 == "child@example.invalid")
+                .unwrap()
+                .3
+                .as_deref(),
+            expected
+        );
+        assert_eq!(
+            h.provider.relogin_proxies.lock().unwrap()[0]
+                .as_ref()
+                .map(|p| p.endpoint()),
+            expected.map(str::to_owned)
+        );
+        let imported = h.accounts.import_settings();
+        let settings = imported[0].as_ref().unwrap();
+        let expected_id = if follow_business { None } else { proxy };
+        assert_eq!(settings.credential_proxy_id, Some(expected_id.clone()));
+        assert_eq!(
+            settings.request_proxy_source,
+            (!clear_business).then_some(gateway_core::account::RequestProxySource::Mihomo)
+        );
+        let row = h.row(&child).await;
+        let saved = row.maintenance.import_egress.unwrap();
+        let expected_business = (!clear_business).then_some("business-proxy");
+        assert_eq!(saved.proxy_id.as_deref(), expected_business);
+        assert_eq!(saved.credential_proxy_id, expected_id);
+        let created = h
+            .accounts
+            .credential_details(
+                &gateway_core::routing::ProviderKind::new("openai").unwrap(),
+                &gateway_core::account::ProviderAccountId::new(row.target.unwrap().account_id)
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            created.credential.outbound_proxy_id.as_deref(),
+            expected_business
+        );
+    }
+}
+
+#[tokio::test]
+async fn team_new_workspace_inherits_only_an_unambiguous_account_route() {
+    for (multiple, preferred) in [(false, false), (true, false), (true, true)] {
+        let mut original = account(false);
+        original.email = Some("child@example.invalid".into());
+        original.upstream_account_id = Some("workspace-personal".into());
+        original.credential_proxy_id = Some("maintenance-proxy".into());
+        original.outbound_proxy_id = Some("maintenance-proxy".into());
+        original.outbound_proxy = Some(
+            gateway_core::account::OutboundProxy::parse("http://maintenance.example:8080").unwrap(),
+        );
+        let mut pool = vec![original.clone()];
+        if multiple {
+            let mut other = original;
+            other.id = "acct-other".into();
+            other.upstream_account_id = Some("workspace-other".into());
+            other.outbound_proxy_id = None;
+            other.outbound_proxy = None;
+            pool.push(other);
+        }
+        let h = Harness::with_proxies(pool, Some(super::enrollment_plan::proxies(true))).await;
+        let mother = h.import("mother@example.invalid").await;
+        let child = h.import("child@example.invalid").await;
+        if preferred {
+            let mut rows = h.store.rows.lock().unwrap();
+            rows.get_mut(&child).unwrap().preferred_workspace_id =
+                Some("workspace-personal".into());
+        }
+        let ctx = context("team-test");
+        let service = h.services.relogin();
+        service
+            .team_register(&mother, h.row(&mother).await.revision, true, &ctx)
+            .await
+            .unwrap();
+        let mut verified = credential();
+        verified.email = "child@example.invalid".into();
+        *h.provider.relogin_result.lock().unwrap() = Some(verified);
+        *h.provider.team_script.lock().unwrap() = [Ok(outcome(true)), Ok(snapshot())].into();
+        let mut cmd = command(&h, &mother, &child, TeamAction::RequestJoin).await;
+        let mut settings = template_config().settings().unwrap();
+        settings.clear_outbound_proxy = false;
+        cmd.enrollment = Some(ReloginEnrollment::new(settings, None, ctx.clone()).unwrap());
+        service.team_start(cmd, &ctx).await.unwrap();
+        h.cycle().await;
+        let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        if multiple {
+            assert!(batch.items[0].message.contains("工作区出口不同"));
+            assert!(h.provider.team_calls.lock().unwrap().is_empty());
+            assert!(h.provider.relogin_proxies.lock().unwrap().is_empty());
+            assert!(h.accounts.import_settings().is_empty());
+        } else {
+            assert_eq!(batch.status, TeamTaskStatus::Succeeded);
+            let saved = h.row(&child).await.maintenance.import_egress.unwrap();
+            assert_eq!(saved.proxy_id.as_deref(), Some("maintenance-proxy"));
+            assert_eq!(saved.credential_proxy_id, saved.proxy_id);
+            assert_eq!(
+                h.accounts.import_settings()[0]
+                    .as_ref()
+                    .unwrap()
+                    .credential_proxy_id,
+                Some(saved.proxy_id)
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn team_join_creates_only_target_workspace_and_preserves_existing_account() {
     let (h, mother, child) = setup().await;
     let mut previous = account(false);
@@ -1342,7 +1515,7 @@ async fn team_auto_merge_requires_explicit_scope_and_verified_transfer() {
 }
 
 #[tokio::test]
-async fn mother_proxy_only_applies_to_manual_mother_operations_and_is_not_inherited() {
+async fn mother_uses_shared_maintenance_route_and_child_does_not_inherit_it() {
     for enabled in [true, false] {
         let h = Harness::with_proxies(vec![], Some(super::enrollment_plan::proxies(enabled))).await;
         let mother = h.import("mother@example.invalid").await;
@@ -1395,6 +1568,11 @@ async fn mother_proxy_only_applies_to_manual_mother_operations_and_is_not_inheri
         let team = service.team_detail(&mother).await.unwrap();
         assert!(!team.mother);
         assert!(team.proxy_id.is_none());
+        let route = h.row(&mother).await.maintenance.import_egress.unwrap();
+        assert_eq!(
+            route.credential_proxy_id.as_deref(),
+            Some("maintenance-proxy")
+        );
         assert!(team.batch.is_some());
     }
 }

@@ -1,7 +1,9 @@
 //! Chat 在选择 OAuth 账号后直接转成 Responses，保留原始模型名交付客户端。
 use super::*;
 use gateway_core::engine::provider::NativeResponseTranslator;
-use gateway_protocol::chat_completions::{CHAT_PROTOCOL, ChatIdentity, responses};
+use gateway_protocol::chat_completions::{
+    CHAT_PROTOCOL, ChatIdentity, is_assistant_role_chunk, responses,
+};
 use std::collections::HashMap;
 
 pub(super) fn request_error() -> ProviderError {
@@ -40,18 +42,14 @@ pub(super) fn prepare(
                 .into(),
         )
         .map_err(|_| request_error())?;
-    let identity = ChatIdentity {
-        id: format!("chatcmpl-{}", context.request_id().as_str()),
-        created: SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        model: original
+    let identity = ChatIdentity::from_request(
+        context.request_id().as_str(),
+        context.request_started_at(),
+        original
             .get("model")
             .and_then(Value::as_str)
-            .unwrap_or(model.as_str())
-            .to_owned(),
-    };
+            .unwrap_or(model.as_str()),
+    );
     let streaming = original.get("stream").and_then(Value::as_bool) == Some(true);
     let include_usage = !streaming
         || original
@@ -98,6 +96,11 @@ impl NativeResponseTranslator for Translator {
     fn target_protocol(&self) -> &str {
         CHAT_PROTOCOL
     }
+
+    fn preserves_replayable_prelude(&self, translated: &ProtocolWireEvent) -> bool {
+        self.streaming && is_assistant_role_chunk(translated.data())
+    }
+
     fn translate(
         &mut self,
         event: &ProtocolWireEvent,

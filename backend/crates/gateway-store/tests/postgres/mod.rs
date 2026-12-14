@@ -340,6 +340,7 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "request_capture_config",
             "request_capture_records",
             "request_capture_tasks",
+            "retired_openai_siwc_accounts",
             "runtime_settings",
         ]
     );

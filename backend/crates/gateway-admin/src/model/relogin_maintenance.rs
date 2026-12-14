@@ -292,10 +292,23 @@ pub struct MaterialUpdate {
     pub confirm_maintenance_resolution: bool,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReloginImportEgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_proxy_source: Option<gateway_core::account::RequestProxySource>,
     #[serde(default)]
     pub credential_proxy_id: Option<String>,
     pub proxy_id: Option<String>,
     pub mode: Option<Option<gateway_core::provider_ports::egress::EgressMode>>,
+}
+
+impl From<&super::relogin_templates::ReloginTemplateConfig> for ReloginImportEgress {
+    fn from(config: &super::relogin_templates::ReloginTemplateConfig) -> Self {
+        Self {
+            request_proxy_source: config.request_proxy_source,
+            proxy_id: config.outbound_proxy_id.clone(),
+            credential_proxy_id: config.credential_proxy_id.clone().flatten(),
+            mode: config.egress_mode,
+        }
+    }
 }

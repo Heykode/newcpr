@@ -258,8 +258,6 @@ impl AccountImportRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartAccountAuthorizationRequest {
-    pub agent_name: Option<String>,
-    pub authentication_kind: Option<String>,
     pub credential_proxy_id: Option<String>,
     pub outbound_proxy_id: Option<String>,
     pub provider: String,
@@ -275,23 +273,6 @@ impl StartAccountAuthorizationRequest {
         }
         if self.name.len() > MAX_NAME_BYTES || self.name.chars().any(char::is_control) {
             return Err(WireValidationError::new("name"));
-        }
-        if let Some(agent_name) = &self.agent_name {
-            require_text(agent_name, MAX_NAME_BYTES, "agentName")?;
-            if self.account_id.is_some() {
-                return Err(WireValidationError::new("agentName"));
-            }
-        }
-        if let Some(kind) = &self.authentication_kind {
-            require_text(kind, 64, "authenticationKind")?;
-            if self.provider != "openai" || !matches!(kind.as_str(), "oauth" | "siwc") {
-                return Err(WireValidationError::new("authenticationKind"));
-            }
-        }
-        if (self.authentication_kind.as_deref() == Some("siwc") && self.account_id.is_none())
-            != self.agent_name.is_some()
-        {
-            return Err(WireValidationError::new("agentName"));
         }
         if let Some(account_id) = self.account_id.as_deref() {
             require_account_id(account_id, "accountId")?;
@@ -313,8 +294,6 @@ impl StartAccountAuthorizationRequest {
         Ok((
             provider,
             StartAuthorization {
-                agent_name: self.agent_name.map(|s| s.trim().to_owned()),
-                authentication_kind: self.authentication_kind,
                 credential_proxy_id: self.credential_proxy_id,
                 context,
                 name: self.name.trim().to_owned(),

@@ -1,0 +1,25 @@
+name: 功能建议
+description: 新增功能或改进使用体验
+body:
+  - type: markdown
+    attributes:
+      value: 示例和截图请移除真实账号、密钥、令牌、Cookie、代理地址及私人内容。不要上传原始请求或完整配置。
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景与当前不便
+      description: 你想完成什么，现在卡在哪一步？
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: 期望行为
+      description: 举例说明你希望怎样操作，无需设计技术方案
+    validations:
+      required: true
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: 补充信息
+      description: 可提供试过的替代方案、脱敏截图或公开链接

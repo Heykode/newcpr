@@ -379,7 +379,7 @@ impl DefaultReloginService {
             .items)
     }
 
-    async fn save(&self, entry: &mut ReloginEntry) -> Result<(), AdminError> {
+    fn advance_entry(entry: &mut ReloginEntry) -> Result<u64, AdminError> {
         let expected = entry.revision;
         entry.revision = expected
             .checked_add(1)
@@ -387,6 +387,11 @@ impl DefaultReloginService {
             .ok_or_else(|| AdminError::internal("重登资料版本超出范围"))?;
         entry.updated_at = Utc::now();
         entry.update_attempt();
+        Ok(expected)
+    }
+
+    async fn save(&self, entry: &mut ReloginEntry) -> Result<(), AdminError> {
+        let expected = Self::advance_entry(entry)?;
         self.store()?
             .save(entry, Some(expected))
             .await
@@ -776,6 +781,7 @@ impl DefaultReloginService {
                 _ => inherited_proxy,
             };
             if custom_name.is_some()
+                || egress::import_request_source(entry).is_some()
                 || egress::import_egress_mode(entry).is_some()
                 || egress::maintenance_proxy_id(entry, None).is_some()
             {
@@ -806,6 +812,13 @@ impl DefaultReloginService {
                 && let Some(settings) = settings.as_mut()
             {
                 settings.egress_mode = egress::import_egress_mode(entry);
+            }
+            if let Some(settings) = settings.as_mut()
+                && legacy_template.is_none_or(|config| config.preserve_outbound_proxy)
+            {
+                settings.request_proxy_source = settings
+                    .request_proxy_source
+                    .or(egress::import_request_source(entry));
             }
             if let Some(settings) = settings.as_mut()
                 && settings.credential_proxy_id.is_none()
@@ -840,6 +853,9 @@ impl DefaultReloginService {
                 };
                 if preserves_proxy && settings.egress_mode.is_none() {
                     settings.egress_mode = egress::import_egress_mode(entry);
+                }
+                if preserves_proxy && settings.request_proxy_source.is_none() {
+                    settings.request_proxy_source = egress::import_request_source(entry);
                 }
                 if settings.credential_proxy_id.is_none() {
                     settings.credential_proxy_id =
@@ -1306,15 +1322,26 @@ impl ReloginService for DefaultReloginService {
                     .first()
                     .and_then(|account| account.plan_type.clone())
             });
-            let egress = if statistics.is_none() && !matches.is_empty() {
+            let route = egress::route_account(&entry, &matches);
+            let shared = route.as_ref().ok().copied().flatten();
+            let business = statistics.or_else(|| {
+                shared.filter(|first| {
+                    matches.iter().all(|row| {
+                        first.outbound_proxy_id == row.outbound_proxy_id
+                            && first.outbound_proxy == row.outbound_proxy
+                            && first.request_proxy_source == row.request_proxy_source
+                    })
+                })
+            });
+            let egress = if business.is_none() && !matches.is_empty() {
                 crate::model::relogin_maintenance::ReloginEgressView {
                     kind: "multiple".into(),
-                    label: "选择工作区后跟随对应账号出口".into(),
+                    label: "多个工作区，请核对账号出口".into(),
                     source: "account".into(),
                     ..Default::default()
                 }
             } else {
-                self.egress_view(&entry, statistics, &mut proxies)
+                self.business_egress_view(&entry, business, &mut proxies)
                     .await
                     .unwrap_or_else(
                         |error| crate::model::relogin_maintenance::ReloginEgressView {
@@ -1324,19 +1351,29 @@ impl ReloginService for DefaultReloginService {
                         },
                     )
             };
-            let credential_egress = if statistics.is_none() && !matches.is_empty() {
-                egress.clone()
-            } else {
-                self.maintenance_egress_view(&entry, statistics, &mut proxies)
-                    .await
-                    .unwrap_or_else(
-                        |error| crate::model::relogin_maintenance::ReloginEgressView {
-                            kind: "unavailable".into(),
-                            label: error.message().to_owned(),
-                            ..Default::default()
-                        },
-                    )
-            };
+            let credential_egress = match route {
+                Ok(account) => {
+                    self.maintenance_egress_view(&entry, account, &mut proxies)
+                        .await
+                }
+                Err(error) => Err(error),
+            }
+            .unwrap_or_else(|error| {
+                let proxy_id =
+                    egress::maintenance_proxy_id(&entry, statistics.or(shared)).map(str::to_owned);
+                crate::model::relogin_maintenance::ReloginEgressView {
+                    kind: "unavailable".into(),
+                    label: error.message().to_owned(),
+                    source: if proxy_id.is_some() {
+                        "credential"
+                    } else {
+                        "account"
+                    }
+                    .into(),
+                    proxy_id,
+                    ..Default::default()
+                }
+            });
             let enrollment_plan =
                 enrollment_plan::view(&entry, &egress.label, &credential_egress.label, &pool);
             items.push(ReloginView {

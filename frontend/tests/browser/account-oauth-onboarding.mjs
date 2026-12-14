@@ -132,9 +132,9 @@ async function onboarding(browser, base, output, engine) {
   })
   const dialog = page.getByRole('dialog', { name: /^(账号设置|导入账号)$/ })
   await page.goto(`${base}/accounts`)
-  for (const [provider, label, mode] of [['antigravity', 'Antigravity', 'oauth'], ['openai', 'Codex', 'oauth'], ['openai', 'Codex', 'siwc']]) {
+  for (const [provider, label, mode] of [['antigravity', 'Antigravity', 'oauth'], ['openai', 'Codex', 'oauth']]) {
     process.stdout.write(`${engine}: ${provider} ${mode}\n`)
-    await page.emulateMedia({ reducedMotion: mode === 'siwc' ? 'no-preference' : 'reduce' })
+    await page.emulateMedia({ reducedMotion: provider === 'openai' ? 'no-preference' : 'reduce' })
     await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
     await dialog.getByRole('radio', { name: label, exact: true }).click()
     await dialog.getByRole('textbox', { name: '每账号月成本', exact: true }).fill('25.50')
@@ -146,35 +146,13 @@ async function onboarding(browser, base, output, engine) {
     const generate = dialog.getByRole('button', { name: '生成授权链接', exact: true })
     const complete = dialog.getByRole('button', { name: '完成导入', exact: true })
     const callback = dialog.getByRole('textbox', { name: provider === 'antigravity' ? '完整回调地址' : '回调地址', exact: true })
-    if (mode === 'siwc') {
-      const siwc = dialog.getByRole('radio', { name: 'SIWC', exact: true })
-      const name = dialog.getByPlaceholder('输入在 ChatGPT 中显示的智能体名称')
-      await siwc.click()
-      assert.ok(await generate.isDisabled())
-      await name.fill('测试'.repeat(90))
-      assert.ok(await generate.isDisabled())
-      await name.fill('Synthetic Agent')
-      await generate.click()
-      await dialog.locator('pre').waitFor()
-      await callback.fill('synthetic-old')
-      await name.fill('  Updated Agent  ')
-      await dialog.locator('pre').waitFor({ state: 'hidden' })
-      assert.equal(await callback.inputValue(), '')
-      assert.ok(await complete.isDisabled())
-      await generate.click()
-      await dialog.locator('pre').waitFor()
-      await dialog.getByRole('radio', { name: 'OAuth', exact: true }).click()
-      await dialog.locator('pre').waitFor({ state: 'hidden' })
-      assert.ok(await complete.isDisabled())
-      await siwc.click()
-      await name.fill('  Updated Agent  ')
-    }
+    assert.equal(await dialog.getByRole('radio', { name: 'SIWC', exact: true }).count(), 0)
     await generate.click()
     await dialog.locator('pre').waitFor()
-    assert.equal(oauthStarts.at(-1).authenticationKind, mode === 'siwc' ? 'siwc' : undefined)
-    assert.equal(oauthStarts.at(-1).agentName, mode === 'siwc' ? 'Updated Agent' : undefined)
-    const target = provider === 'antigravity' ? 'localhost:8085' : mode === 'siwc' ? '127.0.0.1:1455' : 'localhost:1455'
-    await callback.fill(`http://${target}/auth/callback?state=synthetic&code=synthetic${mode === 'siwc' ? '&client_id=synthetic' : ''}`)
+    assert.equal(oauthStarts.at(-1).authenticationKind, undefined)
+    assert.equal(oauthStarts.at(-1).agentName, undefined)
+    const target = provider === 'antigravity' ? 'localhost:8085' : 'localhost:1455'
+    await callback.fill(`http://${target}/auth/callback?state=synthetic&code=synthetic`)
     if (provider === 'antigravity') {
       await dialog.getByRole('button', { name: '上一步', exact: true }).click()
       await dialog.getByRole('textbox', { name: '每账号月成本', exact: true }).fill('30')
@@ -217,7 +195,7 @@ async function onboarding(browser, base, output, engine) {
     assert.deepEqual(transitions[`${phase}-true`], ['none', 'none'])
   }
   assert.deepEqual(errors, [])
-  process.stdout.write(`Passed ${engine}: Google, Codex OAuth and SIWC, templates, cost, modal transitions and three viewport widths.\n`)
+  process.stdout.write(`Passed ${engine}: Google, Codex OAuth, templates, cost, modal transitions and three viewport widths.\n`)
 }
 
 main().catch((error) => {

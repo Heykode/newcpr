@@ -2336,6 +2336,124 @@ async fn capacity_select(
 }
 
 #[tokio::test(start_paused = true)]
+async fn cancelled_or_timed_out_session_claim_returns_the_only_lease() {
+    use std::sync::atomic::Ordering;
+
+    for cancel in [true, false] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_first", "test-first");
+        let account = ProviderAccountId::new("acct_first").unwrap();
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        leases.capacity.enabled.store(true, Ordering::SeqCst);
+        leases.capacity.set_load(account.as_str(), 0);
+        let affinity = Arc::new(MemorySessionAffinity::with_claim_barrier(2));
+        let selector = selector_with_affinity(&store, leases.clone(), affinity.clone())
+            .with_account_concurrency(capacity_handle(&["acct_first"], 1));
+        let key = ProviderSessionAffinityKey::try_new("pending-claim").unwrap();
+        let context = round_robin_attempt();
+        let mut pending = Box::pin(capacity_select(&selector, &context, Some(&key)));
+        assert!(futures::poll!(&mut pending).is_pending());
+        let in_flight = || leases.capacity.signals.lock().unwrap()[&account].in_flight;
+        assert_eq!(in_flight(), 1);
+        if cancel {
+            context.cancellation().cancel();
+            assert!(matches!(
+                pending.await,
+                Err(CredentialSelectionError::Cancelled)
+            ));
+        } else {
+            assert!(matches!(
+                pending.await,
+                Err(CredentialSelectionError::SessionBound(_))
+            ));
+        }
+        assert_eq!(affinity.binding_count(), 0);
+        assert_eq!(in_flight(), 0);
+        let selected = capacity_select(&selector, &round_robin_attempt(), None)
+            .await
+            .expect("reuse the only slot");
+        assert_eq!(selected.account_id(), &account);
+        assert_eq!(in_flight(), 1);
+    }
+}
+
+async fn mismatched_oauth_store() -> Arc<MemoryAccountStore> {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_first", "test-first");
+    let original = store.account("acct_first").unwrap();
+    let loaded = store.load_current_credential(original.id()).await.unwrap();
+    store
+        .repository()
+        .decode_runtime_credential(&loaded)
+        .unwrap();
+    let with_kind = |kind: &str| {
+        ProviderAccount::new(
+            original.id().clone(),
+            original.provider().clone(),
+            original.name().to_owned(),
+            original.upstream_user_id().map(str::to_owned),
+            kind.to_owned(),
+            original.revision(),
+            original.access_token_expires_at(),
+        )
+        .with_profile(
+            original.email().map(str::to_owned),
+            original.upstream_account_id().map(str::to_owned),
+            original.plan_type().map(str::to_owned),
+        )
+        .with_account_facts(
+            true,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        )
+        .with_refresh_schedule(original.has_refresh_token(), original.next_refresh_at())
+    };
+    assert_eq!(with_kind("oauth"), original);
+    let account = with_kind("unknown");
+    store.delete_account(original.id()).await.unwrap();
+    store
+        .create_account(gateway_core::account::NewProviderAccount {
+            model_access: Some(account.model_access().clone()),
+            account,
+            credential: loaded.credential,
+        })
+        .await
+        .unwrap();
+    store
+}
+
+#[tokio::test]
+async fn runtime_rejects_mismatched_oauth_account_kind() {
+    let store = mismatched_oauth_store().await;
+    let account = store.account("acct_first").unwrap();
+    assert!(matches!(
+        store.repository().load_runtime_credential(&account).await,
+        Err(provider_openai::credential::CredentialRepositoryError::InvalidCredentialData(_))
+    ));
+}
+
+#[tokio::test]
+async fn selector_excludes_mismatched_oauth_account_before_leasing() {
+    let store = mismatched_oauth_store().await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let selector = selector(&store, leases.clone());
+    let result = capacity_select(&selector, &round_robin_attempt(), None).await;
+    assert!(matches!(
+        result,
+        Err(CredentialSelectionError::NoEligibleCredential)
+    ));
+    assert!(leases.requests.lock().unwrap().is_empty());
+    assert_eq!(
+        store
+            .credential_loads
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn binding_storage_deadlines_cover_direct_and_wait_admission() {
     for wait in [false, true] {
         for operation in ["load_binding", "claim", "renew"] {
@@ -5425,55 +5543,4 @@ async fn quota_selection_uses_the_current_planned_credit_deadline() {
             "waiting={waiting}"
         );
     }
-}
-
-#[tokio::test]
-async fn siwc_and_oauth_share_rotation_and_honor_account_cooldowns() {
-    let store = Arc::new(MemoryAccountStore::default());
-    let first = store.seed_siwc("acct_first").await;
-    store.seed_siwc("acct_second").await;
-    create_account(&store, "acct_other", "at-other");
-    store.seed_siwc("acct_outside_scope").await;
-    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
-    let request_url = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
-    let mut selected = Vec::new();
-    // 冷却后再跑两轮，确认不会在下一次轮到该账号时重新选中
-    for _ in 0..8 {
-        let lease = selector
-            .select(&SelectCodexCredential {
-                guardian: false,
-                upstream_model: "gpt-5.4",
-                request_url: &request_url,
-                attempt: &round_robin_attempt(),
-                session_affinity_key: None,
-            })
-            .await
-            .unwrap();
-        selected.push(lease.account_id().as_str().to_owned());
-        if selected.len() == 4 {
-            assert_eq!(lease.account_id(), first.id());
-            selector
-                .record_failure(
-                    lease.account(),
-                    lease.authentication(),
-                    CodexAccountFailure::RateLimited {
-                        retry_after: Some(Duration::from_secs(60)),
-                    },
-                    None,
-                )
-                .await
-                .unwrap();
-        }
-    }
-    assert_eq!(
-        &selected[..4],
-        ["acct_first", "acct_other", "acct_second", "acct_first"]
-    );
-    assert_eq!(
-        selected[4..]
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["acct_other", "acct_second"])
-    );
 }

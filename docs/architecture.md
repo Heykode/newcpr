@@ -64,7 +64,7 @@ flowchart LR
 | `gateway-api` | HTTP/WS/SSE 解码与交付、Admin wire、静态管理端；不直接访问 Store 或具体 Provider |
 | `gateway-store` | PostgreSQL、Redis、S3/R2、`pg_dump` 适配器；不拥有业务策略 |
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督和系统更新 |
-| `providers/openai` | Codex OAuth、Sign in with ChatGPT（SIWC）、账号选择、目录、额度、Responses/Images/Search transport |
+| `providers/openai` | Codex OAuth、账号选择、目录、额度、Responses/Images/Search transport、Chat 转换 |
 | `providers/xai` | xAI OAuth session、账号选择、目录、额度和 Grok/Responses 转换 |
 | `providers/antigravity` | Google OAuth、账号目录/额度/亲和、Cloud Code transport、GenAI及兼容协议转换 |
 | `frontend` | Vue 管理端，仅通过 Admin API 读写状态 |
@@ -248,21 +248,10 @@ Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 ca
 
 内置平台共用版本化账号文件外壳，认证材料由各 Provider 严格解析。迁移 0120 只转换已知旧版
 JSON 字段，不变更账号 ID、凭据 revision、轮换时间或绑定关系。凭据版本不是授权流程版本。
-迁移 0121 只在购入成本账本中为 OpenAI SIWC 主体保留空工作区键。账号创建、导入或身份变更
-在同一事务更新绑定，普通 OAuth 仍须有工作区。已有 SIWC 不改凭据、旧请求成本快照或累计消费；
-无法可靠归属的历史标记为不完整。旧版授权文件显式声明 SIWC 时不得回退到 OAuth 令牌解析。
-SIWC 注册使用独立的 PKCE、回调、签名及主体校验；授权交换沿用凭据维护出口，后台刷新沿用账号出口。
-业务使用固定的 Responses HTTP 或 WS 路径，只有原连接可增量续接。目录合并区分原生与适配条目，相同模型优先保留原生元数据；
-仍须经过请求冻结的分组与模型权限。SIWC 不参与 Codex 专用的账号额度、重置或托管状态操作。
-独立 Compact 保留模型筛选但仅走 Codex JSON，不能复用 SIWC；Images、Search、Live 和 Guardian 同样隔离。
-需要 WebSocket 时，选号和等待重查凭据传输类型，候选缓存按端点资格区分；传输类型只能在同一
-请求和凭据版本内复用，不能代替租前的实际凭据重读。SIWC 在映射和隐私规则执行后再次收敛
-出站头和正文，不遍历改写用户输入及工具结果，不把返回的 Cookie 或 turn state 带到其他会话。
-SIWC 首次收敛前提取最后一条 `configuration_update` 的推理档位，原生续接状态保留 JSON 类型；
-仅在有续接 ID 且没有新更新时继承。SIWC 移除更新项，映射到顶层；隐私处理后不从旧状态重新注入。
-SIWC 共享额度错误按账号、凭据版本及目标模型存入 Redis。普通限流与待探测状态可共存。恢复任务在发送前
-按代次原子领取单项，领取和探测共用 45 秒，任务中断后 60 秒可重领；写回只认本次领取的代次。
-错误保护开关不控制模型恢复任务；账号停用、保护或模型不可用时延后，不替换模型。
+迁移 0121 在购入成本账本中为历史 OpenAI SIWC 主体保留空工作区键；0122 已归档并移出
+这类账号，保留分组、下游 Key 绑定和历史成本。归档按敏感数据保护，不是运行时账号来源。
+普通 OAuth 仍须有工作区。旧版授权文件显式声明 SIWC 时不得回退到 OAuth 令牌解析。
+独立 Compact 保留模型筛选但仅走 Codex JSON。目录与请求仍须经过分组和模型权限校验。
 Daybreak 在路由快照声明能力，再由当前账号的目标模型目录确认。客户端目录仅投影已发布且该密钥可见的来源。
 排班只计部署时区当日的账号周额度增量。原始读数和每日进度随额度快照原子更新，排序和额度暂停仍用真实读数。
 
@@ -290,6 +279,8 @@ OpenAI 在原额度文档及其版本校验内保存排班周读数。每次按�
 `gateway-protocol` 拥有原生协议解析与 Chat 到 Responses、Messages、GenAI 的直接转换，不经另一平台协议中转。
 Core 冻结原始入口协议和能力约束，Provider 在选定账号后完成获准的转换；不能按转换后的正文或客户端头推断入口资格。
 转换器只保留本次响应身份、工具名称映射及流式状态，不保存账号、调度、连接或历史副本。
+Chat 身份使用请求入口的 ID、创建时间和原始模型。仅当原事件为可重放的非终态前导、转换结果
+恰好一帧且转换器明确确认仍是前导时，Core 才保留标记。Chat 出口在同一请求内去除重试产生的重复角色帧。
 正常 EOF 刷新最后内容并交付终态，尾部用量先于完成；错误或取消不能合成成功终态。
 Chat API 复用统一 generation 的提交、取消和终结生命周期，finish 与 usage 必须等待执行终态确认。
 GenAI 目录与原生 Cloud Code 传输仍由 Antigravity OAuth 及其原有目录、额度和权限合同管理。
@@ -671,15 +662,30 @@ PostgreSQL 备份恢复属于人工维护操作。当前没有部署级维护模
 变更应落在拥有该事实的边界：协议适配进 API，执行策略进 Core，Provider 差异进对应 Provider，持久化
 实现进 Store，生命周期进 Host，管理规则进 Admin。不要用兼容 shim、第二套状态机或跨层旁路绕开 owner。
 
-后端验证从 `backend/Cargo.toml` 执行，仓库根目录没有 Cargo manifest：
+从仓库根目录执行，后端命令进入 `backend/` 以使用 `rust-toolchain.toml` 固定的工具链。
+Compose 的 `extends` 需要同目录的 `config.yaml`，该文件不进 Git。仅验证配置结构时，
+在临时目录使用示例，不读取或覆盖部署配置，也不启动服务：
 
 ```bash
-cargo +1.97.0 fmt --all --manifest-path backend/Cargo.toml -- --check
-RUST_MIN_STACK=16777216 cargo +1.97.0 clippy --manifest-path backend/Cargo.toml --all-targets --all-features --locked -- -D warnings
-RUST_MIN_STACK=16777216 cargo +1.97.0 test --manifest-path backend/Cargo.toml --workspace --lib --test main --locked
+(
+  set -e
+  cd backend
+  export RUST_MIN_STACK=16777216
+  cargo fmt --all -- --check
+  cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  cargo test --workspace --lib --test main --locked
+)
+pnpm --dir frontend test
 pnpm --dir frontend format:check
 pnpm --dir frontend build
-docker compose -f deploy/compose.yaml config --quiet
+(
+  set -e
+  fixture=$(mktemp -d)
+  trap 'rm -f "$fixture/compose.yaml" "$fixture/config.yaml"; rmdir "$fixture"' EXIT
+  cp deploy/compose.yaml "$fixture/compose.yaml"
+  cp deploy/config.example.yaml "$fixture/config.yaml"
+  docker compose -p newcpr-check -f "$fixture/compose.yaml" config --quiet
+)
 ```
 
 线程栈设置与当前 CI 一致。PostgreSQL/Redis 集成测试需按

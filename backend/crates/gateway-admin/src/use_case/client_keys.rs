@@ -20,10 +20,9 @@ use crate::{
     model::{
         AdminError, MutationContext,
         client_keys::{
-            ClientKeyCursorValue, ClientKeyListQuery, ClientKeyMutation, ClientKeyPage,
-            ClientKeySecret, ClientKeySortField, CreateClientKey, CreatedClientKey,
-            DeleteClientKey, NewClientKey, ResetClientKeyBudget, SetClientKeyEnabled,
-            UpdateClientKey,
+            ClientKeyListQuery, ClientKeyMutation, ClientKeyPage, ClientKeySecret, CreateClientKey,
+            CreatedClientKey, DeleteClientKey, NewClientKey, ResetClientKeyBudget,
+            SetClientKeyEnabled, UpdateClientKey,
         },
     },
     ports::store::ClientKeyStore,
@@ -189,7 +188,7 @@ impl ClientKeyService for DefaultClientKeyService {
     ) -> Result<ClientKeyOptionsPage, AdminError> {
         if query.cursor.as_ref().is_some_and(|cursor| {
             cursor.sort != ClientKeyOptionsQuery::SORT
-                || !matches!(cursor.value, ClientKeyCursorValue::CreatedAt(_))
+                || cursor.value.validate_for(cursor.sort.field).is_err()
         }) {
             return Err(AdminError::invalid("API Key 分页游标不合法"));
         }
@@ -458,27 +457,10 @@ fn validate_cursor(query: &ClientKeyListQuery) -> Result<(), AdminError> {
     if cursor.sort != query.sort {
         return Err(AdminError::invalid("分页游标与排序条件不一致"));
     }
-    let matches = matches!(
-        (cursor.sort.field, &cursor.value),
-        (ClientKeySortField::Name, ClientKeyCursorValue::Name(value)) if !value.trim().is_empty()
-    ) || matches!(
-        (cursor.sort.field, &cursor.value),
-        (
-            ClientKeySortField::Enabled,
-            ClientKeyCursorValue::Enabled(_)
-        ) | (
-            ClientKeySortField::CreatedAt,
-            ClientKeyCursorValue::CreatedAt(_)
-        ) | (
-            ClientKeySortField::LastUsedAt,
-            ClientKeyCursorValue::LastUsedAt(_)
-        )
-    );
-    if matches {
-        Ok(())
-    } else {
-        Err(AdminError::invalid("API Key 分页游标不合法"))
-    }
+    cursor
+        .value
+        .validate_for(query.sort.field)
+        .map_err(|_| AdminError::invalid("API Key 分页游标不合法"))
 }
 
 fn validate_peer_sharing(

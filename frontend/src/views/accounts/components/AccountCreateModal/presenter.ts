@@ -14,7 +14,6 @@ const modeOptions = {
   antigravity: [{ label: 'OAuth', value: 'oauth' }, { label: 'RT', value: 'refresh_token' }, { label: '账号文件', value: 'json' }],
   openai: [
     { label: 'OAuth', value: 'oauth' },
-    { label: 'SIWC', value: 'siwc' },
     { label: 'AT', value: 'access_token' },
     { label: 'RT', value: 'refresh_token' },
     { label: '账号文件', value: 'json' },
@@ -40,7 +39,7 @@ export function resolveAccountCreatePresentation(input: AccountCreatePresentatio
     isBatch: provider === 'batch',
     modeOptions: resolveModeOptions(provider),
     modal: resolveModal(input, provider, configuring),
-    oauth: resolveOAuth(provider, oauthAuthUrl, form.mode === 'siwc'),
+    oauth: resolveOAuth(provider, oauthAuthUrl),
     importInput: resolveImportInput(form, provider),
     canSubmit: canSubmit(input, provider, oauthAuthUrl),
     submitLabel: resolveSubmitLabel(input),
@@ -86,8 +85,6 @@ function resolveModal(
     description = '通过浏览器授权导入 xAI 账号'
   else if (provider === 'xai')
     description = '粘贴或上传 xAI 账号文件，匹配已有账号时更新凭据'
-  else if (input.form.mode === 'siwc')
-    description = 'Sign in with ChatGPT'
   else if (input.form.mode === 'oauth')
     description = '通过浏览器授权导入 OpenAI 账号'
   else if (input.form.mode === 'access_token')
@@ -105,9 +102,7 @@ function resolveModal(
   }
 }
 
-function resolveOAuth(provider: AccountCreateProvider | undefined, authUrl: string, siwc: boolean) {
-  if (siwc)
-    return { authUrl, callbackLabel: '回调地址', callbackPlaceholder: 'http://127.0.0.1:1455/auth/callback?code=...&state=...&client_id=...' }
+function resolveOAuth(provider: AccountCreateProvider | undefined, authUrl: string) {
   if (provider === 'antigravity')
     return { authUrl, callbackLabel: '完整回调地址', callbackPlaceholder: 'http://localhost:8085/auth/callback?code=...&state=...' }
   if (provider === 'xai') {
@@ -172,7 +167,7 @@ function resolveSubmitLabel(
 ) {
   if (input.reauthorizing)
     return '完成重新授权'
-  if (input.form.mode === 'oauth' || input.form.mode === 'siwc')
+  if (input.form.mode === 'oauth')
     return '完成导入'
   if (input.form.mode === 'two_fa')
     return '登录并导入'
@@ -186,7 +181,7 @@ function canSubmit(
 ) {
   if (!provider || input.saving || input.oauthLoading)
     return false
-  if (input.form.mode !== 'oauth' && input.form.mode !== 'siwc')
+  if (input.form.mode !== 'oauth')
     return input.form.importTexts[input.form.mode].trim().length > 0
   return Boolean(
     input.form.oauthFlowId

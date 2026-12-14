@@ -182,20 +182,7 @@ impl CodexCredentialRepository {
         if loaded.account.provider().as_str() != PROVIDER_NAME {
             return Err(CredentialRepositoryError::InvalidCredentialData(None));
         }
-        let runtime = CodexCredentialCodec::decode(&loaded.credential)?;
-        if !matches!(
-            (
-                &runtime.authentication,
-                loaded.account.authentication_kind()
-            ),
-            (
-                super::CodexRuntimeAuthentication::OAuth(_),
-                super::CODEX_AUTHENTICATION_KIND_OAUTH
-            ) | (super::CodexRuntimeAuthentication::Siwc(_), super::SIWC)
-        ) {
-            return Err(CredentialRepositoryError::InvalidCredentialData(None));
-        }
-        Ok(runtime)
+        CodexCredentialCodec::decode_for_account(loaded).map_err(Into::into)
     }
 
     pub async fn load_runtime_credential(
@@ -249,9 +236,7 @@ impl CodexCredentialRepository {
         account: &'a ProviderAccount,
     ) -> Result<CookieDataUpdate<'a>, CredentialRepositoryError> {
         let data = self.load_complete_data(account).await?;
-        let CodexCredentialData::OAuth(data) = data else {
-            return Err(CredentialRepositoryError::InvalidCredentialData(None));
-        };
+        let CodexCredentialData::OAuth(data) = data;
         Ok(CookieDataUpdate { account, data })
     }
 

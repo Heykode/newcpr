@@ -21,14 +21,6 @@ pub(crate) struct CodexSessionIdentity {
 }
 
 impl CodexSessionIdentity {
-    /// SIWC 标识应用安装，独立于账号和会话；复用本机持久随机密钥并隔离派生域
-    pub(crate) fn siwc_host_id(&self) -> uuid::Uuid {
-        let digest = hmac_sha256(&self.secret, &[b"openai/siwc/host/v1"]);
-        let mut bytes = [0; 16];
-        bytes.copy_from_slice(&digest[..16]);
-        uuid::Builder::from_random_bytes(bytes).into_uuid()
-    }
-
     pub(crate) fn load_or_create(path: &Path) -> Result<Self, CodexSessionIdentityError> {
         match read_secret(path)? {
             Some(secret) => Ok(Self { secret }),

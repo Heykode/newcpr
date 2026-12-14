@@ -9,7 +9,6 @@ use gateway_core::routing::UpstreamModelId;
 pub(super) struct SchedulingCooldowns {
     pub(super) limits: HashMap<ProviderAccountId, SystemTime>,
     pub(super) rate_limited: BTreeSet<ProviderAccountId>,
-    pending: BTreeSet<ProviderAccountId>,
 }
 
 impl SchedulingCooldowns {
@@ -23,17 +22,10 @@ impl SchedulingCooldowns {
             .iter()
             .filter(|c| !excluded.contains(c.account.id()))
             .map(|candidate| {
-                let status = candidate
+                candidate
                     .account
                     .status_projection(now, candidate.signals.rate_limited_until)
-                    .status;
-                if status == AccountStatus::RateLimited
-                    && self.pending.contains(candidate.account.id())
-                {
-                    AccountStatus::QuotaExhausted
-                } else {
-                    status
-                }
+                    .status
             });
         statuses.next() == Some(AccountStatus::QuotaExhausted)
             && statuses.all(|status| status == AccountStatus::QuotaExhausted)
@@ -63,38 +55,13 @@ impl CodexCredentialSelector {
                     .map(|owner| owner.account()),
                 _ => None,
             });
-        if matches!(
-            request.eligibility,
-            ResponsesEligibility::Stateful | ResponsesEligibility::StatefulWebSocket
-        ) {
-            let mut rejected = false;
-            accounts.retain(|account| {
-                let siwc = account.authentication_kind() == super::super::SIWC;
-                rejected |= siwc && pinned.is_none_or(|id| id == account.id());
-                !siwc
-            });
-            if rejected && (accounts.is_empty() || pinned.is_some()) {
-                return Err(CredentialSelectionError::FullInputRequired);
-            }
-        }
-        if !matches!(
-            request.eligibility,
-            ResponsesEligibility::StatefulWebSocket
-                | ResponsesEligibility::WebSocket
-                | ResponsesEligibility::WithoutStorage
-        ) {
+        if request.eligibility != ResponsesEligibility::WebSocket {
             return Ok(false);
         }
         let mut rejected = false;
         let mut compatible = Vec::with_capacity(accounts.len());
         'candidate: for mut account in accounts.drain(..) {
             if pinned.is_some_and(|id| id != account.id()) {
-                continue;
-            }
-            if request.eligibility == ResponsesEligibility::WithoutStorage
-                && account.authentication_kind() != super::super::SIWC
-            {
-                compatible.push(account);
                 continue;
             }
             let transport = loop {
@@ -212,7 +179,6 @@ impl CodexCredentialSelector {
         );
         let now = SystemTime::now();
         let mut limits = HashMap::with_capacity(accounts.len());
-        let mut pending = BTreeSet::new();
         let mut protected_accounts = std::collections::BTreeSet::new();
         let mut model_rate_limited = std::collections::BTreeSet::new();
         for ((id, cooldown), protection) in ids.iter().zip(cooldowns).zip(protections) {
@@ -234,24 +200,8 @@ impl CodexCredentialSelector {
         }
         for (account, cooldown) in native.into_iter().zip(models) {
             if let Some(cooldown) = cooldown.ok().flatten().filter(|value| {
-                value.credential_revision() == account.revision()
-                    && (value.quota_probe().is_some() || value.until() > now)
+                value.credential_revision() == account.revision() && value.until() > now
             }) {
-                if let Some(probe) = cooldown.quota_probe() {
-                    // 到期只允许后台探测，不能作为普通请求的自动解禁时间。
-                    if !limits.contains_key(account.id()) {
-                        pending.insert(account.id().clone());
-                    }
-                    let until = probe
-                        .at
-                        .max(request.attempt.deadline().lease_deadline())
-                        .max(cooldown.until());
-                    limits
-                        .entry(account.id().clone())
-                        .and_modify(|v| *v = (*v).max(until))
-                        .or_insert(until);
-                    continue;
-                }
                 if cooldown.rate_limited_until() == Some(cooldown.until())
                     && !protected_accounts.contains(account.id())
                 {
@@ -266,7 +216,6 @@ impl CodexCredentialSelector {
         SchedulingCooldowns {
             limits,
             rate_limited: model_rate_limited,
-            pending,
         }
     }
 

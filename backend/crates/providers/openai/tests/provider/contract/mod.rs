@@ -9610,27 +9610,15 @@ async fn websocket_transport_snapshot_conflicts_retry_before_acquiring_a_lease()
 #[tokio::test]
 async fn websocket_selection_distinguishes_http_only_accounts_from_exhausted_quota() {
     for wait in [false, true] {
-        for (siwc, http_exhausted, compatible) in [
-            (false, false, None),
-            (true, false, None),
-            (false, false, Some(false)),
-            (true, false, Some(false)),
-            (false, true, Some(false)),
-            (true, false, Some(true)),
-            (false, false, Some(true)),
+        for (http_exhausted, compatible) in [
+            (false, None),
+            (false, Some(false)),
+            (true, Some(false)),
+            (false, Some(true)),
         ] {
             let store = Arc::new(MemoryAccountStore::default());
-            if siwc {
-                store
-                    .seed_siwc_with_transport(
-                        "acct_subagent_a",
-                        provider_openai::credential::ResponsesTransport::Http,
-                    )
-                    .await;
-            } else {
-                create_account(&store, "acct_subagent_a").await;
-                store.set_http_transport("acct_subagent_a");
-            }
+            create_account(&store, "acct_subagent_a").await;
+            store.set_http_transport("acct_subagent_a");
             if http_exhausted {
                 exhaust_account_quota(&store, "acct_subagent_a").await;
             }
@@ -9690,91 +9678,6 @@ async fn websocket_selection_distinguishes_http_only_accounts_from_exhausted_quo
             assert!(server.received_requests().await.unwrap().is_empty());
         }
     }
-}
-
-#[tokio::test]
-async fn siwc_stateful_input_is_a_client_error_without_a_lease_or_an_outbound_request() {
-    let store = Arc::new(MemoryAccountStore::default());
-    store.seed_siwc("acct_subagent_a").await;
-    let server = MockServer::start().await;
-    let leases = Arc::new(TestLeaseCoordinator::default());
-    let provider = provider_with_affinity_and_base_url_and_leases(
-        &store,
-        Arc::default(),
-        server.uri(),
-        leases.clone(),
-    );
-    for wait in [false, true] {
-        for (key, value) in [
-            ("conversation", json!("synthetic")),
-            ("prompt", json!({"id":"synthetic"})),
-            ("background", json!(true)),
-        ] {
-            let payload = ProtocolPayload::json_object(
-                "openai",
-                Map::from_iter([
-                    ("model".into(), json!("gpt-5.4")),
-                    ("input".into(), json!("hello")),
-                    (key.into(), value),
-                ]),
-            )
-            .unwrap();
-            let error = provider
-                .execute(
-                    planned_request(
-                        "openai",
-                        Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
-                    ),
-                    context("req_siwc_history", CancellationToken::new()).with_request_tuning(
-                        gateway_core::routing::RequestTuning {
-                            account_busy_wait_enabled: wait,
-                            ..Default::default()
-                        },
-                    ),
-                )
-                .await
-                .err()
-                .expect("SIWC does not accept stateful inputs");
-            assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest, "{key}");
-            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-        }
-    }
-    assert!(leases.requests.lock().unwrap().is_empty());
-    assert!(server.received_requests().await.unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn siwc_external_response_requires_client_replay_before_sending() {
-    let store = Arc::new(MemoryAccountStore::default());
-    store.seed_siwc("acct_provider_contract").await;
-    let server = MockServer::start().await;
-    let provider = provider_with_base_url(&store, server.uri());
-    let payload = ProtocolPayload::json_object(
-        "openai",
-        Map::from_iter([
-            ("model".into(), json!("gpt-5.4")),
-            ("input".into(), json!("continue")),
-            ("previous_response_id".into(), json!("resp_external")),
-        ]),
-    )
-    .unwrap();
-    let error = provider
-        .execute(
-            planned_request(
-                "openai",
-                Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
-            ),
-            context("req_siwc_external", CancellationToken::new()),
-        )
-        .await
-        .err()
-        .expect("no connection owns the external response");
-    assert_eq!(
-        error.kind(),
-        ProviderErrorKind::ContinuationRecoveryRequired
-    );
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
-    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

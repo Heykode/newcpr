@@ -872,6 +872,20 @@ for (const [label, windows, usage, expectedCost] of [
   })
 }
 
+for (const [totalTokens, totalTokensDisplay] of [[6400, '6.4K'], [0, '0'], [null, '—']]) {
+  test(`recent week without quota windows shows positive Tokens once: ${totalTokensDisplay}`, (context) => {
+    const account = quotaAccount([], { windowKind: 'recent_week', windowLabelDisplay: '近七日', totalTokens, totalTokensDisplay })
+    account.provider = 'antigravity'
+    const { root } = mountComponent(context, 'AccountQuotaSummaryCell/index.vue', { account })
+    const text = textContent(root)
+    assert.match(text, /近七日/)
+    assert.match(text, /消费：\$12\.50/)
+    assert.equal(text.match(/Tokens/g)?.length ?? 0, totalTokens > 0 ? 1 : 0)
+    if (totalTokens > 0)
+      assert.match(text, /6\.4K\s*Tokens/)
+  })
+}
+
 test('real SummaryCell hides unsupported forecasts without removing quota details', (context) => {
   const account = quotaAccount([quotaWindow(130)])
   account.capabilities.quotaForecast = false

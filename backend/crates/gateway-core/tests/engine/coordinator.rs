@@ -70,6 +70,63 @@ mod replay_preludes {
         .with_replayable_prelude()
     }
 
+    struct PreludeTranslator {
+        allow: bool,
+        frames: usize,
+    }
+
+    impl gateway_core::engine::provider::NativeResponseTranslator for PreludeTranslator {
+        fn source_protocol(&self) -> &str {
+            "openai"
+        }
+
+        fn target_protocol(&self) -> &str {
+            "translated"
+        }
+
+        fn translate(
+            &mut self,
+            _: &ProtocolWireEvent,
+        ) -> Result<Vec<ProtocolWireEvent>, ProviderError> {
+            Ok((0..self.frames)
+                .map(|_| ProtocolWireEvent::json("translated", None, json!({})).unwrap())
+                .collect())
+        }
+
+        fn preserves_replayable_prelude(&self, _: &ProtocolWireEvent) -> bool {
+            self.allow
+        }
+    }
+
+    #[test]
+    fn only_approved_one_to_one_nonterminal_translations_keep_the_replay_window() {
+        for (allow, frames, terminal, replayable) in [
+            (true, 1, false, true),
+            (false, 1, false, false),
+            (true, 2, false, false),
+            (true, 1, true, false),
+            (true, 0, false, false),
+        ] {
+            let metadata = ProviderCallMetadata::new(
+                ProviderKind::new("fixture").unwrap(),
+                UpstreamModelId::new("model").unwrap(),
+                ProviderAccountId::new("acct_fixture").unwrap(),
+                UpstreamTransport::new("http_sse").unwrap(),
+            );
+            let mut stream = ProviderStream::new(metadata, futures::stream::empty(), ())
+                .with_native_response_translator(PreludeTranslator { allow, frames });
+            let events = stream
+                .translate_native_response(prelude(), terminal)
+                .unwrap();
+            // 零输出仍须保留原事件的 canonical facts，但不能继承重放资格
+            assert_eq!(events.len(), frames.max(1));
+            assert!(events.last().unwrap().has_canonical_facts());
+            for event in events {
+                assert_eq!(event.is_replayable_prelude(), replayable);
+            }
+        }
+    }
+
     #[test]
     fn committed_http_response_can_retry_after_only_replaceable_preludes() {
         for close_barrier in [false, true] {
@@ -104,8 +161,12 @@ mod replay_preludes {
                     items: complete_stream(None),
                 },
             ]);
+            let mut request =
+                model_request(&operation, SystemTime::now() + Duration::from_secs(30));
+            let started_at = SystemTime::now() - Duration::from_secs(2);
+            request.started_at = started_at;
             let mut session = block_on(coordinator.start(
-                model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+                request,
                 operation,
                 route_plan,
                 None,
@@ -143,7 +204,11 @@ mod replay_preludes {
                     );
                     remaining.extend(event.into_provider_events());
                 }
-                assert_eq!(provider.contexts.lock().unwrap().len(), 2);
+                let contexts = provider.contexts.lock().unwrap();
+                assert_eq!(contexts.len(), 2);
+                for attempt in contexts.iter() {
+                    assert_eq!(attempt.request_started_at(), started_at);
+                }
                 assert_eq!(
                     remaining
                         .iter()

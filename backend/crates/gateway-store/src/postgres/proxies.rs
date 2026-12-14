@@ -28,9 +28,13 @@ use crate::{
 };
 
 const ENTITY: &str = "outbound proxy";
-const SELECT: &str = "select p.*,
-    (select count(*) from provider_accounts a where a.outbound_proxy_id = p.id) as account_count
-    from outbound_proxies p";
+const SELECT: &str = "select p.*, counts.* from outbound_proxies p
+    cross join lateral (
+      select count(*) as account_count,
+        count(*) filter (where a.outbound_proxy_id=p.id) as business_count,
+        count(*) filter (where a.credential_proxy_id=p.id) as maintenance_count
+      from provider_accounts a where a.outbound_proxy_id=p.id or a.credential_proxy_id=p.id
+    ) counts";
 
 #[derive(Clone)]
 pub struct PgProxyRepository {
@@ -118,6 +122,9 @@ fn invalid() -> StoreError {
 }
 
 fn record(row: PgRow) -> StoreResult<ProxyRecord> {
+    let count = |name: &str| {
+        u64::try_from(row.try_get::<i64, _>(name).map_err(|_| invalid())?).map_err(|_| invalid())
+    };
     let success: Option<bool> = row.try_get("last_test_success").map_err(|_| invalid())?;
     let ip: Option<String> = row.try_get("last_test_ip").map_err(|_| invalid())?;
     let ipv4: Option<String> = row.try_get("last_test_ipv4").map_err(|_| invalid())?;
@@ -162,11 +169,10 @@ fn record(row: PgRow) -> StoreResult<ProxyRecord> {
                 .map_err(|_| invalid())?,
         )
         .map_err(|_| invalid())?,
-        account_count: u64::try_from(
-            row.try_get::<i64, _>("account_count")
-                .map_err(|_| invalid())?,
-        )
-        .map_err(|_| invalid())?,
+        account_count: count("account_count")?,
+        business_account_count: count("business_count")?,
+        maintenance_account_count: count("maintenance_count")?,
+        pending_profile_count: None,
         last_test_at: row.try_get("last_test_at").map_err(|_| invalid())?,
         last_test: success
             .map(|success| -> StoreResult<_> {
@@ -418,19 +424,31 @@ impl ProxyStore for PgProxyRepository {
         let revision = bump_config_revision_in_transaction(&mut transaction)
             .await
             .map_err(store_error)?;
+        sqlx::query("select id from provider_egress_settings where id=1 for update")
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| store_error(unavailable()))?;
+        let ids = super::provider_accounts::principal_route_ids(
+            &mut transaction,
+            &[account_id.to_string()],
+            true,
+            false,
+        )
+        .await
+        .map_err(store_error)?;
         // 在同一条更新中校验绑定，避免旧弹窗清除账号后来选择的其他代理。
         let updated = sqlx::query(
             "update provider_accounts
              set outbound_proxy_id = null, outbound_proxy_url = null,
                  updated_at = greatest(now(), updated_at)
-             where id = $1 and outbound_proxy_id = $2",
+             where id = any($1) and outbound_proxy_id = $2",
         )
-        .bind(account_id.as_str())
+        .bind(&ids)
         .bind(proxy_id)
         .execute(&mut *transaction)
         .await
         .map_err(|_| store_error(unavailable()))?;
-        if updated.rows_affected() != 1 {
+        if updated.rows_affected() != ids.len() as u64 {
             return Err(store_error(conflict(proxy_id)));
         }
         append_admin_audit_event_in_transaction(
@@ -472,7 +490,7 @@ impl ProxyStore for PgProxyRepository {
             .map_err(|_| store_error(unavailable()))?;
         let total: i64 = sqlx::query_scalar(
             "select count(a.id) from outbound_proxies p
-             left join provider_accounts a on a.outbound_proxy_id = p.id
+             left join provider_accounts a on (a.outbound_proxy_id = p.id or a.credential_proxy_id = p.id)
                  and (strpos(lower(a.name), lower($2)) > 0
                       or strpos(lower(coalesce(a.email, '')), lower($2)) > 0)
              where p.id = $1 group by p.id",
@@ -489,8 +507,11 @@ impl ProxyStore for PgProxyRepository {
             })
         })?;
         let mut items = sqlx::query(
-            "select id, name, email, provider_kind, authentication_kind, plan_type, enabled, a.platform_icon as platform_icon from provider_accounts a
-             where outbound_proxy_id = $1 and (strpos(lower(name), lower($2)) > 0
+            "select id, name, email, provider_kind, authentication_kind, plan_type, enabled, a.platform_icon as platform_icon,
+                    outbound_proxy_id is not distinct from $1 as business_bound,
+                    credential_proxy_id is not distinct from $1 as maintenance_bound
+             from provider_accounts a
+             where (outbound_proxy_id = $1 or credential_proxy_id = $1) and (strpos(lower(name), lower($2)) > 0
                  or strpos(lower(coalesce(email, '')), lower($2)) > 0)
              order by name, id limit $3 offset $4",
         )
@@ -504,6 +525,8 @@ impl ProxyStore for PgProxyRepository {
         .into_iter()
         .map(|row| {
             Ok(ProxyAccountRef {
+                business_bound: row.try_get("business_bound").map_err(|_| invalid())?,
+                maintenance_bound: row.try_get("maintenance_bound").map_err(|_| invalid())?,
             platform_icon: row.try_get("platform_icon").map_err(|source| invalid().with_source(source))?,
                 id: row.try_get("id").map_err(|_| invalid())?,
                 name: row.try_get("name").map_err(|_| invalid())?,
@@ -622,7 +645,7 @@ impl ProxyStore for PgProxyRepository {
             .push_bind(i64::from(query.page_size.get()))
             .push(" offset ")
             .push_bind(i64::from(query.page - 1) * i64::from(query.page_size.get()));
-        let items = builder
+        let mut items = builder
             .build()
             .fetch_all(&self.pool)
             .await
@@ -631,6 +654,37 @@ impl ProxyStore for PgProxyRepository {
             .map(record)
             .collect::<StoreResult<Vec<_>>>()
             .map_err(store_error)?;
+        // Aggregate profile references once per catalog page, never on the request path.
+        if !items.is_empty() {
+            let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+            let counts = sqlx::query_as::<_, (String, i64)>(
+                "select ref, count(distinct r.id) from account_relogin_entries r
+                 cross join lateral unnest(array[
+                    r.material#>>'{maintenance,import_egress,proxy_id}',
+                    r.material#>>'{maintenance,import_egress,credential_proxy_id}',
+                    r.material#>>'{maintenance,team,proxy_id}',
+                    r.material#>>'{enrollment,config,outboundProxyId}',
+                    r.material#>>'{enrollment,config,credentialProxyId}',
+                    case when r.material#>>'{enrollment_plan,state}' not in ('done','completed_early')
+                        then r.material#>>'{enrollment_plan,enrollment,config,outboundProxyId}' end,
+                    case when r.material#>>'{enrollment_plan,state}' not in ('done','completed_early')
+                        then r.material#>>'{enrollment_plan,enrollment,config,credentialProxyId}' end
+                 ]) refs(ref)
+                 where ref=any($1::text[]) and not exists(
+                     select 1 from provider_accounts a where a.provider_kind='openai'
+                       and a.authentication_kind='oauth' and lower(a.email)=lower(r.email))
+                 group by ref",
+            )
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|_| store_error(unavailable()))?
+            .into_iter().collect::<BTreeMap<_,_>>();
+            for item in &mut items {
+                item.pending_profile_count =
+                    Some(counts.get(&item.id).copied().unwrap_or_default() as u64);
+            }
+        }
         Ok(ProxyPage {
             items,
             total: u64::try_from(total).map_err(|_| store_error(invalid()))?,

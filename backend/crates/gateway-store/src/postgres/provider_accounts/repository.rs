@@ -373,33 +373,6 @@ impl PgProviderAccountRepository {
         rows.into_iter().map(account_summary_from_row).collect()
     }
 
-    async fn carry_transport_model_quotas(&self, id: &str, previous: u64, next: u64) {
-        let Some(store) = &self.protection else {
-            return;
-        };
-        let (Ok(account), Ok(from), Ok(to)) = (
-            CoreProviderAccountId::new(id.to_owned()),
-            CoreCredentialRevision::new(previous),
-            CoreCredentialRevision::new(next),
-        ) else {
-            return;
-        };
-        // 事务回滚不能移动 Redis 状态；版本条件使提交后的重试幂等。
-        for _ in 0..2 {
-            if matches!(
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(1),
-                    store.carry_transport_model_quotas(&account, from, to)
-                )
-                .await,
-                Ok(Ok(()))
-            ) {
-                return;
-            }
-        }
-        tracing::warn!("transport model quota handoff failed after account commit");
-    }
-
     pub(super) async fn advance_protection(&self, id: &str, revision: u64) {
         let Some(store) = &self.protection else {
             return;
@@ -509,6 +482,13 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
         .execute(&mut *transaction)
         .await
         .map_err(|error| postgres_unavailable("insert provider account").with_source(error))?;
+        principal_egress::inherit_new_workspaces(
+            &mut transaction,
+            std::slice::from_ref(&account.id),
+            &BTreeSet::from([account.id.clone()]),
+            None,
+        )
+        .await?;
         super::super::relogin::settle_pool_enrollment(
             &mut transaction,
             std::slice::from_ref(&account.id),
@@ -954,13 +934,23 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         let result = async {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
             lock_account_egress_in_transaction(&mut transaction).await?;
-            let before = super::super::changed_fields::EditableRows::accounts(
-                &mut transaction, &command.account_ids,
+            let route_ids = principal_route_ids(
+                &mut transaction,
+                &command.account_ids,
+                command.outbound_proxy.is_some() || command.egress_mode.is_some() || command.request_proxy_source.is_some(),
+                command.credential_proxy_id.is_some(),
             ).await?;
+            let before = super::super::changed_fields::EditableRows::accounts(
+                &mut transaction, &route_ids,
+            ).await?;
+            if command.egress_mode.flatten().is_some_and(|mode| mode.is_active() && !mode.is_random()) {
+                super::super::egress::reconcile_fixed_batch(&mut transaction, &command.account_ids).await?;
+            }
             // Optional policy patches and explicit scheduling actions retain their
             // intent fences, even when writing the same value. Ordinary full-form
             // saves may carry unchanged enabled/weight/groups alongside a new name.
             let preserve_recovery = !command.explicit_scheduling_intent
+                && command.credential_proxy_id.is_none()
                 && command.egress_mode.is_none()
                 && command.outbound_proxy.is_none()
                 && command.model_access.is_none()
@@ -984,21 +974,21 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 };
                 let owner=state_retention::StateOwnerSnapshot::capture(&mut transaction,id).await?;
                 // 只改 transport；不得用表单里的旧凭据替换刷新后的注册信息。
-                let changed=sqlx::query_as::<_, (i64, bool)>(
+                let changed=sqlx::query_scalar::<_,i64>(
                     "update provider_accounts set provider_credentials_json =
                        case when $3::text='prefer_websocket' then provider_credentials_json - 'transport'
                        else jsonb_set(provider_credentials_json,'{transport}',to_jsonb($3::text)) end,
                      credential_revision=credential_revision+1, turn_state_binding_revision=credential_revision+1,
                      quota_warmup_revision=quota_warmup_revision+1, updated_at=greatest(now(),updated_at)
-                     where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind in ('oauth','siwc')
+                     where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind = 'oauth'
                        and coalesce(provider_credentials_json->>'transport','prefer_websocket') <> $3
-                     returning credential_revision, authentication_kind='siwc'")
+                     returning credential_revision")
                     .bind(id).bind(to_i64(change.credential_revision)?).bind(transport)
                     .fetch_optional(&mut *transaction).await.map_err(|error|postgres_unavailable("set account transport").with_source(error))?;
-                if let Some((next, siwc)) = changed {
+                if let Some(next) = changed {
                     self.retain_turn_state(&mut transaction,owner).await?;
-                    changed_transport=Some((id.clone(),change.credential_revision,to_u64(next)?,siwc));
-                } else if !sqlx::query_scalar::<_,bool>("select exists(select 1 from provider_accounts where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind in ('oauth','siwc') and coalesce(provider_credentials_json->>'transport','prefer_websocket')=$3)")
+                    changed_transport=Some((id.clone(),to_u64(next)?));
+                } else if !sqlx::query_scalar::<_,bool>("select exists(select 1 from provider_accounts where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind = 'oauth' and coalesce(provider_credentials_json->>'transport','prefer_websocket')=$3)")
                     .bind(id).bind(to_i64(change.credential_revision)?).bind(transport)
                     .fetch_one(&mut *transaction).await.map_err(|error|postgres_unavailable("check account transport").with_source(error))? {
                     return Err(StoreError::Conflict {entity:ENTITY,id:id.clone(),kind:ConflictKind::StaleRevision});
@@ -1022,6 +1012,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             update_provider_accounts_scheduling_in_transaction(
                 &mut transaction,
                 &command.account_ids,
+                &route_ids,
                 AccountSchedulingPatch {
                     credential_proxy_id: command.credential_proxy_id.as_ref(),
                     egress_mode: command.egress_mode,
@@ -1064,7 +1055,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 super::purchase_costs::update(&mut transaction, &command.account_ids, cost).await?;
             }
             let saved = super::super::changed_fields::EditableRows::accounts(
-                &mut transaction, &command.account_ids,
+                &mut transaction, &route_ids,
             ).await?;
             let mut audit = command.audit;
             audit.changed_fields = before.changes(&saved);
@@ -1083,10 +1074,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         let revision =
             finish_admin_transaction(transaction, result, "provider account admin state change")
                 .await?;
-        if let Some((id, previous, next, siwc)) = changed_transport {
-            if siwc {
-                self.carry_transport_model_quotas(&id, previous, next).await;
-            }
+        if let Some((id, next)) = changed_transport {
             self.advance_protection(&id, next).await;
         }
         Ok(revision)
@@ -1516,9 +1504,19 @@ pub(crate) async fn apply_account_template_in_transaction(
         None => gateway_admin::model::proxies::AccountProxySelection::Direct,
     };
     let ids = [account_id.to_owned()];
+    let route_ids = principal_route_ids(
+        transaction,
+        &ids,
+        !config.preserve_outbound_proxy
+            || settings.egress_mode.is_some()
+            || settings.request_proxy_source.is_some(),
+        settings.credential_proxy_id.is_some(),
+    )
+    .await?;
     update_provider_accounts_scheduling_in_transaction(
         transaction,
         &ids,
+        &route_ids,
         AccountSchedulingPatch {
             credential_proxy_id: settings.credential_proxy_id.as_ref(),
             egress_mode: settings.egress_mode,
@@ -1553,6 +1551,7 @@ struct AccountSchedulingPatch<'a> {
 async fn update_provider_accounts_scheduling_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     account_ids: &[String],
+    route_ids: &[String],
     patch: AccountSchedulingPatch<'_>,
 ) -> StoreResult<()> {
     let AccountSchedulingPatch {
@@ -1585,7 +1584,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
             "select id, provider_kind from provider_accounts
              where id = any($1::text[]) for update",
         )
-        .bind(account_ids)
+        .bind(route_ids)
         .fetch_all(&mut **transaction)
         .await
         .map_err(|error| {
@@ -1616,7 +1615,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
     }
     if let Some(id) = credential_proxy_id {
         sqlx::query("update provider_accounts set credential_proxy_id=$2 where id=any($1::text[])")
-            .bind(account_ids)
+            .bind(route_ids)
             .bind(id)
             .execute(&mut **transaction)
             .await
@@ -1628,6 +1627,28 @@ async fn update_provider_accounts_scheduling_in_transaction(
         }
         None => (None, None),
     };
+    if outbound_proxy.is_some() || request_proxy_source.is_some() {
+        sqlx::query(
+            "update provider_accounts
+             set outbound_proxy_url = case when $2 then $3 else outbound_proxy_url end,
+                 outbound_proxy_id = case when $2 then $4 else outbound_proxy_id end,
+                 request_proxy_source = coalesce($5, request_proxy_source),
+                 updated_at = greatest(now(), updated_at)
+             where id = any($1::text[])",
+        )
+        .bind(route_ids)
+        .bind(outbound_proxy.is_some())
+        .bind(
+            proxy
+                .as_ref()
+                .map(gateway_core::account::OutboundProxy::expose_url),
+        )
+        .bind(proxy_id)
+        .bind(request_proxy_source.map(|source| source.as_str()))
+        .execute(&mut **transaction)
+        .await
+        .map_err(|e| postgres_unavailable("set account business route").with_source(e))?;
+    }
     let updated = sqlx::query_scalar::<_, String>(
         "update provider_accounts
          set enabled = coalesce($2, enabled),
@@ -1635,10 +1656,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
              weight = coalesce($5, weight),
              turn_state_injection_enabled = coalesce($6, turn_state_injection_enabled),
              updated_at = greatest(now(), updated_at),
-             outbound_proxy_url = case when $7 then $8 else outbound_proxy_url end,
-             outbound_proxy_id = case when $7 then $9 else outbound_proxy_id end,
-             model_access_json = coalesce($10, model_access_json),
-             request_proxy_source = coalesce($11, request_proxy_source),
+             model_access_json = coalesce($7, model_access_json),
              excel_auto_disabled_at = case when $2 is true then null else excel_auto_disabled_at end
          where id = any($1::text[])
          returning id",
@@ -1654,18 +1672,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
             .map_err(|_| invalid("invalid weight"))?,
     )
     .bind(turn_state_injection_enabled)
-    .bind(outbound_proxy.is_some())
-    .bind(
-        proxy
-            .as_ref()
-            .map(gateway_core::account::OutboundProxy::expose_url),
-    )
-    .bind(proxy_id)
     .bind(model_access.map(sqlx::types::Json))
-    .bind(
-        request_proxy_source
-            .map(gateway_core::provider_ports::session_proxy::RequestProxySource::as_str),
-    )
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| {
@@ -1684,7 +1691,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
             {
                 openai_ids.as_slice()
             } else {
-                account_ids
+                route_ids
             };
             if !ids.is_empty() {
                 super::super::egress::set_account_modes_in_transaction(transaction, ids, mode)
@@ -1692,8 +1699,7 @@ async fn update_provider_accounts_scheduling_in_transaction(
             }
         }
         if outbound_proxy.is_some() || egress_mode.is_some() {
-            super::super::synchronize_account_egress_in_transaction(transaction, account_ids)
-                .await?;
+            super::super::synchronize_account_egress_in_transaction(transaction, route_ids).await?;
         }
         Ok(())
     } else {
@@ -1990,6 +1996,7 @@ impl PgProviderAccountRepository {
             update_provider_accounts_scheduling_in_transaction(
                 transaction,
                 &unique_ids,
+                &unique_ids,
                 AccountSchedulingPatch {
                     credential_proxy_id: settings.credential_proxy_id.as_ref(),
                     egress_mode: settings.egress_mode,
@@ -2020,6 +2027,13 @@ impl PgProviderAccountRepository {
             )
             .await?;
         }
+        principal_egress::inherit_new_workspaces(
+            transaction,
+            &account_ids,
+            &created_ids,
+            command.settings.as_ref(),
+        )
+        .await?;
         super::super::synchronize_account_egress_in_transaction(transaction, &account_ids).await?;
         append_admin_audit_event_in_transaction(transaction, command.audit, revision).await?;
         Ok(ProviderAccountAdminImport {

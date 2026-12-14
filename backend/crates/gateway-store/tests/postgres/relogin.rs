@@ -271,6 +271,102 @@ fn entry(id: &str, email: &str) -> ReloginEntry {
 }
 
 #[tokio::test]
+async fn mother_route_and_profile_commit_together_and_reject_stale_material() {
+    use gateway_admin::model::{MutationActor, MutationContext};
+    use gateway_core::account::{OutboundProxy, ProviderAccountId, ProviderAccountStore as _};
+    let Some(db) = TestDatabase::create("mother_route").await else {
+        return;
+    };
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    let profiles = PgReloginStore::new(db.pool.clone());
+    let admin = admin_account_store(&db.pool);
+    let mut row = entry("mother-entry", "mother@example.invalid");
+    row.maintenance.team.mother = true;
+    row.maintenance.team.proxy_id = Some("old-proxy".into());
+    profiles.save(&row, None).await.unwrap();
+    for id in ["acct_mother_a", "acct_mother_b"] {
+        let mut seed = account(id, "shared-mother");
+        seed.email = Some(row.email.clone());
+        seed.upstream_account_id = Some(id.into());
+        repo.insert_provider_account(seed).await.unwrap();
+    }
+    let context = MutationContext {
+        actor: MutationActor::System,
+        request_id: "profile-route".into(),
+    };
+    let provider = gateway_core::routing::ProviderKind::new("openai").unwrap();
+    let id = ProviderAccountId::new("acct_mother_a").unwrap();
+    let before = repo.get_account(&id).await.unwrap().unwrap();
+    assert!(repo.credential_refresh_proxy(&before).await.is_err());
+    let original = admin
+        .credential_details(&provider, &id)
+        .await
+        .unwrap()
+        .unwrap()
+        .credential;
+    sqlx::query(
+        "insert into outbound_proxies (id,name,proxy_url) values ('old-proxy','Original',$1)",
+    )
+    .bind(
+        OutboundProxy::parse("http://maintenance.example:8080")
+            .unwrap()
+            .expose_url(),
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    row.revision += 1;
+    row.maintenance.import_egress = Some(
+        gateway_admin::model::relogin_maintenance::ReloginImportEgress {
+            credential_proxy_id: row.maintenance.team.proxy_id.take(),
+            ..Default::default()
+        },
+    );
+    assert!(
+        profiles
+            .save_profile_route(&row, 1, Some(&original), &context)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let current = admin
+        .credential_details(&provider, &id)
+        .await
+        .unwrap()
+        .unwrap()
+        .credential;
+    assert!(
+        repo.credential_refresh_proxy(&before)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    row.maintenance
+        .import_egress
+        .as_mut()
+        .unwrap()
+        .credential_proxy_id = None;
+    assert!(
+        profiles
+            .save_profile_route(&row, 1, Some(&current), &context)
+            .await
+            .is_err()
+    );
+    assert_eq!(profiles.entries().await.unwrap()[0].revision, 2);
+    for id in ["acct_mother_a", "acct_mother_b"] {
+        let saved = repo
+            .load_provider_account(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .summary;
+        assert_eq!(saved.credential_proxy_id.as_deref(), Some("old-proxy"));
+        assert!(saved.outbound_proxy_id.is_none());
+    }
+    db.close().await;
+}
+
+#[tokio::test]
 async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
     use gateway_admin::model::relogin_templates::{ReloginTemplate, ReloginTemplateConfig};
     let Some(database) = TestDatabase::create("template_import_settings").await else {
@@ -788,7 +884,17 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
         .validate_template_references(&template.config)
         .await
         .unwrap();
-    sqlx::query("update outbound_proxies set last_test_success=false where id='proxy-template'")
+    sqlx::query("update outbound_proxies set enabled=false where id='proxy-template'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .validate_template_references(&template.config)
+            .await
+            .is_err()
+    );
+    sqlx::query("update outbound_proxies set enabled=true,last_test_success=false where id='proxy-template'")
         .execute(&database.pool)
         .await
         .unwrap();
@@ -1388,7 +1494,8 @@ async fn relogin_maintenance_private_snapshot_and_unknown_state_survive_reopen()
         verified_at: chrono::Utc::now(),
     });
     row.maintenance.import_egress = Some(ReloginImportEgress {
-        credential_proxy_id: None,
+        request_proxy_source: Some(gateway_core::account::RequestProxySource::Mihomo),
+        credential_proxy_id: Some("maintenance-proxy".into()),
         proxy_id: Some("proxy-import".into()),
         mode: None,
     });
@@ -1403,16 +1510,7 @@ async fn relogin_maintenance_private_snapshot_and_unknown_state_survive_reopen()
     store.save(&row, None).await.unwrap();
     let reopened = PgReloginStore::new(database.pool.clone());
     let loaded = reopened.entries().await.unwrap().remove(0);
-    assert_eq!(
-        loaded
-            .maintenance
-            .import_egress
-            .as_ref()
-            .unwrap()
-            .proxy_id
-            .as_deref(),
-        Some("proxy-import")
-    );
+    assert!(loaded.maintenance.import_egress == row.maintenance.import_egress);
     assert_eq!(loaded.last_attempt.as_ref().unwrap().id, login_id);
     assert_eq!(
         loaded.maintenance.last_activity.as_ref().unwrap().id,

@@ -490,9 +490,7 @@ impl AccountStore for PgAdminAccountStore {
             .flat_map(|(account, models)| {
                 models
                     .iter()
-                    .filter(|model| {
-                        model.quota_probe().is_some() || model.until() > now_system_time
-                    })
+                    .filter(|model| model.until() > now_system_time)
                     .filter_map(|model| {
                         i64::try_from(model.credential_revision().get())
                             .ok()
@@ -1388,7 +1386,7 @@ fn account_connection(
 ) -> Option<gateway_admin::model::accounts::AccountConnection> {
     use gateway_admin::model::accounts::{AccountConnection, AccountTransport};
     if account.provider_kind.as_str() != "openai"
-        || !matches!(account.authentication_kind.as_str(), "oauth" | "siwc")
+        || !(account.authentication_kind.as_str() == "oauth")
     {
         return None;
     }

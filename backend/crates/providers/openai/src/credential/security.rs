@@ -59,13 +59,11 @@ impl std::fmt::Debug for CodexRuntimeCredential {
 
 pub enum CodexRuntimeAuthentication {
     OAuth(CodexOAuthSecret),
-    Siwc(SecretString),
 }
 
 impl CodexRuntimeAuthentication {
     pub(super) fn access_token(&self) -> &SecretString {
         match self {
-            Self::Siwc(token) => token,
             Self::OAuth(secret) => &secret.access_token,
         }
     }
@@ -76,17 +74,12 @@ impl CodexRuntimeAuthentication {
     ) -> crate::transport::CodexClientResult<crate::transport::CodexBackendClient> {
         let client = client.for_account(account)?;
         Ok(match self {
-            Self::Siwc(_) => client.with_siwc(),
             Self::OAuth(secret) => client.with_fedramp_routing(secret.has_fedramp_routing_claim()),
         })
     }
 
     pub fn authorization_header(&self) -> Result<SecretString, CodexCredentialDataError> {
         match self {
-            Self::Siwc(token) => Ok(SecretString::from(format!(
-                "Bearer {}",
-                token.expose_secret()
-            ))),
             Self::OAuth(secret) => Ok(SecretString::from(format!(
                 "Bearer {}",
                 secret.access_token.expose_secret()
@@ -98,7 +91,6 @@ impl CodexRuntimeAuthentication {
     pub const fn oauth(&self) -> Option<&CodexOAuthSecret> {
         match self {
             Self::OAuth(secret) => Some(secret),
-            Self::Siwc(_) => None,
         }
     }
 }
@@ -107,7 +99,6 @@ impl std::fmt::Debug for CodexRuntimeAuthentication {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::OAuth(secret) => secret.fmt(formatter),
-            Self::Siwc(_) => formatter.write_str("Siwc([REDACTED])"),
         }
     }
 }
@@ -151,7 +142,6 @@ impl ProviderDeviceCodec for CodexDeviceCodec {
         let mut data = CodexCredentialCodec::decode_complete(credential)
             .map_err(|_| ProviderDeviceCodecError::Invalid)?;
         match &mut data {
-            CodexCredentialData::Siwc(data) => data.installation_id = installation_id.to_owned(),
             CodexCredentialData::OAuth(data) => data.installation_id = installation_id.to_owned(),
         }
         CodexCredentialCodec::encode_complete(data).map_err(|_| ProviderDeviceCodecError::Invalid)
@@ -282,20 +272,24 @@ impl CodexCredentialCodec {
     pub fn decode(
         credential: &PlaintextCredential,
     ) -> Result<CodexRuntimeCredential, CodexCredentialDataError> {
-        let data = Self::decode_complete(credential)?;
+        Ok(Self::runtime(Self::decode_complete(credential)?))
+    }
+
+    pub(super) fn decode_for_account(
+        loaded: &gateway_core::account::LoadedCredential,
+    ) -> Result<CodexRuntimeCredential, CodexCredentialDataError> {
+        let data = Self::decode_complete(&loaded.credential)?;
+        if data.authentication_kind() != loaded.account.authentication_kind() {
+            return Err(CodexCredentialDataError::Invalid);
+        }
+        Ok(Self::runtime(data))
+    }
+
+    fn runtime(data: CodexCredentialData) -> CodexRuntimeCredential {
         let transport = match &data {
-            CodexCredentialData::Siwc(data) => data.transport,
             CodexCredentialData::OAuth(data) => data.transport,
         };
         let (authentication, principal, installation_id, cookies, client_id, scopes) = match data {
-            CodexCredentialData::Siwc(data) => (
-                CodexRuntimeAuthentication::Siwc(SecretString::from(data.access_token)),
-                None,
-                data.installation_id,
-                Vec::new(),
-                Some(data.client_id),
-                Some(data.scopes),
-            ),
             CodexCredentialData::OAuth(data) => (
                 CodexRuntimeAuthentication::OAuth(CodexOAuthSecret {
                     access_token: SecretString::from(data.access_token),
@@ -309,7 +303,7 @@ impl CodexCredentialCodec {
                 data.scopes,
             ),
         };
-        Ok(CodexRuntimeCredential {
+        CodexRuntimeCredential {
             transport,
             authentication,
             principal,
@@ -328,7 +322,7 @@ impl CodexCredentialCodec {
                 .collect(),
             client_id,
             scopes,
-        })
+        }
     }
 
     pub fn decode_complete(
@@ -349,16 +343,6 @@ impl CodexCredentialCodec {
         let mut incoming = Self::decode_complete(incoming)?;
         let existing = Self::decode_complete(existing)?;
         match (&mut incoming, existing) {
-            (CodexCredentialData::Siwc(incoming), CodexCredentialData::Siwc(existing))
-                if incoming.client_id == existing.client_id
-                    && incoming.subject == existing.subject =>
-            {
-                incoming.installation_id = existing.installation_id;
-                incoming.transport = existing.transport;
-            }
-            (CodexCredentialData::Siwc(_), _) | (_, CodexCredentialData::Siwc(_)) => {
-                return Err(CodexCredentialDataError::Invalid);
-            }
             (CodexCredentialData::OAuth(incoming), CodexCredentialData::OAuth(existing)) => {
                 incoming.installation_id = existing.installation_id;
                 incoming.transport = existing.transport;
@@ -372,10 +356,9 @@ fn validate_size(
     data: &CodexCredentialData,
     object: &serde_json::Map<String, Value>,
 ) -> Result<(), CodexCredentialDataError> {
-    // 紧凑 JSON 中每项权限多一对引号，SIWC 还需容纳新增的版本字段
+    // 紧凑 JSON 中每项权限多一对引号。
     let overhead = match data {
         CodexCredentialData::OAuth(oauth) => 2 * oauth.scopes.as_ref().map_or(0, Vec::len),
-        CodexCredentialData::Siwc(siwc) => 2 * siwc.scopes.len() + r#""schema_version":2,"#.len(),
     };
     let size = serde_json::to_vec(object)
         .map_err(|_| CodexCredentialDataError::Invalid)?
@@ -388,11 +371,6 @@ fn validate_size(
 
 fn validate(data: &CodexCredentialData) -> Result<(), CodexCredentialDataError> {
     let (installation_id, cookies) = match data {
-        CodexCredentialData::Siwc(data) => {
-            return (data.valid() && valid_installation_id(&data.installation_id))
-                .then_some(())
-                .ok_or(CodexCredentialDataError::Invalid);
-        }
         CodexCredentialData::OAuth(data) => {
             if data.schema_version != CREDENTIAL_SCHEMA_VERSION
                 || data.scopes.as_ref().is_some_and(|s| {

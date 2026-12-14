@@ -1367,28 +1367,10 @@ fn classify_grok_body_failure(
     if let Some(failure) = quota_failure {
         return Some(GrokBodyFailure::Quota(failure));
     }
-    if contains_any(
-        &text,
-        &[
-            "empty model output",
-            "no content/tool_calls",
-            "no client-visible content",
-            "empty_upstream",
-            "empty upstream",
-        ],
-    ) {
+    if contains_any(&text, super::inference::EMPTY_UPSTREAM_SIGNALS) {
         return Some(GrokBodyFailure::EmptyUpstream);
     }
-    if contains_any(
-        &text,
-        &[
-            "capacity",
-            "overloaded",
-            "server_busy",
-            "too many concurrent",
-            "engine_overloaded",
-        ],
-    ) {
+    if contains_any(&text, super::inference::MODEL_CAPACITY_SIGNALS) {
         return Some(GrokBodyFailure::ModelCapacity);
     }
     contains_any(

@@ -2,19 +2,12 @@
 
 #[cfg(test)]
 mod connection_tests {
-    use super::super::protocol::responses::CodexResponsesRequest;
-    use super::super::siwc as wire;
     use super::*;
     use gateway_core::engine::connection::ConnectionBudget;
-    use serde_json::{Value, json};
     use std::{cell::Cell, time::Instant};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
-    };
-    use wiremock::{
-        Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
     };
 
     thread_local! { static NOW: Cell<Instant> = Cell::new(Instant::now()); }
@@ -34,402 +27,6 @@ mod connection_tests {
         )
         .with_default_http_client()
         .with_connection_budget(budget)
-    }
-
-    async fn siwc_client(posts: u64) -> (MockServer, CodexBackendClient) {
-        let server = MockServer::start().await;
-        let mut client = test_client(server.uri(), ConnectionBudget::with_clock(now)).with_siwc();
-        assert_eq!(client.base_url, "https://api.openai.com/v1");
-        client.base_url = format!("{}/v1", server.uri());
-        Mock::given(method("POST"))
-            .and(path("/v1/responses"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .insert_header("set-cookie", "oai-did=synthetic; Secure")
-                    .insert_header("x-codex-turn-state", "synthetic")
-                    .set_body_string("data: [DONE]\n\n"),
-            )
-            .expect(posts)
-            .mount(&server)
-            .await;
-        (server, client)
-    }
-
-    #[test]
-    fn siwc_effort_preserves_wire_type_and_only_inherits_on_native_continuation() {
-        for effort in [
-            json!("xhigh"),
-            json!(0),
-            json!(64),
-            json!(null),
-            json!(" "),
-            json!(-1),
-            json!(1.5),
-            json!(true),
-        ] {
-            let mut request = json!({"previous_response_id":"resp_first","input":[
-                {"type":"configuration_update","reasoning":{"effort":"medium"}},
-                {"type":"configuration_update","reasoning":{"effort":effort}},
-                {"type":"message","role":"user","content":"configuration_update"}
-            ]});
-            let value = wire::prepare(request.as_object_mut().unwrap(), Some(&json!("high")));
-            assert_eq!(
-                request["input"],
-                json!([{"type":"message","role":"user","content":"configuration_update"}])
-            );
-            if !effort.is_u64() && effort != "xhigh" {
-                assert!(value.is_none());
-                assert!(request.get("reasoning").is_none());
-                continue;
-            }
-            assert_eq!(value.as_ref(), Some(&effort));
-            assert_eq!(request["reasoning"]["effort"], effort);
-            for id in [json!("resp_next"), json!(" "), Value::Null] {
-                let mut next = json!({"previous_response_id":id,"reasoning":{"effort":"low","summary":"auto"},"input":"next"});
-                wire::prepare(next.as_object_mut().unwrap(), value.as_ref());
-                let expected = if id == "resp_next" {
-                    effort.clone()
-                } else {
-                    json!("low")
-                };
-                assert_eq!(
-                    next["reasoning"],
-                    json!({"effort":expected, "summary":"auto"})
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn siwc_preserves_ws_continuation_and_output_limit_without_codex_metadata() {
-        let mut body = json!({
-            "previous_response_id":"resp_id", "client_metadata":{"session":"private"},
-            "store":true, "max_output_tokens":16, "metadata":{"key":"value"},
-            "input":[{"role":"system","content":"Guide"},{"type":"function_call_output","call_id":"call","output":"ok"}],
-        });
-        let input = body["input"].clone();
-        wire::prepare(body.as_object_mut().unwrap(), None);
-        assert_eq!(
-            body,
-            json!({"previous_response_id":"resp_id","store":false,"max_output_tokens":16,"input":input})
-        );
-        assert!(wire::validate(body.as_object().unwrap()).is_ok());
-    }
-
-    #[test]
-    fn siwc_only_resumes_output_limit_with_an_id() {
-        for (kind, reason, id, expected) in [
-            (
-                "response.incomplete",
-                "max_output_tokens",
-                "resp_limit",
-                Some("resp_limit"),
-            ),
-            ("response.incomplete", "max_output_tokens", "", None),
-            (
-                "response.incomplete",
-                "content_filter",
-                "resp_filtered",
-                None,
-            ),
-            ("response.incomplete", "unknown", "resp_unknown", None),
-            ("response.failed", "max_output_tokens", "resp_failure", None),
-        ] {
-            let event =
-                json!({"type":kind,"response":{"id":id,"incomplete_details":{"reason":reason}}});
-            assert_eq!(wire::output_limit_id(&event), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn siwc_websocket_resumes_only_on_the_owner_after_output_limit() {
-        use crate::transport::protocol::responses::PreviousResponseScope;
-        use futures::{SinkExt, StreamExt};
-        use tungstenite::{
-            Message,
-            handshake::server::{Request, Response},
-            protocol::WebSocketConfig,
-        };
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}/v1", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut config = WebSocketConfig::default();
-            config.extensions.permessage_deflate = Some(Default::default());
-            let mut ws = tokio_tungstenite::accept_hdr_async_with_config(
-                stream,
-                |req: &Request, mut response: Response| {
-                    assert_eq!(req.uri().path(), "/v1/responses");
-                    assert_eq!(req.headers()["authorization"], "Bearer synthetic");
-                    for name in [
-                        "cookie",
-                        "chatgpt-account-id",
-                        "x-codex-turn-state",
-                        "session_id",
-                        "originator",
-                    ] {
-                        assert!(!req.headers().contains_key(name), "{name}");
-                    }
-                    response
-                        .headers_mut()
-                        .insert("x-codex-turn-state", "ignored".parse().unwrap());
-                    response
-                        .headers_mut()
-                        .insert("set-cookie", "ignored=1".parse().unwrap());
-                    Ok(response)
-                },
-                Some(config),
-            )
-            .await
-            .unwrap();
-            for (content, event) in [
-                (
-                    "first",
-                    json!({"type":"response.incomplete","response":{"id":"resp_limit","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}),
-                ),
-                (
-                    "continue",
-                    json!({"type":"response.completed","response":{"id":"resp_next","status":"completed","output":[]}}),
-                ),
-            ] {
-                let text = ws.next().await.unwrap().unwrap().into_text().unwrap();
-                let frame: Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(frame["type"], "response.create");
-                assert_eq!(frame["input"], json!([{"role":"user","content":content}]));
-                assert_eq!(frame["reasoning"], json!({"effort":64,"summary":"auto"}));
-                assert_eq!(frame["store"], false);
-                assert_eq!(frame["stream"], true);
-                assert_eq!(frame["max_output_tokens"], 16);
-                assert!(frame.get("client_metadata").is_none());
-                assert_eq!(
-                    frame.get("previous_response_id").and_then(Value::as_str),
-                    (content == "continue").then_some("resp_limit")
-                );
-                ws.send(Message::Text(event.to_string().into()))
-                    .await
-                    .unwrap();
-            }
-        });
-        let pool = Arc::new(CodexWebSocketPool::new(Duration::from_secs(60)));
-        let mut client = test_client(base.clone(), ConnectionBudget::with_clock(now))
-            .with_websocket_pool(pool.clone())
-            .with_siwc();
-        client.base_url = base;
-        let mut context = CodexRequestContext::auxiliary(
-            "Bearer synthetic",
-            Some("fixture"),
-            "req_ws",
-            Some("installation"),
-        );
-        context.cookie_header = Some("ignored=1");
-        context.turn_state = Some("ignored");
-        context.session_id = Some("session");
-        let mut owner = None;
-        let mut previous_effort = None;
-        tokio::time::timeout(Duration::from_secs(10), async {
-            for (content, expected) in [("first","response.incomplete"), ("continue","response.completed")] {
-                let mut body=json!({"model":"fixture","stream":false,"store":false,"input":content,"max_output_tokens":16,"client_metadata":{"fixture":true},"reasoning":{"effort":"low","summary":"auto"}});
-                if owner.is_none() {
-                    body["input"] = json!([
-                        {"type":"configuration_update","reasoning":{"effort":"high"}},
-                        {"role":"user","content":content},
-                        {"type":"configuration_update","reasoning":{"effort":64}}
-                    ]);
-                }
-                let mut request=CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
-                request.local_conversation_id=Some("fixture".to_owned());
-                request.downstream_websocket_connection_id=Some("ws".to_owned());
-                request.use_websocket=true;
-                if owner.is_some() {
-                    request.set_previous_response_id(Some("resp_limit".to_owned()));
-                    request.previous_response_scope=Some(PreviousResponseScope::ConnectionLocal);
-                }
-                previous_effort = wire::prepare(request.body_mut(), previous_effort.as_ref());
-                assert_eq!(previous_effort, Some(json!(64)));
-                let mut response=client.create_response_stream_with_pool_account(&request,context,Some("fixture")).await.unwrap();
-                assert!(response.set_cookie_headers.is_empty());
-                assert!(response.turn_state.is_none());
-                let id = response.websocket_connection_id.unwrap();
-                assert_eq!(*owner.get_or_insert(id), id);
-                let mut events=Vec::new();
-                while let Some(chunk) = response.body.next().await {
-                    events.extend_from_slice(&chunk.unwrap());
-                }
-                assert!(String::from_utf8(events).unwrap().contains(expected));
-            }
-            server.await.unwrap();
-        }).await.unwrap();
-        pool.shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn siwc_drops_account_and_turn_fields_without_touching_tool_output() {
-        let (server, client) = siwc_client(1).await;
-        let input =
-            json!([{"type":"function_call_output","call_id":"call","output":"account_id=fixture"}]);
-        let body = json!({
-            "input":input,"model":"fixture","account_id":"old","cookie":"synthetic",
-            "access_token":"synthetic","authorization":"synthetic","installationId":"old",
-            "turnMetadata":{"account_id":"old"},"turn_state":"old","responseId":"old",
-            "x-codex-turn-state":"old","client_metadata":{"installation_id":"old"}
-        });
-        let request = CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
-        let context = CodexRequestContext::auxiliary("Bearer synthetic", None, "req_fixture", None);
-        client
-            .create_response_stream_http_sse(&request, context)
-            .await
-            .unwrap();
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 1);
-        assert_eq!(
-            requests[0].body_json::<Value>().unwrap(),
-            json!({"model":"fixture","input":input,"store":false,"stream":true})
-        );
-    }
-
-    #[tokio::test]
-    async fn siwc_http_applies_only_the_last_effort_without_touching_tool_history() {
-        let (server, client) = siwc_client(1).await;
-        let tool = json!({"type":"custom_tool_call_output","call_id":"call","output":"configuration_update"});
-        let body = json!({
-            "reasoning":{"effort":"low","summary":"auto","context":"all_turns"},
-            "input":[
-                {"type":"configuration_update","reasoning":{"effort":"medium"}},
-                {"type":"message","role":"user","content":"hello"},
-                {"type":"configuration_update","reasoning":{"effort":"xhigh"}},
-                tool
-            ]
-        });
-        let request = CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
-        let context = CodexRequestContext::auxiliary("Bearer synthetic", None, "req_effort", None);
-        client
-            .create_response_stream_http_sse(&request, context)
-            .await
-            .unwrap();
-        let requests = server.received_requests().await.unwrap();
-        let sent = requests[0].body_json::<Value>().unwrap();
-        assert_eq!(
-            sent["reasoning"],
-            json!({"effort":"xhigh","summary":"auto","context":"all_turns"})
-        );
-        assert_eq!(sent["input"], json!([body["input"][1], tool]));
-    }
-
-    #[tokio::test]
-    async fn siwc_http_normalizes_inputs_and_preserves_tool_history() {
-        let (server, client) = siwc_client(2).await;
-        let context = CodexRequestContext::auxiliary("Bearer synthetic", None, "req_fixture", None);
-        let mut body = json!({"input":"Hello","store":true,"temperature":0.2,"max_output_tokens":200,"metadata":{"a":"b"}});
-        let encode =
-            |body: &Value| CodexResponsesRequest::from_body(body.as_object().unwrap().clone());
-        client
-            .create_response_stream_http_sse(&encode(&body), context)
-            .await
-            .unwrap();
-        body["input"] = json!([{"type":"message","role":"system","content":"Guide"},{"type":"function_call_output","call_id":"call","output":"ok"},{"type":"message","role":"assistant","content":"Answer"}]);
-        client
-            .create_response_stream_http_sse(&encode(&body), context)
-            .await
-            .unwrap();
-        body["previous_response_id"] = json!("resp_id");
-        assert!(matches!(
-            client
-                .create_response_stream_http_sse(&encode(&body), context)
-                .await,
-            Err(CodexClientError::Privacy(_))
-        ));
-        body["previous_response_id"] = Value::Null;
-        body["background"] = json!(true);
-        assert!(matches!(
-            client
-                .create_response_stream_http_sse(&encode(&body), context)
-                .await,
-            Err(CodexClientError::Privacy(_))
-        ));
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(
-            requests[0].body_json::<Value>().unwrap(),
-            json!({"input":[{"role":"user","content":"Hello"}],"store":false,"stream":true,"max_output_tokens":200})
-        );
-        body["input"][0] = json!({"role":"developer","content":"Guide"});
-        assert_eq!(
-            requests[1].body_json::<Value>().unwrap(),
-            json!({"input":body["input"],"store":false,"stream":true,"max_output_tokens":200})
-        );
-    }
-
-    #[tokio::test]
-    async fn siwc_http_and_catalog_use_only_authorization_and_protocol_headers() {
-        let (server, client) = siwc_client(1).await;
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({"data":[{"id":"fixture","extra":"discard"}]})),
-            )
-            .expect(1)
-            .mount(&server)
-            .await;
-        let mut context = CodexRequestContext::auxiliary(
-            "Bearer synthetic",
-            Some("fixture"),
-            "req_fixture",
-            Some("installation"),
-        );
-        context.cookie_header = Some("oai-did=synthetic");
-        context.session_id = Some("session");
-        let snapshot = client
-            .fetch_models_with_context(context, Some("0.1.0"))
-            .await
-            .unwrap();
-        let (models, archive, _) = snapshot.into_parts();
-        assert_eq!(archive[0], 1);
-        assert!(!String::from_utf8_lossy(&archive).contains("discard"));
-        let restored = super::super::catalog::CodexModelCatalogSnapshot::restore(&archive).unwrap();
-        assert_eq!(restored.models(), models.as_slice());
-        let request = CodexResponsesRequest::from_body(
-            json!({
-                "model":"fixture","input":"hello".repeat(2000), "client_metadata":{"v":"fixture"},
-                "metadata":{"a":1}, "store":true,"temperature":1,
-                "account_id":"old","turn_state":"old","installation_id":"old","cookie":"synthetic"
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        );
-        let response = client
-            .create_response_stream_http_sse(&request, context)
-            .await
-            .unwrap();
-        assert!(response.set_cookie_headers.is_empty() && response.turn_state.is_none());
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 2);
-        for request in &requests {
-            assert_eq!(request.headers["authorization"], "Bearer synthetic");
-            assert!(request.url.query().is_none());
-            for name in request.headers.keys() {
-                assert!(
-                    matches!(
-                        name.as_str(),
-                        "accept"
-                            | "accept-encoding"
-                            | "authorization"
-                            | "host"
-                            | "content-type"
-                            | "content-length"
-                            | "connection"
-                    ),
-                    "unexpected SIWC header: {name}"
-                );
-            }
-        }
-        let body = requests[1].body_json::<serde_json::Value>().unwrap();
-        assert_eq!(
-            body,
-            json!({"model":"fixture","input":[{"role":"user","content":"hello".repeat(2000)}],"store":false,"stream":true})
-        );
     }
 
     #[tokio::test]
@@ -1361,7 +958,6 @@ pub(super) struct RecoveryAttemptRoute {
 /// Codex HTTP/SSE 上游客户端。
 #[derive(Clone)]
 pub struct CodexBackendClient {
-    pub(super) siwc: bool,
     pub(super) privacy: Option<(
         Arc<dyn gateway_core::settings::privacy::CompiledPrivacyPolicy>,
         gateway_core::lifecycle::CancellationToken,
@@ -1393,18 +989,6 @@ pub struct CodexBackendClient {
 }
 
 impl CodexBackendClient {
-    pub(crate) fn with_siwc(mut self) -> Self {
-        self.siwc = true;
-        self.base_url = crate::SIWC_RESOURCE.to_owned();
-        self.websocket_origin_key = format!(
-            "{}:{}",
-            websocket_origin_key(&self.base_url),
-            self.egress_key
-        );
-        self.routing_affinity = None;
-        self.fedramp_routing = false;
-        self
-    }
     pub(crate) fn with_fedramp_routing(mut self, enabled: bool) -> Self {
         self.fedramp_routing = enabled;
         self
@@ -1837,21 +1421,16 @@ pub(super) async fn read_error_response_body(
 // 请求辅助函数
 // ---------------------------------------------------------------------------
 
-pub(super) fn websocket_upstream_request(
-    request: &CodexResponsesRequest,
-    siwc: bool,
-) -> CodexResponsesRequest {
+pub(super) fn websocket_upstream_request(request: &CodexResponsesRequest) -> CodexResponsesRequest {
     let mut request = request.clone();
-    if !siwc {
-        super::request::normalize_generate_upstream_body(request.body_mut());
-        project_websocket_client_metadata(&mut request);
-    }
+    super::request::normalize_generate_upstream_body(request.body_mut());
     // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应。
     if !request.stream() {
         request
             .body_mut()
             .insert("stream".to_owned(), Value::Bool(true));
     }
+    project_websocket_client_metadata(&mut request);
     request
 }
 
