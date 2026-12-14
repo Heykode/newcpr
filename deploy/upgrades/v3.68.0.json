@@ -1,0 +1,17 @@
+{
+  "from_version": "3.67.0",
+  "to_version": "3.68.0",
+  "from_migrations_tree": "10ae6748336de042bdb9870185120c7c09689be9",
+  "to_migrations_tree": "aef1a0d87cb4a468d5fd38ed9256d5b783c034fd",
+  "added": [
+    "0117_account_sale_price.sql",
+    "0118_quota_reset_tolerance.sql",
+    "0119_request_profile_size.sql",
+    "0120_credential_schema.sql",
+    "0121_siwc_purchase_identity.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}
