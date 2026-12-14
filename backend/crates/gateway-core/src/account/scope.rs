@@ -46,6 +46,7 @@ impl fmt::Display for AccountGroupId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeAccount {
     provider_kind: ProviderKind,
+    authentication_kind: String,
     group_ids: Arc<BTreeSet<AccountGroupId>>,
     model_access: super::AccountModelAccess,
     excel_models: BTreeSet<String>,
@@ -56,10 +57,21 @@ impl RuntimeAccount {
     pub fn new(provider_kind: ProviderKind, group_ids: BTreeSet<AccountGroupId>) -> Self {
         Self {
             provider_kind,
+            authentication_kind: String::new(),
             group_ids: Arc::new(group_ids),
             model_access: super::AccountModelAccess::all(),
             excel_models: BTreeSet::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_authentication_kind(mut self, kind: impl Into<String>) -> Self {
+        self.authentication_kind = kind.into();
+        self
+    }
+
+    pub fn authentication_kind(&self) -> &str {
+        &self.authentication_kind
     }
 
     #[must_use]

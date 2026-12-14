@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures::stream::BoxStream;
+use gateway_core::provider_ports::{ModelQuotaProbe, ProviderScopedCooldown};
 use gateway_core::routing::ProviderKind;
 
 use super::backup::BackupStorePorts;
@@ -131,6 +132,22 @@ pub trait ProviderEgressStore: Send + Sync {
     ) -> AdminStoreResult<ProviderEgressMutation>;
 }
 
+/// 目录查询的运行时快照及可选的套餐排序能力。
+#[derive(Default)]
+pub struct AccountListContext<'a> {
+    pub runtime: AccountRuntimeSnapshot,
+    pub plan_sort: Option<&'a dyn super::provider::AccountPlanSort>,
+}
+
+impl From<AccountRuntimeSnapshot> for AccountListContext<'_> {
+    fn from(runtime: AccountRuntimeSnapshot) -> Self {
+        Self {
+            runtime,
+            plan_sort: None,
+        }
+    }
+}
+
 /// 账号目录与公共账号写操作。
 #[async_trait]
 pub trait AccountStore: Send + Sync {
@@ -144,7 +161,7 @@ pub trait AccountStore: Send + Sync {
     async fn list_accounts(
         &self,
         query: AccountListQuery,
-        runtime: AccountRuntimeSnapshot,
+        context: AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage>;
 
     async fn load_account(
@@ -404,6 +421,19 @@ pub trait AccountStore: Send + Sync {
 /// 可丢失账号运行态的管理读端口；跨存储编排由 Admin application service 拥有。
 #[async_trait]
 pub trait AccountRuntimeStore: Send + Sync {
+    async fn pending_model_probes(&self) -> AdminStoreResult<Vec<ProviderScopedCooldown>> {
+        Ok(Vec::new())
+    }
+
+    /// 恢复结果只更新对应代次的模型额度，保留其他冷却
+    async fn finish_model_probe(
+        &self,
+        _expected: &ProviderScopedCooldown,
+        _next: Option<ModelQuotaProbe>,
+    ) -> AdminStoreResult<bool> {
+        Ok(false)
+    }
+
     async fn account_protections(
         &self,
         _accounts: &[(String, Revision)],
@@ -508,6 +538,10 @@ pub trait AuthStore: Send + Sync {
 /// Client API Key 管理写入。
 #[async_trait]
 pub trait ClientKeyStore: Send + Sync {
+    async fn list_client_key_options(
+        &self,
+        query: crate::model::client_keys::ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<crate::model::client_keys::ClientKeyOptionsPage>;
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,

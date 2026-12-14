@@ -6,10 +6,10 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use gateway_admin::model::client_keys::{
     BatchUpdateClientKeys, ClientKeyCursor, ClientKeyCursorValue as DomainCursorValue,
-    ClientKeyListQuery, ClientKeyMutation, ClientKeyPage, ClientKeyPageSize, ClientKeyRecord,
-    ClientKeySecret, ClientKeySort as DomainSort, ClientKeySortField as DomainSortField,
-    CreateClientKey, CreatedClientKey, DeleteClientKey, SetClientKeyEnabled, SortDirection,
-    UpdateClientKey,
+    ClientKeyListQuery, ClientKeyMutation, ClientKeyOptionsQuery, ClientKeyPage, ClientKeyPageSize,
+    ClientKeyRecord, ClientKeySecret, ClientKeySort as DomainSort,
+    ClientKeySortField as DomainSortField, CreateClientKey, CreatedClientKey, DeleteClientKey,
+    SetClientKeyEnabled, SortDirection, UpdateClientKey,
 };
 use gateway_core::{
     engine::budget::ClientBudgetLimits,
@@ -654,7 +654,6 @@ fn normalize_request_profile_overrides(
     let normalized = profiles
         .into_iter()
         .map(|(provider, profile)| {
-            validate_request_profile_size(&profile)?;
             Ok((
                 ProviderKind::new(provider)
                     .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?,
@@ -663,6 +662,8 @@ fn normalize_request_profile_overrides(
         })
         .collect::<Result<gateway_admin::model::client_keys::ProviderRequestProfileOverrides, _>>(
         )?;
+    gateway_admin::model::settings::validate_request_profiles(normalized.values().map(Some))
+        .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?;
     Ok(normalized)
 }
 
@@ -675,9 +676,6 @@ fn normalize_request_profile_override_updates(
     let normalized = profiles
         .into_iter()
         .map(|(provider, profile)| {
-            if let Some(profile) = profile.as_ref() {
-                validate_request_profile_size(profile)?;
-            }
             Ok((
                 ProviderKind::new(provider).map_err(|_| {
                     WireValidationError::new("providerRequestProfileOverrides")
@@ -689,16 +687,11 @@ fn normalize_request_profile_override_updates(
             gateway_admin::model::client_keys::ProviderRequestProfileOverrideUpdates,
             _,
         >>()?;
+    gateway_admin::model::settings::validate_request_profiles(
+        normalized.values().map(Option::as_ref),
+    )
+    .map_err(|_| WireValidationError::new("providerRequestProfileOverrides"))?;
     Ok(normalized)
-}
-
-fn validate_request_profile_size(
-    profile: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(), WireValidationError> {
-    if serde_json::to_vec(profile).map_or(true, |encoded| encoded.len() > 64 * 1024) {
-        return Err(WireValidationError::new("providerRequestProfileOverrides"));
-    }
-    Ok(())
 }
 
 fn validate_required_text(value: &str, field: &'static str) -> Result<(), WireValidationError> {
@@ -754,6 +747,10 @@ where
             post(batch_update_client_keys::<S>),
         )
         .route("/api/admin/client-keys", get(list_client_keys::<S>))
+        .route(
+            "/api/admin/client-keys/options",
+            get(list_client_key_options::<S>),
+        )
         .route(
             "/api/admin/client-keys/create",
             post(create_client_key::<S>),
@@ -828,6 +825,111 @@ where
         StatusCode::OK,
         AdminEnvelope::ok(serde_json::json!({ "id": id.as_str() })),
     ))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OptionCursor {
+    group_id: Option<String>,
+    cursor: ClientKeyCursorData,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ListClientKeyOptionsQuery {
+    group_id: Option<String>,
+    cursor: Option<String>,
+    limit: Option<u16>,
+}
+
+impl ListClientKeyOptionsQuery {
+    fn into_command(self) -> Result<ClientKeyOptionsQuery, WireValidationError> {
+        let page_size = ClientKeyPageSize::new(self.limit.unwrap_or(DEFAULT_PAGE_SIZE))
+            .map_err(|_| WireValidationError::new("limit"))?;
+        let cursor = self
+            .cursor
+            .as_deref()
+            .map(|encoded| {
+                let invalid = || WireValidationError::new("cursor");
+                if encoded.is_empty() || encoded.len() > MAX_CURSOR_BYTES * 2 {
+                    return Err(invalid());
+                }
+                let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
+                let parsed: OptionCursor = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+                if parsed.group_id != self.group_id {
+                    return Err(invalid());
+                }
+                validate_client_key_cursor(&parsed.cursor)?;
+                domain_cursor(parsed.cursor)
+            })
+            .transpose()?;
+        let group_id = self
+            .group_id
+            .map(AccountGroupId::new)
+            .transpose()
+            .map_err(|_| WireValidationError::new("groupId"))?;
+        Ok(ClientKeyOptionsQuery {
+            group_id,
+            cursor,
+            page_size,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct ClientKeyOptionView {
+    id: String,
+    name: String,
+    prefix: String,
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClientKeyOptionsData {
+    items: Vec<ClientKeyOptionView>,
+    next_cursor: Option<String>,
+}
+
+async fn list_client_key_options<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<ListClientKeyOptionsQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let group_id = query.group_id.clone();
+    let page = state
+        .admin_services()
+        .client_keys()
+        .list_options(query.into_command().map_err(map_wire_error)?)
+        .await
+        .map_err(map_service_error)?;
+    let data = ClientKeyOptionsData {
+        items: page
+            .items
+            .into_iter()
+            .map(|item| ClientKeyOptionView {
+                id: item.id.to_string(),
+                name: item.name,
+                prefix: item.prefix,
+                enabled: item.enabled,
+            })
+            .collect(),
+        next_cursor: page
+            .next_cursor
+            .map(|cursor| {
+                let cursor = OptionCursor {
+                    group_id,
+                    cursor: wire_cursor(cursor),
+                };
+                serde_json::to_vec(&cursor)
+                    .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+                    .map_err(|_| AdminError::internal())
+            })
+            .transpose()?,
+    };
+    Ok(AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)))
 }
 
 async fn list_client_keys<S>(

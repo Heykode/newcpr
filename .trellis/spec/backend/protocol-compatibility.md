@@ -78,6 +78,10 @@ wire payload; synthetic success is not proof of a particular production 500 caus
 
 ## Native Effort Alias And Invalid Encrypted History
 
+- SIWC uses the last `configuration_update` item, not the last valid value.
+  Missing/invalid effort clears the override. Preserve nonempty strings and unsigned
+  integers (including zero) on the wire and in native state; only observations use
+  text. Strip update items only on SIWC; never strip messages or tool results.
 - Native OAuth Generate normalizes explicit string `none` to `low` only when the
   selected account/revision/plan and actual upstream model's cached catalog contains
   `low` but not `none` (official `8d4b0496e20c249b312ba61ef7b311d28c5619bb`).
@@ -437,6 +441,11 @@ events, then use the existing encoder and single execution finalization.
   encrypted/tool/unknown content and other IDs. Do not rewrite `item_` to `msg_`,
   and do not add store/conversation gates absent from the pinned official helper.
   Account selection and identity derivation still precede the outbound mutation.
+- For legacy `fc_` IDs on custom tool calls, exclude only complete standalone
+  `agent` / `codex_git_state` snapshots from tool pairing. Require absent
+  `call_id`, bounded valid XML and a single Git JSON object. Never skip the
+  encrypted/reference checks. Explicit null, malformed snapshots and unpaired
+  calls must not enable repair. Leave the snapshot itself to the wire projections.
 - `normalize_plaintext_reasoning` may move nonempty content consisting solely of
   `{type: reasoning_text, text: string}` parts into an absent/null/empty summary.
   Preserve order/text; do not overwrite existing summaries or drop unknown fields.
@@ -487,7 +496,8 @@ events, then use the existing encoder and single execution finalization.
   the same `finish_retained_failure` path as empty account selection. Preserve raw
   response, status and atomic terminal events exactly once, without another attempt.
   Cancellation/deadline and unrelated provider infrastructure errors keep their own
-  semantics; existing replay-proof gates and retry budgets are unchanged.
+  semantics. Quota exhaustion or explicit account-model rejection can exempt a
+  reselection from the fault-switch count, never from replay proof or total attempts.
 - Tests cover typed HTTP classification, HTTP-SSE/WS parameter failures and unchanged
   account health, original response bodies, atomic terminal delivery, complete message
   IDs versus references/opaque history, and lossless versus unrecognized reasoning parts.
@@ -525,6 +535,10 @@ events, then use the existing encoder and single execution finalization.
 
 - 在入口合并身份之前保存结构化 Guardian 角色；HTTP 正文/头各自必须完整且不冲突，
   重复或错误类型标记拒绝推断；WS 仅当前帧正文参与识别，不沿用握手身份。
+- 仅在原始角色、缓存前缀和来源 UUID 都匹配时保留复合缓存键前缀。审核角色取
+  `client_metadata` 中的 `x-codex-parent-thread-id`，分类角色取其字符串
+  `x-codex-turn-metadata` 中的 `guardian_classifier_source_thread_id`。
+  该规则独立于专用模型和角色头选择，不反写选号、亲和或续接锚点。
 - reviewer 的专用模型 hook 在 Core 规划中生效，尊重显式映射、账号目录、分组与账号
   模型限制及续接 owner。无合格原生账号则按普通模型规划；不得转入 Excel。
   已确认的 reviewer_model 决定续接，不能因开关改变而把旧 handle 交给另一模型。

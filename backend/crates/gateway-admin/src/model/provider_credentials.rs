@@ -267,6 +267,8 @@ pub enum AuthorizationMutationTarget {
 /// 必须完整进入 Provider opaque pending payload、并在 complete 后原样恢复的事务信封。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAuthorizationMutation {
+    agent_name: Option<String>,
+    authentication_kind: Option<String>,
     credential_proxy_id: Option<String>,
     credential_proxy: Option<gateway_core::account::OutboundProxy>,
     provider_kind: ProviderKind,
@@ -285,6 +287,8 @@ impl PendingAuthorizationMutation {
     ) -> Self {
         Self {
             provider_kind,
+            authentication_kind: None,
+            agent_name: None,
             target,
             owner_binding,
             outbound_proxy: None,
@@ -316,6 +320,28 @@ impl PendingAuthorizationMutation {
     ) -> Self {
         self.outbound_proxy = proxy;
         self
+    }
+
+    #[must_use]
+    pub fn with_agent_name(mut self, name: Option<String>) -> Self {
+        self.agent_name = name;
+        self
+    }
+
+    #[must_use]
+    pub fn agent_name(&self) -> Option<&str> {
+        self.agent_name.as_deref()
+    }
+
+    #[must_use]
+    pub fn with_authentication_kind(mut self, kind: Option<String>) -> Self {
+        self.authentication_kind = kind;
+        self
+    }
+
+    #[must_use]
+    pub fn authentication_kind(&self) -> Option<&str> {
+        self.authentication_kind.as_deref()
     }
 
     #[must_use]
@@ -387,6 +413,15 @@ impl PendingAuthorizationMutation {
                 Value::String(self.owner_binding.started_request_id().to_owned()),
             ),
         ]);
+        if let Some(name) = &self.agent_name {
+            document.insert("agent_name".to_owned(), Value::String(name.clone()));
+        }
+        if let Some(kind) = &self.authentication_kind {
+            document.insert(
+                "authentication_kind".to_owned(),
+                Value::String(kind.clone()),
+            );
+        }
         if let Some(id) = &self.credential_proxy_id {
             document.insert("credential_proxy_id".to_owned(), Value::String(id.clone()));
         }
@@ -481,6 +516,8 @@ impl PendingAuthorizationMutation {
             },
         )
         .with_outbound_proxy(proxy)
+        .with_authentication_kind(document.authentication_kind)
+        .with_agent_name(document.agent_name)
         .with_credential_proxy(credential_proxy)
         .with_credential_proxy_id(document.credential_proxy_id)
         .with_outbound_proxy_id(document.outbound_proxy_id))
@@ -490,6 +527,8 @@ impl PendingAuthorizationMutation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredAuthorizationMutationV1 {
+    agent_name: Option<String>,
+    authentication_kind: Option<String>,
     credential_proxy_id: Option<String>,
     #[serde(default)]
     credential_proxy_url: Option<String>,
@@ -525,6 +564,8 @@ enum StoredAuthorizationOwnerV1 {
 /// 启动 Provider OAuth Authorization Code 流程。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartAuthorization {
+    pub agent_name: Option<String>,
+    pub authentication_kind: Option<String>,
     pub credential_proxy_id: Option<String>,
     pub context: MutationContext,
     pub name: String,
@@ -953,6 +994,7 @@ pub struct ProviderQuotaWindow {
 /// 账号用量统计周期，按周优先、月次之选择；短期限流窗口不参与统计面板。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccountUsagePeriod {
+    General,
     Weekly,
     Monthly,
     Daily,
@@ -975,8 +1017,8 @@ pub struct ProviderQuotaReadRequest<'a> {
 /// Provider 已解析的 quota 结果及其不透明差异字段。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderQuota {
-    /// 与 Provider 选号使用同一日额度观测，仅在其有效期内提供
-    pub daily_used_percent: Option<u8>,
+    /// 与 Provider 选号使用同一账号级周额度观测，不依据预计重置时间推断恢复
+    pub shift_usage: Option<gateway_core::account::duty::ShiftUsage>,
     pub paused_windows: Vec<String>,
     /// 上游额度响应明确提供的套餐，可用于补全账号展示。
     pub plan_type: Option<String>,
@@ -1296,6 +1338,7 @@ fn is_week_window(seconds: u64) -> bool {
 /// Provider 实时模型目录的一项。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderModel {
+    pub daybreak: Vec<gateway_core::operation::Daybreak>,
     pub id: UpstreamModelId,
     pub name: String,
 }
@@ -1356,6 +1399,9 @@ impl fmt::Debug for ProviderExport {
 /// 统一账号目录的一行完整结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AccountDirectoryItem {
+    pub connection: Option<super::accounts::AccountConnection>,
+    /// 只返回确认过的档位，逐模型资格由账号模型目录提供
+    pub daybreak: Vec<gateway_core::operation::Daybreak>,
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
@@ -1398,7 +1444,18 @@ pub struct AccountRefreshResult {
 pub struct AccountExportBundle {
     pub exported_at: DateTime<Utc>,
     pub documents: Vec<ProviderExport>,
+    pub local_accounts: Vec<AccountExportMetadata>,
     pub relogin: Vec<AccountExportRelogin>,
+}
+
+/// 本地记录独立于可移植的凭据，导入时不能覆盖接收端状态。
+pub struct AccountExportMetadata {
+    pub id: String,
+    pub provider: ProviderKind,
+    pub index: usize,
+    pub status: &'static str,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }
 
 pub struct AccountExportRelogin {

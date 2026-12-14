@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { CSSProperties } from 'vue'
 import type { ThemeEditorPreview } from '../composables/useThemeEditor'
+import type { Festival } from '@/composables/useFestival'
 import type { ThemeName } from '@/theme'
 import { defineAsyncComponent, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import FestivalScene from '@/components/festival/index.vue'
 
 import { t } from '@/i18n'
 
@@ -12,6 +14,7 @@ import ThemePreviewCanvas from './ThemePreviewCanvas.vue'
 import ThemePreviewError from './ThemePreviewError.vue'
 
 defineProps<{
+  festival?: Festival
   theme: ThemeName
   style: CSSProperties
 }>()
@@ -74,6 +77,7 @@ const previewOptions = [
       :styles-revision="stylesRevision"
     >
       <template v-if="previewReady">
+        <FestivalScene v-if="festival" :festival="festival" />
         <ThemeDashboardPreview v-if="preview === 'page'" />
         <ThemeComponentPreview v-else />
       </template>

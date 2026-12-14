@@ -45,6 +45,7 @@ const processed = computed(() => result.value
   : '')
 const outcome = computed(() => result.value?.outcomes[0])
 
+// 父级同时更新开关和规则，等本轮 props 齐备后再复制草稿。
 watch(open, (value) => {
   if (value) {
     preview.invalidate()
@@ -57,7 +58,7 @@ watch(open, (value) => {
   else {
     preview.cancel()
   }
-}, { flush: 'sync' })
+})
 function clearPreview() {
   if (open.value)
     return

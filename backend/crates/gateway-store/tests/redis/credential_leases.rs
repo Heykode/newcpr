@@ -628,7 +628,7 @@ async fn native_interval_wait_serializes_five_atomic_redis_admissions() {
                     planned_weekly_reset: None,
                     account: account.clone(),
                     signals: AccountRuntimeSignals {
-                        daily_used_percent: None,
+                        shift_usage: None,
                         in_flight: signal.in_flight,
                         recent_requests: 0,
                         last_started_at: signal.last_started_at.map(Into::into),

@@ -11,6 +11,7 @@ import type {
 import { usePreferredDark, usePreferredReducedMotion, useTimeoutFn } from '@vueuse/core'
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { useFestival } from '@/composables/useFestival'
 
 import {
   applyResolvedTheme,
@@ -61,6 +62,7 @@ export const useThemeStore = defineStore(
     const themeRevision = shallowRef(0)
     const themeTransitioning = shallowRef(false)
     const preferredDark = usePreferredDark()
+    const activeFestival = useFestival()
     const preferredMotion = usePreferredReducedMotion()
     let appliedThemeSignature: string | undefined
     let themeTransitionOrigin: ThemeTransitionOrigin | undefined
@@ -317,6 +319,8 @@ export const useThemeStore = defineStore(
       themeDesignVersion,
       themeRevision,
       themeTransitioning,
+      preferredDark,
+      activeFestival,
       effectiveTheme,
       initializeTheme,
       setThemeMode,

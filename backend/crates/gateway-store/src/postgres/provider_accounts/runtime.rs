@@ -27,7 +27,7 @@ pub(crate) fn account_directory_projection(
         .flatten()
         .filter(|cooldown| {
             cooldown.credential_revision().get() == account.credential_revision.get()
-                && cooldown.until() > now
+                && (cooldown.quota_probe().is_some() || cooldown.until() > now)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -93,6 +93,12 @@ pub(crate) fn account_status_projection(
     )
 }
 
+pub(crate) struct DisplayCooldown {
+    pub until: Option<SystemTime>,
+    pub protection: bool,
+    pub model_limited: bool,
+}
+
 /// 尽力读取账号当前有效的 429 冷却。
 ///
 /// 冷却属于可丢失的账号级运行时事实：端口不可用、单条读取失败或脏账号 ID
@@ -101,7 +107,7 @@ pub(crate) async fn load_rate_limited_until(
     cooldowns: Option<&dyn ProviderCooldownPort>,
     accounts: &[ProviderAccountStatus],
     now: SystemTime,
-) -> BTreeMap<String, (SystemTime, bool)> {
+) -> BTreeMap<String, DisplayCooldown> {
     let Some(cooldowns) = cooldowns else {
         return BTreeMap::new();
     };
@@ -121,10 +127,26 @@ pub(crate) async fn load_rate_limited_until(
                 .ok()
                 .flatten()
                 .map(|state| state.scheduling_until(now));
-            cooldown
-                .max(protection)
-                .filter(|until| *until > now)
-                .map(|until| (account.id.clone(), (until, protection.is_some())))
+            let model_limited = cooldowns
+                .list_model_cooldowns(&account_id)
+                .await
+                .unwrap_or_default()
+                .iter()
+                .any(|model| {
+                    (model.quota_probe().is_some() || model.until() > now)
+                        && model.credential_revision() == account.revision
+                });
+            let until = cooldown.max(protection).filter(|until| *until > now);
+            (until.is_some() || model_limited).then(|| {
+                (
+                    account.id.clone(),
+                    DisplayCooldown {
+                        until,
+                        protection: protection.is_some_and(|until| until > now),
+                        model_limited,
+                    },
+                )
+            })
         });
         result.extend(join_all(reads).await.into_iter().flatten());
     }
@@ -141,13 +163,19 @@ pub(crate) struct ProviderAccountStatus {
 
 pub(crate) async fn load_account_statuses<'e>(
     pool: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    now: SystemTime,
 ) -> crate::StoreResult<Vec<ProviderAccountStatus>> {
     use super::rows::{account_status_facts_from_row, get};
     let rows = sqlx::query(
         "select id, credential_revision, quota_paused, enabled, concurrency_limit, credential_state, access_token_expires_at,
                 quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
-                last_error_reason, last_error_message
-         from provider_accounts",
+                last_error_reason, last_error_message,
+                exists(select 1 from codex_quota_overdraft_states s cross join runtime_settings r
+                        where r.id=1 and r.codex_quota_overdraft_enabled and s.account_id=a.id
+                        and s.status='passed' and s.account_subject=a.upstream_account_id
+                        and s.credential_revision=a.credential_revision and s.config_revision=r.config_revision
+                        and a.quota_access_state='exhausted') as overdraft_passed
+         from provider_accounts a",
     )
     .fetch_all(pool)
     .await
@@ -162,6 +190,10 @@ pub(crate) async fn load_account_statuses<'e>(
                         .ok_or_else(|| super::invalid("invalid concurrency_limit"))
                 })
                 .transpose()?;
+            let mut facts = account_status_facts_from_row(row)?;
+            if get::<bool>(row, "overdraft_passed")? && facts.quota.is_exhausted() {
+                facts.quota = gateway_core::account::QuotaState::allowed(now);
+            }
             Ok(ProviderAccountStatus {
                 revision: gateway_core::account::CredentialRevision::new(super::to_u64(get(
                     row,
@@ -170,7 +202,7 @@ pub(crate) async fn load_account_statuses<'e>(
                 .map_err(|_| super::invalid("invalid credential revision"))?,
                 id: get(row, "id")?,
                 concurrency_limit,
-                facts: account_status_facts_from_row(row)?,
+                facts,
             })
         })
         .collect()

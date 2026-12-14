@@ -110,7 +110,7 @@ async fn monitoring_is_projected_in_account_list_and_detail_without_changing_acc
                 plan_type: None,
                 sort: None,
             },
-            AccountRuntimeSnapshot::default(),
+            Default::default(),
         )
         .await
         .unwrap();

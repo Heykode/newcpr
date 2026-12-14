@@ -172,6 +172,9 @@ impl CodexProvider {
                         },
                         None,
                         session_affinity.as_ref(),
+                        // Compact needs model eligibility but uses a Codex-only JSON endpoint.
+                        ResponsesEligibility::CodexOnly,
+                        None,
                     )
                     .await
             }
@@ -349,7 +352,7 @@ pub(super) struct OpenAiSessionState {
     pub(super) oauth_identity: Option<String>,
     pub(super) conversation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) reasoning_effort_override: Option<String>,
+    pub(super) reasoning_effort_override: Option<Value>,
     pub(super) continuation_scope: OpenAiContinuationScope,
     #[serde(default)]
     pub(super) client_api_key_id: Option<String>,
@@ -372,7 +375,7 @@ pub(super) struct OpenAiSessionCapture {
     pub(super) account_id: String,
     pub(super) oauth_identity: Option<String>,
     pub(super) conversation_id: Option<String>,
-    pub(super) reasoning_effort_override: Option<String>,
+    pub(super) reasoning_effort_override: Option<Value>,
     pub(super) response_store: bool,
     pub(super) oversized_http: bool,
     pub(super) continuation_scope: Option<OpenAiContinuationScope>,
@@ -847,7 +850,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                     && matches!(failure.error.kind(), ProviderErrorKind::Transport | ProviderErrorKind::Timeout)
                     && failure.error.send_state() == UpstreamSendState::NotSent
                     && failure.error.replay_is_safe()
-                    && matches!(failure.error.pre_delivery_retry(), Some(gateway_core::error::PreDeliveryRetry::SameAccountTransientRetry { .. }))
+                    && matches!(failure.error.pre_delivery_retry(), Some(gateway_core::error::PreDeliveryRetry::SameAccountEndpointConnectRetry { .. }))
                 {
                     failure.error = failure.error.with_connection_retry(AttemptTransport::Fallback);
                 }
@@ -1030,7 +1033,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                             ),
                             &error,
                         );
-                        Err(map_stream_error(error))
+                        Err(map_stream_error(error, Some(&active_account)))
                     }
                     None => Ok(None),
                 },
@@ -1151,6 +1154,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                 (
                     map_canonical_error(
                         error,
+                        &active_account,
                         &failure_diagnostics,
                         &failure_set_cookie_headers,
                         ReplayBoundary::from_semantic_output(
@@ -1307,6 +1311,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
             (
                 map_canonical_error(
                     error,
+                    &active_account,
                     &failure_diagnostics,
                     &failure_set_cookie_headers,
                     ReplayBoundary::from_semantic_output(

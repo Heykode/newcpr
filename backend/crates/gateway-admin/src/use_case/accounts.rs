@@ -48,7 +48,7 @@ use crate::{
     },
     ports::{
         provider::ProviderAdminRegistry,
-        store::{AccountRuntimeStore, AccountStore, SettingsStore},
+        store::{AccountListContext, AccountRuntimeStore, AccountStore, SettingsStore},
     },
 };
 
@@ -328,6 +328,9 @@ impl DefaultAccountsService {
     ) -> Result<Vec<AccountUsage>, crate::ports::store::AdminStoreError> {
         let mut groups = BTreeMap::<AccountUsageLookback, Vec<String>>::new();
         for item in items {
+            if cumulative_usage(item) {
+                continue;
+            }
             let lookback = self
                 .providers
                 .require(&item.account.provider_kind)
@@ -348,6 +351,29 @@ impl DefaultAccountsService {
                 )
             })?;
             usage.extend(self.accounts.load_account_usage(range, &ids).await?);
+        }
+        let windows = items
+            .iter()
+            .filter(|item| cumulative_usage(item) && item.account.created_at < now)
+            .map(|item| AccountUsageWindowQuery {
+                models: None,
+                account_id: item.account.id.clone(),
+                key: "account-lifetime".to_owned(),
+                range: TimeRange {
+                    start: item.account.created_at,
+                    end: now,
+                },
+            })
+            .collect::<Vec<_>>();
+        if !windows.is_empty() {
+            usage.extend(
+                self.accounts
+                    .load_account_usage_by_windows(&windows)
+                    .await?
+                    .into_iter()
+                    .filter(|item| item.key == "account-lifetime")
+                    .map(|result| result.usage),
+            );
         }
         Ok(usage)
     }
@@ -602,6 +628,13 @@ impl DefaultAccountsService {
     ) -> Result<AccountDirectoryItem, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
         let account = &stored.account;
+        if refresh_quota
+            && !provider
+                .account_capabilities(account_id, &account.authentication_kind)
+                .quota_refresh
+        {
+            return Err(AdminError::invalid("该账号不支持刷新额度"));
+        }
         let mut protections = self
             .account_runtime
             .account_protections(&[(account.id.clone(), account.credential_revision)])
@@ -609,9 +642,6 @@ impl DefaultAccountsService {
             .map_err(|e| map_store_error(e, "account protection"))?;
         let now = Utc::now();
         let lookback = provider.account_usage_lookback();
-        let rolling_range = lookback
-            .range(now, self.timezone)
-            .map_err(|_| AdminError::internal("时间超出支持范围"))?;
         let ids = vec![account.id.clone()];
         let (
             rolling_usage,
@@ -620,7 +650,7 @@ impl DefaultAccountsService {
             mut purchase_costs,
             mut codex_quota_overdraft,
         ) = futures::try_join!(
-            self.accounts.load_account_usage(rolling_range, &ids),
+            self.load_lookback_usage(std::slice::from_ref(&stored), now),
             self.accounts
                 .load_account_health_timeline(account_health_range(now), &ids),
             self.accounts.load_account_cumulative_costs(&ids),
@@ -682,7 +712,7 @@ impl DefaultAccountsService {
             std::slice::from_mut(&mut quota),
         )
         .await?;
-        let (usage, usage_period) = resolve_account_usage(&quota, rolling_usage, lookback);
+        let (usage, usage_period) = resolve_account_usage(&stored, &quota, rolling_usage, lookback);
         let mut overdraft = codex_quota_overdraft.remove(account_id.as_str());
         if let Some(state) = overdraft.as_mut() {
             let mut active_windows = Vec::new();
@@ -713,12 +743,14 @@ impl DefaultAccountsService {
         }
         let default_concurrency = self.default_concurrency_limit().await?;
         Ok(AccountDirectoryItem {
+            connection: stored.connection,
+            daybreak: provider.cached_daybreak_tiers(&stored.account),
             schedule_duty: self
                 .published
                 .as_ref()
                 .and_then(|p| p.acquire().ok())
                 .and_then(|snapshot| {
-                    snapshot.account_schedule_duty(account_id, now.into(), quota.daily_used_percent)
+                    snapshot.account_schedule_duty(account_id, now.into(), quota.shift_usage)
                 }),
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
@@ -783,7 +815,13 @@ impl AccountsService for DefaultAccountsService {
             .map_err(|error| map_store_error(error, "account runtime"))?;
         let mut page = self
             .accounts
-            .list_accounts(query, runtime)
+            .list_accounts(
+                query,
+                AccountListContext {
+                    runtime,
+                    plan_sort: Some(&self.providers),
+                },
+            )
             .await
             .map_err(|error| map_store_error(error, "account directory"))?;
         let mut protections = self
@@ -917,8 +955,12 @@ impl AccountsService for DefaultAccountsService {
                     .require(&item.account.provider_kind)
                     .map(|provider| provider.account_usage_lookback())
                     .unwrap_or_default();
-                let (usage, usage_period) =
-                    resolve_account_usage(&quota, rolling_usage.remove(&item.account.id), lookback);
+                let (usage, usage_period) = resolve_account_usage(
+                    &item,
+                    &quota,
+                    rolling_usage.remove(&item.account.id),
+                    lookback,
+                );
                 let capabilities = self
                     .providers
                     .require(&item.account.provider_kind)
@@ -933,15 +975,17 @@ impl AccountsService for DefaultAccountsService {
                     })
                     .unwrap_or_default();
                 AccountDirectoryItem {
+                    connection: item.connection,
+                    daybreak: self
+                        .providers
+                        .require(&item.account.provider_kind)
+                        .map(|p| p.cached_daybreak_tiers(&item.account))
+                        .unwrap_or_default(),
                     schedule_duty: published.as_ref().and_then(|snapshot| {
                         ProviderAccountId::new(item.account.id.clone())
                             .ok()
                             .and_then(|id| {
-                                snapshot.account_schedule_duty(
-                                    &id,
-                                    now.into(),
-                                    quota.daily_used_percent,
-                                )
+                                snapshot.account_schedule_duty(&id, now.into(), quota.shift_usage)
                             })
                     }),
                     model_cooldowns: item.model_cooldowns,
@@ -1021,6 +1065,7 @@ impl AccountsService for DefaultAccountsService {
                 .push((account_id, scope.authentication_kind.clone()));
         }
         let mut documents = Vec::with_capacity(grouped.len());
+        let mut local_accounts = Vec::with_capacity(exported_ids.len());
         for (provider_kind, ids) in grouped {
             let provider = self
                 .providers
@@ -1031,7 +1076,28 @@ impl AccountsService for DefaultAccountsService {
                 .load_credentials_for_export(&provider_kind, &ids)
                 .await
                 .map_err(|error| map_store_error(error, "provider account export"))?;
-            for input in &credentials {
+            for (index, input) in credentials.iter().enumerate() {
+                use gateway_core::account::CredentialState;
+                let account = &input.account;
+                let status = if !account.enabled {
+                    "disabled"
+                } else if account.quota.is_exhausted() {
+                    "quota_exhausted"
+                } else {
+                    match account.credential_state {
+                        CredentialState::Expired | CredentialState::Invalid => "expired",
+                        CredentialState::Banned => "banned",
+                        CredentialState::Unknown | CredentialState::Ready => "active",
+                    }
+                };
+                local_accounts.push(crate::model::provider_credentials::AccountExportMetadata {
+                    id: account.id.clone(),
+                    provider: provider_kind.clone(),
+                    index,
+                    status,
+                    created_at: account.created_at,
+                    updated_at: account.updated_at,
+                });
                 if input.account.provider_kind.as_str() == "openai"
                     && input.account.authentication_kind == "oauth"
                     && let Some(email) = &input.account.email
@@ -1093,6 +1159,7 @@ impl AccountsService for DefaultAccountsService {
         Ok(AccountExportBundle {
             exported_at: Utc::now(),
             documents,
+            local_accounts,
             relogin,
         })
     }
@@ -1209,6 +1276,9 @@ impl AccountsService for DefaultAccountsService {
         }
         if command.egress_mode.is_some() && item.account.provider_kind.as_str() != "openai" {
             return Err(AdminError::invalid("IPv6 出口策略仅支持 OpenAI 账号"));
+        }
+        if command.connection.is_some() && item.connection.is_none() {
+            return Err(AdminError::invalid("该账号不支持编辑传输方式"));
         }
         let enabled = command.enabled;
         let result = self
@@ -1440,6 +1510,12 @@ impl AccountsService for DefaultAccountsService {
         account_id: &ProviderAccountId,
     ) -> Result<AccountQuotaForecastReport, AdminError> {
         let (stored, provider) = self.provider_for_account(account_id).await?;
+        if !provider
+            .account_capabilities(account_id, &stored.account.authentication_kind)
+            .quota_forecast
+        {
+            return Err(AdminError::invalid("该账号不支持额度预测"));
+        }
         let mut quota = provider
             .quota(ProviderQuotaRequest {
                 account_id: account_id.clone(),
@@ -1819,6 +1895,14 @@ impl AccountsService for DefaultAccountsService {
         let (stored, provider) = self.provider_for_account(&account_id).await?;
         let account = stored.account;
         let model = upstream_model.as_str().to_owned();
+        // 只允许手动测试解除开始前已存在的同模型限制，普通推理和整号探测均不参与
+        let pending = stored.model_cooldowns.into_iter().find(|item| {
+            account.enabled
+                && item.credential_revision().get() == account.credential_revision.get()
+                && item.scope().value() == model
+                && item.quota_probe().is_some()
+        });
+        let runtime = Arc::clone(&self.account_runtime);
         let operation = provider
             .connection_test_operation_with_options(&upstream_model, &input_text, endpoint, stream)
             .map_err(|error| map_provider_error(error, "provider connection test"))?;
@@ -1845,6 +1929,12 @@ impl AccountsService for DefaultAccountsService {
                     operation,
                 })
                 .await;
+            if result.is_ok()
+                && let Some(expected) = pending
+                && let Err(error) = runtime.finish_model_probe(&expected, None).await
+            {
+                tracing::warn!(error = %error, "手动测试后解除模型额度限制失败");
+            }
             match result {
                 Ok(result) => {
                     let text = if stream || result.text.is_empty() {
@@ -1903,7 +1993,7 @@ fn map_reset_credits_error_after_refresh(
 /// 账号目录中单个账号 quota 读取失败时使用的空额度投影。
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
-        daily_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,
@@ -1938,11 +2028,19 @@ fn quota_usage_window(
     })
 }
 
+fn cumulative_usage(item: &AccountPageItem) -> bool {
+    item.account.provider_kind.as_str() == "openai" && item.account.authentication_kind == "siwc"
+}
+
 fn resolve_account_usage(
+    item: &AccountPageItem,
     quota: &ProviderQuota,
     rolling_usage: Option<AccountUsage>,
     lookback: AccountUsageLookback,
 ) -> (Option<AccountUsage>, Option<AccountUsagePeriod>) {
+    if cumulative_usage(item) {
+        return (rolling_usage, Some(AccountUsagePeriod::General));
+    }
     if let Some((window, period)) = quota.usage_window() {
         return (window.local_usage.clone(), Some(period));
     }

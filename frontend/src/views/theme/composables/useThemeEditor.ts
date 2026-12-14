@@ -4,7 +4,6 @@ import type {
   ThemeComponentOverrides,
   ThemeCustomization,
   ThemeMode,
-  ThemeName,
   ThemePresetId,
   ThemeSeedColors,
   ThemeSeedDimensions,
@@ -12,12 +11,14 @@ import type {
   ThemeTokenName,
 } from '@/theme'
 
+import { omitBy } from 'es-toolkit'
 import { storeToRefs } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 
 import { useThemeStore } from '@/stores/modules/theme'
 import {
   createTheme,
+  createThemeSeedTokens,
   createThemeVars,
   DEFAULT_CUSTOM_THEME_COLOR,
   DEFAULT_THEME_COLOR,
@@ -27,7 +28,8 @@ import {
   isThemeMode,
   isThemePresetId,
   normalizeThemeCustomization,
-  resolveThemeProfile,
+  resolveThemeName,
+  themeProfiles,
 } from '@/theme'
 import { normalizeHexColor } from '@/utils/color'
 
@@ -55,12 +57,13 @@ type ComponentNumberKey = keyof ThemeComponentOverrides
 export function useThemeEditor() {
   const themeStore = useThemeStore()
   const {
+    activeFestival,
     themeMode,
     themePreset,
     themeColor,
     customThemeColor,
     themeCustomization,
-    effectiveTheme,
+    preferredDark,
   } = storeToRefs(themeStore)
 
   const saved = ref(createStoreDraft())
@@ -68,17 +71,35 @@ export function useThemeEditor() {
   const scope = shallowRef<ThemeEditorScope>('global')
   const globalCategory = shallowRef<ThemeEditorGlobalCategory>('color')
   const preview = shallowRef<ThemeEditorPreview>('page')
-  const previewTheme = shallowRef<ThemeName>(effectiveTheme.value)
+  const previewTheme = computed(() => resolveThemeName(draft.value.mode, preferredDark.value))
   const component = shallowRef<ThemeEditorComponent>('action')
   const query = shallowRef('')
 
-  const resolvedPreview = computed(() => createTheme({
+  const themeOptions = computed(() => ({
     name: previewTheme.value,
     preset: draft.value.preset,
     colorId: draft.value.color,
     primaryColor: draft.value.customColor,
+  }))
+  const resolvedPreview = computed(() => createTheme({
+    ...themeOptions.value,
     customization: draft.value.customization,
   }))
+
+  // 单项恢复保留当前预设的尺寸，组件样式继续跟随用户设置的全局颜色和阴影强度。
+  const profileId = computed(() => draft.value.color === 'custom'
+    ? draft.value.customization.profile?.id
+    : draft.value.color)
+  const profile = computed<ThemeCustomization>(() => profileId.value ? themeProfiles[profileId.value].customization : {})
+  const manual = computed(() => manualOverrides(draft.value.customization))
+  const defaultSeed = computed(() => createThemeSeedTokens({
+    ...themeOptions.value,
+    customization: profile.value,
+  }))
+  const defaultTokens = computed(() => createTheme({
+    ...themeOptions.value,
+    customization: { seed: draft.value.customization.seed, component: profile.value.component },
+  }).tokens)
   const previewStyle = computed<Record<string, string>>(() => ({
     ...createThemeVars(Object.fromEntries(Object.entries(resolvedPreview.value.tokens).map(([name, value]) => [name.slice('--cp-'.length), value]))),
     colorScheme: previewTheme.value,
@@ -97,18 +118,11 @@ export function useThemeEditor() {
     () => {
       const hadUnsavedChanges = dirty.value
       saved.value = createStoreDraft()
-      if (!hadUnsavedChanges) {
+      if (!hadUnsavedChanges)
         draft.value = cloneDraft(saved.value)
-        previewTheme.value = resolvedDraftTheme(draft.value)
-      }
     },
     { deep: true },
   )
-
-  watch(effectiveTheme, () => {
-    if (draft.value.mode === 'system')
-      previewTheme.value = effectiveTheme.value
-  })
 
   function createStoreDraft(): ThemeEditorDraft {
     return {
@@ -125,65 +139,101 @@ export function useThemeEditor() {
   }
 
   function applyProfile(color: ThemeColorPresetId) {
+    if (color === draft.value.color)
+      return
+
     draft.value = {
       ...draft.value,
       color,
       customColor: DEFAULT_CUSTOM_THEME_COLOR,
-      ...resolveThemeProfile(color, draft.value.customization.seed),
+      // 千行的默认尺寸已由主题编译器提供，不把它们存为用户覆盖。
+      customization: color === 'qianxing' ? manual.value : withProfile(color, manual.value),
     }
   }
 
   function resetPrimaryColor() {
-    draft.value = { ...draft.value, color: DEFAULT_THEME_COLOR, customColor: DEFAULT_CUSTOM_THEME_COLOR }
+    const color = profileId.value ?? DEFAULT_THEME_COLOR
+    const { customization } = draft.value
+    // Do not populate missing dimensions in a legacy theme when resetting just the color.
+    draft.value = {
+      ...draft.value,
+      color,
+      customColor: DEFAULT_CUSTOM_THEME_COLOR,
+      customization: color === 'qianxing' || !customization.profile?.inherited.length ? manual.value : customization,
+    }
   }
 
   function setPrimaryColor(color: string) {
     const normalized = normalizeHexColor(color)
     if (!normalized)
       return
+    const { color: current, customization } = draft.value
+    // 自定义主色不应改变原有尺寸，尤其是千行隐式提供的尺寸。
+    const next = current === 'qianxing'
+      ? withProfile(current, manual.value)
+      : current !== 'custom' && !customization.profile
+        ? { ...customization, profile: { id: current, inherited: [] } }
+        : customization
     draft.value = {
       ...draft.value,
       color: 'custom',
       customColor: normalized,
+      customization: next,
     }
   }
 
   function setMode(mode: ThemeMode) {
     draft.value = { ...draft.value, mode }
-    previewTheme.value = mode === 'system'
-      ? effectiveTheme.value
-      : mode
   }
 
   function setSeedColor(key: keyof ThemeSeedColors, color: string) {
     const normalized = normalizeHexColor(color)
     if (!normalized)
       return
+    if (key !== 'colorBgBase' && normalized === defaultSeed.value[key])
+      return resetSeed(key)
     updateSeed({ [key]: normalized })
   }
 
   function setSeedNumber(key: keyof ThemeSeedDimensions, value: number) {
     if (!Number.isFinite(value))
       return
+    if (value === defaultSeed.value[key])
+      return resetSeed(key)
     updateSeed({ [key]: value })
   }
 
   function resetSeed(key: keyof ThemeSeedOverrides) {
-    const nextSeed = {
-      ...(draft.value.customization.seed ?? {}),
-    }
-    delete nextSeed[key]
+    restoreField('seed', key)
+  }
+
+  function setComponentNumber(key: ComponentNumberKey, value: number, name: ThemeTokenName) {
+    if (!Number.isFinite(value))
+      return
+    if (value === Number.parseFloat(defaultTokens.value[name]))
+      return resetComponentNumber(key)
+    updateComponentNumber(key, value)
+  }
+
+  function resetComponentNumber(key: ComponentNumberKey) {
+    restoreField('component', key)
+  }
+
+  function restoreField(group: 'seed' | 'component', key: keyof ThemeSeedOverrides | ComponentNumberKey) {
+    const { customization, color } = draft.value
+    const defaults = { ...profile.value.seed, ...profile.value.component }
+    const value = color === 'qianxing' ? undefined : defaults[key]
+    const id = profileId.value
     setCustomization({
-      ...draft.value.customization,
-      seed: Object.keys(nextSeed).length > 0
-        ? nextSeed
-        : undefined,
+      ...customization,
+      [group]: { ...customization[group], [key]: value },
+      profile: id && value !== undefined
+        ? { id, inherited: [...(customization.profile?.inherited ?? []), key] }
+        : customization.profile,
     })
   }
 
-  function setComponentNumber(key: ComponentNumberKey, value: number) {
-    if (!Number.isFinite(value))
-      return
+  function updateComponentNumber(key: ComponentNumberKey, value: number) {
     setCustomization({
       ...draft.value.customization,
       component: {
@@ -193,20 +243,9 @@ export function useThemeEditor() {
     })
   }
 
-  function resetComponentNumber(key: ComponentNumberKey) {
-    const component = {
-      ...(draft.value.customization.component ?? {}),
-    }
-    delete component[key]
-    setCustomization({
-      ...draft.value.customization,
-      component: Object.keys(component).length > 0
-        ? component
-        : undefined,
-    })
-  }
-
   function setTokenOverride(name: ThemeTokenName, value: string) {
+    if (value.trim() === defaultTokens.value[name])
+      return resetTokenOverride(name)
     setCustomization({
       ...draft.value.customization,
       tokenOverrides: {
@@ -231,7 +270,6 @@ export function useThemeEditor() {
 
   function resetDraft() {
     draft.value = cloneDraft(saved.value)
-    previewTheme.value = resolvedDraftTheme(draft.value)
   }
 
   function restoreDefaults() {
@@ -242,7 +280,6 @@ export function useThemeEditor() {
       customColor: DEFAULT_CUSTOM_THEME_COLOR,
       customization: {},
     }
-    previewTheme.value = effectiveTheme.value
   }
 
   function save(event?: MouseEvent) {
@@ -274,21 +311,19 @@ export function useThemeEditor() {
     }
   }
 
-  function resolvedDraftTheme(value: ThemeEditorDraft): ThemeName {
-    return value.mode === 'system'
-      ? effectiveTheme.value
-      : value.mode
-  }
-
   return {
     draft,
     scope,
     globalCategory,
     preview,
     previewTheme,
+    activeFestival,
     component,
     query,
     resolvedPreview,
+    manual,
+    defaultSeed,
+    defaultTokens,
     previewStyle,
     modificationCount,
     dirty,
@@ -326,18 +361,29 @@ function normalizeDraft(value: ThemeEditorDraft): ThemeEditorDraft | null {
 function cloneDraft(value: ThemeEditorDraft): ThemeEditorDraft {
   return {
     ...value,
-    customization: normalizeThemeCustomization({
-      seed: {
-        ...(value.customization.seed ?? {}),
-      },
-      component: {
-        ...(value.customization.component ?? {}),
-      },
-      tokenOverrides: {
-        ...(value.customization.tokenOverrides ?? {}),
-      },
-    }),
+    customization: normalizeThemeCustomization(value.customization),
   }
+}
+
+function manualOverrides({ seed, component, tokenOverrides, profile }: ThemeCustomization) {
+  const inherited = new Set(profile?.inherited)
+  return normalizeThemeCustomization({
+    seed: omitBy(seed ?? {}, (_, key) => inherited.has(key)),
+    component: omitBy(component ?? {}, (_, key) => inherited.has(key)),
+    tokenOverrides,
+  })
+}
+
+function withProfile(id: ThemeColorPresetId, manual: ThemeCustomization) {
+  const { seed, component } = themeProfiles[id].customization
+  const overrides = { ...manual.seed, ...manual.component }
+  const keys = Object.keys({ ...seed, ...component })
+  return normalizeThemeCustomization({
+    profile: keys.length ? { id, inherited: keys.filter(key => !Object.hasOwn(overrides, key)) } : undefined,
+    seed: { ...seed, ...manual.seed },
+    component: { ...component, ...manual.component },
+    tokenOverrides: manual.tokenOverrides,
+  })
 }
 
 function countDraftChanges(saved: ThemeEditorDraft, draft: ThemeEditorDraft) {
@@ -346,16 +392,21 @@ function countDraftChanges(saved: ThemeEditorDraft, draft: ThemeEditorDraft) {
     count += 1
   if (saved.mode !== draft.mode)
     count += 1
-  if (saved.color !== draft.color || saved.customColor !== draft.customColor)
+  if (saved.color !== draft.color || saved.customColor !== draft.customColor
+    || (draft.color === 'custom' && saved.customization.profile?.id !== draft.customization.profile?.id)) {
     count += 1
+  }
 
+  const savedInherited = new Set(saved.customization.profile?.inherited)
+  const draftInherited = new Set(draft.customization.profile?.inherited)
+  const sourceChanged = (key: string) => savedInherited.has(key) !== draftInherited.has(key)
   const savedSeed = saved.customization.seed ?? {}
   const draftSeed = draft.customization.seed ?? {}
   for (const key of new Set([
     ...Object.keys(savedSeed),
     ...Object.keys(draftSeed),
   ])) {
-    if (savedSeed[key as keyof ThemeSeedOverrides] !== draftSeed[key as keyof ThemeSeedOverrides])
+    if (sourceChanged(key) || savedSeed[key as keyof ThemeSeedOverrides] !== draftSeed[key as keyof ThemeSeedOverrides])
       count += 1
   }
 
@@ -376,8 +427,8 @@ function countDraftChanges(saved: ThemeEditorDraft, draft: ThemeEditorDraft) {
     ...Object.keys(draftComponent),
   ])) {
     if (
-      savedComponent[key as keyof ThemeComponentOverrides]
-      !== draftComponent[key as keyof ThemeComponentOverrides]
+      sourceChanged(key)
+      || savedComponent[key as keyof ThemeComponentOverrides] !== draftComponent[key as keyof ThemeComponentOverrides]
     ) {
       count += 1
     }

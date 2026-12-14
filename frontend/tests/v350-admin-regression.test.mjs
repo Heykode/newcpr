@@ -292,6 +292,8 @@ test('runtime save keeps custom parameters and silently rereads server state aft
     maxConcurrentPerAccount: 20,
     requestIntervalMs: 0,
     rotationStrategy: 'smart',
+    quotaResetWindowWeights: { fiveHour: 0, weekly: 1, monthly: 0, toleranceMinutes: 30 },
+    quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 0, monthly: 0, toleranceMinutes: 0 },
     modelMappings: {},
     usageRetentionDays: 31,
     opsEventRetentionDays: 30,
@@ -326,10 +328,12 @@ test('runtime save keeps custom parameters and silently rereads server state aft
   await state.saveSettings()
   await tick()
   assert.equal(updates[0].requestTuning.maxRequestAttempts, 32)
+  assert.equal(updates[0].quotaResetWindowWeights.toleranceMinutes, 30)
   assert.equal(Object.hasOwn(updates[0].requestTuning, 'websocketMaxConnecting'), false)
   assert.equal(Object.hasOwn(updates[0].requestTuning, 'websocketHttpFallbackEnabled'), false)
   assert.equal(loads.at(-1).silent, true)
   assert.equal(state.form.requestTuning.maxRequestAttempts, 24)
+  assert.equal(state.form.quotaResetWindowWeights.toleranceMinutes, 30)
   assert.equal(Object.hasOwn(state.form.requestTuning, 'websocketMaxConnecting'), false)
   assert.equal(state.saving.value, false)
 })
@@ -407,7 +411,7 @@ test('quota forecast is loaded only on demand and cannot replace another account
       getAccountQuotaForecast: (params, options) => new Promise(resolve => pending.push({ ...params, ...options, resolve })),
       refreshAccountQuota: async ({ accountId }) => {
         refreshes += 1
-        return { account: { id: accountId } }
+        return { account: { id: accountId, capabilities: { quotaRefresh: true, quotaForecast: true } } }
       },
     },
     '@/components/base/BaseToast': { toast: { success: () => {} } },

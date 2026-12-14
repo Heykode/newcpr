@@ -12,6 +12,7 @@ pub mod system_update;
 pub mod workers;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use gateway_admin::ports::{
@@ -196,8 +197,12 @@ impl HostBundle {
         self.workers.set_operational_diagnostics(diagnostics);
     }
 
-    /// 进程唯一阻塞点；返回前完成 HTTP drain 与 worker join。
-    pub async fn serve(self, router: Router) -> Result<(), HostError> {
+    /// 连接等待结束后，先让剩余执行交接写入，再关闭后台任务与托管出口。
+    pub async fn serve(
+        self,
+        router: Router,
+        shutdown_executions: impl Future<Output = ()>,
+    ) -> Result<(), HostError> {
         let result = serve_router(
             router,
             &self.config.listen.host,
@@ -208,8 +213,18 @@ impl HostBundle {
         )
         .await;
         self.cancellation.cancel();
+        let budget = self.config.worker_shutdown_timeout();
+        let started = tokio::time::Instant::now();
+        // 即使下游阻塞，也至少保留一半后台预算给队列落盘和租约清理。
+        let handoff = (budget / 2).min(Duration::from_secs(2));
+        if tokio::time::timeout(handoff, shutdown_executions)
+            .await
+            .is_err()
+        {
+            tracing::warn!(target: "gateway_shutdown", "请求收尾超时，继续关闭后台任务");
+        }
         self.workers
-            .shutdown(self.config.worker_shutdown_timeout())
+            .shutdown(budget.saturating_sub(started.elapsed()))
             .await;
         self.egress_cancellation.cancel();
         self.mihomo.shutdown().await;

@@ -491,7 +491,8 @@ async fn guardian_direct_model_respects_the_strict_parent_account() {
         Arc::new(RuntimeAccountDirectory::new(
             [(
                 oauth.clone(),
-                RuntimeAccount::new(kind.clone(), BTreeSet::new()),
+                RuntimeAccount::new(kind.clone(), BTreeSet::new())
+                    .with_authentication_kind("oauth"),
             )]
             .into(),
         )),

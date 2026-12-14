@@ -50,7 +50,9 @@ impl PgObservabilityRepository {
             .run(
                 &self.pool,
                 "load dashboard provider accounts",
-                |mut connection| async move { load_account_statuses(&mut *connection).await },
+                |mut connection| async move {
+                    load_account_statuses(&mut *connection, observed_at.into()).await
+                },
             )
             .await?;
         let now = observed_at.into();
@@ -60,20 +62,34 @@ impl PgObservabilityRepository {
             total: u64::try_from(accounts.len()).unwrap_or(u64::MAX),
             ..ProviderAccountMetrics::default()
         };
-        let mut normal_accounts = Vec::new();
+        let mut available_accounts = Vec::new();
         for mut account in accounts {
             // Dashboard capacity remains an enabled-account view, unlike directory status.
             if !account.facts.enabled {
                 metrics.disabled = metrics.disabled.saturating_add(1);
                 continue;
             }
-            let runtime = rate_limited_until.get(&account.id).copied();
-            account.facts.rate_limited_until = runtime.map(|(until, _)| until);
+            let runtime = rate_limited_until.get(&account.id);
+            account.facts.rate_limited_until = runtime.and_then(|state| state.until);
             let mut projection = gateway_core::account::resolve_account_status(&account.facts, now);
-            if runtime.is_some_and(|(_, protection)| protection)
+            if runtime.is_some_and(|state| state.protection)
                 && projection.status != gateway_core::account::AccountStatus::Error
             {
                 projection.status = gateway_core::account::AccountStatus::RateLimited;
+            }
+            use gateway_core::account::AccountStatus;
+            let available = projection.status == AccountStatus::Normal;
+            if runtime.is_some_and(|state| state.model_limited)
+                && matches!(
+                    projection.status,
+                    AccountStatus::Normal | AccountStatus::QuotaPaused
+                )
+            {
+                projection.status = AccountStatus::RateLimited;
+            }
+            if available {
+                metrics.available += 1;
+                available_accounts.push(account);
             }
             match projection.status {
                 gateway_core::account::AccountStatus::QuotaPaused => {
@@ -81,7 +97,6 @@ impl PgObservabilityRepository {
                 }
                 gateway_core::account::AccountStatus::Normal => {
                     metrics.normal = metrics.normal.saturating_add(1);
-                    normal_accounts.push(account);
                 }
                 gateway_core::account::AccountStatus::QuotaExhausted => {
                     metrics.quota_exhausted = metrics.quota_exhausted.saturating_add(1);
@@ -97,7 +112,7 @@ impl PgObservabilityRepository {
                 }
             }
         }
-        Ok((metrics, normal_accounts))
+        Ok((metrics, available_accounts))
     }
 }
 
@@ -176,7 +191,7 @@ impl PgObservabilityRepository {
                 },
             )
             .await?;
-        let (provider_accounts, normal_accounts) =
+        let (provider_accounts, available_accounts) =
             self.account_status_snapshot(observed_at).await?;
         let recent_requests = self
             .query_budget
@@ -198,7 +213,7 @@ impl PgObservabilityRepository {
                 recent_requests,
                 analytics,
             },
-            normal_accounts,
+            available_accounts,
         ))
     }
 }
@@ -206,30 +221,30 @@ impl PgObservabilityRepository {
 impl PgAdminObservabilityStore {
     async fn runtime_slots_for_accounts(
         &self,
-        normal_accounts: &[ProviderAccountStatus],
+        available_accounts: &[ProviderAccountStatus],
     ) -> AdminStoreResult<Option<admin_observability::DashboardRuntimeSlots>> {
         let inherited_accounts = u64::try_from(
-            normal_accounts
+            available_accounts
                 .iter()
                 .filter(|account| account.concurrency_limit.is_none())
                 .count(),
         )
         .map_err(|_| observability_error(invalid("inherited account count overflows u64")))?;
-        let overridden_slots = normal_accounts.iter().fold(0_u64, |total, account| {
+        let overridden_slots = available_accounts.iter().fold(0_u64, |total, account| {
             total.saturating_add(
                 account
                     .concurrency_limit
                     .map_or(0, |limit| u64::from(limit.get())),
             )
         });
-        if normal_accounts.is_empty() {
+        if available_accounts.is_empty() {
             return Ok(Some(admin_observability::DashboardRuntimeSlots {
                 inherited_accounts,
                 overridden_slots,
                 used_slots: Some(0),
             }));
         }
-        let normal_account_ids = normal_accounts
+        let available_account_ids = available_accounts
             .iter()
             .map(|account| account.id.clone())
             .collect::<Vec<_>>();
@@ -241,7 +256,7 @@ impl PgAdminObservabilityStore {
             }));
         };
         let signals = match runtime_signals
-            .credential_runtime_signals(&normal_account_ids)
+            .credential_runtime_signals(&available_account_ids)
             .await
         {
             Ok(signals) => signals,

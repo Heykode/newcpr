@@ -1,4 +1,4 @@
-import type { AccountGroup, AccountModelAccess, ApiKey, GroupFastMode } from '@/api'
+import type { AccountGroup, AccountModelAccess, GroupFastMode } from '@/api'
 import { watchDebounced } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 
@@ -8,7 +8,7 @@ import {
   disableAccountGroup,
   enableAccountGroup,
   getAccountGroups,
-  getApiKeys,
+  getApiKeyOptions,
   updateAccountGroup,
 } from '@/api'
 import { toast } from '@/components/base/BaseToast'
@@ -42,7 +42,8 @@ export function useAccountGroups() {
   const editingGroup = shallowRef<AccountGroup | null>(null)
   const pendingDeleteGroup = shallowRef<AccountGroup | null>(null)
   const pendingDisableGroup = shallowRef<AccountGroup | null>(null)
-  const clientKeys = shallowRef<ApiKey[]>([])
+  const referencedKeyNames = shallowRef<string[]>([])
+  const repeatedKeyCursor = shallowRef(false)
   const form = ref<AccountGroupFormValue>(emptyForm())
   const savingAction = useAsyncAction()
   const deletingAction = useAsyncAction()
@@ -80,32 +81,39 @@ export function useAccountGroups() {
   }, { flush: 'sync' })
   const disabling = disablingAction.loading
   const updatingStatusGroupIds = updatingStatusGroups.ids
-  const referencedKeyNames = computed(() => {
-    const groupId = pendingDisableGroup.value?.id ?? pendingDeleteGroup.value?.id
-    if (!groupId)
-      return []
-    return referenceKeyNamesFor(groupId)
-  })
+  watch([showDisableModal, pendingDisableGroup], ([open, group], _, onCleanup) => {
+    referencedKeyNames.value = []
+    repeatedKeyCursor.value = false
+    if (!open || !group?.clientKeyCount)
+      return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    void loadReferenceKeys(group.id, controller.signal)
+  }, { flush: 'sync' })
 
-  function referenceKeyNamesFor(groupId: string) {
-    return clientKeys.value
-      .filter(key => key.groups.some(group => group.id === groupId))
-      .map(key => key.name || key.prefix)
-  }
-
-  async function loadReferenceKeys() {
+  async function loadReferenceKeys(groupId: string, signal: AbortSignal) {
+    const names: string[] = []
+    const seen = new Set<string>()
+    let cursor: string | undefined
     try {
-      const items: ApiKey[] = []
-      let cursor: string | undefined
       do {
-        const result = await getApiKeys({ limit: 200, cursor })
-        items.push(...result.items)
-        cursor = result.nextCursor ?? undefined
+        const result = await getApiKeyOptions({ groupId, limit: 200, cursor }, { silent: true, signal })
+        if (signal.aborted)
+          return
+        for (const key of result.items)
+          names.push(key.name || key.prefix)
+        cursor = result.nextCursor || undefined
+        if (cursor && seen.has(cursor)) {
+          repeatedKeyCursor.value = true
+          return
+        }
+        if (cursor)
+          seen.add(cursor)
       } while (cursor)
-      clientKeys.value = items
+      referencedKeyNames.value = names
     }
     catch {
-      clientKeys.value = []
+      // The group's authoritative count stays visible if a page fails.
     }
   }
 
@@ -169,7 +177,7 @@ export function useAccountGroups() {
         })
       }
       showFormModal.value = false
-      await Promise.all([query.execute(), loadReferenceKeys()])
+      await query.execute()
       toast.success(updating ? '分组已更新' : '分组已创建')
     })
   }
@@ -285,7 +293,7 @@ export function useAccountGroups() {
   }
 
   onMounted(() => {
-    void Promise.all([query.execute(), loadReferenceKeys()])
+    void query.execute()
   })
 
   return {
@@ -310,6 +318,7 @@ export function useAccountGroups() {
     disabling,
     updatingStatusGroupIds,
     referencedKeyNames,
+    repeatedKeyCursor,
     openCreate,
     openEdit,
     save,

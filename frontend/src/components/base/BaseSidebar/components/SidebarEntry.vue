@@ -36,7 +36,7 @@ const emit = defineEmits<{
           collapsed ? 'justify-center' : nested ? '' : 'gap-2.5 px-3',
           active ? 'font-semibold text-cp-primary-text' : 'font-normal text-cp-text-secondary',
           feedbackMuted ? 'transition-none' : 'transition-colors duration-200',
-          !active && !feedbackMuted && !item.disabled && !disabled ? 'hover:bg-cp-fill-quaternary hover:text-cp-text' : undefined,
+          !active && !feedbackMuted && !item.disabled && !disabled ? 'hover:bg-cp-menu-item-hover-bg hover:text-cp-text' : undefined,
         ]"
         :disabled="disabled || item.disabled"
         :aria-label="collapsed ? item.label : undefined"

@@ -495,6 +495,9 @@ pub(super) fn map_transport_error_with_state(
         kind,
         forced_send_state.unwrap_or_else(|| error.send_state()),
     );
+    if transport_kind == GrokInferenceTransportErrorKind::ModelAccessDenied {
+        mapped = mapped.with_account_model_unsupported();
+    }
     if let Some(fields) = error.upstream_failure_fields() {
         mapped = mapped.with_upstream_failure_fields(fields.clone());
     }

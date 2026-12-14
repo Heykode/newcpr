@@ -209,6 +209,222 @@ async fn fresh_concurrency_defaults_reach_runtime_snapshot() {
 }
 
 #[tokio::test]
+async fn request_profiles_upgrade_preserves_rows_and_accepts_compact_byte_limit() {
+    use gateway_core::{
+        account::OpaqueProviderData, provider_ports::ProviderUserAgentOverride,
+        routing::ProviderKind,
+    };
+    let old = settings_migrator_through(118);
+    let Some(db) = TestDatabase::create_with_migrator("profile_bytes", &old).await else {
+        return;
+    };
+    sqlx::query(
+        "insert into provider_outbound_user_agents
+         (provider_kind,mode,custom_user_agent,configuration_json) values
+         ('fixed','custom','exact UA',null),('auto','custom-auto-version','automatic UA',null),
+         ('empty','default',null,null),('saved','configuration',null,'{\"client\":\"cli\"}')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let rows = "select to_jsonb(u) from provider_outbound_user_agents u order by provider_kind";
+    let before: Vec<Value> = sqlx::query_scalar(rows).fetch_all(&db.pool).await.unwrap();
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    let after: Vec<Value> = sqlx::query_scalar(rows).fetch_all(&db.pool).await.unwrap();
+    assert_eq!(before, after);
+
+    let repository = PgControlPlaneRepository::new(db.pool.clone());
+    let revision = repository
+        .load_control_plane()
+        .await
+        .unwrap()
+        .settings
+        .settings_revision;
+    let kind = ProviderKind::new("antigravity").unwrap();
+    let document = |value: &Value| OpaqueProviderData::new(value.as_object().unwrap().clone());
+    let prompt = document(&json!({
+        "client":"cli","platform":"linux","versionMode":"latest","systemPrompt":"a".repeat(16384)
+    }));
+    let mut update = settings_replacement(revision, "prompt", 700);
+    update
+        .settings
+        .request_profile_updates
+        .insert(kind.clone(), Some(prompt.clone()));
+    let saved = repository.replace_control_plane(update).await.unwrap();
+    assert_eq!(saved.settings.request_profiles.get(&kind), Some(&prompt));
+
+    // Do not subtract punctuation or spaces inside quoted keys and values.
+    let mut boundary = json!({"key: x":[{},[],{"nested":"中, : \"\\\n"},true,null],"text":""});
+    let padding = 65536 - serde_json::to_vec(&boundary).unwrap().len();
+    boundary["text"] = json!("x".repeat(padding));
+    let selection = ProviderUserAgentOverride::Configuration {
+        document: document(&boundary),
+    };
+    repository
+        .replace_user_agent_override(
+            &kind,
+            selection.clone(),
+            settings_replacement(revision, "boundary", 700).audit,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        repository.load_user_agent_override(&kind).await.unwrap(),
+        selection
+    );
+    let saved = repository.load_control_plane().await.unwrap();
+    boundary["text"] = json!("x".repeat(padding + 1));
+    let mut oversized = settings_replacement(saved.settings.settings_revision, "oversized", 700);
+    oversized
+        .settings
+        .request_profile_updates
+        .insert(kind, Some(document(&boundary)));
+    assert!(matches!(
+        repository.replace_control_plane(oversized).await,
+        Err(gateway_store::StoreError::InvalidData { .. })
+    ));
+    for invalid in [boundary, json!([])] {
+        let error = sqlx::query("update provider_outbound_user_agents set configuration_json=$1 where provider_kind='antigravity'")
+            .bind(invalid).execute(&db.pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("provider_outbound_user_agent_selection")
+        );
+    }
+    assert_eq!(repository.load_control_plane().await.unwrap(), saved);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn request_profiles_reset_audits_legacy_overrides_once_and_preserves_archive() {
+    use gateway_core::routing::ProviderKind;
+    let Some(db) = TestDatabase::create("profile_reset").await else {
+        return;
+    };
+    let repository = PgControlPlaneRepository::new(db.pool.clone());
+    sqlx::query(
+        "insert into provider_outbound_user_agents
+         (provider_kind,mode,custom_user_agent,legacy_selection) values
+         ('openai','custom','fixed UA','{\"mode\":\"custom\"}'),
+         ('xai','custom-auto-version','automatic UA',null),('other','default',null,null)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut revision = repository
+        .load_control_plane()
+        .await
+        .unwrap()
+        .settings
+        .settings_revision;
+    for (id, kinds) in [
+        ("omitted", &[][..]),
+        ("fixed", &["openai"]),
+        ("automatic", &["xai"]),
+        ("unchanged", &["openai", "xai", "other", "missing"]),
+    ] {
+        let mut update = settings_replacement(revision, id, 700);
+        for kind in kinds {
+            update
+                .settings
+                .request_profile_updates
+                .insert(ProviderKind::new(*kind).unwrap(), None);
+        }
+        revision = repository
+            .replace_control_plane(update)
+            .await
+            .unwrap()
+            .settings
+            .settings_revision;
+    }
+    let fields: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events order by config_revision",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields.len(), 4);
+    assert!(
+        !fields[0]
+            .iter()
+            .any(|f| f == "provider_request_profiles_json")
+    );
+    assert_eq!(fields[1], ["provider_request_profiles_json"]);
+    assert_eq!(fields[2], ["provider_request_profiles_json"]);
+    assert!(fields[3].is_empty());
+    let archive: Value = sqlx::query_scalar(
+        "select legacy_selection from provider_outbound_user_agents where provider_kind='openai'
+         and mode='default' and custom_user_agent is null and configuration_json is null",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(archive, json!({"mode":"custom"}));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn request_profiles_check_retained_entries_and_audit_actual_changes() {
+    use gateway_core::{account::OpaqueProviderData, routing::ProviderKind};
+    let Some(database) = TestDatabase::create("profiles_capacity").await else {
+        return;
+    };
+    let repository = PgControlPlaneRepository::new(database.pool.clone());
+    sqlx::query(
+        "insert into provider_outbound_user_agents (provider_kind,mode,configuration_json)
+        select 'provider_' || n, 'configuration', '{}'::jsonb from generate_series(1,256) n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let initial = repository.load_control_plane().await.unwrap();
+    let revision = initial.settings.settings_revision;
+    let profile = OpaqueProviderData::new(Default::default());
+    let new_kind = ProviderKind::new("newprovider").unwrap();
+    let mut update = settings_replacement(revision, "overflow", 700);
+    update
+        .settings
+        .request_profile_updates
+        .insert(new_kind.clone(), Some(profile.clone()));
+    assert!(matches!(
+        repository.replace_control_plane(update).await,
+        Err(gateway_store::StoreError::InvalidData { .. })
+    ));
+    assert_eq!(repository.load_control_plane().await.unwrap(), initial);
+    let mut replace = settings_replacement(revision, "replace", 700);
+    replace
+        .settings
+        .request_profile_updates
+        .insert(new_kind.clone(), Some(profile.clone()));
+    replace
+        .settings
+        .request_profile_updates
+        .insert(ProviderKind::new("provider_1").unwrap(), None);
+    let saved = repository.replace_control_plane(replace).await.unwrap();
+    assert_eq!(saved.settings.request_profiles.len(), 256);
+    assert_eq!(
+        saved.settings.request_profiles.get(&new_kind),
+        Some(&profile)
+    );
+    let repeated = settings_replacement(saved.settings.settings_revision, "repeat", 700);
+    repository.replace_control_plane(repeated).await.unwrap();
+    let fields: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events order by config_revision",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(
+        fields[0]
+            .iter()
+            .any(|field| field == "provider_request_profiles_json")
+    );
+    assert!(fields[1].is_empty(), "{fields:?}");
+    database.close().await;
+}
+
+#[tokio::test]
 async fn settings_revision_rejects_stale_forms_without_writes_or_audit() {
     let Some(database) = TestDatabase::create("settings_revision_stale").await else {
         return;
@@ -1021,6 +1237,7 @@ async fn request_tuning_overrides_should_round_trip() {
         max_waiting_per_key: Some(8),
         key_concurrency_wait_timeout_seconds: Some(30),
         max_account_switches: Some(7),
+        max_same_account_retries: Some(0),
         max_request_attempts: Some(8),
         websocket_max_retries: Some(9),
 
@@ -1064,9 +1281,11 @@ async fn request_tuning_overrides_should_round_trip() {
     disabled.request_tuning = RequestTuningOverrides {
         account_busy_wait_enabled: Some(false),
         switch_account_on_queue_failure: None,
+        max_same_account_retries: None,
         ..expected
     };
-    let expected_disabled = disabled.request_tuning.clone();
+    let mut expected_disabled = disabled.request_tuning.clone();
+    expected_disabled.max_same_account_retries = Some(0);
     repository
         .update_runtime_settings(disabled)
         .await
@@ -1634,18 +1853,22 @@ async fn retention_upgrade_preserves_saved_values_and_reconciles_short_cleanup_w
     }
 }
 
-#[tokio::test]
-async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
-    use gateway_core::account::ResetWindowWeights;
-    let old = sqlx::migrate::Migrator {
+fn settings_migrator_through(version: i64) -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator {
         migrations: super::TEST_MIGRATOR
             .iter()
-            .filter(|migration| migration.version < 93)
+            .filter(|migration| migration.version <= version)
             .cloned()
             .collect::<Vec<_>>()
             .into(),
         ..sqlx::migrate::Migrator::DEFAULT
-    };
+    }
+}
+
+#[tokio::test]
+async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
+    use gateway_core::account::QuotaResetConfig;
+    let old = settings_migrator_through(92);
     let Some(database) = TestDatabase::create_with_migrator("quota_reset_weights", &old).await
     else {
         return;
@@ -1654,18 +1877,10 @@ async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
         .fetch_one(&database.pool)
         .await
         .unwrap();
-    sqlx::migrate::Migrator {
-        migrations: super::TEST_MIGRATOR
-            .iter()
-            .filter(|migration| migration.version <= 93)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..sqlx::migrate::Migrator::DEFAULT
-    }
-    .run(&database.pool)
-    .await
-    .unwrap();
+    settings_migrator_through(93)
+        .run(&database.pool)
+        .await
+        .unwrap();
     let after: Value = sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
         .fetch_one(&database.pool)
         .await
@@ -1677,10 +1892,34 @@ async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
     for (field, value) in before.as_object().unwrap() {
         assert_eq!(&after[field], value, "{field}");
     }
-    // Verify this historical migration before upgrading to the current repository schema.
+    settings_migrator_through(117)
+        .run(&database.pool)
+        .await
+        .unwrap();
+    let previous: i64 = sqlx::query_scalar(
+        "update runtime_settings set quota_reset_window_weights_json = $1 where id=1 returning config_revision"
+    ).bind(json!({"fiveHour":0.5,"weekly":2,"monthly":0})).fetch_one(&database.pool).await.unwrap();
     super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
-    let weights = ResetWindowWeights::new([1.5, 2.0, 0.0]).unwrap();
+    let upgraded = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        upgraded.quota_reset_window_weights,
+        QuotaResetConfig::new([0.5, 2.0, 0.0], 0).unwrap()
+    );
+    assert_eq!(upgraded.config_revision, upgraded.settings_revision);
+    let revision: i64 =
+        sqlx::query_scalar("select config_revision from runtime_settings where id=1")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(revision, previous + 1);
+    let defaults: Value = sqlx::query_scalar("update runtime_settings set quota_reset_window_weights_json=default where id=1 returning quota_reset_window_weights_json")
+        .fetch_one(&database.pool).await.unwrap();
+    assert_eq!(
+        defaults,
+        json!({"fiveHour":0,"weekly":0,"monthly":0,"toleranceMinutes":0})
+    );
+    let weights = QuotaResetConfig::new([1.5, 2.0, 0.0], 30).unwrap();
     for strategy in ["quota_reset_priority", "smart", "sticky"] {
         let mut update = settings_with_margin(3_600);
         update.rotation_strategy = strategy.to_owned();
@@ -1930,15 +2169,9 @@ async fn prompt_rewrite_migration_adds_empty_rules_without_changing_existing_set
 async fn openai_request_defaults_migration_preserves_explicit_policies_and_advances_revision_once()
 {
     use gateway_core::account::OpenAiRequestCountry;
-    let old = sqlx::migrate::Migrator {
-        migrations: super::TEST_MIGRATOR
-            .iter()
-            .filter(|migration| migration.version <= 111)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into(),
-        ..sqlx::migrate::Migrator::DEFAULT
-    };
+    let old = settings_migrator_through(111);
+    // 只检查 0112 的修订号与幂等性；0118 会独立推进修订号。
+    let request_defaults = settings_migrator_through(112);
     for (country, residency, expected_country, expected_residency, changed) in [
         (
             json!({"mode":"follow_location"}),
@@ -1989,7 +2222,7 @@ async fn openai_request_defaults_migration_preserves_explicit_policies_and_advan
                 .fetch_one(&database.pool)
                 .await
                 .unwrap();
-        super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+        request_defaults.run(&database.pool).await.unwrap();
         let after: Value =
             sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
                 .fetch_one(&database.pool)
@@ -2012,7 +2245,7 @@ async fn openai_request_defaults_migration_preserves_explicit_policies_and_advan
                 assert_eq!(&after[field], value, "unrelated field {field}");
             }
         }
-        super::TEST_MIGRATOR.run(&database.pool).await.unwrap();
+        request_defaults.run(&database.pool).await.unwrap();
         let repeated: Value =
             sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
                 .fetch_one(&database.pool)

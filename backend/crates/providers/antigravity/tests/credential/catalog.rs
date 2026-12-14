@@ -220,7 +220,7 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         .expect("native GenAI catalog");
     assert_eq!(entries.len(), expected["models"].as_object().unwrap().len());
     for entry in entries {
-        let payload = entry.payload;
+        let payload = entry.content.native().expect("native model");
         let actual: serde_json::Value = serde_json::from_slice(payload.body()).unwrap();
         assert_eq!(actual, expected["models"][entry.model.as_str()]);
     }
@@ -275,7 +275,7 @@ async fn native_catalog_selects_whole_objects_only_from_authorized_sources() {
             .unwrap()
             .expect("native GenAI catalog");
         assert_eq!(entries.len(), 1);
-        let payload = &entries[0].payload;
+        let payload = entries[0].content.native().expect("native GenAI model");
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(payload.body()).unwrap(),
             expected
@@ -318,7 +318,10 @@ async fn legacy_catalog_restores_known_fields_and_refreshes_full_discovery_metad
     let mut expected = old_model;
     expected.as_object_mut().unwrap().remove("quotaInfo");
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(entries[0].payload.body()).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(
+            entries[0].content.native().expect("native model").body()
+        )
+        .unwrap(),
         expected
     );
     for protocol in ["codex", "anthropic"] {
@@ -374,7 +377,10 @@ async fn legacy_catalog_restores_known_fields_and_refreshes_full_discovery_metad
         .find(|m| m.model.as_str() == "fixture-model")
         .unwrap();
     assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(model.payload.body()).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(
+            model.content.native().expect("native model").body()
+        )
+        .unwrap(),
         json!({"displayName":"Updated", "maxOutputTokens":200, "future":null})
     );
     fixture

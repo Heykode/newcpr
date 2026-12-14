@@ -193,10 +193,11 @@ mod query {
     }
 
     #[test]
-    fn account_query_should_parse_creation_and_relogin_sort_fields_from_url() {
+    fn account_query_should_parse_creation_plan_and_relogin_sort_fields_from_url() {
         for (field, expected_field) in [
             ("createdAt", AccountSortField::CreatedAt),
             ("addedAt", AccountSortField::CreatedAt),
+            ("planType", AccountSortField::PlanType),
             ("reloginCount", AccountSortField::ReloginCount),
         ] {
             for (direction, expected) in
@@ -1121,6 +1122,36 @@ mod response {
     }
 
     #[tokio::test]
+    async fn plan_sorted_list_surfaces_store_failures_and_projects_the_observed_plan() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let path = "/api/admin/accounts?sortBy=planType&sortDirection=asc";
+        let response = request_account(&fixture, Method::GET, path).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        for (stored, observed, display, expected, label) in [
+            (Some("unknown"), Some("free"), None, Some("free"), "Free"),
+            (
+                Some("plus"),
+                Some("free"),
+                Some("Other"),
+                Some("plus"),
+                "Plus",
+            ),
+            (None, Some("pro"), Some("Pro Tier"), Some("pro"), "Pro Tier"),
+            (None, None, None, None, "未知套餐"),
+        ] {
+            let mut item = account_fixture();
+            item.account.plan_type = stored.map(str::to_owned);
+            item.quota.plan_type = observed.map(str::to_owned);
+            item.quota.plan_type_display = display.map(str::to_owned);
+            *fixture.account.lock().unwrap() = Some(item);
+            let value = account_response(&fixture, Method::GET, path, true).await;
+            assert_eq!(value["planType"], json!(expected));
+            assert_eq!(value["planTypeDisplay"], label);
+        }
+    }
+
+    #[tokio::test]
     async fn account_routes_should_serialize_persisted_relogin_count_and_last_success() {
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
@@ -1526,11 +1557,20 @@ mod response {
 
     #[tokio::test]
     async fn model_rate_limits_reach_list_detail_and_quota_refresh_without_account_cooldown() {
-        use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
+        use gateway_admin::model::accounts::{AccountConnection, AccountTransport};
+        use gateway_core::provider_ports::{
+            ModelQuotaProbe, ProviderCooldownScope, ProviderScopedCooldown,
+        };
+        use gateway_protocol::request::Daybreak;
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
         let mut item = account_fixture();
         let until: DateTime<Utc> = "2026-12-04T12:00:00Z".parse().unwrap();
+        item.daybreak = vec![Daybreak::Blue, Daybreak::Red];
+        item.connection = Some(AccountConnection {
+            transport: AccountTransport::PreferWebsocket,
+            credential_revision: 1,
+        });
         item.model_cooldowns.push(
             ProviderScopedCooldown::new(
                 gateway_core::account::ProviderAccountId::new("acct_cost").unwrap(),
@@ -1541,6 +1581,17 @@ mod response {
                 until.into(),
             )
             .with_rate_limited_until(Some(until.into())),
+        );
+        item.model_cooldowns.push(
+            ProviderScopedCooldown::new(
+                gateway_core::account::ProviderAccountId::new("acct_cost").unwrap(),
+                gateway_core::account::CredentialRevision::new(1).unwrap(),
+                ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("model-pending").unwrap(),
+                ),
+                until.into(),
+            )
+            .with_quota_probe(Some(ModelQuotaProbe::schedule(until.into(), 0, None))),
         );
         *fixture.account.lock().unwrap() = Some(item);
         for (method, path, is_list) in [
@@ -1557,8 +1608,17 @@ mod response {
                 value["quota"]["modelRateLimits"],
                 json!([{
                     "model": "gpt-6-astra", "until": "2026-12-04T20:00:00+08:00",
-                    "untilDisplay": "2026-12-04 20:00:00"
+                    "untilDisplay": "2026-12-04 20:00:00", "recoveryProbeRequired": false
+                }, {
+                    "model": "model-pending", "until": "2026-12-04T20:05:00+08:00",
+                    "untilDisplay": "2026-12-04 20:05:00", "recoveryProbeRequired": true
                 }]),
+                "{path}"
+            );
+            assert_eq!(value["daybreak"], json!(["blue", "red"]), "{path}");
+            assert_eq!(
+                value["connection"],
+                json!({"transport":"prefer_websocket","credentialRevision":1}),
                 "{path}"
             );
             assert!(value["rateLimitedUntil"].is_null());
@@ -1802,18 +1862,123 @@ mod response {
         }
     }
 
-    async fn account_response(
+    #[tokio::test]
+    async fn quota_actions_match_list_and_detail_capabilities_for_each_authentication() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        for (auth, readable, refresh, forecast) in [
+            ("siwc", false, false, false),
+            ("oauth", true, false, false),
+            ("oauth", true, true, false),
+            ("oauth", true, true, true),
+        ] {
+            let mut account = account_fixture();
+            account.account.authentication_kind = auth.into();
+            account.capabilities.quota = readable;
+            account.capabilities.quota_refresh = refresh;
+            account.capabilities.quota_forecast = forecast;
+            account.capabilities.credential_refresh = true;
+            account.capabilities.reauthorize = true;
+            account.capabilities.quota_settings_supported = readable;
+            if !readable {
+                account.quota = Default::default();
+            }
+            *fixture.account.lock().unwrap() = Some(account);
+            let list = account_response(&fixture, Method::GET, "/api/admin/accounts", true).await;
+            let caps = &list["capabilities"];
+            assert_eq!(caps["quota"], readable);
+            assert_eq!(caps["quotaRefresh"], refresh);
+            assert_eq!(caps["quotaForecast"], forecast);
+            assert_eq!(caps["credentialRefresh"], true);
+            assert_eq!(caps["reauthorize"], true);
+            assert_eq!(caps["automaticReset"], auth == "oauth");
+            for path in [
+                "/api/admin/accounts/detail?accountId=acct_cost",
+                "/api/admin/accounts/quota?accountId=acct_cost",
+            ] {
+                let detail = account_response(&fixture, Method::GET, path, false).await;
+                assert_eq!(&detail["capabilities"], caps);
+                if !readable {
+                    assert!(detail["quota"]["refreshedAt"].is_null());
+                    assert_eq!(detail["usage"]["windowKind"], "general");
+                }
+            }
+            for (method, path, allowed) in [
+                (Method::POST, "/api/admin/accounts/quota/refresh", refresh),
+                (
+                    Method::GET,
+                    "/api/admin/accounts/quota-forecast?accountId=acct_cost",
+                    forecast,
+                ),
+            ] {
+                let response = request_account(&fixture, method, path).await;
+                assert_eq!(
+                    response.status(),
+                    if allowed {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::BAD_REQUEST
+                    },
+                    "{auth} {path}"
+                );
+                let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+                let value: Value = serde_json::from_slice(&bytes).unwrap();
+                if !allowed {
+                    assert!(value["data"].is_null());
+                    assert!(value["message"].is_string());
+                } else if path.contains("quota-forecast") {
+                    assert_eq!(value["data"]["accountId"], "acct_cost");
+                    for (index, period) in ["weekly", "monthly"].iter().enumerate() {
+                        assert_eq!(value["data"]["forecasts"][index]["period"], *period);
+                    }
+                } else {
+                    assert_eq!(&value["data"]["account"]["capabilities"], caps);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_quota_allows_read_but_rejects_refresh_and_forecast() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let mut account = account_fixture();
+        account.capabilities.quota_refresh = false;
+        account.capabilities.quota_forecast = false;
+        *fixture.account.lock().unwrap() = Some(account);
+        let row = account_response(
+            &fixture,
+            Method::GET,
+            "/api/admin/accounts/quota?accountId=acct_cost",
+            false,
+        )
+        .await;
+        assert_eq!(row["capabilities"]["quota"], true);
+        assert_eq!(row["capabilities"]["quotaRefresh"], false);
+        assert_eq!(row["capabilities"]["quotaForecast"], false);
+        for (method, path) in [
+            (Method::POST, "/api/admin/accounts/quota/refresh"),
+            (
+                Method::GET,
+                "/api/admin/accounts/quota-forecast?accountId=acct_cost",
+            ),
+        ] {
+            let response = request_account(&fixture, method, path).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        }
+    }
+
+    async fn request_account(
         fixture: &AdminTestFixture,
         method: Method,
         path: &str,
-        is_list: bool,
-    ) -> Value {
+    ) -> axum::response::Response {
         let body = if method == Method::POST {
             Body::from(json!({"accountId": "acct_cost"}).to_string())
         } else {
             Body::empty()
         };
-        let response = gateway_api::admin::accounts::router::<AdminTestState>()
+        gateway_api::admin::accounts::router::<AdminTestState>()
             .with_state(fixture.state())
             .oneshot(
                 Request::builder()
@@ -1826,8 +1991,17 @@ mod response {
                     .expect("account request"),
             )
             .await
-            .expect("account response");
-        assert_eq!(response.status(), StatusCode::OK);
+            .expect("account response")
+    }
+
+    async fn account_response(
+        fixture: &AdminTestFixture,
+        method: Method,
+        path: &str,
+        is_list: bool,
+    ) -> Value {
+        let response = request_account(fixture, method, path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
         let body = to_bytes(response.into_body(), 64 * 1024)
             .await
             .expect("account response body");
@@ -1869,6 +2043,10 @@ mod response {
         for observed_at in [Some(observed_at), None] {
             *fixture.provider_models.lock().unwrap() = Some(ProviderModels {
                 models: vec![ProviderModel {
+                    daybreak: vec![
+                        gateway_protocol::request::Daybreak::Blue,
+                        gateway_protocol::request::Daybreak::Red,
+                    ],
                     id: UpstreamModelId::new("model-a").unwrap(),
                     name: "Model A".to_owned(),
                 }],
@@ -1901,7 +2079,7 @@ mod response {
                 let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
                 assert_eq!(
                     value["data"]["models"],
-                    json!([{ "id": "model-a", "label": "model-a" }])
+                    json!([{ "id": "model-a", "label": "model-a", "daybreak":["blue","red"] }])
                 );
                 assert_eq!(
                     value["data"]["observedAt"],
@@ -1919,10 +2097,15 @@ mod response {
         let now = Utc::now();
         let quota = QuotaState::allowed(now.into());
         AccountDirectoryItem {
+            connection: None,
+            daybreak: Vec::new(),
             schedule_duty: None,
             model_cooldowns: Default::default(),
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
+                quota: true,
+                quota_refresh: true,
+                quota_forecast: true,
                 quota_settings_supported: true,
                 ..Default::default()
             },
@@ -2021,7 +2204,7 @@ mod response {
                 models: vec![],
             }),
             quota: ProviderQuota {
-                daily_used_percent: None,
+                shift_usage: None,
                 paused_windows: Default::default(),
                 credits: None,
                 plan_type_display: None,
@@ -2220,6 +2403,39 @@ mod actions {
                 .field(),
             "creditId"
         );
+    }
+
+    #[test]
+    fn siwc_registration_is_selected_only_at_start_for_openai() {
+        let valid = json!({"provider":"openai","name":"local","authenticationKind":"siwc","agentName":"Studio"});
+        let request: StartAccountAuthorizationRequest =
+            serde_json::from_value(valid.clone()).unwrap();
+        request.validate().unwrap();
+        assert_eq!(request.agent_name.as_deref(), Some("Studio"));
+        assert_eq!(request.name, "local");
+        for (key, value) in [
+            ("agentName", json!("  ")),
+            ("agentName", json!("bad\nname")),
+            ("agentName", json!("x".repeat(513))),
+            ("agentName", json!(null)),
+            ("accountId", json!("acct_existing")),
+            ("authenticationKind", json!("oauth")),
+            ("authenticationKind", json!("other")),
+            ("provider", json!("xai")),
+            ("provider", json!("antigravity")),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = value;
+            assert!(
+                serde_json::from_value::<StartAccountAuthorizationRequest>(invalid)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+        assert!(serde_json::from_value::<CompleteAccountAuthorizationRequest>(json!({
+            "provider":"openai","flowId":"flow","callbackUrl":"http://localhost/","authenticationKind":"siwc"
+        })).is_err());
     }
 
     #[test]

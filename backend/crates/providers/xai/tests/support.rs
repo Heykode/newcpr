@@ -63,7 +63,12 @@ pub fn grok_quota_service(
     repository: GrokCredentialRepository,
     transport: Arc<dyn GrokBillingTransport>,
 ) -> GrokCredentialQuotaService {
-    GrokCredentialQuotaService::new(repository, transport, xai_wire_profile())
+    GrokCredentialQuotaService::new(
+        repository,
+        transport,
+        xai_wire_profile(),
+        Default::default(),
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -485,7 +490,11 @@ impl ProviderAccountStore for MemoryProviderAccountStore {
         let stored = accounts
             .get_mut(&observation.account_id)
             .ok_or_else(invalid)?;
-        if stored.account.revision() != observation.expected_revision {
+        if stored.account.revision() != observation.expected_revision
+            || observation.merge_base.is_some_and(|base| {
+                base.observed_at != stored.quota.as_ref().map(|obs| obs.observed_at)
+            })
+        {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let quota = observation.state;

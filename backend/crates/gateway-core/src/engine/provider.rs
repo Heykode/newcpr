@@ -780,6 +780,14 @@ pub trait Provider: Send + Sync {
         ProviderRequestObservation::default()
     }
 
+    /// 成功响应可关联哪种传输的未交付失败，仅用于观测。
+    fn recovered_session_transport(
+        &self,
+        _transport: &UpstreamTransport,
+    ) -> Option<UpstreamTransport> {
+        None
+    }
+
     /// 查询当前 Provider 的实时模型目录，并由 Provider 自己编译能力事实。
     ///
     /// # Errors
@@ -791,6 +799,7 @@ pub trait Provider: Send + Sync {
 
     /// 读取当前客户端协议的原生目录，必须限定到认证时冻结的账号范围。
     /// `None` 表示不提供该协议的原生目录；读取失败不能伪装成不支持。
+    /// 有适配器时，同档位的不同账号可能按公开模型名分别命中绑定，须保留每个候选来源
     async fn query_client_model_catalog(
         &self,
         _client_api_key_id: &ClientApiKeyId,

@@ -54,7 +54,7 @@ use crate::support::{
 
 #[tokio::test]
 async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
-    let mut bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let mut bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
 
@@ -76,8 +76,21 @@ async fn xai_bundle_exposes_core_admin_and_drains_worker_contributions_once() {
 }
 
 #[tokio::test]
+async fn xai_quota_capabilities_require_oauth() {
+    let bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
+        .await
+        .unwrap();
+    let provider = bundle.admin_provider();
+    let id = ProviderAccountId::new("acct_quota").unwrap();
+    let oauth = provider.account_capabilities(&id, "oauth");
+    assert!(oauth.quota && oauth.quota_refresh && oauth.quota_forecast);
+    let unknown = provider.account_capabilities(&id, "unknown");
+    assert!(!unknown.quota && !unknown.quota_refresh && !unknown.quota_forecast);
+}
+
+#[tokio::test]
 async fn xai_quota_catalog_worker_treats_empty_account_pool_as_idle() {
-    let mut bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let mut bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
 
@@ -93,6 +106,7 @@ async fn xai_quota_catalog_worker_preserves_store_failures() {
     let mut bundle = provider_xai::initialize(
         xai_config(),
         provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -132,7 +146,7 @@ async fn run_quota_catalog_cycle(
 
 #[tokio::test]
 async fn xai_admin_provider_validates_known_billing_breakdown() {
-    let bundle = provider_xai::initialize(xai_config(), provider_ports())
+    let bundle = provider_xai::initialize(xai_config(), provider_ports(), Default::default())
         .await
         .expect("xAI bundle");
     let admin = bundle.admin_provider();
@@ -195,6 +209,7 @@ async fn xai_admin_provider_restores_full_pending_envelope_and_binds_owner() {
             Arc::new(MemoryProviderAccountStore::default()),
             Arc::clone(&pending),
         ),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -276,6 +291,56 @@ async fn xai_admin_provider_restores_full_pending_envelope_and_binds_owner() {
 }
 
 #[tokio::test]
+async fn cached_subscription_tier_is_visible_without_changing_quota_or_account_plan() {
+    use gateway_core::account::{QuotaObservation, QuotaState};
+    let store = Arc::new(MemoryProviderAccountStore::default());
+    let input = create_input("plan_cache", "subject-plan-cache");
+    seed_input(&store, &input).await.unwrap();
+    let account = store.account(&input.account_id).unwrap();
+    let bundle = provider_xai::initialize(
+        xai_config(),
+        provider_ports_with_catalog(
+            Arc::clone(&store),
+            Arc::new(TestOAuthPending::default()),
+            Arc::new(TestCatalogCache::default()),
+        ),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let admin = bundle.admin_provider();
+    let request = || ProviderQuotaRequest {
+        account_id: account.id().clone(),
+        refresh: false,
+        rolling_usage: None,
+    };
+    assert!(admin.quota(request()).await.unwrap().plan_type.is_none());
+    store
+        .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
+            quota_pause: None,
+            plan_type: None,
+            account_id: account.id().clone(),
+            expected_revision: account.revision(),
+            quota: OpaqueProviderData::new(Map::from_iter([(
+                "subscriptionTier".into(),
+                json!("SuperGrokPro"),
+            )])),
+            observed_at: SystemTime::now(),
+            state: QuotaState::unknown(),
+        })
+        .await
+        .unwrap();
+    let quota = admin.quota(request()).await.unwrap();
+    assert_eq!(quota.plan_type.as_deref(), Some("SuperGrokPro"));
+    assert_eq!(quota.windows[0].key, "free-rolling-24h");
+    assert_eq!(
+        store.account(account.id()).unwrap().plan_type(),
+        account.plan_type()
+    );
+}
+
+#[tokio::test]
 async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() {
     let store = Arc::new(MemoryProviderAccountStore::default());
     let input = create_input("admin_projection", "subject-admin-projection");
@@ -295,6 +360,7 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
             Arc::new(TestOAuthPending::default()),
             catalog_cache,
         ),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -381,11 +447,8 @@ async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() 
         .expect("canonical export");
     assert_eq!(exported.account_ids, vec![input.account_id]);
     let document = exported.document.expose_to_provider().expose_to_provider();
-    assert_eq!(document.get("version").and_then(Value::as_u64), Some(1));
-    assert_eq!(
-        document.get("type").and_then(Value::as_str),
-        Some("oauth-account-bundle")
-    );
+    assert_eq!(document["accounts"][0]["authenticationKind"], "oauth");
+    assert_eq!(document["accounts"][0]["credentials"]["schemaVersion"], 2);
     let entries =
         provider_xai::GrokOAuthImportDocument::parse_json(&serde_json::to_vec(document).unwrap())
             .unwrap()
@@ -404,6 +467,7 @@ async fn xai_admin_provider_rejects_unprepared_mutations_before_store_commit() {
     let bundle = provider_xai::initialize(
         xai_config(),
         provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -566,6 +630,7 @@ async fn xai_admin_provider_preserves_conflict_for_changed_account_identity() {
     let bundle = provider_xai::initialize(
         xai_config(),
         provider_ports_with(store, Arc::new(TestOAuthPending::default())),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -621,6 +686,7 @@ async fn xai_admin_provider_preserves_conflict_for_in_progress_authorization() {
             Arc::new(MemoryProviderAccountStore::default()),
             pending.clone(),
         ),
+        Default::default(),
     )
     .await
     .expect("xAI bundle");
@@ -810,7 +876,7 @@ impl ProviderLeasePort for TestLeases {
                     (
                         account,
                         AccountRuntimeSignals {
-                            daily_used_percent: None,
+                            shift_usage: None,
                             in_flight: 0,
                             recent_requests: 0,
                             last_started_at: None,

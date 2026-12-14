@@ -36,7 +36,7 @@ pub struct RuntimeSettingsView {
     pub provider_settings: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     pub prompt_rewrite_rules: Vec<gateway_core::settings::prompt_rewrite::PromptRewriteRule>,
     pub provider_request_profiles: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-    pub quota_reset_window_weights_defaults: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights_defaults: gateway_core::account::QuotaResetConfig,
     pub config_revision: u64,
     pub turn_state_injection_enabled: bool,
     pub turn_state_models: Vec<String>,
@@ -60,7 +60,7 @@ pub struct RuntimeSettingsView {
     pub codex_quota_overdraft_probe_model: String,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u64,
@@ -122,7 +122,7 @@ pub struct UpdateRuntimeSettingsRequest {
     pub codex_quota_overdraft_probe_model: Option<String>,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub usage_retention_days: u64,
@@ -252,6 +252,15 @@ impl UpdateRuntimeSettingsRequest {
             self.min_codex_desktop_version.as_deref(),
             "minCodexDesktopVersion",
         )?;
+        if self
+            .request_tuning
+            .max_same_account_retries
+            .is_some_and(|value| value >= RequestTuningOverrides::MAX_REQUEST_ATTEMPTS)
+        {
+            return Err(WireValidationError::new(
+                "requestTuning.maxSameAccountRetries",
+            ));
+        }
         if !self.request_tuning.validate() {
             return Err(WireValidationError::new("requestTuning"));
         }
@@ -393,7 +402,14 @@ impl From<RuntimeSettings> for RuntimeSettingsView {
             usage_retention_days: u64::from(settings.usage_retention_days),
             ops_event_retention_days: u64::from(settings.ops_event_retention_days),
             audit_retention_days: u64::from(settings.audit_retention_days),
-            request_tuning: settings.request_tuning,
+            request_tuning: RequestTuningOverrides {
+                max_same_account_retries: Some(
+                    settings.request_tuning.max_same_account_retries.unwrap_or(
+                        gateway_core::routing::RequestTuning::defaults().max_same_account_retries,
+                    ),
+                ),
+                ..settings.request_tuning
+            },
             updated_at: settings.updated_at,
         }
     }

@@ -104,6 +104,76 @@ pub(crate) struct MemoryAccountStore {
 }
 
 impl MemoryAccountStore {
+    pub(crate) fn set_http_transport(&self, id: &str) {
+        use provider_openai::credential::{
+            CodexCredentialCodec, CodexCredentialData, ResponsesTransport,
+        };
+
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        let mut data = CodexCredentialCodec::decode_complete(&stored.credential).unwrap();
+        let CodexCredentialData::OAuth(oauth) = &mut data else {
+            panic!("expected OAuth credential");
+        };
+        oauth.transport = ResponsesTransport::Http;
+        stored.credential = CodexCredentialCodec::encode_complete(data).unwrap();
+    }
+
+    pub(crate) async fn seed_siwc(&self, id: &str) -> ProviderAccount {
+        self.seed_siwc_with_transport(
+            id,
+            provider_openai::credential::ResponsesTransport::PreferWebsocket,
+        )
+        .await
+    }
+
+    pub(crate) async fn seed_siwc_with_transport(
+        &self,
+        id: &str,
+        transport: provider_openai::credential::ResponsesTransport,
+    ) -> ProviderAccount {
+        let credential = provider_openai::credential::CodexCredentialCodec::encode_complete(
+            serde_json::from_value(serde_json::json!({
+                "installation_id": uuid::Uuid::new_v4().to_string(),
+                "transport": transport,
+                "client_id": "app_issued", "id_token": "test-identity",
+                "subject": format!("user-{id}"),
+                "access_token": format!("opaque-test-access-{id}"),
+                "refresh_token": format!("opaque-test-refresh-{id}"),
+                "schema_version": 2, "scopes": ["chatgpt.tokens.use.direct", "offline_access"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let account = ProviderAccount::new(
+            ProviderAccountId::new(id).unwrap(),
+            ProviderKind::new("openai").unwrap(),
+            id.to_owned(),
+            Some(format!("user-{id}")),
+            "siwc".to_owned(),
+            CredentialRevision::new(1).unwrap(),
+            Some(SystemTime::now() + Duration::from_secs(3600)),
+        )
+        .with_account_facts(
+            true,
+            CredentialState::Ready,
+            QuotaState::unknown(),
+            None,
+            None,
+        )
+        .with_refresh_schedule(true, None);
+        self.create_account(NewProviderAccount {
+            account: account.clone(),
+            credential,
+            model_access: None,
+        })
+        .await
+        .unwrap();
+        account
+    }
+
     pub(crate) fn authentication(
         &self,
         account: &ProviderAccountId,
@@ -1171,7 +1241,7 @@ impl TestCapacityState {
 
 fn empty_capacity_signals() -> AccountRuntimeSignals {
     AccountRuntimeSignals {
-        daily_used_percent: None,
+        shift_usage: None,
         in_flight: 0,
         recent_requests: 0,
         last_started_at: None,
@@ -1317,7 +1387,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
                             .get(account)
                             .cloned()
                             .unwrap_or(AccountRuntimeSignals {
-                                daily_used_percent: None,
+                                shift_usage: None,
                                 in_flight: 0,
                                 recent_requests: 0,
                                 last_started_at: None,
@@ -2326,7 +2396,7 @@ impl ProviderCooldownPort for MemoryCooldownPort {
             let mut scoped = self.scoped.lock().expect("scoped cooldown lock");
             let key = (cooldown.account_id().clone(), cooldown.scope().clone());
             let current = scoped.get(&key);
-            if cooldown.until() <= SystemTime::now()
+            if (cooldown.quota_probe().is_none() && cooldown.until() <= SystemTime::now())
                 || current.is_some_and(|current| {
                     current.credential_revision() > cooldown.credential_revision()
                 })
@@ -2336,6 +2406,7 @@ impl ProviderCooldownPort for MemoryCooldownPort {
             let changed = current.is_none_or(|current| {
                 current.credential_revision() < cooldown.credential_revision()
                     || current.until() < cooldown.until()
+                    || cooldown.quota_probe().is_some()
             });
             if changed {
                 scoped.insert(key, cooldown);
@@ -2384,4 +2455,31 @@ impl ProviderCooldownPort for MemoryCooldownPort {
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async { Ok(false) })
     }
+}
+
+pub(crate) async fn seed_account_catalog(
+    store: &MemoryAccountStore,
+    id: &str,
+    protocol: u8,
+    catalog: serde_json::Value,
+) {
+    use gateway_core::account::AccountCatalogObservation;
+    let account = store.account(id).unwrap();
+    let mut document = vec![protocol];
+    serde_json::to_writer(&mut document, &catalog).unwrap();
+    assert!(
+        store
+            .save_account_catalog(
+                &AccountCatalogObservation {
+                    account_id: account.id().clone(),
+                    revision: account.revision(),
+                    plan: account.plan_type().map(str::to_owned),
+                    etag: None,
+                    observed_at: SystemTime::now(),
+                },
+                &document
+            )
+            .await
+            .unwrap()
+    );
 }

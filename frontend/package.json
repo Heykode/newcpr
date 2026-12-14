@@ -26,6 +26,7 @@
     "@vueuse/core": "^15.1.0",
     "@vueuse/integrations": "^15.1.0",
     "axios": "^1.22.0",
+    "circle-flags": "2.8.3",
     "dayjs": "^1.11.23",
     "dompurify": "^3.5.1",
     "echarts": "^6.1.0",

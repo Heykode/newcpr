@@ -64,6 +64,7 @@ use snapshot::{
 };
 
 const QUOTA_MERGE_ATTEMPTS: usize = 3;
+const WEEKLY_PROGRESS_FIELD: &str = "_cpr_weekly_progress";
 const BUCKET_USAGE_FIELD: &str = "_cpr_bucket_last_used_at";
 const LIMIT_EVIDENCE_FIELD: &str = "_cpr_quota_limit_evidence";
 pub(crate) const QUOTA_SCHEDULING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -304,6 +305,7 @@ pub struct CodexCredentialQuotaService {
     base_url: String,
     cooldowns: Arc<dyn ProviderCooldownPort>,
     runtime_policy: Option<Arc<dyn ProviderRuntimePolicyPort>>,
+    timezone: gateway_core::time::DeploymentTimeZone,
     request_tuning: Option<RequestTuningHandle>,
     scheduling: CodexQuotaSchedulingProjection,
     reset_consume_locks: reset_locks::ResetCreditLocks,
@@ -716,6 +718,7 @@ impl CodexCredentialQuotaService {
             base_url,
             cooldowns,
             runtime_policy: None,
+            timezone: Default::default(),
             request_tuning: None,
             scheduling: CodexQuotaSchedulingProjection::default(),
             reset_consume_locks: reset_locks::ResetCreditLocks::default(),
@@ -737,6 +740,12 @@ impl CodexCredentialQuotaService {
     #[must_use]
     pub fn with_session_proxy_pool(mut self, pool: Option<Arc<dyn SessionProxyPool>>) -> Self {
         self.session_proxy_pool = pool;
+        self
+    }
+
+    #[must_use]
+    pub fn with_timezone(mut self, timezone: gateway_core::time::DeploymentTimeZone) -> Self {
+        self.timezone = timezone;
         self
     }
 
@@ -1557,7 +1566,9 @@ impl CodexCredentialQuotaService {
         authority: QuotaRefreshAuthority,
         request_used_quota: bool,
     ) -> Result<bool, CodexCredentialQuotaError> {
-        if observations.is_empty() {
+        if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+            || observations.is_empty()
+        {
             return Ok(false);
         }
         for _ in 0..QUOTA_MERGE_ATTEMPTS {
@@ -1618,22 +1629,25 @@ impl CodexCredentialQuotaService {
                 })
                 .next();
             let plan_type = observed_account_plan(current_plan, observed_plan);
-            let existing = existing
+            let mut existing = existing
                 .map(|observation| observation.quota.into_inner())
                 .unwrap_or_default();
             if !has_quota_facts && existing_state.is_none() {
                 return Ok(false);
             }
             let prior = existing_state.unwrap_or_else(|| account.quota());
+            if let Some(previous) = &previous {
+                previous.write_weekly_readings(&mut existing);
+            }
             let (mut quota, updated_default) = merge_passive_quota(
                 existing,
-                rate_limits.iter().zip(&fresh).map(|(limits, observation)| {
-                    (
-                        limits,
-                        request_used_quota.then_some(observation.observed_at),
-                    )
-                }),
-            );
+                rate_limits
+                    .iter()
+                    .zip(&fresh)
+                    .map(|(limits, observation)| (limits, Some(observation.observed_at))),
+                request_used_quota,
+                self.timezone,
+            )?;
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
                 account.revision(),
@@ -1825,14 +1839,8 @@ impl CodexCredentialQuotaService {
         if observation.quota.expose_to_provider().is_empty() {
             return Ok(None);
         }
-        let observed_at = observation.observed_at;
-        let snapshot = parse_account_quota_snapshot(
-            account_id.clone(),
-            revision,
-            observed_at,
-            &Value::Object(observation.quota.expose_to_provider().clone()),
-        )?
-        .with_quota_state(observation.state);
+        let snapshot = quota_snapshot_from_observation(observation)
+            .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?;
         self.scheduling.observe(&snapshot);
         Ok(Some(snapshot))
     }
@@ -1926,6 +1934,8 @@ impl CodexCredentialQuotaService {
             object.remove(RECOVERY_FIELD);
             object.remove(BUCKET_USAGE_FIELD);
             object.remove(LIMIT_EVIDENCE_FIELD);
+            object.remove(snapshot::WEEKLY_READINGS_FIELD);
+            object.remove(WEEKLY_PROGRESS_FIELD);
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
                 account.revision(),
@@ -1974,6 +1984,7 @@ impl CodexCredentialQuotaService {
                         .with_observed_at(observed_at),
                 });
             }
+            snapshot.record_weekly_usage(previous.as_ref(), self.timezone, &mut object);
             snapshot.retain_limit_evidence(
                 account.quota_settings(),
                 previous.as_ref(),
@@ -2294,7 +2305,13 @@ pub(crate) fn observed_quota_window(
     key: &str,
 ) -> Option<CodexQuotaWindow> {
     // 只解释本次响应，不借用当前快照补全旧观测或把具名桶镜像当作账号额度
-    let (quota, _) = merge_passive_quota(Map::new(), std::iter::once((parsed, None)));
+    let (quota, _) = merge_passive_quota(
+        Map::new(),
+        std::iter::once((parsed, None)),
+        false,
+        Default::default(),
+    )
+    .ok()?;
     snapshot::quota_windows(&quota)
         .ok()?
         .into_iter()
@@ -2304,10 +2321,12 @@ pub(crate) fn observed_quota_window(
 fn merge_passive_quota<'a>(
     mut quota: Map<String, Value>,
     observations: impl IntoIterator<Item = (&'a ParsedRateLimits, Option<SystemTime>)>,
-) -> (Map<String, Value>, bool) {
+    request_used_quota: bool,
+    timezone: gateway_core::time::DeploymentTimeZone,
+) -> Result<(Map<String, Value>, bool), CodexCredentialQuotaError> {
     let mut updated_default = false;
     let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
-    for (rate_limits, used_at) in observations {
+    for (rate_limits, observed_at) in observations {
         let default_is_named_alias = default_limit_is_named_alias(rate_limits);
         let mut resolved_limit_ids = BTreeMap::new();
         for (wire_limit_id, details) in &rate_limits.limits {
@@ -2322,7 +2341,12 @@ fn merge_passive_quota<'a>(
             let Some(rate_limit) = passive_rate_limit_snapshot(details) else {
                 continue;
             };
-            updated_default |= limit_id == DEFAULT_CODEX_LIMIT_ID;
+            if limit_id == DEFAULT_CODEX_LIMIT_ID {
+                updated_default = true;
+                if let Some(at) = observed_at {
+                    snapshot::observe_passive_weekly(&mut quota, details, at, timezone)?;
+                }
+            }
             snapshots.upsert(&limit_id, details, rate_limit);
             resolved_limit_ids.insert(wire_limit_id.as_str(), limit_id);
         }
@@ -2338,7 +2362,7 @@ fn merge_passive_quota<'a>(
             })
             .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
         if let Some(active_limit) = active_limit {
-            if let Some(used_at) = used_at {
+            if let Some(used_at) = observed_at.filter(|_| request_used_quota) {
                 let usage = quota
                     .entry(BUCKET_USAGE_FIELD)
                     .or_insert_with(|| serde_json::json!({}));
@@ -2354,7 +2378,7 @@ fn merge_passive_quota<'a>(
         merge_passive_metadata(&mut quota, rate_limits);
     }
     snapshots.write_to_document(&mut quota);
-    (quota, updated_default)
+    Ok((quota, updated_default))
 }
 
 fn merge_passive_metadata(quota: &mut Map<String, Value>, rate_limits: &ParsedRateLimits) {

@@ -137,6 +137,7 @@ impl AccountProbeErrorSource {
 pub struct AccountProbeError {
     gateway: GatewayError,
     pub(super) proxy_hint: Option<ProxyConnectionHint>,
+    pub(super) retry_after: Option<std::time::Duration>,
     source: AccountProbeErrorSource,
     send_state: Option<UpstreamSendState>,
     upstream_response: Option<Box<AccountProbeUpstreamResponse>>,
@@ -154,6 +155,7 @@ impl AccountProbeError {
         Self {
             gateway,
             proxy_hint: None,
+            retry_after: None,
             source,
             send_state,
             upstream_response: upstream_response.map(Box::new),
@@ -195,6 +197,11 @@ impl AccountProbeError {
     #[must_use]
     pub const fn provider_error_kind(&self) -> Option<ProviderErrorKind> {
         self.provider_kind
+    }
+
+    #[must_use]
+    pub const fn retry_after(&self) -> Option<std::time::Duration> {
+        self.retry_after
     }
 
     #[must_use]

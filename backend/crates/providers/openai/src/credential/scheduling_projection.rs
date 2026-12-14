@@ -19,8 +19,10 @@ pub(super) struct SchedulingProjectionKey {
     pub client_key: ClientApiKeyId,
     pub scope: Arc<FrozenAccountScope>,
     pub model: String,
+    pub daybreak: Option<gateway_protocol::request::Daybreak>,
     pub policy: AccountSelectionPolicy,
-    pub requires_websocket: bool,
+    pub eligibility: super::ResponsesEligibility,
+    pub guardian: bool,
     pub concurrency_pool: ProviderConcurrencyPool,
     // NewCPR routes and eligibility can differ for the same model and frozen scope.
     pub provider_route: Option<String>,

@@ -108,7 +108,7 @@ pub async fn run() -> Result<(), BootstrapError> {
     )
     .await?;
     host.report_startup_ready("OpenAI Provider");
-    let mut xai = provider_xai::initialize(xai, provider_ports.clone()).await?;
+    let mut xai = provider_xai::initialize(xai, provider_ports.clone(), timezone).await?;
     host.report_startup_ready("xAI Provider");
     let mut antigravity = provider_antigravity::initialize(
         provider_ports,
@@ -187,7 +187,7 @@ pub async fn run() -> Result<(), BootstrapError> {
     plan.extend(admin.take_worker_contributions());
     host.start_workers(plan, store.worker_leader_lease())?;
     host.report_startup_ready("Workers");
-    host.serve(api.router()).await?;
+    host.serve(api.router(), core.shutdown_executions()).await?;
     Ok(())
 }
 

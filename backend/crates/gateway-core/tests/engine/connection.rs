@@ -12,11 +12,17 @@ fn now() -> Instant {
 fn openings_share_one_budget_and_elapsed_window() {
     let budget = ConnectionBudget::with_clock(now);
     let clone = budget.clone();
+    assert_eq!(budget.startup_remaining(), None);
     assert_eq!(budget.begin().unwrap(), Some(Duration::from_secs(30)));
     NOW.with(|now| now.set(now.get() + Duration::from_secs(28)));
     assert_eq!(clone.begin().unwrap(), Some(Duration::from_secs(2)));
-    NOW.with(|now| now.set(now.get() + Duration::from_secs(2)));
+    NOW.with(|now| now.set(now.get() + Duration::from_millis(1900)));
+    assert_eq!(clone.remaining(), Some(Duration::from_millis(100)));
+    assert_eq!(clone.startup_remaining(), Some(Duration::from_millis(100)));
+    assert!(budget.retry_delay(0, "req_budget").is_none());
+    NOW.with(|now| now.set(now.get() + Duration::from_millis(100)));
     assert!(budget.begin().is_err());
+    assert_eq!(clone.startup_remaining(), Some(Duration::ZERO));
     assert!(clone.retry_delay(0, "req_budget").is_none());
 }
 
@@ -56,17 +62,21 @@ fn sending_disables_recovery_without_limiting_generation() {
     drop(shared);
     NOW.with(|now| now.set(now.get() + Duration::from_secs(3600)));
     assert_eq!(budget.begin().unwrap(), None);
+    assert_eq!(budget.startup_remaining(), None);
     assert!(budget.retry_delay(0, "req_budget").is_none());
 }
 
 #[test]
-fn backoff_is_bounded_and_has_request_scoped_jitter() {
+fn connection_backoff_doubles_from_200ms_with_ten_percent_jitter() {
     let budget = ConnectionBudget::with_clock(now);
-    budget.begin().unwrap();
-    for retry in 0..3 {
-        let delay = budget.retry_delay(retry, "req_budget").unwrap();
-        assert!(delay >= Duration::from_millis(400 << retry));
-        assert!(delay <= Duration::from_millis(600 << retry));
+    for (retry, base_ms) in [(0, 200), (1, 400), (2, 800)] {
+        budget.begin().unwrap();
+        let range =
+            Duration::from_millis(base_ms * 9 / 10)..Duration::from_millis(base_ms * 11 / 10);
+        let delay = budget.retry_delay(retry, "req_connect").unwrap();
+        assert!(range.contains(&delay), "retry {retry}: {delay:?}");
+        assert_eq!(budget.retry_delay(retry, "req_connect"), Some(delay));
+        assert_ne!(budget.retry_delay(retry, "req_budget"), Some(delay));
     }
-    assert!(budget.retry_delay(3, "req_budget").is_none());
+    assert!(budget.retry_delay(3, "req_connect").is_none());
 }

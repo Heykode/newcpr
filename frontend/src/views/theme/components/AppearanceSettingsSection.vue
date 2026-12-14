@@ -27,9 +27,13 @@ const {
   globalCategory,
   preview,
   previewTheme,
+  activeFestival,
   component,
   query,
   resolvedPreview,
+  manual,
+  defaultSeed,
+  defaultTokens,
   previewStyle,
   modificationCount,
   dirty,
@@ -155,6 +159,8 @@ function saveTheme(event: MouseEvent) {
                 v-if="scope === 'global'"
                 v-model:category="globalCategory"
                 :draft="draft"
+                :manual="manual"
+                :defaults="defaultSeed"
                 :resolved="resolvedPreview"
                 :query="query"
                 @mode="setMode"
@@ -169,7 +175,8 @@ function saveTheme(event: MouseEvent) {
               <ThemeComponentTokenPanel
                 v-else
                 v-model="component"
-                :draft="draft"
+                :manual="manual"
+                :defaults="defaultTokens"
                 :resolved="resolvedPreview"
                 :query="query"
                 @change="setTokenOverride"
@@ -182,7 +189,7 @@ function saveTheme(event: MouseEvent) {
         </BaseCard>
 
         <div class="min-h-0 md:block" :class="mobilePreviewOpen ? 'block' : 'hidden'">
-          <ThemeEditorPreview v-model="preview" class="h-full" :theme="previewTheme" :style="previewStyle" />
+          <ThemeEditorPreview v-model="preview" class="h-full" :theme="previewTheme" :festival="activeFestival" :style="previewStyle" />
         </div>
       </div>
     </section>

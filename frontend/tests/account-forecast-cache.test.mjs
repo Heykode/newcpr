@@ -198,6 +198,32 @@ test('weekly summary displays the backend current-window estimate without recomp
   assert.equal(view({ ...base, quotaWindow: { ...base.quotaWindow, estimatedUsd: 1.2345 } }).amount, '$1.23')
 })
 
+test('revoking forecast support in a quota refresh does not start a second forecast', async (t) => {
+  const h = harness(t)
+  const updated = { id: 'a', capabilities: { quotaForecast: false }, planType: null, quota: { windows: [] } }
+  const modalModule = load('composables/useAccountQuotaForecast', {
+    vue,
+    '@/api': { refreshAccountQuota: async () => ({ account: updated }) },
+    '@/components/base/BaseToast': { toast: { success() {} } },
+  })
+  const published = []
+  const modal = h.scope.run(() => modalModule.useAccountQuotaForecast(
+    vue.ref('a'),
+    vue.ref(true),
+    account => published.push(account),
+    h.cache,
+    () => true,
+  ))
+  h.pending[0].resolve(report('a'))
+  await tick()
+  const refreshing = modal.refresh()
+  await tick()
+  assert.equal(h.pending.length, 1)
+  await refreshing
+  assert.deepEqual(published, [updated])
+  assert.equal(h.cache.peek('a', h.now()), null)
+})
+
 test('modal and list share manual refresh even when the quota reset boundary changes', async (t) => {
   const h = harness(t)
   const listModule = load('composables/useAccountListForecast', {
@@ -206,6 +232,7 @@ test('modal and list share manual refresh even when the quota reset boundary cha
   })
   const first = {
     id: 'a',
+    capabilities: { quotaForecast: true, quotaRefresh: true },
     planType: 'plus',
     quota: { windows: [{ key: 'week', resetAt: '2026-09-20T00:00:00Z', windowSeconds: 604800 }] },
   }

@@ -2,7 +2,7 @@
 import type { OutboundProxyRecord } from '@/api'
 import { LockKeyhole, Pencil, Plus, Power, RefreshCw, Search, Trash2, Users, Wifi, X } from '@lucide/vue'
 import { watchDebounced } from '@vueuse/core'
-import { computed, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { createProxy, deleteProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
 import { defaultRequestLocation, testProxyBatch } from '@/api/modules/proxies'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -17,6 +17,7 @@ import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { toast } from '@/components/base/BaseToast'
+import ProxyCountryFlag from '@/components/ProxyCountryFlag.vue'
 import RowActionMenu from '@/components/RowActionMenu.vue'
 import TextDetail from '@/components/TextDetail.vue'
 import { useAsyncAction } from '@/composables/useAsyncAction'
@@ -69,6 +70,13 @@ const showDisable = shallowRef(false)
 const pendingDisable = shallowRef<OutboundProxyRecord | null>(null)
 const disabling = computed(() => pendingDisable.value !== null && updatingIds.value.has(pendingDisable.value.id))
 const formTestAction = useAsyncAction()
+let formProbe: AbortController | undefined
+function cancelProbe() {
+  formProbe?.abort()
+  formProbe = undefined
+}
+watch([showForm, () => editing.value?.id, () => form.proxyUrl], cancelProbe, { flush: 'sync' })
+onScopeDispose(cancelProbe)
 const testingForm = computed(() => formTestAction.loading.value || (editing.value !== null && testingIds.value.has(editing.value.id)))
 const showAccounts = shallowRef(false)
 const inspected = shallowRef<OutboundProxyRecord | null>(null)
@@ -105,8 +113,12 @@ function selectPage(value: boolean) {
     select(proxy, value)
 }
 async function testSelected() {
-  if (batchTesting.value || !selected.value.size)
+  if (!selected.value.size)
     return
+  if (batchTesting.value || testingIds.value.size || updatingIds.value.size || testingForm.value) {
+    toast.warning(t('proxies.page.underTest'))
+    return
+  }
   await batch.start([...selected.value.keys()])
 }
 
@@ -121,12 +133,16 @@ function openForm(proxy: OutboundProxyRecord | null = null) {
   showForm.value = true
 }
 
-async function checkProxy(proxy: OutboundProxyRecord, detectLocation = true) {
-  if (batchTesting.value || testingIds.value.has(proxy.id) || updatingIds.value.has(proxy.id))
+async function checkProxy(proxy: OutboundProxyRecord, detectLocation = true, signal?: AbortSignal) {
+  if (batchTesting.value || testingIds.value.has(proxy.id) || updatingIds.value.has(proxy.id)) {
+    toast.warning(t('proxies.page.underTest'))
     return
+  }
   testingIds.value.add(proxy.id)
   try {
-    const result = await testProxy({ id: proxy.id, revision: proxy.revision, detectLocation })
+    const result = await testProxy({ id: proxy.id, revision: proxy.revision, detectLocation }, { signal })
+    if (signal?.aborted || result.id !== proxy.id)
+      return
     if (editing.value?.id === result.id && editing.value.revision === proxy.revision)
       editing.value = result
     if (result.lastTest) {
@@ -140,16 +156,27 @@ async function checkProxy(proxy: OutboundProxyRecord, detectLocation = true) {
   catch {}
   finally {
     testingIds.value.delete(proxy.id)
-    await query.execute({ silent: true })
+    if (!signal?.aborted)
+      await query.execute({ silent: true })
   }
 }
 
+function canProbeForm() {
+  if (batchTesting.value) {
+    toast.warning(t('proxies.batchTest.probesPaused'))
+    return false
+  }
+  return showForm.value && !saving.value && !testingForm.value
+}
+
 async function testConnection() {
-  if (saving.value || testingForm.value)
+  if (!canProbeForm())
     return
   const proxyUrl = form.proxyUrl.trim()
+  formProbe = new AbortController()
+  const { signal } = formProbe
   if (!proxyUrl && editing.value) {
-    await formTestAction.run(() => checkProxy(editing.value!, false))
+    await formTestAction.run(() => checkProxy(editing.value!, false, signal))
     return
   }
   if (!proxyUrl) {
@@ -157,14 +184,16 @@ async function testConnection() {
     return
   }
   await formTestAction.run(async () => {
-    const result = await probeProxy({ proxyUrl, detectLocation: false })
+    const result = await probeProxy({ proxyUrl, detectLocation: false }, { signal })
+    if (signal.aborted)
+      return
     const feedback = proxyTestFeedback(result)
     toast[feedback.tone](feedback.message)
   })
 }
 
 async function detectLocation() {
-  if (saving.value || testingForm.value)
+  if (!canProbeForm())
     return
   const proxyUrl = form.proxyUrl.trim()
   const proxy = editing.value
@@ -172,18 +201,24 @@ async function detectLocation() {
     toast.warning('请填写代理连接地址')
     return
   }
+  formProbe = new AbortController()
+  const { signal } = formProbe
   await formTestAction.run(async () => {
     let result
     if (proxyUrl) {
-      result = await probeProxy({ proxyUrl, detectLocation: true })
+      result = await probeProxy({ proxyUrl, detectLocation: true }, { signal })
     }
     else {
-      const updated = await testProxy({ id: proxy!.id, revision: proxy!.revision, detectLocation: true })
+      const updated = await testProxy({ id: proxy!.id, revision: proxy!.revision, detectLocation: true }, { signal })
+      if (signal.aborted || updated.id !== proxy!.id)
+        return
       if (editing.value?.id === updated.id && editing.value.revision === proxy!.revision)
         editing.value = updated
       result = updated.lastTest
       await query.execute({ silent: true })
     }
+    if (signal.aborted)
+      return
     if (result?.success && result.location?.status === 'detected') {
       form.location = { ...result.location.location }
       form.locationEnabled = true
@@ -320,7 +355,7 @@ onMounted(() => void query.execute())
                 <Wifi class="size-4" />
               </template>测试所选 ({{ selected.size }})
             </BaseButton>
-            <BaseButton v-if="batch.tests.running.value" :disabled="batch.tests.stopping.value" @click="batch.tests.stop">
+            <BaseButton v-if="batchTesting" :disabled="batch.tests.stopping.value" @click="batch.stop">
               停止后续测试
             </BaseButton>
             <BaseIconButton v-if="selected.size" label="清除代理选择" :disabled="batchTesting" @click="selected.clear()">
@@ -388,7 +423,10 @@ onMounted(() => void query.execute())
             </template>
             <template #location="{ row }">
               <div class="grid min-w-0 gap-1">
-                <span class="text-cp-xs text-cp-text-quaternary">{{ row.autoLocation ? '自动' : row.requestLocation ? '自定义' : '默认' }}</span>
+                <span class="flex items-center gap-1.5 text-cp-xs text-cp-text-quaternary">
+                  <ProxyCountryFlag :proxy="row" />
+                  {{ row.autoLocation ? '自动' : row.requestLocation ? '自定义' : '默认' }}
+                </span>
                 <span class="truncate text-cp-xs text-cp-text-secondary">{{ proxyLocationMessage(row) }}</span>
               </div>
             </template>
@@ -449,6 +487,7 @@ onMounted(() => void query.execute())
       :proxy="editing"
       :saving="saving"
       :testing="testingForm"
+      :batch-testing="batchTesting"
       @after-leave="clearForm"
       @save="save"
       @test="testConnection"

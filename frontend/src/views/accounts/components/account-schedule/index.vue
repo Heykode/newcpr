@@ -17,6 +17,7 @@ import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import { toast } from '@/components/base/BaseToast'
 import { locale, t } from '@/i18n'
+import { useAuthStore } from '@/stores/modules/auth'
 import { coverage, DAY, duration, hm, intervalLabel, occurrences } from './intervals'
 import PolicyDialog from './PolicyDialog.vue'
 import ScheduleDialog from './ScheduleDialog.vue'
@@ -34,9 +35,12 @@ const dialog = useTemplateRef('dialog')
 const scheduleOpen = defineModel<boolean>({ required: true })
 const { groups, targets, summary, clock, pageVersion, loadPage, policy, rulesByAccount, dirty, saving, save, prepareShifts, applyShifts, removeShift, removeTarget, clearSchedule } = useScheduleDraft()
 
+const auth = useAuthStore()
 const discard = useConfirmDialog()
 let pendingClose: Promise<boolean> | undefined
 function beforeClose() {
+  if (!auth.isAuthenticated)
+    return true
   if (saving.value)
     return false
   if (!dirty.value)
@@ -47,8 +51,12 @@ function beforeClose() {
   return pendingClose
 }
 onBeforeRouteLeave(beforeClose)
+watch(() => auth.isAuthenticated, (authenticated) => {
+  if (!authenticated && pendingClose)
+    discard.confirm()
+}, { flush: 'sync' })
 onScopeDispose(discard.cancel)
-useEventListener(() => dirty.value ? window : undefined, 'beforeunload', (event: BeforeUnloadEvent) => {
+useEventListener(() => auth.isAuthenticated && dirty.value ? window : undefined, 'beforeunload', (event: BeforeUnloadEvent) => {
   event.preventDefault()
   event.returnValue = ''
 })

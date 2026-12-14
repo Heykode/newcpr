@@ -57,7 +57,7 @@ impl QualityOpsService {
                         plan_type: None,
                         sort: None,
                     },
-                    runtime,
+                    runtime.into(),
                 )
                 .await
                 .map_err(|e| map_store_error(e, "quality model accounts"))?;

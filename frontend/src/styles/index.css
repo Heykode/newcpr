@@ -174,7 +174,28 @@
   --radius-cp-lg: var(--cp-border-radius-lg);
   --radius-cp-card: var(--cp-card-border-radius);
 
+  /* 动效 */
+  --transition-duration-cp-fast: var(--cp-motion-fast);
+  --transition-duration-cp-base: var(--cp-motion-base);
+  --transition-duration-cp-slow: var(--cp-motion-slow);
+  --ease-cp-standard: var(--cp-ease-standard);
+  --ease-cp-enter: var(--cp-ease-enter);
+  --ease-cp-leave: var(--cp-ease-leave);
+
+  /* 组件表面 */
+  --color-cp-menu-item-hover-bg: var(--cp-menu-item-hover-bg);
+  --color-cp-option-card: var(--cp-option-card-bg);
+  --color-cp-option-card-hover: var(--cp-option-card-hover-bg);
+  --color-cp-option-card-selected: var(--cp-option-card-selected-bg);
+  --color-cp-segmented-selected: var(--cp-segmented-selected-bg);
+  --radius-cp-modal: var(--cp-modal-border-radius);
+  --radius-cp-notification: var(--cp-notification-border-radius);
+
   /* 阴影 */
+  --shadow-cp-segmented-selected: var(--cp-segmented-selected-shadow);
+  --shadow-cp-modal: var(--cp-modal-shadow);
+  --shadow-cp-button: var(--cp-button-shadow);
+  --shadow-cp-button-active: var(--cp-button-active-shadow);
   --shadow-cp: var(--cp-box-shadow);
   --shadow-cp-secondary: var(--cp-box-shadow-secondary);
   --shadow-cp-tertiary: var(--cp-box-shadow-tertiary);

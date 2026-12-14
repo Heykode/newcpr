@@ -48,7 +48,7 @@ pub struct RuntimeSettings {
     pub codex_quota_overdraft_probe_model: String,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub model_mappings: BTreeMap<String, String>,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
@@ -136,7 +136,7 @@ pub struct RuntimeSettingsUpdate {
     pub codex_quota_overdraft_probe_model: String,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub model_mappings: BTreeMap<String, String>,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
@@ -171,6 +171,10 @@ impl fmt::Debug for RuntimeSettingsUpdate {
 
 impl RuntimeSettingsUpdate {
     pub fn validate(&self) -> StoreResult<()> {
+        gateway_admin::model::settings::validate_request_profiles(
+            self.request_profile_updates.values().map(Option::as_ref),
+        )
+        .map_err(invalid_profile)?;
         for rule in self.prompt_rewrite_rules.iter().flatten() {
             rule.validate().map_err(|_| StoreError::InvalidData {
                 entity: "runtime settings",
@@ -285,7 +289,8 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
         let mut transaction = self.pool.begin().await.map_err(|error| {
             postgres_unavailable("begin runtime settings update").with_source(error)
         })?;
-        let revision = update_runtime_settings_in_transaction(&mut transaction, &update).await?;
+        let (revision, _) =
+            update_runtime_settings_in_transaction(&mut transaction, &update).await?;
         transaction.commit().await.map_err(|error| {
             postgres_unavailable("commit runtime settings update").with_source(error)
         })?;
@@ -483,7 +488,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
 pub(crate) async fn update_runtime_settings_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     update: &RuntimeSettingsUpdate,
-) -> StoreResult<Revision> {
+) -> StoreResult<(Revision, bool)> {
     update.validate()?;
     let previous: Option<sqlx::types::Json<RequestTuningOverrides>> = sqlx::query_scalar(
         "select request_tuning_json from runtime_settings where id = 1 for update",
@@ -491,6 +496,15 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .fetch_one(&mut **transaction)
     .await
     .map_err(|_| postgres_unavailable("lock request settings"))?;
+    if !update.request_profile_updates.is_empty() {
+        let replaced: Vec<_> = update
+            .request_profile_updates
+            .keys()
+            .map(|kind| kind.as_str())
+            .collect();
+        let additions = update.request_profile_updates.values().flatten().count();
+        check_profile_capacity(transaction, &replaced, additions).await?;
+    }
     let previous = previous.map(|value| value.0).unwrap_or_default();
     let mut tuning = update.request_tuning.clone();
     tuning.websocket_max_age_ms = None;
@@ -498,6 +512,10 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     tuning.account_error_protection = tuning
         .account_error_protection
         .or(previous.account_error_protection);
+    // 旧管理端整表保存时不认识这个字段，显式 0 才关闭同号业务重试。
+    tuning.max_same_account_retries = tuning
+        .max_same_account_retries
+        .or(previous.max_same_account_retries);
     if !tuning.validate() {
         return Err(StoreError::InvalidData {
             entity: "runtime settings",
@@ -603,6 +621,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
         entity: "runtime settings",
         id: "1".to_owned(),
     })?;
+    let mut profile_reset = false;
     for (provider, profile) in &update.request_profile_updates {
         match profile {
             Some(profile) => {
@@ -612,17 +631,25 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                     .map_err(|error| postgres_unavailable("save global client profile").with_source(error))?;
             }
             None => {
-                sqlx::query("delete from provider_outbound_user_agents where provider_kind = $1")
-                    .bind(provider.as_str())
-                    .execute(&mut **transaction)
-                    .await
-                    .map_err(|error| {
-                        postgres_unavailable("reset global client profile").with_source(error)
-                    })?;
+                // Preserve legacy_selection. Custom UA modes are not in the settings projection.
+                let result = sqlx::query(
+                    "update provider_outbound_user_agents
+                     set mode = 'default', custom_user_agent = null, configuration_json = null,
+                         updated_at = now()
+                     where provider_kind = $1 and mode <> 'default'",
+                )
+                .bind(provider.as_str())
+                .execute(&mut **transaction)
+                .await
+                .map_err(|error| {
+                    postgres_unavailable("reset global client profile").with_source(error)
+                })?;
+                profile_reset |= result.rows_affected() > 0;
             }
         }
     }
-    Revision::new(u64::try_from(next).map_err(|_| invalid_numeric())?)
+    let revision = Revision::new(u64::try_from(next).map_err(|_| invalid_numeric())?)?;
+    Ok((revision, profile_reset))
 }
 
 pub(crate) async fn bump_config_revision_in_transaction(
@@ -693,7 +720,7 @@ struct RuntimeSettingsRow {
     max_concurrent_per_account: i64,
     request_interval_ms: i64,
     rotation_strategy: String,
-    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::ResetWindowWeights>,
+    quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
     model_mappings_json: sqlx::types::Json<BTreeMap<String, String>>,
     usage_retention_days: i64,
     ops_event_retention_days: i64,
@@ -836,4 +863,180 @@ fn valid_required_model_name(value: &str) -> bool {
         && value.len() <= 128
         && value == value.trim()
         && !value.bytes().any(|byte| byte.is_ascii_control())
+}
+
+pub(super) fn invalid_profile(message: &'static str) -> StoreError {
+    StoreError::InvalidData {
+        entity: "request profiles",
+        message: message.to_owned(),
+    }
+}
+
+// Both writers already hold the runtime_settings lock. Exclude every replaced
+// entry before counting additions, including resets and legacy UA overrides.
+pub(super) async fn check_profile_capacity(
+    tx: &mut Transaction<'_, Postgres>,
+    replaced: &[&str],
+    additions: usize,
+) -> StoreResult<()> {
+    let retained: i64 = sqlx::query_scalar(
+        "select count(*) from provider_outbound_user_agents
+        where mode='configuration' and not (provider_kind = any($1::text[]))",
+    )
+    .bind(replaced)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| postgres_unavailable("count retained request profiles").with_source(error))?;
+    let retained = usize::try_from(retained).map_err(|_| invalid_numeric())?;
+    gateway_admin::model::settings::validate_request_profile_count(
+        retained.saturating_add(additions),
+    )
+    .map_err(invalid_profile)
+}
+
+pub(super) fn changed_settings(
+    before: &RuntimeSettings,
+    saved: &RuntimeSettings,
+    profile_reset: bool,
+) -> Vec<String> {
+    [
+        (
+            before.provider_settings != saved.provider_settings,
+            "provider_settings_json",
+        ),
+        (
+            before.prompt_rewrite_rules != saved.prompt_rewrite_rules,
+            "prompt_rewrite_rules_json",
+        ),
+        (
+            profile_reset || before.request_profiles != saved.request_profiles,
+            "provider_request_profiles_json",
+        ),
+        (
+            before.codex_privacy_policy != saved.codex_privacy_policy,
+            "codex_privacy_policy_json",
+        ),
+        (
+            before.account_affinity != saved.account_affinity,
+            "account_affinity",
+        ),
+        (
+            before.session_affinity_ttl_hours != saved.session_affinity_ttl_hours,
+            "session_affinity_ttl_hours",
+        ),
+        (
+            before.turn_state_injection_enabled != saved.turn_state_injection_enabled,
+            "turn_state_injection_enabled",
+        ),
+        (
+            before.turn_state_models != saved.turn_state_models,
+            "turn_state_models",
+        ),
+        (
+            before.excel_default_models != saved.excel_default_models,
+            "excel_default_models",
+        ),
+        (
+            before.turn_state_probe_proxy_id != saved.turn_state_probe_proxy_id,
+            "turn_state_probe_proxy_id",
+        ),
+        (
+            before.turn_state_probe_concurrency != saved.turn_state_probe_concurrency,
+            "turn_state_probe_concurrency",
+        ),
+        (
+            before.responses_max_decompressed_body_bytes
+                != saved.responses_max_decompressed_body_bytes,
+            "responses_max_decompressed_body_bytes",
+        ),
+        (
+            before.refresh_margin_seconds != saved.refresh_margin_seconds,
+            "refresh_margin_seconds",
+        ),
+        (
+            before.refresh_concurrency != saved.refresh_concurrency,
+            "refresh_concurrency",
+        ),
+        (
+            before.max_concurrent_per_account != saved.max_concurrent_per_account,
+            "max_concurrent_per_account",
+        ),
+        (
+            before.openai_guardian_reserved_concurrency
+                != saved.openai_guardian_reserved_concurrency,
+            "openai_guardian_reserved_concurrency",
+        ),
+        (
+            before.openai_request_settings != saved.openai_request_settings,
+            "openai_request_settings_json",
+        ),
+        (
+            before.openai_websocket_pool != saved.openai_websocket_pool,
+            "openai_websocket_pool_json",
+        ),
+        (
+            before.account_warmup_enabled != saved.account_warmup_enabled,
+            "account_warmup_enabled",
+        ),
+        (
+            before.account_warmup_cron != saved.account_warmup_cron,
+            "account_warmup_cron",
+        ),
+        (
+            before.account_warmup_model != saved.account_warmup_model,
+            "account_warmup_model",
+        ),
+        (
+            before.codex_quota_overdraft_enabled != saved.codex_quota_overdraft_enabled,
+            "codex_quota_overdraft_enabled",
+        ),
+        (
+            before.codex_quota_overdraft_probe_model != saved.codex_quota_overdraft_probe_model,
+            "codex_quota_overdraft_probe_model",
+        ),
+        (
+            before.request_interval_ms != saved.request_interval_ms,
+            "request_interval_ms",
+        ),
+        (
+            before.rotation_strategy != saved.rotation_strategy,
+            "rotation_strategy",
+        ),
+        (
+            before.quota_reset_window_weights != saved.quota_reset_window_weights,
+            "quota_reset_window_weights_json",
+        ),
+        (
+            before.model_mappings != saved.model_mappings,
+            "model_mappings_json",
+        ),
+        (
+            before.min_codex_desktop_version != saved.min_codex_desktop_version,
+            "min_codex_desktop_version",
+        ),
+        (
+            before.min_codex_cli_version != saved.min_codex_cli_version,
+            "min_codex_cli_version",
+        ),
+        (
+            before.usage_retention_days != saved.usage_retention_days,
+            "usage_retention_days",
+        ),
+        (
+            before.ops_event_retention_days != saved.ops_event_retention_days,
+            "ops_event_retention_days",
+        ),
+        (
+            before.audit_retention_days != saved.audit_retention_days,
+            "audit_retention_days",
+        ),
+        (
+            before.request_tuning != saved.request_tuning,
+            "request_tuning_json",
+        ),
+    ]
+    .into_iter()
+    .filter(|(changed, _)| *changed)
+    .map(|(_, name)| name.to_owned())
+    .collect()
 }

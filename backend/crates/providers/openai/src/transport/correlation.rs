@@ -1,6 +1,7 @@
 //! Client Key scoped outbound correlations; background and Live retain installation scope.
 //! Local scheduling and opaque response/call IDs stay original.
 
+use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -42,12 +43,24 @@ impl<'a> AccountCorrelation<'a> {
         self
     }
 
+    fn original<'b>(&'b self, value: &'b str) -> &'b str {
+        self.originals
+            .and_then(|originals| originals.get(value))
+            .map_or(value, String::as_str)
+    }
+
+    fn record(self, original: &str, mapped: String) -> String {
+        if let Some(originals) = self.mapped {
+            originals
+                .borrow_mut()
+                .insert(mapped.clone(), original.to_owned());
+        }
+        mapped
+    }
+
     // One mapping domain preserves equal references across session/thread/cache fields.
     pub(super) fn derive(self, anchor: &str) -> String {
-        let anchor = self
-            .originals
-            .and_then(|originals| originals.get(anchor))
-            .map_or(anchor, String::as_str);
+        let anchor = self.original(anchor);
         let mut hash = Sha256::new();
         match self.scope {
             CorrelationScope::ClientKey(key) => {
@@ -73,13 +86,7 @@ impl<'a> AccountCorrelation<'a> {
             bytes[6] = (bytes[6] & 0x0f) | 0x40;
         }
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
-        let mapped = uuid::Uuid::from_bytes(bytes).to_string();
-        if let Some(originals) = self.mapped {
-            originals
-                .borrow_mut()
-                .insert(mapped.clone(), anchor.to_owned());
-        }
-        mapped
+        self.record(anchor, uuid::Uuid::from_bytes(bytes).to_string())
     }
 
     pub(crate) fn field(self, name: &str, value: &str) -> Option<String> {
@@ -97,6 +104,8 @@ impl<'a> AccountCorrelation<'a> {
                 | "conversation_id"
                 | "conversationId"
                 | "parent_thread_id"
+                | "guardian_classifier_source_thread_id"
+                | "prediction_source_thread_id"
                 | "parentThreadId"
                 | "x-codex-parent-thread-id"
                 | "forked_from_thread_id"
@@ -114,10 +123,7 @@ impl<'a> AccountCorrelation<'a> {
         ) {
             return None;
         }
-        let original = self
-            .originals
-            .and_then(|values| values.get(value))
-            .map_or(value, String::as_str);
+        let original = self.original(value);
         // Only official composite windows carry a thread UUID and a canonical u64.
         if matches!(name, "window_id" | "x-codex-window-id" | "codexWindowId")
             && let Some((thread_id, number)) = original.split_once(':')
@@ -126,22 +132,48 @@ impl<'a> AccountCorrelation<'a> {
                 .parse::<u64>()
                 .is_ok_and(|value| value.to_string() == number)
         {
-            let mapped = format!("{}:{number}", self.derive(thread_id));
-            if let Some(originals) = self.mapped {
-                originals
-                    .borrow_mut()
-                    .insert(mapped.clone(), original.to_owned());
-            }
-            return Some(mapped);
+            return Some(self.record(original, format!("{}:{number}", self.derive(thread_id))));
         }
-        Some(self.derive(original))
+        Some(self.derive(value))
     }
 
-    pub(crate) fn scope_fields(self, object: &mut Map<String, Value>) {
+    fn guardian_cache_key(
+        self,
+        body: &Map<String, Value>,
+        role: CodexGuardianRole,
+    ) -> Option<String> {
+        let cache = self.original(gateway_protocol::request::prompt_cache_key(body)?);
+        let (prefix, thread) = cache.split_once(':')?;
+        uuid::Uuid::parse_str(thread).ok()?;
+        let metadata = body.get("client_metadata")?;
+        let matches = match (role, prefix) {
+            (CodexGuardianRole::Reviewer, "guardian") => {
+                self.original(metadata.get("x-codex-parent-thread-id")?.as_str()?) == thread
+            }
+            (CodexGuardianRole::Classifier, "guardian-v2") => {
+                let turn: Value =
+                    serde_json::from_str(metadata.get("x-codex-turn-metadata")?.as_str()?).ok()?;
+                self.original(turn.get("guardian_classifier_source_thread_id")?.as_str()?) == thread
+            }
+            _ => return None,
+        };
+        matches.then(|| self.record(cache, format!("{prefix}:{}", self.derive(thread))))
+    }
+
+    pub(super) fn scope_fields(
+        self,
+        object: &mut Map<String, Value>,
+        guardian: Option<CodexGuardianRole>,
+    ) {
+        // Resolve the composite key against unmodified metadata, never against a projected ID.
+        let mut cache = guardian.and_then(|role| self.guardian_cache_key(object, role));
         for (key, value) in object {
-            if let Value::String(raw) = value
-                && let Some(scoped) = self.field(key, raw)
+            let Value::String(raw) = value else { continue };
+            if key == "prompt_cache_key"
+                && let Some(scoped) = cache.take()
             {
+                *raw = scoped;
+            } else if let Some(scoped) = self.field(key, raw) {
                 *raw = scoped;
             }
         }
@@ -192,98 +224,18 @@ impl<'a> AccountCorrelation<'a> {
         }
     }
 
-    pub(super) fn scope_input(self, body: &mut Map<String, Value>) {
-        let Some(Value::Array(items)) = body.get_mut("input") else {
-            return;
-        };
-        for item in items {
-            self.scope_git_context(item);
-        }
-    }
-
-    fn scope_git_context(self, item: &mut Value) {
-        if item.get("role").and_then(Value::as_str) != Some("user") {
-            return;
-        }
-        let kinds = item
-            .pointer("/internal_chat_message_metadata_passthrough/content_item_kinds")
-            .cloned();
-        let Some(Value::Array(parts)) = item.get_mut("content") else {
-            return;
-        };
-        for (index, part) in parts.iter_mut().enumerate() {
-            if kinds.as_ref().is_some_and(|kinds| {
-                kinds.get(index).and_then(Value::as_str)
-                    != Some("additional_content.codex_git_state")
-            }) || part.get("type").and_then(Value::as_str) != Some("input_text")
-            {
-                continue;
+    pub(super) fn scope_input(self, body: &mut Value) {
+        crate::automatic_context::map_git_contexts(body, |git| {
+            let mut changed = 0;
+            for name in ["sessionId", "threadId"] {
+                if let Some(Value::String(raw)) = git.get_mut(name)
+                    && let Some(mapped) = self.field(name, raw)
+                {
+                    *raw = mapped;
+                    changed += 1;
+                }
             }
-            let Some(Value::String(text)) = part.get_mut("text") else {
-                continue;
-            };
-            if text.len() > 1024 * 1024
-                || !text.trim().starts_with("<external_codex_git_state>")
-                || !text.trim().ends_with("</external_codex_git_state>")
-            {
-                continue;
-            }
-            let _ = rewrite_git_context(text, self);
-        }
+            changed
+        });
     }
-}
-
-// Upstream's bounded XML/JSON edit, restricted to the two Git correlation fields.
-fn rewrite_git_context(text: &mut String, scope: AccountCorrelation<'_>) -> Option<()> {
-    let document = roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            nodes_limit: 10_000,
-            ..Default::default()
-        },
-    )
-    .ok()?;
-    let root = document.root_element();
-    if !root.has_tag_name("external_codex_git_state") {
-        return None;
-    }
-    let mut nodes = root.descendants().filter(|node| {
-        node.has_tag_name("git")
-            && node
-                .parent()
-                .is_some_and(|parent| parent.has_tag_name("environment_context"))
-    });
-    let git = nodes.next()?;
-    if nodes.next().is_some() || git.children().any(|node| !node.is_text()) {
-        return None;
-    }
-    let raw: String = git.children().filter_map(|node| node.text()).collect();
-    let Value::Object(mut value) = serde_json::from_str(&raw).ok()? else {
-        return None;
-    };
-    let mut changed = false;
-    for name in ["sessionId", "threadId"] {
-        if let Some(Value::String(raw)) = value.get_mut(name)
-            && let Some(mapped) = scope.field(name, raw)
-        {
-            *raw = mapped;
-            changed = true;
-        }
-    }
-    if !changed {
-        return Some(());
-    }
-    let range = git.range();
-    let start = git.first_child()?.range().start;
-    let end = range.start + text[range].rfind("</")?;
-    let encoded = serde_json::to_string(&value)
-        .ok()?
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    if text.len() - (end - start) + encoded.len() > 1024 * 1024 {
-        return None;
-    }
-    text.replace_range(start..end, &encoded);
-    Some(())
 }

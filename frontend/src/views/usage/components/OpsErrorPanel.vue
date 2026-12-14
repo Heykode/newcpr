@@ -151,15 +151,15 @@ function upstreamSendStateText(value: string | null | undefined) {
           />
         </template>
         <template #accountPlanType="{ row }">
-          <div v-if="row.accountPlanType" class="-mx-2.5 flex min-w-0 justify-center">
+          <div class="-mx-2.5 flex min-w-0 justify-center">
             <AccountPlanBadge
               wrap
+              :authentication-kind="row.authenticationKind"
               :plan-type="row.accountPlanType"
-              :plan-type-display="row.accountPlanTypeDisplay || row.accountPlanType"
+              :plan-type-display="row.accountPlanTypeDisplay || row.accountPlanType || ''"
               size="sm"
             />
           </div>
-          <span v-else class="text-cp-text-quaternary">—</span>
         </template>
         <template #message="{ row }">
           <div class="min-w-0 py-0.5" :title="row.message || opsErrorSummary(row)">

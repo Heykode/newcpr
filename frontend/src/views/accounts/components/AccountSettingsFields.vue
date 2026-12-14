@@ -41,6 +41,7 @@ const props = withDefaults(defineProps<{
   templateEgress?: boolean
 }>(), { preserveProxy: true, batch: false, nameAvailable: false, modelAccessAvailable: false, preserveModelAccess: false })
 
+const emit = defineEmits<{ catalogRefreshed: [] }>()
 const platformIcon = defineModel<string>('platformIcon')
 const customName = defineModel<string>('customName', { default: '' })
 const updateCustomName = defineModel<boolean>('updateCustomName', { default: false })
@@ -175,6 +176,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
       :image-model-presets="provider === 'openai' ? commonImageModels : []"
       :disabled="disabled || (batch && !updateModelAccess)"
       :allow-preserve="preserveModelAccess"
+      @refreshed="emit('catalogRefreshed')"
     >
       <template v-if="batch" #extra>
         <BaseCheckbox v-model="updateModelAccess" label="应用模型限制更改" title="应用模型限制更改" :disabled="disabled" />

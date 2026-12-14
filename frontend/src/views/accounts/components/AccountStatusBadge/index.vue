@@ -47,7 +47,7 @@ const presentation = computed(() =>
 </script>
 
 <template>
-  <BasePopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="top-start">
+  <BasePopover :disabled="!presentation.hasDetail" trigger="hover-click" placement="right" :offset="12">
     <template #trigger="{ open }">
       <component
         :is="presentation.hasDetail ? 'button' : 'span'"
@@ -117,17 +117,23 @@ const presentation = computed(() =>
           </span>
         </div>
 
+        <div v-if="presentation.protectionDetail" class="grid gap-1 rounded-cp bg-cp-fill-quaternary px-3 py-2 wrap-anywhere">
+          <strong>{{ presentation.protectionDetail.title }} · {{ presentation.protectionDetail.time }}</strong>
+          <span>{{ presentation.protectionDetail.description }}</span>
+          <span>{{ presentation.protectionDetail.hint }}</span>
+        </div>
         <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
           <span class="text-cp-xs font-emphasis text-cp-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
-          <BaseScrollbar max-height="192px">
+          <BaseScrollbar max-height="216px">
             <dl class="m-0 grid gap-2">
               <div v-for="limit in presentation.modelRateLimits" :key="limit.model" class="rounded-cp bg-cp-fill-quaternary px-3 py-2">
-                <dt class="font-mono font-emphasis wrap-anywhere text-cp-text">
-                  {{ limit.model }}
+                <dt class="flex min-w-0 flex-wrap items-baseline justify-between gap-2">
+                  <span class="min-w-0 font-mono font-emphasis wrap-anywhere text-cp-text">{{ limit.model }}</span>
+                  <span class="text-cp-xs text-cp-text-secondary">{{ limit.reason }}</span>
                 </dt>
                 <dd class="m-0 mt-1 flex flex-wrap justify-between gap-x-3 gap-y-1 text-cp-xs tabular-nums text-cp-text-secondary">
-                  <span>{{ limit.remaining }}</span>
-                  <span>{{ limit.untilDisplay }}</span>
+                  <span>{{ limit.timing }}</span>
+                  <span v-if="limit.untilDisplay">{{ limit.untilDisplay }}</span>
                 </dd>
               </div>
             </dl>
@@ -138,7 +144,7 @@ const presentation = computed(() =>
           v-if="presentation.nextRefreshDisplay"
           class="flex items-center justify-between gap-3 rounded-cp bg-cp-fill-quaternary px-3 py-2"
         >
-          <span class="font-heavy text-cp-text-tertiary">{{ t('accounts.status.tryNextTime') }}</span>
+          <span class="font-heavy text-cp-text-tertiary">{{ t('accounts.status.refreshRetry') }}</span>
           <span class="font-mono font-emphasis tabular-nums text-cp-text">
             {{ presentation.nextRefreshDisplay }}
           </span>

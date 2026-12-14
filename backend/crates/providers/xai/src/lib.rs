@@ -93,6 +93,7 @@ pub struct ProviderBundle {
 pub async fn initialize(
     mut config: XaiConfig,
     ports: ProviderStorePorts,
+    timezone: gateway_core::time::DeploymentTimeZone,
 ) -> Result<ProviderBundle, XaiInitializeError> {
     config
         .resolve_and_validate(Path::new("."))
@@ -136,8 +137,13 @@ pub async fn initialize(
         .with_runtime_policy(Arc::clone(&runtime_policy)),
     );
     let quota = Arc::new(
-        GrokCredentialQuotaService::new(repository.clone(), billing_transport, profile.clone())
-            .with_runtime_policy(Arc::clone(&runtime_policy)),
+        GrokCredentialQuotaService::new(
+            repository.clone(),
+            billing_transport,
+            profile.clone(),
+            timezone,
+        )
+        .with_runtime_policy(Arc::clone(&runtime_policy)),
     );
     let selector: Arc<dyn GrokSessionSelector> = Arc::new(GrokAccountSessionSelector::new(
         provider_kind.clone(),

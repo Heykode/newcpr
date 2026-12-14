@@ -35,6 +35,7 @@ const {
   disabling,
   updatingStatusGroupIds,
   referencedKeyNames,
+  repeatedKeyCursor,
   openCreate,
   openEdit,
   clearForm,
@@ -198,20 +199,23 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
     <BaseConfirmModal
       v-model="showDisableModal"
       :title="t('groups.page.disableAccountGrouping')"
-      description="禁用后，使用该分组的 API 密钥将无法再使用其中的账号。"
+      :description="t('groups.page.disableDescription')"
       :confirm-text="t('groups.page.confirmDisable')"
       :loading="disabling"
       @confirm="confirmDisable"
       @after-leave="!showDisableModal && (pendingDisableGroup = null)"
     >
-      <p class="m-0">
-        确定禁用“{{ pendingDisableGroup?.name }}”吗？
+      <p class="m-0 wrap-anywhere">
+        {{ t('groups.page.disable', { name: pendingDisableGroup?.name ?? '' }) }}
       </p>
-      <p v-if="referencedKeyNames.length > 0" class="mt-2 mb-0 text-cp-warning-text">
-        将影响 {{ referencedKeyNames.length }} 个 API 密钥：{{ referencedKeyNames.join('、') }}
+      <p v-if="referencedKeyNames.length > 0" class="mt-2 mb-0 wrap-anywhere text-cp-warning-text">
+        {{ t('groups.page.affectedApiKeys', { count: referencedKeyNames.length, value: referencedKeyNames.join(', ') }) }}
       </p>
       <p v-else-if="pendingDisableGroup?.clientKeyCount" class="mt-2 mb-0 text-cp-warning-text">
-        将影响 {{ pendingDisableGroup.clientKeyCount }} 个 API 密钥。
+        {{ t('groups.page.affectedKeys', { count: pendingDisableGroup.clientKeyCount }) }}
+      </p>
+      <p v-if="repeatedKeyCursor" role="status" class="mt-2 mb-0 wrap-anywhere text-cp-warning-text">
+        {{ t('keys.repeatedCursor') }}
       </p>
     </BaseConfirmModal>
 

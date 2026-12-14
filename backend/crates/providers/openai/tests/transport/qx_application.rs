@@ -314,6 +314,7 @@ fn scoped_request(key: &str) -> CodexResponsesRequest {
             "prompt_cache_key":"client-shared-cache",
             "client_metadata": {
                 "session_id":"original-session", "thread_id":"original-thread",
+                "prediction_source_thread_id":"original-thread", "prediction_source_turn_id":"original-turn",
                 "x-codex-window-id":"original-thread:4", "other":{"keep":true}
             }
         })
@@ -428,6 +429,42 @@ fn correlation_turns_match_headers_history_and_metadata_without_touching_opaque_
         project_response_request(&request, context()).body()["turn_id"],
         turn
     );
+}
+
+#[test]
+fn guardian_cache_reprojection_uses_the_original_anchor_and_frozen_role() {
+    use gateway_core::operation::{GenerateRequest, ProtocolPayload};
+    use provider_openai::transport::request::encode_generate_request_with_location;
+
+    let thread = "019b1234-5679-7def-8abc-0123456789ab";
+    let cache = format!("guardian-v2:{thread}");
+    let body = json!({"model":"gpt-test","input":[],"prompt_cache_key":cache,
+        "client_metadata":{"x-openai-subagent":"guardian",
+            "x-codex-turn-metadata":json!({"thread_source":"guardian_classifier",
+                "guardian_classifier_source_thread_id":thread}).to_string()}});
+    let payload =
+        ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap();
+    let generate = GenerateRequest::from_protocol_payload(payload);
+    let mut request = encode_generate_request_with_location(&generate, "gpt-test", None).unwrap();
+    let mut previous = request.clone();
+    for key in [None, Some("key-a"), Some("key-a"), Some("key-b")] {
+        request.client_api_key_id = key.map(str::to_owned);
+        previous
+            .client_api_key_id
+            .clone_from(&request.client_api_key_id);
+        let projected = project_response_request(&previous, context());
+        let expected = reference_correlation(key, INSTALLATION, thread);
+        assert_eq!(
+            projected.body()["prompt_cache_key"],
+            format!("guardian-v2:{expected}")
+        );
+        assert_eq!(
+            projected.body(),
+            project_response_request(&request, context()).body()
+        );
+        assert_eq!(request.prompt_cache_key(), Some(cache.as_str()));
+        previous = projected;
+    }
 }
 
 #[test]
@@ -547,6 +584,17 @@ fn account_scoped_projection_is_stable_and_does_not_feed_back_into_local_identit
 fn client_keys_scope_ids_independently_of_account_installations() {
     let request = scoped_request("key-a");
     let original = project_response_request(&request, context());
+    let metadata = &original.body()["client_metadata"];
+    assert_eq!(
+        metadata["prediction_source_thread_id"],
+        metadata["thread_id"]
+    );
+    assert_eq!(metadata["prediction_source_turn_id"], "original-turn");
+    let other_key = project_response_request(&scoped_request("key-b"), context());
+    assert_ne!(
+        metadata["prediction_source_thread_id"],
+        other_key.body()["client_metadata"]["prediction_source_thread_id"]
+    );
     assert_ne!(
         original.prompt_cache_key(),
         project_response_request(&scoped_request("key-b"), context()).prompt_cache_key()

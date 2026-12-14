@@ -78,6 +78,13 @@ async fn runtime(config: ProviderEgressConfig) -> (Arc<EgressStore>, Arc<CodexEg
     (store, runtime)
 }
 
+pub(crate) async fn fixed_loopback_egress(accounts: &[&str]) -> Arc<CodexEgressRuntime> {
+    let accounts: Vec<_> = accounts.iter().map(|id| account(id)).collect();
+    runtime(config(EgressMode::FixedIpv6Reuse, &accounts))
+        .await
+        .1
+}
+
 struct ReloadStep {
     result: Result<Arc<ProviderEgressConfig>, ProviderStoreError>,
     release: Option<tokio::sync::oneshot::Receiver<()>>,

@@ -1,4 +1,5 @@
-use gateway_admin::model::settings::RequestTuningOverrides;
+use gateway_admin::model::settings::{RequestTuningOverrides, validate_request_profiles};
+use gateway_core::account::OpaqueProviderData;
 use gateway_core::routing::RequestTuning;
 use serde_json::json;
 
@@ -87,6 +88,7 @@ fn request_tuning_overrides_round_trip_all_live_fields() {
         smart_scheduling: Some(Default::default()),
         openai_request_location: None,
         max_account_switches: Some(7),
+        max_same_account_retries: Some(0),
         max_request_attempts: Some(8),
         websocket_max_retries: Some(9),
         stream_prefetch_bytes: Some(256 * 1024),
@@ -117,6 +119,7 @@ fn request_tuning_overrides_round_trip_all_live_fields() {
                 "resetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0}
             },
             "maxAccountSwitches": 7,
+            "maxSameAccountRetries": 0,
             "maxRequestAttempts": 8,
             "websocketMaxRetries": 9,
             "streamPrefetchBytes": 262144,
@@ -153,6 +156,18 @@ fn request_tuning_overrides_round_trip_all_live_fields() {
     assert_eq!(defaults["accountBusyWaitEnabled"], false);
     assert_eq!(defaults["maxWaitingPerAccount"], 10);
     assert_eq!(defaults["accountQueueTimeoutSeconds"], 30);
+    assert_eq!(defaults["maxSameAccountRetries"], 3);
+    let mut legacy = defaults;
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("maxSameAccountRetries");
+    assert_eq!(
+        serde_json::from_value::<RequestTuning>(legacy)
+            .unwrap()
+            .max_same_account_retries,
+        3
+    );
 }
 
 #[test]
@@ -416,4 +431,23 @@ fn retired_image_settings_are_discarded_without_changing_native_limits() {
     assert!(
         serde_json::from_value::<RequestTuningOverrides>(json!({"unknownSetting":true})).is_err()
     );
+}
+
+#[test]
+fn profile_bounds_count_deletions_and_measure_the_encoded_object() {
+    let profile = |len| {
+        OpaqueProviderData::new(serde_json::Map::from_iter([(
+            "v".to_owned(),
+            serde_json::Value::String("x".repeat(len)),
+        )]))
+    };
+    // {"v":""} 占用 8 字节
+    let full = profile(64 * 1024 - 8);
+    let oversized = profile(64 * 1024 - 7);
+    let mut updates = vec![None; 255];
+    updates.push(Some(&full));
+    assert!(validate_request_profiles(updates.iter().copied()).is_ok());
+    updates.push(None);
+    assert!(validate_request_profiles(updates.into_iter()).is_err());
+    assert!(validate_request_profiles([Some(&oversized)].into_iter()).is_err());
 }

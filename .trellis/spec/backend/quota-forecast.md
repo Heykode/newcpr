@@ -4,6 +4,9 @@
 
 列表与分组不再共用动态比值。第 9 节仅供分组监控，不能改动列表或详情公式。
 
+- `quota` / `quotaRefresh` / `quotaForecast` 独立声明。后两者分别在主动刷新、读取预测历史前校验；
+  不支持返回 400，样本不足用 `unavailableReason`。刷新结果撤销预测能力后不得再拉取报告。
+  OpenAI 和 xAI OAuth 可预测；模型分桶的 Antigravity 保留读取、刷新，不开整号预测。
 - Admin `current_window_estimate` 是列表/详情动态金额估值 owner：当前窗口已知 USD 消费
   `* 100 / used_percent`，剩余 `max(total-cost, 0)`。有限正数即可，无 $5/3pp/5pp 门槛。
   仅AccountWide窗口可进入估值与原`usage_window()`；Models窗口只展示其型号集对应的本地Token，不能进入整号预测、自动恢复或分组监控，也不能混合历史累计。

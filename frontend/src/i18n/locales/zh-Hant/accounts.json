@@ -3,6 +3,8 @@
     "quota": {
       "general": "通用額度",
       "resets": "重置時間: {resetAtDisplay}",
+      "cumulative": "累計用量",
+      "notProvided": "上游未提供額度資料",
       "unobserved": "額度待觀測",
       "dailyRequests": "日請求",
       "requests": "{localRequestLabel} {localRequestDisplay} 次",
@@ -174,7 +176,7 @@
       "upstreamConnection": "上游連接",
       "loadError": "上游設置讀取失敗",
       "notesHelp": "最多 500 字，留空可清除備註",
-      "oauthUnavailable": "該賬號沒有 OAuth 上游設置",
+      "transportUnavailable": "該賬號的上游傳輸設置不可用",
       "apiKeyUnavailable": "該賬號沒有 API密鑰上游設置",
       "saved": "賬號已更新"
     },
@@ -192,6 +194,10 @@
       "importAccount": "導入賬號",
       "editSelected": "編輯 ({count})"
     },
+    "daybreak": {
+      "blue": "藍隊 · Daybreak Blue",
+      "red": "紅隊 · Daybreak Red"
+    },
     "modelAccess": {
       "reserve": "保留",
       "allowlist": "白名單",
@@ -202,7 +208,7 @@
       "modelRestrictionMode": "模型限制",
       "catalogHelpTitle": "模型目錄說明",
       "catalogObservedAtHelp": "時間表示最近一次成功取得上游目錄的時間",
-      "catalogDescription": "目錄僅提供模型 ID，端點能力請透過實際請求確認，連線測試僅驗證測試所用端點",
+      "catalogDescription": "目錄顯示模型 ID 與上游宣告的級別，連線測試僅驗證測試所用端點",
       "searchOrAddModels": "搜索或添加模型",
       "searchOrEnterIdAndPressEnter": "搜索或輸入 ID，回車添加",
       "selectModel": "選擇模型",
@@ -249,6 +255,7 @@
       "testFailed": "（測試失敗）",
       "notTested": "（未測試）",
       "outboundTunnel": "出站隧道",
+      "boundAccounts": "已綁 {count} 個賬號",
       "testExit": "測試出口",
       "selectToTest": "選擇出口後可測試連線",
       "disabledUsesDefault": "代理已停用，將測試部署預設出口",
@@ -384,7 +391,11 @@
       "failedToStartAuthorization": "啓動授權失敗",
       "fullCallbackHelp": "完成瀏覽器授權後，將網址列中的完整回調網址貼到這裡",
       "fullCallbackPlaceholder": "貼上含有 code 和 state 的完整回調網址",
-      "notesPlaceholder": "最多 500 字"
+      "notesPlaceholder": "最多 500 字",
+      "siwcAgentName": "智能體名稱",
+      "siwcAgentNameInvalid": "請填寫有效的智能體名稱（最多 512 位元組）",
+      "siwcAgentNamePlaceholder": "輸入在 ChatGPT 中顯示的智能體名稱",
+      "siwcDescription": "授權使用 ChatGPT 套餐"
     },
     "importTasks": {
       "needProcessing": "需處理",
@@ -597,7 +608,13 @@
       "attentionHelp": "該賬號當前狀態需要關注",
       "retestHelp": "重新測試連接以獲取最新狀態",
       "rateLimitedHelp": "上游暫時限制了請求頻率，系統正在冷卻該賬號",
-      "limitedModels": "受限模型 · 預計恢復",
+      "limitedModels": "受限模型",
+      "modelQuotaReached": "額度已達上限",
+      "modelRateLimited": "請求限流",
+      "nextModelProbe": "下次探測",
+      "modelProbePending": "等待探測結果",
+      "modelLimitScope": "僅下列模型受限，其他模型仍可排程",
+      "modelProbeHelp": "系統會自動探測額度受限的模型，成功後恢復排程。也可用同一模型測試連線",
       "modelCooldownRemaining": "剩餘 {seconds} 秒",
       "modelCooldownEnded": "冷卻已結束",
       "cooldownHelp": "冷卻結束後，系統會自動恢復調度",
@@ -611,11 +628,13 @@
       "nextAttempt": "，下次嘗試：{nextRefreshDisplay}",
       "clickOrFocusToViewDetails": "{title}，{description}{retry}，點擊或聚焦查看詳情",
       "resumeDetection": "恢復探測",
-      "expectedToRecover": "預計恢復"
+      "expectedToRecover": "預計恢復",
+      "refreshRetry": "刷新重試"
     },
     "fields": {
       "platformType": "平臺",
       "accountGrouping": "分組",
+      "usageSort": "按保留期內的累計 Token 排序",
       "lastUsed": "最後使用",
       "tokenExpires": "令牌過期",
       "quotaExhausted": "配額耗盡",
@@ -682,7 +701,7 @@
       "duty": {
         "onDuty": "排班 · 在班",
         "offDuty": "排班 · 休息中",
-        "quotaReached": "排班 · 日額度達到門檻，提前下班"
+        "quotaReached": "排班 · 今日週額度用量已達上限，提前下班"
       },
       "entry": "號池排班",
       "title": "號池排班表",
@@ -694,10 +713,10 @@
       "keepUsage": "選擇繼續使用原賬號時，舊會話仍計入其額度",
       "rebind": "換綁可用賬號",
       "keep": "沿用原賬號",
-      "earlyFinish": "按日額度提前下班",
+      "earlyFinish": "依當天消耗的週額度提前下班",
       "quotaHelp": "提前下班規則說明",
-      "quotaEffect": "每日額度已用比例達到設定值後，當天停接新會話，無日額度的賬號照常調度",
-      "threshold": "每日額度已用比例",
+      "quotaEffect": "當天消耗的週額度達到設定比例後停接新會話，每天零點重新計算，未用完的部分不累計至次日",
+      "threshold": "每天可消耗的週額度比例",
       "cutoffOn": "啟用",
       "cutoffOff": "停用",
       "accountsUnit": "個賬號",
@@ -777,8 +796,8 @@
           "description": "個人和分組都沒有有效班次時，賬號暫停接新會話，舊會話從下一次請求起依排班策略重新綁定或沿用原賬號"
         },
         "quota": {
-          "title": "依每日額度提前下班",
-          "description": "啟用後，有每日額度的排班賬號達到設定比例就會在當天停接新會話，沒有每日額度的賬號繼續依班次調度"
+          "title": "依當天消耗的週額度提前下班",
+          "description": "依部署時區每天零點重新計算。設為 25% 時，昨天週額度已用 10%，今天用到 35% 就停接新會話。無週額度讀數的賬號仍依班次調度"
         },
         "disabled": {
           "title": "停用排班",

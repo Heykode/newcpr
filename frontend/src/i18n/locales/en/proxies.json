@@ -83,6 +83,7 @@
       "requestFailed": "Request failed",
       "configurationConflict": "Configuration conflict",
       "testingIsBusy": "Testing is busy",
+      "probesPaused": "Connection tests and exit location detection will be available when the batch test finishes.",
       "resultToBeConfirmed": "Result to be confirmed",
       "notExecuted": "Not executed",
       "invalidProxyFormat": "Invalid proxy format",

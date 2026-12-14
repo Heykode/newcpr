@@ -220,7 +220,7 @@ where
         .export(&auth.context().mutation_context(), ids)
         .await
         .map_err(map_service_error)?;
-    let data = AccountExportData::from_result(result);
+    let data = AccountExportData::from_result(result, state.deployment_timezone());
     let mut response = AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(data)).into_response();
     response
         .headers_mut()

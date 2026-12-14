@@ -3,7 +3,7 @@ import type { ProxyTargetTestRow, TargetTestProxy } from '../composables/useProx
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseTag from '@/components/base/BaseTag.vue'
-import { countryName } from '../utils/location'
+import { countryName, proxyExitLocation } from '@/utils/proxyLocation'
 
 const props = defineProps<{ proxy: TargetTestProxy, row?: ProxyTargetTestRow, batchRunning: boolean }>()
 const { t } = useI18n({ useScope: 'global' })
@@ -15,7 +15,7 @@ const location = computed(() => {
   const detected = props.proxy.detectedLocation
   if (!ip || !detected || (ip !== detected.exitIpv4 && ip !== detected.exitIpv6))
     return null
-  return detected.location
+  return proxyExitLocation(props.proxy)
 })
 const failure = computed(() => props.row?.result?.kind === 'failed'
   ? props.row.result.message

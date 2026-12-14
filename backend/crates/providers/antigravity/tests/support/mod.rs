@@ -181,7 +181,7 @@ impl Fixture {
                     observed_at: SystemTime::now(),
                 };
                 let material = json!({
-                    "registration": oauth.registration(),
+                    "schema_version":2, "registration": oauth.registration(),
                     "subject": subject,
                     "access_token": format!("{name}-access"),
                     "refresh_token": format!("{name}-refresh"),

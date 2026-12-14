@@ -334,6 +334,7 @@ impl ProviderAdmin for XaiAdminProvider {
             credential_export: oauth,
             quota: oauth,
             quota_refresh: oauth,
+            quota_forecast: oauth,
             ..Default::default()
         }
     }
@@ -344,6 +345,14 @@ impl ProviderAdmin for XaiAdminProvider {
 
     fn peer_model_eligible(&self, account: &AccountRecord, _model: &str) -> Option<bool> {
         Some(self.is_direct_account(&account.authentication_kind))
+    }
+
+    fn quota_plan_fields(&self) -> Option<gateway_admin::ports::provider::QuotaPlanFields> {
+        Some(gateway_admin::ports::provider::QuotaPlanFields {
+            authentication: crate::credential::XAI_AUTHENTICATION_KIND_OAUTH,
+            plan: &["subscriptionTier"],
+            display: None,
+        })
     }
 
     fn provider_kind(&self) -> &ProviderKind {
@@ -607,7 +616,7 @@ impl ProviderAdmin for XaiAdminProvider {
                     tracing::warn!(
                         target: "xai_admin",
                         account = account.name.as_str(),
-                        "已验证条目本地入册失败，已跳过；其 refresh token 已被轮换，需重新授权该账号"
+                        "已验证条目本地入册失败，已跳过，刷新令牌可能已轮换"
                     );
                     first_failure.get_or_insert_with(|| map_repository_error(error));
                     continue;
@@ -624,7 +633,7 @@ impl ProviderAdmin for XaiAdminProvider {
                     tracing::warn!(
                         target: "xai_admin",
                         account = account.name.as_str(),
-                        "已验证条目序列化失败，已跳过；其 refresh token 已被轮换，需重新授权该账号"
+                        "已验证条目序列化失败，已跳过，刷新令牌可能已轮换"
                     );
                     first_failure.get_or_insert(error);
                 }
@@ -849,6 +858,7 @@ impl ProviderAdmin for XaiAdminProvider {
             .iter()
             .map(|model| {
                 Ok(ProviderModel {
+                    daybreak: Vec::new(),
                     id: UpstreamModelId::new(model.clone())
                         .map_err(|_| provider_error(ProviderAdminErrorKind::Internal))?,
                     name: model.clone(),
@@ -1261,13 +1271,13 @@ fn project_quota(
         }
     };
     ProviderQuota {
-        daily_used_percent: snapshot
-            .as_ref()
-            .and_then(GrokQuotaSnapshot::daily_used_percent),
+        shift_usage: snapshot.as_ref().and_then(GrokQuotaSnapshot::shift_usage),
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,
-        plan_type: None,
+        plan_type: billing
+            .and_then(|value| value.plan_type())
+            .map(str::to_owned),
         observed_at: snapshot.as_ref().map(GrokQuotaSnapshot::observed_at),
         refresh_token_expires_at,
         windows: vec![window],

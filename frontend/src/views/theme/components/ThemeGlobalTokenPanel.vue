@@ -4,12 +4,11 @@ import type { ThemeEditorDraft, ThemeEditorGlobalCategory } from '../composables
 import type { ResolvedTheme, ThemeColorPresetId, ThemeMode, ThemePresetId, ThemeSeedColors, ThemeSeedDimensions, ThemeSeedOverrides } from '@/theme'
 import { Check, ChevronDown, Laptop, Moon, PanelsTopLeft, Sparkles, Sun } from '@lucide/vue'
 
-import { isEqual } from 'es-toolkit'
 import { computed, shallowRef } from 'vue'
 
 import { useI18n } from 'vue-i18n'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
-import { resolveThemeProfile, THEME_COLOR_PRESETS, themePresets } from '@/theme'
+import { THEME_COLOR_PRESETS, themePresets } from '@/theme'
 
 import sceneArtwork from './theme-scenes.svg?no-inline'
 import ThemeColorTokenField from './ThemeColorTokenField.vue'
@@ -17,6 +16,8 @@ import ThemeNumberTokenField from './ThemeNumberTokenField.vue'
 
 const props = defineProps<{
   draft: ThemeEditorDraft
+  manual: ThemeEditorDraft['customization']
+  defaults: ResolvedTheme['seedTokens']
   resolved: ResolvedTheme
   query: string
 }>()
@@ -42,13 +43,6 @@ const localizedPresets = computed(() => THEME_COLOR_PRESETS.map(p => ({
   label: t(`appearance.themeColors.${p.id}.label`),
   description: t(`appearance.themeColors.${p.id}.description`),
 })))
-const activeProfile = computed(() => {
-  const { color, preset, customization } = props.draft
-  if (color === 'custom')
-    return undefined
-  const profile = resolveThemeProfile(color, customization.seed)
-  return profile.preset === preset && isEqual(profile.customization, customization) ? color : undefined
-})
 const colorPresets = THEME_COLOR_PRESETS.map(preset => preset.seed)
 const themePresetDetails = computed(() => ({
   default: {
@@ -143,7 +137,7 @@ const semanticColorFields = computed(() =>
       key: 'colorBgBase' as const,
       label: t('appearance.globalTokens.basicBackgroundColor'),
       token: 'colorBgBase',
-      value: props.resolved.seedTokens.colorBgBase,
+      value: props.resolved.tokens['--cp-color-bg-container'],
       description: t('appearance.globalTokens.pageAndContainerBase'),
     },
   ].filter(field => matches(`${field.label} ${field.token} ${field.description}`)),
@@ -161,7 +155,7 @@ function matches(value: string) {
 }
 
 function seedOverridden(key: keyof ThemeSeedOverrides) {
-  return Object.hasOwn(props.draft.customization.seed ?? {}, key)
+  return props.manual.seed?.[key] !== undefined || props.resolved.seedTokens[key] !== props.defaults[key]
 }
 </script>
 
@@ -188,9 +182,9 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
           :key="preset.id"
           type="button"
           role="radio"
-          class="relative flex min-h-20 flex-col items-stretch justify-between gap-2 rounded-cp-lg bg-cp-fill-quaternary p-2.5 text-left outline-none transition-[background-color,box-shadow] duration-150 hover:bg-cp-bg-text-hover focus-visible:ring-2 focus-visible:ring-cp-control-outline"
-          :class="activeProfile === preset.id ? 'bg-cp-control-item-bg-active shadow-cp-tertiary' : undefined"
-          :aria-checked="activeProfile === preset.id"
+          class="relative flex min-h-20 flex-col items-stretch justify-between gap-2 rounded-cp-lg p-2.5 text-left outline-none transition-[background-color,box-shadow] duration-150 motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-cp-control-outline"
+          :class="draft.color === preset.id ? 'bg-cp-option-card-selected shadow-cp-tertiary' : 'bg-cp-option-card hover:bg-cp-option-card-hover'"
+          :aria-checked="draft.color === preset.id"
           :aria-label="`${preset.label}: ${preset.description}`"
 
           @click="emit('profile', preset.id)"
@@ -211,7 +205,7 @@ function seedOverridden(key: keyof ThemeSeedOverrides) {
             </span>
           </span>
           <Check
-            v-if="activeProfile === preset.id"
+            v-if="draft.color === preset.id"
             class="absolute right-2 bottom-2 size-3 text-cp-primary-text"
             stroke-width="3"
           />

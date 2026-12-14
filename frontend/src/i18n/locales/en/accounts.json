@@ -3,6 +3,8 @@
     "quota": {
       "general": "General quota",
       "resets": "Resets: {resetAtDisplay}",
+      "cumulative": "Cumulative usage",
+      "notProvided": "Quota data is not provided by the upstream service",
       "unobserved": "Awaiting quota data",
       "dailyRequests": "Daily requests",
       "requests": "{localRequestLabel}: {localRequestDisplay} requests",
@@ -174,7 +176,7 @@
       "upstreamConnection": "Upstream connection",
       "loadError": "Could not load upstream settings",
       "notesHelp": "Up to 500 characters, leave blank to clear notes",
-      "oauthUnavailable": "This account has no OAuth upstream settings",
+      "transportUnavailable": "Upstream transport settings are unavailable for this account",
       "apiKeyUnavailable": "This account has no upstream API key settings",
       "saved": "Account updated"
     },
@@ -192,6 +194,10 @@
       "importAccount": "Import",
       "editSelected": "Edit ({count})"
     },
+    "daybreak": {
+      "blue": "Blue team · Daybreak Blue",
+      "red": "Red team · Daybreak Red"
+    },
     "modelAccess": {
       "reserve": "Reserve",
       "allowlist": "Allowlist",
@@ -202,7 +208,7 @@
       "modelRestrictionMode": "Model restrictions",
       "catalogHelpTitle": "Model catalog details",
       "catalogObservedAtHelp": "The time shows when the upstream catalog was last successfully fetched",
-      "catalogDescription": "The catalog lists model IDs, verify endpoint support with an actual request — a connection test only checks the endpoint it uses",
+      "catalogDescription": "The catalog lists model IDs and tiers reported by the upstream. A connection test only verifies the endpoint it uses.",
       "searchOrAddModels": "Search or add models",
       "searchOrEnterIdAndPressEnter": "Search or enter ID and press Enter to add",
       "selectModel": "Select model",
@@ -249,6 +255,7 @@
       "testFailed": "(test failed)",
       "notTested": "(not tested)",
       "outboundTunnel": "Outbound tunnel",
+      "boundAccounts": "{count} linked account | {count} linked accounts",
       "testExit": "Test egress",
       "selectToTest": "Select an egress route to test",
       "disabledUsesDefault": "Proxy disabled; the test uses the deployment default",
@@ -385,7 +392,11 @@
       "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar.",
       "fullCallbackPlaceholder": "Paste the full callback URL containing code and state",
       "notesPlaceholder": "Up to 500 characters",
-      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports."
+      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports.",
+      "siwcAgentName": "Agent name",
+      "siwcAgentNameInvalid": "Enter a valid agent name (up to 512 bytes)",
+      "siwcAgentNamePlaceholder": "Agent name shown in ChatGPT",
+      "siwcDescription": "Authorize use of your ChatGPT plan"
     },
     "importTasks": {
       "needProcessing": "Need processing",
@@ -598,7 +609,13 @@
       "attentionHelp": "This account needs attention",
       "retestHelp": "Test the connection again to update the status",
       "rateLimitedHelp": "The upstream service rate limited this account, cooldown is in progress",
-      "limitedModels": "Limited models · Expected recovery",
+      "limitedModels": "Limited models",
+      "modelQuotaReached": "Quota reached",
+      "modelRateLimited": "Rate limited",
+      "nextModelProbe": "Next probe",
+      "modelProbePending": "Waiting for probe result",
+      "modelLimitScope": "Only the models below are affected. Other models remain available.",
+      "modelProbeHelp": "Models that hit their quota resume after a successful automatic probe. You can also test the connection with the same model.",
       "modelCooldownRemaining": "{seconds} seconds remaining",
       "modelCooldownEnded": "Cooldown ended",
       "cooldownHelp": "Scheduling resumes automatically after cooldown",
@@ -612,11 +629,13 @@
       "nextAttempt": ", next attempt: {nextRefreshDisplay}",
       "clickOrFocusToViewDetails": "{title}, {description}{retry}, click or focus to view details",
       "resumeDetection": "Resume detection",
-      "expectedToRecover": "Expected to recover"
+      "expectedToRecover": "Expected to recover",
+      "refreshRetry": "Refresh retry"
     },
     "fields": {
       "platformType": "Provider",
       "accountGrouping": "Groups",
+      "usageSort": "Sort by total tokens within the retention period",
       "lastUsed": "Last used",
       "tokenExpires": "Token expires",
       "quotaExhausted": "Quota exhausted",
@@ -683,7 +702,7 @@
       "duty": {
         "onDuty": "Schedule · On duty",
         "offDuty": "Schedule · Off duty",
-        "quotaReached": "Schedule · Off duty, daily quota threshold reached"
+        "quotaReached": "Schedule · Off duty, daily share of weekly quota reached"
       },
       "entry": "Account schedules",
       "title": "Account schedules",
@@ -695,10 +714,10 @@
       "keepUsage": "When a session keeps its account, it continues using that account’s quota",
       "rebind": "Reassign",
       "keep": "Keep account",
-      "earlyFinish": "Daily quota cutoff",
+      "earlyFinish": "Daily share of weekly quota",
       "quotaHelp": "About early finish",
-      "quotaEffect": "Stop accepting new sessions for the day when the share of daily quota used reaches this threshold. Accounts without a daily quota follow normal scheduling",
-      "threshold": "Daily quota used",
+      "quotaEffect": "New sessions pause once the account uses its daily share of weekly quota. Unused quota does not carry over to the next day",
+      "threshold": "Daily share of weekly quota",
       "cutoffOn": "On",
       "cutoffOff": "Off",
       "accountsUnit": "accounts",
@@ -778,8 +797,8 @@
           "description": "When no personal or group shift is active, new sessions pause. On their next request, existing sessions are reassigned or keep their account according to policy"
         },
         "quota": {
-          "title": "Daily quota cutoff",
-          "description": "When enabled, scheduled accounts that reach the configured percentage stop taking new sessions for the day. Accounts without a daily quota follow their shifts"
+          "title": "Daily share of weekly quota",
+          "description": "The daily count resets at midnight in the deployment time zone. With a 25% share and 10% used by yesterday, new sessions pause at 35% today. Accounts without weekly readings follow their shifts"
         },
         "disabled": {
           "title": "Scheduling turned off",

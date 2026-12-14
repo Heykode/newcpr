@@ -52,6 +52,16 @@ async fn platform_icons_are_account_owned_and_survive_native_credential_changes(
         before, after,
         "icon-only edits preserve identity, scheduling, egress and credentials"
     );
+    store
+        .batch_update_accounts(edit.clone(), Default::default(), &context)
+        .await
+        .unwrap();
+    let changes: Vec<Vec<String>> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where admin_request_id='platform-icon' order by config_revision",
+    ).fetch_all(&db.pool).await.unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0], ["platform_icon"]);
+    assert!(changes[1].is_empty());
     for id in ["acct_icon_a", "acct_icon_b", "acct_icon_g", "acct_icon_x"] {
         assert_eq!(
             store

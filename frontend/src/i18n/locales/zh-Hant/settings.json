@@ -211,7 +211,9 @@
       "durationHours": "親和時長（小時）",
       "hours": "小時",
       "maxAccountSwitches": "最大換號次數",
-      "switchLimitHelp": "單請求最多換號次數，0 表示不換號"
+      "switchLimitHelp": "每個請求 0–31 次，0 表示故障時不換號",
+      "switchLimitTitle": "最大換號次數說明",
+      "switchLimitExceptions": "額度耗盡或帳號明確不支援目標模型時，仍可安全重選，不佔故障換號次數。一般限流、容量不足和連線失敗仍受限制。"
     },
     "autoDisable": {
       "overloadProtection": "過載保護",
@@ -312,11 +314,25 @@
       "queueFailureDetails": "只重新選擇一次，不再排隊。指定賬號、需要用原賬號續寫，或必須跟隨主會話的請求不能自行換號。",
       "returnError": "返回錯誤",
       "trySwitch": "嘗試換號",
+      "advancedRetry": "共用重試與原生連線進階參數",
+      "retryGroup": "重試與限流",
+      "wsRetries": "同帳號傳輸失敗重試次數",
+      "wsRetriesHelp": "用於同帳號 WS 傳輸恢復，範圍 0–100，獨立於業務重試次數",
+      "sameAccountRetries": {
+        "label": "同帳號重試次數",
+        "help": "不含首次請求，0 表示不重試，可設 0–31 次",
+        "helpTitle": "同帳號重試次數說明",
+        "scope": "每個請求在每個帳號上預設額外重試 3 次。上游過載、容量不足和一般 503 服務錯誤共用這個上限。",
+        "exhausted": "次數耗盡後，過載或容量不足可嘗試換號，一般 503 服務錯誤直接回傳。"
+      },
+      "routingAttempts": "單個請求最多路由嘗試次數",
+      "routingAttemptsHelp": "首次選號、同帳號業務重試和重選共用 1–32 次",
       "retryAfter": {
+        "seconds": "上游建議等待上限（秒）",
         "label": "上游重試等待上限",
         "waitLimit": "預設 240 秒，僅限制單次 Retry-After 等待，不限制請求總時長",
         "zeroLimit": "設為 0 時，任何大於 0 秒的等待都算超限",
-        "switchConditions": "超限後，僅在請求可重試且未達到最大換號次數時嘗試換號，無可用賬號則返回錯誤"
+        "switchConditions": "超過上限時跳過這次等待。允許換號的請求可嘗試其他帳號，否則回傳錯誤。"
       },
       "queueFailureAttempt": "只嘗試換號一次，不再排隊",
       "queueFailureRestrictions": "指定賬號、需要原賬號續寫或必須跟隨主會話的請求不能自行換號"
@@ -643,7 +659,10 @@
         "sessionAliasEffect": "同賬號同會話專案化名固定"
       },
       "presets": {
-        "workspaceMetadata": "工作區附加信息",
+        "clearGitMetadata": "清理 Git 中繼資料",
+        "gitChanges": "Git 變更狀態",
+        "gitSnapshotFields": "Git 快照全部欄位",
+        "turnMetadata": "輪次與工作區資訊",
         "desktopGitInformation": "Desktop Git 信息",
         "automaticEnvironmentContext": "自動環境上下文",
         "specifyRequestFields": "指定請求字段",
@@ -655,6 +674,10 @@
         "customFieldPath": "自定義字段路徑",
         "gitRemoteAddress": "Git 遠端地址",
         "workspacePathKey": "工作區路徑鍵",
+        "workspaceKind": "工作區類型",
+        "predictionSourceThreadId": "預測來源執行緒 ID",
+        "predictionSourceTurnId": "預測來源輪次 ID",
+        "wsClientSession": "WS 客戶端工作階段",
         "gitCommitId": "Git 提交 ID",
         "gitRemoteCollection": "Git 遠端集合",
         "workspaceFingerprint": "工作區指紋",
@@ -673,7 +696,9 @@
       "duplicateClientModel": "存在重複的客戶端模型：{requested}",
       "requiredSettings": "請完整填寫併發、隊列、憑據刷新參數和調度策略",
       "invalidAffinityDuration": "親和時長應爲 1～720 小時的整數",
-      "invalidSwitchLimit": "最大換號次數應爲 0～31 的整數，0 表示不換號",
+      "invalidSwitchLimit": "最大換號次數應為 0～31 的整數",
+      "invalidSameAccountRetries": "同帳號重試次數應為 0～31 的整數",
+      "invalidRequestAttempts": "路由嘗試次數應為 1～32 的整數",
       "invalidConcurrency": "默認賬號併發上限應爲 0～4294967295 的整數，0 表示不限制",
       "invalidReviewConcurrency": "自動審批獨立併發應爲 0～4294967295 的整數，0 表示共用普通併發",
       "invalidBodyLimit": "Responses 解壓上限應爲有效的正整數（MiB）",
@@ -801,7 +826,11 @@
     },
     "resetPriority": {
       "description": "按所選視窗的重置時間和係數排序",
-      "windowHelp": "係數決定各視窗的相對占比，0 表示忽略該視窗，全部為 0 時按最近的有效重置時間排序"
+      "windowHelp": "係數決定各視窗的相對占比，0 表示忽略該視窗，全部為 0 時按最近的有效重置時間排序",
+      "tolerance": "重設時間容差",
+      "toleranceHelp": "從最早重設時間（含預定用卡）起算，容差內優先選擇負載低、剩餘額度比例高的帳號\n設為 0 時不分流",
+      "multipleWindows": "多個視窗加權時按綜合分數排序，容差會保留但不生效",
+      "invalidTolerance": "請輸入 0 到 1440 之間的整數"
     },
     "requestOptions": {
       "title": "請求設置",

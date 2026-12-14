@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { Menu } from '@lucide/vue'
 import { storeToRefs } from 'pinia'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
+import FestivalScene from '@/components/festival/index.vue'
 
 import { t } from '@/i18n'
+import { useAuthStore } from '@/stores/modules/auth'
 import { useSystemUpdateStore } from '@/stores/modules/system-update'
+import { useThemeStore } from '@/stores/modules/theme'
 import { useUiStore } from '@/stores/modules/ui'
 
 import AppAboutModal from './components/AppAboutModal.vue'
@@ -16,7 +19,9 @@ import SystemUpdateModal from './components/SystemUpdateModal/index.vue'
 import { useSidebarFocus } from './useSidebarFocus'
 
 const uiStore = useUiStore()
+const themeStore = useThemeStore()
 const systemUpdateStore = useSystemUpdateStore()
+const auth = useAuthStore()
 const { sidebarCollapsed } = storeToRefs(uiStore)
 const { toggleSidebar } = uiStore
 const route = useRoute()
@@ -46,7 +51,6 @@ const mobileSidebarPanel = ref<HTMLElement | null>(null)
 const { restoreFocus } = useSidebarFocus(mobileSidebarPanel, mobileSidebarOpen)
 const aboutOpen = shallowRef(false)
 const systemUpdateOpen = shallowRef(false)
-const systemUpdateOpening = shallowRef(false)
 
 function openMobileSidebar() {
   mobileSidebarOpen.value = true
@@ -56,30 +60,25 @@ function closeMobileSidebar() {
   mobileSidebarOpen.value = false
 }
 
-async function openSystemUpdate() {
-  if (systemUpdateOpen.value || systemUpdateOpening.value)
-    return
-
-  systemUpdateOpening.value = true
-  try {
-    await systemUpdateStore.loadSystem(false)
-  }
-  catch {
-    // 弹窗打开后由弹窗内的加载逻辑提示失败原因。
-  }
-  finally {
-    systemUpdateOpening.value = false
+function openSystemUpdate() {
+  if (auth.isAuthenticated)
     systemUpdateOpen.value = true
-  }
 }
 
-onMounted(() => {
-  void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
-})
+function stopTracking() {
+  systemUpdateOpen.value = false
+  systemUpdateStore.stopTracking()
+}
 
-onBeforeUnmount(() => {
-  systemUpdateStore.disconnectUpdateEvents()
-})
+watch(() => auth.isAuthenticated, (active) => {
+  if (!active) {
+    stopTracking()
+    return
+  }
+  systemUpdateStore.startTracking()
+  void systemUpdateStore.loadSidebarVersion().catch(() => undefined)
+}, { immediate: true, flush: 'sync' })
+onBeforeUnmount(stopTracking)
 
 watch(
   () => route.fullPath,
@@ -115,7 +114,8 @@ watch(
       </header>
       <!-- The opaque background belongs to the actual scrolling layer. -->
       <BaseScrollbar ref="pageScrollbarRef" class="min-h-0 flex-1 [&>div:first-child]:bg-cp-bg-layout">
-        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">
+        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)" :class="{ 'relative isolate': themeStore.activeFestival }">
+          <FestivalScene v-if="themeStore.activeFestival" :festival="themeStore.activeFestival" />
           <RouterView v-slot="{ Component }">
             <component :is="Component" class="min-h-0 flex-1" />
           </RouterView>
@@ -128,7 +128,7 @@ watch(
         <div v-if="mobileSidebarOpen" class="fixed inset-x-0 top-(--app-titlebar-inset,0px) bottom-0 z-50 min-[961px]:hidden">
           <button
             type="button"
-            class="absolute inset-0 border-0 bg-black/32 backdrop-blur-[1px] cursor-default"
+            class="absolute inset-0 cursor-default border-0 bg-(--cp-layout-sider-mask-bg) backdrop-filter-(--cp-layout-sider-mask-filter) [@media(prefers-reduced-transparency:reduce)]:backdrop-filter-none"
             tabindex="-1"
             :aria-label="t('navigation.sidebar.close')"
             @click="closeMobileSidebar"

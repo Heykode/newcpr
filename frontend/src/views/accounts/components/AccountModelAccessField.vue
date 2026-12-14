@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { AccountModelAccess } from '@/api'
+import type { AccountModelAccess, AccountModelsResponse } from '@/api'
 import { CircleAlert, ListChecks, ListMinus, Plus, RefreshCw, Search } from '@lucide/vue'
 
 import { computed, ref, useId, useTemplateRef, watch } from 'vue'
@@ -28,10 +28,11 @@ const props = withDefaults(defineProps<{
   allowPreserve?: boolean
   imageModelPresets?: readonly string[]
 }>(), { disabled: false, allowPreserve: false, knownModelCatalog: false, imageModelPresets: () => [] })
+const emit = defineEmits<{ refreshed: [] }>()
 const model = defineModel<AccountModelAccess | undefined>({ required: true })
 const formItem = useTemplateRef<InstanceType<typeof BaseFormItem>>('modelAccessItem')
 watch(model, () => formItem.value?.clearValidate())
-const catalog = ref<Array<{ id: string, label: string }>>([])
+const catalog = ref<AccountModelsResponse['models']>([])
 const refreshButton = ref<InstanceType<typeof BaseIconButton>>()
 const catalogObservedAtDisplay = ref<string>()
 const catalogHelpOpen = ref(false)
@@ -69,10 +70,8 @@ const selectedIds = computed(() => new Set(model.value?.models))
 // 候选项保留到本次编辑结束，取消勾选只修改待保存的模型限制。
 const availableIds = ref<string[]>([])
 const catalogReady = computed(() => canIdentifyMissing.value)
-const extraIds = computed(() => {
-  const ids = new Set(catalog.value?.map(item => item.id))
-  return availableIds.value.filter(id => !ids.has(id))
-})
+const catalogById = computed(() => new Map(catalog.value?.map(item => [item.id, item])))
+const extraIds = computed(() => availableIds.value.filter(id => !catalogById.value.has(id)))
 // 目录已就绪且非空时才能按目录清理白名单
 const missingModels = computed(() => mode.value === 'allowlist' && catalogReady.value && catalog.value?.length
   ? extraIds.value.filter(id => selectedIds.value.has(id))
@@ -130,9 +129,10 @@ function removeMissingModels(ids: string[]) {
 }
 
 function restoreCleanupFocus() {
-  // 最后一项清理后入口禁用，改回相邻刷新按钮，避免焦点落到页面背景
-  if (!missingModels.value.length && document.activeElement === document.body)
-    (refreshButton.value?.$el as HTMLElement | undefined)?.focus()
+  // 禁用清理入口时 BaseModal 可能已将失去的焦点收回面板，保留用户主动选择的其他控件。
+  const button = refreshButton.value?.$el as HTMLElement | undefined
+  if (!missingModels.value.length && (document.activeElement === document.body || document.activeElement === button?.closest('[role="dialog"]')))
+    button?.focus()
 }
 
 function select(modelIds: string[], selected: boolean) {
@@ -219,6 +219,8 @@ async function load(refresh = false, append = false) {
       if (request.isCurrent(requestId)) {
         catalog.value = result.models
         catalogObservedAtDisplay.value = result.observedAt ? result.observedAtDisplay : undefined
+        if (refresh)
+          emit('refreshed')
         catalogLoaded.value = true
       }
     }
@@ -353,7 +355,13 @@ watch(search, () => {
               class="flex min-w-0 items-center rounded-cp transition-colors duration-150 motion-reduce:transition-none"
               :class="selectedIds.has(id) ? 'bg-cp-primary-container text-cp-primary-on-container' : 'bg-cp-fill-quaternary text-cp-text-secondary hover:bg-cp-fill-tertiary hover:text-cp-text'"
             >
-              <AccountModelOption :model-value="selectedIds.has(id)" :label="id" :disabled="disabled" @update:model-value="select([id], $event)" />
+              <AccountModelOption
+                :model-value="selectedIds.has(id)"
+                :label="id"
+                :daybreak="catalogById.get(id)?.daybreak"
+                :disabled="disabled"
+                @update:model-value="select([id], $event)"
+              />
             </div>
           </div>
         </div>

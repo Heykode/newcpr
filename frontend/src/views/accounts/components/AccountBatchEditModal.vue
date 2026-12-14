@@ -20,6 +20,7 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  catalogRefreshed: []
   save: []
 }>()
 
@@ -83,6 +84,7 @@ const egressMode = defineModel<string>('egressMode', { required: true })
       :request-proxy-available="requestProxyAvailable"
       :disabled="saving"
       batch
+      @catalog-refreshed="emit('catalogRefreshed')"
     />
 
     <AccountPurchaseFields

@@ -236,3 +236,31 @@ async fn inferred_prerelease_policy_should_follow_future_minor_and_patch_release
         );
     }
 }
+
+#[tokio::test]
+async fn invalid_targets_do_not_create_state_or_request_assets() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    let mut config = fixture.config(&format!("{}/repos", server.uri()));
+    config.version = " v1.2.0 ".into();
+    assert_eq!(config.running_version().unwrap().to_string(), "1.2.0");
+    let state = config.update_state_file.clone();
+    let service = ProcessSystemOperations::new(CancellationToken::new(), config);
+    for version in [
+        None,
+        Some(" "),
+        Some("bad"),
+        Some("v1.3.0-beta.1"),
+        Some("v2.0.0"),
+        Some("1.1.0"),
+    ] {
+        assert!(
+            service
+                .perform_update(version.map(str::to_owned), None)
+                .await
+                .is_err()
+        );
+        assert!(!state.exists());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

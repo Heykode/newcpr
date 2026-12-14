@@ -506,6 +506,7 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       if (request !== connectionTestModelRequest)
         return
       applyConnectionTestModels(result.models, account, true)
+      void options.reload()
       toast.success(`已刷新 ${connectionTestModelOptions.value.length} 个上游模型`)
     }
     catch (error: unknown) {

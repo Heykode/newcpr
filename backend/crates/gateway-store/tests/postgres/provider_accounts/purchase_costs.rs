@@ -8,6 +8,13 @@ fn identified(id: &str, user: &str, workspace: &str) -> NewProviderAccount {
     value
 }
 
+fn siwc_account(id: &str, subject: &str) -> NewProviderAccount {
+    let mut value = account(id, subject);
+    value.authentication_kind = "siwc".into();
+    value.plan_type = None;
+    value
+}
+
 fn month_start() -> NaiveDate {
     (Utc::now() + TimeDelta::hours(8))
         .date_naive()
@@ -93,10 +100,12 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
             vec![
                 identified("acct_purchase_import_a", "import_user_a", "workspace_a"),
                 identified("acct_purchase_import_b", "import_user_b", "workspace_b"),
+                siwc_account("acct_purchase_siwc", "import_user_a"),
             ],
         ))
         .await
         .unwrap();
+    assert_eq!(created.account_ids.len(), 3);
     for id in &created.account_ids {
         assert_eq!(
             view(&db.pool, id).await.amount_cny.as_deref(),
@@ -112,6 +121,19 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
     )
     .await;
     settings.purchase_cost = None;
+    let siwc = view(&db.pool, "acct_purchase_siwc").await;
+    assert_eq!(siwc.sale_price_cny_per_usd.as_deref(), Some("0.4000000000"));
+    assert_eq!(siwc.profit_cny, None);
+    assert_eq!(siwc.usage_usd, "0", "OAuth usage must not reach SIWC");
+    let repeated = repo
+        .import_provider_accounts(import(
+            settings.clone(),
+            vec![siwc_account("acct_siwc_duplicate", "import_user_a")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(repeated.account_ids, ["acct_purchase_siwc"]);
+    assert_eq!(view(&db.pool, "acct_purchase_siwc").await, siwc);
     repo.import_provider_accounts(import(
         settings.clone(),
         vec![identified(
@@ -177,6 +199,7 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
         view(&db.pool, "acct_purchase_import_a").await.usage_usd,
         "10.0000000000"
     );
+    assert_eq!(view(&db.pool, "acct_purchase_siwc").await, siwc);
     assert_eq!(
         view(&db.pool, "acct_purchase_import_a")
             .await
@@ -1043,6 +1066,121 @@ async fn google_purchase_import_uses_verified_subject_without_codex_workspace() 
             .amount_cny
             .is_none()
     );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kinds() {
+    let through = |version| sqlx::migrate::Migrator {
+        migrations: super::super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= version)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDatabase::create_with_migrator("siwc_purchase_upgrade", &through(117)).await
+    else {
+        return;
+    };
+    let id = "acct_siwc_existing";
+    let subject = "siwc-existing";
+    let repo = PgProviderAccountRepository::new(db.pool.clone());
+    repo.insert_provider_account(siwc_account(id, subject))
+        .await
+        .unwrap();
+    repo.insert_provider_account(identified("acct_oauth_peer", subject, "workspace"))
+        .await
+        .unwrap();
+    repo.insert_provider_account(google_account("acct_google_peer", Some(subject)))
+        .await
+        .unwrap();
+    let store = admin_account_store(&db.pool);
+    let mut prices = patch(
+        &["acct_oauth_peer", "acct_google_peer"],
+        Some("40"),
+        Some(month_start()),
+    );
+    prices
+        .purchase_cost
+        .as_mut()
+        .unwrap()
+        .sale_price_cny_per_usd = Some(Some("0.40".into()));
+    store
+        .batch_update_accounts(prices, Default::default(), &context())
+        .await
+        .unwrap();
+    usage(&db.pool, "oauth_prior", "acct_oauth_peer", "10", Utc::now()).await;
+    usage(&db.pool, "siwc_prior", id, "15", Utc::now()).await;
+    let peers = ["acct_oauth_peer".to_owned(), "acct_google_peer".to_owned()];
+    let original = store.load_account_purchase_costs(&peers).await.unwrap();
+    assert_eq!(original.len(), 2);
+    assert_eq!(
+        original["acct_oauth_peer"].profit_cny.as_deref(),
+        Some("-36.00")
+    );
+    assert_eq!(original["acct_google_peer"].profit_cny, None);
+    through(120).run(&db.pool).await.unwrap();
+    assert!(
+        store
+            .load_account_purchase_costs(&[id.to_owned()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    through(121).run(&db.pool).await.unwrap();
+    through(121).run(&db.pool).await.unwrap();
+    store
+        .batch_update_accounts(
+            patch(&[id], Some("25"), Some(month_start())),
+            Default::default(),
+            &context(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        repo.load_provider_account(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .summary
+            .upstream_account_id
+            .is_none()
+    );
+    let before = view(&db.pool, id).await;
+    assert_eq!(before.usage_usd, "0");
+    assert_eq!(before.sale_price_cny_per_usd, None);
+    assert!(!before.history_complete);
+    usage(&db.pool, "siwc_new", id, "3", Utc::now()).await;
+    let after = view(&db.pool, id).await;
+    assert_eq!(after.usage_usd, "3.0000000000");
+    assert_eq!(after.amount_cny.as_deref(), Some("25.0000000000"));
+    assert_eq!(
+        store.load_account_purchase_costs(&peers).await.unwrap(),
+        original
+    );
+    sqlx::query("update provider_accounts set authentication_kind='oauth' where id=$1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .load_account_purchase_costs(&[id.to_owned()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sqlx::query("delete from provider_accounts where id=$1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    repo.insert_provider_account(siwc_account("acct_siwc_again", subject))
+        .await
+        .unwrap();
+    assert_eq!(view(&db.pool, "acct_siwc_again").await, after);
     db.close().await;
 }
 

@@ -39,9 +39,7 @@ use self::archive::extract_release;
 use self::discovery::ReleaseCache;
 use self::download::{download_file, fetch_expected_checksum, verify_checksum};
 use self::process::{environment_value, spawn_replacement};
-use self::release::{
-    base_update_detail, confirmed_target, update_policy, validate_update_target, version_channel,
-};
+use self::release::{base_update_detail, confirmed_target, update_policy, validate_update_target};
 use self::state::{
     OperationFileLock, UpdateOperation, UpdateTempDir, finish, operation_id, read_status,
     recover_interrupted, set_running,
@@ -158,9 +156,8 @@ impl SystemUpdateConfig {
                 *path = runtime_data_dir.join(&*path);
             }
         }
-        if self.version.trim().is_empty() {
-            return Err(ConfigError::InvalidField("host.system_update.version"));
-        }
+        self.running_version()
+            .map_err(|_| ConfigError::InvalidField("host.system_update.version"))?;
         if !matches!(
             self.deployment_mode.as_str(),
             "source" | "binary" | "docker"
@@ -252,7 +249,9 @@ impl ProcessSystemOperations {
         requested: Option<UpdateChannel>,
     ) -> Result<UpdateChannel, OperationError> {
         let channel = requested.unwrap_or_else(|| {
-            version_channel(&self.config.version).unwrap_or(UpdateChannel::Stable)
+            self.config
+                .version_channel()
+                .unwrap_or(UpdateChannel::Stable)
         });
         if !update_policy(&self.config, channel)
             .available_channels
@@ -274,9 +273,10 @@ impl ProcessSystemOperations {
                 .error_terminal(None, Some("preflight"), reason.clone());
             return Err(conflict(reason));
         }
-        let target = confirmed_target(target_version)?;
+        let target = confirmed_target(target_version.as_deref())?;
         let selected = self.resolve_channel(channel)?;
-        validate_update_target(&self.config.version, &target, selected)?;
+        validate_update_target(&self.config, &target, selected)?;
+        let target = target.to_string();
         let file_lock = OperationFileLock::acquire(&self.config.update_lock_file)?;
         let status = read_status(&self.config.update_state_file, &self.config.version)?;
         if status.need_restart {
@@ -451,7 +451,9 @@ impl SystemOperations for ProcessSystemOperations {
             git_sha: self.config.git_sha.clone(),
             build_time: self.config.build_time.clone(),
             deployment_mode: self.config.deployment_mode.clone(),
-            update_channel: version_channel(&self.config.version)
+            update_channel: self
+                .config
+                .version_channel()
                 .map(|channel| channel.as_str().to_owned())
                 .unwrap_or_else(|| "unknown".to_owned()),
             latest_version: detail.latest_version,

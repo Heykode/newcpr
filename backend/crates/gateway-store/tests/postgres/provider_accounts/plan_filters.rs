@@ -1,5 +1,189 @@
 use super::*;
 use gateway_admin::model::accounts::AccountPlanFilter;
+use gateway_admin::ports::{
+    provider::{AccountPlan, AccountPlanSort, ProviderAdminRegistry, QuotaPlanFields},
+    store::{AccountListContext, AdminStoreErrorKind},
+};
+
+struct Plans(ProviderAdminRegistry);
+
+impl AccountPlanSort for Plans {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields> {
+        BTreeMap::from([(
+            "openai".to_owned(),
+            QuotaPlanFields {
+                authentication: "oauth",
+                plan: &["plan_type"],
+                display: None,
+            },
+        )])
+    }
+
+    fn label(&self, plan: AccountPlan) -> String {
+        self.0.label(plan)
+    }
+}
+
+#[tokio::test]
+async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging() {
+    let Some(database) = TestDatabase::create("account_directory_order").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    let plans = Plans(ProviderAdminRegistry::new([]).unwrap());
+    let start = Utc::now() - TimeDelta::minutes(1);
+    for (id, seconds, auth, plan, observed) in [
+        ("z", 1, "oauth", None, "free"),
+        ("y", 2, "siwc", None, "free"),
+        ("x", 3, "oauth", Some("free"), "plus"),
+        ("b", 4, "oauth", Some("unknown"), "free"),
+        ("a", 4, "oauth", Some("plus"), "free"),
+    ] {
+        let mut item = account(id, id);
+        item.authentication_kind = auth.into();
+        item.plan_type = plan.map(str::to_owned);
+        repository.insert_provider_account(item).await.unwrap();
+        sqlx::query(
+            "update provider_accounts
+                set created_at = $2, provider_quota_json = jsonb_build_object('plan_type', $3::text),
+                    quota_observed_at = updated_at
+              where id = $1",
+        )
+        .bind(id)
+        .bind(start + TimeDelta::seconds(seconds))
+        .bind(observed)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    }
+    let query = |page, direction: Option<SortDirection>| AccountListQuery {
+        page,
+        page_size: PageSize::new(2).unwrap(),
+        provider_kind: None,
+        group_filter: None,
+        search: None,
+        status: None,
+        plan_type: None,
+        sort: direction.map(|direction| AccountSort {
+            field: AccountSortField::PlanType,
+            direction,
+        }),
+    };
+    let missing = store
+        .list_accounts(query(1, Some(SortDirection::Asc)), Default::default())
+        .await
+        .unwrap_err();
+    assert_eq!(missing.kind(), AdminStoreErrorKind::Invalid);
+    for (direction, expected) in [
+        (None, ["b", "a", "x", "y", "z"]),
+        (Some(SortDirection::Asc), ["y", "z", "x", "b", "a"]),
+        (Some(SortDirection::Desc), ["a", "b", "x", "z", "y"]),
+    ] {
+        let mut actual = Vec::new();
+        for page in 1..=4 {
+            let result = store
+                .list_accounts(
+                    query(page, direction),
+                    AccountListContext {
+                        plan_sort: Some(&plans),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.total, 5);
+            assert_eq!(result.summary.total, 5);
+            assert_eq!(result.items.len(), [2, 2, 1, 0][page as usize - 1]);
+            actual.extend(result.items.into_iter().map(|item| item.account.id));
+        }
+        assert_eq!(actual, expected, "{direction:?}");
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn plan_sort_keeps_large_equal_time_groups_stable_and_filters_on_raw_values() {
+    let Some(database) = TestDatabase::create("account_plan_scale").await else {
+        return;
+    };
+    sqlx::query(
+        "insert into provider_accounts (
+            id, provider_kind, name, authentication_kind, provider_credentials_json,
+            has_refresh_token, credential_state, credential_observed_at, created_at, updated_at,
+            plan_type, provider_quota_json, quota_observed_at
+         )
+         select 'sort_' || lpad(i::text, 5, '0'), 'openai', 'row ' || i, 'oauth',
+                '{}', false, 'ready', now(), now(), now(),
+                case when i % 2 = 1 then 'plus' end, '{\"plan_type\":\"free\"}', now()
+           from generate_series(1, 10000) i",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    // 新批量导入尚无统计信息时，广泛匹配的查询也不能逐行重扫全部状态。
+    let store = PgAdminAccountStore::new(
+        database.pool.clone(),
+        None,
+        gateway_store::postgres::ObservabilityQueryBudget::try_new_with_timeout(
+            1,
+            Duration::from_secs(1),
+            Duration::from_secs(5),
+        )
+        .unwrap(),
+    );
+    let plans = Plans(ProviderAdminRegistry::new([]).unwrap());
+    let query = |page, plan_type| AccountListQuery {
+        page,
+        page_size: PageSize::new(100).unwrap(),
+        provider_kind: Some(ProviderKind::new("openai").unwrap()),
+        group_filter: None,
+        search: Some("sort_".to_owned()),
+        status: Some(AccountStatus::Normal),
+        plan_type,
+        sort: Some(AccountSort {
+            field: AccountSortField::PlanType,
+            direction: SortDirection::Asc,
+        }),
+    };
+    for (page, raw, total, first) in [
+        (50, None, 10000, Some(9802)),
+        (51, None, 10000, Some(1)),
+        (100, None, 10000, Some(9801)),
+        (101, None, 10000, None),
+        (1, Some("plus"), 5000, Some(1)),
+        (1, Some("free"), 0, None),
+    ] {
+        let result = store
+            .list_accounts(
+                query(
+                    page,
+                    raw.map(|plan: &str| AccountPlanFilter::Raw(plan.to_owned())),
+                ),
+                AccountListContext {
+                    plan_sort: Some(&plans),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.total, total);
+        assert_eq!(result.summary.total, 10000);
+        let expected = first
+            .into_iter()
+            .flat_map(|start| (0..100).map(move |i| format!("sort_{:05}", start + i * 2)))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            result
+                .items
+                .into_iter()
+                .map(|item| item.account.id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    database.close().await;
+}
 
 #[tokio::test]
 async fn codex_plan_filters_match_aliases_before_paging_and_keep_provider_intersection() {

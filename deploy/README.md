@@ -213,6 +213,10 @@ requires_openai_auth = false
 # 填写代理密钥，真实账号由服务端管理。
 experimental_bearer_token = "<client-api-key>"
 
+[model_providers.OpenAI.capabilities]
+remote_compaction = "v2"
+cyber_access_programs = true
+
 [model_providers.OpenAI.http_headers]
 # 供客户端识别服务端托管认证，本身不是密钥。
 X-OpenAI-Actor-Authorization = "proxy-managed"
@@ -222,6 +226,7 @@ image_generation = true
 goals = true
 ```
 
+`cyber_access_programs = true` 声明支持转发 Daybreak 选档，不授予账号或模型权限。
 `OpenAI` 是自定义 Provider ID，大小写要与 `model_provider` 一致。合并配置时修改已有表，
 不要重复添加 `[features]` 或 Provider 表。更换模型时也要检查其支持的推理强度。
 密钥以明文保存，文件仅供本人读取，不要提交到 Git。
@@ -308,8 +313,14 @@ HTTP 403 等结果表示已取得目标响应，不代表目标授权成功；�
 
 收到停止信号后，应用先停止接收新连接并 drain 存量连接；整个 drain 共享一个从停止信号
 起算的绝对截止点（`host.drain_timeout_seconds`，默认 30 秒），逾期放弃等待，存量连接随
-进程退出终止。drain 结束后才关停后台 worker，预算为
-`host.worker_shutdown_timeout_seconds`（默认 30 秒），两段预算按最坏情况串联。
+进程退出终止。连接等待结束后，Core 拒绝新执行并取消剩余模型请求。请求收尾与后台 worker
+共用 `host.worker_shutdown_timeout_seconds`（默认 30 秒），与前一段预算按最坏情况串联。
+请求收尾最多使用 2 秒且不超过后台预算的一半，期间保持写队列和托管出口可用，以便提交
+终态、费用和并发释放。所有执行释放或请求收尾超时后，后台 worker 使用剩余时间排空队列并清理资源。
+
+出现「请求收尾超时」时仍可能有写入未交接；出现「后台任务收尾超时，强制终止」时检查
+`worker` 字段。交给队列不等于已经落库。数据库持续失败、耗尽预算或强制退出都可能丢失
+内存中的费用或观测，重启不会重放这些队列。
 
 Compose 的 `stop_grace_period` 为 75 秒，覆盖默认 30 秒 HTTP drain、30 秒 worker 收尾和额外调度
 余量。若调大任一应用超时，也必须把 `stop_grace_period` 调到大于两段超时之和；否则 Docker 会在
@@ -356,36 +367,36 @@ OpenAI 主动额度重置卡及其消费结果由上游持有，不写入 Postgr
 
 数据库可用管理端的 S3/R2 逻辑备份，或停库后备份 `.runtime/postgres`。
 不要在 PostgreSQL 写入期间直接复制数据目录作为一致性备份。要保留 OAuth 的 AT/RT 恢复记录，需保持
-`host.logging.oauth_recovery: true` 并备份 `.runtime/logs`；恢复记录位于独立文件集，仍按普通日志的
-`retention_days` 按完整日期保留。若希望保留短期 Redis 状态和会话锚点，也同时备份 `.runtime/redis` 与
+`host.logging.oauth_recovery: true` 并备份 `.runtime/logs`；恢复记录位于独立文件集，与普通日志使用同一
+运行日志清理策略。若希望保留短期 Redis 状态和会话锚点，也同时备份 `.runtime/redis` 与
 `.runtime/data`。
 
-文件日志以时间完整性为清理依据，**没有文件数量淘汰上限**：
-
-| 文件集 | 保留配置 | 默认完整窗口 |
-| --- | --- | --- |
-| 普通日志、OAuth 恢复日志 | `host.logging.file.retention_days` | 至少 7×24 小时 |
-| 全量请求/响应报文 | `host.logging.request_dump_retention_days` | 至少 24 小时（默认 1） |
+文件日志由管理端「日志清理」中的运行日志策略统一管理，**没有文件数量淘汰上限**。
+`host.logging.file.retention_days` 和 `host.logging.request_dump_retention_days` 兼容旧配置，
+仍要求正整数（缺省 7 和 1），不单独触发清理，也不为请求报文提供独立的最短保留期。
 
 文件名统一为 `codex-proxy-rs-<类别>.YYYY-MM-DD[.N].log[.gz]`，类别分别为
 `application`、`oauth-recovery`、`request-dump`。专用 tracing target 为 `oauth_recovery` 和
 `request_dump`；普通日志保留各 Rust 模块的 target，便于按模块过滤。
 程序只管理上述规范名称的日志，旧命名文件由运维手动清理。
-普通日志未配置 `retention_days` 时默认使用 7 天，显式配置优先。
-
-按 UTC 日期整组保留：例如 9 月 8 日配置 1 天，会保留 9 月 7 日全天及 9 月 8 日的所有分片，
-到 9 月 9 日才允许清理 9 月 7 日。这会略多保留，保证跨午夜及高流量时不留下半天日志。
-配置 7 天同理，保留前 7 个完整 UTC 日期及当天；若旧日期分片近期又被写入，整组延后删除。
+手动或定时任务按固定截止时间清理已归档的 `.log.gz`，要求文件名日期不晚于部署时区的截止日，
+且文件修改时间早于截止时刻。当前 `.log`、待压缩分片和临时文件不在删除范围内。
 `max_file_size_mb` 仅决定分片大小（默认 20 MiB），不决定保存时长，单条大记录不会被截断。
 关闭的分片压缩为 `.log.gz`；成功压缩、同步并发布归档后才删除原文件，保留原修改时间。
-清理发生在启动和轮转时；空闲期间过期文件可能暂时多保留。检索时须同时读取 `.log` 与 `.log.gz`。
+启动和轮转不会代替管理端执行过期清理。检索时须同时读取 `.log` 与 `.log.gz`。
 
 升级旧配置时删除 `host.logging.file.max_files`；该字段已移除，旧配置会校验失败而不会继续按数量删日志。
 报文开关仍为 `host.logging.request_dump`，默认关闭；开启时原始报文按块完整写入独立文件，
 数据库请求诊断仍是有界摘要，不能用摘要事件数代替全量报文完整性。
 
-文件写入使用有界队列背压，正常退出会排空队列并同步文件。`file_logging` 健康探针在写入/同步失败后
-报告 `Unhealthy`，本次进程内恢复写入也不会清除已有缺口；压缩或清理失败报告 `Degraded`。
+`host.logging.file.async_compression` 默认关闭，开启后各通道独立异步归档。写线程切换分片后继续写入，
+重启时补处理已关闭分片。积压的 `.log` 占用额外空间，正常退出等待归档完成。不同实例使用独立目录。
+
+普通日志、恢复日志和请求转储各有独立的非阻塞队列，共用 `host.logging.file` 设置，重启生效。
+`queue_capacity` 默认 4096 条，`queue_size_mb` 默认 64 MiB，均为正整数，包含在写记录。
+任一额度不足时拒收，WARN/ERROR 另有 512 条、8 MiB 预留。扩大队列会增加内存上限。
+正常退出会排空已接收队列并同步文件。`file_logging` 健康探针在拒收或写入/同步失败后
+报告 `Unhealthy`，本次进程内恢复写入也不会清除已有缺口；归档维护失败报告 `Degraded`。
 这不是断电、强杀或磁盘故障下的零丢失承诺；已删除的历史文件也不能靠升级恢复。
 容量不足时不会提前删除保留窗口内日志，必须根据完整日期的压缩后实际用量规划空间，并监控磁盘余量和
 健康探针。Docker stdout 的独立轮转不承担应用文件日志的完整保留承诺。

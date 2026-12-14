@@ -1,6 +1,7 @@
 import type { useSettingsForm } from './useSettingsForm'
 import type { FormRule, FormRules } from '@/components/base/BaseForm/types'
 import { computed } from 'vue'
+import { t } from '@/i18n'
 import { protectionRulesError, trimProtectionText } from '../components/error-protection/form'
 import { settingsLimits } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
@@ -9,13 +10,13 @@ type SettingsForm = ReturnType<typeof useSettingsForm>['form']
 
 // Official v3.37.2 field feedback, with the native settings API's units and bounds.
 export function useSettingsFormRules(form: SettingsForm) {
-  const integer = ({ min, max }: { min: number, max: number }): FormRule => ({
+  const integer = ({ min, max }: { min: number, max: number }, message = `请输入 ${min}–${max} 的整数`): FormRule => ({
     type: 'integer',
     required: true,
     min,
     max,
     trigger: ['blur', 'change'],
-    message: `请输入 ${min}–${max} 的整数`,
+    message,
   })
   return computed<FormRules>(() => ({
     'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds),
@@ -30,8 +31,9 @@ export function useSettingsFormRules(form: SettingsForm) {
     'requestTuning.maxWaitingPerAccount': integer(settingsLimits.maxWaitingPerAccount),
     'requestTuning.accountQueueTimeoutSeconds': integer(settingsLimits.accountQueueTimeoutSeconds),
     'requestTuning.websocketMaxRetries': integer(settingsLimits.websocketMaxRetries),
-    'requestTuning.maxAccountSwitches': integer(settingsLimits.maxAccountSwitches),
-    'requestTuning.maxRequestAttempts': integer(settingsLimits.maxRequestAttempts),
+    'requestTuning.maxSameAccountRetries': integer(settingsLimits.maxSameAccountRetries, t('settings.form.invalidSameAccountRetries')),
+    'requestTuning.maxAccountSwitches': integer(settingsLimits.maxAccountSwitches, t('settings.form.invalidSwitchLimit')),
+    'requestTuning.maxRequestAttempts': integer(settingsLimits.maxRequestAttempts, t('settings.form.invalidRequestAttempts')),
     'requestTuning.maxRetryAfterSeconds': integer(settingsLimits.maxRetryAfterSeconds),
     'accountWarmupCron': [
       {

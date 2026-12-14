@@ -91,7 +91,7 @@ export interface CodexQuotaOverdraftState {
 }
 
 export interface AccountQuota {
-  modelRateLimits: { model: string, until: string, untilDisplay: string }[]
+  modelRateLimits: { model: string, until: string, untilDisplay: string, recoveryProbeRequired: boolean }[]
   pausedWindows: string[]
   refreshedAtDisplay: string
   refreshedAtRelative?: import('../time').RelativeTimeView | null
@@ -226,6 +226,8 @@ export interface AccountQuotaBucketSettings {
   warmup: { model: string } | null
 }
 
+export type DaybreakTier = 'blue' | 'red'
+
 export interface AccountCapabilities {
   credentialRefresh: boolean
   reauthorize: boolean
@@ -235,6 +237,7 @@ export interface AccountCapabilities {
   quotaCredits: boolean
   quota: boolean
   quotaRefresh: boolean
+  quotaForecast: boolean
   profile: boolean
   subscription: boolean
   avatar: boolean
@@ -243,7 +246,14 @@ export interface AccountCapabilities {
   consumeResetCredit: boolean
 }
 
+export interface AccountConnection {
+  transport: 'http' | 'prefer_websocket'
+  credentialRevision: number
+}
+
 export interface Account {
+  connection?: AccountConnection
+  daybreak?: DaybreakTier[]
   scheduleDuty?: 'onDuty' | 'offDuty' | 'quotaReached'
   platformIcon?: string | null
   capabilities?: AccountCapabilities
@@ -463,7 +473,7 @@ export interface AccountResetCreditResultResponse {
 }
 
 export interface AccountModelsResponse {
-  models: Array<{ id: string, label: string }>
+  models: Array<{ id: string, label: string, daybreak?: DaybreakTier[] }>
   observedAt?: string | null
   observedAtDisplay?: string
 }
@@ -551,6 +561,7 @@ interface AccountResetCreditConsumeParam extends AccountIdParam {
 }
 
 interface AccountUpdateParam {
+  connection?: AccountConnection
   platformIcon?: string
   credentialProxyId?: string | null
   purchaseCost?: AccountPurchaseUpdate
@@ -627,6 +638,8 @@ interface CreateAccountImportTaskParam {
 }
 
 interface AccountOAuthStartParam {
+  authenticationKind?: 'oauth' | 'siwc'
+  agentName?: string
   credentialProxyId?: string | null
   outboundProxyId?: string
   provider: string
@@ -656,7 +669,7 @@ export function getAccounts(data: AccountListParams, options: RequestOptions = {
 }
 
 export function exportAccounts(data: AccountExportParam, options: RequestOptions = {}) {
-  return request<unknown>({
+  return request<{ fileName?: string }>({
     url: '/api/admin/accounts/export',
     method: 'GET',
     params: data,

@@ -35,7 +35,8 @@ mod location;
 pub use location::{InvalidRequestLocation, OpenAiRequestCountry, RequestLocation};
 pub mod scheduling;
 pub use scheduling::{
-    QuotaResetPeriod, ResetWindowWeights, SchedulingConfigError, SmartSchedulingConfig,
+    QuotaResetConfig, QuotaResetPeriod, ResetWindowWeights, SchedulingConfigError,
+    SmartSchedulingConfig,
 };
 
 mod error_protection;

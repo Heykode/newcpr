@@ -417,7 +417,20 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
             json!({"enabled":true,"offShiftSession":"keep","earlyFinish":false,"limitPercent":80})
         )
     );
-    assert_eq!(settings_after, settings_before);
+    // 0118 补齐容差并推进设置修订号；第二次运行不能再改变这一行。
+    let mut expected_settings = settings_before;
+    let windows = &mut expected_settings["quota_reset_window_weights_json"];
+    assert_eq!(*windows, json!({"fiveHour":0,"weekly":0,"monthly":0}));
+    windows["toleranceMinutes"] = json!(0);
+    let revision = expected_settings["config_revision"].as_u64().unwrap() + 1;
+    expected_settings["config_revision"] = json!(revision);
+    expected_settings["settings_revision"] = json!(revision);
+    let updated_at = |row: &Value| {
+        chrono::DateTime::parse_from_rfc3339(row["updated_at"].as_str().unwrap()).unwrap()
+    };
+    assert!(updated_at(&settings_after) > updated_at(&expected_settings));
+    expected_settings["updated_at"] = settings_after["updated_at"].clone();
+    assert_eq!(settings_after, expected_settings);
     let accounts_after: Value = sqlx::query_scalar("select jsonb_agg(to_jsonb(a)-'quota_exhaustion_deadline' order by id) from provider_accounts a").fetch_one(&db.pool).await.unwrap();
     let mut expected_accounts = accounts_before;
     for account in expected_accounts.as_array_mut().unwrap() {
@@ -437,6 +450,9 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
                 .insert("quality_quota_recovered_at".into(), Value::Null)
                 .is_none()
         );
+        // 0120 versions both empty credential documents without changing their owners.
+        assert_eq!(account["provider_credentials_json"], json!({}));
+        account["provider_credentials_json"] = json!({"schema_version": 2});
     }
     assert_eq!(accounts_after, expected_accounts);
     let deadlines: Vec<(String,bool)> = sqlx::query_as("select id,case when provider_kind='antigravity' then quota_exhaustion_deadline=quota_access_observed_at+interval '5 minutes' else quota_exhaustion_deadline is null end from provider_accounts order by id").fetch_all(&db.pool).await.unwrap();

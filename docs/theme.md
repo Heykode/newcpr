@@ -12,10 +12,9 @@
 </div>
 
 在管理端「主题」中调整颜色、字号、圆角和组件样式，保存后应用到当前浏览器。
-设置保存在浏览器本地，不会同步到服务器或其他设备。四套完整预设为「星津夜航」「水墨江汀」
-「粉墙回廊」「朱阙金瓦」；选择预设同时应用配色、表面材质与该预设的组件覆盖。
-「默认 / 柔光」材质只影响表面高光、渐变与阴影，不改变配色、圆角、字号或组件尺寸。
-完整预设的显式尺寸覆盖与用户自定义继续生效。
+设置保存在浏览器本地，不会同步到服务器或其他设备。提供「千行暖白」「星津夜航」「水墨江汀」
+「粉墙回廊」「朱阙金瓦」五套预设。选择配色只替换仍跟随旧预设的值，保留自定义项和当前材质。
+「默认 / 柔光」影响底色派生、表面、阴影和遮罩。侧栏默认圆角分别为 0 / 18px，显式尺寸优先。
 
 下文说明实现和扩展方式。颜色使用 Ant Design 十阶色板与项目的明暗角色规则，
 中性表面从背景和文字 Seed 派生；Vue 组件通过 CSS Variables 与 Tailwind CSS 4 使用这些值。
@@ -95,13 +94,15 @@ Seed 是用户配置与持久化的最小事实：
 
 ```ts
 type ThemeMode = 'system' | 'light' | 'dark'
-type ThemeColorId = 'relay-blue' | 'deep-teal' | 'signal-violet' | 'graphite' | 'custom'
+type ThemeColorPresetId = 'qianxing' | 'relay-blue' | 'deep-teal' | 'signal-violet' | 'graphite'
+type ThemeColorId = ThemeColorPresetId | 'custom'
 type ThemePresetId = 'default' | 'soft'
 
 interface ThemeCustomization {
   seed?: Partial<ThemeSeedOverrides>
   component?: Partial<ThemeComponentOverrides>
   tokenOverrides?: Partial<ThemeTokens>
+  profile?: { id: ThemeColorPresetId, inherited: string[] }
 }
 ```
 
@@ -112,15 +113,21 @@ interface ThemeCustomization {
 | 中性色 | `colorTextBase`、`colorBgBase` |
 | 尺寸 | `fontSize`、`sizeUnit`、`sizeStep`、`controlHeight` |
 | 风格 | `borderRadius`、`shadowStrength` |
-| 组件尺寸 | `tableRowHeight`、`cardBorderRadius` |
+| 组件尺寸 | `tableRowHeight`、`cardBorderRadius`、`modalBorderRadius`、`notificationBorderRadius`、`layoutSiderBorderRadius` |
 
 持久化键为 `codex-proxy-rs-theme`。Store 不保存完整色板或 CSS Variables，损坏的模式、颜色与自定义值会在
 初始化时规范化并回退到默认配置。旧数据没有 `themePreset` 时补 `default`，保留原自定义覆盖。
-`createTheme({ name, preset, colorId, primaryColor, customization })` 接入官方 UI `45b076735` 的实际
+`createTheme({ name, preset, colorId, primaryColor, customization })` 适配官方 UI `4ff8a588` 的
 派生实现；本地 `resolveTheme(...)` 保留兼容入口，Token 仍采用 `--cp-*`，无需迁移旧覆盖键。
 `themeProfiles` 保存字号、尺寸和材质组合，功能色及中性色独立；`themePresets` 只定义表面材质。
-切换预设通过 `resolveThemeProfile` 保留用户已编辑的功能色和中性色，未编辑的背景与文字色继续
-跟随明暗模式。主色不再连带覆盖链接或信息色。编辑器与 Store 使用同一 compiler。
+编辑器 `applyProfile` 只替换 `profile.inherited` 标记且仍匹配来源预设的尺寸。其余设置按手动值保留，
+包括恰好等于下一预设的尺寸、旧配置中没有来源的字段和直接 Token 覆盖。自定义主色时保留原尺寸来源；
+单项重置主色返回原配色，无来源时返回千行暖白。千行暖白自带的隐式尺寸在改主色时一并带入。
+单项重置或手动改回当前默认尺寸会恢复跟随预设，组件默认值同时考虑用户已修改的全局 seed。
+即使数值不变，清除手动覆盖也可保存。撤销草稿和刷新都恢复保存时的来源。
+
+背景编辑框显示实际容器底色，不把预设或柔光派生色写入 Seed。确认背景色即为显式指定，
+即使输入与当前值或明暗通用底色相同也保留 `colorBgBase`。点击单项重置后才重新跟随预设、材质和明暗模式。
 
 ### Map Token
 
@@ -187,7 +194,8 @@ Alias 按视觉角色命名，使用 `--cp-` 命名空间；整体分层对齐 A
 | 预设彩色 | `--cp-color-{blue,cyan,green,orange,purple,red}-{container,container-strong,border,solid,text,on-container}` | 分类标签与数据强调 |
 
 Alias 不在页面中追加修色；中性与彩色文字在派生层执行各自的背景配对约束。Component
-Token 直接覆盖时不会自动重算同组件的其他状态；需要保持梯度关系时应修改 Seed，而不是逐个覆盖 Map Token。
+输入背景与分段轨道单独设置。开关和品牌背景改变时会重算对应前景对比度，卡片背景影响柔光高光。
+只有明确允许透明度的字段接受八位 HEX，不能用透明值覆盖固定表格单元格等实色表面。
 
 ### Component Token
 
@@ -235,12 +243,13 @@ Purple Strong Container 或 Purple Solid；同一组颜色仍由运行时色板�
 
 | ID | 名称 | 主色 | 交互方向 |
 | --- | --- | --- | --- |
-| `relay-blue` | 中继蓝 | `#5983F4` | 清晰可信的冷蓝强调 |
-| `deep-teal` | 深海青 | `#0E7C72` | 冷静低饱和的青色强调 |
-| `signal-violet` | 古风色 | `#A0583D` | 温厚克制的赭色强调 |
-| `graphite` | 石墨 | `#525B66` | 近单色的灰色强调 |
+| `qianxing` | 千行暖白 | `#A75B49` | 默认暖白表面与描边 |
+| `relay-blue` | 星津夜航 | `#5983F4` | 冷蓝强调 |
+| `deep-teal` | 水墨江汀 | `#50605E` | 青灰强调 |
+| `signal-violet` | 粉墙回廊 | `#D395A8` | 浅粉强调 |
+| `graphite` | 朱阙金瓦 | `#A34537` | 朱红强调 |
 
-预置主题改变品牌主色，并可提供与该品牌匹配的浅色 / 深色背景和文字 Seed；不改变字号、密度、圆角或布局。
+预置主题改变品牌主色，并可提供与该品牌匹配的背景、文字、字号、控件高度与圆角。
 所有预置与自定义主题走同一条 Surface、Map、Alias 与 Component 派生链路，不存在页面级特判。
 
 ## 运行时架构
@@ -290,11 +299,18 @@ createApp
 - `useThemeColor()` 在正式页面读取根 CSS Variables，在影子预览中优先读取注入的局部 Token。
 - 图表 Option 在主题 revision 或预览 Token 改变后重算，`BaseChart` 通过 `setOption` 更新现有 Canvas。
 
+### 节日显示
+
+圣诞按设备本地 12 月 20 至 26 日，春节按北京时间除夕至正月初七（历表覆盖 2001 至 2100 年）。
+页面隐藏时暂停环境动画，恢复可见及到达任一时区的下一日界时重算。减少动态效果时只显示静态挂饰。
+侧栏、登录挂饰、页面与预览共用自动结果。登录链接的 `festival=christmas` 或 `festival=spring`
+只预览当前登录挂饰，不写入主题设置。
+
 ## 主题编辑器
 
 主题编辑器位于一级路由 `/theme`，采用一屏工作台：左侧编辑，右侧预览，顶部保留全局操作。桌面端高度固定为
-`100dvh - 3rem`，切换编辑层级或预览类型时不改变外框高度。窄屏头部操作允许自然换行；手机端隐藏实时预览，
-只保留 Token 编辑，避免在有限宽度内渲染不可操作的缩放画板。
+`100dvh - 3rem`，切换编辑层级或预览类型时不改变外框高度。窄屏头部操作允许自然换行；
+手机端在编辑和预览之间切换，画板按实际可见区域适配，缩放范围为 10%–150%。
 
 ### 编辑能力
 
@@ -366,11 +382,18 @@ utility / arbitrary variant；Vue Transition、跨浏览器 Range、动态富文
 ### 视觉状态
 
 - 静态填充、Hover、Active 与 Selected 必须使用不同角色，不能复用一个变量制造所有层级。
+- 复选勾、半选横线和单选圆点使用 `--cp-color-text-light-solid`，独立于主按钮自定义前景色；禁用和错误态使用各自的角色。
 - Input 的 Hover 与 Active 只改变内部填充；外圈反馈保持同色同宽，错误状态使用独立 Error Token。
 - 表格斑马纹使用 `table-row-stripe-bg`，不借用 `row-hover-bg`。
 - 结构化浮层头部使用 `popover-header-bg`，明暗模式分别检查它与表格背景的区分。
 - Card 和选项默认不增加装饰性边框；键盘焦点必须保留可见反馈。
 - 阴影保持中性，`shadowStrength` 只调节层级强弱，不给阴影染品牌色。
+
+## 表格分页
+
+内置 `BaseTablePagination` 按真实可用宽度选择密度。宽屏至多显示七个数字页码，省略号为
+前后跳五页的按钮，焦点和悬停显示方向。窄屏逐步收缩到相邻页或当前页，保留上下页按钮；
+隐藏布局不参与交互。当前页由父级控制，沿用本仓分页选中背景和前景色。
 
 ## 共享侧栏
 
@@ -424,7 +447,7 @@ git diff --check
 
 视觉验收覆盖：
 
-- 四个预置、自定义 HEX、浅色、深色和跟随系统模式。
+- 五个预置、自定义 HEX、浅色、深色和跟随系统模式。
 - 页面、容器、浮层、输入框、表格、分页、主按钮、选中态、焦点和品牌图标。
 - 草稿隔离、保存刷新恢复与 Teleport 弹窗。
 - 首页画板缩放清晰度、组件概览滚动、ECharts 网格线和 Skeleton 动效。

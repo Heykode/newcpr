@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { rotationOptions } from '../constants'
-import type { ResetWindowWeights, SmartSchedulingConfig } from '@/api/modules/settings'
+import type { QuotaResetConfig, SmartSchedulingConfig } from '@/api/modules/settings'
 import type { FormRule } from '@/components/base/BaseForm/types'
 import { RotateCcw } from '@lucide/vue'
 import { computed } from 'vue'
@@ -12,6 +12,7 @@ import BaseInput from '@/components/base/BaseInput.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
+import { settingsLimits, validSetting } from '../constants'
 import ResetWindowWeightsFields from './ResetWindowWeightsFields.vue'
 
 type RotationOption = (typeof rotationOptions)[number]
@@ -20,12 +21,20 @@ type RotationStrategy = RotationOption['value']
 defineProps<{
   options: readonly RotationOption[]
   disabled?: boolean
-  quotaResetDefaults: ResetWindowWeights
+  quotaResetDefaults: QuotaResetConfig
 }>()
 
 const model = defineModel<RotationStrategy | ''>({ required: true })
 const smart = defineModel<SmartSchedulingConfig>('smartScheduling', { required: true })
-const quota = defineModel<ResetWindowWeights>('quotaResetWindowWeights', { required: true })
+const quota = defineModel<QuotaResetConfig>('quotaResetWindowWeights', { required: true })
+const multipleWindows = computed(() => {
+  const { fiveHour, weekly, monthly } = quota.value
+  return [fiveHour, weekly, monthly].filter(value => value > 0).length > 1
+})
+const toleranceRule = computed<FormRule>(() => ({
+  validator: (_rule, value: number) => validSetting(value, settingsLimits.quotaResetToleranceMinutes),
+  message: t('settings.resetPriority.invalidTolerance'),
+}))
 const weightRule = computed<FormRule>(() => ({ validator: (_rule, value: number) => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value, message: t('settings.scheduling.enterValueFromToUpToOne') }))
 const weights = [
   { key: 'loadWeight', label: '负载权重', help: 'loadHelp' },
@@ -53,8 +62,8 @@ function setWeight(key: typeof weights[number]['key'], value: string) {
         class="min-h-25 cursor-pointer rounded-cp border-0 px-4 py-3.5 text-left shadow-cp-input outline-none transition-[background-color,box-shadow,color] duration-160 focus-visible:ring-2 focus-visible:ring-cp-control-outline"
         :class="
           model === option.value
-            ? 'bg-cp-control-item-bg-active text-cp-primary-text shadow-cp-tertiary'
-            : 'bg-(--cp-input-bg,var(--cp-input-bg)) text-cp-text hover:bg-(--cp-input-hover-bg,var(--cp-input-hover-bg)) hover:shadow-cp-input-hover'
+            ? 'bg-cp-option-card-selected text-cp-primary-on-container shadow-cp-tertiary'
+            : 'bg-cp-option-card text-cp-text hover:bg-cp-option-card-hover hover:shadow-cp-input-hover'
         "
         :aria-pressed="model === option.value"
         :disabled="disabled"
@@ -91,7 +100,7 @@ function setWeight(key: typeof weights[number]['key'], value: string) {
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <BaseFormItem v-for="weight in weights" :key="weight.key" :label="weight.label" :prop="`requestTuning.smartScheduling.${weight.key}`" :rules="weightRule">
           <template #label-extra>
-            <HelpPopover :label="t('settings.scheduling.about', { label: weight.label })" :content="t(`settings.scheduling.weights.${weight.help}`)" />
+            <HelpPopover icon="question" :label="t('settings.scheduling.about', { label: weight.label })" :content="t(`settings.scheduling.weights.${weight.help}`)" />
           </template>
           <BaseInput
             :model-value="Number.isFinite(smart[weight.key]) ? String(smart[weight.key]) : ''"
@@ -120,7 +129,29 @@ function setWeight(key: typeof weights[number]['key'], value: string) {
           {{ t('appearance.settings.restoreDefault') }}
         </BaseButton>
       </div>
-      <ResetWindowWeightsFields v-model="quota" prop-prefix="quotaResetWindowWeights" :disabled="disabled" :help="t('settings.resetPriority.windowHelp')" />
+      <ResetWindowWeightsFields :model-value="quota" prop-prefix="quotaResetWindowWeights" :disabled="disabled" :help="t('settings.resetPriority.windowHelp')" @update:model-value="quota = { ...quota, ...$event }" />
+      <BaseFormItem class="mt-4" prop="quotaResetWindowWeights.toleranceMinutes" :rules="toleranceRule" :label="t('settings.resetPriority.tolerance')">
+        <template #label-extra>
+          <HelpPopover icon="question" :label="t('settings.resetPriority.tolerance')" :content="t('settings.resetPriority.toleranceHelp')" />
+        </template>
+        <BaseInput
+          class="max-w-72"
+          :model-value="Number.isFinite(quota.toleranceMinutes) ? String(quota.toleranceMinutes) : ''"
+          :aria-label="t('settings.resetPriority.tolerance')"
+          type="number"
+          v-bind="settingsLimits.quotaResetToleranceMinutes"
+          step="1"
+          :disabled="disabled"
+          @update:model-value="quota = { ...quota, toleranceMinutes: $event.trim() === '' ? Number.NaN : Number($event) }"
+        >
+          <template #suffix>
+            {{ t('accounts.schedule.minutes') }}
+          </template>
+        </BaseInput>
+        <p v-if="multipleWindows" class="mt-1 text-cp-sm text-cp-text-secondary">
+          {{ t('settings.resetPriority.multipleWindows') }}
+        </p>
+      </BaseFormItem>
     </section>
   </BaseCard>
 </template>

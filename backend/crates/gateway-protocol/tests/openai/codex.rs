@@ -213,6 +213,12 @@ fn reasoning_effort_should_follow_the_latest_configuration_update() {
         (json!([]), Some("resp_previous"), Some("high"), "high"),
         (json!([]), None, Some("high"), "medium"),
         (
+            json!([{"type":"configuration_update","reasoning":{"effort":64}},{"type":"configuration_update"}]),
+            Some("resp_previous"),
+            Some("high"),
+            "medium",
+        ),
+        (
             json!([
                 {"type":"configuration_update","reasoning":{"effort":"high"}},
                 {"type":"message","role":"user","content":"first turn"},

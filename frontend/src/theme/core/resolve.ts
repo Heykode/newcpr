@@ -17,6 +17,7 @@ import { pick } from 'es-toolkit'
 import { normalizeHexColor } from '../../utils/color'
 import {
   deriveLightThemeFillMap,
+  deriveSoftBackground,
   deriveThemeAliasMap,
   deriveThemeDataMap,
   deriveThemeLinkMap,
@@ -129,12 +130,14 @@ function deriveThemeMap(
   customization: ThemeCustomization,
 ): ThemeMap {
   // 预设底色只参与表面派生，显式设置的背景优先，编辑器与持久化的 Seed 保持不变
-  const background = customization.seed?.colorBgBase ?? PRESET_SURFACE_BACKGROUNDS[colorId]?.[name] ?? seedTokens.colorBgBase
+  const background = customization.seed?.colorBgBase
+    ?? PRESET_SURFACE_BACKGROUNDS[colorId]?.[name]
+    ?? (preset === 'soft' ? deriveSoftBackground(name, seed) : seedTokens.colorBgBase)
   const fills = name === 'light' ? deriveLightThemeFillMap(background, seedTokens.colorTextBase) : null
   const qianxingSurfaces = colorId === 'qianxing'
     && !customization.seed?.colorBgBase && !customization.seed?.colorTextBase
   const baseSurfaces = {
-    ...deriveThemeSurfaceMap(name, background, seedTokens.colorTextBase),
+    ...deriveThemeSurfaceMap(name, background, seedTokens.colorTextBase, preset),
     ...(qianxingSurfaces
       ? {
           colorBgLayout: name === 'light' ? '#FBFAF7' : '#262421',
@@ -146,7 +149,7 @@ function deriveThemeMap(
         }
       : {}),
   }
-  const primary = deriveThemePrimaryMap(seed, name, baseSurfaces.colorBgContainer)
+  const primary = deriveThemePrimaryMap(seed, name, baseSurfaces, preset)
   const controlFills = {
     ...(fills ?? {
       controlBg: withAlpha(baseSurfaces.colorFillSecondary, 0.375),
@@ -155,11 +158,12 @@ function deriveThemeMap(
     }),
     controlItemBg: withAlpha(seedTokens.colorTextBase, 0.06),
   }
-  const textBackgrounds = deriveThemeTextBackgrounds(baseSurfaces, fills, primary, controlFills)
+  const textBackgrounds = deriveThemeTextBackgrounds(baseSurfaces, fills, primary, controlFills, preset)
   const surfaces = ensureThemeSurfaceContrast(baseSurfaces, textBackgrounds)
   const aliases = deriveThemeAliasMap(surfaces)
   const link = deriveThemeLinkMap(seedTokens.colorLink, name, surfaces.colorBgContainer)
   const semantics = deriveThemeSemanticMap(name, surfaces, seedTokens, textBackgrounds)
+  const shadows = deriveThemeShadowMap(name, seedTokens.shadowStrength, preset, background)
 
   return {
     surfaces,
@@ -169,7 +173,7 @@ function deriveThemeMap(
     semantics,
     presetColors: deriveThemePresetColorMap(name, surfaces.colorBgContainer, seedTokens),
     data: deriveThemeDataMap(aliases, semantics),
-    shadows: deriveThemeShadowMap(name, seedTokens.shadowStrength),
+    shadows,
     components: { ...deriveThemeComponentMap(
       surfaces,
       fills,
@@ -178,7 +182,8 @@ function deriveThemeMap(
       seedTokens.shadowStrength,
       preset,
       controlFills,
-      customization.tokenOverrides?.['--cp-input-bg'] ?? (colorId === 'qianxing' ? surfaces.colorBgContainer : undefined),
+      shadows,
+      customization.tokenOverrides,
     ), ...(colorId === 'qianxing'
       ? {
           inputBg: surfaces.colorBgContainer,
@@ -206,7 +211,7 @@ function deriveThemeMap(
     dimensions: deriveThemeDimensionMap(seedTokens, {
       ...(colorId === 'qianxing' ? themeProfiles.qianxing.customization.component : {}),
       ...customization.component,
-    }),
+    }, preset),
   }
 }
 

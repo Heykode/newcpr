@@ -87,6 +87,7 @@ const modelUsageColumns = defineTableColumns<AccountModelUsage>([
             模型使用排行
           </h3>
           <BaseIconButton
+            v-if="account.capabilities?.quotaForecast"
             :label="t('accounts.quota.forecastWeeklyMonthlyQuota')"
             size="sm"
             aria-haspopup="dialog"

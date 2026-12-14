@@ -8,8 +8,11 @@ pub mod connection;
 pub mod continuation;
 pub mod coordinator;
 pub mod execution;
+mod execution_drain;
 mod key_wait;
 mod observation;
+mod retry;
+use crate::error;
 pub mod probe;
 pub mod provider;
 mod recent_request_persistence;
@@ -1011,6 +1014,29 @@ pub struct ModelRequestFailureObservation {
     pub upstream_connection: Option<ProviderConnectionObservation>,
 }
 
+/// 从前次失败完成到本次请求开始，重放与传输恢复共用窗口。
+pub const REQUEST_RECOVERY_WINDOW: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTransportRecovery {
+    pub provider: ProviderKind,
+    pub failed_transport: crate::upstream::UpstreamTransport,
+}
+
+impl ModelRequestFinalization {
+    #[must_use]
+    pub fn observed_error_kind(&self) -> Option<&'static str> {
+        if self
+            .failure_observation
+            .continuation_unavailable_reason
+            .is_some()
+        {
+            return Some(ProviderErrorKind::ContinuationRecoveryRequired.as_str());
+        }
+        self.error.as_ref().map(|error| error.kind().as_str())
+    }
+}
+
 /// 单行模型请求的终态写回。
 #[derive(Debug)]
 pub struct ModelRequestFinalization {
@@ -1025,6 +1051,7 @@ pub struct ModelRequestFinalization {
     pub upstream_request_id: Option<String>,
     pub upstream_response_id: Option<String>,
     pub upstream_transport: Option<String>,
+    pub session_transport_recovery: Option<SessionTransportRecovery>,
     pub http_version: Option<String>,
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,

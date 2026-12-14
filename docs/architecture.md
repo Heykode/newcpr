@@ -64,7 +64,7 @@ flowchart LR
 | `gateway-api` | HTTP/WS/SSE 解码与交付、Admin wire、静态管理端；不直接访问 Store 或具体 Provider |
 | `gateway-store` | PostgreSQL、Redis、S3/R2、`pg_dump` 适配器；不拥有业务策略 |
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督和系统更新 |
-| `providers/openai` | OpenAI OAuth、账号选择、目录、额度、Responses/Images/Search transport |
+| `providers/openai` | Codex OAuth、Sign in with ChatGPT（SIWC）、账号选择、目录、额度、Responses/Images/Search transport |
 | `providers/xai` | xAI OAuth session、账号选择、目录、额度和 Grok/Responses 转换 |
 | `providers/antigravity` | Google OAuth、账号目录/额度/亲和、Cloud Code transport、GenAI及兼容协议转换 |
 | `frontend` | Vue 管理端，仅通过 Admin API 读写状态 |
@@ -212,10 +212,21 @@ Client Key 鉴权完成后，API adapter 从有界请求头识别 Codex Desktop/
 - Provider 的一次 `execute` 只选择一个 credential 并返回一个冷流；换号、重试和 fallback 由 Core 决定。
 - `not_sent`、`sent`、`ambiguous` 是单调的上游发送边界；结果不明确时不能假定上游未收到请求。
 - downstream commit 是不可撤回的交付承诺。commit 后禁止换号、重试和 fallback。
-- Provider 可将明确容量拒绝标记为有界同账号退避，Core 在既有安全重放边界内执行，按账号维护请求内
-  预算，耗尽后复用普通换号路径。该退避消耗总路由预算，与 WS 传输恢复、OAuth 刷新及账号额度冷却分开。
+- Provider 标记退避参数及耗尽动作，Core 按请求冻结 `maxSameAccountRetries`（默认 3，每账号独立）。
+  容量拒绝与普通可恢复服务错误共用次数，前者耗尽可换号，后者返回原错。同号业务退避消耗总路由次数，
+  与建连、WS 传输恢复、OAuth 刷新及账号额度冷却分开。
+- 独立 JSON 端点和 Live 通话创建的瞬时 HTTP 建连失败仅在本次未发送时按原号退避两次，计入总路由
+  次数，和同账号业务错误分开计数。生成请求持有共享建连预算时，由其原有建连窗口接管。
+- `maxAccountSwitches` 按相邻实际选号计故障换号。账号或模型额度耗尽、账号明确不支持目标模型可在零
+  次时重选，不扣减也不重置故障次数；不是重放许可。准备、流失败和候选推进均须遵守各自的归属与发送限制。
+  `request_tuning_json` 按修订号加锁保存，旧客户端未提供的新字段沿用锁内旧值，不改冻结迁移。
 - 跨 Provider 只在账号范围和能力都允许，且请求尚未到达上游或已被证明可安全重放时发生。
 - 可恢复观测写入失败不能替换已经确定的客户端协议结果。
+- 协议层提取必需搜索事实，缓存键读取只保留原始字符串，由各调用方决定空白和隔离策略。
+  Core 成功终态向当前 Provider 查询传输恢复关系，优先使用实际响应传输，没有响应观测才用准备值。
+  从前次完成到本次开始的关联窗口为 `[0, 30s]`。完整重放选最近一条匹配记录；
+  OpenAI HTTP/SSE 成功仅关联同下游 Key、会话和 Provider 的符合条件的 WS 失败
+  （上游不可用、发送状态不明、尚未承诺下游交付）。保留原始失败、质量和账务事实，不触发额外重试。
 
 Responses 按 Provider 声明的目录完整性编译候选。全局模型映射是精确映射，未命中时模型名
 原样交给候选 Provider。OpenAI 在即时和等待选号中检查该账号自己的有效目录：按账号、
@@ -235,7 +246,33 @@ Images 与 standalone Search 是 OpenAI Provider 自有端点：两者都不参�
 Core 只理解 `Operation`、能力要求、Provider 候选、稳定错误和 canonical event，不读取 Provider SDK
 类型。Provider 独占 credential schema、OAuth、账号选择、模型目录、额度投影和上游 transport。
 
-- OpenAI 是透明边界。Responses 请求保留未知字段和字段顺序；SSE、WebSocket、Images 与 standalone
+内置平台共用版本化账号文件外壳，认证材料由各 Provider 严格解析。迁移 0120 只转换已知旧版
+JSON 字段，不变更账号 ID、凭据 revision、轮换时间或绑定关系。凭据版本不是授权流程版本。
+迁移 0121 只在购入成本账本中为 OpenAI SIWC 主体保留空工作区键。账号创建、导入或身份变更
+在同一事务更新绑定，普通 OAuth 仍须有工作区。已有 SIWC 不改凭据、旧请求成本快照或累计消费；
+无法可靠归属的历史标记为不完整。旧版授权文件显式声明 SIWC 时不得回退到 OAuth 令牌解析。
+SIWC 注册使用独立的 PKCE、回调、签名及主体校验；授权交换沿用凭据维护出口，后台刷新沿用账号出口。
+业务使用固定的 Responses HTTP 或 WS 路径，只有原连接可增量续接。目录合并区分原生与适配条目，相同模型优先保留原生元数据；
+仍须经过请求冻结的分组与模型权限。SIWC 不参与 Codex 专用的账号额度、重置或托管状态操作。
+独立 Compact 保留模型筛选但仅走 Codex JSON，不能复用 SIWC；Images、Search、Live 和 Guardian 同样隔离。
+需要 WebSocket 时，选号和等待重查凭据传输类型，候选缓存按端点资格区分；传输类型只能在同一
+请求和凭据版本内复用，不能代替租前的实际凭据重读。SIWC 在映射和隐私规则执行后再次收敛
+出站头和正文，不遍历改写用户输入及工具结果，不把返回的 Cookie 或 turn state 带到其他会话。
+SIWC 首次收敛前提取最后一条 `configuration_update` 的推理档位，原生续接状态保留 JSON 类型；
+仅在有续接 ID 且没有新更新时继承。SIWC 移除更新项，映射到顶层；隐私处理后不从旧状态重新注入。
+SIWC 共享额度错误按账号、凭据版本及目标模型存入 Redis。普通限流与待探测状态可共存。恢复任务在发送前
+按代次原子领取单项，领取和探测共用 45 秒，任务中断后 60 秒可重领；写回只认本次领取的代次。
+错误保护开关不控制模型恢复任务；账号停用、保护或模型不可用时延后，不替换模型。
+Daybreak 在路由快照声明能力，再由当前账号的目标模型目录确认。客户端目录仅投影已发布且该密钥可见的来源。
+排班只计部署时区当日的账号周额度增量。原始读数和每日进度随额度快照原子更新，排序和额度暂停仍用真实读数。
+
+Core 将流故障的重试判断、交付屏障与单次尝试的成本记录分开。模糊发送不是安全重放证明，
+只能按 Provider 明确允许的同账号传输恢复执行，不能据此普通换号重放。租约取得前重新核对账号资格，
+容量等待重查不得丢失周额度、冷却、排班或请求截止约束。
+OpenAI 在原额度文档及其版本校验内保存排班周读数。每次按通用周窗实际采集时间判断有效性，
+不借用其他桶或整批响应的最后时间。保留的读数只供排班和管理端班次判断，不拼回额度访问或容量排序窗口。
+
+- 原生 Codex 是透明边界。Responses 请求保留未知字段和字段顺序；SSE、WebSocket、Images 与 standalone
   Search 的业务正文按原始字节转发。canonical facts 从同一数据旁路提取，只用于路由、观测和计费。
 - Responses 的业务扩展头保留原始多值字节；传输头与下游环境头分别由 `gateway-protocol/http` 分类。
   API 仅应用传输边界；环境头由 OpenAI/xAI Provider 出站过滤，Codex 会话别名单独处理。下游链路元数据和压缩协商不跨越该边界，
@@ -585,8 +622,12 @@ HTTP Client 构造失败也不会阻断网关启动。外部解析在已认证�
 失败时按架构使用 OpenAI 官方稳定地址。Microsoft Store 内容通道返回的 HTTP/80 临时链接保留原始 scheme，
 不会被错误改写到该 host 不保证支持的 HTTPS 虚拟主机。
 
-关闭分为两段：先停止接收新连接并 drain HTTP/WS，再取消并等待 Worker；两段各有独立预算，Compose 的
-`stop_grace_period` 必须覆盖二者之和。超时后只丢弃仍未落盘的可恢复观测，不执行隐式业务重放。
+关闭分为两段：先停止接收新连接并 drain HTTP/WS，再由 Core 和 Worker 共用后台收尾预算。
+Core 在路由前登记执行，覆盖客户端准入、会话和断连后的异步清理。连接等待结束后原子关闭登记入口，
+取消在途执行，保持写入队列及托管出口可用。等待最后一个执行释放，最多使用 2 秒且不超过后台预算的一半；
+随后取消 Worker，使用剩余预算排空队列和释放租约，最后关闭托管出口。并发释放及费用结算仍由原会话负责。
+Compose 的 `stop_grace_period` 必须覆盖两段预算之和。请求交接不等于落库，超时可能丢失未持久化的费用和观测，
+不执行隐式业务重放。预算及日志见[优雅关停](../deploy/README.md#优雅关停)。
 额度、目录、冻结探测及快照同步在关闭时可取消；已取得的额度事实完成写回，OAuth 停止领取新账号并等待已发出的令牌交换。重置卡 worker 的在途取消保留持久消费 ID，过期 claim 转结果未知，禁止用新 ID 自动重试。收尾超时日志包含 worker 标识。
 账号执行租约另由官方 `SchedulingLeaseCleanup` 监督，接入实际 Redis 直接申请/晋升和
 `CapacityWaitCleanupWriter`。停止后取消仍持有 guard 的请求、停止续期、释放本实例 member，
@@ -600,11 +641,11 @@ HTTP Client 构造失败也不会阻断网关启动。外部解析在已认证�
   与普通文件日志开关分别控制，不输出到普通日志或 stdout。`.runtime/logs` 同样属于敏感数据。
 - `host.logging.request_dump` 默认关闭；开启后独立请求转储包含原始请求头和正文，
   可能包含密钥及用户内容，只能在明确的排障范围内使用，不能作为普通日志公开。
-  普通及 OAuth 文件按 `file.retention_days`（默认 7）保留；报文按独立的
-  `request_dump_retention_days`（默认 1）保留。保留当天及前 N 个完整 UTC 日期的所有分片，
-  仅整组清理更早日期；近期被写入的旧日期组延后清理。不存在文件数量淘汰。
-  `file.max_file_size_mb` 只控制轮转；已关闭分片压缩后才删除原文件，启动和轮转时清理过期日期。
-  文件队列满时背压，正常关闭时排空并同步。`file_logging` 健康探针持续报告本次进程的写入缺口，
+  `file.retention_days` 和 `request_dump_retention_days` 保留旧配置校验。实际由管理端运行日志任务按
+  固定截止时间清理三类归档，同时检查部署时区的文件日期和修改时间；不按文件数量淘汰。
+  `file.max_file_size_mb` 只控制轮转；已关闭分片压缩成功后才删除原文件。异步归档默认关闭。
+  各文件通道按条数和字节数非阻塞接收，WARN/ERROR 有独立预留，正常关闭时排空并同步。
+  `file_logging` 健康探针持续报告本次进程的拒收和写入缺口，
   不将压缩/清理失败伪装成保留完成。容量规划须覆盖完整时间窗口，不能靠提前删窗口内分片解决磁盘不足。
 - Provider 将安全诊断的阶段、原因码与消息独立于错误大类和发送状态传入 Core；
   `attempt.failed` 保存这些字段，最终错误记录优先持久化诊断消息。重试包装不能覆盖底层诊断，
@@ -613,6 +654,12 @@ HTTP Client 构造失败也不会阻断网关启动。外部解析在已认证�
   备份设置等明确的敏感 Admin 合同返回。
 - OAuth pending flow 使用有期限、带 owner 的一次性 claim；事务成功后才消费，失败释放 claim。
 - 在线更新校验 Release host、大小、SHA-256 和归档路径，并只允许同一大版本内更新。
+- 管理编辑的审计在修订号锁内比较写入前后的业务值。账号编辑先拿出口设置锁再锁账号，
+  不将凭据或出口地址传入审计事件；显式调度意图对质量恢复归属的保护与审计字段独立。
+  画像的全局与独立写入口共用修订锁，替换和删除从留存项中剔除后再计算容量。
+  全局重置将非默认行恢复为 `default`，保留 `legacy_selection` 归档；受影响行数补足
+  结构化画像投影看不到的旧版 UA 变更。迁移 `0119` 按对象和数组的分隔符数量扣除
+  PostgreSQL `jsonb` 输出的额外空格，不移除键或值内的空白，不改写已有数据。
 
 PostgreSQL 备份恢复属于人工维护操作。当前没有部署级维护模式开关，需要先停止应用，
 离线处理快照中的非终态任务、计划游标和到期清理条件，再重新验证对象存储并恢复计划。

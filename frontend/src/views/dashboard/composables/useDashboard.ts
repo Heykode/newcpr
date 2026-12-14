@@ -263,7 +263,7 @@ export function dashboardSnapshotView(summary: DashboardSummary | null) {
     accountUsage: (summary?.accountUsage ?? []),
     wireProfiles: summary?.wireProfiles ?? [],
     usageRecords: summary?.usageRecords ?? [],
-    poolSummary: summary?.poolSummary ?? null,
+    poolSummary: summary?.poolSummary ? { ...summary.poolSummary, unavailable: summary.cards.credentials.unavailableValue } : null,
     capacityInfo: summary?.capacityInfo ?? emptyCapacityInfo,
     rotationStrategy: summary?.rotationStrategy ?? null,
   }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ProxyOption } from './AccountProxyOption.vue'
 import type { Ipv6EgressConfig } from '@/api/modules/ipv6-egress'
 import type { MihomoStatus } from '@/api/modules/mihomo'
 import type { AccountEgressReadState } from '@/utils/account-egress'
@@ -13,7 +14,7 @@ import BaseSelect from '@/components/base/BaseSelect.vue'
 import { useProxyCatalog } from '@/composables/useProxyCatalog'
 import { t } from '@/i18n'
 import { useAccountProxyTest } from '../composables/useAccountProxyTest'
-import AccountProxyTestBadge from './AccountProxyTestBadge.vue'
+import AccountProxyOption from './AccountProxyOption.vue'
 
 const props = withDefaults(defineProps<{
   accountId?: string
@@ -42,22 +43,29 @@ const mihomoError = shallowRef(false)
 let mihomoController: AbortController | undefined
 let controller: AbortController | undefined
 const ipv6Options = [{ value: 'inherit', label: '跟随全局策略' }, ...ipv6EgressModes.filter(item => item.value !== 'unchanged').map(({ value, label }) => ({ value, label }))]
-const proxyOptions = computed(() => [
+const proxyOptions = computed<ProxyOption[]>(() => [
   ...(props.egressReadState && props.endpoint && (!props.currentSource || props.currentSource === 'account') && !proxies.value.some(proxy => proxy.id === props.currentProxyId)
     ? [{ value: props.currentProxyId ?? '', label: `已绑定代理 · ${props.endpoint}`, disabled: true }]
     : []),
   ...proxies.value.map(proxy => ({
+    proxy,
     value: proxy.id,
-    label: `${proxy.name.trim() || proxy.endpoint}${!proxy.enabled ? '（已禁用）' : proxy.lastTest?.success ? '' : proxy.lastTest ? '（测试失败）' : '（未测试）'}`,
-    description: proxy.endpoint,
+    label: `${proxy.name.trim() || proxy.endpoint}${!proxy.enabled
+      ? t('accounts.proxy.disabledSuffix')
+      : proxy.lastTest?.success
+        ? ''
+        : proxy.lastTest
+          ? t('accounts.proxy.testFailed')
+          : t('accounts.proxy.notTested')}`,
+    description: proxy.name.trim() ? proxy.endpoint : undefined,
     disabled: !proxy.enabled,
   })),
 ])
 const globalLabel = computed(() => ipv6EgressModes.find(item => item.value === config.value?.defaultMode)?.label)
-const options = computed(() => [
+const options = computed<ProxyOption[]>(() => [
   ...(mode.value === 'legacy' ? [{ value: 'legacy', label: '保持模板原出口配置' }] : []),
   ...(mode.value === 'proxy_pool' ? [{ value: 'proxy_pool', label: '普通代理池（原设置）', disabled: true }] : []),
-  ...(props.preserve ? [{ value: 'preserve', label: '保持当前' }] : []),
+  ...(props.preserve ? [{ value: 'preserve', label: t('accounts.proxy.keepCurrent') }] : []),
   { value: 'direct', label: t('accounts.proxy.deploymentDefault'), description: t('accounts.proxy.deploymentDefaultHelp') },
   ...proxyOptions.value,
   ...(props.openai
@@ -142,7 +150,8 @@ const ipv6Selection = computed({
     egressMode.value = value
   },
 })
-const selectedProxy = computed(() => mode.value === 'proxy' ? proxies.value.find(proxy => proxy.id === proxyId.value) : undefined)
+const selectedOption = computed(() => options.value.find(option => option.value === selection.value))
+const selectedProxy = computed(() => mode.value === 'proxy' ? selectedOption.value?.proxy : undefined)
 const testTarget = computed(() => {
   if (fieldDisabled.value)
     return null
@@ -158,7 +167,12 @@ const { result, defaultResult, testing, test } = useAccountProxyTest({
     proxies.value = proxies.value.map(proxy => proxy.id === record.id ? record : proxy)
   },
 })
-const selectedTest = computed(() => result.value ?? (testTarget.value === 'deployment' ? defaultResult.value : selectedProxy.value?.lastTest))
+function optionTest(option?: ProxyOption) {
+  if (option?.value === 'direct')
+    return defaultResult.value
+  return option?.proxy?.enabled ? option.proxy.lastTest : null
+}
+const selectedTest = computed(() => result.value ?? (testTarget.value === 'deployment' ? defaultResult.value : optionTest(selectedOption.value)))
 </script>
 
 <template>
@@ -176,13 +190,22 @@ const selectedTest = computed(() => result.value ?? (testTarget.value === 'deplo
           :disabled="fieldDisabled || loading"
           :placeholder="unresolved ? (egressReadState?.loading ? '正在读取出口…' : '出口读取失败') : '请选择'"
           :aria-label="t('accounts.proxy.outboundTunnel')"
-        />
-        <AccountProxyTestBadge v-if="selectedTest && testTarget" :result="selectedTest" />
+        >
+          <template #selection="{ option }">
+            <AccountProxyOption :option="option" :result="selectedTest" :disabled="fieldDisabled || loading" />
+          </template>
+          <template #option="{ option }">
+            <AccountProxyOption :option="option" :result="optionTest(option)" in-option />
+          </template>
+        </BaseSelect>
         <BaseIconButton v-if="testTarget" class="shrink-0" variant="secondary" :loading="testing" :disabled="testing || loading" :label="t('accounts.proxy.testExit')" @click="test">
           <Wifi class="size-4" />
         </BaseIconButton>
       </div>
     </BaseFormItem>
+    <p v-if="selectedProxy?.enabled === false" class="m-0 text-cp-xs text-cp-text-secondary">
+      {{ t('accounts.proxy.disabledUsesDefault') }}
+    </p>
     <p v-if="unresolved && configError" role="alert" class="m-0 text-cp-xs text-cp-error-text">
       出口配置读取失败，请关闭后重新打开。保存其他设置不会修改出口。
     </p>

@@ -12,6 +12,7 @@ export function useAccountQuotaForecast(
   open: Ref<boolean>,
   onAccountUpdated: (account: Account) => void,
   cache?: AccountForecastCache,
+  canRefresh: () => boolean = () => true,
 ) {
   const report = shallowRef<AccountQuotaForecastResponse | null>(null)
   const request = useRequestState()
@@ -43,7 +44,7 @@ export function useAccountQuotaForecast(
   }
 
   async function refresh() {
-    if (refreshing.value || !open.value)
+    if (disposed || refreshing.value || !open.value || !canRefresh())
       return
     const targetAccountId = accountId.value
     request.invalidate()
@@ -57,7 +58,7 @@ export function useAccountQuotaForecast(
       cache?.invalidate(targetAccountId)
       cache?.syncAccount(result.account)
       onAccountUpdated(result.account)
-      if (accountId.value === targetAccountId && await load())
+      if (result.account.capabilities?.quotaForecast && accountId.value === targetAccountId && await load())
         toast.success('额度已刷新')
     }
     catch (cause) {

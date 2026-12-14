@@ -55,6 +55,37 @@ test('warmup rules retain legacy schedules and roundtrip independent hour/minute
   finally { query.stop() }
 })
 
+test('business retries default to three and round trip independently of transport and routing budgets', async () => {
+  const warnings = []
+  const query = mountSettings({ ...settings(), requestTuning: { maxAccountSwitches: 0, maxRequestAttempts: 7, websocketMaxRetries: 2 } }, message => warnings.push(message))
+  try {
+    await query.state.loadSettings()
+    assert.equal(query.state.form.requestTuning.maxSameAccountRetries, 3)
+    for (const value of [0, 31, 2]) {
+      query.state.form.requestTuning.maxSameAccountRetries = value
+      await query.state.saveSettings()
+      await query.state.loadSettings()
+      const saved = query.requests.at(-1).requestTuning
+      assert.equal(saved.maxSameAccountRetries, value)
+      assert.equal(query.state.form.requestTuning.maxSameAccountRetries, value)
+      assert.equal(saved.maxAccountSwitches, 0)
+      assert.equal(saved.maxRequestAttempts, 7)
+      assert.equal(saved.websocketMaxRetries, 2)
+      assert.equal(query.requests.at(-1).rotationStrategy, 'smart')
+    }
+    for (const [key, min, max] of [['maxSameAccountRetries', 0, 31], ['maxAccountSwitches', 0, 31], ['maxRequestAttempts', 1, 32]]) {
+      for (const invalid of [min - 1, max + 1, 1.5, Number.NaN]) {
+        query.state.form.requestTuning[key] = invalid
+        await query.state.saveSettings()
+        assert.equal(query.requests.length, 3)
+        await query.state.loadSettings()
+      }
+    }
+    assert.equal(warnings.length, 12)
+  }
+  finally { query.stop() }
+})
+
 test('Retry-After limit defaults to 240 and saves zero and custom values without changing queue settings', async () => {
   const warnings = []
   const query = mountSettings(settings(), message => warnings.push(message))
@@ -269,8 +300,8 @@ function settings() {
     maxConcurrentPerAccount: 5,
     requestIntervalMs: 25,
     rotationStrategy: 'smart',
-    quotaResetWindowWeights: { fiveHour: 0, weekly: 0, monthly: 0 },
-    quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 0, monthly: 0 },
+    quotaResetWindowWeights: { fiveHour: 0, weekly: 0, monthly: 0, toleranceMinutes: 0 },
+    quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 0, monthly: 0, toleranceMinutes: 0 },
     minCodexDesktopVersion: null,
     minCodexCliVersion: null,
     usageRetentionDays: 31,
@@ -520,6 +551,7 @@ test('inherited runtime defaults never add the removed global WS opening limit',
       accountErrorProtection: { enabled: false, rules: [], threshold: 12, windowSeconds: 600, durationSeconds: 7200, probeEnabled: true, probeModel: null },
       smartScheduling: { loadWeight: 1, quotaWeight: 0.8, healthWeight: 1, latencyWeight: 0.5, resetWeight: 0, queueWeight: 0, preferHigherWeight: false, resetWindowWeights: { fiveHour: 0, weekly: 0, monthly: 0 } },
       maxAccountSwitches: 31,
+      maxSameAccountRetries: 3,
       maxRequestAttempts: 32,
       websocketMaxRetries: 5,
       streamPrefetchBytes: 128 * 1024,
@@ -831,7 +863,7 @@ test('quota reset weights persist independently across strategies and validate c
   try {
     await query.state.loadSettings()
     const smart = JSON.stringify(query.state.form.requestTuning.smartScheduling)
-    const weights = { fiveHour: 0.1, weekly: 10, monthly: 2.5 }
+    const weights = { fiveHour: 0.1, weekly: 10, monthly: 2.5, toleranceMinutes: 30 }
     Object.assign(query.state.form.quotaResetWindowWeights, weights)
     for (const strategy of ['quota_reset_priority', 'smart', 'sticky', 'quota_reset_priority']) {
       query.state.form.rotationStrategy = strategy
@@ -851,8 +883,17 @@ test('quota reset weights persist independently across strategies and validate c
       query.state.form.quotaResetWindowWeights[field] = weights[field]
     }
     assert.equal(warnings.length, 24)
-    await query.state.saveSettings()
-    assert.equal(query.requests.length, saved + 1)
+    for (const invalid of [-1, 1441, 1.5, Number.NaN, Infinity, '', null, undefined]) {
+      query.state.form.quotaResetWindowWeights.toleranceMinutes = invalid
+      await query.state.saveSettings()
+      assert.equal(query.requests.length, saved)
+    }
+    for (const minutes of [1440, 0]) {
+      query.state.form.quotaResetWindowWeights.toleranceMinutes = minutes
+      await query.state.saveSettings()
+      assert.equal(query.requests.at(-1).quotaResetWindowWeights.toleranceMinutes, minutes)
+    }
+    assert.equal(query.requests.length, saved + 2)
   }
   finally { query.stop() }
 })

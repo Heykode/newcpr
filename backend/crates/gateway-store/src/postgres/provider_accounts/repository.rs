@@ -373,6 +373,33 @@ impl PgProviderAccountRepository {
         rows.into_iter().map(account_summary_from_row).collect()
     }
 
+    async fn carry_transport_model_quotas(&self, id: &str, previous: u64, next: u64) {
+        let Some(store) = &self.protection else {
+            return;
+        };
+        let (Ok(account), Ok(from), Ok(to)) = (
+            CoreProviderAccountId::new(id.to_owned()),
+            CoreCredentialRevision::new(previous),
+            CoreCredentialRevision::new(next),
+        ) else {
+            return;
+        };
+        // 事务回滚不能移动 Redis 状态；版本条件使提交后的重试幂等。
+        for _ in 0..2 {
+            if matches!(
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(1),
+                    store.carry_transport_model_quotas(&account, from, to)
+                )
+                .await,
+                Ok(Ok(()))
+            ) {
+                return;
+            }
+        }
+        tracing::warn!("transport model quota handoff failed after account commit");
+    }
+
     pub(super) async fn advance_protection(&self, id: &str, revision: u64) {
         let Some(store) = &self.protection else {
             return;
@@ -917,6 +944,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         command: BatchUpdateProviderAccountsAdmin,
     ) -> StoreResult<Revision> {
         validate_batch_update_account_ids(&command.account_ids)?;
+        let mut changed_transport = None;
         if let Some(group_ids) = &command.group_ids {
             validate_batch_update_group_ids(group_ids)?;
         }
@@ -925,6 +953,10 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         })?;
         let result = async {
             let revision = bump_config_revision_in_transaction(&mut transaction).await?;
+            lock_account_egress_in_transaction(&mut transaction).await?;
+            let before = super::super::changed_fields::EditableRows::accounts(
+                &mut transaction, &command.account_ids,
+            ).await?;
             // Optional policy patches and explicit scheduling actions retain their
             // intent fences, even when writing the same value. Ordinary full-form
             // saves may carry unchanged enabled/weight/groups alongside a new name.
@@ -933,8 +965,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 && command.outbound_proxy.is_none()
                 && command.model_access.is_none()
                 && command.turn_state_injection_enabled.is_none()
-                && command.request_proxy_source.is_none()
-;
+                && command.request_proxy_source.is_none();
             let recovery_owners = if preserve_recovery {
                 super::super::quality_ops::capture_edit_owners(
                     &mut transaction,
@@ -945,6 +976,34 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             } else {
                 Vec::new()
             };
+            if let Some(change) = command.connection {
+                let [id] = command.account_ids.as_slice() else {return Err(invalid("传输方式只允许单账号更新"));};
+                let transport = match change.transport {
+                    gateway_admin::model::accounts::AccountTransport::Http=>"http",
+                    gateway_admin::model::accounts::AccountTransport::PreferWebsocket=>"prefer_websocket",
+                };
+                let owner=state_retention::StateOwnerSnapshot::capture(&mut transaction,id).await?;
+                // 只改 transport；不得用表单里的旧凭据替换刷新后的注册信息。
+                let changed=sqlx::query_as::<_, (i64, bool)>(
+                    "update provider_accounts set provider_credentials_json =
+                       case when $3::text='prefer_websocket' then provider_credentials_json - 'transport'
+                       else jsonb_set(provider_credentials_json,'{transport}',to_jsonb($3::text)) end,
+                     credential_revision=credential_revision+1, turn_state_binding_revision=credential_revision+1,
+                     quota_warmup_revision=quota_warmup_revision+1, updated_at=greatest(now(),updated_at)
+                     where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind in ('oauth','siwc')
+                       and coalesce(provider_credentials_json->>'transport','prefer_websocket') <> $3
+                     returning credential_revision, authentication_kind='siwc'")
+                    .bind(id).bind(to_i64(change.credential_revision)?).bind(transport)
+                    .fetch_optional(&mut *transaction).await.map_err(|error|postgres_unavailable("set account transport").with_source(error))?;
+                if let Some((next, siwc)) = changed {
+                    self.retain_turn_state(&mut transaction,owner).await?;
+                    changed_transport=Some((id.clone(),change.credential_revision,to_u64(next)?,siwc));
+                } else if !sqlx::query_scalar::<_,bool>("select exists(select 1 from provider_accounts where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind in ('oauth','siwc') and coalesce(provider_credentials_json->>'transport','prefer_websocket')=$3)")
+                    .bind(id).bind(to_i64(change.credential_revision)?).bind(transport)
+                    .fetch_one(&mut *transaction).await.map_err(|error|postgres_unavailable("check account transport").with_source(error))? {
+                    return Err(StoreError::Conflict {entity:ENTITY,id:id.clone(),kind:ConflictKind::StaleRevision});
+                }
+            }
             if command.quota_settings.is_some() {
                 for id in &command.account_ids {
                     let pause = command.pauses.get(id).ok_or_else(|| invalid("缺少额度桶设置结论"))?;
@@ -982,7 +1041,9 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     .bind(&command.account_ids).bind(enabled).execute(&mut *transaction).await
                     .map_err(|_| postgres_unavailable("set account quota credits policy"))?;
             }
-            set_platform_icon(&mut transaction, &command.account_ids, command.platform_icon.as_deref()).await?;
+            let icon_changed = set_platform_icon(
+                &mut transaction, &command.account_ids, command.platform_icon.as_deref(),
+            ).await?;
             if let Some(name) = &command.custom_name {
                 update_custom_name_in_transaction(
                     &mut transaction,
@@ -1002,7 +1063,16 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             if let Some(cost) = &command.purchase_cost {
                 super::purchase_costs::update(&mut transaction, &command.account_ids, cost).await?;
             }
-            append_admin_audit_event_in_transaction(&mut transaction, command.audit, revision)
+            let saved = super::super::changed_fields::EditableRows::accounts(
+                &mut transaction, &command.account_ids,
+            ).await?;
+            let mut audit = command.audit;
+            audit.changed_fields = before.changes(&saved);
+            if icon_changed {
+                audit.changed_fields.push("platform_icon".to_owned());
+                audit.changed_fields.sort_unstable();
+            }
+            append_admin_audit_event_in_transaction(&mut transaction, audit, revision)
                 .await?;
             super::super::quality_ops::preserve_edit_owners(&mut transaction, recovery_owners)
                 .await
@@ -1010,7 +1080,16 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
             Ok(revision)
         }
         .await;
-        finish_admin_transaction(transaction, result, "provider account admin state change").await
+        let revision =
+            finish_admin_transaction(transaction, result, "provider account admin state change")
+                .await?;
+        if let Some((id, previous, next, siwc)) = changed_transport {
+            if siwc {
+                self.carry_transport_model_quotas(&id, previous, next).await;
+            }
+            self.advance_protection(&id, next).await;
+        }
+        Ok(revision)
     }
 
     async fn recover_provider_account_admin(
@@ -1629,15 +1708,19 @@ async fn set_platform_icon(
     transaction: &mut Transaction<'_, Postgres>,
     ids: &[String],
     icon: Option<&str>,
-) -> StoreResult<()> {
-    let Some(icon) = icon else { return Ok(()) };
-    sqlx::query("update provider_accounts set platform_icon=nullif($2, '') where id=any($1)")
-        .bind(ids)
-        .bind(icon)
-        .execute(&mut **transaction)
-        .await
-        .map_err(|source| postgres_unavailable("set account platform icon").with_source(source))?;
-    Ok(())
+) -> StoreResult<bool> {
+    // Older purchase-ledger snapshots predate the optional icon column.
+    let Some(icon) = icon else { return Ok(false) };
+    let result = sqlx::query(
+        "update provider_accounts set platform_icon=nullif($2, '')
+        where id=any($1) and platform_icon is distinct from nullif($2, '')",
+    )
+    .bind(ids)
+    .bind(icon)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|source| postgres_unavailable("set account platform icon").with_source(source))?;
+    Ok(result.rows_affected() != 0)
 }
 
 async fn update_custom_name_in_transaction(

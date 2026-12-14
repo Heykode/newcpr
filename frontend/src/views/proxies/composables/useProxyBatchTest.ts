@@ -12,9 +12,11 @@ export function useProxyBatchTest(test: ProxyTestExecutor) {
   const running = shallowRef(false)
   const stopping = shallowRef(false)
   let disposed = false
+  let controller: AbortController | undefined
 
   function stop() {
     stopping.value = true
+    controller?.abort()
   }
 
   function reset() {
@@ -39,6 +41,8 @@ export function useProxyBatchTest(test: ProxyTestExecutor) {
     }))
     running.value = true
     stopping.value = false
+    const active = new AbortController()
+    controller = active
     try {
       // 每批两条与后端并发数一致，让进度和停止操作不必等待长队列
       for (let offset = 0; offset < targets.length; offset += 2) {
@@ -49,10 +53,12 @@ export function useProxyBatchTest(test: ProxyTestExecutor) {
         for (const item of currentItems)
           item.status = 'running'
         try {
-          const results = await test(group, { silent: true }, true)
+          const results = await test(group, { silent: true, signal: active.signal }, true)
+          if (disposed || active.signal.aborted)
+            break
           for (const [index, item] of currentItems.entries()) {
             const result = results[index]
-            if (result?.status === 'succeeded' && result.data.lastTest) {
+            if (result?.status === 'succeeded' && result.data.id === item.key && result.data.lastTest) {
               const record = result.data
               item.record = record
               item.status = record.lastTest!.success ? 'succeeded' : 'failed'
@@ -70,6 +76,8 @@ export function useProxyBatchTest(test: ProxyTestExecutor) {
           }
         }
         catch (error) {
+          if (disposed || active.signal.aborted)
+            break
           const failure = proxyRequestFailure(error)
           for (const item of currentItems) {
             item.status = failure.status
@@ -81,8 +89,13 @@ export function useProxyBatchTest(test: ProxyTestExecutor) {
       }
     }
     finally {
+      controller = undefined
       for (const item of items.value) {
-        if (item.status === 'pending') {
+        if (item.status === 'running') {
+          item.status = 'unknown'
+          item.message = t('proxies.batchTest.interrupted')
+        }
+        else if (item.status === 'pending') {
           item.status = 'skipped'
           item.message = t('proxies.batchTest.stopped')
         }

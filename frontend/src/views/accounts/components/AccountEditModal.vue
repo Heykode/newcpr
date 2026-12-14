@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { AccountRow } from '../constants'
-import type { AccountGroup, AccountModelAccess } from '@/api'
+import type { AccountConnection, AccountGroup, AccountModelAccess } from '@/api'
 
 import type { AccountEgressReadState } from '@/utils/account-egress'
 import { useTemplateRef } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
+import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
+import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
 import AccountIdentityCell from './AccountIdentityCell.vue'
@@ -23,9 +25,15 @@ defineProps<{
 }>()
 
 const emit = defineEmits<{
+  catalogRefreshed: []
   save: []
 }>()
 
+const selectedTransport = defineModel<AccountConnection['transport'] | ''>('selectedTransport', { default: '' })
+const transportOptions = [
+  { label: 'WS', value: 'prefer_websocket' },
+  { label: 'SSE', value: 'http' },
+]
 const open = defineModel<boolean>({ required: true })
 const platformIcon = defineModel<string>('platformIcon')
 const customName = defineModel<string>('customName', { required: true })
@@ -67,7 +75,7 @@ async function requestSave() {
           size="lg"
         />
         <div class="flex shrink-0 items-center gap-3">
-          <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
+          <AccountPlanBadge :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
           <ProviderIconGroup
             :platform-icon="account.platformIcon" :provider="account.provider"
             :authentication-kind="account.authenticationKind"
@@ -75,6 +83,10 @@ async function requestSave() {
         </div>
       </div>
 
+      <BaseFormItem v-if="account.provider === 'openai' && ['oauth', 'siwc'].includes(account.authenticationKind)" :label="t('accounts.editor.transportLabel')">
+        <BaseSegmented v-if="account.connection" v-model="selectedTransport" class="w-40" :label="t('accounts.editor.transportLabel')" :options="transportOptions" :disabled="saving" />
+        <span v-else class="text-cp-sm text-cp-text-secondary">{{ t('accounts.editor.transportUnavailable') }}</span>
+      </BaseFormItem>
       <AccountSettingsFields
         ref="settingsFields"
         v-model:platform-icon="platformIcon"
@@ -103,6 +115,7 @@ async function requestSave() {
         :endpoint="account.outboundProxyEndpoint"
         :current-proxy-id="account.outboundProxyId"
         :account-id="account.id"
+        @catalog-refreshed="emit('catalogRefreshed')"
       />
       <AccountPurchaseFields v-model:amount="purchaseAmount" v-model:sale-price="salePrice" v-model:cycle-start="purchaseCycleStart" :disabled="saving || !account.purchaseCost" />
     </div>

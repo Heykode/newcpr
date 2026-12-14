@@ -45,7 +45,7 @@ pub struct SnapshotSettingsFacts {
     codex_quota_overdraft_probe_model: String,
     request_interval_ms: u64,
     rotation_strategy: String,
-    quota_reset_window_weights: crate::account::ResetWindowWeights,
+    quota_reset_window_weights: crate::account::QuotaResetConfig,
     model_mappings: BTreeMap<String, String>,
     min_codex_desktop_version: Option<String>,
     min_codex_cli_version: Option<String>,
@@ -111,7 +111,7 @@ impl SnapshotSettingsFacts {
     #[must_use]
     pub const fn with_quota_reset_window_weights(
         mut self,
-        weights: crate::account::ResetWindowWeights,
+        weights: crate::account::QuotaResetConfig,
     ) -> Self {
         self.quota_reset_window_weights = weights;
         self
@@ -365,6 +365,7 @@ impl SnapshotAccountGroupFacts {
 pub struct SnapshotProviderAccountFacts {
     account_id: ProviderAccountId,
     provider_kind: String,
+    authentication_kind: String,
     concurrency_limit: Option<u32>,
     excel_models: BTreeSet<String>,
     model_access: crate::account::AccountModelAccess,
@@ -376,10 +377,17 @@ impl SnapshotProviderAccountFacts {
         Self {
             account_id,
             provider_kind: provider_kind.into(),
+            authentication_kind: String::new(),
             concurrency_limit: None,
             excel_models: BTreeSet::new(),
             model_access: crate::account::AccountModelAccess::all(),
         }
+    }
+
+    #[must_use]
+    pub fn with_authentication_kind(mut self, kind: impl Into<String>) -> Self {
+        self.authentication_kind = kind.into();
+        self
     }
 
     pub fn with_excel_models(mut self, models: BTreeSet<String>) -> Self {
@@ -717,6 +725,7 @@ async fn compile_runtime_snapshot(
                 .insert(
                     account.account_id.clone(),
                     RuntimeAccount::new(provider_kind, BTreeSet::new())
+                        .with_authentication_kind(account.authentication_kind)
                         .with_excel_models(account.excel_models)
                         .with_model_access(account.model_access),
                 )
@@ -744,6 +753,7 @@ async fn compile_runtime_snapshot(
             .get_mut(&account_id)
             .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
         *account = RuntimeAccount::new(account.provider_kind().clone(), group_ids)
+            .with_authentication_kind(account.authentication_kind())
             .with_model_access(account.model_access().clone())
             .with_excel_models(account.excel_models().clone());
     }
@@ -780,6 +790,9 @@ async fn compile_runtime_snapshot(
 
     let model_mappings = facts.settings.model_mappings;
     let request_tuning = facts.settings.request_tuning;
+    if request_tuning.max_same_account_retries >= super::DEFAULT_MAX_REQUEST_ATTEMPTS {
+        return Err(RuntimeSnapshotCompileError::InvalidData);
+    }
     let min_client_versions = CodexClientMinVersions::new(
         facts
             .settings
@@ -1330,13 +1343,13 @@ impl RuntimeSnapshot {
         &self,
         id: &ProviderAccountId,
         now: std::time::SystemTime,
-        daily_used_percent: Option<u8>,
+        shift_usage: Option<crate::account::duty::ShiftUsage>,
     ) -> Option<crate::account::duty::ScheduleDuty> {
         self.account_directory.schedules.duty(
             id,
             self.account_directory.account(id)?,
             now,
-            daily_used_percent,
+            shift_usage,
         )
     }
 
@@ -1761,6 +1774,19 @@ impl RuntimeSnapshot {
             self.contains_public_model_for_provider(public_model, provider)
                 && self.catalog_model_allowed_for_scope(provider, public_model, scope)
         })
+    }
+
+    pub(crate) fn supports_native_feature(
+        &self,
+        provider: &ProviderKind,
+        model: &UpstreamModelId,
+        feature: crate::operation::Feature,
+    ) -> bool {
+        self.provider_models
+            .get(provider)
+            .and_then(|models| models.get(model))
+            .and_then(|capabilities| capabilities.features.get(&feature))
+            == Some(&super::SupportLevel::Native)
     }
 
     fn model_group(&self, provider: &ProviderKind, model: &str) -> Option<&ModelCapabilities> {

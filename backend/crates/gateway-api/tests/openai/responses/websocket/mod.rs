@@ -3,6 +3,7 @@ mod connection;
 mod forward;
 mod interrupt;
 mod protocol;
+mod retry_budget;
 
 use std::sync::{
     Arc, Mutex,

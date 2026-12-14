@@ -6,9 +6,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use gateway_core::operation::Feature;
 use gateway_core::routing::{PublicModelDescriptor, PublicModelId, PublicModelProfile};
+use gateway_protocol::request::Daybreak;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 use crate::ApiState;
 
@@ -81,13 +84,18 @@ pub(crate) async fn models(
             .enumerate()
             .map(|(index, entry)| match entry {
                 PublicModelDescriptor::Adapted(profile) => Ok(codex_model_json(profile, index)),
-                PublicModelDescriptor::Native { model, payload } => {
+                PublicModelDescriptor::Native {
+                    model,
+                    payload,
+                    features,
+                } => {
                     if payload.protocol() != "codex" {
                         return Err(());
                     }
                     let mut value: Value =
                         serde_json::from_slice(payload.body()).map_err(|_| ())?;
                     let object = value.as_object_mut().ok_or(())?;
+                    project_daybreak(object, features);
                     // 别名只改变请求标识，能力、提示词、顺序等仍由上游目录决定。
                     object.insert("slug".to_owned(), Value::String(model.as_str().to_owned()));
                     Ok(value)
@@ -334,5 +342,56 @@ fn reasoning_effort_description(effort: &str) -> &'static str {
         "xhigh" => "Extra high reasoning depth for complex problems",
         "max" => "Maximum reasoning depth for the hardest problems",
         _ => "Provider-supported reasoning level",
+    }
+}
+
+// 只替换已知档位，保留标准档和未知字段
+fn project_daybreak(model: &mut Map<String, Value>, features: &BTreeSet<Feature>) {
+    let mut visible = features
+        .iter()
+        .filter_map(|feature| match feature {
+            Feature::Daybreak(tier) => Some(*tier),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let available = !visible.is_empty();
+    if !available
+        && !model
+            .get("available_access_programs")
+            .is_some_and(|programs| programs["cyber"].is_array())
+    {
+        return;
+    }
+    let programs = model
+        .entry("available_access_programs")
+        .or_insert_with(|| json!({}));
+    if !programs.is_object() {
+        *programs = json!({});
+    }
+    let cyber = &mut programs["cyber"];
+    // 保留首选来源的顺序和未知项目，只裁剪或补入已识别的档位
+    if let Some(values) = cyber.as_array_mut() {
+        values.retain(|value| {
+            value
+                .as_str()
+                .and_then(Daybreak::parse)
+                .is_none_or(|tier| visible.contains(&tier))
+        });
+        visible.retain(|tier| !values.iter().any(|value| value == tier.as_str()));
+        values.extend(visible.into_iter().map(|tier| Value::from(tier.as_str())));
+    } else {
+        *cyber = Value::Array(
+            visible
+                .into_iter()
+                .map(|tier| Value::from(tier.as_str()))
+                .collect(),
+        );
+    }
+    if available {
+        programs["daybreak_availability"] = json!("available");
+    } else if programs["daybreak_availability"] == "available"
+        && let Some(programs) = programs.as_object_mut()
+    {
+        programs.remove("daybreak_availability");
     }
 }

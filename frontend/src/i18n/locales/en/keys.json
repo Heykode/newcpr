@@ -1,5 +1,6 @@
 {
   "keys": {
+    "repeatedCursor": "The service returned a repeated pagination cursor",
     "configuration": {
       "description": "Save or merge the configuration below and then restart Codex",
       "platform": "Platform",

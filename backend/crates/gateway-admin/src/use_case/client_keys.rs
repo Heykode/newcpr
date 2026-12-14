@@ -34,6 +34,10 @@ use super::{map_store_error, publish_committed};
 /// API 消费的 Client Key 管理服务。
 #[async_trait]
 pub trait ClientKeyService: Send + Sync {
+    async fn list_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> Result<ClientKeyOptionsPage, AdminError>;
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
@@ -104,6 +108,13 @@ impl DefaultClientKeyService {
         &self,
         command: &BatchUpdateClientKeys,
     ) -> Result<BatchClientKeyProfileMerger, AdminError> {
+        crate::model::settings::validate_request_profiles(
+            command
+                .request_profile_override_updates
+                .values()
+                .map(Option::as_ref),
+        )
+        .map_err(AdminError::invalid)?;
         let mut kinds = command
             .request_profile_override_updates
             .keys()
@@ -172,6 +183,21 @@ impl DefaultClientKeyService {
 
 #[async_trait]
 impl ClientKeyService for DefaultClientKeyService {
+    async fn list_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> Result<ClientKeyOptionsPage, AdminError> {
+        if query.cursor.as_ref().is_some_and(|cursor| {
+            cursor.sort != ClientKeyOptionsQuery::SORT
+                || !matches!(cursor.value, ClientKeyCursorValue::CreatedAt(_))
+        }) {
+            return Err(AdminError::invalid("API Key 分页游标不合法"));
+        }
+        self.store
+            .list_client_key_options(query)
+            .await
+            .map_err(|error| map_store_error(error, "client API key"))
+    }
     async fn budget_reference_accounts(
         &self,
         id: &gateway_core::policy::ClientApiKeyId,
@@ -300,6 +326,10 @@ impl ClientKeyService for DefaultClientKeyService {
             ));
         }
         validate_peer_sharing(command.peer_sharing, &command.group_ids)?;
+        crate::model::settings::validate_request_profiles(
+            command.request_profile_overrides.values().map(Some),
+        )
+        .map_err(AdminError::invalid)?;
         for (provider, profile) in &command.request_profile_overrides {
             self.providers
                 .require(provider)
@@ -350,6 +380,13 @@ impl ClientKeyService for DefaultClientKeyService {
         if let Some(sharing) = command.peer_sharing {
             validate_peer_sharing(sharing, &command.group_ids)?;
         }
+        crate::model::settings::validate_request_profiles(
+            command
+                .request_profile_override_updates
+                .values()
+                .map(Option::as_ref),
+        )
+        .map_err(AdminError::invalid)?;
         for (provider, profile) in &command.request_profile_override_updates {
             let provider = self
                 .providers
@@ -456,3 +493,5 @@ fn validate_peer_sharing(
         })
     })
 }
+
+use crate::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};

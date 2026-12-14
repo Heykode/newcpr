@@ -284,10 +284,39 @@ editing prior entries.
   continuations, retry prohibition and the business replay barrier remain binding.
   Retain the previous connection error when a typed local exhaustion marker
   interrupts the scheduled connection retry; never infer this from upstream text.
-- Converting a transient retry to connection recovery requires a Transport or
-  Timeout error in addition to the unsent/replay-safe checks. A WS opening may
-  return an explicit capacity or server rejection before payload; preserve its
-  business retry policy instead of overwriting it with a connection retry.
+- Bound retry delays and Generate credential re-selection (both Chat and
+  Responses) by `startup_remaining()` after the first opening. An inactive
+  window is not a zero-duration window. Do not shorten initial admission,
+  restart the queue clock, treat startup exhaustion as a queue rejection, or
+  apply the timer to response generation. Release waiters on interruption.
+- HTTP connection recovery uses 200/400/800 ms bases with request-scoped
+  jitter in [900, 1100) per mille. The delay must be strictly below the remaining
+  window. When rotation is allowed and at least two openings remain, reserve
+  one opening and half the remaining time for another account. Do not change
+  WS transport backoff or the separate 500 ms capacity retry base.
+- With busy waiting disabled, overlap the same-account connection backoff
+  with the remaining interval since the previous attempt began. Hold no
+  execution or queue slot. Never waive live interval or concurrency checks.
+  If the interval cannot fit, use only an already authorized rotation whose
+  original delay still fits. Never carry the old account's interval to a spare.
+  With busy waiting enabled retain the existing queue and promotion policy.
+- For an unsent HTTP connect failure, accept a native TLS cause only when its
+  immediate source is a transient network I/O error from the WS connect set,
+  or the source is absent and the exact native TLS error is `unexpected EOF`.
+  Do not retry certificate failures, protocol alerts or rustls errors on this
+  basis. A handshake reset after CONNECT is not evidence of a dead proxy.
+  A source-bound IPv6 HTTP client must preserve typed TLS causes for the
+  same classification. Keep pre-handshake source/configuration failures local
+  and never fall back to IPv4 or change trust settings.
+- Convert the explicit HTTP connect marker to shared opening recovery only
+  with a Generate opening budget, Transport or Timeout, NotSent and replay
+  safety. A WS opening can return a business rejection before payload; never
+  replace its capacity or server retry policy with a connection retry.
+- Standalone OpenAI JSON and Live call creation do not borrow the Generate
+  opening window. For transient unsent HTTP connection failures, keep the
+  same-account delays (500 ms, 1 s) within the total routing limit. Do not
+  spend a business retry or rotate on exhaustion. Test both 0 and 31 business
+  retries as well as a lower total routing limit.
 - Shorten only connect_timeout, preserving subsecond time. Never apply this
   window as a whole-response timeout. Production default, account proxy and
   explicit source clients retain their existing TLS, CA and egress builders.
@@ -303,6 +332,8 @@ editing prior entries.
 - Verify real HTTP delayed headers/body, exhausted no-send, proxy/header retention,
   injected-client configuration, refused connection classification, WS fresh/reuse
   accounting, local breaker exclusion and background preconnect completion.
+  On Linux, force EOF, TCP reset and fatal alert after ClientHello; check both
+  direct and tunneled resets and retain the untrusted-certificate negative case.
 
 | State | Required result |
 | --- | --- |
@@ -833,12 +864,19 @@ pool ownership, TLS and egress remain account-scoped. Cross-account continuation
 cleanup still runs, including the reviewed local object-metadata cleanup.
 
 - Equal original session/thread/parent/cache references use the same mapping.
+  Include `prediction_source_thread_id` and `guardian_classifier_source_thread_id`
+  in this domain, including encoded metadata; preserve `prediction_source_turn_id`
+  like other turn references.
   Only `window_id`, `x-codex-window-id` and `codexWindowId` with a UUID plus a
   canonical u64 suffix preserve a composite thread window. `context_window_id`
   is independent; malformed windows map as opaque values. Do not force metadata
   aliases onto a different root identity or hash an already projected value.
-- Preserve an explicit prompt cache key independently from thread identity; equal
-  explicit keys may share across sessions within the same Client Key scope.
+- Ordinary explicit prompt cache keys are independent of thread identity; equal
+  keys may share across sessions within the same Client Key scope. Only link
+  `guardian:<uuid>` for a reviewer matching the original metadata parent and
+  `guardian-v2:<uuid>` for a classifier matching its encoded source thread.
+  Use the decoded role, not the model-dependent header. Preserve the prefix
+  and scope its UUID once; treat all other keys as opaque, even on reprojection.
   Omitted keys remain omitted. Local frozen seeds still stabilize wire session
   headers and owned replay, but must not synthesize an outbound cache key.
 - Turn, parent-turn and root-turn IDs stay unchanged in headers, outer metadata
@@ -852,10 +890,16 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   account routing authoritative, including omission/null versus explicit empty.
   Apply across API decoding, Provider filtering, JSON span editing, final HTTP/WS
   projection and Live. Trace-only changes keep existing socket/cache identity;
-  account/Key/UA changes remain isolated. Do not reintroduce privacy policies.
+  account/Key/UA changes remain isolated. Explicit privacy rules run separately.
 - Only recognized complete Desktop Git context is edited, with XML node/byte
-  bounds and explicit content classification respected. Map only sessionId and
-  threadId; leave turnId, workspace paths and other content intact. Historical
+  bounds and explicit content classification respected. Support the legacy wrapper
+  and a standalone `agent` / `codex_git_state` function output with no `call_id`.
+  On the HTTP/WS copy, sync existing string/null appServerVersion and appVersion
+  from the frozen Responses profile first (null application version for CLI).
+  Then map only sessionId and threadId as correlations, before explicit rules.
+  Each pass enforces the 1 MiB limit on its own input and output, so a shorter
+  version can leave room for expanded IDs. Skip both projections for SIWC.
+  Leave turnId, workspace paths and other content intact by default. Historical
   current_date is preserved rather than rewritten to the gateway wall clock.
 - Native Search/images/compact use lossless known-field JSON span edits. Search
   root `id` is a thread reference; other endpoint root IDs stay unchanged. Preserve

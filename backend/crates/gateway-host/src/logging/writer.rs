@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
 
 use chrono::{NaiveDate, Utc};
 use flate2::{Compression, write::GzEncoder};
@@ -23,6 +24,57 @@ pub(super) struct RotatingLogWriter {
     file: BufWriter<File>,
     health: Arc<LogHealth>,
     timezone: DeploymentTimeZone,
+    archive: Option<ArchiveWorker>,
+}
+
+struct ArchiveWorker {
+    active: Arc<Mutex<PathBuf>>,
+    wake: mpsc::SyncSender<()>,
+    thread: JoinHandle<()>,
+}
+
+impl ArchiveWorker {
+    fn start(writer: &RotatingLogWriter, path: PathBuf) -> io::Result<Self> {
+        let directory = writer.directory.clone();
+        let prefix = writer.prefix;
+        let retention = writer.retention_days;
+        let timezone = writer.timezone;
+        let health = Arc::clone(&writer.health);
+        let active = Arc::new(Mutex::new(path));
+        let current = Arc::clone(&active);
+        // 待压缩分片已经在磁盘上，连续轮转只需保留一次唤醒
+        let (wake, receiver) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name(format!("{prefix}-archive"))
+            .spawn(move || {
+                // 启动先补做中断的归档，之后仅在轮转时扫描
+                for () in std::iter::once(()).chain(receiver) {
+                    let result = managed_log_files(&directory, prefix).and_then(|mut files| {
+                        // 先列目录再取活动路径，扫描期间新开的分片也要排除
+                        // 压缩和清理都不持锁，只处理本次快照中的文件
+                        let path = current
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clone();
+                        archive_closed_files(&mut files, &path, &health);
+                        cleanup_log_files(
+                            files,
+                            timezone.local(Utc::now()).date_naive(),
+                            retention,
+                            Some(&path),
+                        )
+                    });
+                    if let Err(error) = result {
+                        health.maintenance_failed(error.kind());
+                    }
+                }
+            })?;
+        Ok(Self {
+            active,
+            wake,
+            thread,
+        })
+    }
 }
 
 impl RotatingLogWriter {
@@ -33,12 +85,18 @@ impl RotatingLogWriter {
         retention_days: usize,
         health: Arc<LogHealth>,
         timezone: DeploymentTimeZone,
+        async_compression: bool,
     ) -> io::Result<Self> {
         fs::create_dir_all(&directory)?;
         let date = timezone.local(Utc::now()).date_naive();
         // Zero delegates retention to administrator-controlled maintenance.
         if retention_days > 0 {
-            cleanup_log_files(&directory, prefix, date, retention_days)?;
+            cleanup_log_files(
+                managed_log_files(&directory, prefix)?,
+                date,
+                retention_days,
+                None,
+            )?;
         }
         let latest = managed_log_files(&directory, prefix)?
             .into_iter()
@@ -53,7 +111,7 @@ impl RotatingLogWriter {
         };
         let path = directory.join(log_file_name(prefix, date, segment));
         let file = open_log_segment(&path)?;
-        let writer = Self {
+        let mut writer = Self {
             directory,
             prefix,
             maximum_bytes,
@@ -63,16 +121,15 @@ impl RotatingLogWriter {
             bytes_written,
             file: BufWriter::with_capacity(64 * 1024, file),
             health,
+            archive: None,
             timezone,
         };
         // Recover unfinished archive work after restart; the active file is never compressed.
-        for entry in managed_log_files(&writer.directory, prefix)? {
-            if !entry.compressed
-                && entry.path != path
-                && let Err(error) = compress_log_file(&entry.path)
-            {
-                writer.health.maintenance_failed(error.kind());
-            }
+        if async_compression {
+            writer.archive = Some(ArchiveWorker::start(&writer, path)?);
+        } else {
+            let mut files = managed_log_files(&writer.directory, prefix)?;
+            archive_closed_files(&mut files, &path, &writer.health);
         }
         Ok(writer)
     }
@@ -85,9 +142,6 @@ impl RotatingLogWriter {
         if !day_changed && !size_exceeded {
             return Ok(());
         }
-        let previous = self
-            .directory
-            .join(log_file_name(self.prefix, self.date, self.segment));
         self.sync()?;
         let segment = if day_changed {
             managed_log_files(&self.directory, self.prefix)?
@@ -102,19 +156,40 @@ impl RotatingLogWriter {
         let path = self
             .directory
             .join(log_file_name(self.prefix, date, segment));
+        // 创建新文件和更新活动路径之间，归档线程不能把新文件当成已关闭分片
+        let archive = self.archive.as_ref().map(|worker| {
+            let active = worker
+                .active
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (&worker.wake, active)
+        });
         let file = open_log_segment(&path)?;
+        let bytes_written = file.metadata()?.len();
         // Commit rotation state only after opening the new file succeeds.
         self.file = BufWriter::with_capacity(64 * 1024, file);
+        let (previous_date, previous_segment) = (self.date, self.segment);
         self.date = date;
         self.segment = segment;
-        self.bytes_written = self.file.get_ref().metadata()?.len();
+        self.bytes_written = bytes_written;
+        if let Some((wake, mut active)) = archive {
+            *active = path;
+            drop(active);
+            if let Err(mpsc::TrySendError::Disconnected(_)) = wake.try_send(()) {
+                self.health.maintenance_failed(io::ErrorKind::BrokenPipe);
+            }
+            return Ok(());
+        }
+        let previous =
+            self.directory
+                .join(log_file_name(self.prefix, previous_date, previous_segment));
         if let Err(error) = compress_log_file(&previous) {
             self.health.maintenance_failed(error.kind());
         }
         // Maintenance errors must not discard the record that triggered rotation.
         if self.retention_days > 0
-            && let Err(error) =
-                cleanup_log_files(&self.directory, self.prefix, date, self.retention_days)
+            && let Err(error) = managed_log_files(&self.directory, self.prefix)
+                .and_then(|files| cleanup_log_files(files, date, self.retention_days, Some(&path)))
         {
             self.health.maintenance_failed(error.kind());
         }
@@ -124,6 +199,18 @@ impl RotatingLogWriter {
     pub(super) fn sync(&mut self) -> io::Result<()> {
         self.file.flush()?;
         self.file.get_ref().sync_all()
+    }
+}
+
+impl Drop for RotatingLogWriter {
+    fn drop(&mut self) {
+        if let Some(worker) = self.archive.take() {
+            // 写线程结束后不再产生轮转，等待最后一次归档完成
+            drop(worker.wake);
+            if worker.thread.join().is_err() {
+                self.health.maintenance_failed(io::ErrorKind::BrokenPipe);
+            }
+        }
     }
 }
 
@@ -170,6 +257,7 @@ struct ManagedLogFile {
 
 fn managed_log_files(directory: &Path, prefix: &str) -> io::Result<Vec<ManagedLogFile>> {
     let mut files = Vec::new();
+    let prefix = format!("{prefix}.");
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
@@ -177,7 +265,7 @@ fn managed_log_files(directory: &Path, prefix: &str) -> io::Result<Vec<ManagedLo
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let Some(body) = name.strip_prefix(&format!("{prefix}.")) else {
+        let Some(body) = name.strip_prefix(&prefix) else {
             continue;
         };
         let (body, compressed) = match body.strip_suffix(".log.gz") {
@@ -204,23 +292,43 @@ fn managed_log_files(directory: &Path, prefix: &str) -> io::Result<Vec<ManagedLo
     Ok(files)
 }
 
+fn archive_closed_files(files: &mut [ManagedLogFile], active: &Path, health: &LogHealth) {
+    for entry in files {
+        if entry.compressed || entry.path == active {
+            continue;
+        }
+        match compress_log_file(&entry.path) {
+            Ok(archive) => {
+                entry.path = archive;
+                entry.compressed = true;
+            }
+            Err(error) => health.maintenance_failed(error.kind()),
+        }
+    }
+}
+
 fn cleanup_log_files(
-    directory: &Path,
-    prefix: &str,
+    files: Vec<ManagedLogFile>,
     today: NaiveDate,
     retention_days: usize,
+    active_path: Option<&Path>,
 ) -> io::Result<()> {
+    if retention_days == 0 {
+        return Ok(());
+    }
     let days =
         u64::try_from(retention_days).map_err(|_| io::Error::other("log retention overflow"))?;
     let cutoff = today
         .checked_sub_days(chrono::Days::new(days))
         .unwrap_or(NaiveDate::MIN);
     let mut dates = BTreeMap::<NaiveDate, Vec<PathBuf>>::new();
-    for entry in managed_log_files(directory, prefix)? {
+    for entry in files {
         dates.entry(entry.date).or_default().push(entry.path);
     }
     for (date, paths) in dates {
-        if date >= cutoff {
+        if date >= cutoff
+            || active_path.is_some_and(|active| paths.iter().any(|path| path == active))
+        {
             continue;
         }
         // Keep a whole date if any segment was written more recently than its filename.
@@ -240,7 +348,7 @@ fn cleanup_log_files(
     Ok(())
 }
 
-fn compress_log_file(path: &Path) -> io::Result<()> {
+fn compress_log_file(path: &Path) -> io::Result<PathBuf> {
     let mut source = File::open(path)?;
     let modified = source.metadata()?.modified()?;
     let archive = path.with_extension("log.gz");
@@ -254,5 +362,6 @@ fn compress_log_file(path: &Path) -> io::Result<()> {
     output.sync_all()?;
     fs::rename(&temporary, &archive)?;
     // The original survives until a complete, synced archive has been published.
-    fs::remove_file(path)
+    fs::remove_file(path)?;
+    Ok(archive)
 }

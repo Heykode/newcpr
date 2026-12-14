@@ -6,7 +6,7 @@ use futures::future::BoxFuture;
 
 use crate::account::ProviderAccountId;
 use crate::identity::ProviderKind;
-use crate::operation::RawJsonPayload;
+use crate::operation::{Feature, RawJsonPayload};
 
 use super::{
     ModelCapabilities, ModelPresentation, PublicModelId, PublicModelProfile, UpstreamModelId,
@@ -88,21 +88,63 @@ impl ModelPresentation {
     }
 }
 
-/// Provider 原生客户端目录条目；Core 只解释模型标识，不解释协议正文。
+/// 每条目录记录独立保留原生正文或适配所需的画像。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderModelDescriptor {
     pub model: UpstreamModelId,
-    pub payload: RawJsonPayload,
+    pub content: ProviderModelContent,
+    /// 需要在完成公开模型映射后复核的原生能力及其授权来源
+    pub feature_sources: BTreeMap<Feature, Vec<ProviderAccountId>>,
 }
 
-/// 对外目录保留原生正文；只有没有原生目录的 Provider 才使用通用画像适配。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderModelContent {
+    Native(RawJsonPayload),
+    Adapted(ModelPresentation),
+}
+
+/// 对外目录按条目保留原生正文或使用通用画像适配
 #[derive(Debug, Clone)]
 pub enum PublicModelDescriptor {
     Native {
         model: PublicModelId,
         payload: RawJsonPayload,
+        features: BTreeSet<Feature>,
     },
     Adapted(PublicModelProfile),
+}
+
+impl ProviderModelContent {
+    pub fn native(&self) -> Option<&RawJsonPayload> {
+        match self {
+            Self::Native(payload) => Some(payload),
+            Self::Adapted(_) => None,
+        }
+    }
+}
+impl ProviderModelDescriptor {
+    pub(crate) fn for_public_model(
+        &self,
+        model: PublicModelId,
+        eligible: impl Fn(Feature, &[ProviderAccountId]) -> bool,
+    ) -> PublicModelDescriptor {
+        match &self.content {
+            ProviderModelContent::Native(payload) => PublicModelDescriptor::Native {
+                model,
+                payload: payload.clone(),
+                features: self
+                    .feature_sources
+                    .iter()
+                    .filter_map(|(feature, accounts)| {
+                        eligible(*feature, accounts).then_some(*feature)
+                    })
+                    .collect(),
+            },
+            ProviderModelContent::Adapted(profile) => {
+                PublicModelDescriptor::Adapted(PublicModelProfile::new(model, profile.clone()))
+            }
+        }
+    }
 }
 
 /// Provider 实时目录编译后的单模型能力。

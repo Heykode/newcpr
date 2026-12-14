@@ -16,6 +16,7 @@ import {
   THEME_COLOR_PRESETS,
   THEME_SEED_COLOR_KEYS,
   themePresets,
+  themeProfiles,
 } from './constants'
 
 export function supportsThemeTokenAlpha(name: string): boolean {
@@ -26,15 +27,32 @@ export function normalizeThemeCustomization(value: unknown): ThemeCustomization 
   if (!value || typeof value !== 'object')
     return {}
 
-  const source = value as { seed?: unknown, component?: unknown, tokenOverrides?: unknown }
+  const source = value as Record<string, unknown>
   const seed = normalizeThemeSeedOverrides(source.seed)
   const component = normalizeThemeComponentOverrides(source.component)
   const tokenOverrides = normalizeThemeTokenOverrides(source.tokenOverrides)
+  const profile = normalizeProfile(source.profile, { ...seed, ...component })
   return {
+    ...(profile ? { profile } : {}),
     ...(Object.keys(seed).length > 0 ? { seed } : {}),
     ...(Object.keys(component).length > 0 ? { component } : {}),
     ...(Object.keys(tokenOverrides).length > 0 ? { tokenOverrides } : {}),
   }
+}
+
+function normalizeProfile(profile: unknown, values: Record<string, unknown>): ThemeCustomization['profile'] {
+  if (!profile || typeof profile !== 'object')
+    return
+  const { id, inherited } = profile as Record<string, unknown>
+  if (!isThemeColorId(id) || id === 'custom' || !Array.isArray(inherited))
+    return
+
+  // Missing provenance (legacy storage) or a changed value must never erase an edit.
+  const { seed, component } = themeProfiles[id].customization
+  const keys = Object.entries({ ...seed, ...component })
+    .filter(([key, value]) => typeof value === 'number' && values[key] === value && inherited.includes(key))
+    .map(([key]) => key)
+  return { id, inherited: keys }
 }
 
 export function isThemeMode(value: unknown): value is ThemeMode {
@@ -79,6 +97,9 @@ function normalizeThemeComponentOverrides(value: unknown): ThemeComponentOverrid
   const result: ThemeComponentOverrides = {}
   assignBoundedNumber(result, source, 'tableRowHeight', 44, 84)
   assignBoundedNumber(result, source, 'cardBorderRadius', 0, 32)
+  assignBoundedNumber(result, source, 'modalBorderRadius', 0, 32)
+  assignBoundedNumber(result, source, 'notificationBorderRadius', 0, 32)
+  assignBoundedNumber(result, source, 'layoutSiderBorderRadius', 0, 32)
   return result
 }
 

@@ -1050,6 +1050,34 @@ impl ClientKeyStore for MemoryClientKeyStore {
     ) -> AdminStoreResult<()> {
         Ok(())
     }
+    async fn list_client_key_options(
+        &self,
+        query: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        let items = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|key| {
+                query
+                    .group_id
+                    .as_ref()
+                    .is_none_or(|id| key.groups.iter().any(|group| &group.id == id))
+            })
+            .map(|key| gateway_admin::model::client_keys::ClientKeyOption {
+                id: key.id.clone(),
+                name: key.name.clone(),
+                prefix: key.prefix.clone(),
+                enabled: key.enabled,
+            })
+            .collect();
+        Ok(ClientKeyOptionsPage {
+            items,
+            next_cursor: None,
+        })
+    }
+
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         Ok(ClientKeyPage {
             config_revision: Revision::new(1).expect("revision"),
@@ -1137,9 +1165,14 @@ struct UnusedStore {
 impl AccountStore for UnusedStore {
     async fn list_accounts(
         &self,
-        _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        query: AccountListQuery,
+        context: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
+        if query.sort.is_some_and(|sort| {
+            sort.field == gateway_admin::model::accounts::AccountSortField::PlanType
+        }) {
+            assert!(context.plan_sort.is_some());
+        }
         let account = self
             .account
             .lock()
@@ -1149,6 +1182,7 @@ impl AccountStore for UnusedStore {
         Ok(AccountPage {
             config_revision: Revision::new(1).expect("revision"),
             items: vec![AccountPageItem {
+                connection: account.connection,
                 model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
                 account: account.account,
@@ -1182,6 +1216,7 @@ impl AccountStore for UnusedStore {
             .ok_or_else(|| unavailable("account"))?;
         Ok(
             (account.account.id == account_id).then_some(AccountPageItem {
+                connection: account.connection,
                 model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
                 account: account.account,
@@ -1637,6 +1672,19 @@ impl UnusedProvider {
 
 #[async_trait]
 impl ProviderAdmin for UnusedProvider {
+    fn cached_daybreak_tiers(
+        &self,
+        account: &gateway_admin::model::accounts::AccountRecord,
+    ) -> Vec<gateway_protocol::request::Daybreak> {
+        self.account
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|row| row.account.id == account.id)
+            .map(|row| row.daybreak.clone())
+            .unwrap_or_default()
+    }
+
     fn account_capabilities(
         &self,
         id: &ProviderAccountId,
@@ -2027,3 +2075,5 @@ impl gateway_admin::ports::pricing::PricingSource for OfflinePricing {
         ))
     }
 }
+
+use gateway_admin::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};

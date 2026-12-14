@@ -20,6 +20,7 @@ use crate::engine::continuation::{
     NativeContinuationStoreErrorKind, PreviousResponseId,
 };
 use crate::engine::coordinator::ResponseExecutionSession;
+use crate::engine::execution_drain::{ExecutionDrain, ExecutionGuard};
 use crate::engine::probe::{
     AccountProbe, AccountProbeError, AccountProbeErrorSource, AccountProbeRequest,
     AccountProbeResult, AccountProbeUpstreamResponse,
@@ -287,6 +288,7 @@ pub trait ProviderCircuitPort: Send + Sync {
 }
 
 pub struct DefaultExecutionService {
+    drain: Arc<ExecutionDrain>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
     client_retry: Option<Arc<dyn super::client_retry::ClientRetryStore>>,
     captures: Option<Arc<dyn crate::diagnostics::request_capture::RequestCaptureFactory>>,
@@ -305,6 +307,11 @@ pub struct DefaultExecutionService {
 }
 
 impl DefaultExecutionService {
+    /// 拒绝新执行并取消在途请求，写队列由 Host 在会话释放后关闭。
+    pub async fn shutdown_executions(&self) {
+        self.drain.shutdown().await;
+    }
+
     #[must_use]
     pub fn with_account_error_protection(
         mut self,
@@ -353,6 +360,7 @@ impl DefaultExecutionService {
         let transient: Arc<dyn ExecutionStore> = Arc::new(TransientExecutionStore);
         let probe_engine = GatewayEngine::<dyn ExecutionStore>::new(transient, providers.clone());
         Self {
+            drain: Arc::default(),
             snapshots,
             coordinator: Arc::new(AttemptCoordinator::new(engine)),
             probe_coordinator: Arc::new(AttemptCoordinator::new(probe_engine)),
@@ -443,7 +451,11 @@ impl DefaultExecutionService {
             })?;
         let started_at = SystemTime::now();
         let deadline_at = Deadline::default();
-        let request_id = new_request_id()?;
+        let guard = self
+            .drain
+            .register(new_request_id()?)
+            .ok_or_else(|| gateway_error_from_engine(&EngineError::Cancelled))?;
+        let request_id = &guard.request_id;
         let routing_context = self
             .route_context(request.client.policy.account_scope().provider_kinds())
             .await?;
@@ -624,21 +636,14 @@ impl DefaultExecutionService {
             }
             attach_continuation_session_state(&mut request.operation, pin);
         }
-        self.start_without_continuation(
-            request,
-            request_id,
-            started_at,
-            deadline_at,
-            plan,
-            continuation,
-        )
-        .await
+        self.start_without_continuation(request, guard, started_at, deadline_at, plan, continuation)
+            .await
     }
 
     async fn start_without_continuation(
         &self,
         request: PendingStartExecution,
-        request_id: ModelRequestId,
+        guard: ExecutionGuard,
         started_at: SystemTime,
         deadline_at: Deadline,
         plan: crate::routing::RoutingPlan,
@@ -651,7 +656,8 @@ impl DefaultExecutionService {
             metadata,
         } = request;
         let admission_started_at = Instant::now();
-        let cancellation = CancellationToken::new();
+        let request_id = guard.request_id.clone();
+        let cancellation = guard.cancellation.clone();
         let wait_budget = Arc::new(super::AccountWaitBudget::new(
             deadline_at,
             plan.request_tuning(),
@@ -774,6 +780,7 @@ impl DefaultExecutionService {
             session: Box::new(DefaultExecutionSession::new(
                 core,
                 admission,
+                guard,
                 Arc::clone(&self.circuits),
                 Arc::clone(&self.continuation),
                 self.budget.clone(),
@@ -1253,6 +1260,7 @@ impl DefaultExecutionService {
             upstream_response,
         );
         if let EngineError::Provider(provider_error) = error {
+            failure.retry_after = provider_error.retry_after();
             if source == AccountProbeErrorSource::Provider {
                 failure.proxy_hint = provider_error
                     .diagnostic()
@@ -1452,6 +1460,16 @@ impl ExecutionService for DefaultExecutionService {
                     }
                     continue;
                 };
+                let project = |model, source: &crate::routing::ProviderModelDescriptor| {
+                    source.for_public_model(model, |feature, accounts| {
+                        client
+                            .snapshot
+                            .supports_native_feature(kind, &source.model, feature)
+                            && accounts
+                                .iter()
+                                .any(|id| scope.allows_model(id, source.model.as_str()))
+                    })
+                };
                 // 保留上游顺序；映射只选择完整的目标对象，不能跨账号/模型混拼字段。
                 let by_id = models
                     .iter()
@@ -1475,10 +1493,7 @@ impl ExecutionService for DefaultExecutionService {
                         continue;
                     }
                     if seen.insert(model.clone()) {
-                        result.push(PublicModelDescriptor::Native {
-                            model,
-                            payload: source.payload.clone(),
-                        });
+                        result.push(project(model, source));
                     }
                 }
                 for model in client.snapshot.public_models_for_provider(kind) {
@@ -1497,10 +1512,7 @@ impl ExecutionService for DefaultExecutionService {
                     }
                     if let Some(source) = by_id.get(target.as_str()) {
                         seen.insert(model.clone());
-                        result.push(PublicModelDescriptor::Native {
-                            model,
-                            payload: source.payload.clone(),
-                        });
+                        result.push(project(model, source));
                     }
                 }
             }
@@ -1706,12 +1718,15 @@ struct DefaultExecutionSession {
     observed_provider_outcomes: usize,
     continuation_recorded: bool,
     budget: Option<Arc<dyn ClientBudgetPort>>,
+    // detach 接管整个会话，最后释放登记，不能在收到终态时就关写入队列。
+    _drain_guard: ExecutionGuard,
 }
 
 impl DefaultExecutionSession {
     fn new(
         core: ResponseExecutionSession<dyn ExecutionStore>,
         admission: AdmissionLease,
+        guard: ExecutionGuard,
         circuits: Arc<dyn ProviderCircuitPort>,
         continuation: Arc<dyn NativeContinuationPort>,
         budget: Option<Arc<dyn ClientBudgetPort>>,
@@ -1725,6 +1740,7 @@ impl DefaultExecutionSession {
             observed_provider_outcomes: 0,
             continuation_recorded: false,
             budget,
+            _drain_guard: guard,
         }
     }
 

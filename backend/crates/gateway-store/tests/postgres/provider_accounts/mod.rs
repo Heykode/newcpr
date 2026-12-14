@@ -384,7 +384,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
                 plan_type: None,
                 sort: None,
             },
-            AccountRuntimeSnapshot::default(),
+            Default::default(),
         )
         .await
         .unwrap();
@@ -1579,7 +1579,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                     status: Some(status),
                     ..query.clone()
                 },
-                runtime.clone(),
+                runtime.clone().into(),
             )
             .await
             .unwrap();
@@ -1608,7 +1608,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                     status: Some(AccountStatus::Disabled),
                     ..query.clone()
                 },
-                runtime.clone(),
+                runtime.clone().into(),
             )
             .await
             .unwrap();
@@ -1646,7 +1646,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                         }),
                         ..query.clone()
                     },
-                    runtime.clone(),
+                    runtime.clone().into(),
                 )
                 .await
                 .unwrap();
@@ -1682,6 +1682,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
             store
                 .update_account(
                     UpdateAccount {
+                        connection: None,
                         platform_icon: None,
                         credential_proxy_id: None,
                         purchase_cost: None,
@@ -1733,7 +1734,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                         status: Some(status),
                         ..query.clone()
                     },
-                    runtime.clone(),
+                    runtime.clone().into(),
                 )
                 .await
                 .unwrap();
@@ -2099,7 +2100,8 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                     now + TimeDelta::minutes(5),
                 )]),
                 in_flight: None,
-            },
+            }
+            .into(),
         )
         .await
         .expect("filter active runtime status in PostgreSQL page query");
@@ -2567,6 +2569,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
     let result = store
         .update_account(
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,
@@ -2623,12 +2626,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
             (
                 "update".to_owned(),
                 i64::try_from(initial_revision + 1).expect("revision"),
-                vec![
-                    "enabled".to_owned(),
-                    "concurrency_limit".to_owned(),
-                    "weight".to_owned(),
-                    "groups".to_owned(),
-                ],
+                vec!["enabled".to_owned()],
             ),
             (
                 "delete".to_owned(),
@@ -2659,6 +2657,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         request_id: "proxy-edit".to_owned(),
     };
     let command = UpdateAccount {
+        connection: None,
         platform_icon: None,
         credential_proxy_id: None,
         purchase_cost: None,
@@ -2691,6 +2690,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     store
         .update_account(
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 purchase_cost: None,
                 model_access: Default::default(),
@@ -2710,6 +2710,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
     store
         .update_account(
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 purchase_cost: None,
                 model_access: Default::default(),
@@ -2916,6 +2917,165 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
         1
     );
 
+    database.close().await;
+}
+
+#[tokio::test]
+async fn transport_edit_only_changes_preference_and_rejects_stale_forms_atomically() {
+    use gateway_admin::model::accounts::{AccountConnection, AccountTransport};
+    let Some(database) = TestDatabase::create("account_transport").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    for (id, auth) in [("acct_transport_a", "oauth"), ("acct_transport_b", "siwc")] {
+        let mut seed = account(id, id);
+        seed.authentication_kind = auth.into();
+        let original = seed.provider_credentials_json.clone();
+        repository.insert_provider_account(seed).await.unwrap();
+        let initial = AccountConnection {
+            transport: AccountTransport::PreferWebsocket,
+            credential_revision: 1,
+        };
+        let selected = AccountConnection {
+            transport: AccountTransport::Http,
+            credential_revision: 2,
+        };
+        let command = UpdateAccount {
+            connection: Some(AccountConnection {
+                transport: AccountTransport::Http,
+                ..initial
+            }),
+            account_id: id.to_owned(),
+            enabled: true,
+            turn_state_injection_enabled: None,
+            platform_icon: None,
+            credential_proxy_id: None,
+            purchase_cost: None,
+            egress_mode: None,
+            model_access: None,
+            custom_name: None,
+            request_proxy_source: None,
+            concurrency_limit: None,
+            weight: gateway_core::account::AccountWeight::DEFAULT,
+            group_ids: vec![],
+            outbound_proxy: None,
+        };
+        let context = MutationContext {
+            actor: MutationActor::System,
+            request_id: format!("transport-{auth}"),
+        };
+        let load = || async {
+            store
+                .load_account(id, Default::default())
+                .await
+                .unwrap()
+                .unwrap()
+                .connection
+        };
+        assert_eq!(load().await, Some(initial));
+        store
+            .update_account(command.clone(), &context)
+            .await
+            .unwrap();
+        assert_eq!(load().await, Some(selected));
+        let page = store
+            .list_accounts(
+                AccountListQuery {
+                    page: 1,
+                    page_size: PageSize::new(20).unwrap(),
+                    provider_kind: None,
+                    group_filter: None,
+                    search: None,
+                    status: None,
+                    plan_type: None,
+                    sort: None,
+                },
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            page.items
+                .iter()
+                .find(|item| item.account.id == id)
+                .unwrap()
+                .connection,
+            Some(selected)
+        );
+        let fields: Vec<String> = sqlx::query_scalar(
+            "select changed_fields from admin_audit_events where admin_request_id=$1",
+        )
+        .bind(&context.request_id)
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(fields, ["transport"]);
+        let before = current_revision(&database.pool).await;
+        assert!(
+            store
+                .update_account(
+                    UpdateAccount {
+                        enabled: false,
+                        ..command.clone()
+                    },
+                    &context
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(current_revision(&database.pool).await, before);
+        assert_eq!(audit_count(&database.pool, &context.request_id).await, 1);
+        let row = repository.load_provider_account(id).await.unwrap().unwrap();
+        assert!(row.summary.enabled);
+        let mut saved = row.provider_credentials_json.as_value();
+        assert_eq!(
+            saved.as_object_mut().unwrap().remove("transport"),
+            Some(json!("http"))
+        );
+        assert_eq!(saved, original.as_value());
+        store
+            .update_account(
+                UpdateAccount {
+                    connection: Some(selected),
+                    ..command.clone()
+                },
+                &context,
+            )
+            .await
+            .unwrap();
+        assert_eq!(load().await, Some(selected));
+        store
+            .update_account(
+                UpdateAccount {
+                    connection: Some(AccountConnection {
+                        credential_revision: 2,
+                        ..initial
+                    }),
+                    ..command
+                },
+                &context,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            load().await,
+            Some(AccountConnection {
+                credential_revision: 3,
+                ..initial
+            })
+        );
+        assert_eq!(
+            repository
+                .load_provider_account(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .provider_credentials_json
+                .as_value(),
+            original.as_value()
+        );
+    }
     database.close().await;
 }
 
@@ -3826,6 +3986,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
 
     let revision = repository
         .batch_update_provider_accounts_admin(BatchUpdateProviderAccountsAdmin {
+            connection: None,
             platform_icon: None,
             credential_proxy_id: None,
             pauses: Default::default(),
@@ -4422,6 +4583,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
     admin_account_store(&database.pool)
         .update_account(
             UpdateAccount {
+                connection: None,
                 platform_icon: None,
                 credential_proxy_id: None,
                 purchase_cost: None,

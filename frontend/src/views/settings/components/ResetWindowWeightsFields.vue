@@ -22,7 +22,7 @@ function setWeight(key: keyof ResetWindowWeights, value: string) {
       <h3 class="m-0 text-sm font-medium">
         {{ t('settings.scheduling.windowMode') }}
       </h3>
-      <HelpPopover :label="t('settings.scheduling.windowMode')" :content="help" />
+      <HelpPopover icon="question" :label="t('settings.scheduling.windowMode')" :content="help" />
     </div>
     <div class="grid gap-3 sm:grid-cols-3">
       <BaseFormItem v-for="period in periods" :key="period" :prop="`${props.propPrefix}.${period}`" :rules="rule" :label="t(`settings.scheduling.${period}`)">

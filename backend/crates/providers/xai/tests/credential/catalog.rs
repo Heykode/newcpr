@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use futures::future::{BoxFuture, join_all};
+use gateway_core::account::duty::ShiftUsage;
 use gateway_core::account::{
     AccountStateChange, CredentialCasUpdate, CredentialRevision, CredentialState,
     OpaqueProviderData, ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate,
@@ -1064,12 +1065,12 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
     use gateway_core::account::{AccountQuotaResetWindow, AccountQuotaSignals, QuotaResetPeriod};
     let end = "2099-08-01T00:00:00Z";
     let reset_at = SystemTime::from(chrono::DateTime::parse_from_rfc3339(end).unwrap());
-    for (kind, used, expected, daily_used) in [
+    for (kind, used, expected, weekly_used) in [
         (
             "USAGE_PERIOD_TYPE_WEEKLY",
             Some(25),
             Some(QuotaResetPeriod::Weekly),
-            None,
+            Some(0),
         ),
         (
             "USAGE_PERIOD_TYPE_MONTHLY",
@@ -1078,8 +1079,9 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
             None,
         ),
         ("USAGE_PERIOD_TYPE_MONTHLY", None, None, None),
-        ("USAGE_PERIOD_TYPE_DAILY", Some(25), None, Some(25)),
+        ("USAGE_PERIOD_TYPE_DAILY", Some(25), None, None),
         ("USAGE_PERIOD_TYPE_DAILY", None, None, None),
+        ("USAGE_PERIOD_TYPE_WEEKLY", None, None, None),
     ] {
         let (store, repository) = repository_with_accounts(&[("period", "period")]).await;
         let mut config = serde_json::json!({"currentPeriod":{"type":kind,"end":end}});
@@ -1090,12 +1092,18 @@ async fn billing_projects_only_recognized_periods_with_quota_evidence() {
         let service =
             crate::support::grok_quota_service(repository, QueueBillingTransport::success(&body));
         let id = account_id("period");
-        service.refresh_account(&id).await.unwrap();
+        let snapshot = service.refresh_account(&id).await.unwrap();
         let mut signals = AccountQuotaSignals::new(Some(reset_at), used.map(|_| 7500))
-            .with_daily_used_percent(daily_used);
+            .with_shift_usage(weekly_used.map(|used_percent| ShiftUsage {
+                observed_at: snapshot.observed_at(),
+                used_percent,
+            }));
         if let Some(period) = expected {
-            signals =
-                signals.with_reset_windows(vec![AccountQuotaResetWindow { period, reset_at }]);
+            signals = signals.with_reset_windows(vec![AccountQuotaResetWindow {
+                period,
+                reset_at,
+                remaining_rank: used.map(|_| 7500),
+            }]);
         }
         assert_eq!(
             service.scheduling_signals(&store.account(&id).unwrap()),
@@ -1176,6 +1184,7 @@ async fn catalog_and_billing_use_current_global_identity() {
         repository,
         transport.clone(),
         crate::support::xai_wire_profile(),
+        Default::default(),
     )
     .with_runtime_policy(policy.clone());
     for version in ["9.8.7", "9.8.8"] {
@@ -1203,58 +1212,218 @@ async fn catalog_and_billing_use_current_global_identity() {
 }
 
 #[tokio::test]
-async fn cached_daily_usage_expires_at_the_billing_reset() {
-    let (store, repository) = repository_with_accounts(&[("daily-reset", "daily-reset")]).await;
-    let id = account_id("daily-reset");
+async fn weekly_partial_billing_keeps_cutoff_without_reusing_rank_or_renewing_usage() {
+    let (store, repository) = repository_with_accounts(&[("partial", "partial")]).await;
+    let id = account_id("partial");
+    let account = store.account(&id).unwrap();
+    let now = chrono::Utc::now();
+    let period = serde_json::json!({"type":"WEEKLY", "start":now-chrono::Duration::days(3), "end":now+chrono::Duration::days(4)});
+    let mut previous = None;
+    let weekly =
+        |used: Option<u8>| serde_json::json!({"currentPeriod":period,"creditUsagePercent":used});
+    for (config, expected, rank) in [
+        (weekly(Some(10)), Some(0), Some(9000)),
+        (weekly(Some(40)), Some(30), Some(6000)),
+        (weekly(None), Some(30), None),
+        (
+            serde_json::json!({"prepaidBalance":{"val":500}}),
+            Some(30),
+            None,
+        ),
+        (weekly(Some(41)), Some(31), Some(5900)),
+        (
+            serde_json::json!({"currentPeriod":{"type":"MONTHLY"},"creditUsagePercent":15}),
+            None,
+            Some(8500),
+        ),
+        (
+            serde_json::json!({"prepaidBalance":{"val":450}}),
+            None,
+            None,
+        ),
+        (weekly(Some(44)), Some(34), Some(5600)),
+    ] {
+        let body = serde_json::to_vec(&serde_json::json!({"config":config})).unwrap();
+        let service = crate::support::grok_quota_service(
+            repository.clone(),
+            QueueBillingTransport::success(&body),
+        );
+        service.refresh_account(&id).await.unwrap();
+        let cold = crate::support::grok_quota_service(
+            repository.clone(),
+            QueueBillingTransport::failure(),
+        );
+        cold.prepare_scheduling(std::slice::from_ref(&account))
+            .await;
+        for source in [&service, &cold] {
+            let signals = source.scheduling_signals(&account);
+            let usage = signals.as_ref().and_then(|signals| signals.shift_usage());
+            assert_eq!(usage.map(|u| u.used_percent), expected, "reading {config}");
+            assert_eq!(signals.and_then(|signals| signals.remaining_rank()), rank);
+            if rank.is_none() {
+                assert_eq!(usage, previous);
+            }
+            previous = usage;
+        }
+    }
+}
+
+#[tokio::test]
+async fn weekly_missing_reading_cannot_extend_an_undated_billing_sample() {
+    let (store, repository) = repository_with_accounts(&[("undated", "undated")]).await;
+    let id = account_id("undated");
+    let account = store.account(&id).unwrap();
+    let at = chrono::Utc::now() - chrono::Duration::hours(1);
+    let doc = serde_json::json!({
+        "config":{"creditUsagePercent":72, "currentPeriod":{"type":"WEEKLY"}}
+    });
+    store
+        .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
+            quota_pause: None,
+            plan_type: None,
+            account_id: id.clone(),
+            expected_revision: account.revision(),
+            quota: OpaqueProviderData::new(doc.as_object().unwrap().clone()),
+            observed_at: at.into(),
+            state: QuotaState::unknown(),
+        })
+        .await
+        .unwrap();
+    let end = chrono::Utc::now() + chrono::Duration::days(2);
+    let body = serde_json::to_vec(&serde_json::json!({
+        "config":{"currentPeriod":{"type":"WEEKLY","end":end}},
+        "_cpr_weekly_progress":{"observed_at":at,"used_percent":72,"daily_percent":72,"reset_at":end}
+    })).unwrap();
+    let service = crate::support::grok_quota_service(
+        repository.clone(),
+        QueueBillingTransport::success(&body),
+    );
+    service.refresh_account(&id).await.unwrap();
+    let cold = crate::support::grok_quota_service(repository, QueueBillingTransport::failure());
+    cold.prepare_scheduling(std::slice::from_ref(&account))
+        .await;
+    for source in [&service, &cold] {
+        let signals = source.scheduling_signals(&account).unwrap();
+        assert_eq!(signals.shift_usage(), None);
+        assert_eq!(signals.remaining_rank(), None);
+        assert_eq!(signals.reset_at(), Some(end.into()));
+    }
+}
+
+#[tokio::test]
+async fn weekly_share_uses_the_last_stored_reading_across_restarts() {
+    let (store, repository) = repository_with_accounts(&[("weekly-share", "weekly-share")]).await;
+    let id = account_id("weekly-share");
+    let account = store.account(&id).unwrap();
+    let now = chrono::Utc::now();
+    let config = |used: u8| {
+        serde_json::json!({
+            "creditUsagePercent": used,
+            "currentPeriod": { "type": "USAGE_PERIOD_TYPE_WEEKLY", "start":now-chrono::Duration::days(3), "end":now+chrono::Duration::days(4) }
+        })
+    };
+    store
+        .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
+            quota_pause: None,
+            plan_type: None,
+            account_id: id.clone(),
+            expected_revision: account.revision(),
+            quota: OpaqueProviderData::new(serde_json::Map::from_iter([(
+                "config".into(),
+                config(10),
+            )])),
+            observed_at: (now - chrono::Duration::days(1)).into(),
+            state: QuotaState::unknown(),
+        })
+        .await
+        .unwrap();
+    let body = serde_json::to_vec(&serde_json::json!({"config":config(35)})).unwrap();
+    let service = crate::support::grok_quota_service(
+        repository.clone(),
+        QueueBillingTransport::success(&body),
+    );
+    service.refresh_account(&id).await.unwrap();
+    let restarted =
+        crate::support::grok_quota_service(repository, QueueBillingTransport::failure());
+    restarted
+        .prepare_scheduling(std::slice::from_ref(&account))
+        .await;
+    let signals = restarted.scheduling_signals(&account).unwrap();
+    assert_eq!(signals.shift_usage().unwrap().used_percent, 25);
+    assert_eq!(signals.remaining_rank(), Some(6500));
+}
+
+#[tokio::test]
+async fn cached_weekly_cutoff_waits_for_new_billing_after_reset() {
+    let (store, repository) = repository_with_accounts(&[("weekly-reset", "weekly-reset")]).await;
+    let id = account_id("weekly-reset");
     let account = store.account(&id).unwrap();
     let reset = SystemTime::now() + std::time::Duration::from_secs(1);
-    let body = serde_json::to_vec(&serde_json::json!({
-        "config": {
-            "creditUsagePercent": 90,
-            "currentPeriod": { "type": "USAGE_PERIOD_TYPE_DAILY", "end": chrono::DateTime::<chrono::Utc>::from(reset) }
-        }
-    }))
-    .unwrap();
-    let service =
-        crate::support::grok_quota_service(repository, QueueBillingTransport::success(&body));
+    let billing = |used: u8, end: SystemTime| {
+        serde_json::to_vec(&serde_json::json!({
+            "config": {
+                "creditUsagePercent": used,
+                "currentPeriod": { "type": "USAGE_PERIOD_TYPE_WEEKLY", "end": chrono::DateTime::<chrono::Utc>::from(end) }
+            }
+        }))
+        .unwrap()
+    };
+    let transport = QueueBillingTransport::success(&billing(90, reset));
+    let service = crate::support::grok_quota_service(repository, transport.clone());
     service.refresh_account(&id).await.unwrap();
-    assert_eq!(
-        service
-            .scheduling_signals(&account)
-            .unwrap()
-            .daily_used_percent(),
-        Some(90)
-    );
+    let before = service.scheduling_signals(&account).unwrap();
+    assert_eq!(before.shift_usage().map(|u| u.used_percent), Some(0));
+    assert_eq!(before.remaining_rank(), Some(1000));
 
     tokio::time::sleep(reset.duration_since(SystemTime::now()).unwrap_or_default()).await;
     assert_eq!(service.scheduling_signals(&account), None);
     service
         .prepare_scheduling(std::slice::from_ref(&account))
         .await;
-    assert_eq!(service.scheduling_signals(&account), None);
+    let pending = service.scheduling_signals(&account).unwrap();
+    assert_eq!(pending.shift_usage().map(|u| u.used_percent), Some(0));
+    assert_eq!((pending.remaining_rank(), pending.reset_at()), (None, None));
+
+    let next = reset + std::time::Duration::from_secs(7 * 86_400);
+    transport
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(Ok(GrokBillingTransportResponse::new(billing(3, next))));
+    service.refresh_account(&id).await.unwrap();
+    let refreshed = service.scheduling_signals(&account).unwrap();
+    assert_eq!(refreshed.shift_usage().map(|u| u.used_percent), Some(3));
+    assert_eq!(refreshed.remaining_rank(), Some(9700));
 }
 
 #[tokio::test]
-async fn persisted_daily_usage_outlives_ranking_only_within_its_period() {
-    let (store, repository) = repository_with_accounts(&[("daily-old", "daily-old")]).await;
-    let id = account_id("daily-old");
+async fn persisted_weekly_cutoff_outlives_ranking_with_a_known_period() {
+    let (store, repository) = repository_with_accounts(&[("weekly-reset", "weekly-reset")]).await;
+    let id = account_id("weekly-reset");
     let account = store.account(&id).unwrap();
     let now = chrono::Utc::now();
     let observation = now - chrono::Duration::hours(1);
     for (kind, end, expected) in [
         (
-            "USAGE_PERIOD_TYPE_DAILY",
+            "USAGE_PERIOD_TYPE_WEEKLY",
             Some(now + chrono::Duration::hours(1)),
-            Some(90),
+            Some(0),
         ),
-        (
-            "USAGE_PERIOD_TYPE_DAILY",
-            Some(now - chrono::Duration::minutes(1)),
-            None,
-        ),
-        ("USAGE_PERIOD_TYPE_DAILY", None, None),
         (
             "USAGE_PERIOD_TYPE_WEEKLY",
+            Some(now - chrono::Duration::minutes(1)),
+            Some(0),
+        ),
+        (
+            "USAGE_PERIOD_TYPE_WEEKLY",
+            Some(observation - chrono::Duration::minutes(1)),
+            None,
+        ),
+        ("USAGE_PERIOD_TYPE_WEEKLY", None, None),
+        (
+            "USAGE_PERIOD_TYPE_DAILY",
             Some(now + chrono::Duration::days(1)),
             None,
         ),
@@ -1290,7 +1459,10 @@ async fn persisted_daily_usage_outlives_ranking_only_within_its_period() {
             service.scheduling_signals(&account),
             expected.map(
                 |used| gateway_core::account::AccountQuotaSignals::new(None, None)
-                    .with_daily_used_percent(Some(used))
+                    .with_shift_usage(Some(ShiftUsage {
+                        observed_at: observation,
+                        used_percent: used
+                    }))
             )
         );
     }

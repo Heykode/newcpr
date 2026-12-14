@@ -246,8 +246,7 @@ async fn purge_batch(
         .fetch_optional(pool)
         .await
         .map_err(|_| postgres_unavailable(target.label))?;
-    let Some(cutoff) = now
-        .checked_sub_signed(chrono::TimeDelta::days(i64::from(target.retention_days)))
+    let Some(cutoff) = gateway_admin::model::retention_cutoff(now, target.retention_days)
         .filter(|cutoff| oldest.is_some_and(|oldest| oldest < *cutoff))
     else {
         return Ok(0);

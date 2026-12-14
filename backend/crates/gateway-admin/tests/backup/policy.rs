@@ -2,10 +2,19 @@
 
 use chrono::{Duration, TimeZone as _, Utc};
 
+use gateway_admin::model::retention_cutoff;
 use gateway_admin::{
     backup::policy::{BackupSchedule, RetentionReason, decide_retention},
     model::backup::{BackupRecord, BackupStatus, BackupTriggerKind},
 };
+
+#[test]
+fn cutoff_preserves_utc_time_and_ignores_disabled_or_unbounded_windows() {
+    let now = Utc.with_ymd_and_hms(2024, 3, 1, 13, 45, 56).unwrap();
+    assert_eq!(retention_cutoff(now, 1), Some(now - Duration::hours(24)));
+    assert_eq!(retention_cutoff(now, 0), None);
+    assert_eq!(retention_cutoff(now, u32::MAX), None);
+}
 
 fn record(
     id: &str,
@@ -133,6 +142,11 @@ fn retention_days_deletes_old_scheduled_but_keeps_newest() {
     let decisions = decide_retention(30, 0, now, 0, &records);
     let ids: Vec<_> = decisions.iter().map(|d| d.record_id.as_str()).collect();
     assert_eq!(ids, vec!["ancient"]);
+    assert!(decide_retention(u32::MAX, 0, now, 0, &records).is_empty());
+    assert_eq!(
+        decide_retention(u32::MAX, 1, now, 0, &records)[0].reason,
+        RetentionReason::Count
+    );
 }
 
 #[test]

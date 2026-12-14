@@ -28,10 +28,11 @@ const props = withDefaults(
     presets: () => [],
     disabled: false,
     label: '选择颜色',
-    allowAlpha: true,
+    allowAlpha: false,
   },
 )
 
+const emit = defineEmits<{ confirm: [value: string] }>()
 const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<string>({ required: true })
@@ -274,6 +275,7 @@ function confirm() {
     return
 
   model.value = normalized
+  emit('confirm', normalized)
   open.value = false
 }
 

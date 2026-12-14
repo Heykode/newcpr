@@ -29,6 +29,9 @@ const emit = defineEmits<{
 const quotaEntries = computed(() => groupedAccountQuotaWindows(
   orderedPanelQuotaWindows(panelQuotaWindows(props.account.quota.windows)),
 ))
+const hasProfile = computed(() => props.account.capabilities
+  ? props.account.capabilities.profile || props.account.capabilities.subscription
+  : props.account.provider === 'openai' && props.account.authenticationKind === 'oauth')
 const profileOpen = shallowRef(false)
 const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
   ? t('accounts.quota.lastRefreshed', {
@@ -50,7 +53,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
           :class="mobile ? 'flex-wrap break-all' : undefined"
         >
           <template v-if="account.planType">
-            <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
+            <AccountPlanBadge :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
             <span v-if="lastRefreshed">·</span>
           </template>
           <span v-if="lastRefreshed">{{ lastRefreshed }}</span>
@@ -58,7 +61,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
       </div>
       <div class="flex shrink-0 items-center gap-0.5">
         <BaseIconButton
-          v-if="account.provider === 'openai'"
+          v-if="hasProfile"
           :label="t('accounts.quota.viewPersonalInformation')"
           size="sm"
           variant="ghost"
@@ -69,11 +72,12 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
         </BaseIconButton>
         <QuotaSettings v-if="account.quotaSettingsSupported" :key="account.id" :account="account" @account-updated="emit('accountUpdated', $event)" />
         <AccountResetCredits
-          v-if="account.provider === 'openai'"
+          v-if="account.capabilities?.resetCredits ?? (account.provider === 'openai' && account.authenticationKind === 'oauth')"
           :account="account"
           @account-updated="emit('accountUpdated', $event)"
         />
         <BaseIconButton
+          v-if="account.capabilities?.quotaRefresh"
           variant="ghost"
           size="sm"
           :label="t('accounts.quotaForecast.refreshQuota')"
@@ -91,7 +95,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
 
     <div class="grid min-h-0 gap-3">
       <AccountQuotaCredits
-        v-if="account.provider === 'openai' || account.provider === 'antigravity'"
+        v-if="account.capabilities?.quotaCredits ?? ((account.provider === 'openai' && account.authenticationKind === 'oauth') || account.provider === 'antigravity')"
         :editable="account.provider === 'antigravity'"
         :class="mobile ? 'w-full min-w-0' : 'max-sm:w-[calc(100vw-5.5rem)]'"
         :account="account"
@@ -109,13 +113,13 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
         :windows="entry.windows"
       />
       <p v-if="quotaEntries.length === 0" class="m-0 text-cp-sm font-emphasis text-cp-text-secondary">
-        {{ t('accounts.quota.unobserved') }}
+        {{ account.authenticationKind === 'siwc' ? t('accounts.quota.notProvided') : t('accounts.quota.unobserved') }}
       </p>
     </div>
   </section>
 
   <AccountProfileModal
-    v-if="account.provider === 'openai'"
+    v-if="hasProfile"
     v-model="profileOpen"
     :account="account"
   />

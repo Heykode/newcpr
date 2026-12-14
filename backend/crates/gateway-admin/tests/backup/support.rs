@@ -69,10 +69,9 @@ pub(crate) fn configured_settings() -> BackupSettings {
 
 /// 从 seed 构造 queued 记录。
 pub(crate) fn queued_record(seed: &BackupRecordSeed) -> BackupRecord {
-    let now = Utc::now();
     BackupRecord {
         id: seed.id.clone(),
-        trigger_kind: seed.trigger_kind,
+        trigger_kind: seed.trigger_kind(),
         status: BackupStatus::Queued,
         scheduled_at: seed.scheduled_at,
         object_key: seed.object_key.clone(),
@@ -84,8 +83,8 @@ pub(crate) fn queued_record(seed: &BackupRecordSeed) -> BackupRecord {
         started_at: None,
         completed_at: None,
         expires_at: seed.expires_at,
-        created_at: now,
-        updated_at: now,
+        created_at: seed.created_at,
+        updated_at: seed.created_at,
     }
 }
 
@@ -209,6 +208,13 @@ impl BackupRepository for FakeBackupRepository {
         seed: BackupRecordSeed,
         _context: &MutationContext,
     ) -> AdminStoreResult<BackupRecord> {
+        if self.settings.lock().unwrap().storage_revision != seed.storage_revision {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::StaleRevision,
+                "backup settings",
+                "storage revision changed",
+            ));
+        }
         let mut records = self.records.lock().expect("records");
         if records.iter().any(|record| record.status.is_active()) {
             return Err(AdminStoreError::new(
@@ -226,7 +232,26 @@ impl BackupRepository for FakeBackupRepository {
         Ok(record)
     }
 
-    async fn insert_scheduled_record(&self, seed: BackupRecordSeed) -> AdminStoreResult<bool> {
+    async fn insert_scheduled_record(
+        &self,
+        seed: BackupRecordSeed,
+        next_run_at: Option<DateTime<Utc>>,
+        expected_cron: &str,
+        expected_timezone: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
+        expected_retention_days: u32,
+    ) -> AdminStoreResult<bool> {
+        let mut settings = self.settings.lock().unwrap();
+        if !settings.schedule_enabled
+            || settings.cron_expression.as_deref() != Some(expected_cron)
+            || settings.schedule_timezone.as_deref() != Some(expected_timezone)
+            || settings.next_run_at != expected_next_run_at
+            || settings.storage_revision != seed.storage_revision
+            || settings.retention_days != expected_retention_days
+        {
+            return Ok(false);
+        }
+        settings.next_run_at = next_run_at;
         let mut records = self.records.lock().expect("records");
         if records.iter().any(|record| record.status.is_active())
             || records.iter().any(|record| {
@@ -310,8 +335,11 @@ impl BackupRepository for FakeBackupRepository {
             .collect())
     }
 
-    async fn list_expired_records(&self, _limit: u32) -> AdminStoreResult<Vec<BackupRecord>> {
-        let now = Utc::now();
+    async fn list_expired_records(
+        &self,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> AdminStoreResult<Vec<BackupRecord>> {
         Ok(self
             .records
             .lock()
@@ -326,6 +354,7 @@ impl BackupRepository for FakeBackupRepository {
                         BackupStatus::Completed | BackupStatus::Failed
                     )
             })
+            .take(limit as usize)
             .cloned()
             .collect())
     }
@@ -416,10 +445,18 @@ impl BackupRepository for FakeBackupRepository {
     async fn advance_schedule_cursor(
         &self,
         next_run_at: DateTime<Utc>,
-        _expected_cron: &str,
-        _expected_timezone: &str,
+        expected_cron: &str,
+        expected_timezone: &str,
+        expected_next_run_at: Option<DateTime<Utc>>,
     ) -> AdminStoreResult<bool> {
         let mut settings = self.settings.lock().expect("settings");
+        if !settings.schedule_enabled
+            || settings.cron_expression.as_deref() != Some(expected_cron)
+            || settings.schedule_timezone.as_deref() != Some(expected_timezone)
+            || settings.next_run_at != expected_next_run_at
+        {
+            return Ok(false);
+        }
         settings.next_run_at = Some(next_run_at);
         Ok(true)
     }

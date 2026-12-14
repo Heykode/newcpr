@@ -4,6 +4,7 @@ import type {
   ThemeComponentMap,
   ThemeComponentOverrides,
   ThemeControlFills,
+  ThemeCustomization,
   ThemeDimensionMap,
   ThemeFillMap,
   ThemeName,
@@ -16,17 +17,19 @@ import {
   compositeOnBackground,
   ensureContrast,
   mix,
+  mixColorTone,
+  relativeColorDistance,
   scaleShadowAlpha,
   withAlpha,
 } from '../core/color'
 import {
   BLACK,
+  DARK_CONTAINER_BASE,
   DEFAULT_COMPONENT_DIMENSIONS,
+  LIGHT_CONTAINER_BASE,
   LIGHT_SHADOW_BASE,
   WHITE,
 } from '../core/constants'
-
-type SurfaceComponentMap = Omit<ThemeComponentMap, `button${string}` | `iconButton${string}` | `switchUnchecked${string}` | 'tableRowSelectedHoverBg' | 'segmentedTrackBg' | 'inputBg' | 'inputEdgeColor' | 'inputTagBg' | 'inputHoverBg' | 'inputActiveBg'>
 
 const SHADOW_MAP_DERIVERS = {
   light: deriveLightShadowMap,
@@ -36,6 +39,7 @@ const SHADOW_MAP_DERIVERS = {
 export function deriveThemeDimensionMap(
   seedTokens: ResolvedThemeSeedTokens,
   componentOverrides: ThemeComponentOverrides | undefined,
+  preset: ThemePresetId,
 ): ThemeDimensionMap {
   const fontSize = seedTokens.fontSize
   const fontSizeXs = Math.max(9, fontSize - 2)
@@ -44,11 +48,14 @@ export function deriveThemeDimensionMap(
   const fontSizeXl = fontSize + 2
   const controlHeight = seedTokens.controlHeight
   const controlHeightStep = Math.max(2, Math.round(seedTokens.sizeStep * 1.5))
-  const tableRowHeight = componentOverrides?.tableRowHeight ?? DEFAULT_COMPONENT_DIMENSIONS.tableRowHeight
+  const dimensions = {
+    ...DEFAULT_COMPONENT_DIMENSIONS,
+    layoutSiderBorderRadius: preset === 'soft' ? DEFAULT_COMPONENT_DIMENSIONS.layoutSiderBorderRadius : 0,
+    ...componentOverrides,
+  }
+  const { tableRowHeight } = dimensions
   const borderRadius = seedTokens.borderRadius
   const radiusStep = Math.max(1, Math.round(seedTokens.sizeStep / 2))
-  const cardBorderRadius = componentOverrides?.cardBorderRadius
-    ?? DEFAULT_COMPONENT_DIMENSIONS.cardBorderRadius
 
   return {
     fontSizeXs: `${fontSizeXs}px`,
@@ -72,16 +79,40 @@ export function deriveThemeDimensionMap(
     borderRadiusSm: `${Math.max(0, borderRadius - radiusStep)}px`,
     borderRadius: `${borderRadius}px`,
     borderRadiusLg: `${borderRadius + seedTokens.sizeStep}px`,
-    cardBorderRadius: `${cardBorderRadius}px`,
-    layoutSiderBorderRadius: '0px',
+    cardBorderRadius: `${dimensions.cardBorderRadius}px`,
+    modalBorderRadius: `${dimensions.modalBorderRadius}px`,
+    notificationBorderRadius: `${dimensions.notificationBorderRadius}px`,
+    layoutSiderBorderRadius: `${dimensions.layoutSiderBorderRadius}px`,
   }
+}
+
+function softShadowInk(background: string, dark: boolean) {
+  // 阴影从环境底色取少量色温，组件单独改色时不改变周围光照。
+  const distance = relativeColorDistance(background, dark ? DARK_CONTAINER_BASE : LIGHT_CONTAINER_BASE)
+  const tint = mixColorTone(BLACK, background, dark ? 0.16 : 0.11, { saturationLimit: 0.42 })
+  return mix(dark ? BLACK : LIGHT_SHADOW_BASE, tint, Math.min(0.65, distance * 40))
 }
 
 export function deriveThemeShadowMap(
   theme: ThemeName,
   shadowStrength: number,
+  preset: ThemePresetId,
+  background: string,
 ): ThemeShadowMap {
-  return SHADOW_MAP_DERIVERS[theme](shadowStrength)
+  if (preset !== 'soft')
+    return SHADOW_MAP_DERIVERS[theme](shadowStrength)
+
+  // 控件沿用卡片的下沿和接触影，缩小扩散范围，避免相邻控件的投影连成一片。
+  const dark = theme === 'dark'
+  const ink = softShadowInk(background, dark)
+  const edge = withAlpha(ink, dark ? 0.15 : 0.06)
+  const contact = withAlpha(ink, dark ? 0.38 : 0.18)
+  const diffuse = withAlpha(ink, dark ? 0.44 : 0.22)
+  return {
+    boxShadow: scaleShadowAlpha(`inset 0 -2px 4px ${edge}, 0 4px 8px -5px ${contact}, 0 20px 40px -16px ${diffuse}`, shadowStrength),
+    boxShadowSecondary: scaleShadowAlpha(`inset 0 -1px 3px ${edge}, 0 3px 6px -4px ${contact}, 0 12px 24px -12px ${diffuse}`, shadowStrength),
+    boxShadowTertiary: scaleShadowAlpha(`inset 0 -1px 2px ${edge}, 0 2px 4px -2px ${contact}, 0 6px 10px -7px ${diffuse}`, shadowStrength),
+  }
 }
 
 function deriveDarkShadowMap(shadowStrength: number): ThemeShadowMap {
@@ -108,20 +139,34 @@ export function deriveThemeComponentMap(
   shadowStrength: number,
   preset: ThemePresetId,
   controlFills: ThemeControlFills,
-  inputBgOverride?: string,
+  shadows: ThemeShadowMap,
+  overrides: ThemeCustomization['tokenOverrides'],
 ): ThemeComponentMap {
   // 明暗模式共用组件合同，各自保留适合宿主表面的填充配方。
   const components = fills
     ? deriveLightComponentMap(surfaces, fills, primary, error, shadowStrength)
     : deriveDarkComponentMap(surfaces, primary, error, shadowStrength)
-  const inputBg = inputBgOverride ?? controlFills.controlBg
-  const inputOnContainer = compositeOnBackground(inputBg, surfaces.colorBgContainer)
-  const buttonPrimaryBg = ensureContrast(primary.colorPrimary, primary.colorTextLightSolid, 4.5)
+  // 覆盖值只参与本组件的二次派生，避免一个组件的修改沿共用填充扩散。
+  const inputBg = overrides?.['--cp-input-bg'] ?? controlFills.controlBg
+  const cardBg = overrides?.['--cp-card-bg'] ?? surfaces.colorBgContainer
+  const solidPrimary = ensureContrast(primary.colorPrimary, primary.colorTextLightSolid, 4.5)
   const inputInteractionBg = fills ? surfaces.colorBgContainer : controlFills.controlHoverBg
   // 关闭态复用主题的中性轮廓色，与卡片区分但不额外加深。
-  const switchUncheckedBg = surfaces.colorBorder
+  const switchUncheckedBg = overrides?.['--cp-switch-unchecked-bg'] ?? surfaces.colorBorder
   return {
     ...components,
+    brandMarkColor: ensureContrast(primary.colorTextLightSolid, overrides?.['--cp-brand-mark-bg'] ?? components.brandMarkBg, 4.5),
+    cardBg,
+    modalShadow: shadows.boxShadow,
+    modalMaskFilter: 'none',
+    layoutSiderMaskBg: withAlpha(BLACK, 0.32),
+    layoutSiderMaskFilter: 'blur(1px)',
+    menuItemHoverBg: fills && preset === 'default'
+      ? surfaces.colorFillQuaternary
+      : withAlpha(surfaces.colorFillQuaternary, 0.3),
+    optionCardBg: surfaces.colorFillQuaternary,
+    optionCardHoverBg: mix(surfaces.colorBgContainer, primary.colorPrimaryContainer, 0.8),
+    optionCardSelectedBg: primary.colorPrimaryContainer,
     buttonSecondaryBg: controlFills.controlBg,
     buttonSecondaryHoverBg: controlFills.controlHoverBg,
     buttonSecondaryActiveBg: controlFills.controlActiveBg,
@@ -130,23 +175,29 @@ export function deriveThemeComponentMap(
     iconButtonSecondaryActiveBg: controlFills.controlActiveBg,
     inputBg,
     // 暗色控件在卡片上边缘与填充同色，放在相同色阶的嵌套面板上仍有轮廓。
-    inputEdgeColor: fills ? 'transparent' : inputOnContainer,
+    inputEdgeColor: fills ? 'transparent' : compositeOnBackground(inputBg, surfaces.colorBgContainer),
     inputHoverBg: inputInteractionBg,
     inputActiveBg: inputInteractionBg,
     inputTagBg: controlFills.controlItemBg,
     // 深色轨道与选中块以同一容器色为基底，放在页面上也能区分
-    segmentedTrackBg: inputBgOverride ?? fills?.controlBg ?? inputOnContainer,
-    ...(preset === 'soft' ? deriveSoftSurfaceMap(surfaces, shadowStrength, fills === null) : {}),
+    segmentedTrackBg: fills?.controlBg ?? compositeOnBackground(controlFills.controlBg, surfaces.colorBgContainer),
+    segmentedSelectedBg: surfaces.colorBgContainer,
+    segmentedSelectedShadow: shadows.boxShadowTertiary,
     switchUncheckedBg,
     switchUncheckedColor: ensureContrast(surfaces.colorTextSecondary, switchUncheckedBg, 4.5),
     // 暗色选中行只轻微提亮，保留原有蓝灰色温和选中语义。
     tableRowSelectedHoverBg: fills
       ? primary.colorPrimaryContainerHover
       : mix(primary.colorPrimaryContainer, surfaces.colorText, 0.04),
+    paginationActiveBg: solidPrimary,
+    paginationActiveColor: primary.colorTextLightSolid,
     buttonPrimaryColor: primary.colorTextLightSolid,
-    buttonPrimaryBg,
-    buttonPrimaryHoverBg: mix(buttonPrimaryBg, BLACK, 0.08),
-    buttonPrimaryActiveBg: mix(buttonPrimaryBg, BLACK, 0.16),
+    buttonPrimaryBg: solidPrimary,
+    buttonPrimaryHoverBg: mix(solidPrimary, BLACK, 0.08),
+    buttonPrimaryActiveBg: mix(solidPrimary, BLACK, 0.16),
+    buttonShadow: shadows.boxShadowTertiary,
+    buttonActiveShadow: shadows.boxShadowTertiary,
+    ...(preset === 'soft' ? deriveSoftSurfaceMap(surfaces, primary, shadows, shadowStrength, fills === null, cardBg) : {}),
   }
 }
 
@@ -155,7 +206,7 @@ function deriveDarkComponentMap(
   primary: ThemePrimaryMap,
   error: FunctionalColorMap,
   shadowStrength: number,
-): SurfaceComponentMap {
+) {
   // 悬停与聚焦共用反馈；装饰阴影关闭时仍保留可见外圈。
   const inputInteractionShadow = [
     `0 0 0 3px ${primary.colorPrimaryContainerHover}`,
@@ -170,7 +221,6 @@ function deriveDarkComponentMap(
     menuItemSelectedShadow: 'none',
     inputErrorActiveBg: error.container,
     brandMarkBg: surfaces.colorBgElevated,
-    cardBg: surfaces.colorBgContainer,
     cardBgImage: 'none',
     modalBg: surfaces.colorBgContainer,
     popoverHeaderBg: surfaces.colorFillTertiary,
@@ -191,7 +241,7 @@ function deriveDarkComponentMap(
     layoutSiderShadow: scaleShadowAlpha(`2px 0 18px -14px ${withAlpha(BLACK, 0.72)}`, shadowStrength),
     scrollbarThumbBg: mix(surfaces.colorBorderSecondary, surfaces.colorTextSecondary, 0.16),
     scrollbarThumbHoverBg: mix(surfaces.colorBorderSecondary, surfaces.colorTextSecondary, 0.3),
-  }
+  } satisfies Partial<ThemeComponentMap>
 }
 
 function deriveLightComponentMap(
@@ -200,7 +250,7 @@ function deriveLightComponentMap(
   primary: ThemePrimaryMap,
   error: FunctionalColorMap,
   shadowStrength: number,
-): SurfaceComponentMap {
+) {
   const inputInteractionShadow = `0 0 0 3px ${withAlpha(primary.colorPrimary, 0.16)}`
   return {
     inputErrorActiveBg: error.container,
@@ -214,11 +264,10 @@ function deriveLightComponentMap(
     tableRowStripeBg: compositeOnBackground(fills.contentStripeBg, surfaces.colorBgContainer),
     tableRowHoverBg: compositeOnBackground(fills.contentHoverBg, surfaces.colorBgContainer),
     tableRowSelectedBg: primary.colorPrimaryContainer,
-    menuItemSelectedBg: surfaces.colorBgTextActive,
+    menuItemSelectedBg: surfaces.colorBgTextHover,
     menuItemSelectedBgImage: 'none',
     menuItemSelectedShadow: 'none',
     brandMarkBg: surfaces.colorBgSpotlight,
-    cardBg: surfaces.colorBgContainer,
     cardBgImage: 'none',
     modalBg: surfaces.colorBgContainer,
     popoverHeaderBg: surfaces.colorFillSecondary,
@@ -231,35 +280,46 @@ function deriveLightComponentMap(
     layoutSiderShadow: scaleShadowAlpha(`2px 0 12px -12px ${withAlpha(LIGHT_SHADOW_BASE, 0.027)}`, shadowStrength),
     scrollbarThumbBg: mix(surfaces.colorBgLayout, surfaces.colorTextSecondary, 0.2),
     scrollbarThumbHoverBg: mix(surfaces.colorBgLayout, surfaces.colorTextSecondary, 0.34),
-  }
+  } satisfies Partial<ThemeComponentMap>
 }
 
 function deriveSoftSurfaceMap(
   surfaces: ThemeSurfaceMap,
+  primary: ThemePrimaryMap,
+  shadows: ThemeShadowMap,
   shadowStrength: number,
   dark: boolean,
-): Partial<SurfaceComponentMap> {
+  cardBg: string,
+): Partial<ThemeComponentMap> {
   const highlight = dark
-    ? mix(surfaces.colorBgContainer, surfaces.colorBgElevated, 0.4)
-    : mix(surfaces.colorBgContainer, WHITE, 0.12)
+    ? mix(cardBg, surfaces.colorBgElevated, 0.4)
+    : mix(cardBg, WHITE, 0.12)
   const surfaceBgImage = dark
     ? `linear-gradient(145deg, ${highlight}, transparent 75%)`
     : `linear-gradient(145deg, ${highlight}, transparent)`
+  const ink = softShadowInk(surfaces.colorBgContainer, dark)
+  const shortShadow = scaleShadowAlpha(`0 2px 4px -3px ${withAlpha(ink, dark ? 0.32 : 0.18)}`, shadowStrength)
+  const maskFilter = 'blur(1.5px)'
   return {
     cardBgImage: surfaceBgImage,
     // 暗色通过大范围低对比的明暗过渡表现体积，避免亮边形成金属倒角
     cardShadow: scaleShadowAlpha(dark
-      ? `inset 0 3px 10px ${withAlpha(WHITE, 0.035)}, inset 0 -2px 8px ${withAlpha(BLACK, 0.14)}, -3px -3px 12px -4px ${withAlpha(WHITE, 0.018)}, 0 8px 18px -12px ${withAlpha(BLACK, 0.42)}`
-      : `inset 0 2px 1px ${withAlpha(highlight, 0.92)}, inset 0 -2px 3px ${withAlpha(LIGHT_SHADOW_BASE, 0.055)}, 0 3px 5px -3px ${withAlpha(LIGHT_SHADOW_BASE, 0.16)}, 0 16px 28px -20px ${withAlpha(LIGHT_SHADOW_BASE, 0.28)}`, shadowStrength),
-    layoutSiderBgImage: dark
-      ? surfaceBgImage
-      : `linear-gradient(270deg, ${withAlpha(LIGHT_SHADOW_BASE, 0.018)}, ${withAlpha(highlight, 0.65)} 3px, transparent 10px), linear-gradient(160deg, ${highlight}, transparent)`,
-    layoutSiderShadow: scaleShadowAlpha(dark
-      ? `inset 0 3px 10px ${withAlpha(WHITE, 0.025)}, inset -2px 0 8px ${withAlpha(BLACK, 0.12)}, 4px 0 16px -12px ${withAlpha(BLACK, 0.42)}`
-      : `inset -3px 0 5px -4px ${withAlpha(highlight, 0.8)}, 1px 0 6px -4px ${withAlpha(LIGHT_SHADOW_BASE, 0.06)}, 4px 0 12px -8px ${withAlpha(LIGHT_SHADOW_BASE, 0.08)}`, shadowStrength),
-    menuItemSelectedBgImage: `linear-gradient(145deg, ${dark ? surfaces.colorBgElevated : withAlpha(highlight, 0.12)}, transparent)`,
-    menuItemSelectedShadow: scaleShadowAlpha(dark
-      ? `inset 0 2px 6px ${withAlpha(WHITE, 0.035)}, inset 0 -1px 4px ${withAlpha(BLACK, 0.12)}, 0 3px 8px -5px ${withAlpha(BLACK, 0.35)}`
-      : `inset 0 2px 1px ${withAlpha(highlight, 0.9)}, inset 0 -1px 1px ${withAlpha(LIGHT_SHADOW_BASE, 0.07)}, 0 3px 6px -4px ${withAlpha(LIGHT_SHADOW_BASE, 0.3)}`, shadowStrength),
+      ? `inset 0 3px 10px ${withAlpha(WHITE, 0.035)}, inset 0 -2px 8px ${withAlpha(ink, 0.14)}, 0 -3px 12px -4px ${withAlpha(WHITE, 0.018)}, 0 8px 18px -12px ${withAlpha(ink, 0.42)}`
+      : `inset 0 2px 1px ${withAlpha(highlight, 0.92)}, inset 0 -2px 3px ${withAlpha(ink, 0.055)}, 0 3px 5px -3px ${withAlpha(ink, 0.16)}, 0 10px 20px -14px ${withAlpha(ink, 0.28)}`, shadowStrength),
+    // 侧栏沿用容器底色，宽投影过渡到页面，避免贴边的深色竖线。
+    layoutSiderShadow: scaleShadowAlpha(`0 4px 20px -8px ${withAlpha(ink, dark ? 0.42 : 0.135)}`, shadowStrength),
+    layoutSiderMaskBg: surfaces.colorBgMask,
+    layoutSiderMaskFilter: maskFilter,
+    modalMaskFilter: maskFilter,
+    // 深色的浮层底色可能与分组填充同色，弹窗只向它提亮一小步。
+    modalBg: mix(surfaces.colorBgContainer, surfaces.colorBgElevated, 0.3),
+    menuItemSelectedBg: dark
+      ? primary.colorPrimaryContainer
+      : mix(surfaces.colorBgContainer, surfaces.colorFillQuaternary, 0.7),
+    menuItemSelectedShadow: shadows.boxShadowTertiary,
+    popoverShadow: shadows.boxShadowSecondary,
+    inputEdgeColor: 'transparent',
+    inputShadow: shortShadow,
+    buttonActiveShadow: shortShadow,
   }
 }

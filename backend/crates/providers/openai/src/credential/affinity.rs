@@ -386,7 +386,7 @@ pub(crate) fn derive_codex_compact_session_affinity(
     let body = serde_json::from_slice::<Map<String, Value>>(payload.body()).unwrap_or_default();
     endpoint_explicit_session_affinity(&body, payload.context(), client_api_key_id, "session_id")
         .or_else(|| {
-            let cache_key = non_empty(body.get("prompt_cache_key").and_then(Value::as_str))?;
+            let cache_key = non_empty(gateway_protocol::request::prompt_cache_key(&body))?;
             session_affinity(
                 "root-prompt-cache",
                 cache_key.to_owned(),

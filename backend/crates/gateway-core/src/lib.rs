@@ -130,7 +130,7 @@ impl CoreStorePorts {
 
 pub struct CoreBundle {
     snapshots: RuntimeSnapshotHandle,
-    execution: Arc<dyn ExecutionService>,
+    execution: Arc<DefaultExecutionService>,
     snapshot_control: Arc<dyn SnapshotControl>,
     account_probe: Arc<dyn AccountProbe>,
     health_probes: Vec<Arc<dyn HealthProbe>>,
@@ -145,7 +145,11 @@ impl CoreBundle {
 
     #[must_use]
     pub fn execution_service(&self) -> Arc<dyn ExecutionService> {
-        Arc::clone(&self.execution)
+        self.execution.clone()
+    }
+
+    pub async fn shutdown_executions(&self) {
+        self.execution.shutdown_executions().await;
     }
 
     #[must_use]
@@ -247,7 +251,7 @@ pub async fn initialize_with_request_tuning(
         service = service.with_account_error_protection(store);
     }
     let service = Arc::new(service);
-    let execution: Arc<dyn ExecutionService> = service.clone();
+    let execution = Arc::clone(&service);
     let account_probe: Arc<dyn AccountProbe> = service;
     let snapshot_control: Arc<dyn SnapshotControl> = publisher;
     let health_probes: Vec<Arc<dyn HealthProbe>> = vec![Arc::new(snapshots.clone())];

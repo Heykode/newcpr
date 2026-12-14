@@ -11,7 +11,7 @@ async function main() {
   const port = '5196'
   const base = `http://127.0.0.1:${port}`
   const server = spawn(process.execPath, ['tests/relogin-count-preview.mjs'], {
-    env: { ...process.env, QA_PORT: port },
+    env: { ...process.env, QA_PORT: port, QA_DISABLE_HMR: '1' },
     stdio: 'ignore',
   })
   let browser
@@ -59,10 +59,11 @@ async function main() {
         return route.continue()
       })
       for (const [path, endpoint, key] of [
-        ['accounts', 'accounts', 'email'],
+        ['accounts', 'accounts', 'name'],
         ['api-keys', 'client-keys', 'name'],
       ]) {
-        await page.goto(`${base}/${path}`)
+        const isListRequest = request => new URL(request.url()).pathname === `/dev/api/admin/${endpoint}`
+        await Promise.all([page.waitForRequest(isListRequest), page.goto(`${base}/${path}`)])
         const storageKey = `codex-proxy:table-sort:${path}`
         if (width === 1440) {
           const query = page.waitForRequest((request) => {
@@ -75,9 +76,8 @@ async function main() {
         else {
           await page.evaluate(({ storageKey, key }) => localStorage.setItem(storageKey, JSON.stringify({ key, direction: 'asc' })), { storageKey, key })
         }
-        const query = page.waitForRequest(request => new URL(request.url()).pathname === `/dev/api/admin/${endpoint}`)
-        await page.reload()
-        const params = new URL((await query).url()).searchParams
+        const [query] = await Promise.all([page.waitForRequest(isListRequest), page.reload()])
+        const params = new URL(query.url()).searchParams
         assert.equal(params.get('sortBy'), key)
         assert.equal(params.get('sortDirection'), 'asc')
         if (width === 1440)
@@ -85,9 +85,11 @@ async function main() {
         await page.screenshot({ path: `${output}/${path}-sort-${width}.png`, fullPage: true })
       }
       await page.evaluate(() => localStorage.setItem('codex-proxy:table-sort:accounts', '{broken'))
-      const fallback = page.waitForRequest(request => new URL(request.url()).pathname === '/dev/api/admin/accounts')
-      await page.goto(`${base}/accounts`)
-      const params = new URL((await fallback).url()).searchParams
+      const [fallback] = await Promise.all([
+        page.waitForRequest(request => new URL(request.url()).pathname === '/dev/api/admin/accounts'),
+        page.goto(`${base}/accounts`),
+      ])
+      const params = new URL(fallback.url()).searchParams
       assert.equal(params.get('sortBy'), 'addedAt')
       assert.equal(params.get('sortDirection'), 'desc')
       assert.deepEqual(errors, [])

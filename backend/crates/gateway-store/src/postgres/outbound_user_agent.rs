@@ -54,7 +54,7 @@ impl PgControlPlaneRepository {
         &self,
         provider_kind: &ProviderKind,
         selection: ProviderUserAgentOverride,
-        audit: AdminAuditEvent,
+        mut audit: AdminAuditEvent,
     ) -> StoreResult<Revision> {
         let (mode, custom) = match &selection {
             ProviderUserAgentOverride::Configuration { .. } => ("configuration", None),
@@ -77,6 +77,36 @@ impl PgControlPlaneRepository {
             postgres_unavailable("begin outbound user-agent update").with_source(error)
         })?;
         let revision = bump_config_revision_in_transaction(&mut transaction).await?;
+        if let ProviderUserAgentOverride::Configuration { document } = &selection {
+            gateway_admin::model::settings::validate_request_profiles(std::iter::once(Some(
+                document,
+            )))
+            .map_err(super::runtime_settings::invalid_profile)?;
+            super::runtime_settings::check_profile_capacity(
+                &mut transaction,
+                &[provider_kind.as_str()],
+                1,
+            )
+            .await?;
+        }
+        // An absent selection reads as default. Compare inside PostgreSQL so
+        // neither the user agent nor the profile becomes audit data.
+        audit.changed_fields = sqlx::query_scalar(
+            "select array_remove(array[
+                case when coalesce(u.mode, 'default') <> $2 then 'mode' end,
+                case when u.custom_user_agent is distinct from $3 then 'custom_user_agent' end,
+                case when u.configuration_json is distinct from $4 then 'configuration_json' end
+             ], null)
+             from (values ($1::text)) as requested(kind)
+             left join provider_outbound_user_agents u on u.provider_kind = requested.kind",
+        )
+        .bind(provider_kind.as_str())
+        .bind(mode)
+        .bind(custom)
+        .bind(&configuration)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|error| postgres_unavailable("compare outbound user-agent").with_source(error))?;
         sqlx::query("update runtime_settings set settings_revision = config_revision where id = 1")
             .execute(&mut *transaction)
             .await

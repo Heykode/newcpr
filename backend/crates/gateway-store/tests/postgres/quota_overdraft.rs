@@ -13,10 +13,7 @@ use gateway_store::postgres::PgProviderAccountRepository;
 use super::{TestDatabase, admin_account_store};
 
 async fn assert_account_list_readable(store: &impl AccountStore) {
-    use gateway_admin::model::{
-        PageSize,
-        accounts::{AccountListQuery, AccountRuntimeSnapshot},
-    };
+    use gateway_admin::model::{PageSize, accounts::AccountListQuery};
     let page = store
         .list_accounts(
             AccountListQuery {
@@ -29,7 +26,7 @@ async fn assert_account_list_readable(store: &impl AccountStore) {
                 plan_type: None,
                 sort: None,
             },
-            AccountRuntimeSnapshot::default(),
+            Default::default(),
         )
         .await
         .expect("overdraft projection must preserve admin list queries");

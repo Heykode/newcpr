@@ -33,9 +33,9 @@ defineSlots<{
 
 const variantClasses: Record<IconButtonVariant, string> = {
   primary:
-    'bg-(--cp-button-primary-bg) text-(--cp-button-primary-color) shadow-cp-tertiary hover:bg-(--cp-button-primary-hover-bg) active:bg-(--cp-button-primary-active-bg)',
+    'bg-(--cp-button-primary-bg) text-(--cp-button-primary-color) shadow-cp-button hover:bg-(--cp-button-primary-hover-bg) active:bg-(--cp-button-primary-active-bg) active:shadow-cp-button-active',
   secondary:
-    'bg-(--cp-icon-button-secondary-bg) text-cp-text-secondary shadow-cp-tertiary hover:bg-(--cp-icon-button-secondary-hover-bg) hover:text-cp-text active:bg-(--cp-icon-button-secondary-active-bg)',
+    'bg-(--cp-icon-button-secondary-bg) text-cp-text-secondary shadow-cp-button hover:bg-(--cp-icon-button-secondary-hover-bg) hover:text-cp-text active:bg-(--cp-icon-button-secondary-active-bg) active:shadow-cp-button-active',
   success:
     'bg-cp-success-container text-cp-success-on-container shadow-none hover:bg-cp-success-container-hover active:bg-cp-success-container-active',
   ghost:

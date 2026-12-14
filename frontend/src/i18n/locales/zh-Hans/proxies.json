@@ -83,6 +83,7 @@
       "requestFailed": "请求失败",
       "configurationConflict": "配置冲突",
       "testingIsBusy": "测试繁忙",
+      "probesPaused": "批量测试进行中，结束后可测试连接和解析出口地区。",
       "resultToBeConfirmed": "结果待确认",
       "notExecuted": "未执行",
       "invalidProxyFormat": "代理格式不正确",

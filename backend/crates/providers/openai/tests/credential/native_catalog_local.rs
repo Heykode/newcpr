@@ -160,7 +160,10 @@ async fn retired_excel_configuration_does_not_restrict_native_catalog_capabiliti
         let service = &service;
         async move {
             let models = service.client_model_catalog(scope).await.unwrap();
-            serde_json::from_slice::<Value>(models[0].payload.body()).unwrap()
+            serde_json::from_slice::<Value>(
+                models[0].content.native().expect("native model").body(),
+            )
+            .unwrap()
         }
     };
     assert_eq!(read(&native_scope).await, original);
@@ -226,7 +229,8 @@ async fn retired_excel_catalog_switch_preserves_other_native_models() {
     service.refresh_account_catalog(account.id()).await.unwrap();
     let models = service.client_model_catalog(&scope).await.unwrap();
     assert_eq!(models.len(), 1);
-    let descriptor: Value = serde_json::from_slice(models[0].payload.body()).unwrap();
+    let descriptor: Value =
+        serde_json::from_slice(models[0].content.native().expect("native model").body()).unwrap();
     assert_eq!(descriptor, retained);
     store.set_responses_upstream(account.id().as_str(), ResponsesUpstream::Codex);
     service.refresh_account_catalog(account.id()).await.unwrap();
@@ -239,7 +243,8 @@ async fn retired_excel_catalog_switch_preserves_other_native_models() {
         .await
         .unwrap();
     assert_eq!(models.len(), 2);
-    let descriptor: Value = serde_json::from_slice(models[0].payload.body()).unwrap();
+    let descriptor: Value =
+        serde_json::from_slice(models[0].content.native().expect("native model").body()).unwrap();
     assert_eq!(descriptor, fixture["models"][0]);
     assert_eq!(
         store.account(account.id().as_str()).unwrap().revision(),

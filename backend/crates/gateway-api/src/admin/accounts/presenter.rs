@@ -60,6 +60,7 @@ pub(super) fn account_models_data(
             .map(|model| {
                 let id = model.id.to_string();
                 AccountModelView {
+                    daybreak: model.daybreak,
                     label: id.clone(),
                     id,
                 }
@@ -79,6 +80,8 @@ pub(super) fn account_view(
     timezone: DeploymentTimeZone,
 ) -> AccountView {
     let AccountDirectoryItem {
+        connection,
+        daybreak,
         schedule_duty,
         model_cooldowns,
         platform_icon,
@@ -115,8 +118,10 @@ pub(super) fn account_view(
     quota.model_rate_limits = model_cooldowns
         .into_iter()
         .map(|cooldown| {
-            let until: DateTime<Utc> = cooldown.until().into();
+            let probe = cooldown.quota_probe();
+            let until: DateTime<Utc> = probe.map_or(cooldown.until(), |probe| probe.at).into();
             AccountModelRateLimitView {
+                recovery_probe_required: probe.is_some(),
                 model: cooldown.scope().value().to_owned(),
                 until: timezone.local(until).to_rfc3339(),
                 until_display: timezone
@@ -127,6 +132,8 @@ pub(super) fn account_view(
         })
         .collect();
     AccountView {
+        connection,
+        daybreak,
         schedule_duty,
         platform_icon,
         capabilities: AccountCapabilitiesView::for_account(capabilities, &account),
@@ -287,6 +294,7 @@ fn quota_forecast_view(
 ) -> AccountQuotaForecastView {
     AccountQuotaForecastView {
         period: match forecast.period {
+            AccountUsagePeriod::General => "general",
             AccountUsagePeriod::Daily => "daily",
             AccountUsagePeriod::RecentWeek => "recent_week",
             AccountUsagePeriod::Weekly => "weekly",
@@ -553,6 +561,7 @@ fn account_usage_view_with_period(
     timezone: DeploymentTimeZone,
 ) -> AccountUsageView {
     let (window_kind, label) = match period {
+        Some(AccountUsagePeriod::General) => ("general", "累计用量"),
         Some(AccountUsagePeriod::Daily) => ("daily", "滚动日用量"),
         Some(AccountUsagePeriod::RecentWeek) => ("recent_week", "近七日用量"),
         Some(AccountUsagePeriod::Weekly) => ("weekly", "周额度窗口"),
@@ -583,6 +592,7 @@ fn account_usage_view_with_period(
         quota_window: source.map(|(window, period)| AccountUsageQuotaWindowView {
             key: window.key.clone(),
             period: match period {
+                AccountUsagePeriod::General => "general",
                 AccountUsagePeriod::Daily => "daily",
                 AccountUsagePeriod::RecentWeek => "recent_week",
                 AccountUsagePeriod::Weekly => "weekly",

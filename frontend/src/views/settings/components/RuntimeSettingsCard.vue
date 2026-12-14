@@ -72,9 +72,14 @@ type NumericTuningKey = {
   [Key in keyof RequestTuning]: RequestTuning[Key] extends number ? Key : never
 }[keyof RequestTuning]
 function tuningNumber(key: NumericTuningKey, scale = 1) {
+  const retryLimit = key === 'maxSameAccountRetries' || key === 'maxAccountSwitches' || key === 'maxRequestAttempts' || key === 'maxRetryAfterSeconds'
   return computed({
-    get: () => String(requestTuning.value[key] / scale),
+    get: () => Number.isNaN(requestTuning.value[key]) ? '' : String(requestTuning.value[key] / scale),
     set: (value: string) => {
+      if (retryLimit && value.trim() === '') {
+        requestTuning.value[key] = Number.NaN
+        return
+      }
       const parsed = Number(value) * scale
       if (Number.isFinite(parsed))
         requestTuning.value[key] = parsed
@@ -85,6 +90,7 @@ const tuningValues = {
   maxWaitingPerKey: tuningNumber('maxWaitingPerKey'),
   keyQueueTimeoutSeconds: tuningNumber('keyQueueTimeoutSeconds'),
   maxAccountSwitches: tuningNumber('maxAccountSwitches'),
+  maxSameAccountRetries: tuningNumber('maxSameAccountRetries'),
   maxRequestAttempts: tuningNumber('maxRequestAttempts'),
   websocketMaxRetries: tuningNumber('websocketMaxRetries'),
   websocketFailureThreshold: tuningNumber('websocketFailureThreshold'),
@@ -305,35 +311,44 @@ const tuningValues = {
     <div class="mt-5 border-t border-(--cp-border-color) pt-4">
       <button
         type="button"
-        class="flex w-full items-center justify-between gap-3 text-left text-sm font-medium text-cp-text-secondary"
+        class="flex w-full items-center justify-between gap-3 pr-1 text-left text-sm font-medium text-cp-text-secondary"
         :aria-expanded="advancedOpen"
         @click="advancedOpen = !advancedOpen"
       >
-        <span>共享重试与原生连接高级参数</span>
-        <ChevronDown class="size-4 transition-transform" :class="{ 'rotate-180': advancedOpen }" />
+        <span>{{ t('settings.concurrency.advancedRetry') }}</span>
+        <ChevronDown class="size-4 shrink-0 motion-safe:transition-transform" :class="{ 'rotate-180': advancedOpen }" />
       </button>
 
       <BaseForm v-if="advancedOpen" class="mt-4 max-w-6xl sm:grid-cols-2">
         <h3 class="m-0 text-sm font-medium text-cp-text-secondary sm:col-span-2">
-          重试与限流
+          {{ t('settings.concurrency.retryGroup') }}
         </h3>
-        <BaseFormItem prop="requestTuning.websocketMaxRetries" label="同账号传输失败重试次数" description="用于同账号 WS 传输恢复，范围 0–100；仍受总路由尝试次数限制">
-          <BaseInput v-model="tuningValues.websocketMaxRetries.value" aria-label="同账号传输失败重试次数" type="number" v-bind="settingsLimits.websocketMaxRetries" />
+        <BaseFormItem prop="requestTuning.websocketMaxRetries" :label="t('settings.concurrency.wsRetries')" :description="t('settings.concurrency.wsRetriesHelp')">
+          <BaseInput v-model="tuningValues.websocketMaxRetries.value" :aria-label="t('settings.concurrency.wsRetries')" type="number" v-bind="settingsLimits.websocketMaxRetries" />
         </BaseFormItem>
-        <BaseFormItem prop="requestTuning.maxAccountSwitches" label="单个请求最多切换账号次数" description="本次请求失败后最多切换到其他账号的次数，范围 0–31">
-          <BaseInput v-model="tuningValues.maxAccountSwitches.value" aria-label="单个请求最多切换账号次数" type="number" v-bind="settingsLimits.maxAccountSwitches" />
+        <BaseFormItem prop="requestTuning.maxSameAccountRetries" :label="t('settings.concurrency.sameAccountRetries.label')" :description="t('settings.concurrency.sameAccountRetries.help')">
+          <template #label-extra>
+            <HelpPopover :label="t('settings.concurrency.sameAccountRetries.helpTitle')" :content="[t('settings.concurrency.sameAccountRetries.scope'), t('settings.concurrency.sameAccountRetries.exhausted')].join('\n\n')" />
+          </template>
+          <BaseInput v-model="tuningValues.maxSameAccountRetries.value" :aria-label="t('settings.concurrency.sameAccountRetries.label')" type="number" v-bind="settingsLimits.maxSameAccountRetries" step="1" />
         </BaseFormItem>
-        <BaseFormItem prop="requestTuning.maxRequestAttempts" label="单个请求最多路由尝试次数" description="本次请求最多尝试的账号总次数，范围 1–32">
-          <BaseInput v-model="tuningValues.maxRequestAttempts.value" aria-label="单个请求最多路由尝试次数" type="number" v-bind="settingsLimits.maxRequestAttempts" />
+        <BaseFormItem prop="requestTuning.maxAccountSwitches" :label="t('settings.affinity.maxAccountSwitches')" :description="t('settings.affinity.switchLimitHelp')">
+          <template #label-extra>
+            <HelpPopover :label="t('settings.affinity.switchLimitTitle')" :content="t('settings.affinity.switchLimitExceptions')" />
+          </template>
+          <BaseInput v-model="tuningValues.maxAccountSwitches.value" :aria-label="t('settings.affinity.maxAccountSwitches')" type="number" v-bind="settingsLimits.maxAccountSwitches" />
+        </BaseFormItem>
+        <BaseFormItem prop="requestTuning.maxRequestAttempts" :label="t('settings.concurrency.routingAttempts')" :description="t('settings.concurrency.routingAttemptsHelp')">
+          <BaseInput v-model="tuningValues.maxRequestAttempts.value" :aria-label="t('settings.concurrency.routingAttempts')" type="number" v-bind="settingsLimits.maxRequestAttempts" />
         </BaseFormItem>
         <BaseFormItem label="真实限流冷却时间" description="收到真实限流后等待多久，单位：秒">
           <BaseInput v-model="tuningValues.rateLimitCooldownSeconds.value" aria-label="真实限流冷却时间" type="number" />
         </BaseFormItem>
-        <BaseFormItem prop="requestTuning.maxRetryAfterSeconds" label="上游建议等待上限（秒）">
+        <BaseFormItem prop="requestTuning.maxRetryAfterSeconds" :label="t('settings.concurrency.retryAfter.seconds')">
           <template #label-extra>
             <HelpPopover :label="t('settings.concurrency.retryAfter.label')" :content="[t('settings.concurrency.retryAfter.waitLimit'), t('settings.concurrency.retryAfter.zeroLimit'), t('settings.concurrency.retryAfter.switchConditions')].join('\n\n')" />
           </template>
-          <BaseInput v-model="tuningValues.maxRetryAfterSeconds.value" aria-label="上游建议等待上限（秒）" type="number" v-bind="settingsLimits.maxRetryAfterSeconds" step="1" />
+          <BaseInput v-model="tuningValues.maxRetryAfterSeconds.value" :aria-label="t('settings.concurrency.retryAfter.seconds')" type="number" v-bind="settingsLimits.maxRetryAfterSeconds" step="1" />
         </BaseFormItem>
         <h3 class="mb-0 mt-3 text-sm font-medium text-cp-text-secondary sm:col-span-2">
           原生 Codex 上游连接

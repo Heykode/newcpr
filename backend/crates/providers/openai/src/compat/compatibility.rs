@@ -1,5 +1,6 @@
 //! Native Codex field and history compatibility.
 
+use crate::automatic_context::is_complete_git_snapshot;
 use crate::transport::protocol::responses::CodexResponsesRequest;
 
 use std::collections::BTreeMap;
@@ -108,6 +109,7 @@ pub(crate) fn normalize_custom_history_ids(body: &mut Map<String, Value>) {
         let (map, custom) = match kind {
             Some("function_call") => (&mut calls, false),
             Some("custom_tool_call") => (&mut calls, true),
+            Some("function_call_output") if is_complete_git_snapshot(item) => continue,
             Some("function_call_output") => (&mut outputs, false),
             Some("custom_tool_call_output") => (&mut outputs, true),
             None | Some("message" | "agent_message" | "reasoning" | "additional_tools") => continue,

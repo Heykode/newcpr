@@ -23,6 +23,7 @@ use gateway_core::provider_ports::{
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 use gateway_core::runtime::AccountConcurrencyHandle;
+use gateway_protocol::request::Daybreak;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 use url::Url;
@@ -113,9 +114,23 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
     pub requires_oauth: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResponsesEligibility {
+    FullInput,
+    CodexOnly,
+    Stateful,
+    StatefulWebSocket,
+    WithoutStorage,
+    WebSocket,
+}
+
 struct CredentialSelectionInput<'a> {
+    daybreak: Option<Daybreak>,
     upstream_model: Option<&'a str>,
     responses_model: bool,
+    eligibility: ResponsesEligibility,
+    transport_by_revision:
+        Mutex<HashMap<ProviderAccountId, (CredentialRevision, super::ResponsesTransport)>>,
     image_request: bool,
     search_request: bool,
     requires_oauth: bool,
@@ -433,14 +448,11 @@ impl CodexCredentialSelector {
         let upstream = Self::request_upstream(account, request);
         account.provider() == &self.provider_kind
             && upstream == gateway_core::account::ResponsesUpstream::Codex
-            && !(account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                && request.upstream_model.is_some_and(|model| {
-                    let model = model.rsplit('/').next().unwrap_or(model);
-                    model.eq_ignore_ascii_case("grok")
-                        || model
-                            .get(..5)
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
-                }))
+            && (account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                || (account.authentication_kind() == super::SIWC
+                    && !request.guardian
+                    && request.eligibility != ResponsesEligibility::CodexOnly))
+            && !request.upstream_model.is_some_and(super::requires_api_key)
             && (!request.image_request
                 || account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH
                 || !account
@@ -487,21 +499,8 @@ impl CodexCredentialSelector {
         &self,
         request: &SelectCodexCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
-        let input = CredentialSelectionInput {
-            cache_preference_disabled: std::sync::atomic::AtomicBool::new(false),
-            image_borrowing: std::sync::atomic::AtomicBool::new(false),
-            upstream_model: Some(request.upstream_model),
-            responses_model: true,
-            image_request: false,
-            search_request: false,
-            requires_oauth: false,
-            request_url: request.request_url,
-            attempt: request.attempt,
-            session_affinity_key: request.session_affinity_key,
-            session_affinity_observation: None,
-            guardian: request.guardian,
-        };
-        self.select_inner(&input, None).await
+        self.select_with_cyber_policy(request, None, None, ResponsesEligibility::FullInput, None)
+            .await
     }
 
     pub(crate) async fn select_with_cyber_policy(
@@ -509,12 +508,17 @@ impl CodexCredentialSelector {
         request: &SelectCodexCredential<'_>,
         cyber_policy_session_key: Option<&ProviderSessionAffinityKey>,
         session_affinity_observation: Option<&CodexSessionAffinity>,
+        eligibility: ResponsesEligibility,
+        daybreak: Option<Daybreak>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak,
             cache_preference_disabled: std::sync::atomic::AtomicBool::new(false),
             image_borrowing: std::sync::atomic::AtomicBool::new(false),
             upstream_model: Some(request.upstream_model),
             responses_model: true,
+            eligibility,
+            transport_by_revision: Mutex::default(),
             image_request: false,
             search_request: false,
             requires_oauth: false,
@@ -536,10 +540,13 @@ impl CodexCredentialSelector {
         request: &SelectCodexProviderEndpointCredential<'_>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let input = CredentialSelectionInput {
+            daybreak: None,
             cache_preference_disabled: std::sync::atomic::AtomicBool::new(false),
             image_borrowing: std::sync::atomic::AtomicBool::new(false),
             upstream_model: request.upstream_model,
             responses_model: false,
+            eligibility: ResponsesEligibility::CodexOnly,
+            transport_by_revision: Mutex::default(),
             image_request: request.image_request,
             search_request: request.search_request,
             requires_oauth: request.requires_oauth,
@@ -608,6 +615,7 @@ impl CodexCredentialSelector {
                                     error,
                                     CredentialSelectionError::CapacityUnavailable { .. }
                                         | CredentialSelectionError::NoEligibleCredential
+                                        | CredentialSelectionError::WebSocketUnavailable { .. }
                                         | CredentialSelectionError::QuotaExhausted
                                 )
                             },
@@ -681,6 +689,7 @@ impl CodexCredentialSelector {
                 && matches!(
                     result,
                     Err(CredentialSelectionError::NoEligibleCredential
+                        | CredentialSelectionError::WebSocketUnavailable { .. }
                         | CredentialSelectionError::QuotaExhausted
                         | CredentialSelectionError::SessionPolicyRestricted
                         | CredentialSelectionError::QuotaPolicyFiltered
@@ -780,6 +789,9 @@ impl CodexCredentialSelector {
             .filter(|account| self.account_in_scope(account, request))
             .collect::<Vec<_>>();
         let catalog_snapshot = self.retain_model_eligible(&mut accounts, request).await;
+        let websocket_rejected = self
+            .retain_transport_eligible(&mut accounts, request, None)
+            .await?;
         for account in &mut accounts {
             let eligible_route = request.attempt.codex_quota_overdraft_eligible()
                 && Self::request_upstream(account, request)
@@ -812,7 +824,7 @@ impl CodexCredentialSelector {
         if !diagnostic {
             self.quota.prepare_scheduling(&accounts).await;
         }
-        let (rate_limits, model_rate_limited_accounts) = if diagnostic {
+        let cooldowns = if diagnostic {
             Default::default()
         } else {
             self.scheduling_cooldowns(&accounts, request).await
@@ -843,7 +855,7 @@ impl CodexCredentialSelector {
                     .get(account.id())
                     .cloned()
                     .unwrap_or(AccountRuntimeSignals {
-                        daily_used_percent: None,
+                        shift_usage: None,
                         in_flight: 0,
                         recent_requests: 0,
                         last_started_at: None,
@@ -855,7 +867,7 @@ impl CodexCredentialSelector {
                         first_output_latency_ms: None,
                     })
                     .with_provider_quota(self.quota.scheduling_signals(&account))
-                    .with_rate_limit(rate_limits.get(account.id()).copied())
+                    .with_rate_limit(cooldowns.limits.get(account.id()).copied())
                     .with_runtime_health(health.0, health.1);
                 signals.recent_requests = self.account_feedback.recent_requests(
                     &self.provider_kind,
@@ -1113,9 +1125,7 @@ impl CodexCredentialSelector {
             let Some(selection) = selection else {
                 let cooldown_retry = candidates
                     .iter()
-                    .filter(|candidate| {
-                        model_rate_limited_accounts.contains(candidate.account.id())
-                    })
+                    .filter(|candidate| cooldowns.rate_limited.contains(candidate.account.id()))
                     .filter(|candidate| !context.excluded_accounts.contains(candidate.account.id()))
                     .filter(|candidate| {
                         context
@@ -1136,38 +1146,12 @@ impl CodexCredentialSelector {
                 shortest_retry = minimum_duration(shortest_retry, cooldown_retry);
                 let quota_exhausted = !diagnostic
                     && !quality
-                    && candidates
-                        .iter()
-                        .filter(|candidate| !base_excluded.contains(candidate.account.id()))
-                        .map(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(
-                                    context.now,
-                                    candidate.signals.rate_limited_until,
-                                )
-                                .status
-                        })
-                        .next()
-                        == Some(AccountStatus::QuotaExhausted)
-                    && candidates
-                        .iter()
-                        .filter(|candidate| !base_excluded.contains(candidate.account.id()))
-                        .all(|candidate| {
-                            candidate
-                                .account
-                                .status_projection(
-                                    context.now,
-                                    candidate.signals.rate_limited_until,
-                                )
-                                .status
-                                == AccountStatus::QuotaExhausted
-                        });
+                    && cooldowns.pool_exhausted(&candidates, &base_excluded, context.now);
                 return if capacity_unavailable || shortest_retry.is_some() {
                     Err(CredentialSelectionError::CapacityUnavailable {
                         retry_after: shortest_retry,
                     })
-                } else if quota_exhausted {
+                } else if quota_exhausted && !websocket_rejected {
                     Err(CredentialSelectionError::QuotaExhausted)
                 } else if session_policy_excludes_all(
                     cyber_policy_scope.as_ref(),
@@ -1175,6 +1159,8 @@ impl CodexCredentialSelector {
                     pinned_account.as_ref(),
                 ) {
                     Err(CredentialSelectionError::SessionPolicyRestricted)
+                } else if websocket_rejected {
+                    Err(CredentialSelectionError::WebSocketUnavailable { quota_exhausted })
                 } else {
                     Err(CredentialSelectionError::NoEligibleCredential)
                 };
@@ -1202,6 +1188,21 @@ impl CodexCredentialSelector {
             if !diagnostic && account.quota_paused() {
                 self.invalidate_projection(&projection);
                 return Err(CredentialSelectionError::AccountSnapshotChanged);
+            }
+            // 凭据 revision 不变也可能在异步读取期间跨过到期时间或班次边界。
+            context.now = SystemTime::now();
+            let mut current = selection.candidate().clone();
+            current.account = account.clone();
+            if AccountSelector
+                .select(std::slice::from_ref(&current), &context)
+                .is_none()
+            {
+                if projection.candidates.is_some() {
+                    self.invalidate_projection(&projection);
+                    return Err(CredentialSelectionError::AccountSnapshotChanged);
+                }
+                excluded.insert(account.id().clone());
+                continue;
             }
             match self
                 .leases
@@ -1242,7 +1243,7 @@ impl CodexCredentialSelector {
                         .as_ref()
                         .is_none_or(|current| !only_quota_observation_advanced(&account, current))
                     {
-                        drop(guard);
+                        guard.release().await?;
                         self.invalidate_projection(&projection);
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
@@ -1335,7 +1336,7 @@ impl CodexCredentialSelector {
                             .remember_turn_alias(observation, policy.session_affinity_ttl())
                             .await?
                     {
-                        drop(guard);
+                        guard.release().await?;
                         return Err(binding_unavailable());
                     }
                     if quality_recovery
@@ -1348,7 +1349,7 @@ impl CodexCredentialSelector {
                                 CredentialSelectionError::Store(Some(source.into()))
                             })?
                     {
-                        drop(guard);
+                        guard.release().await?;
                         self.invalidate_projection(&projection);
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
@@ -1359,6 +1360,7 @@ impl CodexCredentialSelector {
                         session_binding_ttl: policy.session_affinity_ttl(),
                         installation_id: runtime.installation_id,
                         account,
+                        transport: runtime.transport,
                         authentication: runtime.authentication,
                         cookies,
                         cyber_policy_scope,
@@ -1588,7 +1590,13 @@ impl CodexCredentialSelector {
         scope: &gateway_core::routing::FrozenAccountScope,
     ) -> Result<bool, CredentialSelectionError> {
         match self.lookup_session_affinity(key).await {
-            SessionAffinityLookup::Bound(binding) => Ok(scope.allows(binding.account_id())),
+            SessionAffinityLookup::Bound(binding) => Ok(scope.allows(binding.account_id())
+                && scope
+                    .directory()
+                    .account(binding.account_id())
+                    .is_some_and(|account| {
+                        account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                    })),
             SessionAffinityLookup::Missing => Ok(true),
             SessionAffinityLookup::Unavailable => Err(binding_unavailable()),
         }
@@ -1874,7 +1882,7 @@ impl CodexCredentialSelector {
         diagnostic: bool,
     ) -> Result<(), CredentialSelectionError> {
         // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
-        let _guard = if sent.has_refresh_token() && authentication.oauth().is_some() {
+        let _guard = if sent.has_refresh_token() {
             self.credential_mutation_guard(sent).await?
         } else {
             None
@@ -1912,8 +1920,10 @@ impl CodexCredentialSelector {
         diagnostic: bool,
     ) -> Result<bool, CredentialSelectionError> {
         let expires_at = account.access_token_expires_at().filter(|_| {
-            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                && account.has_refresh_token()
+            matches!(
+                account.authentication_kind(),
+                CODEX_AUTHENTICATION_KIND_OAUTH | super::SIWC
+            ) && account.has_refresh_token()
         });
         let pending_refresh =
             expires_at.and_then(|_| self.feedback().pending_refresh(account.id(), now));
@@ -2129,9 +2139,7 @@ impl CodexCredentialSelector {
         authentication: &CodexRuntimeAuthentication,
         allow_disabled: bool,
     ) -> Result<Option<ProviderAccount>, CredentialSelectionError> {
-        let Some(sent) = authentication.oauth() else {
-            return Ok(None);
-        };
+        let sent = authentication.access_token();
         let loaded = self
             .repository
             .store()
@@ -2140,9 +2148,9 @@ impl CodexCredentialSelector {
             .map_err(|error| CredentialSelectionError::Store(Some(error.into())))?;
         let runtime = self.repository.decode_runtime_credential(&loaded)?;
         Ok(((allow_disabled || loaded.account.enabled())
-            && runtime.authentication.oauth().is_some_and(|oauth| {
-                oauth.access_token.expose_secret() == sent.access_token.expose_secret()
-            }))
+            && std::mem::discriminant(&runtime.authentication)
+                == std::mem::discriminant(authentication)
+            && runtime.authentication.access_token().expose_secret() == sent.expose_secret())
         .then_some(loaded.account))
     }
 
@@ -2218,6 +2226,12 @@ impl CodexCredentialSelector {
         response_origin: &Url,
         headers: &[String],
     ) -> Result<CodexCookieCaptureOutcome, CredentialSelectionError> {
+        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
+            return Ok(CodexCookieCaptureOutcome {
+                credential_revision: None,
+                rejected: headers.len(),
+            });
+        }
         let parsed = self.cookie_policy.parse_response_headers(
             account.id().as_str(),
             account.revision().get(),
@@ -2325,6 +2339,9 @@ impl CodexCredentialSelector {
         account: &ProviderAccount,
         recovery: CookieRecovery,
     ) -> Result<(), CredentialSelectionError> {
+        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
+            return Ok(());
+        }
         let Some(_guard) = self.credential_mutation_guard(account).await? else {
             return Ok(());
         };
@@ -2420,6 +2437,7 @@ impl fmt::Debug for CodexCredentialSelector {
 }
 
 pub struct CodexCredentialLease {
+    pub(crate) transport: crate::credential::ResponsesTransport,
     catalog: Option<Arc<CatalogContent>>,
     session_binding_ttl: Duration,
     account: ProviderAccount,
@@ -2454,6 +2472,35 @@ impl CodexCredentialLease {
                     .iter()
                     .any(|item| item.id() == tier)
             })
+    }
+
+    pub(crate) fn lowest_reasoning_effort(&self, model: &UpstreamModelId) -> Option<&'static str> {
+        let entry = self
+            .catalog
+            .as_ref()
+            .and_then(|catalog| catalog.model(model));
+        // SIWC 的标准模型列表可能只有 ID。主动探测显式请求关闭推理，不能依赖模型默认档
+        let Some(entry) = entry.filter(|entry| {
+            entry.capabilities().reasoning()
+                != crate::transport::CodexCatalogCapabilityEvidence::Unknown
+        }) else {
+            return Some("none");
+        };
+        // 目录顺序不代表推理成本，明确不支持推理的模型不发送该参数
+        let levels = entry.capabilities().reasoning_efforts();
+        [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent",
+        ]
+        .into_iter()
+        .find(|effort| levels.iter().any(|level| level == effort))
     }
 
     pub(crate) fn should_replace_none_with_low(&self, model: &UpstreamModelId) -> bool {
@@ -2588,6 +2635,12 @@ pub enum CredentialSelectionError {
     },
     #[error("no eligible Codex account")]
     NoEligibleCredential,
+    #[error(
+        "no available WebSocket account; compatible account quota exhausted: {quota_exhausted}"
+    )]
+    WebSocketUnavailable { quota_exhausted: bool },
+    #[error("Sign in with ChatGPT requires full input history over HTTP.")]
+    FullInputRequired,
     #[error("upstream safety policy temporarily excludes accounts for this session")]
     SessionPolicyRestricted,
     #[error("account quota policy prevents scheduling for this session")]
@@ -2711,7 +2764,7 @@ mod tests {
     fn quality_selection_bypasses_only_business_concurrency() {
         let last_started_at = SystemTime::now();
         let ordinary = AccountRuntimeSignals {
-            daily_used_percent: None,
+            shift_usage: None,
             in_flight: 7,
             recent_requests: 0,
             last_started_at: Some(last_started_at),

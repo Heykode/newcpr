@@ -38,8 +38,6 @@ async fn response_json(response: axum::response::Response) -> Value {
 fn update_body() -> Value {
     let mut body = json!({
         "configRevision": 7,
-        "openaiRequestSettings": gateway_core::settings::OpenAiRequestSettings::default(),
-        "openaiWebsocketPool": gateway_core::settings::OpenAiWebSocketPoolSettings::default(),
         "turnStateInjectionEnabled": false,
         "turnStateModels": ["gpt-6-astra", "gpt-5.6-sol", "gpt-5.6-terra"],
         "turnStateProbeProxyId": null,
@@ -55,7 +53,7 @@ fn update_body() -> Value {
         "maxConcurrentPerAccount": 5,
         "requestIntervalMs": 25,
         "rotationStrategy": "round_robin",
-        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0},
+        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0},
         "minCodexDesktopVersion": "26.825.6671",
         "minCodexCliVersion": "0.40.0",
         "usageRetentionDays": 32,
@@ -63,6 +61,7 @@ fn update_body() -> Value {
         "auditRetentionDays": 91,
         "requestTuning": {
             "maxAccountSwitches": 7,
+            "maxSameAccountRetries": 3,
             "maxRequestAttempts": 8,
             "websocketMaxRetries": 9,
             "streamPrefetchBytes": 262144,
@@ -83,6 +82,9 @@ fn update_body() -> Value {
             "accountQueueTimeoutSeconds": 120,
         }
     });
+    body["openaiRequestSettings"] = json!(gateway_core::settings::OpenAiRequestSettings::default());
+    body["openaiWebsocketPool"] =
+        json!(gateway_core::settings::OpenAiWebSocketPoolSettings::default());
     body["promptRewriteRules"] = json!([]);
     body["providerRequestProfiles"] = json!({});
     body["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
@@ -486,6 +488,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
             smart_scheduling: None,
             openai_request_location: None,
             max_account_switches: Some(7),
+            max_same_account_retries: Some(3),
             max_request_attempts: Some(8),
             websocket_max_retries: Some(9),
             stream_prefetch_bytes: Some(256 * 1024),
@@ -526,7 +529,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
         "maxConcurrentPerAccount": 5,
         "requestIntervalMs": 25,
         "rotationStrategy": "round_robin",
-        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0},
+        "quotaResetWindowWeights": {"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0},
         "minCodexDesktopVersion": "26.825.6671",
         "minCodexCliVersion": "0.40.0",
         "usageRetentionDays": 32,
@@ -534,6 +537,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
         "auditRetentionDays": 91,
         "requestTuning": {
             "maxAccountSwitches": 7,
+            "maxSameAccountRetries": 3,
             "maxRequestAttempts": 8,
             "websocketMaxRetries": 9,
             "streamPrefetchBytes": 262144,
@@ -573,7 +577,7 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     expected["codexQuotaOverdraftEnabled"] = json!(false);
     expected["codexQuotaOverdraftProbeModel"] = json!("gpt-6-astra");
     expected["quotaResetWindowWeightsDefaults"] =
-        json!({"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0});
+        json!({"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0});
     expected["requestTuning"]["smartScheduling"] = Value::Null;
     assert_eq!(value, expected);
 }
@@ -886,6 +890,69 @@ async fn retired_large_request_threshold_does_not_reappear_in_runtime_settings()
 }
 
 #[tokio::test]
+async fn same_account_retries_round_trip_and_reject_invalid_updates_atomically() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let router = app(fixture.state());
+    let read = || async {
+        let response = router
+            .clone()
+            .oneshot(request(Method::GET, "/api/admin/settings", None))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        response_json(response).await["data"].clone()
+    };
+    assert_eq!(read().await["requestTuning"]["maxSameAccountRetries"], 3);
+    for value in [0, 2, 31] {
+        let mut body = with_current_revision(&fixture, update_body()).await;
+        body["requestTuning"]["maxSameAccountRetries"] = json!(value);
+        let response = router
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response_json(response).await["data"]["requestTuning"]["maxSameAccountRetries"],
+            value
+        );
+        let saved = read().await;
+        assert_eq!(saved["requestTuning"]["maxSameAccountRetries"], value);
+        assert_eq!(saved["requestTuning"]["maxAccountSwitches"], 7);
+        assert_eq!(saved["requestTuning"]["websocketMaxRetries"], 9);
+    }
+    let before = read().await;
+    for (invalid, expected) in [
+        (json!(32), StatusCode::BAD_REQUEST),
+        (json!(-1), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!(1.5), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!("3"), StatusCode::UNPROCESSABLE_ENTITY),
+        (json!(false), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let mut body = with_current_revision(&fixture, update_body()).await;
+        body["requestTuning"]["maxSameAccountRetries"] = invalid;
+        let response = router
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/api/admin/settings/update",
+                Some(body),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        let after = read().await;
+        assert_eq!(after["configRevision"], before["configRevision"]);
+        assert_eq!(after["requestTuning"], before["requestTuning"]);
+    }
+}
+
+#[tokio::test]
 async fn smart_reset_windows_round_trip_and_reject_invalid_weights() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
@@ -906,9 +973,14 @@ async fn smart_reset_windows_round_trip_and_reject_invalid_weights() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    for field in ["fiveHour", "weekly", "monthly"] {
+    for (field, value) in [
+        ("fiveHour", json!(0.01)),
+        ("weekly", json!(0.01)),
+        ("monthly", json!(0.01)),
+        ("toleranceMinutes", json!(30)),
+    ] {
         let mut invalid = with_current_revision(&fixture, body.clone()).await;
-        invalid["requestTuning"]["smartScheduling"]["resetWindowWeights"][field] = json!(0.01);
+        invalid["requestTuning"]["smartScheduling"]["resetWindowWeights"][field] = value;
         let response = app(fixture.state())
             .oneshot(request(
                 Method::POST,
@@ -1023,7 +1095,9 @@ async fn account_busy_wait_settings_should_round_trip_enabled_disabled_and_inher
         let body = with_current_revision(&fixture, body).await;
         let decoded: UpdateRuntimeSettingsRequest =
             serde_json::from_value(body.clone()).expect("decode settings");
-        let expected = serde_json::to_value(decoded.request_tuning).expect("serialize overrides");
+        let mut expected =
+            serde_json::to_value(decoded.request_tuning).expect("serialize overrides");
+        expected["maxSameAccountRetries"] = json!(3);
         let response = app(fixture.state())
             .oneshot(request(
                 Method::POST,
@@ -1311,7 +1385,7 @@ async fn request_retention_round_trips_and_invalid_days_do_not_replace_it() {
 async fn quota_reset_weights_are_independent_complete_and_round_trip() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
-    let weights = json!({"fiveHour": 0.1, "weekly": 10.0, "monthly": 2.5});
+    let weights = json!({"fiveHour": 0.1, "weekly": 10.0, "monthly": 2.5, "toleranceMinutes": 30});
     let mut valid = with_current_revision(&fixture, update_body()).await;
     valid["quotaResetWindowWeights"] = weights.clone();
     let response = app(fixture.state())
@@ -1331,18 +1405,28 @@ async fn quota_reset_weights_are_independent_complete_and_round_trip() {
     assert_eq!(data["data"]["quotaResetWindowWeights"], weights);
     assert_eq!(
         data["data"]["quotaResetWindowWeightsDefaults"],
-        json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0})
+        json!({"fiveHour":0.0,"weekly":0.0,"monthly":0.0,"toleranceMinutes":0})
     );
     assert_eq!(data["data"]["requestTuning"], valid["requestTuning"]);
+    let invalid_minutes = [json!(-1), json!(1.5), json!(1441), Value::Null].map(|minutes| {
+        let mut invalid = weights.clone();
+        invalid["toleranceMinutes"] = minutes;
+        invalid
+    });
     for invalid in [
         Value::Null,
+        json!([0, 1, 0, 30]),
         json!({}),
-        json!({"fiveHour":1,"weekly":2}),
-        json!({"fiveHour":0,"weekly":0,"monthly":0,"extra":1}),
-        json!({"fiveHour":-0.1,"weekly":0,"monthly":0}),
-        json!({"fiveHour":10.1,"weekly":0,"monthly":0}),
-        json!({"fiveHour":0.01,"weekly":0,"monthly":0}),
-    ] {
+        json!({"fiveHour":0,"weekly":1,"monthly":0}),
+        json!({"fiveHour":1,"weekly":2,"toleranceMinutes":0}),
+        json!({"fiveHour":0,"weekly":0,"monthly":0,"extra":1,"toleranceMinutes":0}),
+        json!({"fiveHour":-0.1,"weekly":0,"monthly":0,"toleranceMinutes":0}),
+        json!({"fiveHour":10.1,"weekly":0,"monthly":0,"toleranceMinutes":0}),
+        json!({"fiveHour":0.01,"weekly":0,"monthly":0,"toleranceMinutes":0}),
+    ]
+    .into_iter()
+    .chain(invalid_minutes)
+    {
         let mut body = with_current_revision(&fixture, valid.clone()).await;
         body["quotaResetWindowWeights"] = invalid;
         let response = app(fixture.state())

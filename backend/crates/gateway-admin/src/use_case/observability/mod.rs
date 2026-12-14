@@ -193,7 +193,7 @@ impl DefaultObservabilityService {
             || {
                 observation
                     .provider_accounts
-                    .normal
+                    .available
                     .saturating_mul(max_concurrent_per_account)
             },
             |slots| {

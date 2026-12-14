@@ -23,11 +23,11 @@ import { storeToRefs } from 'pinia'
 import { computed, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
-import AppBrandMark from '@/components/AppBrandMark.vue'
 import AppLanguageMenu from '@/components/AppLanguageMenu.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseMotionIcon from '@/components/base/BaseMotionIcon.vue'
 import BaseSidebar from '@/components/base/BaseSidebar/Sidebar.vue'
+import FestivalBrand from '@/components/festival/FestivalBrand.vue'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { useAuthStore } from '@/stores/modules/auth'
 import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
@@ -140,7 +140,7 @@ const updateButtonLabel = computed(() => hasUpdate.value
         variant="brand"
         class="inline-flex size-8 items-center justify-center rounded-cp"
       >
-        <AppBrandMark class="block size-8 select-none" />
+        <FestivalBrand :festival="themeStore.activeFestival" class="size-8" />
       </BaseMotionIcon>
     </template>
     <template #brand>

@@ -1557,6 +1557,7 @@ async fn dashboard_account_metrics_with_cooldowns_should_only_reclassify_eligibl
 }
 
 struct StaticCooldowns {
+    models: Vec<ProviderScopedCooldown>,
     protections: BTreeMap<ProviderAccountId, gateway_core::provider_ports::AccountProtectionState>,
     cooldowns: BTreeMap<ProviderAccountId, ProviderCooldown>,
     reads: std::sync::atomic::AtomicUsize,
@@ -1567,6 +1568,7 @@ struct StaticCooldowns {
 impl StaticCooldowns {
     fn new(cooldowns: impl IntoIterator<Item = ProviderCooldown>) -> Self {
         Self {
+            models: Vec::new(),
             protections: BTreeMap::new(),
             reads: Default::default(),
             active: Default::default(),
@@ -1580,6 +1582,20 @@ impl StaticCooldowns {
 }
 
 impl ProviderCooldownPort for StaticCooldowns {
+    fn list_model_cooldowns<'a>(
+        &'a self,
+        id: &'a ProviderAccountId,
+    ) -> BoxFuture<'a, Result<Vec<ProviderScopedCooldown>, ProviderStoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .models
+                .iter()
+                .filter(|model| model.account_id() == id)
+                .cloned()
+                .collect())
+        })
+    }
+
     fn read_protection<'a>(
         &'a self,
         account: &'a ProviderAccountId,
@@ -1668,7 +1684,22 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
     sqlx::query("insert into provider_accounts (id, provider_kind, name, upstream_user_id, authentication_kind, provider_credentials_json, credential_revision, has_refresh_token, access_token_expires_at, enabled, credential_state, quota_access_state, quota_access_observed_at, credential_observed_at, created_at, updated_at)
         select 'acct_batch_' || n, 'openai', 'batch_' || n, 'user_' || n, 'oauth', '{}'::jsonb, 1, false, $1 + interval '1 day', true, 'ready', 'allowed', $1, $1, $1, $1 from generate_series(1, 257) n")
         .bind(now).execute(&database.pool).await.unwrap();
-    let cooldowns = Arc::new(StaticCooldowns::new([]));
+    let mut cooldowns = StaticCooldowns::new([]);
+    for (id, revision, minutes) in [(1, 1, 10), (2, 2, 10), (3, 1, -10)] {
+        let until = (now + TimeDelta::minutes(minutes)).into();
+        cooldowns.models.push(
+            ProviderScopedCooldown::new(
+                ProviderAccountId::new(format!("acct_batch_{id}")).unwrap(),
+                CredentialRevision::new(revision).unwrap(),
+                ProviderCooldownScope::upstream_model(
+                    gateway_core::routing::UpstreamModelId::new("model-a").unwrap(),
+                ),
+                until,
+            )
+            .with_rate_limited_until(Some(until)),
+        );
+    }
+    let cooldowns = Arc::new(cooldowns);
     drain_analytics(&database.pool).await;
     let store = PgAdminObservabilityStore::new(
         database.pool.clone(),
@@ -1683,7 +1714,9 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
         .dashboard_with_runtime_slots(range, now)
         .await
         .unwrap();
-    assert_eq!(observation.provider_accounts.normal, 257);
+    assert_eq!(observation.provider_accounts.normal, 256);
+    assert_eq!(observation.provider_accounts.rate_limited, 1);
+    assert_eq!(observation.provider_accounts.available, 257);
     assert_eq!(slots.unwrap().inherited_accounts, 257);
     assert_eq!(
         cooldowns.reads.load(SeqCst),
@@ -1691,6 +1724,23 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
         "capacity must not read all accounts again"
     );
     assert!((2..=128).contains(&cooldowns.peak.load(SeqCst)));
+    // 单个模型受限不扣整个账号的独立槽位；通用额度暂停仍然扣减。
+    for (paused, available, overridden) in [(false, 257, 3), (true, 256, 0)] {
+        sqlx::query("update provider_accounts set concurrency_limit=3, quota_paused=$1 where id='acct_batch_1'")
+            .bind(paused)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let (summary, slots) = store
+            .dashboard_with_runtime_slots(range, now)
+            .await
+            .unwrap();
+        let slots = slots.unwrap();
+        assert_eq!(summary.provider_accounts.rate_limited, 1);
+        assert_eq!(summary.provider_accounts.available, available);
+        assert_eq!(slots.inherited_accounts, 256);
+        assert_eq!(slots.overridden_slots, overridden);
+    }
     database.close().await;
 }
 

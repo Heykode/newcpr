@@ -3,7 +3,9 @@
 use super::*;
 use gateway_core::diagnostics::TraceContext;
 use gateway_core::error::ProxyConnectionHint;
-use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
+use gateway_core::provider_ports::{
+    ModelQuotaProbe, ProviderCooldownScope, ProviderScopedCooldown,
+};
 use gateway_protocol::http::preferred_response_request_id;
 
 /// OpenAI 失败对 Smart 账号分数的结构化 reason 闭集
@@ -45,6 +47,7 @@ pub fn openai_failure_affects_account_score(error: &ProviderError) -> bool {
 pub(super) enum ModelCooldown {
     Unsupported,
     RateLimited(std::time::SystemTime),
+    Quota(ModelQuotaProbe),
 }
 
 impl ModelCooldown {
@@ -59,6 +62,7 @@ impl ModelCooldown {
                 None,
             ),
             Self::RateLimited(until) => (*until, Some(*until)),
+            Self::Quota(_) => (std::time::SystemTime::UNIX_EPOCH, None),
         };
         ProviderScopedCooldown::new(
             account.id().clone(),
@@ -67,6 +71,10 @@ impl ModelCooldown {
             until,
         )
         .with_rate_limited_until(rate_limit)
+        .with_quota_probe(match self {
+            Self::Quota(probe) => Some(*probe),
+            _ => None,
+        })
     }
 }
 
@@ -656,25 +664,29 @@ pub(super) fn websocket_client_failure_policy(
 }
 
 fn transient_websocket_connect(error: &CodexWebSocketExchangeError) -> bool {
-    use std::io::ErrorKind;
     match error.classified() {
         CodexWebSocketExchangeError::ConnectTimeout { .. } => true,
         CodexWebSocketExchangeError::Connect {
             source: tungstenite::Error::Io(io),
             ..
-        } => matches!(
-            io.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::HostUnreachable
-                | ErrorKind::ConnectionReset
-                | ErrorKind::ConnectionAborted
-                | ErrorKind::BrokenPipe
-                | ErrorKind::UnexpectedEof
-                | ErrorKind::TimedOut
-        ),
+        } => transient_connect_io(io),
         _ => false,
     }
+}
+
+fn transient_connect_io(io: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    matches!(
+        io.kind(),
+        ErrorKind::ConnectionRefused
+            | ErrorKind::NetworkUnreachable
+            | ErrorKind::HostUnreachable
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::BrokenPipe
+            | ErrorKind::UnexpectedEof
+            | ErrorKind::TimedOut
+    )
 }
 
 pub(super) fn apply_websocket_recovery_policy(
@@ -686,13 +698,15 @@ pub(super) fn apply_websocket_recovery_policy(
         return;
     }
     // 明确账号拒绝走已有换号路径，容量拒绝走请求内退避；两者都不消耗 WS 传输预算。
-    if matches!(failure.model_cooldown, Some(ModelCooldown::Unsupported))
-        || (failure.error.replay_is_safe()
-            && (failure.account_failure.is_some()
-                || matches!(
-                    failure.error.pre_delivery_retry(),
-                    Some(gateway_core::error::PreDeliveryRetry::SameAccountTransientRetry { .. })
-                )))
+    if matches!(
+        failure.model_cooldown,
+        Some(ModelCooldown::Unsupported | ModelCooldown::Quota(_))
+    ) || (failure.error.replay_is_safe()
+        && (failure.account_failure.is_some()
+            || matches!(
+                failure.error.pre_delivery_retry(),
+                Some(gateway_core::error::PreDeliveryRetry::SameAccountTransientRetry { .. })
+            )))
     {
         tracing::warn!(
             request_id = context.request_id,
@@ -924,10 +938,17 @@ fn continuation_replay_error_detail() -> ClientVisibleUpstreamError {
     )
 }
 
-pub(super) fn map_stream_error(error: CodexClientError) -> MappedProviderFailure {
+pub(super) fn map_stream_error(
+    error: CodexClientError,
+    account: Option<&ProviderAccount>,
+) -> MappedProviderFailure {
     let allows_pre_delivery_retry = stream_transport_allows_pre_delivery_retry(&error);
     let websocket_failure = error.transport() == Some(CodexBackendTransport::WebSocket);
-    let mut failure = map_client_error(error, UpstreamSendState::Sent, None);
+    let mut failure = if let Some(failure) = error.upstream_failure() {
+        map_upstream_failure(failure, None, ReplayBoundary::BeforeSemanticOutput, account)
+    } else {
+        map_client_error(error, UpstreamSendState::Sent, None)
+    };
     failure.websocket_transport_retryable = allows_pre_delivery_retry && websocket_failure;
     if allows_pre_delivery_retry && !websocket_failure {
         failure.error = failure.error.with_pre_delivery_retry();
@@ -953,6 +974,7 @@ pub(super) fn stream_transport_allows_pre_delivery_retry(error: &CodexClientErro
 
 pub(super) fn map_canonical_error(
     error: CodexCanonicalError,
+    account: &ProviderAccount,
     diagnostics: &CodexUpstreamDiagnostics,
     set_cookie_headers: &[String],
     replay_boundary: ReplayBoundary,
@@ -968,6 +990,7 @@ pub(super) fn map_canonical_error(
             ),
             None,
             replay_boundary,
+            Some(account),
         ),
     }
 }
@@ -1020,7 +1043,12 @@ pub(super) fn map_client_error(
     };
     let observation = handshake_account.and_then(|_| codex_error_observation(&error));
     if let Some(failure) = error.upstream_failure() {
-        return map_upstream_failure(failure, observation, ReplayBoundary::BeforeSemanticOutput);
+        return map_upstream_failure(
+            failure,
+            observation,
+            ReplayBoundary::BeforeSemanticOutput,
+            handshake_account,
+        );
     }
     let mut failure = match &error {
         CodexClientError::Privacy(_) => MappedProviderFailure::plain(
@@ -1100,13 +1128,11 @@ pub(super) fn map_client_error(
                 send_state,
             );
             if transient_http_connect(error) {
-                mapped = mapped.with_replay_safe().with_transient_retry_policy(
-                    NonZeroU32::new(2).expect("nonzero retry limit"),
-                    Duration::from_millis(500),
-                    Duration::from_secs(2),
-                    Duration::ZERO,
-                    gateway_core::error::TransientRetryPolicy::RetryThenReturnError,
-                );
+                // 生成请求另有共享建连窗口；独立端点保留原来的两次同号退避。
+                const DELAYS: &[Duration] = &[Duration::from_millis(500), Duration::from_secs(1)];
+                mapped = mapped
+                    .with_replay_safe()
+                    .with_endpoint_connect_retry(DELAYS);
             } else if error.is_connect() || error.is_builder() {
                 mapped = mapped.with_retry_prohibited();
             }
@@ -1634,8 +1660,12 @@ pub(super) fn map_upstream_failure(
     mut failure: CodexUpstreamFailure,
     observation: Option<ProviderResponseObservation>,
     replay_boundary: ReplayBoundary,
+    account: Option<&ProviderAccount>,
 ) -> MappedProviderFailure {
     let category = failure.category();
+    // 同一 SIWC 账号的不同模型可以独立触顶，不能据此停用整个账号
+    let model_quota = failure.subscription_sharing_limited()
+        && account.is_some_and(|account| account.authentication_kind() == crate::credential::SIWC);
     let capacity_unavailable = category == CodexFailureCategory::CapacityUnavailable;
     let server_error_retry = failure.is_retryable_server_error();
     let cyber_policy_failure = failure
@@ -1644,13 +1674,18 @@ pub(super) fn map_upstream_failure(
         && is_cyber_policy_code(failure.code.as_deref());
     let continuation_summary = failure.persistable_code().and_then(history_failure_summary);
     let send_state = upstream_send_state(failure.send_phase);
-    let (error_kind, summary) = if let Some(summary) = continuation_summary {
+    let (error_kind, summary) = if model_quota {
+        (ProviderErrorKind::QuotaExhausted, "上游模型额度已用完")
+    } else if let Some(summary) = continuation_summary {
         (ProviderErrorKind::ContinuationRecoveryRequired, summary)
     } else {
         upstream_failure_summary(category, failure.persistable_code())
     };
     let mut error = provider_error(error_kind, send_state)
         .with_upstream_failure_fields(failure.upstream_fields.clone());
+    if category == CodexFailureCategory::ModelUnsupported {
+        error = error.with_account_model_unsupported();
+    }
     let replay_safe = failure.replay_is_safe() || cyber_policy_failure;
     let upgrade_required = failure.send_phase == CodexUpstreamSendPhase::BeforePayload
         && failure.status == Some(reqwest::StatusCode::UPGRADE_REQUIRED);
@@ -1707,23 +1742,20 @@ pub(super) fn map_upstream_failure(
     }
     if (capacity_unavailable || server_error_retry) && error.replay_is_safe() {
         use gateway_core::error::TransientRetryPolicy;
-        let (retries, max_delay, jitter, policy) = if capacity_unavailable {
+        let (max_delay, jitter, policy) = if capacity_unavailable {
             (
-                3,
                 Duration::from_secs(8),
                 Duration::ZERO,
                 TransientRetryPolicy::RetryThenRotateAccount,
             )
         } else {
             (
-                5,
                 Duration::from_secs(2),
                 crate::jitter::server_error_retry_jitter(crate::jitter::random_u64()),
                 TransientRetryPolicy::RetryThenReturnError,
             )
         };
         error = error.with_transient_retry_policy(
-            NonZeroU32::new(retries).unwrap_or(NonZeroU32::MIN),
             Duration::from_millis(500),
             max_delay,
             jitter,
@@ -1752,10 +1784,19 @@ pub(super) fn map_upstream_failure(
         error,
         http_rejection_status: None,
         websocket_transport_retryable: false,
-        account_failure: account_failure(&failure),
+        account_failure: if model_quota {
+            None
+        } else {
+            account_failure(&failure)
+        },
         error_message: failure.client_message,
         cyber_policy_failure,
         model_cooldown: match category {
+            _ if model_quota => Some(ModelCooldown::Quota(ModelQuotaProbe::schedule(
+                std::time::SystemTime::now(),
+                0,
+                failure.retry_after_seconds.map(Duration::from_secs),
+            ))),
             CodexFailureCategory::ModelUnsupported => Some(ModelCooldown::Unsupported),
             CodexFailureCategory::TurnRateLimited => {
                 // 流内错误的 Retry-After 从错误发生时计时，不能使用早先的连接响应头时间
@@ -2037,11 +2078,16 @@ fn transient_http_connect(error: &reqwest::Error) -> bool {
     }
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
-        if cause
-            .downcast_ref::<native_tls::Error>()
-            .is_some_and(|error| error.to_string() != "unexpected EOF")
-            || cause.is::<rustls::Error>()
-        {
+        // 优先识别 native-tls 包装的网络错误，OpenSSL 握手 EOF 没有底层错误时才匹配文本
+        if let Some(tls) = cause.downcast_ref::<native_tls::Error>() {
+            return match cause.source() {
+                Some(source) => source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(transient_connect_io),
+                None => tls.to_string() == "unexpected EOF",
+            };
+        }
+        if cause.is::<rustls::Error>() {
             return false;
         }
         if let Some(io) = cause.downcast_ref::<std::io::Error>()
@@ -2092,6 +2138,68 @@ mod quality_logging_tests {
         tracing::subscriber::with_default(subscriber, run);
         let bytes = logs.0.lock().unwrap().clone();
         String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn siwc_sharing_quota_is_scoped_and_respects_retry_after_for_http_and_stream_errors() {
+        use gateway_core::account::{CredentialRevision, ProviderAccountId};
+        use std::time::SystemTime;
+        let body = json!({"type":"error","status_code":429,"error":{
+            "type":"usage_limit_reached","code":"subscription_sharing_usage_limit_exceeded",
+            "retry_after_seconds":73
+        }});
+        let diagnostics = CodexUpstreamDiagnostics::default();
+        for kind in [crate::credential::SIWC, "oauth"] {
+            let account = ProviderAccount::new(
+                ProviderAccountId::new("acct_fixture").unwrap(),
+                gateway_core::routing::ProviderKind::new("openai").unwrap(),
+                "fixture".to_owned(),
+                None,
+                kind.to_owned(),
+                CredentialRevision::new(1).unwrap(),
+                None,
+            );
+            for failure in [
+                CodexUpstreamFailure::from_response(
+                    reqwest::StatusCode::TOO_MANY_REQUESTS,
+                    &body.to_string(),
+                    Some(73),
+                    &diagnostics,
+                    None,
+                    &[],
+                    &[],
+                    CodexUpstreamSendPhase::AfterPayload,
+                ),
+                CodexUpstreamFailure::from_sse_failure(
+                    &ResponsesSseFailure::from_event("error", &body),
+                    &diagnostics,
+                    &[],
+                    CodexUpstreamSendPhase::AfterPayload,
+                ),
+            ] {
+                let before = SystemTime::now();
+                let mapped = map_upstream_failure(
+                    failure,
+                    None,
+                    ReplayBoundary::BeforeSemanticOutput,
+                    Some(&account),
+                );
+                if kind == crate::credential::SIWC {
+                    assert!(mapped.account_failure.is_none());
+                    assert_eq!(mapped.error.kind(), ProviderErrorKind::QuotaExhausted);
+                    let Some(ModelCooldown::Quota(probe)) = mapped.model_cooldown else {
+                        panic!("expected a model quota probe");
+                    };
+                    let delay = Duration::from_secs(73);
+                    assert!((before + delay..=SystemTime::now() + delay).contains(&probe.at));
+                } else {
+                    assert!(!matches!(
+                        mapped.model_cooldown,
+                        Some(ModelCooldown::Quota(_))
+                    ));
+                }
+            }
+        }
     }
 
     #[test]

@@ -52,6 +52,7 @@ mod client;
 mod compression;
 mod diagnostics;
 mod egress;
+pub(crate) use egress::fixed_loopback_egress;
 mod egress_review;
 mod endpoints;
 mod generate_compat;

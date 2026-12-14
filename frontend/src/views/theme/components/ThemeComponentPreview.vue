@@ -283,6 +283,11 @@ function statusClass(status: PreviewTableRow['status']) {
         <template #body>
           <div class="grid gap-5">
             <BaseSegmented v-model="view" :label="t('appearance.preview.components.accountView')" :options="viewOptions" class="w-full" />
+            <div class="grid grid-cols-3 gap-2 text-center text-cp-sm">
+              <span class="rounded-cp bg-cp-option-card p-2">{{ t('appearance.preview.components.optionNormal') }}</span>
+              <span class="rounded-cp bg-cp-option-card-hover p-2">{{ t('appearance.preview.components.optionHover') }}</span>
+              <span class="rounded-cp bg-cp-option-card-selected p-2 text-cp-primary-on-container">{{ t('appearance.preview.components.optionSelected') }}</span>
+            </div>
             <div class="flex flex-wrap items-center gap-x-7 gap-y-4">
               <BaseSwitch v-model="notifications" :label="t('appearance.preview.components.realTimeNotification')" show-label />
               <BaseSwitch v-model="autoRotate" :label="t('appearance.preview.components.automaticRotation')" show-label />

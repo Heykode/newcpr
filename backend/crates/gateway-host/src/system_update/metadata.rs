@@ -100,7 +100,10 @@ impl Metadata {
             .await?
         else {
             // 当前运行版本可以没有公开说明；索引承诺的升级目标缺失属于短期查询失败
-            if config.version.trim_start_matches('v') == version {
+            if config
+                .running_version()
+                .is_ok_and(|current| current.to_string() == version)
+            {
                 return Ok(None);
             }
             return Err(upstream("发布索引指向的 Release 不存在"));

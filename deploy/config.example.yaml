@@ -20,10 +20,11 @@ host:
   logging:
     level: 'info'
     stdout: true
-    # 将原始 AT/RT 写入独立 OAuth 恢复文件，沿用 file 的目录、大小与保留期。
+    # 将原始 AT/RT 写入独立 OAuth 恢复文件，沿用 file 的目录和分片大小。
     oauth_recovery: false
     # 将完整请求与响应头、正文写入独立文件；包含凭据，仅排障时开启。
     request_dump: false
+    # 两个 retention_days 字段兼容旧配置，须为正整数；归档清理由管理端的运行日志策略控制。
     request_dump_retention_days: 1
     file:
       enabled: true
@@ -31,6 +32,11 @@ host:
       directory: '../.runtime/logs'
       retention_days: 7
       max_file_size_mb: 20
+      # 每个文件通道的普通队列上限，按记录数和 MiB 分别计量
+      queue_capacity: 4096
+      queue_size_mb: 64
+      # 独立线程压缩已关闭分片，需为待压缩的原文件预留磁盘空间
+      async_compression: false
   drain_timeout_seconds: 30
   worker_shutdown_timeout_seconds: 30
 

@@ -37,6 +37,7 @@ type RotationStrategy = (typeof rotationOptions)[number]['value']
 const requestTuningFallbacks: RequestTuning = {
   smartScheduling: defaultSmartScheduling(),
   maxAccountSwitches: 31,
+  maxSameAccountRetries: 3,
   maxRequestAttempts: 32,
   websocketMaxRetries: 5,
   streamPrefetchBytes: 128 * 1024,
@@ -86,8 +87,8 @@ export function useSettingsForm() {
     requestIntervalMs: null as number | null,
     sessionAffinityTtlHours: null as number | null,
     rotationStrategy: '' as RotationStrategy | '',
-    quotaResetWindowWeights: defaultResetWindowWeights(),
-    quotaResetWindowWeightsDefaults: defaultResetWindowWeights(),
+    quotaResetWindowWeights: { ...defaultResetWindowWeights(), toleranceMinutes: 0 },
+    quotaResetWindowWeightsDefaults: { ...defaultResetWindowWeights(), toleranceMinutes: 0 },
     minCodexDesktopVersion: '',
     minCodexCliVersion: '',
     usageRetentionDays: 31,
@@ -315,11 +316,28 @@ export function useSettingsForm() {
       return
     }
     const tuning = form.requestTuning
+    if (!validSetting(tuning.maxSameAccountRetries, settingsLimits.maxSameAccountRetries)) {
+      toast.warning(t('settings.form.invalidSameAccountRetries'))
+      return
+    }
+    if (!validSetting(tuning.maxAccountSwitches, settingsLimits.maxAccountSwitches)) {
+      toast.warning(t('settings.form.invalidSwitchLimit'))
+      return
+    }
+    if (!validSetting(tuning.maxRequestAttempts, settingsLimits.maxRequestAttempts)) {
+      toast.warning(t('settings.form.invalidRequestAttempts'))
+      return
+    }
     if (!validSetting(tuning.maxRetryAfterSeconds, settingsLimits.maxRetryAfterSeconds)) {
       toast.warning('上游建议等待上限须为 0–4294967295 的整数秒')
       return
     }
-    if (!Object.values(form.quotaResetWindowWeights).every(value => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value)) {
+    const { fiveHour, weekly, monthly, toleranceMinutes } = form.quotaResetWindowWeights
+    if (!validSetting(toleranceMinutes, settingsLimits.quotaResetToleranceMinutes)) {
+      toast.warning(t('settings.resetPriority.invalidTolerance'))
+      return
+    }
+    if (![fiveHour, weekly, monthly].every(value => Number.isFinite(value) && value >= 0 && value <= 10 && Math.round(value * 10) / 10 === value)) {
       toast.warning('额度调度系数须为 0–10，最多一位小数')
       return
     }

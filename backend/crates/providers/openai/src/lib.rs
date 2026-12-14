@@ -129,6 +129,7 @@ async fn initialize_with_request_tuning_mode(
     let session_identity = config
         .session_identity()
         .map_err(|_| OpenAiInitializeError::SessionIdentity)?;
+    let siwc_host_id = session_identity.siwc_host_id();
     let http = build_reqwest_client().map_err(|_| OpenAiInitializeError::Transport)?;
     let desktop_release = Arc::new(CodexDesktopReleaseService::new(
         profile.clone(),
@@ -192,6 +193,7 @@ async fn initialize_with_request_tuning_mode(
         config.base_url().to_owned(),
         ports.cooldowns(),
     )
+    .with_timezone(config.timezone)
     .with_request_tuning(request_tuning.clone())
     .with_session_proxy_pool(ports.session_proxy_pool())
     .with_runtime_policy(Arc::clone(&runtime_policy));
@@ -290,6 +292,7 @@ async fn initialize_with_request_tuning_mode(
             profile.clone(),
         )
         .with_oauth_client_id(config.oauth_client_id())
+        .with_siwc_host_id(siwc_host_id)
         .with_runtime_policy(Arc::clone(&runtime_policy)),
     );
     let admin_provider = OpenAiAdminProvider::new(
@@ -384,3 +387,5 @@ pub enum OpenAiInitializeError {
     #[error("OpenAI worker plan is invalid")]
     Worker,
 }
+
+pub(crate) const SIWC_RESOURCE: &str = "https://api.openai.com/v1";

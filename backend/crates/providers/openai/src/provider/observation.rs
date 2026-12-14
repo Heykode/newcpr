@@ -673,16 +673,25 @@ pub(super) fn nonnegative_millis(value: Option<i64>) -> Option<u64> {
     value.and_then(|value| u64::try_from(value).ok())
 }
 
-pub(super) fn compile_model_capabilities(model: &CodexCatalogModel) -> ProviderModelCapabilities {
+pub(super) fn compile_model_capabilities(
+    model: &CodexCatalogModel,
+    tiers: BTreeSet<gateway_protocol::request::Daybreak>,
+) -> ProviderModelCapabilities {
     // Catalog membership is enough to publish Generate. `supported_in_api` is advisory;
     // the upstream response is authoritative for normal and diagnostic requests.
-    let capabilities = ModelCapabilities::new(
+    let mut capabilities = ModelCapabilities::new(
         BTreeSet::from([OperationKind::Generate, OperationKind::Compact]),
         None,
     )
     .with_generation_protocol(OPENAI_PROTOCOL)
     .with_translated_generation_protocols([gateway_protocol::chat_completions::CHAT_PROTOCOL])
     .with_upstream_feature_validation();
+    for tier in tiers {
+        capabilities = capabilities.with_feature(
+            gateway_core::operation::Feature::Daybreak(tier),
+            gateway_core::routing::SupportLevel::Native,
+        );
+    }
     ProviderModelCapabilities::new(model.request_model().clone(), capabilities)
         .with_presentation(codex_model_presentation(model))
 }
@@ -965,6 +974,30 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
             ProviderErrorKind::NoEligibleAccount,
             UpstreamSendState::NotSent,
         ),
+        CredentialSelectionError::FullInputRequired => ProviderError::invalid_request(
+            "Sign in with ChatGPT requires full input history over HTTP.",
+        ),
+        CredentialSelectionError::WebSocketUnavailable { quota_exhausted } => provider_error(
+            ProviderErrorKind::NoEligibleAccount,
+            UpstreamSendState::NotSent,
+        )
+        .with_diagnostic(
+            ProviderDiagnostic::new(if *quota_exhausted {
+                "WebSocket 账号额度耗尽，HTTP/SSE 账号不符合本次传输要求"
+            } else {
+                "请求需要上游 WebSocket，HTTP/SSE 账号不符合本次传输要求"
+            })
+            .with_classification("account_selection", "websocket_account_unavailable"),
+        )
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            if *quota_exhausted {
+                "WebSocket-compatible accounts have exhausted their quota; HTTP/SSE-only accounts cannot serve this request. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            } else {
+                "This request requires an upstream WebSocket, but no compatible account is available. Enable WebSocket on an available account or use HTTP/SSE in the client."
+            },
+            Some("websocket_account_unavailable".to_owned()),
+            None,
+        )),
         CredentialSelectionError::QuotaExhausted => provider_error(
             ProviderErrorKind::AccountPoolQuotaExhausted,
             UpstreamSendState::NotSent,

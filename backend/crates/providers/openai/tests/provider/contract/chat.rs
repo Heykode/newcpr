@@ -2,7 +2,7 @@
 use super::*;
 use gateway_protocol::chat_completions::{CHAT_PROTOCOL, ChatAccumulator};
 
-fn chat_operation(stream: bool, fields: Value) -> Operation {
+pub(super) fn chat_operation(stream: bool, fields: Value) -> Operation {
     let mut body = json!({"model":"public-model","messages":[{"role":"user","content":"hello"}],
         "stream":stream});
     if stream {

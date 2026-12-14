@@ -70,9 +70,10 @@ const cutoffOptions = computed(() => [
             :aria-labelledby="earlyFinishId" @update:model-value="draft.earlyFinish = $event === 'on'"
           />
           <BaseNumberInput
-            v-model="draft.limitPercent"
-            label="%" :aria-label="t('accounts.schedule.threshold')" :disabled="!draft.earlyFinish"
-            unit="%" :min="1" :max="100" :step="1" :precision="0" size="sm" class="w-24"
+            :model-value="draft.limitPercent"
+            :label="t('accounts.schedule.threshold')" :disabled="!draft.earlyFinish"
+            unit="%" :min="1" :max="100" :step="1" size="sm" class="w-24"
+            @update:model-value="draft.limitPercent = Math.round($event)"
           />
         </div>
       </div>

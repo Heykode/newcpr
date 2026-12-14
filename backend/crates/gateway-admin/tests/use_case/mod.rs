@@ -457,7 +457,7 @@ impl AccountStore for UnavailableStore {
     async fn list_accounts(
         &self,
         _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        _: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         Err(unavailable("accounts"))
     }
@@ -676,6 +676,12 @@ impl ClientKeyStore for UnavailableStore {
         _: &MutationContext,
     ) -> AdminStoreResult<()> {
         Err(unavailable("budget reset"))
+    }
+    async fn list_client_key_options(
+        &self,
+        _: ClientKeyOptionsQuery,
+    ) -> AdminStoreResult<ClientKeyOptionsPage> {
+        Err(unavailable("client key options"))
     }
     async fn list_client_keys(&self, _: ClientKeyListQuery) -> AdminStoreResult<ClientKeyPage> {
         Err(unavailable("client key list"))
@@ -1154,3 +1160,5 @@ impl gateway_admin::ports::pricing::PricingSource for OfflinePricing {
         ))
     }
 }
+
+use gateway_admin::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};

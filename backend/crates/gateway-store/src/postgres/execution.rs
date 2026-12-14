@@ -12,9 +12,7 @@ use gateway_core::engine::{
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
     NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport as CoreRecoveryReport,
 };
-use gateway_core::error::{
-    ProviderErrorKind, StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind,
-};
+use gateway_core::error::{StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind};
 use gateway_core::metering::{CostSource as CoreCostSource, Usage as CoreUsage};
 use gateway_core::routing::{AccountRoutingScopeKind, AccountRoutingSnapshot};
 use gateway_core::upstream::UpstreamSendState as CoreUpstreamSendState;
@@ -281,6 +279,7 @@ pub struct ModelRequestFinalization {
     pub upstream_request_id: Option<String>,
     pub upstream_response_id: Option<String>,
     pub upstream_transport: Option<String>,
+    pub session_transport_recovery: Option<gateway_core::engine::SessionTransportRecovery>,
     pub http_version: Option<String>,
     pub websocket_pool: Option<String>,
     pub service_tier: Option<String>,
@@ -731,6 +730,7 @@ impl ModelRequestRepository for PgExecutionStore {
         finalization: ModelRequestFinalization,
     ) -> StoreResult<bool> {
         finalization.validate()?;
+        let recovery = finalization.session_transport_recovery.as_ref();
         let finalized = sqlx::query_scalar::<_, i64>(
             "with finalized as (
              update model_requests
@@ -764,7 +764,7 @@ impl ModelRequestRepository for PgExecutionStore {
                        continuation_requested, provider_kind, upstream_transport,
                        outcome, started_at, completed_at, provider_account_ref,
                        upstream_status_code, upstream_send_state, request_kind, protocol,
-                       provider_error_code
+                       provider_error_code, started_at - make_interval(secs => $50) as recovery_since
            ), quality_target as (
              select q.id from finalized f join quality_rules q on q.account_id=f.provider_account_ref
              where (f.upstream_status_code=503 or f.provider_error_code='server_is_overloaded')
@@ -787,7 +787,7 @@ impl ModelRequestRepository for PgExecutionStore {
                and prior.outcome in ('failed', 'incomplete')
                and prior.error_kind = 'continuation_recovery_required'
                and prior.recovered_at is null
-               and prior.completed_at between current.started_at - interval '30 seconds' and current.started_at
+               and prior.completed_at between current.recovery_since and current.started_at
              order by prior.completed_at desc, prior.id desc
              limit 1
            ), recovery_update as (
@@ -825,19 +825,18 @@ impl ModelRequestRepository for PgExecutionStore {
              from model_requests prior
              cross join finalized current
              where current.outcome = 'succeeded'
-               and current.provider_kind = 'openai'
-               and current.upstream_transport = 'http_sse'
+               and current.provider_kind = $51
                and current.continuation_affinity_hash is not null
                and prior.client_api_key_ref = current.client_api_key_ref
                and prior.continuation_affinity_hash = current.continuation_affinity_hash
                and prior.provider_kind = current.provider_kind
                and prior.outcome = 'failed'
                and prior.error_kind = 'upstream_unavailable'
-               and prior.upstream_transport = 'websocket'
+               and prior.upstream_transport = $52
                and prior.upstream_send_state = 'ambiguous'
                and prior.downstream_committed_at is null
                and prior.recovered_at is null
-               and prior.completed_at between current.started_at - interval '30 seconds' and current.started_at
+               and prior.completed_at between current.recovery_since and current.started_at
            ), session_transport_recovery_update as (
              update model_requests prior
              set recovery_attempt_count = prior.recovery_attempt_count + 1,
@@ -962,6 +961,9 @@ impl ModelRequestRepository for PgExecutionStore {
         )?)
         .bind(finalization.diagnostic_trace_json.map(sqlx::types::Json))
         .bind(finalization.billing_snapshot_json)
+        .bind(gateway_core::engine::REQUEST_RECOVERY_WINDOW.as_secs_f64())
+        .bind(recovery.map(|value| value.provider.as_str()))
+        .bind(recovery.map(|value| value.failed_transport.as_str()))
         .fetch_one(&self.pool)
         .await
         .map_err(|error| postgres_unavailable("finalize model request").with_source(error))?;
@@ -1280,18 +1282,7 @@ impl ExecutionStore for PgExecutionStore {
             ),
             None => (CostSource::Unavailable, None, None),
         };
-        let error_kind = if continuation_unavailable_reason.is_some() {
-            Some(
-                ProviderErrorKind::ContinuationRecoveryRequired
-                    .as_str()
-                    .to_owned(),
-            )
-        } else {
-            finalization
-                .error
-                .as_ref()
-                .map(|error| error.kind().as_str().to_owned())
-        };
+        let error_kind = finalization.observed_error_kind().map(str::to_owned);
         let error_message = finalization.error.as_ref().map(|error| {
             error.diagnostic().map_or_else(
                 || error.safe_message().to_owned(),
@@ -1314,6 +1305,7 @@ impl ExecutionStore for PgExecutionStore {
                 upstream_request_id: finalization.upstream_request_id,
                 upstream_response_id: finalization.upstream_response_id,
                 upstream_transport: finalization.upstream_transport,
+                session_transport_recovery: finalization.session_transport_recovery,
                 http_version: finalization.http_version,
                 websocket_pool: finalization.websocket_pool,
                 service_tier: finalization.service_tier,

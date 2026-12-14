@@ -35,7 +35,7 @@ impl ProviderLeasePort for MemoryPorts {
                                 recent_requests: 0,
                                 last_started_at: *self.accounts[id].last_started_at.lock().unwrap(),
                                 quota_reset_at: None,
-                                daily_used_percent: None,
+                                shift_usage: None,
                                 quota_reset_windows: None,
                                 quota_remaining_rank: None,
                                 rate_limited_until: None,

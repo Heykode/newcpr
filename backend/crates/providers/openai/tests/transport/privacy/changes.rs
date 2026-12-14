@@ -1,6 +1,6 @@
 //! 局部隐私事务的跨副本回滚、上下文定位失效与编码大小边界
 
-use super::{policy, rule, sample};
+use super::{policy, rule, sample, workspace_rule};
 use gateway_core::settings::privacy::*;
 use provider_openai::transport::privacy::{compile, preview};
 use serde_json::{Value, json};
@@ -59,6 +59,24 @@ fn failed_metadata_rule_preserves_body_headers_and_independent_metadata() {
     assert_eq!(output.body, request.body);
     assert_eq!(output.headers, request.headers);
     assert_eq!(output.turn_metadata, request.turn_metadata);
+    assert_eq!(output.outcomes[0].status, "skipped");
+}
+
+#[test]
+fn malformed_later_git_copy_rolls_back_workspace_and_all_snapshots() {
+    let first = git_item(json!({"secret":true}));
+    let second = json!({"type":"function_call_output","namespace":"agent","name":"codex_git_state",
+        "output":"<environment_context><git>invalid</git></environment_context>"});
+    let body = json!({"input":[first,second],
+        "turn_metadata":{"workspaces":{"/Users/example/projects/private":{"has_changes":true}}}});
+    let mut request = sample(vec![workspace_rule("user")], body.clone());
+    request
+        .headers
+        .insert("session-id".into(), vec!["sample-session".into()]);
+    assert!(preview(request.clone()).is_err());
+    request.policy.on_error = PrivacyFailureMode::SkipRule;
+    let output = preview(request).unwrap();
+    assert_eq!(output.body, body);
     assert_eq!(output.outcomes[0].status, "skipped");
 }
 

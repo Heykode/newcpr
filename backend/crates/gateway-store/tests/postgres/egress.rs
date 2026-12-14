@@ -81,6 +81,7 @@ async fn unified_single_save_clears_proxy_atomically_and_preserves_identity() {
     let before = identity().await.unwrap();
     let bindings = load(&egress).await.fixed_bindings;
     let mut command = UpdateAccount {
+        connection: None,
         platform_icon: None,
         credential_proxy_id: None,
         purchase_cost: None,

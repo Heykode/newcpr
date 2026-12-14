@@ -21,7 +21,7 @@ import '/src/styles/index.css'
 await setLocale('zh-Hans')
 const opened=ref(false),config=ref(false),value=ref(),icon=ref(),copied=ref(''),first=ref('#112233'),second=ref('#445566'),provider=ref('openai')
 const options=Array.from({length:65},(_,i)=>({value:String(i),label:'图标 '+i,icon:Circle,disabled:i===1}))
-window.qa={opened,value,icon,copied,provider,theme:v=>applyResolvedTheme(document.documentElement,resolveTheme(v,'qianxing','#1677ff'))}
+window.qa={opened,value,icon,copied,provider,first,second,theme:v=>applyResolvedTheme(document.documentElement,resolveTheme(v,'qianxing','#1677ff'))}
 window.qa.theme('light')
 createApp({render:()=>h('main',{style:'padding:24px;max-width:720px;margin:auto;display:grid;gap:16px'},[
  h('div',{'data-provider-select':true},[h(ProviderSelect,{modelValue:provider.value,'onUpdate:modelValue':v=>provider.value=v,ariaLabel:'平台文字模式',class:'provider-fallthrough'}),h(ProviderSelect,{modelValue:provider.value,'onUpdate:modelValue':v=>provider.value=v,ariaLabel:'平台图标模式',display:'icon',class:'w-full'})]),
@@ -30,7 +30,7 @@ createApp({render:()=>h('main',{style:'padding:24px;max-width:720px;margin:auto;
  h(Field,{modelValue:icon.value,'onUpdate:modelValue':v=>icon.value=v,provider:'openai',disabled:false}),
  h('div',{'data-icons':true},['openai','xai','antigravity'].map(provider=>h(Icons,{provider,platformIcon:icon.value}))),
  h(Color,{modelValue:first.value,'onUpdate:modelValue':v=>first.value=v,label:'颜色一'}),
- h(Color,{modelValue:second.value,'onUpdate:modelValue':v=>second.value=v,label:'颜色二'}),
+ h(Color,{modelValue:second.value,'onUpdate:modelValue':v=>second.value=v,label:'颜色二',allowAlpha:true}),
  h(Modal,{modelValue:opened.value,'onUpdate:modelValue':v=>opened.value=v,title:'编辑',size:'sm'}, {default:()=>[
  h(Input,{'aria-label':'前一项'}),
  h(Picker,{options,modelValue:value.value,'onUpdate:modelValue':v=>value.value=v,'aria-label':'测试图标'}),
@@ -95,23 +95,27 @@ async function main() {
           await page.getByRole('button', { name: '恢复默认', exact: true }).click()
           assert.equal(await page.evaluate(() => window.qa.icon.value), undefined)
           const errorIds = new Set()
-          for (const label of ['颜色一', '颜色二']) {
+          for (const [label, inputName, valid, key, expected] of [
+            ['颜色一', 'HEX 颜色', '#123456', 'first', '#123456'],
+            ['颜色二', 'RGBA 颜色', 'rgba(18, 52, 86, 0.5)', 'second', '#12345680'],
+          ]) {
             await page.getByRole('button', { name: label, exact: true }).click()
             const colorDialog = page.getByRole('dialog', { name: label, exact: true })
-            const colorInput = colorDialog.getByRole('textbox', { name: 'RGBA 颜色', exact: true })
+            const colorInput = colorDialog.getByRole('textbox', { name: inputName, exact: true })
             await colorInput.fill('invalid')
             await colorInput.press('Enter')
             const errorId = await colorInput.getAttribute('aria-describedby')
             assert.ok(errorId && !errorIds.has(errorId), 'color errors have per-instance IDs')
             errorIds.add(errorId)
             assert.equal(await page.locator(`[id="${errorId}"]`).count(), 1)
-            await colorInput.fill('rgba(18, 52, 86, 1)')
+            await colorInput.fill(valid)
             await colorInput.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
             assert.equal(await colorDialog.isVisible(), true, 'composition cannot confirm a color')
             await colorInput.dispatchEvent('keydown', { key: 'Enter', keyCode: 229 })
             assert.equal(await colorDialog.isVisible(), true)
             await colorInput.press('Enter')
             await colorDialog.waitFor({ state: 'hidden' })
+            assert.equal(await page.evaluate(key => window.qa[key].value, key), expected)
           }
           for (const theme of ['light', 'dark']) {
             await page.evaluate(theme => window.qa.theme(theme), theme)
@@ -122,7 +126,12 @@ async function main() {
             const search = page.getByRole('textbox', { name: '搜索图标', exact: true })
             const picker = page.getByRole('dialog', { name: '测试图标', exact: true })
             await search.waitFor()
-            assert.equal(await page.getByRole('grid').getByRole('button').count(), 48)
+            const grid = picker.getByRole('grid')
+            const columns = await grid.evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length)
+            assert.equal(await grid.getAttribute('aria-colcount'), String(columns))
+            assert.equal(await grid.getAttribute('aria-rowcount'), String(Math.ceil(65 / columns)))
+            assert.equal(await grid.getByRole('row').count(), 7)
+            assert.equal(await grid.getByRole('button').count(), columns * 7)
             await search.fill('图标 3')
             await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
             assert.equal(await picker.isVisible(), true, 'IME Enter must not select')

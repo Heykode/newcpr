@@ -157,9 +157,10 @@ export function useAccountForecastCache() {
 }
 
 export function accountForecastSignature(account: {
+  capabilities?: { quotaForecast: boolean }
   planType: string | null
   quota: { windows: { key: string, resetAt?: string | null, windowSeconds: number | null }[] }
 }) {
-  return JSON.stringify([account.planType, account.quota.windows.map(window =>
+  return JSON.stringify([account.capabilities?.quotaForecast, account.planType, account.quota.windows.map(window =>
     [window.key, window.resetAt, window.windowSeconds])])
 }

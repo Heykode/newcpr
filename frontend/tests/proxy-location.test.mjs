@@ -4,11 +4,28 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-const source = readFileSync(new URL('../src/views/proxies/utils/location.ts', import.meta.url), 'utf8')
-  .replace('import { i18n } from \'@/i18n\'', 'const i18n = { global: { locale: { value: \'zh-CN\' } } }')
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText
-const { locationDetectionMessage, proxyLocationMessage, proxyTestFeedback } = await import(`data:text/javascript,${encodeURIComponent(compiled)}`)
+function moduleUrl(file, dependency, replacement) {
+  const source = readFileSync(new URL(file, import.meta.url), 'utf8').replace(dependency, () => replacement)
+  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText
+  return `data:text/javascript,${encodeURIComponent(compiled)}`
+}
+const shared = moduleUrl('../src/utils/proxyLocation.ts', 'import { i18n } from \'@/i18n\'', 'const i18n = { global: { locale: { value: \'zh-CN\' } } }')
+const { countryName, proxyExitLocation } = await import(shared)
+const { locationDetectionMessage, proxyLocationMessage, proxyTestFeedback } = await import(moduleUrl('../src/views/proxies/utils/location.ts', '\'@/utils/proxyLocation\'', JSON.stringify(shared)))
 const location = { country: 'JP', region: 'Tokyo', city: 'Tokyo', timezone: 'Asia/Tokyo' }
+
+test('proxy flags use only a successful detection with both exits still matching', () => {
+  const exits = { exitIpv4: '192.0.2.1', exitIpv6: '2001:db8::1' }
+  const proxy = { detectedLocation: { ...exits, location }, lastTest: { ...exits, success: true } }
+  assert.equal(proxyExitLocation(proxy), location)
+  assert.equal(countryName(location.country), '日本')
+  assert.equal(countryName('invalid'), 'invalid')
+  assert.equal(proxyExitLocation({ requestLocation: location, lastTest: proxy.lastTest }), null)
+  assert.equal(proxyExitLocation({ ...proxy, lastTest: null }), null)
+  for (const change of [{ success: false }, { exitIpv6: null }, { exitIpv4: '192.0.2.2' }, { location: { status: 'failed' } }, { location: { status: 'conflict' } }])
+    assert.equal(proxyExitLocation({ ...proxy, lastTest: { ...proxy.lastTest, ...change } }), null)
+  assert.equal(proxyExitLocation({ ...proxy, lastTest: { ...proxy.lastTest, location: { status: 'notRequested' } } }), location)
+})
 
 test('location display distinguishes manual, automatic and failed results without stale timezone', () => {
   assert.equal(proxyLocationMessage({}), '继承全局')

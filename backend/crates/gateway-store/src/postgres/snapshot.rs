@@ -38,7 +38,7 @@ pub struct SnapshotRuntimeSettings {
     pub max_concurrent_per_account: u32,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
-    pub quota_reset_window_weights: gateway_core::account::ResetWindowWeights,
+    pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
     pub model_mappings: BTreeMap<String, String>,
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
@@ -72,6 +72,7 @@ pub struct SnapshotAccountGroupData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotProviderAccountData {
+    pub authentication_kind: String,
     pub excel_models: std::collections::BTreeSet<String>,
     pub id: String,
     pub provider_kind: String,
@@ -254,6 +255,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                     ProviderAccountId::new(account.id)
                         .map(|id| {
                             SnapshotProviderAccountFacts::new(id, account.provider_kind)
+                                .with_authentication_kind(account.authentication_kind)
                                 .with_excel_models(account.excel_models)
                                 .with_concurrency_limit(account.concurrency_limit)
                                 .with_model_access(account.model_access)
@@ -310,6 +312,9 @@ fn to_core_request_tuning(
         max_account_switches: overrides
             .max_account_switches
             .unwrap_or(defaults.max_account_switches),
+        max_same_account_retries: overrides
+            .max_same_account_retries
+            .unwrap_or(defaults.max_same_account_retries),
         max_request_attempts: overrides
             .max_request_attempts
             .unwrap_or(defaults.max_request_attempts),
@@ -385,8 +390,7 @@ async fn load_settings(
         max_concurrent_per_account: i64,
         request_interval_ms: i64,
         rotation_strategy: String,
-        quota_reset_window_weights_json:
-            sqlx::types::Json<gateway_core::account::ResetWindowWeights>,
+        quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
         model_mappings_json: sqlx::types::Json<BTreeMap<String, String>>,
         min_codex_desktop_version: Option<String>,
         min_codex_cli_version: Option<String>,
@@ -542,20 +546,29 @@ async fn load_provider_accounts(
     let rows = sqlx::query_as::<_, (
         String,
         String,
+        String,
         Option<i64>,
         Vec<String>,
         sqlx::types::Json<gateway_core::account::AccountModelAccess>,
     )>(
-        "select id, provider_kind, concurrency_limit, case when responses_upstream = 'excel' then case when excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else excel_models end else array[]::text[] end, model_access_json from provider_accounts order by id",
+        "select id, provider_kind, authentication_kind, concurrency_limit, case when responses_upstream = 'excel' then case when excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else excel_models end else array[]::text[] end, model_access_json from provider_accounts order by id",
     )
     .fetch_all(&mut **transaction)
     .await
     .map_err(|error| postgres_unavailable("load snapshot provider accounts").with_source(error))?;
     rows.into_iter()
         .map(
-            |(id, provider_kind, concurrency_limit, excel_models, model_access)| {
+            |(
+                id,
+                provider_kind,
+                authentication_kind,
+                concurrency_limit,
+                excel_models,
+                model_access,
+            )| {
                 Ok(SnapshotProviderAccountData {
                     id,
+                    authentication_kind,
                     excel_models: excel_models.into_iter().collect(),
                     provider_kind,
                     concurrency_limit: concurrency_limit.map(to_u32).transpose()?,

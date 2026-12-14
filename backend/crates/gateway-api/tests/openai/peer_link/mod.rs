@@ -87,6 +87,8 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
     };
     *fixture.account.lock().unwrap() = Some(
         gateway_admin::model::provider_credentials::AccountDirectoryItem {
+            connection: None,
+            daybreak: Vec::new(),
             schedule_duty: None,
             model_cooldowns: Default::default(),
             platform_icon: None,
@@ -161,7 +163,7 @@ async fn fixture(sharing: ClientPeerSharing, plaintext: &str) -> (AdminTestFixtu
         },
     );
     *fixture.provider_quota.lock().unwrap() = Some(ProviderQuota {
-        daily_used_percent: None,
+        shift_usage: None,
         paused_windows: Vec::new(),
         plan_type_display: None,
         plan_type: Some("pro".into()),

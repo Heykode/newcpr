@@ -375,7 +375,12 @@ async fn standard_cyber_uses_only_selected_model_permissions_and_preserves_expli
             )
             .await;
             assert_eq!(sent.get("access_programs"), expected.as_ref());
-            for explicit in [Value::Null, json!({}), json!({"cyber":"daybreak_blue"})] {
+            let mut explicit_values =
+                vec![Value::Null, json!({}), json!({"cyber":"unknown_future"})];
+            if !programs.is_null() {
+                explicit_values.push(json!({"cyber":"daybreak_blue"}));
+            }
+            for explicit in explicit_values {
                 let (sent, _) = capture(
                     &store,
                     json!({"model":"gpt-5.4", "input":"hello", "access_programs":explicit}),

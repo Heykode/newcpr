@@ -1,6 +1,7 @@
 //! OpenAI 账号模型目录的聚合、缓存与调度资格
 
 mod cookies;
+mod daybreak;
 mod refresh;
 
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
@@ -21,9 +22,10 @@ use gateway_core::provider_ports::{
     ProviderRuntimePolicyPort,
 };
 use gateway_core::routing::{
-    FrozenAccountScope, ProviderCatalogGeneration, ProviderKind, ProviderModelDescriptor,
-    UpstreamModelId,
+    FrozenAccountScope, ModelPresentation, ProviderCatalogGeneration, ProviderKind,
+    ProviderModelContent, ProviderModelDescriptor, UpstreamModelId,
 };
+use gateway_protocol::request::Daybreak;
 use secrecy::ExposeSecret;
 use thiserror::Error;
 use tokio::sync::Notify;
@@ -89,26 +91,38 @@ impl CodexCatalogScope {
     }
 }
 
+type AccountDaybreakModels = BTreeMap<Daybreak, BTreeSet<String>>;
+
 /// Redis TTL cache 中一条可重建的账号模型目录
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexAccountCatalog {
     scope: ProviderCatalogScope,
     observed_at: DateTime<Utc>,
     models: Vec<String>,
+    daybreak: AccountDaybreakModels,
 }
 
 impl CodexAccountCatalog {
     #[must_use]
-    pub const fn new(
+    fn from_content(
         scope: ProviderCatalogScope,
         observed_at: DateTime<Utc>,
-        models: Vec<String>,
+        content: &CatalogContent,
     ) -> Self {
         Self {
             scope,
             observed_at,
-            models,
+            models: content.ids.clone(),
+            daybreak: content.daybreak.clone(),
         }
+    }
+
+    #[must_use]
+    pub fn daybreak(&self, model: &str) -> Vec<Daybreak> {
+        self.daybreak
+            .iter()
+            .filter_map(|(tier, ids)| ids.contains(model).then_some(*tier))
+            .collect()
     }
 
     #[must_use]
@@ -128,6 +142,7 @@ impl CodexAccountCatalog {
 }
 
 pub(super) struct CatalogContent {
+    daybreak: AccountDaybreakModels,
     models: Vec<CodexCatalogModel>,
     ids: Vec<String>,
     native_ids: Option<Vec<String>>,
@@ -150,16 +165,17 @@ impl CatalogContent {
                 digest.update(model.document().body());
             }
         }
+        let native = (document.first() == Some(&0))
+            .then(|| crate::transport::CodexModelCatalogSnapshot::restore(document).ok())
+            .flatten();
         Self {
+            daybreak: native
+                .as_ref()
+                .map(|s| s.daybreak.clone())
+                .unwrap_or_default(),
             digest: digest.finalize().into(),
             ids: model_ids(&models),
-            native_ids: if document.first() == Some(&0) {
-                crate::transport::CodexModelCatalogSnapshot::restore(document)
-                    .ok()
-                    .map(|snapshot| model_ids(&snapshot.into_parts().0))
-            } else {
-                None
-            },
+            native_ids: native.map(|snapshot| model_ids(snapshot.models())),
             models,
         }
     }
@@ -446,6 +462,11 @@ impl CodexCredentialCatalogService {
             } else {
                 continue;
             }
+            // 同一正文下，不同账号的授权范围、模型级上游路由仍可能不同。
+            if !content.daybreak.is_empty() {
+                candidates.extend(members.iter().filter(|id| scope.allows(id)).cloned());
+                continue;
+            }
             for id in &content.ids {
                 if let Some(account) = members
                     .iter()
@@ -513,11 +534,23 @@ impl CodexCredentialCatalogService {
                     account.id(),
                     position,
                 );
+                let daybreak = &entry.content.daybreak;
                 let slot = selected
                     .entry(model.request_model())
-                    .or_insert((order, model));
+                    .or_insert_with(|| (order, model, BTreeMap::new()));
                 if order < slot.0 {
-                    *slot = (order, model);
+                    (slot.0, slot.1) = (order, model);
+                }
+                for (tier, ids) in daybreak {
+                    if ids.contains(id)
+                        && model.document().protocol() == "codex"
+                        && super::native_daybreak_model(account, id)
+                    {
+                        slot.2
+                            .entry(gateway_core::operation::Feature::Daybreak(*tier))
+                            .or_insert_with(Vec::new)
+                            .push(account.id().clone());
+                    }
                 }
             }
         }
@@ -525,12 +558,22 @@ impl CodexCredentialCatalogService {
             return Err(CodexCredentialCatalogError::NoEligibleCredential);
         }
         let mut models: Vec<_> = selected.into_values().collect();
-        models.sort_unstable_by_key(|(order, _)| *order);
+        models.sort_unstable_by_key(|(order, ..)| *order);
         let descriptors = models
             .into_iter()
-            .map(|(_, model)| ProviderModelDescriptor {
+            .map(|(_, model, feature_sources)| ProviderModelDescriptor {
+                feature_sources,
                 model: model.request_model().clone(),
-                payload: model.document().clone(),
+                content: if model.document().protocol() == "codex" {
+                    ProviderModelContent::Native(model.document().clone())
+                } else {
+                    let id = model.request_model().as_str();
+                    ProviderModelContent::Adapted(
+                        ModelPresentation::new(Some(id.to_owned()), None)
+                            .with_agent_tools(true, false)
+                            .with_hidden(is_specialized_api_model(id)),
+                    )
+                },
             })
             .collect::<Vec<_>>();
         Ok(descriptors)
@@ -679,11 +722,8 @@ impl CodexCredentialCatalogService {
         }
         let content = Arc::new(CatalogContent::new(fetched.models, &fetched.document));
         // Redis 仅为管理端短期缓存，失败不能撤销已持久化的目录
-        let catalog = CodexAccountCatalog::new(
-            scope.cache_scope()?,
-            observed_at.into(),
-            content.ids.clone(),
-        );
+        let catalog =
+            CodexAccountCatalog::from_content(scope.cache_scope()?, observed_at.into(), &content);
         if let Err(error) = self.replace_account_catalog(&catalog).await {
             tracing::warn!(%error,"OpenAI account catalog cache write failed");
         }
@@ -730,10 +770,10 @@ impl CodexCredentialCatalogService {
             .await?
             && let Some(entry) = snapshot.entries.get(&scope)
         {
-            return Ok(Some(CodexAccountCatalog::new(
+            return Ok(Some(CodexAccountCatalog::from_content(
                 key,
                 entry.observed_at.into(),
-                entry.content.ids.clone(),
+                &entry.content,
             )));
         }
         self.read_cached_catalog(&key).await
@@ -856,6 +896,9 @@ fn encode_account_catalog(catalog: &CodexAccountCatalog) -> OpaqueProviderData {
                 .collect(),
         ),
     );
+    if !catalog.daybreak.is_empty() {
+        document.insert("daybreak".to_owned(), serde_json::json!(catalog.daybreak));
+    }
     OpaqueProviderData::new(document)
 }
 
@@ -886,6 +929,13 @@ fn decode_account_catalog(
         .and_then(|value| value.as_array().cloned())
         .filter(|models| !models.is_empty() && models.len() <= MAX_ACCOUNT_CATALOG_MODELS)
         .ok_or(CodexCredentialCatalogError::Cache)?;
+    // 旧缓存只记录模型 ID，缺少档位时不推断任何资格
+    let daybreak: AccountDaybreakModels = fields
+        .remove("daybreak")
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| CodexCredentialCatalogError::Cache)?
+        .unwrap_or_default();
     if !fields.is_empty() {
         return Err(CodexCredentialCatalogError::Cache);
     }
@@ -902,7 +952,15 @@ fn decode_account_catalog(
         }
         models.push(model.as_str().to_owned());
     }
-    Ok(CodexAccountCatalog::new(scope.clone(), observed_at, models))
+    if daybreak.values().any(|ids| !ids.is_subset(&seen)) {
+        return Err(CodexCredentialCatalogError::Cache);
+    }
+    Ok(CodexAccountCatalog {
+        scope: scope.clone(),
+        observed_at,
+        models,
+        daybreak,
+    })
 }
 
 fn validate_response_etag(etag: &str) -> Result<(), CodexCredentialCatalogError> {
@@ -957,4 +1015,52 @@ fn is_bridge_model(model: &CodexCatalogModel) -> bool {
     serde_json::from_slice::<serde_json::Value>(model.document().body())
         .ok()
         .is_some_and(|value| value["source"] == "excel_bridge")
+}
+
+fn is_specialized_api_model(model: &str) -> bool {
+    // 普通目录不提供 Codex 可见性；仅按已知的专用模型 ID 隐藏，保留未知 ID 和直接调用
+    // 依据 https://developers.openai.com/api/docs/models 与 Codex 的语音通话模型
+    matches!(
+        model,
+        "dall-e-2"
+            | "dall-e-3"
+            | "chatgpt-image-latest"
+            | "gpt-image-1"
+            | "gpt-image-1-mini"
+            | "gpt-image-1.5"
+            | "gpt-image-1.5-2025-12-16"
+            | "gpt-image-2"
+            | "gpt-image-2-2026-04-21"
+            | "gpt-image-2.5-flare"
+            | "gpt-image-2.5-flare-2026-09-08"
+            | "gpt-image-2.5-sunburst"
+            | "gpt-image-2.5-sunburst-2026-09-08"
+            | "gpt-image-2.6-flare"
+            | "gpt-image-2.6-sunburst"
+            | "gpt-live-1"
+            | "gpt-live-1-codex"
+            | "gpt-live-transcribe"
+            | "gpt-realtime"
+            | "gpt-realtime-2025-08-28"
+            | "gpt-realtime-1.5"
+            | "gpt-realtime-2"
+            | "gpt-realtime-2.1"
+            | "gpt-realtime-2.1-mini"
+            | "gpt-realtime-mini"
+            | "gpt-realtime-mini-2025-10-06"
+            | "gpt-realtime-mini-2025-12-15"
+            | "gpt-realtime-translate"
+            | "gpt-realtime-whisper"
+            | "gpt-4o-realtime-preview"
+            | "gpt-4o-realtime-preview-2024-10-01"
+            | "gpt-4o-realtime-preview-2024-12-17"
+            | "gpt-4o-realtime-preview-2025-06-03"
+            | "gpt-4o-mini-realtime-preview"
+            | "gpt-4o-mini-realtime-preview-2024-12-17"
+            | "tts-1"
+            | "tts-1-hd"
+            | "gpt-4o-mini-tts"
+            | "gpt-4o-mini-tts-2025-03-20"
+            | "gpt-4o-mini-tts-2025-12-15"
+    )
 }

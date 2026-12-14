@@ -72,6 +72,12 @@ async function main() {
       await dialog.getByRole('button', { name: '关闭', exact: true }).evaluate(button => button.click())
       const leaving = page.locator('.cp-modal-leave-active')
       await leaving.waitFor({ state: 'attached' })
+      const motion = await leaving.evaluate((mask) => {
+        const outer = getComputedStyle(mask)
+        const inner = getComputedStyle(mask.querySelector('.cp-modal-panel'))
+        return [outer.transitionProperty, outer.transitionDuration, inner.transitionDuration, outer.transitionTimingFunction === inner.transitionTimingFunction]
+      })
+      assert.deepEqual(motion, ['background-color, backdrop-filter', '0.2s', '0.2s', true])
       assert.equal(await leaving.getByLabel('名称', { exact: true }).inputValue(), 'exit-frame-name')
       assert.equal(await leaving.getByRole('heading').textContent(), '编辑 API Key')
       await page.screenshot({ path: `${output}/exit-frame-${width}.png` })

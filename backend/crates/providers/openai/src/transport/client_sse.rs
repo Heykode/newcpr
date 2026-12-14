@@ -61,6 +61,7 @@ impl CodexBackendClient {
             default_client: client.clone(),
             uses_deployment_client: false,
             client,
+            siwc: false,
             websocket_origin_key: websocket_origin_key(&base_url),
             outbound_proxy: None,
             egress_key: String::new(),
@@ -126,22 +127,61 @@ impl CodexBackendClient {
         }
         let profile = self.profile.snapshot();
         let mut headers = self.request_headers_for_http_response(upstream_request, context)?;
-        // 身份投影先完成，再按最终 JSON 大小决定是否使用 zstd。
         // Codex 上游只交付 SSE；即使下游请求 `stream: false`，也要上游流式执行，
         // 再由 API 层收集 canonical events 并返回完整 JSON。不能把下游的传输偏好
         // 直接透传给 Codex，否则上游会以 400 拒绝非流式请求。
         let mut body = upstream_request.body().clone();
-        super::qx_application::project_response_body(&mut body, upstream_request, context);
-        normalize_generate_upstream_body(&mut body);
+        if !self.siwc {
+            normalize_generate_upstream_body(&mut body);
+        }
         body.insert("stream".to_owned(), serde_json::Value::Bool(true));
         body.entry("store")
             .or_insert(serde_json::Value::Bool(false));
-        let endpoint = endpoint_url(&self.base_url, CODEX_RESPONSES_PATH);
+        let path = if self.siwc {
+            "responses"
+        } else {
+            CODEX_RESPONSES_PATH
+        };
+        let endpoint = endpoint_url(&self.base_url, path);
         if let Some(affinity) = &self.routing_affinity {
             affinity.apply(&endpoint, &mut headers);
         }
         let mut upstream_body = serde_json::Value::Object(body);
+        if !self.siwc {
+            super::qx_application::project_response_body(
+                &mut upstream_body,
+                upstream_request,
+                context,
+                &profile,
+            );
+        }
         self.apply_privacy(&mut upstream_body, &mut headers)?;
+        if self.siwc {
+            // 隐私规则可以编辑输入，但不能把会话字段或额外业务头带到另一种授权协议。
+            headers = self.request_headers_for_http_response(upstream_request, context)?;
+            if let Some(object) = upstream_body.as_object_mut() {
+                crate::transport::siwc::validate(object)
+                    .and_then(|()| {
+                        if object
+                            .get("previous_response_id")
+                            .is_some_and(|v| !v.is_null())
+                        {
+                            return Err(gateway_core::error::ProviderError::invalid_request(
+                                "SIWC requires full input over HTTP.",
+                            ));
+                        }
+                        crate::transport::siwc::prepare(object, None);
+                        Ok(())
+                    })
+                    .map_err(|_| {
+                        CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
+                            rule_index: 0,
+                            reason: "SIWC 不支持续接或后台请求",
+                        })
+                    })?;
+                object.insert("stream".to_owned(), serde_json::Value::Bool(true));
+            }
+        }
         let upstream_body = upstream_body.as_object().ok_or_else(|| {
             CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
                 rule_index: 0,
@@ -159,7 +199,7 @@ impl CodexBackendClient {
             "upstream.request.headers",
             serde_json::json!({
                 "method": "POST",
-                "endpoint": CODEX_RESPONSES_PATH,
+                "endpoint": path,
             }),
             headers
                 .iter()
@@ -173,9 +213,10 @@ impl CodexBackendClient {
             Some(&headers),
         );
         trace.capture("upstream.request.body", &body);
-        let compressed = !upstream_request
-            .oauth_guardian_role()
-            .is_some_and(gateway_protocol::openai::CodexGuardianRole::uses_sampler_transport);
+        let compressed = !self.siwc
+            && !upstream_request
+                .oauth_guardian_role()
+                .is_some_and(gateway_protocol::openai::CodexGuardianRole::uses_sampler_transport);
         let body = if compressed {
             compress_request_body(body)
                 .await
@@ -209,9 +250,15 @@ impl CodexBackendClient {
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
         let diagnostics = response_meta::diagnostics(Some(status.as_u16()), response.headers());
-        let turn_state = response_meta::turn_state(response.headers());
-        let set_cookie_headers = response_meta::set_cookie_headers(response.headers());
-        let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
+        let (turn_state, set_cookie_headers, rate_limit_headers) = if self.siwc {
+            (None, Vec::new(), Vec::new())
+        } else {
+            (
+                response_meta::turn_state(response.headers()),
+                response_meta::set_cookie_headers(response.headers()),
+                response_meta::rate_limit_headers(response.headers()),
+            )
+        };
         let rate_limit_observed_at = std::time::SystemTime::now();
         let response_metadata = response_meta::response_metadata(response.headers());
         let retry_after_seconds = retry_after_seconds(response.headers(), None);
@@ -372,10 +419,14 @@ impl CodexBackendClient {
         }
 
         // Preserve the original seed for the subsequent opening-header projection too.
-        let mut websocket_request = super::qx_application::project_response_request(
-            &websocket_upstream_request(request),
-            context,
-        );
+        let mut websocket_request = websocket_upstream_request(request, self.siwc);
+        if !self.siwc {
+            websocket_request = super::qx_application::project_response_copy(
+                websocket_request,
+                context,
+                Some(&self.profile.snapshot()),
+            );
+        }
         let mut headers =
             self.request_headers_for_websocket_response(&websocket_request, context)?;
         if let Some(affinity) = &self.routing_affinity {
@@ -403,12 +454,29 @@ impl CodexBackendClient {
                 },
             ));
         };
+        let mut privacy_body = privacy_body;
+        if self.siwc {
+            let same_id = privacy_body.get("previous_response_id")
+                == request.body().get("previous_response_id");
+            if !same_id || super::siwc::validate(&privacy_body).is_err() {
+                return Err(CodexClientError::Privacy(
+                    gateway_core::settings::privacy::PrivacyError {
+                        rule_index: 0,
+                        reason: "SIWC 续接范围不一致",
+                    },
+                ));
+            }
+            super::siwc::prepare(&mut privacy_body, None);
+            privacy_body.insert("stream".to_owned(), serde_json::Value::Bool(true));
+            headers = self.request_headers_for_websocket_response(request, context)?;
+        }
         *websocket_request.body_mut() = privacy_body;
         let mut websocket_create = CodexWebSocketConnection::response_create_opening(
             &self.base_url,
             &generate_key(),
             websocket_header_pairs(&headers),
             &websocket_request,
+            self.siwc,
         );
         websocket_create.connection.outbound_proxy = self.outbound_proxy.clone();
         websocket_create.connection.session_proxy = self
@@ -489,7 +557,10 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(can_reduce_history.then_some(&mut websocket_request));
+            socket.prepare_continuation(
+                can_reduce_history.then_some(&mut websocket_request),
+                self.siwc,
+            );
         }
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
@@ -881,8 +952,12 @@ impl CodexBackendClient {
                     ),
                     transport: CodexBackendTransport::WebSocket,
                     websocket_connection_id: Some(exchange.websocket_connection_id),
-                    turn_state: exchange.turn_state,
-                    set_cookie_headers: exchange.set_cookie_headers,
+                    turn_state: if self.siwc { None } else { exchange.turn_state },
+                    set_cookie_headers: if self.siwc {
+                        Vec::new()
+                    } else {
+                        exchange.set_cookie_headers
+                    },
                     rate_limit_headers: exchange.rate_limit_headers,
                     rate_limit_observed_at: exchange.rate_limit_observed_at,
                     rate_limit_updates: Some(exchange.rate_limit_updates),
@@ -943,7 +1018,10 @@ impl CodexBackendClient {
         context: CodexRequestContext<'_>,
         client_version: Option<&str>,
     ) -> CodexClientResult<CodexModelCatalogSnapshot> {
-        let endpoint = endpoint_url(&self.base_url, "codex/models");
+        let endpoint = endpoint_url(
+            &self.base_url,
+            if self.siwc { "models" } else { "codex/models" },
+        );
         let profile = self.profile.snapshot();
         let headers = self.model_request_headers(&profile, context)?;
         const CATALOG_READ_IDLE: Duration = Duration::from_secs(30);
@@ -953,13 +1031,14 @@ impl CodexBackendClient {
         let mut response = tokio::time::timeout(
             CATALOG_READ_IDLE,
             self.send_profiled(&profile, false, |client| {
-                client
-                    .get(endpoint)
-                    .query(&[(
-                        "client_version",
-                        client_version.unwrap_or(profile.codex_version.as_str()),
-                    )])
-                    .headers(headers)
+                let builder = client.get(endpoint).headers(headers);
+                if self.siwc {
+                    return builder;
+                }
+                builder.query(&[(
+                    "client_version",
+                    client_version.unwrap_or(profile.codex_version.as_str()),
+                )])
             }),
         )
         .await
@@ -999,6 +1078,9 @@ impl CodexBackendClient {
                 transport_metrics: Box::default(),
                 send_phase: CodexUpstreamSendPhase::AfterPayload,
             });
+        }
+        if self.siwc {
+            return Ok(super::catalog::parse_siwc_catalog(&body, etag.as_deref())?);
         }
         Ok(parse_codex_model_catalog(&body, etag.as_deref())?)
     }
@@ -1172,7 +1254,11 @@ async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let permit = workers.acquire().await.map_err(std::io::Error::other)?;
     tokio_util::task::AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        zstd::stream::encode_all(std::io::Cursor::new(body), 3)
+        use std::io::Write;
+        // 流式帧和 Codex 一致，短请求也不声明原始长度。
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
+        encoder.write_all(&body)?;
+        encoder.finish()
     }))
     .await
     .map_err(std::io::Error::other)?

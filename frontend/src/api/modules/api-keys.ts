@@ -101,6 +101,18 @@ interface ApiKeyIdParam {
   id: string
 }
 
+export function getApiKeyOptions(data: { groupId?: string, cursor?: string, limit?: number }, options: RequestOptions = {}) {
+  return request<{
+    items: { id: string, name: string, prefix: string, enabled: boolean }[]
+    nextCursor: string | null
+  }>({
+    url: '/api/admin/client-keys/options',
+    method: 'GET',
+    params: data,
+    ...options,
+  })
+}
+
 export function getApiKeys(data: ApiKeyListParams, options: RequestOptions = {}) {
   return request<ApiKeyListResponse>({
     url: '/api/admin/client-keys',

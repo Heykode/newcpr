@@ -123,18 +123,29 @@ Questions to answer:
 - `BaseIconButton.pressed` 未提供时省略 `aria-pressed`，显式 false 必须保留为 `aria-pressed="false"`。
 - 新增表单项不在尚未编辑时显示必填错误；失焦或提交后提示，提交始终完整验证。
   动态规则使用稳定身份，删除前项不能把后项的输入状态移到其他规则。
+- 运行设置的 `maxSameAccountRetries`（默认 3）与 `maxAccountSwitches`（默认 31）是独立的
+  0–31 整数；`maxRequestAttempts` 为 1–32。清空不是 0，折叠后保存仍须校验。
+  三语提示区分故障换号、资格重选和 WS 传输恢复；浏览器验证显式 0、保存及刷新回读。
 - API Key 安装 ID 默认空，生成只填草稿，保存后发送；清空删除该 Key 覆盖。
   代理测试结果放选择器旁，出口 IP 放详情，不新增说明卡片。
 
-### 主题与共享侧栏（主题对齐官方 UI 68458e62e）
+### 主题与共享侧栏（官方 UI 4ff8a588 适配）
 
+- 浅色 `soft` 卡片最外层阴影使用 `0 10px 20px -14px` 和原有 `0.28` 透明度。
+  保留内层、暗色、普通材质和强度缩放；零强度和 `qianxing` 的无阴影规则仍优先。
 - `createTheme({ name, preset, colorId, primaryColor, customization })` 统一派生。
-  `themeProfiles` 提供尺寸/材质组合，`resolveThemeProfile` 保留现有功能色和中性色，
-  未编辑背景/文字使用明暗默认值。主色不连带覆盖信息/链接色。`themePresets` 只控制表面高光、渐变和阴影。
-  材质不提供 customization，不改变配色、圆角、字号和尺寸；显式 customization 独立生效。
-  无自定义时常规配置控件圆角为 8px、卡片 18px；QX 为 6px 控件和 10px 卡片，侧栏为 0。明暗模式一致，显式尺寸覆盖优先。
+  `themeCustomization.profile` 记录尺寸来源 `id` 和预设填入的 `inherited` 键，只有与来源尺寸相符的标记有效。
+  切换 `themeProfiles` 只替换继承项，保留手动项、来源不明的旧配置、直接 Token 和独立材质。
+  改主色保留尺寸来源；单项恢复或手输当前默认尺寸后重新跟随预设。碰巧等于下一预设的手动值仍可重置，
+  只改来源也计入未保存修改。保存、撤销、重读必须保留来源。
+  明暗预览由草稿模式和系统偏好决定，不污染正式页面。默认/柔光材质侧栏默认圆角为 0/18px；
+  显式尺寸优先。千行暖白保留本地色板、输入描边、6px 控件和 10px 卡片。
   持久化键 `codex-proxy-rs-theme` 不变，无 `themePreset` 的旧配置补 `default`。
-- 预设底色仅参与表面派生，不写回 seed；显式 `colorBgBase` 优先。输入标签使用文字基色 6% 透明度的 `controlItemBg`；在控件、容器及条纹宿主上合成后校验文字对比度。Segmented 使用独立 `segmentedTrackBg`，显式输入背景覆盖同步作用于轨道。
+- 预设底色仅参与表面派生，不写回 seed；背景字段显示实际容器底色。显式确认 `colorBgBase` 即使与通用底色相同也保留，只有重置才恢复自动派生。
+  单选和复选的普通选中及半选标记使用 `text-cp-text-light-solid`，不能借用主按钮文字色；检查正常、禁用、错误态的实际颜色。
+  输入标签、分段轨道与输入框分别覆盖，透明度按真实 Token 白名单判断，账号分组显式启用透明度。
+- `BaseModal` 遮罩只过渡背景与滤镜，面板继承时长及缓动。保留离场清理、焦点和滚动锁；减少动效时长归零，减少透明度时禁用遮罩模糊。
+- `useFestival` 只根据本地圣诞与北京时间春节自动生效；登录链接只预览挂饰，状态不持久化。隐藏暂停，恢复可见重新计算，减少动效只显示静态标识。
 - 本地 CSS Token 与直接覆盖键仍为 `--cp-*`。移植官方无前缀 Token 消费者时，
   同步调整过滤、预览和显示；派生变量列表不得因错误前缀变成空白。
 - `BaseSidebar` 是公共布局；`AppSidebar` 承担本地菜单与路由。
@@ -142,7 +153,7 @@ Questions to answer:
   手机点击菜单先收起遮罩和焦点锁，再等待 route guard，避免离页确认框被遮挡。
 - `BasePopover` 的 `enterable=false` 禁止鼠标驻留，不抹掉键盘 focusin 和离开清理；
   `role` 只接受 tooltip/dialog。折叠侧栏使用 tooltip，分组 Popover 保留触屏点击。
-- 浏览器验收包含四预设、两材质、明暗、旧存储/保存刷新、自定义覆盖、被取消的导航、
+- 浏览器验收包含五预设、两材质、明暗、旧存储/保存刷新、自定义覆盖、被取消的导航、
   手机焦点与真实多分组几何布局。复用 `theme-preview.mjs` 和 `upstream-v3330.mjs`，
   单次场景扩展放仓库外；仅类型通过不能证明遮挡和重叠不存在。
 

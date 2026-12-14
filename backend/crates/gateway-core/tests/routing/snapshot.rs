@@ -611,7 +611,7 @@ fn scheduling_settings_are_frozen_in_existing_plans() {
     *store.facts.lock().unwrap() = Ok(make(
         2,
         updated,
-        gateway_core::account::ResetWindowWeights::new([1.0, 0.0, 2.0]).unwrap(),
+        gateway_core::account::QuotaResetConfig::new([1.0, 0.0, 2.0], 30).unwrap(),
     ));
     *store.current_revision.lock().unwrap() = Ok(revision(2));
     let second = block_on(compiler.compile()).unwrap();
@@ -632,7 +632,7 @@ fn scheduling_settings_are_frozen_in_existing_plans() {
         .unwrap();
     assert_eq!(
         next.account_selection_policy().quota_reset_window_weights(),
-        gateway_core::account::ResetWindowWeights::new([1.0, 0.0, 2.0]).unwrap()
+        gateway_core::account::QuotaResetConfig::new([1.0, 0.0, 2.0], 30).unwrap()
     );
 }
 

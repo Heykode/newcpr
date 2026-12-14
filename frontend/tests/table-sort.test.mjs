@@ -8,7 +8,7 @@ import ts from 'typescript'
 import * as vue from 'vue'
 
 const columns = [
-  { key: 'identity', sortable: 'email' },
+  { key: 'identity', sortable: 'name' },
   { key: 'addedAt', sortable: true },
   { key: 'actions' },
 ]
@@ -44,11 +44,11 @@ test('sort persists across remount and stays isolated between account and key li
   const first = mount(t, saved)
   assert.equal(first.sort.value, undefined)
   assert.equal(saved.getItem(`${prefix}accounts`), null)
-  first.sort.value = { key: 'email', direction: 'asc' }
+  first.sort.value = { key: 'name', direction: 'asc' }
   await vue.nextTick()
   first.stop()
   const reopened = mount(t, saved)
-  assert.deepEqual({ ...reopened.sort.value }, { key: 'email', direction: 'asc' })
+  assert.deepEqual({ ...reopened.sort.value }, { key: 'name', direction: 'asc' })
   assert.equal(mount(t, saved, 'api-keys').sort.value, undefined)
   reopened.sort.value = undefined
   await vue.nextTick()
@@ -56,7 +56,7 @@ test('sort persists across remount and stays isolated between account and key li
 })
 
 test('invalid or stale stored sort falls back to existing defaults', (t) => {
-  for (const raw of ['{broken', 'null', '[]', '42', '{"key":"identity","direction":"asc"}', '{"key":"actions","direction":"desc"}', '{"key":"addedAt","direction":"sideways"}']) {
+  for (const raw of ['{broken', 'null', '[]', '42', '{"key":"email","direction":"asc"}', '{"key":"identity","direction":"asc"}', '{"key":"actions","direction":"desc"}', '{"key":"addedAt","direction":"sideways"}']) {
     const saved = storage()
     saved.setItem(`${prefix}accounts`, raw)
     assert.equal(mount(t, saved).sort.value, undefined, raw)

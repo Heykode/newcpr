@@ -343,6 +343,10 @@ pub struct AccountSummaryView {
 #[serde(rename_all = "camelCase")]
 pub struct AccountView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<gateway_admin::model::accounts::AccountConnection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub platform_icon: Option<String>,
     pub capabilities: AccountCapabilitiesView,
@@ -953,6 +957,8 @@ fn default_connection_test_prompt() -> String {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AccountModelView {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub daybreak: Vec<gateway_protocol::request::Daybreak>,
     pub id: String,
     pub label: String,
 }
@@ -1250,7 +1256,21 @@ impl AccountExportData {
         Self(value)
     }
 
-    pub(super) fn from_result(bundle: AccountExportBundle) -> Self {
+    pub(super) fn from_result(
+        bundle: AccountExportBundle,
+        timezone: gateway_core::time::DeploymentTimeZone,
+    ) -> Self {
+        let filename = format!(
+            "cpr-accounts-{}.json",
+            timezone.local(bundle.exported_at).format("%Y-%m-%d")
+        );
+        let local_accounts = bundle.local_accounts.into_iter().map(|item| {
+            serde_json::json!({
+                "id": item.id, "provider": item.provider.as_str(), "index": item.index, "status": item.status,
+                "createdAt": timezone.local(item.created_at).to_rfc3339(),
+                "updatedAt": timezone.local(item.updated_at).to_rfc3339(),
+            })
+        }).collect::<Vec<_>>();
         let relogin = bundle
             .relogin
             .into_iter()
@@ -1267,14 +1287,24 @@ impl AccountExportData {
             .documents
             .into_iter()
             .map(|document| {
-                serde_json::json!({
-                    "provider": document.provider_kind.to_string(),
-                    "document": provider_document_value(document.document),
-                })
+                let provider = document.provider_kind.to_string();
+                let mut data = provider_document_value(document.document);
+                // 仅展开标准账号列表，其他 Provider 文档保持原样
+                if let Some(object) = data.as_object_mut()
+                    && object.len() == 1
+                    && object.get("accounts").is_some_and(Value::is_array)
+                {
+                    object.insert("provider".into(), Value::String(provider));
+                    return data;
+                }
+                serde_json::json!({"provider": provider, "document": data})
             })
             .collect::<Vec<_>>();
         Self::new(serde_json::json!({
+            "version": 1,
             "exportedAt": bundle.exported_at.to_rfc3339(),
+            "fileName": filename,
+            "localAccounts": local_accounts,
             "documents": documents,
             "relogin": relogin,
         }))
@@ -1385,6 +1415,16 @@ mod account_export_data_tests {
         let secret = "JBSWY3DPEHPK3PXP";
         let bundle = AccountExportBundle {
             exported_at: Utc::now(),
+            local_accounts: vec![
+                gateway_admin::model::provider_credentials::AccountExportMetadata {
+                    id: "acct_export".into(),
+                    provider: ProviderKind::new("openai").unwrap(),
+                    index: 0,
+                    status: "active",
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                },
+            ],
             documents: vec![ProviderExport {
                 provider_kind: ProviderKind::new("openai").unwrap(),
                 account_ids: vec![ProviderAccountId::new("acct_export").unwrap()],
@@ -1400,10 +1440,20 @@ mod account_export_data_tests {
                 mfa_secret: secret.to_owned(),
             }],
         };
-        let data = AccountExportData::from_result(bundle);
+        let data = AccountExportData::from_result(bundle, Default::default());
         assert!(!format!("{data:?}").contains(secret));
         let value = serde_json::to_value(data).unwrap();
         assert_eq!(value["documents"][0]["provider"], "openai");
+        assert_eq!(value["version"], 1);
+        assert!(
+            value["fileName"]
+                .as_str()
+                .unwrap()
+                .starts_with("cpr-accounts-")
+        );
+        assert_eq!(value["localAccounts"][0]["id"], "acct_export");
+        assert_eq!(value["localAccounts"][0]["status"], "active");
+        assert!(value["localAccounts"][0].get("credentials").is_none());
         assert_eq!(value["relogin"][0]["accountId"], "acct_export");
         assert_eq!(value["relogin"][0]["mfaSecret"], secret);
     }
@@ -1420,6 +1470,7 @@ pub struct AccountCapabilitiesView {
     pub quota_credits: bool,
     pub quota: bool,
     pub quota_refresh: bool,
+    pub quota_forecast: bool,
     pub profile: bool,
     pub subscription: bool,
     pub avatar: bool,
@@ -1442,6 +1493,7 @@ impl AccountCapabilitiesView {
             model_catalog_download: value.model_catalog_download && (!openai || native),
             quota: value.quota,
             quota_refresh: value.quota_refresh,
+            quota_forecast: value.quota_forecast,
             profile: value.profile,
             subscription: value.subscription,
             avatar: value.avatar,
@@ -1457,6 +1509,7 @@ impl AccountCapabilitiesView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelRateLimitView {
+    pub recovery_probe_required: bool,
     pub model: String,
     pub until: String,
     pub until_display: String,

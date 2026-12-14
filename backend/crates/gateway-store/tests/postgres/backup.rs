@@ -4,7 +4,7 @@ use chrono::Utc;
 use secrecy::SecretString;
 
 use gateway_admin::model::backup::{
-    BackupRecordSeed, BackupSettings, BackupStatus, BackupTriggerKind, UpdateBackupScheduleCommand,
+    BackupRecordSeed, BackupSettings, BackupStatus, UpdateBackupScheduleCommand,
     UpdateBackupStorageCommand,
 };
 use gateway_admin::model::{MutationActor, MutationContext};
@@ -15,14 +15,15 @@ use gateway_store::postgres::PgBackupRepository;
 use super::TestDatabase;
 
 fn seed(
+    storage_revision: u64,
     hex_suffix: &str,
-    trigger: BackupTriggerKind,
     scheduled_at: Option<chrono::DateTime<Utc>>,
 ) -> BackupRecordSeed {
     let id = format!("backup_{hex_suffix}");
     BackupRecordSeed {
+        storage_revision,
+        created_at: Utc::now(),
         id: id.clone(),
-        trigger_kind: trigger,
         scheduled_at,
         object_key: format!("codex/2026/08/01/{id}.dump"),
         expires_at: None,
@@ -140,7 +141,7 @@ async fn backup_mutations_roll_back_if_their_audit_cannot_be_written() {
     let repository = PgBackupRepository::new(db.pool.clone());
     sqlx::query("alter table admin_audit_events add constraint reject_backup_audit check (action <> 'backup.created')")
         .execute(&db.pool).await.unwrap();
-    let failed_seed = seed(&"a".repeat(32), BackupTriggerKind::Manual, None);
+    let failed_seed = seed(1, &"a".repeat(32), None);
     assert!(
         repository
             .insert_backup_record(failed_seed.clone(), &context())
@@ -221,6 +222,15 @@ async fn storage_rotation_pauses_schedule_and_rejects_stale_verification() {
     assert!(after.next_run_at.is_none());
     assert!(after.last_verified_at.is_none());
     assert_eq!(after.cron_expression, before.cron_expression);
+    let stale = seed(before.storage_revision, &"e".repeat(32), None);
+    assert_eq!(
+        repository
+            .insert_backup_record(stale, &context())
+            .await
+            .unwrap_err()
+            .kind(),
+        AdminStoreErrorKind::StaleRevision
+    );
     assert!(
         !repository
             .record_verification(before.storage_revision, Utc::now())
@@ -322,15 +332,26 @@ async fn backup_lifecycle_transitions_through_deleting_and_hard_delete() {
     };
     let repository = PgBackupRepository::new(db.pool.clone());
 
+    let mut queued = seed(1, &"a".repeat(32), None);
+    queued.expires_at = Some(queued.created_at + chrono::Duration::days(1));
     let record = repository
-        .insert_backup_record(
-            seed(&"a".repeat(32), BackupTriggerKind::Manual, None),
-            &context(),
-        )
+        .insert_backup_record(queued.clone(), &context())
         .await
         .expect("insert queued");
     assert_eq!(record.status, BackupStatus::Queued);
     assert_eq!(record.attempt_count, 0);
+    assert_eq!(
+        record.created_at.timestamp_micros(),
+        queued.created_at.timestamp_micros()
+    );
+    let expiration = record.expires_at.unwrap();
+    assert!(
+        repository
+            .list_expired_records(expiration, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let claimed = repository
         .claim_next_queued(Utc::now())
@@ -373,6 +394,19 @@ async fn backup_lifecycle_transitions_through_deleting_and_hard_delete() {
         .expect("transition matched");
     assert_eq!(completed.status, BackupStatus::Completed);
     assert!(completed.completed_at.is_some());
+    assert!(
+        repository
+            .list_expired_records(expiration - chrono::Duration::microseconds(1), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let expired = repository
+        .list_expired_records(expiration, 10)
+        .await
+        .unwrap();
+    assert_eq!(expired.len(), 1);
+    assert_eq!(expired[0].id, record.id);
 
     let deleting = repository
         .transition_to_deleting(&record.id, Utc::now(), Some(&context()))
@@ -404,17 +438,11 @@ async fn active_task_unique_index_blocks_second_queued() {
     let repository = PgBackupRepository::new(db.pool.clone());
 
     repository
-        .insert_backup_record(
-            seed(&"a".repeat(32), BackupTriggerKind::Manual, None),
-            &context(),
-        )
+        .insert_backup_record(seed(1, &"a".repeat(32), None), &context())
         .await
         .expect("first queued");
     let error = repository
-        .insert_backup_record(
-            seed(&"b".repeat(32), BackupTriggerKind::Manual, None),
-            &context(),
-        )
+        .insert_backup_record(seed(1, &"b".repeat(32), None), &context())
         .await
         .expect_err("second queued must conflict");
     assert_eq!(error.kind(), AdminStoreErrorKind::Conflict);
@@ -441,10 +469,7 @@ async fn active_task_unique_index_blocks_second_queued() {
         .await
         .expect("fail task");
     repository
-        .insert_backup_record(
-            seed(&"c".repeat(32), BackupTriggerKind::Manual, None),
-            &context(),
-        )
+        .insert_backup_record(seed(1, &"c".repeat(32), None), &context())
         .await
         .expect("third queued after terminal");
 
@@ -458,26 +483,63 @@ async fn scheduled_insert_dedupes_by_logical_time() {
     };
     let repository = PgBackupRepository::new(db.pool.clone());
 
-    let at = Utc::now();
-    let first = repository
-        .insert_scheduled_record(seed(
-            &"a".repeat(32),
-            BackupTriggerKind::Scheduled,
-            Some(at),
-        ))
-        .await
-        .expect("first scheduled");
-    assert!(first);
-    let second = repository
-        .insert_scheduled_record(seed(
-            &"b".repeat(32),
-            BackupTriggerKind::Scheduled,
-            Some(at),
-        ))
-        .await
-        .expect("dedup conflict returns false");
-    assert!(!second);
-
+    let settings = enable_verified_schedule(&repository).await;
+    let at = settings.next_run_at.unwrap();
+    let next = Some(at + chrono::Duration::days(1));
+    let cron = settings.cron_expression.as_deref().unwrap();
+    let zone = settings.schedule_timezone.as_deref().unwrap();
+    for (revision, days, cursor) in [
+        (settings.storage_revision + 1, 7, Some(at)),
+        (settings.storage_revision, 8, Some(at)),
+        (settings.storage_revision, 7, None),
+    ] {
+        assert!(
+            !repository
+                .insert_scheduled_record(
+                    seed(revision, &"c".repeat(32), Some(at)),
+                    next,
+                    cron,
+                    zone,
+                    cursor,
+                    days
+                )
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            repository.load_settings().await.unwrap().next_run_at,
+            Some(at)
+        );
+    }
+    assert!(
+        repository
+            .insert_scheduled_record(
+                seed(settings.storage_revision, &"a".repeat(32), Some(at)),
+                next,
+                cron,
+                zone,
+                Some(at),
+                7
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(repository.load_settings().await.unwrap().next_run_at, next);
+    let after = Some(at + chrono::Duration::days(2));
+    assert!(
+        !repository
+            .insert_scheduled_record(
+                seed(settings.storage_revision, &"b".repeat(32), Some(at)),
+                after,
+                cron,
+                zone,
+                next,
+                7
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(repository.load_settings().await.unwrap().next_run_at, after);
     db.close().await;
 }
 
@@ -502,7 +564,7 @@ async fn storage_identity_is_locked_once_records_exist() {
 
     repository
         .insert_backup_record(
-            seed(&"a".repeat(32), BackupTriggerKind::Manual, None),
+            seed(second.storage_revision, &"a".repeat(32), None),
             &context(),
         )
         .await

@@ -4,7 +4,8 @@ use super::*;
 use gateway_core::routing::AccountGroupId;
 
 pub(crate) const ENTITY: &str = "provider account";
-pub(crate) const CREDENTIALS_MAX_BYTES: usize = 256 * 1024;
+// 序列化上限含 scopes 的 JSON 数组开销。实际载荷仍由 Provider 和数据库限制为 256 KiB。
+pub(crate) const CREDENTIALS_MAX_BYTES: usize = 512 * 1024;
 pub(crate) const QUOTA_MAX_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_ADMIN_IMPORT_BATCH: usize = 200;
 pub(crate) const ADMIN_USAGE_CHUNK_SIZE: usize = 200;
@@ -288,6 +289,7 @@ impl fmt::Debug for RotateProviderAccount {
 
 #[derive(Debug, Clone)]
 pub struct BatchUpdateProviderAccountsAdmin {
+    pub connection: Option<gateway_admin::model::accounts::AccountConnection>,
     pub platform_icon: Option<String>,
     pub credential_proxy_id: Option<Option<String>>,
     pub pauses: gateway_admin::model::accounts::PreparedQuotaPauses,
@@ -422,7 +424,7 @@ pub(crate) const REFRESH_CANDIDATES_SELECT: &str = "select
        and has_refresh_token
        and (
          (
-           provider_kind = 'openai' and authentication_kind = 'oauth'
+           provider_kind = 'openai' and authentication_kind in ('oauth', 'siwc')
            and credential_state = 'expired' and last_error_reason = 'access_token_expired'
            and (next_refresh_at is null or next_refresh_at <= $4)
          )

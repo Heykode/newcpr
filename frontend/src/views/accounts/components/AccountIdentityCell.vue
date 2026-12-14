@@ -4,6 +4,7 @@ import { KeyRound, Moon, Sun } from '@lucide/vue'
 import { computed } from 'vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
+import DaybreakFlags from '@/components/daybreak-flags/index.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 
 import AccountQualityMonitorBadge from '@/components/quality-ops/AccountQualityMonitorBadge.vue'
@@ -15,7 +16,7 @@ import AccountSecondaryText from './AccountSecondaryText.vue'
 
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 type AccountIdentity = Pick<AccountRow, 'id' | 'email' | 'planType' | 'planTypeDisplay'>
-  & Partial<Pick<AccountRow, 'customName' | 'name'>>
+  & Partial<Pick<AccountRow, 'customName' | 'name' | 'daybreak'>>
   & Partial<Pick<AccountRow, 'provider' | 'authenticationKind' | 'platformIcon'>>
   & Partial<Pick<AccountRow, 'accountId'>>
   & Partial<Pick<AccountRow, 'qualityMonitoring'>>
@@ -43,6 +44,7 @@ const props = withDefaults(
   },
 )
 
+const tierLabel = computed(() => props.account.daybreak?.map(tier => t(`accounts.daybreak.${tier}`)).join(', '))
 const dutyLabel = computed(() => props.scheduleDuty ? t(`accounts.schedule.duty.${props.scheduleDuty}`) : '')
 const emailText = computed(() => {
   const email = props.account.email?.trim()
@@ -123,13 +125,21 @@ const avatarToneClass = computed(() => {
         <span class="min-w-0 truncate text-cp font-heavy text-cp-text">
           {{ displayTitle }}
         </span>
+        <BasePopover v-if="account.daybreak?.length" class="shrink-0" trigger="hover-click" placement="top" role="tooltip" :hover-delay="180">
+          <template #trigger="{ id, open }">
+            <button type="button" class="flex min-h-6 items-center" :aria-label="tierLabel" :aria-expanded="open" :aria-describedby="open ? id : undefined">
+              <DaybreakFlags :tiers="account.daybreak" />
+            </button>
+          </template>
+          <DaybreakFlags class="max-w-[min(24rem,calc(100vw-2rem))] px-3 py-2" :tiers="account.daybreak" explain />
+        </BasePopover>
         <span
           v-if="metaPosition === 'title' && (showPlan || $slots.meta)"
           class="inline-flex shrink-0 items-center justify-end"
           :class="metaGapClass"
         >
           <slot name="meta" />
-          <AccountPlanBadge v-if="showPlan" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
+          <AccountPlanBadge v-if="showPlan" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
         </span>
       </div>
       <div v-if="mobile" class="col-start-3 row-start-1">
@@ -141,7 +151,7 @@ const avatarToneClass = computed(() => {
         :class="metaGapClass"
       >
         <slot name="meta" />
-        <AccountPlanBadge v-if="showPlan" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
+        <AccountPlanBadge v-if="showPlan" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
       </div>
       <div v-if="secondaryText && (customName || metaPosition !== 'secondary' || (!showPlan && !$slots.meta))" :class="mobile ? 'col-span-3 col-start-1 row-start-2 min-w-0 break-all text-xs leading-4 text-cp-text-secondary' : ['truncate font-emphasis', secondaryClass]">
         <span v-if="mobile">{{ secondaryText }}</span>

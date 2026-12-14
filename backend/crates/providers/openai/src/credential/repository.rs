@@ -20,7 +20,7 @@ const PROVIDER_NAME: &str = "openai";
 /// 只提供 Cookie 编辑视图；不能用令牌或账号资料变更申请目录结转
 pub(super) struct CookieDataUpdate<'a> {
     account: &'a ProviderAccount,
-    data: CodexCredentialData,
+    data: super::CodexOAuthCredentialData,
 }
 
 impl CookieDataUpdate<'_> {
@@ -29,7 +29,7 @@ impl CookieDataUpdate<'_> {
     }
 
     pub(super) fn cookies_mut(&mut self) -> &mut Vec<CodexCookie> {
-        self.data.cookies_mut()
+        &mut self.data.cookies
     }
 }
 
@@ -182,7 +182,20 @@ impl CodexCredentialRepository {
         if loaded.account.provider().as_str() != PROVIDER_NAME {
             return Err(CredentialRepositoryError::InvalidCredentialData(None));
         }
-        CodexCredentialCodec::decode(&loaded.credential).map_err(Into::into)
+        let runtime = CodexCredentialCodec::decode(&loaded.credential)?;
+        if !matches!(
+            (
+                &runtime.authentication,
+                loaded.account.authentication_kind()
+            ),
+            (
+                super::CodexRuntimeAuthentication::OAuth(_),
+                super::CODEX_AUTHENTICATION_KIND_OAUTH
+            ) | (super::CodexRuntimeAuthentication::Siwc(_), super::SIWC)
+        ) {
+            return Err(CredentialRepositoryError::InvalidCredentialData(None));
+        }
+        Ok(runtime)
     }
 
     pub async fn load_runtime_credential(
@@ -236,6 +249,9 @@ impl CodexCredentialRepository {
         account: &'a ProviderAccount,
     ) -> Result<CookieDataUpdate<'a>, CredentialRepositoryError> {
         let data = self.load_complete_data(account).await?;
+        let CodexCredentialData::OAuth(data) = data else {
+            return Err(CredentialRepositoryError::InvalidCredentialData(None));
+        };
         Ok(CookieDataUpdate { account, data })
     }
 
@@ -244,7 +260,8 @@ impl CodexCredentialRepository {
         &self,
         update: CookieDataUpdate<'_>,
     ) -> Result<SessionDataRevision, CredentialRepositoryError> {
-        let credential = CodexCredentialCodec::encode_complete(update.data)?;
+        let credential =
+            CodexCredentialCodec::encode_complete(CodexCredentialData::OAuth(update.data))?;
         self.store
             .compare_and_swap_session_data(update.account, credential)
             .await?
@@ -360,7 +377,7 @@ impl CodexCredentialRepository {
     }
 }
 
-fn unchanged_profile(account: &ProviderAccount) -> ProviderAccountUpdate {
+pub(super) fn unchanged_profile(account: &ProviderAccount) -> ProviderAccountUpdate {
     ProviderAccountUpdate {
         account_id: account.id().clone(),
         name: account.name().to_owned(),
@@ -394,7 +411,7 @@ pub(super) fn only_quota_observation_advanced(
     ) == *selected
 }
 
-fn cas_revision(
+pub(super) fn cas_revision(
     outcome: CredentialCasOutcome,
 ) -> Result<CredentialRevision, CredentialRepositoryError> {
     match outcome {

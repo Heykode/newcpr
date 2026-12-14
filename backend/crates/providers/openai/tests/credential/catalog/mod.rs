@@ -214,7 +214,8 @@ async fn restored_catalog_is_account_scoped_and_keeps_original_objects() {
             expected
         );
         let document: serde_json::Value =
-            serde_json::from_slice(models[0].payload.body()).expect("document");
+            serde_json::from_slice(models[0].content.native().expect("native model").body())
+                .expect("document");
         assert_eq!(
             document,
             serde_json::json!({
@@ -363,10 +364,10 @@ async fn disabled_account_refresh_discovers_models_with_the_pinned_account() {
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "application/json")
-                .set_body_raw(
-                    br#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4"}]}"#.to_vec(),
-                    "application/json",
-                ),
+                .set_body_json(serde_json::json!({"models":[
+                    {"slug":"gpt-5.4","display_name":"GPT-5.4","available_access_programs":{"cyber":["standard","daybreak_blue","daybreak_red"]}},
+                    {"slug":"gpt-5.5","display_name":"GPT-5.5","available_access_programs":{"cyber":["standard"]}}
+                ]})),
         )
         .expect(1)
         .mount(&server)
@@ -378,7 +379,15 @@ async fn disabled_account_refresh_discovers_models_with_the_pinned_account() {
         .await
         .expect("disabled account refresh still discovers models");
 
-    assert_eq!(catalog.models(), ["gpt-5.4"]);
+    use gateway_protocol::request::Daybreak;
+    assert_eq!(catalog.models(), ["gpt-5.4", "gpt-5.5"]);
+    assert_eq!(catalog.daybreak("gpt-5.4"), [Daybreak::Blue, Daybreak::Red]);
+    assert!(catalog.daybreak("gpt-5.5").is_empty());
+    let cached = service
+        .cached_or_refresh_account_catalog(&account)
+        .await
+        .unwrap();
+    assert_eq!(cached, catalog);
     server.verify().await;
 }
 
@@ -1414,4 +1423,86 @@ async fn client_catalog_keeps_peer_models_when_the_representatives_catalog_chang
         ["replacement", "shared"]
     );
     server.verify().await;
+}
+
+#[tokio::test]
+async fn siwc_and_oauth_catalogs_respect_the_same_group_and_model_scope() {
+    use crate::support::seed_account_catalog;
+    use serde_json::json;
+    let store = Arc::new(MemoryAccountStore::default());
+    let oauth = seed_account(&store, "acct_codex").await;
+    let siwc = store.seed_siwc("acct_siwc").await;
+    seed_account_catalog(
+        &store,
+        oauth.id().as_str(),
+        0,
+        json!({"models":[{"slug":"codex-only","display_name":"Codex"}]}),
+    )
+    .await;
+    seed_account_catalog(
+        &store,
+        siwc.id().as_str(),
+        1,
+        json!({"data":[{"id":"siwc-only"},{"id":"hidden"}]}),
+    )
+    .await;
+    let catalog = service(&store);
+    catalog.restore().await.unwrap();
+    let siwc = siwc.with_model_access(
+        gateway_core::account::AccountModelAccess::new(
+            gateway_core::account::AccountModelAccessMode::Denylist,
+            vec!["hidden".into()],
+        )
+        .unwrap(),
+    );
+    use gateway_core::routing::{AccountGroupId, ProviderModelContent, RoutingGroupSnapshot};
+    let group = AccountGroupId::new(format!("grp_{:032x}", 1)).unwrap();
+    let provider = ProviderKind::new("openai").unwrap();
+    let scope = FrozenAccountScope::new(
+        Arc::new(RuntimeAccountDirectory::new(
+            [&oauth, &siwc]
+                .into_iter()
+                .map(|account| {
+                    (
+                        account.id().clone(),
+                        RuntimeAccount::new(provider.clone(), [group.clone()].into())
+                            .with_authentication_kind(account.authentication_kind())
+                            .with_model_access(account.model_access().clone()),
+                    )
+                })
+                .collect(),
+        )),
+        ClientRoutingScope::restricted(
+            vec![RoutingGroupSnapshot::new(group.clone(), "mixed".into())],
+            [group].into(),
+            [provider].into(),
+        )
+        .unwrap(),
+    );
+    for model in catalog.client_model_catalog(&scope).await.unwrap() {
+        match model.content {
+            ProviderModelContent::Adapted(presentation) => {
+                assert_eq!(model.model.as_str(), "siwc-only");
+                assert!(presentation.agent_tools() && !presentation.hidden());
+            }
+            ProviderModelContent::Native(_) => assert_eq!(model.model.as_str(), "codex-only"),
+        }
+    }
+    for (scope, expected) in [
+        (scope.clone(), vec!["codex-only", "siwc-only"]),
+        (
+            scope.restricted_to_accounts(&[siwc.id().clone()].into()),
+            vec!["siwc-only"],
+        ),
+        (
+            scope.restricted_to_accounts(&[oauth.id().clone()].into()),
+            vec!["codex-only"],
+        ),
+    ] {
+        let models = catalog.client_model_catalog(&scope).await.unwrap();
+        assert_eq!(
+            models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+    }
 }

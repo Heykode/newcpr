@@ -16,8 +16,8 @@ use tracing::{info, warn};
 
 use crate::{
     model::backup::{
-        BackupError, BackupObjectMetadata, BackupRecord, BackupStatus, BackupStorageConfig,
-        BackupTriggerKind, build_backup_seed, code,
+        BackupError, BackupObjectMetadata, BackupRecord, BackupSettings, BackupStatus,
+        BackupStorageConfig, build_backup_seed, code,
     },
     ports::backup::{
         BackupObjectStorePort, BackupRepository, DatabaseDumpPort, DumpRequest,
@@ -99,17 +99,22 @@ impl BackupTask {
         if cancellation.is_cancelled() {
             return Ok(());
         }
-        self.advance_schedule(Utc::now()).await?;
+        let settings = self.repository.load_settings().await.map_err(repo_error)?;
+        // 旧计划可能有无法表示的保留期，调度失败仍应收尾已提交任务，再向 Host 报错
+        let schedule_result = self.advance_schedule(settings, Utc::now()).await;
         self.recover_intermediate(cancellation).await?;
         self.finish_pending_deletions().await?;
         self.process_next_task(cancellation).await?;
         self.run_retention_batch(Utc::now(), cancellation).await?;
-        Ok(())
+        schedule_result
     }
 
-    /// 推进到期计划并幂等插入 scheduled 任务。
-    async fn advance_schedule(&self, now: DateTime<Utc>) -> Result<(), WorkerTaskError> {
-        let settings = self.repository.load_settings().await.map_err(repo_error)?;
+    /// 推进到期计划并幂等插入 scheduled 任务
+    async fn advance_schedule(
+        &self,
+        settings: BackupSettings,
+        now: DateTime<Utc>,
+    ) -> Result<(), WorkerTaskError> {
         if !settings.schedule_enabled {
             return Ok(());
         }
@@ -129,7 +134,7 @@ impl BackupTask {
                 if let Some(next_run_at) = schedule.next_after(now) {
                     let _ = self
                         .repository
-                        .advance_schedule_cursor(next_run_at, cron, timezone)
+                        .advance_schedule_cursor(next_run_at, cron, timezone, settings.next_run_at)
                         .await
                         .map_err(repo_error)?;
                 }
@@ -147,43 +152,30 @@ impl BackupTask {
                 if let Some(next_run_at) = schedule.next_after(now) {
                     let _ = self
                         .repository
-                        .advance_schedule_cursor(next_run_at, cron, timezone)
+                        .advance_schedule_cursor(next_run_at, cron, timezone, settings.next_run_at)
                         .await
                         .map_err(repo_error)?;
                 }
                 return Ok(());
             }
         };
-        let prefix = settings.prefix.as_deref().unwrap_or_default();
-        let expires_at = if settings.retention_days > 0 {
-            Some(now + chrono::Duration::days(i64::from(settings.retention_days)))
-        } else {
-            None
-        };
-        let seed = build_backup_seed(
-            BackupTriggerKind::Scheduled,
-            Some(scheduled_at),
-            prefix,
-            now,
-            expires_at,
-        )
-        .map_err(infra_error)?;
+        let seed = build_backup_seed(&settings, Some(scheduled_at), now, settings.retention_days)?;
         let inserted = self
             .repository
-            .insert_scheduled_record(seed)
+            .insert_scheduled_record(
+                seed,
+                schedule.next_after(now),
+                cron,
+                timezone,
+                settings.next_run_at,
+                settings.retention_days,
+            )
             .await
             .map_err(repo_error)?;
         if inserted {
             info!(scheduled_at = %scheduled_at, "计划备份任务已创建");
         } else {
-            warn!(scheduled_at = %scheduled_at, "计划时间点冲突，跳过并推进游标");
-        }
-        if let Some(next_run_at) = schedule.next_after(now) {
-            let _ = self
-                .repository
-                .advance_schedule_cursor(next_run_at, cron, timezone)
-                .await
-                .map_err(repo_error)?;
+            warn!(scheduled_at = %scheduled_at, "计划已变化或存在冲突，本轮未创建任务");
         }
         Ok(())
     }
@@ -617,7 +609,7 @@ impl BackupTask {
         // 1. expires_at 已到期的记录（手动或计划）无条件进入删除。
         let expired = self
             .repository
-            .list_expired_records(RETENTION_BATCH_SIZE as u32)
+            .list_expired_records(now, RETENTION_BATCH_SIZE as u32)
             .await
             .map_err(repo_error)?;
         for record in expired {
@@ -712,8 +704,4 @@ fn classify_dump_error(error: BackupError) -> (&'static str, &'static str) {
 
 fn repo_error(error: crate::ports::store::AdminStoreError) -> WorkerTaskError {
     WorkerTaskError::safe(format!("backup store failed: {error}"))
-}
-
-fn infra_error(error: BackupError) -> WorkerTaskError {
-    WorkerTaskError::safe(error.message())
 }

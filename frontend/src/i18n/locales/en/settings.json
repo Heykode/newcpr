@@ -211,7 +211,9 @@
       "durationHours": "Binding duration (h)",
       "hours": "h",
       "maxAccountSwitches": "Max account switches",
-      "switchLimitHelp": "Per request, 0 disables switching"
+      "switchLimitHelp": "0–31 per request. Zero disables switches for faults.",
+      "switchLimitTitle": "Account switch limit",
+      "switchLimitExceptions": "If quota runs out or the account explicitly lacks model access, safe reselection does not count against this limit. Rate limits, capacity issues and connection failures still count."
     },
     "autoDisable": {
       "overloadProtection": "Overload protection",
@@ -312,11 +314,25 @@
       "queueFailureDetails": "Check once without queuing again. Requests pinned to an account, native continuations, and requests bound to a parent session cannot switch on their own.",
       "returnError": "Return error",
       "trySwitch": "Try another account",
+      "advancedRetry": "Advanced retry and native connection settings",
+      "retryGroup": "Retries and rate limits",
+      "wsRetries": "Same-account transport retries",
+      "wsRetriesHelp": "0–100 WebSocket recovery attempts, independent of service retries.",
+      "sameAccountRetries": {
+        "label": "Same-account retries",
+        "help": "0–31 extra attempts. Zero disables retries.",
+        "helpTitle": "Same-account retry limit",
+        "scope": "Each account gets 3 extra attempts per request by default. Overload, capacity issues and ordinary 503 server errors share this limit.",
+        "exhausted": "After the last retry, overload and capacity issues may trigger an account switch. An ordinary 503 server error is returned directly."
+      },
+      "routingAttempts": "Max routing attempts per request",
+      "routingAttemptsHelp": "1–32 total, including the initial attempt, same-account service retries and reselection.",
       "retryAfter": {
+        "seconds": "Upstream retry wait limit (seconds)",
         "label": "Upstream retry wait limit",
         "waitLimit": "The default 240-second limit applies to each Retry-After wait rather than the total request time",
         "zeroLimit": "Set to 0 to treat any positive wait as over the limit",
-        "switchConditions": "Above the limit, only retryable requests with account switches remaining can switch accounts, and an error is returned if none is available"
+        "switchConditions": "Longer waits are skipped. The request can try another account if allowed. Otherwise the error is returned."
       },
       "queueFailureAttempt": "Try switching once without queuing again",
       "queueFailureRestrictions": "Requests pinned to an account, native continuations and requests bound to a parent session cannot switch on their own"
@@ -643,7 +659,10 @@
         "sessionAliasEffect": "Stable project alias per account and session"
       },
       "presets": {
-        "workspaceMetadata": "Additional workspace information",
+        "clearGitMetadata": "Clear Git metadata",
+        "gitChanges": "Git changes",
+        "gitSnapshotFields": "All Git fields",
+        "turnMetadata": "Turn and workspace metadata",
         "desktopGitInformation": "Desktop Git information",
         "automaticEnvironmentContext": "Automatic environment context",
         "specifyRequestFields": "Specify request fields",
@@ -655,8 +674,12 @@
         "customFieldPath": "Custom field path",
         "gitRemoteAddress": "Git remote address",
         "workspacePathKey": "Workspace path key",
+        "workspaceKind": "Workspace type",
+        "predictionSourceThreadId": "Source thread ID (prediction)",
+        "predictionSourceTurnId": "Source turn ID (prediction)",
+        "wsClientSession": "Client session",
         "gitCommitId": "Git commit ID",
-        "gitRemoteCollection": "Git remote collection",
+        "gitRemoteCollection": "Git remotes",
         "workspaceFingerprint": "Workspace fingerprint",
         "unifyWorkspaceInformation": "Unify workspace information",
         "anonymizeProject": "Anonymize project name by account and session",
@@ -673,7 +696,9 @@
       "duplicateClientModel": "Duplicate client model: {requested}",
       "requiredSettings": "Complete concurrency, queue, credential refresh, and scheduling settings",
       "invalidAffinityDuration": "Affinity duration must be an integer from 1 to 720 hours",
-      "invalidSwitchLimit": "Maximum account switches must be an integer from 0 to 31, set to 0 to disable switching",
+      "invalidSwitchLimit": "Maximum account switches must be an integer from 0 to 31",
+      "invalidSameAccountRetries": "Same-account retries must be an integer from 0 to 31",
+      "invalidRequestAttempts": "Routing attempts must be an integer from 1 to 32",
       "invalidConcurrency": "Default account concurrency must be an integer from 0 to 4,294,967,295, set to 0 for unlimited",
       "invalidReviewConcurrency": "Auto review concurrency must be an integer from 0 to 4,294,967,295, set to 0 to share regular concurrency",
       "invalidBodyLimit": "Responses decompression limit must be a positive integer in MiB",
@@ -801,7 +826,11 @@
     },
     "resetPriority": {
       "description": "Rank by reset times and weights of the selected windows",
-      "windowHelp": "Weights control each window's relative influence; 0 ignores a window, and all zeros use the earliest valid reset time"
+      "windowHelp": "Set a window’s weight to 0 to ignore it\nSet all weights to 0 to use the earliest valid reset time",
+      "tolerance": "Reset time tolerance",
+      "toleranceHelp": "Within this many minutes of the earliest reset (including scheduled credits), prefer accounts with lower load and a higher percentage of quota left\nSet to 0 to disable balancing",
+      "multipleWindows": "With multiple weighted windows, the combined score applies and the saved tolerance is inactive",
+      "invalidTolerance": "Enter a whole number from 0 to 1440"
     },
     "requestOptions": {
       "title": "Request settings",

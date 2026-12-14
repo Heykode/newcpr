@@ -120,12 +120,15 @@ unrecovered; it does not represent currently schedulable accounts.
   imports retain old semantics. Clearing selection keeps the filled draft but stops
   applying the template; reopen resets it. Do not display an obsolete template summary
   beside edited form values.
-- OAuth/2FA reuse prefilled settings through their existing APIs, not template-import
-  flags. OAuth freezes provider, purchase inputs, scheduling and monitoring-template
+- OAuth, SIWC and 2FA reuse prefilled settings through their existing APIs, not template-import
+  flags. OAuth and SIWC freeze provider, authentication method, purchase inputs, scheduling and monitoring-template
   revision when the link is generated. Closing or switching provider, mode, step or proxy
   aborts the modal request and ignores stale results; expiry does not cancel an
   in-flight completion. Reauthorization remains settings-free; 2FA existing-account behavior remains
   credential-only. Do not restore the retired State control.
+- New OpenAI SIWC registrations require an independent `agentName`, not the local account
+  name. Changing it invalidates the link and callback. Reauthorization uses the issued
+  registration without asking for a new name. Report the method used by the completed flow.
 - Verify form/submission regressions and `browser/account-import-template.mjs` with
   synthetic data on desktop/mobile, including manual edits, back/reopen and final payload.
 
@@ -228,8 +231,16 @@ Never infer principal identity from email or erase usage while editing a price.
 ## Unified Account Egress
 
 - `AccountOutboundField` is shared by editing, bulk editing, onboarding and templates.
-  It selects direct, a saved proxy by name, Mihomo pool
+  It selects the deployment default, a saved proxy by ID, Mihomo pool
   or IPv6 pool. Request exit selection remains independent from the removed Excel route.
+- Options and the selected proxy show the same endpoint, linked account count
+  (including zero) and successful latency. Only show a flag for a matching,
+  successfully tested pair of detected exits without failed/conflicting detection.
+  Never infer it from manual location. Clicking a count or latency inside an
+  option must still select it. Do not nest buttons or change credential routing.
+  The closed selector stays compact; expanded options wrap the full label and
+  endpoint without hover. Check actual text bounds and selection by ID on touch
+  devices with two same-endpoint names that differ only after a long prefix.
 - Ordinary proxy-pool allocation is no longer offered in either egress selector.
   A saved `proxy_pool` value remains visible as a disabled current-setting option
   until explicitly changed; never silently convert it to direct or guess a proxy ID.
@@ -241,7 +252,7 @@ Never infer principal identity from email or erase usage while editing a price.
 - IPv6 has fixed/round-robin and reused/fresh connection options. Keep the existing
   global inheritance choice inside the IPv6 secondary selector, serialized as null.
   Legacy top-level `inherit` drafts remain readable without an automatic write.
-  Direct is labeled `直连`; ordinary proxies appear by name in the primary selector.
+  Direct is labeled `部署默认出口`; ordinary proxies appear by name in the primary selector.
   Only disabled proxies are unselectable; last-test failures remain advisory.
   Keep the existing
   global rotation and historical fixed bindings. Single-account editing has one atomic
@@ -408,7 +419,8 @@ pagination.
 - Local keys: `cpr.accounts.connection-test-settings` and
   `cpr.accounts.visible-columns`.
 - `readAccountColumnKeys(raw)` migrates `addedAtDisplay` to `addedAt`.
-- `GET /api/admin/accounts` sorts by `addedAt` / `createdAt` and `asc` / `desc`.
+- `GET /api/admin/accounts` accepts `addedAt` / `createdAt` and `asc` / `desc`.
+  An absent, cleared or invalid sort preference falls back to `addedAt desc`.
 - IPv6 updates submit `revision`, `defaultMode`, and the complete `addresses`.
 - Account responses include `effectiveConcurrencyLimit: number`; the existing
   `concurrencyLimit: number | null` remains the editable override.
@@ -1195,6 +1207,12 @@ SQL matches the stored account plan, trims grouped values, and applies the alias
 set and provider intersection before counting/paging. This change does not add
 quota-snapshot fallback to filtering. Raw queries retain single-value matching.
 
+`sortBy=planType` is independent of the filter. The server orders all matching
+rows by displayed plan, creation time and ID in the requested direction before
+paging. SIWC without a plan uses the `Agent` badge. Do not re-sort a page locally.
+Persist the choice on desktop and mobile. A changed plan or display name on
+quota refresh requires reloading the current page, even if the ID is unchanged.
+
 #### Validation and errors
 
 - Known provider plus unknown plan: reject as invalid before querying the Store.
@@ -1300,7 +1318,13 @@ shared UI clock and account table layout. No new request-side work is introduced
 
 ## Daily Schedule Editor
 
-- The policy dialog edits off-shift session handling and daily-quota cutoff only.
+- The policy dialog edits off-shift session handling and the account-wide weekly quota
+  cutoff. Preserve `earlyFinish` and `limitPercent`. Missing weekly usage follows the
+  shift; daily, short and model-specific windows do not trigger the cutoff. Do not
+  infer recovery from midnight, an expected reset or use of a reset credit.
+  Use the translated weekly threshold as the number control's `label` and `%` as
+  its unit. The API requires an integer from 1 to 100; `step` alone does not round
+  typed fractional input. Verify the submitted policy and its revision after editing.
   Its removed availability preview must not reintroduce minute-based server queries.
   Derive the current planned count from coverage bands and the sampled server clock;
   refresh when that clock expires, preserving the existing background/draft guards.

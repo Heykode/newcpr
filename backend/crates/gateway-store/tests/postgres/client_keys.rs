@@ -466,10 +466,18 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
             .map(|profile| BTreeMap::from([(openai.clone(), profile)]))
             .unwrap_or_default(),
     };
-    let (_, unchanged) = store
+    let (unchanged_revision, unchanged) = store
         .update_client_key(update(None), &context)
         .await
         .unwrap();
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision=$1",
+    )
+    .bind(i64::try_from(unchanged_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(fields.is_empty(), "{fields:?}");
     assert_eq!(
         unchanged.request_profile_overrides.get(&openai),
         Some(&profile)
@@ -510,6 +518,47 @@ async fn key_profile_override_roundtrips_and_explicit_clear_restores_inheritance
         .await
         .unwrap();
     assert!(snapshot.client_api_keys[0].request_profiles.is_empty());
+    sqlx::query(
+        "update client_api_keys set provider_request_profiles_json = (
+        select jsonb_object_agg('provider_' || n, '{}'::jsonb) from generate_series(1,256) n
+    ) where id = $1",
+    )
+    .bind(id.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let before =
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        store
+            .update_client_key(update(Some(Some(profile.clone()))), &context)
+            .await
+            .unwrap_err()
+            .kind(),
+        gateway_admin::ports::store::AdminStoreErrorKind::Invalid,
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap(),
+        before
+    );
+    let mut replace = update(Some(Some(profile.clone())));
+    let replaced = gateway_core::routing::ProviderKind::new("provider_1").unwrap();
+    replace
+        .request_profile_override_updates
+        .insert(replaced.clone(), None);
+    let (_, record) = store.update_client_key(replace, &context).await.unwrap();
+    assert_eq!(record.request_profile_overrides.len(), 256);
+    assert_eq!(
+        record.request_profile_overrides.get(&openai),
+        Some(&profile)
+    );
+    assert!(!record.request_profile_overrides.contains_key(&replaced));
     database.close().await;
 }
 
@@ -558,6 +607,22 @@ async fn batch_key_changes_preserve_unselected_fields_and_roll_back_the_whole_se
         .batch_update_client_keys(command.clone(), Box::new(|_| Ok(())), &context)
         .await
         .unwrap();
+    let fields: Vec<String> = sqlx::query_scalar(
+        "select changed_fields from admin_audit_events where config_revision=$1",
+    )
+    .bind(i64::try_from(first_revision.get()).unwrap())
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fields,
+        [
+            "enabled",
+            "group_ids",
+            "peer_sharing_json",
+            "routing_scope:all->groups"
+        ]
+    );
     for id in &ids {
         let record = store.get_client_key(id).await.unwrap().unwrap();
         assert!(!record.enabled);
@@ -1066,4 +1131,73 @@ async fn validity_upgrade_preserves_existing_keys_settings_and_retired_route_fac
         );
     }
     db.close().await;
+}
+
+#[tokio::test]
+async fn client_key_options_filter_bindings_before_paging_with_tied_timestamps() {
+    use gateway_admin::model::client_keys::ClientKeyOptionsQuery;
+    use gateway_core::routing::AccountGroupId;
+
+    let Some(database) = TestDatabase::create("client_key_options").await else {
+        return;
+    };
+    let group = AccountGroupId::new(format!("grp_{}", "a".repeat(32))).unwrap();
+    sqlx::query(
+        "insert into account_groups (id, name, color, created_at, updated_at)
+         values ($1, 'Options', '#123456FF', now(), now())",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into client_api_keys (id, name, key, enabled, created_at, updated_at)
+         select 'key_' || lpad(n::text, 5, '0'), 'Name ' || n, 'sk_' || lpad(n::text, 43, '0'), n != 5, now(), now()
+         from generate_series(1, 10000) n",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into client_api_key_groups (client_api_key_id, account_group_id, created_at)
+         select id, $1, now() from client_api_keys where id in ('key_00001','key_00005','key_06230')",
+    )
+    .bind(group.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
+    let store = PgAdminClientKeyStore::new(database.pool.clone());
+    let mut query = ClientKeyOptionsQuery {
+        group_id: Some(group),
+        cursor: None,
+        page_size: ClientKeyPageSize::new(200).unwrap(),
+    };
+    let all = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["key_06230", "key_00005", "key_00001"]
+    );
+    assert!(all.next_cursor.is_none());
+    assert!(!all.items[1].enabled);
+    assert_eq!(all.items[1].name, "Name 5");
+    assert_eq!(all.items[1].prefix, "sk_0000000");
+
+    query.page_size = ClientKeyPageSize::new(2).unwrap();
+    let first = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(first.items, all.items[..2]);
+    query.cursor = first.next_cursor;
+    let last = store.list_client_key_options(query.clone()).await.unwrap();
+    assert_eq!(last.items, all.items[2..]);
+    assert!(last.next_cursor.is_none());
+
+    query.cursor = None;
+    query.group_id = None;
+    let global = store.list_client_key_options(query).await.unwrap();
+    assert_eq!(global.items[0].id.as_str(), "key_10000");
+    assert!(global.next_cursor.is_some());
+    database.close().await;
 }

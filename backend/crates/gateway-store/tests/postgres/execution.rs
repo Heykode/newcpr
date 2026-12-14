@@ -845,6 +845,7 @@ fn successful_core_finalization(id: &str) -> CoreModelRequestFinalization {
         upstream_request_id: None,
         upstream_response_id: None,
         upstream_transport: Some("websocket".to_owned()),
+        session_transport_recovery: None,
         http_version: Some("HTTP/2".to_owned()),
         websocket_pool: None,
         service_tier: None,
@@ -1215,8 +1216,7 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
     )
     .await;
     let store = PgExecutionStore::new(database.pool.clone());
-    let mut recovery = successful_core_finalization("req_http_fallback_succeeded");
-    recovery.upstream_transport = Some("http_sse".to_owned());
+    let mut recovery = http_transport_recovery("req_http_fallback_succeeded");
     recovery.downstream_committed_at = Some(std::time::SystemTime::now());
     ExecutionStore::finalize_model_request(&store, recovery)
         .await
@@ -1280,6 +1280,75 @@ async fn successful_http_downgrade_should_mark_pending_websocket_failures_recove
 }
 
 #[tokio::test]
+async fn transport_recovery_is_inclusive_and_requires_same_key_and_undelivered_session() {
+    let Some(database) = TestDatabase::create("recovery_boundary").await else {
+        return;
+    };
+    let at = Utc::now() - Duration::seconds(60);
+    let affinity = "b".repeat(64);
+    for id in [
+        "req_at_boundary",
+        "req_delivered",
+        "req_other_key",
+        "req_other_session",
+        "req_outside",
+    ] {
+        seed_websocket_transport_failure(&database.pool, id, &affinity, at).await;
+    }
+    sqlx::query(
+        "update model_requests set downstream_committed_at=started_at where id='req_delivered'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query("update model_requests set client_api_key_ref='other' where id='req_other_key'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "update model_requests set continuation_affinity_hash=repeat('a',64) where id='req_other_session'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "update model_requests set completed_at=completed_at - interval '1 microsecond' where id='req_outside'",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let success_id = "req_http_success";
+    seed_transport_recovery_request(
+        &database.pool,
+        success_id,
+        &affinity,
+        at + Duration::seconds(30),
+    )
+    .await;
+    let store = PgExecutionStore::new(database.pool.clone());
+    ExecutionStore::finalize_model_request(&store, http_transport_recovery(success_id))
+        .await
+        .unwrap();
+    let recovered: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "select id,outcome,error_kind,recovery_retry_delay_ms from model_requests where recovery_request_id=$1",
+    )
+    .bind(success_id)
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        recovered,
+        vec![(
+            "req_at_boundary".into(),
+            "failed".into(),
+            "upstream_unavailable".into(),
+            30_000
+        )]
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn websocket_success_or_late_http_success_should_not_hide_transport_failure() {
     let Some(database) = TestDatabase::create("execution_transport_downgrade_unresolved").await
     else {
@@ -1310,6 +1379,28 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
     .await
     .expect("finalize successful WebSocket control request");
 
+    for id in ["req_http_without_signal", "req_http_other_provider"] {
+        seed_transport_recovery_request(
+            &database.pool,
+            id,
+            &websocket_affinity,
+            failure_at + Duration::seconds(5),
+        )
+        .await;
+        let mut request = http_transport_recovery(id);
+        if id == "req_http_without_signal" {
+            request.session_transport_recovery = None;
+        } else {
+            sqlx::query("update model_requests set provider_kind = 'other' where id = $1")
+                .bind(id)
+                .execute(&database.pool)
+                .await
+                .unwrap();
+        }
+        ExecutionStore::finalize_model_request(&store, request)
+            .await
+            .unwrap();
+    }
     let late_affinity = "f".repeat(64);
     seed_websocket_transport_failure(
         &database.pool,
@@ -1325,8 +1416,7 @@ async fn websocket_success_or_late_http_success_should_not_hide_transport_failur
         failure_at + Duration::seconds(31),
     )
     .await;
-    let mut late_recovery = successful_core_finalization("req_http_late_success");
-    late_recovery.upstream_transport = Some("http_sse".to_owned());
+    let late_recovery = http_transport_recovery("req_http_late_success");
     ExecutionStore::finalize_model_request(&store, late_recovery)
         .await
         .expect("finalize late HTTP request");
@@ -1471,6 +1561,17 @@ async fn seed_recovery_request(
     .execute(pool)
     .await
     .expect("prepare seeded recovery request");
+}
+
+fn http_transport_recovery(id: &str) -> CoreModelRequestFinalization {
+    CoreModelRequestFinalization {
+        upstream_transport: Some("http_sse".to_owned()),
+        session_transport_recovery: Some(gateway_core::engine::SessionTransportRecovery {
+            provider: gateway_core::routing::ProviderKind::new("openai").unwrap(),
+            failed_transport: gateway_core::upstream::UpstreamTransport::new("websocket").unwrap(),
+        }),
+        ..successful_core_finalization(id)
+    }
 }
 
 async fn seed_websocket_transport_failure(
@@ -1658,6 +1759,7 @@ pub(super) fn early_failure(request: &CoreNewModelRequest) -> CoreModelRequestFi
         upstream_request_id: None,
         upstream_response_id: None,
         upstream_transport: None,
+        session_transport_recovery: None,
         http_version: None,
         websocket_pool: None,
         service_tier: None,

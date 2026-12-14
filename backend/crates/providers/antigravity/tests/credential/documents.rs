@@ -114,7 +114,7 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     record.email = Some("previous@example.org".into());
     record.plan_type = Some("Google AI Pro".into());
     let material = document(json!({
-        "registration":credentials.oauth.registration(), "subject":"fixture-subject",
+        "schema_version":2, "registration":credentials.oauth.registration(), "subject":"fixture-subject",
         "access_token":"expired-access", "refresh_token":"fixture-refresh", "scopes":["untrusted-scope"],
     }));
     let exported = credentials
@@ -128,21 +128,31 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     let mut exported_file = Value::Object(exported.document.into_provider_data().into_inner());
     let entry = &exported_file["accounts"][0];
     assert_eq!(entry["label"], record.name);
-    assert_eq!(entry["accessToken"], "expired-access");
-    assert_eq!(entry["refreshToken"], "fixture-refresh");
+    assert_eq!(entry["authenticationKind"], "oauth");
+    assert_eq!(entry["credentials"]["schemaVersion"], 2);
+    assert!(entry.get("refreshToken").is_none());
+    assert_eq!(entry["credentials"]["accessToken"], "expired-access");
+    assert_eq!(entry["credentials"]["refreshToken"], "fixture-refresh");
     assert_eq!(
-        entry["accessTokenExpiresAt"],
+        entry["credentials"]["accessTokenExpiresAt"],
         json!(record.access_token_expires_at)
     );
     assert_eq!(entry["email"], "previous@example.org");
     assert_eq!(entry["userId"], "fixture-subject");
     assert_eq!(entry["planType"], "Google AI Pro");
-    assert_eq!(entry["scopes"], json!(["untrusted-scope"]));
-    assert_eq!(entry["createdAt"], json!(record.created_at));
-    assert_eq!(entry["updatedAt"], json!(record.updated_at));
+    assert_eq!(entry["credentials"]["scopes"], json!(["untrusted-scope"]));
+    assert_eq!(
+        entry["credentials"]["nextRefreshAt"],
+        json!(record.next_refresh_at)
+    );
+    assert_eq!(
+        entry["credentials"]["registration"],
+        credentials.oauth.registration()
+    );
     // 文件中的历史观测不能替代本次导入的身份、权限和有效期验证
     exported_file["accounts"][0]["userId"] = json!("forged-subject");
-    exported_file["accounts"][0]["accessTokenExpiresAt"] = json!(Utc::now() + Duration::days(90));
+    exported_file["accounts"][0]["credentials"]["accessTokenExpiresAt"] =
+        json!(Utc::now() + Duration::days(90));
     token(&server, token_response()).await;
     identity(&server, "fixture-subject").await;
     let result = credentials
@@ -179,15 +189,14 @@ async fn unnamed_account_exports_and_reimports_with_verified_identity() {
         .export_credentials(vec![ProviderExportCredentialInput {
             account: unnamed,
             provider_material: document(json!({
-                "registration":credentials.oauth.registration(), "subject":"fixture-subject",
+                "schema_version":2, "registration":credentials.oauth.registration(), "subject":"fixture-subject",
                 "access_token":"expired-access", "refresh_token":"fixture-refresh", "scopes":[],
             })),
         }])
         .unwrap();
-    assert!(
-        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]
-            .get("label")
-            .is_none()
+    assert_eq!(
+        exported.document.expose_to_provider().expose_to_provider()["accounts"][0]["label"],
+        ""
     );
     token(&server, token_response()).await;
     identity(&server, "fixture-subject").await;
@@ -495,7 +504,7 @@ async fn export_rejects_foreign_registration_or_mismatched_subject() {
         (credentials.oauth.registration(), "wrong-subject"),
     ] {
         let result = credentials.export_credentials(vec![ProviderExportCredentialInput {
-            account: account(), provider_material: document(json!({"registration":registration,"subject":subject,"access_token":"access","refresh_token":"refresh","scopes":[]})),
+            account: account(), provider_material: document(json!({"schema_version":2, "registration":registration,"subject":subject,"access_token":"access","refresh_token":"refresh","scopes":[]})),
         }]);
         assert_eq!(result.unwrap_err().kind(), Kind::Invalid);
     }

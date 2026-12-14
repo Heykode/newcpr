@@ -79,6 +79,9 @@ export const DEFAULT_SEED_DIMENSIONS = {
 export const DEFAULT_COMPONENT_DIMENSIONS = {
   tableRowHeight: 60,
   cardBorderRadius: 18,
+  modalBorderRadius: 18,
+  notificationBorderRadius: 18,
+  layoutSiderBorderRadius: 18,
 } satisfies Required<ThemeComponentOverrides>
 
 export const THEME_COLOR_PRESETS: readonly ThemeColorPreset[] = [
@@ -119,7 +122,7 @@ export const themeProfiles: Readonly<Record<ThemeColorPresetId, { preset: ThemeP
     preset: 'default',
     customization: {
       seed: { controlHeight: 36, borderRadius: 6, shadowStrength: 35 },
-      component: { cardBorderRadius: 10, tableRowHeight: 60 },
+      component: { cardBorderRadius: 10, modalBorderRadius: 10, notificationBorderRadius: 10, tableRowHeight: 60 },
     },
   },
   'relay-blue': { preset: 'default', customization: {} },
@@ -127,21 +130,21 @@ export const themeProfiles: Readonly<Record<ThemeColorPresetId, { preset: ThemeP
     preset: 'default',
     customization: {
       seed: { controlHeight: 36, borderRadius: 4, shadowStrength: 55 },
-      component: { cardBorderRadius: 6, tableRowHeight: 60 },
+      component: { cardBorderRadius: 6, modalBorderRadius: 6, notificationBorderRadius: 6, tableRowHeight: 60 },
     },
   },
   'signal-violet': {
     preset: 'default',
     customization: {
       seed: { fontSize: 14, controlHeight: 42, borderRadius: 5 },
-      component: { cardBorderRadius: 8, tableRowHeight: 68 },
+      component: { cardBorderRadius: 8, modalBorderRadius: 8, notificationBorderRadius: 8, tableRowHeight: 68 },
     },
   },
   'graphite': {
     preset: 'soft',
     customization: {
       seed: { controlHeight: 38, borderRadius: 6, shadowStrength: 80 },
-      component: { cardBorderRadius: 12, tableRowHeight: 54 },
+      component: { cardBorderRadius: 12, modalBorderRadius: 12, notificationBorderRadius: 12, layoutSiderBorderRadius: 12, tableRowHeight: 54 },
     },
   },
 }
@@ -170,7 +173,17 @@ export const DARK_SURFACE_ANCHORS = {
 export const LIGHT_SHADOW_BASE = LIGHT_TEXT_BASE
 
 export const EDITABLE_COLOR_TOKEN_NAMES = new Set<ThemeTokenName>([
+  '--cp-brand-mark-bg',
+  '--cp-switch-unchecked-bg',
+  '--cp-input-tag-bg',
+  '--cp-input-error-active-bg',
+  '--cp-menu-item-hover-bg',
   '--cp-menu-item-selected-bg',
+  '--cp-option-card-bg',
+  '--cp-option-card-hover-bg',
+  '--cp-option-card-selected-bg',
+  '--cp-segmented-track-bg',
+  '--cp-segmented-selected-bg',
   '--cp-input-bg',
   '--cp-input-hover-bg',
   '--cp-input-active-bg',
@@ -194,21 +207,33 @@ export const EDITABLE_COLOR_TOKEN_NAMES = new Set<ThemeTokenName>([
   '--cp-table-row-selected-bg',
   '--cp-table-row-selected-hover-bg',
   '--cp-progress-remaining-color',
+  '--cp-pagination-active-bg',
+  '--cp-pagination-active-color',
   '--cp-layout-sider-bg',
   '--cp-scrollbar-thumb-bg',
   '--cp-scrollbar-thumb-hover-bg',
 ])
 
 export const EDITABLE_SHADOW_TOKEN_NAMES = new Set<ThemeTokenName>([
+  '--cp-button-shadow',
+  '--cp-button-active-shadow',
+  '--cp-menu-item-selected-shadow',
+  '--cp-segmented-selected-shadow',
+  '--cp-modal-shadow',
+  '--cp-popover-shadow',
   '--cp-input-shadow',
   '--cp-input-hover-shadow',
   '--cp-input-active-shadow',
+  '--cp-input-error-active-shadow',
   '--cp-card-shadow',
   '--cp-layout-sider-shadow',
 ])
 
 /** 只有控件填充允许透出宿主背景；容器与固定表格单元格保持实色。 */
 export const ALPHA_COLOR_TOKEN_NAMES = new Set<string>([
+  '--cp-input-tag-bg',
+  '--cp-menu-item-hover-bg',
+  '--cp-segmented-track-bg',
   '--cp-input-bg',
   '--cp-input-hover-bg',
   '--cp-input-active-bg',

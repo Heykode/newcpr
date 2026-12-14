@@ -28,6 +28,61 @@ fn isolated_compact_provider(store: &Arc<MemoryAccountStore>, base_url: String) 
 }
 
 #[tokio::test]
+async fn compact_never_leases_a_siwc_account_even_when_the_model_matches() {
+    let store = Arc::new(MemoryAccountStore::default());
+    store.seed_siwc("acct_affinity").await;
+    let server = MockServer::start().await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::default(),
+        server.uri(),
+        leases.clone(),
+    );
+    let request = || {
+        planned_request(
+            "openai",
+            compact_operation(
+                Bytes::from_static(br#"{"model":"gpt-5.4","input":[]}"#),
+                Map::new(),
+            ),
+        )
+    };
+    let error = provider
+        .execute(
+            request(),
+            context("req_siwc_only", CancellationToken::new()),
+        )
+        .await
+        .err()
+        .expect("SIWC must be excluded before leasing for compact");
+    assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(leases.requests.lock().unwrap().is_empty());
+    assert!(server.received_requests().await.unwrap().is_empty());
+
+    create_account(&store, "acct_provider_contract").await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses/compact"))
+        .and(header("authorization", "Bearer at-acct_provider_contract"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(COMPACT_RESPONSE, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut stream = provider
+        .execute(
+            request(),
+            context("req_mixed_compact", CancellationToken::new()),
+        )
+        .await
+        .expect("OAuth still serves compact in a mixed pool");
+    while let Some(event) = stream.next().await {
+        event.expect("successful compaction");
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn compact_uses_model_aware_http_json_and_preserves_output_and_usage() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;

@@ -35,7 +35,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="relative flex items-center justify-start gap-1">
+  <div class="relative flex items-center justify-start gap-1 @max-md/table:-mx-2 @max-md/table:gap-0">
     <BaseIconButton
       variant="ghost"
       :size="comfortable ? 'md' : 'sm'"

@@ -288,6 +288,7 @@ where
             models: models
                 .into_iter()
                 .map(|model| AccountModelView {
+                    daybreak: Vec::new(),
                     id: model.as_str().to_owned(),
                     label: model.as_str().to_owned(),
                 })

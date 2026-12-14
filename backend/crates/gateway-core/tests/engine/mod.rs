@@ -9,6 +9,7 @@ mod provider;
 mod recent_request_persistence;
 mod response_control;
 mod response_control_binding;
+mod retry;
 
 use gateway_core::engine::AttemptTrigger;
 
