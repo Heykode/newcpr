@@ -6,7 +6,8 @@
 
 ## Overview
 
-This directory contains guidelines for backend development. Fill in each file with your project's specific conventions.
+Use the quality guide for implementation and review, the error guide for public
+or diagnostic changes, and the relevant domain contracts below.
 
 ---
 
@@ -27,8 +28,8 @@ This directory contains guidelines for backend development. Fill in each file wi
 | [Directory Structure](./directory-structure.md) | Module organization and file layout | To fill |
 | [Database Guidelines](./database-guidelines.md) | ORM patterns, queries, migrations | To fill |
 | [Admin Security And Budget](./admin-security-and-budget.md) | 管理密码撤销、原子审计与预算重置 | 当前分支局部适配 |
-| [Error Handling](./error-handling.md) | Error types, handling strategies | To fill |
-| [Quality Guidelines](./quality-guidelines.md) | Code standards, forbidden patterns | To fill |
+| [Error Handling](./error-handling.md) | Public errors, upstream facts and diagnostics | Active |
+| [Quality Guidelines](./quality-guidelines.md) | Ownership, review and behavioral tests | Active |
 | [分组监控通知](./group-monitor-alerts.md) | 独立渠道、告警确认、事务去重与隔离投递 | 本地实现 |
 | [Logging Guidelines](./logging-guidelines.md) | Structured logging, log levels | To fill |
 | [Proxy and Responses Delivery](./proxy-and-delivery-contracts.md) | Managed proxies, partial account updates and buffered delivery | Verified PR 60 integration |

@@ -94,10 +94,9 @@ const accountTypeLabel = computed(() => {
         </span>
       </div>
     </template>
-    <div v-else-if="account.usage.windowKind === 'recent_week'" class="flex flex-wrap items-baseline justify-between gap-2 text-cp-xs">
-      <span class="text-cp-text-secondary">{{ account.usage.windowLabelDisplay }}</span>
-      <span class="font-mono tabular-nums">{{ account.usage.totalTokensDisplay }} Tokens</span>
-    </div>
+    <span v-else-if="account.usage.windowKind === 'recent_week'" class="text-cp-xs text-cp-text-secondary">
+      {{ account.usage.windowLabelDisplay }}
+    </span>
     <AccountUsageWindow v-else variant="compact" />
     <div :class="comfortable ? 'flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1' : 'contents'" :data-account-inline-billing="comfortable || undefined">
       <AccountQuotaCredits

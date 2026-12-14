@@ -9,17 +9,13 @@ pub(super) fn translator(
     context: &AttemptContext,
 ) -> impl gateway_core::engine::provider::NativeResponseTranslator {
     let original = generate.protocol_payload().body();
-    let identity = ChatIdentity {
-        id: format!("chatcmpl-{}", context.request_id().as_str()),
-        created: SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-        model: original
+    let identity = ChatIdentity::from_request(
+        context.request_id().as_str(),
+        context.request_started_at(),
+        original
             .get("model")
             .and_then(Value::as_str)
-            .unwrap_or(model.as_str())
-            .to_owned(),
-    };
+            .unwrap_or(model.as_str()),
+    );
     response::Translator::new(identity, original)
 }

@@ -444,24 +444,12 @@ impl CodexCredentialSelector {
         let upstream = Self::request_upstream(account, request);
         account.provider() == &self.provider_kind
             && upstream == gateway_core::account::ResponsesUpstream::Codex
-            && !(account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                && request.upstream_model.is_some_and(|model| {
-                    let model = model.rsplit('/').next().unwrap_or(model);
-                    model.eq_ignore_ascii_case("grok")
-                        || model
-                            .get(..5)
-                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
-                }))
-            && (!request.image_request
-                || account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH
+            && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+            && !request.upstream_model.is_some_and(super::requires_api_key)
+            && (!(request.image_request || request.requires_oauth)
                 || !account
                     .plan_type()
                     .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free")))
-            && (!request.requires_oauth
-                || (account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                    && !account
-                        .plan_type()
-                        .is_some_and(|plan| plan.trim().eq_ignore_ascii_case("free"))))
             && request
                 .attempt
                 .provider_route()

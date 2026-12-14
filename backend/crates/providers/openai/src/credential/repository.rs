@@ -182,7 +182,7 @@ impl CodexCredentialRepository {
         if loaded.account.provider().as_str() != PROVIDER_NAME {
             return Err(CredentialRepositoryError::InvalidCredentialData(None));
         }
-        CodexCredentialCodec::decode(&loaded.credential).map_err(Into::into)
+        CodexCredentialCodec::decode_for_account(loaded).map_err(Into::into)
     }
 
     pub async fn load_runtime_credential(

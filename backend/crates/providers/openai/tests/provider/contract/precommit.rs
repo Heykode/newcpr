@@ -8,6 +8,65 @@ use gateway_protocol::openai::sse::encode_sse_event;
 use super::*;
 
 #[tokio::test]
+async fn chat_role_is_immediate_and_keeps_only_safe_responses_preludes_replayable() {
+    for (kind, empty) in [
+        ("response.created", true),
+        ("response.in_progress", true),
+        ("response.created", false),
+        ("response.in_progress", false),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_provider_contract").await;
+        let mut first = structural(kind, 512);
+        if !empty {
+            first["response"]["output"] = json!([{"type":"message","id":"msg_1"}]);
+        }
+        let mut failure = overload();
+        failure["error"]["headers"] = json!({"retry-after":"308"});
+        let (base_url, release, _, server) =
+            paused_chunked_sse_server(sse(&first), sse(&failure)).await;
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_chat_precommit").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_request_started_at(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
+        let attempt = AttemptContext::new(
+            request,
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(30),
+            account_policy(),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(contract_account_scope()),
+            None,
+            CancellationToken::new(),
+        );
+        let operation = super::chat::chat_operation(true, json!({}));
+        let mut stream = provider_with_base_url(&store, base_url)
+            .execute(planned_request("openai", operation), attempt)
+            .await
+            .unwrap();
+        let first = timeout(Duration::from_secs(3), next_client_event(&mut stream))
+            .await
+            .unwrap();
+        assert_eq!(first.is_replayable_prelude(), empty);
+        let translated = stream.translate_native_response(first, false).unwrap();
+        assert_eq!(translated.len(), 1);
+        let role = &translated[0];
+        let chunk = role.wire_event().unwrap().data();
+        assert_eq!(chunk["id"], "chatcmpl-req_chat_precommit");
+        assert_eq!(chunk["created"], 100);
+        assert_eq!(chunk["model"], "public-model");
+        assert_eq!(chunk["choices"][0]["delta"], json!({"role":"assistant"}));
+        assert_eq!(role.is_replayable_prelude(), empty);
+        release.send(()).unwrap();
+        let (_, error) = stream_failure(&mut stream).await;
+        assert_eq!(error.retry_after(), Some(Duration::from_secs(308)));
+        assert_eq!(error.replay_is_safe(), empty);
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn sse_comments_are_forwarded_without_closing_the_retry_window() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;

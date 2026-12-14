@@ -176,6 +176,10 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
+Codex 转换为 Chat 流时，收到首个无输出的 `response.created` 或 `response.in_progress` 就发送
+`role: assistant`。如果只有这个角色帧，且满足既有安全重试条件和预算，仍可重试或换号。
+同一请求沿用响应 ID、创建时间和原始模型，角色帧只发一次。交付正文、推理或工具调用等实际输出后不再透明重试。
+
 API 接收 Provider 返回的 Chat wire，并用官方累加器及交付校验器检查身份、工具、终态、usage 和 DONE。未知辅助事件按目标转换合同处理，终态后继续产生业务输出失败。缺少用量保持未知，结算不造数。
 HTTP 提交前保留可下发的上游状态、正文和头；转换/无效响应失败沿官方错误边界返回。提交后只发送 Chat error 和一次 DONE。成功 finish/usage 等待执行收尾，不在取消、提交失败或缺少终态时伪造成功。
 API 的旧 Chat→Responses 转换及旧拒绝字段清单已退役。原生 Responses 的独立恢复规则保持。具体接入与验证见 `docs/chat-official-parity.md`。
@@ -913,7 +917,11 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 - OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，内部统一保存为
   `accessToken`、`refreshToken`、`idToken`，不接受含义模糊的 `token`。
   仅有 refresh token 时先换取 access token。
-- 已退役 SIWC。显式声明非 OAuth 认证类型的 OpenAI 导入文件会被拒绝，不会按普通 OAuth 解析。
+- OpenAI 账号的认证类型只接受 `oauth`，适用于标准文件的 `authenticationKind` 和旧格式
+  显式提供的 `authentication_kind`。未声明认证方式的旧 OAuth 文件和下述 PAT 导入仍受支持。
+- 第三方混合文件按 `platform` 或 `provider` 识别平台，跳过其他平台的记录。明确标为
+  OpenAI 或 Codex 的记录若使用 `type=api_key`、`apikey` 或 `siwc`，即使带有 OAuth 字段，
+  也会在刷新前拒绝该导入文档。未标平台的旧格式仍按原有 `type` 规则筛选。
 - 普通 OAuth 的身份补全复用官方 `token_data.rs::parse_chatgpt_jwt_claims`：优先解析 `idToken`，缺失字段再由
   `accessToken` 补齐；`email` 优先 JWT 顶层值、其次 `https://api.openai.com/profile.email`，用户 ID
   优先 `chatgpt_user_id`、其次 `user_id`。该路径不调用 `whoami`，也不信任导入文档顶层的
@@ -969,11 +977,13 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 - 账号展开区的 Token 结构、模型排行和列表 Token 汇总优先使用账号级周额度窗口，无可统计的周窗口时
   使用月额度窗口；`usage.windowLabelDisplay` 随选中的窗口返回“周额度窗口”或“月额度窗口”。查询边界
   严格为 `[resetAt - windowSeconds, resetAt)`，不是自然周/月或最近 7/30 天；额度刷新若返回了更早的
-  重置时间，会按新边界重新聚合。没有边界完整、可归属到账号的周/月窗口时显示无数据，标签为
-  “周/月额度窗口”，不回退到 5 小时、日窗口或历史累计。各额度条与 Dashboard 的百分比选择不受影响。
+  重置时间，会按新边界重新聚合。没有可用的账号级周/月用量时，可使用账号级滚动日用量；
+  缺少可用窗口时，Codex/xAI 按最近 24 小时（`daily`）、AGY 按部署时区今天及前六天
+  （`recent_week`）展示本地用量。没有观测的数值保持为空，不使用 5 小时额度或历史累计替代。
+  各额度条与 Dashboard 的百分比选择不受影响。
   金额原值保持完整精度，USD 展示值
   小于 1 美元时最多保留四位小数，其余保留两位。
-- `usage.quotaWindow` 返回上述同一消费源窗口的 `key`、`period`（`weekly`/`monthly`）、
+- `usage.quotaWindow` 返回上述同一消费源窗口的 `key`、`period`（`weekly`/`monthly`/`daily`）、
   `usedPercent`、`resetAt` 以及后端统一计算的 `estimatedUsd`、`remainingUsd`；
   无可统计窗口时为 `null`。预计周额度使用本轮原始 USD 消费
   `* 100 / usedPercent`，只接受未过期周窗口、有限正金额和正百分比，不设 5% 门槛。
@@ -1322,7 +1332,7 @@ Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同�
 原生 GenAI SSE 不插入网关心跳，首帧前失败保留 HTTP 错误。搜索按目标原生工具和目录权限执行，不再提供旧 Responses web_search 独立转换入口。
 账号页展示 Google AI 点数及自动使用开关；默认不开启。套餐显示优先 Google 订阅描述，原始套餐 ID 继续用于策略；新用量/错误历史保存当时显示名，旧记录静态回退。
 
-账号目录/详情的 `usagePeriod=recent_week` 表示部署时区当天及前六天的本地统计，独立于模型分组额度周期。
+账号目录/详情的 `usage.windowKind=recent_week` 表示部署时区当天及前六天的本地统计，独立于模型分组额度周期。
 额度刷新会用同次目录确认模型组完整成员；5 小时/周窗口只汇总这些型号的本地 Token，已知无用量显示 0，成员无法确认仍为未知。
 模型组用量不参与整号容量预测、自动恢复或分组监控。开启后台刷新时，健康账号在快照达到五分钟且观测后有成功生成时补查。
 已使用且有明确重置时间的窗口在重置两分钟后另行复查，即使其他组仍可用、期间没有新请求也适用。
@@ -1947,8 +1957,8 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 - 握手 `x-models-etag` 只在该连接第一次实际生成时确认，`generate=false` 预热不消耗它，后续复用不重复确认旧目录。
 - 同用户、同工作区重新授权保留额度快照、耗尽、窗口提示、暂停与预热进度；更换身份清除。凭据版本仍前进，旧请求不能覆盖新凭据事实。
 - 停用的 OAuth 账号继续初始/周期额度维护，刷新成功保持停用。账号仍待恢复时显示最新实际比例，缺失为 null，不把所有窗口强制显示为 100%。
-- `subscription_sharing_usage_limit_exceeded` 即使同时返回 `type=usage_limit_reached`，也只按限流冷却处理，不推断整个套餐用尽；发送结果不明时不授予安全重放资格。
-- 其他已确认 `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时，原截止时间到达后需上游明确放行，覆盖所有已知通用窗口且比例已知、未触顶。
+- SIWC 退役后，HTTP 429 中的 `subscription_sharing_usage_limit_exceeded` 不再单独分类。只有该错误码时按临时限流处理；同时带有 `error.type=usage_limit_reached` 时按额度窗口耗尽处理。发送结果不明时均不授予安全重放资格。
+- 已确认 `usage_limit_reached` 的正 `limit_window_minutes` 只匹配唯一通用窗口，同时保留其他触顶窗口。无法匹配时，原截止时间到达后需上游明确放行，覆盖所有已知通用窗口且比例已知、未触顶。
 - 对原有 5 小时和 7 天通用窗口的账号，若拒绝指向周额度，或缺少时长提示且拒绝时距截止超过 5 小时、未超过 7 天，可提前确认周重置。连续两次手动或后台额度刷新都须满足上述放行和窗口条件，且周用量低于 10%，新周截止时间晚于旧截止时间，按 7 天反推的周期起点在本次拒绝后、观测时已到达。秒级截止时间允许 1 秒误差。具名额度在同一截止时间仍触顶时不能据此提前恢复。
 - 明确放行下，已匹配窗口两次新鲜、已知未满观测可解除限制，即使 reset 继续向后移动。旧时钟、缺比例、再次拒绝和触顶均不能凑恢复证据。
 - 共享错误处理识别结构化 `api_key_spend_limit_exceeded`、`project_spend_limit_exceeded`、`organization_spend_limit_exceeded`：HTTP/握手需 429，流内可无状态或 429。保留客户端错误码、标记选中账号额度拒绝并终止本次请求；不因 Retry-After 重试。这不增加上游 API Key 导入能力。

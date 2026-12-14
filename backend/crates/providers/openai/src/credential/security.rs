@@ -272,7 +272,20 @@ impl CodexCredentialCodec {
     pub fn decode(
         credential: &PlaintextCredential,
     ) -> Result<CodexRuntimeCredential, CodexCredentialDataError> {
-        let data = Self::decode_complete(credential)?;
+        Ok(Self::runtime(Self::decode_complete(credential)?))
+    }
+
+    pub(super) fn decode_for_account(
+        loaded: &gateway_core::account::LoadedCredential,
+    ) -> Result<CodexRuntimeCredential, CodexCredentialDataError> {
+        let data = Self::decode_complete(&loaded.credential)?;
+        if data.authentication_kind() != loaded.account.authentication_kind() {
+            return Err(CodexCredentialDataError::Invalid);
+        }
+        Ok(Self::runtime(data))
+    }
+
+    fn runtime(data: CodexCredentialData) -> CodexRuntimeCredential {
         let transport = match &data {
             CodexCredentialData::OAuth(data) => data.transport,
         };
@@ -290,7 +303,7 @@ impl CodexCredentialCodec {
                 data.scopes,
             ),
         };
-        Ok(CodexRuntimeCredential {
+        CodexRuntimeCredential {
             transport,
             authentication,
             principal,
@@ -309,7 +322,7 @@ impl CodexCredentialCodec {
                 .collect(),
             client_id,
             scopes,
-        })
+        }
     }
 
     pub fn decode_complete(

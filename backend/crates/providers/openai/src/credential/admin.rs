@@ -843,12 +843,7 @@ impl CodexCredentialAdminService {
         if current.account.provider().as_str() != PROVIDER_NAME {
             return Err(CodexCredentialAdminError::NotFound);
         }
-        let data = CodexCredentialCodec::decode_complete(&current.credential)
-            .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
-        if data.authentication_kind() != current.account.authentication_kind() {
-            return Err(CodexCredentialAdminError::InvalidCredential);
-        }
-        let runtime = CodexCredentialCodec::decode(&current.credential)
+        let runtime = CodexCredentialCodec::decode_for_account(&current)
             .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
         let oauth = runtime
             .authentication
@@ -1173,6 +1168,18 @@ fn parse_import_document(
 fn parse_oauth_import_account(
     value: &Value,
 ) -> Result<ParsedCodexImportAccount, CodexCredentialAdminError> {
+    // 第三方导出可用 platform 指定平台、type 指定认证方式，不能回退到嵌套的 OAuth 字段。
+    if value
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| {
+            ["api_key", "apikey", "siwc"]
+                .iter()
+                .any(|unsupported| kind.trim().eq_ignore_ascii_case(unsupported))
+        })
+    {
+        return Err(CodexCredentialAdminError::InvalidCredential);
+    }
     let credentials = value.get("credentials").unwrap_or(value);
     Ok(ParsedCodexImportAccount {
         model_access: value

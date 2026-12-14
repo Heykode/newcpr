@@ -1,0 +1,13 @@
+{
+  "from_version": "3.68.0",
+  "to_version": "3.69.0",
+  "from_migrations_tree": "aef1a0d87cb4a468d5fd38ed9256d5b783c034fd",
+  "to_migrations_tree": "e83545bc8e8f5dc8817e37d931a2af7779bdd0ea",
+  "added": [
+    "0122_retire_openai_siwc.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}

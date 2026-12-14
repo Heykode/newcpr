@@ -377,9 +377,10 @@ impl CodexBackendClient {
         }
 
         // Preserve the original seed for the subsequent opening-header projection too.
-        let mut websocket_request = super::qx_application::project_response_request(
-            &websocket_upstream_request(request),
+        let mut websocket_request = super::qx_application::project_response_copy(
+            websocket_upstream_request(request),
             context,
+            Some(&self.profile.snapshot()),
         );
         let mut headers =
             self.request_headers_for_websocket_response(&websocket_request, context)?;

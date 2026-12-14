@@ -231,6 +231,7 @@ where
             response_control: super::response_control::ResponseControl::default(),
             engine: Arc::clone(&self.engine),
             request_id,
+            request_started_at: request.started_at,
             client_api_key_ref,
             client_ip: request.client_ip,
             endpoint: request.endpoint.clone(),
@@ -392,6 +393,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     response_control: super::response_control::ResponseControl,
     engine: Arc<GatewayEngine<S>>,
     request_id: ModelRequestId,
+    request_started_at: SystemTime,
     client_api_key_ref: crate::policy::ClientApiKeyId,
     observation: ResponseObservation,
     costs: AttemptCosts,
@@ -1152,6 +1154,7 @@ where
         }
         let context = AttemptContext::new(
             RequestAttemptContext::new(self.request_id.clone(), self.client_api_key_ref.clone())
+                .with_request_started_at(self.request_started_at)
                 .with_pricing(self.plan.pricing())
                 .with_prompt_rewrite_rules(self.plan.prompt_rewrite_rules(candidate.provider()))
                 .with_privacy(self.plan.privacy())

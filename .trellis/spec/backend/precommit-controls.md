@@ -18,6 +18,10 @@ Aligned narrowly with official `743a3aba70a4f78f27fb53d80a6e719599d2fe5e`
   frames are replaceable preludes. Their delivery does not close Core's replay
   barrier. Preserve provider replay proof, budgets, cancellation, deadlines and
   continuation ownership; marking a prelude does not itself authorize a retry.
+- Translation clears replayability by default. Retain it only for an originally
+  replaceable nonterminal event, one translated frame and explicit approval
+  from the translator. Only Codex streaming Chat opts in for a standalone
+  assistant role. Buffered Chat and other translators gain no replay permission.
 - Semantic/tool/compaction output, unknown events and terminals close replay
   monotonically. A later prelude never reopens it. Preserve raw wire bytes/order
   and atomic failure handling without duplicating already-forwarded preludes.

@@ -1,0 +1,50 @@
+name: 接口问题反馈
+description: 模型、图像或搜索请求报错、断流、超时或返回异常
+body:
+  - type: markdown
+    attributes:
+      value: 请勿提交真实账号、密钥、令牌、Cookie、代理地址或私人内容。不要上传原始请求、完整配置或日志。
+  - type: textarea
+    id: description
+    attributes:
+      label: 实际结果和预期结果
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: NewCPR 版本与部署方式
+      description: 请填正在运行的版本号或源码提交号，以及部署方式
+    validations:
+      required: true
+  - type: input
+    id: client-name
+    attributes:
+      label: 客户端与版本
+    validations:
+      required: true
+  - type: input
+    id: request-chain
+    attributes:
+      label: 请求链路
+      description: 只写组件名称和顺序，直连请填「直连」
+      placeholder: 客户端 → 反向代理 → NewCPR
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 复现步骤或触发操作
+      description: 如已知，请注明请求方法、路径和是否流式，不要填域名或查询参数
+    validations:
+      required: true
+  - type: input
+    id: account-model
+    attributes:
+      label: 平台、账号类型与模型
+      description: 无需提供账号标识
+  - type: textarea
+    id: request-response
+    attributes:
+      label: 错误信息
+      description: 请分别填写客户端提示和网关实际返回的状态码、错误码或脱敏片段。无法确认的留空

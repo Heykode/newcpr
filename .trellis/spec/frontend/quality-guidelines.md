@@ -1,51 +1,32 @@
-# Quality Guidelines
+# Frontend Quality Guidelines
 
-> Code quality standards for frontend development.
+## Pick checks by impact
 
----
+- For copy and layout, compare the actual view with adjacent actions and
+  [theme conventions](../../../docs/theme.md). Reuse base buttons, dialogs,
+  theme tokens and existing i18n keys where appropriate. Use accessible labels
+  and the existing Tooltip or Popover rather than native `title` hints.
+- For shared components, inspect affected callers and keyboard focus, hover,
+  disabled, loading and close behavior. Check long values and narrow screens.
+- Keep wire DTOs and requests in `frontend/src/api`; views and composables
+  own page state. Trace server capabilities and platform-specific fields through
+  controls and submitted payloads. Do not infer permission from a visible label.
+- Prefer inexpensive current-page fields to fetching details per row. Never
+  start upstream maintenance as a side effect of rendering a list.
 
-## Overview
+## Verify the interaction
 
-<!--
-Document your project's quality standards here.
-
-Questions to answer:
-- What patterns are forbidden?
-- What linting rules do you enforce?
-- What are your testing requirements?
-- What code review standards apply?
--->
-
-(To be filled by the team)
-
----
-
-## Forbidden Patterns
-
-<!-- Patterns that should never be used and why -->
-
-(To be filled by the team)
-
----
-
-## Required Patterns
-
-<!-- Patterns that must always be used -->
-
-(To be filled by the team)
-
----
-
-## Testing Requirements
-
-<!-- What level of testing is expected -->
-
-(To be filled by the team)
-
----
-
-## Code Review Checklist
-
-<!-- What reviewers should check -->
-
-(To be filled by the team)
+- Separate initial load, refresh and pagination. For single-row and bulk
+  actions check selection, confirmation, pending, success, partial failure,
+  cancellation and unknown outcome where applicable. Disable only the affected
+  actions and prevent duplicate submissions.
+- Delay a response, switch rows or close and reopen a dialog. Inspect the
+  background as well as the dialog: late results must not overwrite new data
+  or leave stale loading states. Reuse request-layer error feedback once.
+  See [pagination](./paged-query-and-dashboard.md) and
+  [account management](./account-management.md).
+- Run affected `frontend/tests` cases. For UI changes, exercise real interactions
+  on the approved host, using synthetic data as needed. Record browser, viewport
+  and tested states. A screenshot shows layout, not that a click worked; a
+  build proves neither. Label mock previews and distinguish user acceptance
+  from automated checks. Redact captures before sharing.

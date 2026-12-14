@@ -1847,17 +1847,16 @@ mod response {
     }
 
     #[tokio::test]
-    async fn quota_actions_match_list_and_detail_capabilities_for_each_authentication() {
+    async fn oauth_quota_actions_match_list_and_detail_capabilities() {
         let fixture = AdminTestFixture::new().await;
         fixture.auth.insert_session("valid-session");
-        for (auth, readable, refresh, forecast) in [
-            ("oauth", false, false, false),
-            ("oauth", true, false, false),
-            ("oauth", true, true, false),
-            ("oauth", true, true, true),
+        for (readable, refresh, forecast) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
         ] {
             let mut account = account_fixture();
-            account.account.authentication_kind = auth.into();
             account.capabilities.quota = readable;
             account.capabilities.quota_refresh = refresh;
             account.capabilities.quota_forecast = forecast;
@@ -1875,7 +1874,11 @@ mod response {
             assert_eq!(caps["quotaForecast"], forecast);
             assert_eq!(caps["credentialRefresh"], true);
             assert_eq!(caps["reauthorize"], true);
-            assert_eq!(caps["automaticReset"], auth == "oauth");
+            assert_eq!(caps["automaticReset"], true);
+            if !readable {
+                assert_eq!(list["usage"]["windowKind"], "daily");
+                assert!(list["usage"]["quotaWindow"].is_null());
+            }
             for path in [
                 "/api/admin/accounts/detail?accountId=acct_cost",
                 "/api/admin/accounts/quota?accountId=acct_cost",
@@ -1884,7 +1887,9 @@ mod response {
                 assert_eq!(&detail["capabilities"], caps);
                 if !readable {
                     assert!(detail["quota"]["refreshedAt"].is_null());
-                    assert_eq!(detail["usage"]["windowKind"], "general");
+                    assert_eq!(detail["usage"]["windowKind"], list["usage"]["windowKind"]);
+                    assert!(detail["usage"]["quotaWindow"].is_null());
+                    assert!(detail["usage"]["totalTokens"].is_null());
                 }
             }
             for (method, path, allowed) in [
@@ -1903,7 +1908,7 @@ mod response {
                     } else {
                         StatusCode::BAD_REQUEST
                     },
-                    "{auth} {path}"
+                    "oauth {path}"
                 );
                 let bytes = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
                 let value: Value = serde_json::from_slice(&bytes).unwrap();

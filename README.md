@@ -3,7 +3,12 @@
 支持 Codex、xAI 和 Antigravity OAuth 账号，使用管理端创建的客户端密钥。
 Codex/xAI 提供原生 Responses，Antigravity 提供原生 GenAI；Chat Completions 按所选平台转换。
 模型、Token 计数、额度及现有兼容路由的使用边界见 [接口文档](docs/api.md)。
-本次官方源码接入与必要差异见 [v3.57.2 合并记录](docs/upstream-v3572-native-parity.md)。
+
+## 问题反馈
+
+在仓库 Issues 中选择「接口问题反馈」「常规问题反馈」或「功能建议」。
+报错请注明实际版本、触发操作和预期结果。客户端提示与网关实际返回请分开描述。
+只提供脱敏片段，截图也要遮盖账号、凭据和网络地址；不要上传完整配置、请求转储或原始日志。
 
 ## 开发与官方更新合并
 

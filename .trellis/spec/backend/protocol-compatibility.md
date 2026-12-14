@@ -11,8 +11,8 @@ JSON dependency security upgrades must compile the actual `provider-openai`
 consumer with its `jsonschema/arbitrary-precision` feature. Protocol/admin-only
 tests do not exercise that graph. Preserve the native Draft202012, 1 MiB,
 format-validation and denied external retrieval contracts. `serde_json` 1.0.155+
-removed a test-only Number constructor used by jsonschema 0.64.1; use the pinned
-upstream #2088 fix until a reviewed release contains it. Do not import a testing
+removed a test-only Number constructor used by jsonschema 0.64.1. The 0.65.0
+release includes upstream #2088 and replaces the temporary Git pin. Do not import a testing
 trait, disable precision, or downgrade below the security-fixed JSON version to
 silence this compile error. Review the complete pinned dependency range and
 rerun HTTP/WS schema compatibility plus workspace checks after changing it.
@@ -232,8 +232,15 @@ or multipart image editing. These contracts extend, not replace,
 - Chat defaults to buffered output; downstream stream and upstream transport are independent.
   Provider receives the original Chat fields, including local transport context. Do not restore the
   retired API-owned Chat-to-Responses conversion or old converter rejection lists.
-- Request-specific ChatIdentity stays fixed across the response. Preserve official validation of
-  tools, identities, snapshots, incomplete reasons, usage and malformed wire.
+- Build ChatIdentity from the request ID, ingress time and original model, not
+  the current attempt. Preserve validation of tools, identities, snapshots,
+  incomplete reasons, usage and malformed wire.
+- A Codex streaming `response.created` or `response.in_progress` can emit the
+  first assistant role immediately. Only a [safe prelude](./precommit-controls.md)
+  translated into one standalone role chunk retains eligibility. Suppress
+  duplicate role-only chunks before output across retries, including a role
+  inserted by a new converter. Never discard mixed role/content, reasoning,
+  tool, refusal, usage, error or finish frames.
 - Streaming requires an initial valid chunk, one finish per choice, usage only after finish and one
   DONE. Business output after finish fails. Validate a whole terminal batch before committing it.
 - Before HTTP commitment preserve upstream status, body, allowed headers and request identifiers;

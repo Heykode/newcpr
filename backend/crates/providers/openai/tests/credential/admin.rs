@@ -121,6 +121,41 @@ async fn direct_import_rejects_unknown_authentication_even_with_oauth_tokens() {
 }
 
 #[tokio::test]
+async fn mixed_import_does_not_treat_other_openai_account_types_as_oauth() {
+    let service = CodexCredentialAdminService::new(
+        Arc::new(UnusedRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+    );
+    let mut entry = serde_json::json!({
+        "platform": "openai", "type": "oauth",
+        "credentials": {"access_token": test_jwt(serde_json::json!({}))}
+    });
+    let prepared = service
+        .prepare_import_document(serde_json::json!({"accounts": [
+            {"platform": "other", "type": "apikey"}, entry
+        ]}))
+        .await
+        .expect("legacy OAuth import");
+    assert_eq!(prepared.accounts().len(), 1);
+    for kind in ["api_key", "apikey", "SIWC", " APIKEY "] {
+        entry["type"] = serde_json::json!(kind);
+        let result = service
+            .prepare_import_document(serde_json::json!({"data": {"accounts": [
+                {"refreshToken": "must-not-refresh"}, entry
+            ]}}))
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(provider_openai::credential::CodexCredentialAdminError::InvalidCredential)
+            ),
+            "{kind}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn legacy_siwc_tokens_never_fall_back_to_oauth() {
     let service = CodexCredentialAdminService::new(
         Arc::new(UnusedRefresher),

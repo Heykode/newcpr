@@ -14,6 +14,10 @@ import '/src/styles/index.css'
 await setLocale('zh-Hans')
 const row = structuredClone(mobileAccounts[0])
 row.usage.requestCount = 0
+const weekly = (totalTokens, totalTokensDisplay) => ({
+  ...row, provider:'antigravity', quota:{...row.quota,windows:[]},
+  usage:{...row.usage,windowKind:'recent_week',windowLabelDisplay:'近七日',totalTokens,totalTokensDisplay}
+})
 const account = {
   id:'synthetic',email:'snapshot@example.invalid',provider:'openai',authenticationKind:'oauth',
   metric:'tokens',metricValue:'0',metricValueRaw:0,lastUsedRelative:null,lastUsed:'从未',
@@ -22,7 +26,10 @@ const account = {
 createApp({render:()=>h('main',{class:'grid gap-6 p-3'},[
   h('div',{id:'missing'},[h(Dashboard,{accounts:[account]})]),
   h('div',{id:'known'},[h(Dashboard,{accounts:[{...account,usageWindow:row.quota.windows[0]}]})]),
-  h('div',{id:'quota',class:'max-w-96'},[h(Quota,{account:row})])
+  h('div',{id:'quota',class:'max-w-96'},[h(Quota,{account:row})]),
+  h('div',{id:'weekly',class:'max-w-96'},[h(Quota,{account:weekly(6400,'6.4K')})]),
+  h('div',{id:'unknown',class:'max-w-96'},[h(Quota,{account:weekly(null,'—')})]),
+  h('div',{id:'zero',class:'max-w-96'},[h(Quota,{account:weekly(0,'0')})])
 ])}).use(i18n).mount('#app')
 `
 
@@ -67,6 +74,15 @@ async function main() {
       assert.equal(await page.locator('#missing').getByText('额度待观测', { exact: true }).count(), 0)
       assert.ok(await page.locator('#quota [role="progressbar"]').count() > 0)
       assert.equal(await page.locator('#quota').getByText('Tokens', { exact: true }).count(), 0)
+      for (const id of ['weekly', 'unknown', 'zero']) {
+        const cell = page.locator(`#${id}`)
+        const text = await cell.textContent()
+        assert.match(text, /近七日/)
+        assert.equal(text.match(/Tokens/g)?.length ?? 0, id === 'weekly' ? 1 : 0)
+        if (id === 'weekly')
+          assert.match(text, /6\.4K\s*Tokens/)
+        assert.equal(await cell.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
+      }
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
       assert.deepEqual(errors, [])
       await page.screenshot({ path: `${output}/quota-${width}.png`, fullPage: true })
