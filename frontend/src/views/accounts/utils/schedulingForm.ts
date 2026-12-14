@@ -15,6 +15,15 @@ export function parseAccountSchedulingForm(
   concurrencyLimit: string,
   weight: string,
 ): AccountSchedulingParseResult {
+  const result = parseTemplateSchedulingForm(concurrencyLimit, weight)
+  if (!result.valid)
+    return result
+  if (result.values.weight === null)
+    return { valid: false, message: t('accounts.scheduling.weightMustBeIntegerFromTo') }
+  return { valid: true, values: { ...result.values, weight: result.values.weight } }
+}
+
+export function parseTemplateSchedulingForm(concurrencyLimit: string, weight: string) {
   const limitText = concurrencyLimit.trim()
   const parsedLimit = limitText === '' ? null : Number(limitText)
   if (
@@ -23,12 +32,12 @@ export function parseAccountSchedulingForm(
       || parsedLimit < 1
       || parsedLimit > MAX_ACCOUNT_CONCURRENCY)
   ) {
-    return { valid: false, message: t('accounts.scheduling.invalidConcurrency', { value: MAX_ACCOUNT_CONCURRENCY }) }
+    return { valid: false, message: t('accounts.scheduling.invalidConcurrency', { value: MAX_ACCOUNT_CONCURRENCY }) } as const
   }
 
-  const parsedWeight = Number(weight.trim())
-  if (!Number.isSafeInteger(parsedWeight) || parsedWeight < 1 || parsedWeight > 100) {
-    return { valid: false, message: t('accounts.scheduling.weightMustBeIntegerFromTo') }
+  const parsedWeight = weight.trim() === '' ? null : Number(weight)
+  if (parsedWeight !== null && (!Number.isSafeInteger(parsedWeight) || parsedWeight < 1 || parsedWeight > 100)) {
+    return { valid: false, message: t('accounts.scheduling.weightMustBeIntegerFromTo') } as const
   }
 
   return {
@@ -37,7 +46,7 @@ export function parseAccountSchedulingForm(
       concurrencyLimit: parsedLimit,
       weight: parsedWeight,
     },
-  }
+  } as const
 }
 
 export function concurrencyLimitInput(value: number | null) {

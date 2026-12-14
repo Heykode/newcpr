@@ -39,6 +39,7 @@ const props = withDefaults(defineProps<{
   preserveModelAccess?: boolean
   credentialEgress?: boolean
   templateEgress?: boolean
+  templateScheduling?: boolean
 }>(), { preserveProxy: true, batch: false, nameAvailable: false, modelAccessAvailable: false, preserveModelAccess: false })
 
 const emit = defineEmits<{ catalogRefreshed: [] }>()
@@ -78,9 +79,9 @@ const rules = computed<FormRules>(() => props.batch
         }
         catch (cause) { return cause instanceof Error ? cause : new Error('账号名称无效') }
       } },
-      concurrencyLimit: { type: 'integer', transform: value => String(value ?? '').trim() ? Number(value) : undefined, min: 1, max: 4_294_967_295, trigger: ['blur', 'change'], message: '并发上限须为 1–4294967295 的整数，留空跟随全局' },
+      concurrencyLimit: { type: 'integer', transform: value => String(value ?? '').trim() ? Number(value) : undefined, min: 1, max: 4_294_967_295, trigger: ['blur', 'change'], message: '并发上限须为 1–4294967295 的整数' },
       weight: [
-        { required: true, transform: value => String(value ?? '').trim() || undefined, message: '请填写权重', trigger: ['blur', 'change'] },
+        { required: !props.templateScheduling, transform: value => String(value ?? '').trim() || undefined, message: '请填写权重', trigger: ['blur', 'change'] },
         { type: 'integer', transform: value => String(value ?? '').trim() ? Number(value) : undefined, min: 1, max: 100, message: '权重须为 1–100 的整数', trigger: ['blur', 'change'] },
       ],
       proxyId: { required: proxyMode.value === 'proxy', whitespace: true, message: '请选择指定代理', trigger: 'change' },
@@ -140,7 +141,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
           type="number"
           min="1"
           max="4294967295"
-          :placeholder="t('accounts.scheduling.defaultHint')"
+          :placeholder="templateScheduling ? '留空保留原值，新账号跟随全局' : t('accounts.scheduling.defaultHint')"
           :disabled="disabled || (batch && !updateConcurrencyLimit)"
         />
       </BaseFormItem>
@@ -159,7 +160,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
           type="number"
           min="1"
           max="100"
-          placeholder="越高越优先，最大 100"
+          :placeholder="templateScheduling ? '留空保留原值，新账号默认 1' : '越高越优先，最大 100'"
           :disabled="disabled || (batch && !updateWeight)"
         />
       </BaseFormItem>

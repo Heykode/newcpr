@@ -18,14 +18,13 @@ import { normalizeAccountName } from '@/utils/account-name'
 import { errorMessage } from '@/utils/async'
 import { enrollmentPreview, enrollmentSettings, previewPlanCommand } from '@/views/relogin/enrollment-plan'
 import { accountModelAccessError } from '../../utils/modelAccess'
-import { parseAccountSchedulingForm } from '../../utils/schedulingForm'
 import AccountIdentityCell from '../AccountIdentityCell.vue'
 import AccountPlanBadge from '../AccountPlanBadge.vue'
 import GoogleProfileCredentials from '../GoogleProfileCredentials.vue'
 import AccountImportFields from './AccountImportFields.vue'
 import AccountOAuthFields from './AccountOAuthFields.vue'
 import AccountSetupFields from './AccountSetupFields.vue'
-import { accountCreateEgress, accountImportSettings, accountProxyError } from './model'
+import { accountCreateEgress, accountImportScheduling, accountImportSettings, accountProxyError } from './model'
 import { resolveAccountCreatePresentation } from './presenter'
 
 const props = withDefaults(defineProps<{
@@ -55,7 +54,7 @@ watch([() => open.value, () => form.value.googleProfile?.id], ([visible]) => {
 })
 const busy = computed(() => props.saving || props.oauthLoading || importingExample.value)
 const proxyError = computed(() => accountProxyError(form.value))
-const scheduling = computed(() => parseAccountSchedulingForm(form.value.concurrencyLimit, form.value.weight))
+const scheduling = computed(() => accountImportScheduling(form.value))
 const modelError = computed(() => accountModelAccessError(form.value.modelAccess))
 const nameError = computed(() => {
   try {

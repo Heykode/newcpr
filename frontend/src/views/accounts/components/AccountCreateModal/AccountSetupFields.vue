@@ -76,6 +76,7 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       :groups-loading="groupsLoading"
       :preserve-proxy="preserveEgress || form.importTemplate !== null || form.proxyMode === 'preserve'"
       :template-egress="preserveEgress"
+      :template-scheduling="form.importTemplate !== null"
       :disabled="disabled"
       :proxy-error="proxyError"
     />

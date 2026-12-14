@@ -363,8 +363,8 @@ async fn assert_authorization_cost(name: &str, prepared: PreparedCredentialCreat
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
-        concurrency_limit: None,
-        weight: gateway_core::account::AccountWeight::DEFAULT,
+        concurrency_limit: Some(None),
+        weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         model_access: None,
         group_ids: vec![],
     });

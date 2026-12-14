@@ -435,7 +435,7 @@ async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
     // Later template edits are not a binding to imported accounts.
     let mut updated = frozen.clone();
     updated.revision = 2;
-    updated.config.weight = 31;
+    updated.config.weight = Some(31);
     updated.config.concurrency_limit = None;
     updated.config.turn_state_injection_enabled = None;
     updated.config.model_access = None;
@@ -471,7 +471,7 @@ async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
         assert_eq!(
             row,
             (
-                if index == 0 { Some(4) } else { None },
+                Some(4),
                 if index == 0 { 23 } else { 31 },
                 true,
                 "codex".into(),
@@ -490,6 +490,36 @@ async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
             ),
             frozen.config.model_access
         );
+    }
+    updated.config.weight = None;
+    repository
+        .import_provider_accounts(ImportProviderAccounts {
+            settings: Some(updated.config.settings().unwrap()),
+            outbound_proxy: None,
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".into(),
+            },
+            accounts: vec![
+                account("template-fresh", "fresh-user"),
+                account("template-repeat", "existing-user"),
+                account("template-repeat-new", "new-user"),
+            ],
+            audit: audit("template-blanks", "import", "provider_accounts"),
+        })
+        .await
+        .unwrap();
+    for (id, expected) in [
+        ("template-fresh", (None, 1)),
+        ("template-existing", (Some(4), 31)),
+        ("template-new", (Some(4), 23)),
+    ] {
+        let actual: (Option<i64>, i16) =
+            sqlx::query_as("select concurrency_limit, weight from provider_accounts where id=$1")
+                .bind(id)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        assert_eq!(actual, expected, "{id}");
     }
     database.close().await;
 }
@@ -851,7 +881,7 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
             enabled: false,
             turn_state_injection_enabled: Some(true),
             concurrency_limit: Some(7),
-            weight: 17,
+            weight: Some(17),
             group_ids: vec![group.into()],
             outbound_proxy_id: Some("proxy-template".into()),
         },
@@ -876,7 +906,7 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
     duplicate.config.name = "TEAM SETTINGS".into();
     assert!(store.save_template(&duplicate, None).await.is_err());
     template.revision = 2;
-    template.config.weight = 23;
+    template.config.weight = Some(23);
     store.save_template(&template, Some(1)).await.unwrap();
     assert!(store.save_template(&template, Some(1)).await.is_err());
     assert!(store.delete_template(&template.id, 1).await.is_err());

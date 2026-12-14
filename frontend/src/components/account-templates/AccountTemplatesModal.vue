@@ -145,6 +145,7 @@ onScopeDispose(() => {
         show-platform-icon
         credential-egress
         template-egress
+        template-scheduling
         request-proxy-available
         model-access-available
         known-model-catalog
@@ -175,13 +176,8 @@ onScopeDispose(() => {
         暂无账号模板
       </p>
       <div v-for="row in templates" :key="row.id" class="flex min-w-0 items-center gap-3 border-b border-cp-border py-3">
-        <div class="min-w-0 flex-1">
-          <div class="break-all text-cp font-medium">
-            {{ row.config.name }}
-          </div>
-          <div class="mt-1 text-cp-xs text-cp-text-secondary">
-            {{ row.config.enabled ? '启用调度' : '暂停调度' }} · 并发 {{ row.config.concurrencyLimit ?? '默认' }} · 权重 {{ row.config.weight }} · {{ row.config.groupIds.length }} 个分组
-          </div>
+        <div class="min-w-0 flex-1 break-all text-cp font-medium">
+          {{ row.config.name }}
         </div>
         <BaseIconButton label="编辑模板" :disabled="busy" @click="edit(row)">
           <Pencil class="size-4" />

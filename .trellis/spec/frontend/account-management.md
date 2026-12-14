@@ -116,6 +116,12 @@ unrecovered; it does not represent currently schedulable accounts.
 - The template picker belongs to `AccountSetupFields`, before editable settings,
   not the credential-entry step. Selection copies scheduling/groups and present
   optional model fields; it never replaces account name or purchase metadata.
+- The template list and apply menu show names only. Blank template concurrency
+  and weight stay blank on reopen and prefill. Send `preserveBlankScheduling: true`
+  for a template form with either value null, including OAuth and enrollment.
+  Deselecting the template or reopening a plan without a template reference
+  restores the ordinary weight default if still blank. Single and opted-in bulk
+  edits still clear the override when concurrency is blank.
 - Account and monitoring templates share one responsive first-step row: equal-width
   controls on desktop and stacked controls on narrow screens. A monitoring selection
   is revision-fenced and is applied only after the account commit is known. Credential

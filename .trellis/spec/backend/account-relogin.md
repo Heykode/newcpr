@@ -375,7 +375,11 @@ preserves acquisition mode and targets; push is a separate confirmation.
   and `template: { id, revision }` only. Resolve and validate one server-side snapshot,
   then use `AccountsService.batch_update` for atomic settings, auditing, provider
   notification and configuration publication. Groups replace assignments, empty groups
-  clear them, null concurrency restores defaults, and no proxy explicitly selects Direct.
+  clear them, and no proxy explicitly selects Direct. Blank template concurrency and
+  weight independently omit the scheduling patch, including quality actions and
+  matching. For imports, the insert defaults are global inheritance and weight 1;
+  an upsert must not replace existing values. Ordinary non-template null concurrency
+  still restores inheritance. Explicit weight 1 is never an omission.
   Reject State=true on any non-OpenAI target before mutation. No credential/device
   replacement, template binding, automatic retry or schema migration is implied.
 - Manual push optionally captures template ID/revision; resolve one immutable config

@@ -4032,6 +4032,14 @@
     "reason": "Confirmed the pending-enrollment persistence test retains the previously reviewed public TOTP test vector byte for byte. Earlier maintenance routing tests shifted its position."
   },
   {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1606,
+    "file_sha256": "3ad12de2aa13c851a245b3360e4659f1915f3bfebbfd3f564bcd97ba0fad52a1",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Rechecked the public test vector and its entire isolated PostgreSQL persistence test against the reviewed version at line 1576. Both are byte-identical; the mixed account template import regression added 30 lines earlier in the file."
+  },
+  {
     "path": "backend/apps/gateway/tests/bootstrap.rs",
     "rule": "authenticated-url",
     "line": 394,

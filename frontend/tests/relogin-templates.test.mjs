@@ -83,11 +83,22 @@ test('templates roundtrip scheduling, groups and proxy without sharing mutable a
     name: 'Defaults',
     enabled: true,
     concurrencyLimit: null,
-    weight: 1,
+    weight: null,
     groupIds: [],
     preserveOutboundProxy: true,
     outboundProxyId: null,
   })
+})
+
+test('blank scheduling fields remain independent of explicit template weights', () => {
+  for (const [concurrencyLimit, weight] of [[null, null], [50, null], [null, 1], [50, 100]]) {
+    const form = templateForm({ name: 'Settings', concurrencyLimit, weight })
+    assert.equal(form.weight, String(weight ?? ''))
+    assert.equal(templateConfig(form).weight, weight)
+    assert.equal(templateConfig(form).concurrencyLimit, concurrencyLimit)
+    form.weight = ' '
+    assert.equal(templateConfig(form).weight, null)
+  }
 })
 
 test('IPv6 templates distinguish preserve, inherit and all existing modes', () => {
@@ -118,6 +129,8 @@ test('template validation reuses account scheduling limits and rejects missing p
     { concurrencyLimit: '0' },
     { concurrencyLimit: '1.5' },
     { concurrencyLimit: '4294967296' },
+    { weight: '0' },
+    { weight: '1.5' },
     { weight: '101' },
     { proxyMode: 'proxy', proxyId: '' },
   ]) {

@@ -422,7 +422,7 @@ pub(super) fn template_config() -> ReloginTemplateConfig {
         enabled: false,
         turn_state_injection_enabled: Some(true),
         concurrency_limit: Some(7),
-        weight: 13,
+        weight: Some(13),
         group_ids: vec!["grp_00000000000000000000000000000091".into()],
         outbound_proxy_id: None,
     }
@@ -500,7 +500,7 @@ async fn relogin_templates_validate_and_fence_edits_deletes_and_pushes() {
             .is_err()
     );
     let mut config = template_config();
-    config.weight = 29;
+    config.weight = Some(29);
     let updated = h
         .services
         .account_templates()

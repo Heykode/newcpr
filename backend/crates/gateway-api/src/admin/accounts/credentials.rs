@@ -118,12 +118,24 @@ pub struct AccountImportSettingsRequest {
     pub excel_403_action: Option<gateway_core::account::Excel403Action>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
-    pub weight: u64,
+    #[serde(deserialize_with = "deserialize_required_nullable")]
+    pub weight: Option<u64>,
+    // OAuth and enrollment use the same prefilled form without a template selection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preserve_blank_scheduling: bool,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<String>,
 }
 
 impl AccountImportSettingsRequest {
+    fn weight_patch(&self) -> Result<Option<AccountWeight>, WireValidationError> {
+        match self.weight {
+            Some(weight) => parse_account_weight(weight).map(Some),
+            None if self.preserve_blank_scheduling => Ok(None),
+            None => Err(WireValidationError::new("weight")),
+        }
+    }
+
     fn validate(&self) -> Result<(), WireValidationError> {
         if let Some(cost) = &self.purchase_cost {
             cost.validate()
@@ -131,7 +143,7 @@ impl AccountImportSettingsRequest {
         }
         parse_custom_name(self.custom_name.as_deref())?;
         parse_concurrency_limit(self.concurrency_limit)?;
-        parse_account_weight(self.weight)?;
+        self.weight_patch()?;
         validate_wire_group_ids(&self.group_ids)?;
         Ok(())
     }
@@ -139,6 +151,8 @@ impl AccountImportSettingsRequest {
     pub(crate) fn into_settings(
         self,
     ) -> Result<gateway_admin::model::accounts::AccountImportSettings, WireValidationError> {
+        let weight = self.weight_patch()?;
+        let limit = parse_concurrency_limit(self.concurrency_limit)?;
         Ok(gateway_admin::model::accounts::AccountImportSettings {
             platform_icon: self.platform_icon,
             credential_proxy_id: self.credential_proxy_id,
@@ -150,8 +164,9 @@ impl AccountImportSettingsRequest {
             enabled: self.enabled,
             turn_state_injection_enabled: self.turn_state_injection_enabled,
             request_proxy_source: self.request_proxy_source,
-            concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
-            weight: parse_account_weight(self.weight)?,
+            concurrency_limit: (limit.is_some() || !self.preserve_blank_scheduling)
+                .then_some(limit),
+            weight,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,
         })

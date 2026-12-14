@@ -4,7 +4,7 @@ import { templateForm } from '@/components/account-templates/template-form'
 
 export function prefillAccountTemplate(form: AccountCreateForm, selected: AccountTemplate | null): AccountCreateForm {
   if (!selected)
-    return { ...form, importTemplate: null }
+    return { ...form, importTemplate: null, weight: form.weight.trim() || '1' }
   const template = {
     ...selected,
     config: {
@@ -21,7 +21,7 @@ export function prefillAccountTemplate(form: AccountCreateForm, selected: Accoun
     next.platformIcon = config.platformIcon
   next.enabled = config.enabled
   next.concurrencyLimit = config.concurrencyLimit == null ? '' : String(config.concurrencyLimit)
-  next.weight = String(config.weight)
+  next.weight = String(config.weight ?? '')
   next.groupIds = [...config.groupIds]
   if (config.modelAccess != null)
     next.modelAccess = { ...config.modelAccess, models: [...config.modelAccess.models] }

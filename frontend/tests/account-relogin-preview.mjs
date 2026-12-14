@@ -218,8 +218,8 @@ async function main() {
                 const config = template.config
                 Object.assign(account, {
                   enabled: config.enabled,
-                  concurrencyLimit: config.concurrencyLimit,
-                  weight: config.weight,
+                  concurrencyLimit: config.concurrencyLimit ?? account.concurrencyLimit,
+                  weight: config.weight ?? account.weight,
                   groups: groups.filter(group => config.groupIds.includes(group.id)),
                   outboundProxyEndpoint: null,
                 })

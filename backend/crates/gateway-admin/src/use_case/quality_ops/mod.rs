@@ -1247,7 +1247,7 @@ mod tests {
         config.disable_excel_on_native_recovery = false;
         config.auto_restore = false;
         config.failure_template.as_mut().unwrap().revision = 0;
-        config.failure_template.as_mut().unwrap().config.weight = 0;
+        config.failure_template.as_mut().unwrap().config.weight = Some(0);
         assert!(
             validate(&config).is_ok(),
             "catalog settings are validated by the store"

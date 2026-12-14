@@ -214,8 +214,11 @@ impl ReloginEnrollment {
                 request_proxy_source: settings.request_proxy_source,
                 excel_auto_disable_on_403: None,
                 excel_403_action: None,
-                concurrency_limit: settings.concurrency_limit.map(|limit| limit.get()),
-                weight: settings.weight.get(),
+                concurrency_limit: settings
+                    .concurrency_limit
+                    .flatten()
+                    .map(|limit| limit.get()),
+                weight: settings.weight.map(|weight| weight.get()),
                 group_ids: settings
                     .group_ids
                     .iter()

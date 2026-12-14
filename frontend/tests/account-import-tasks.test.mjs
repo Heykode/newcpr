@@ -500,6 +500,31 @@ test('first-step template prefill copies present settings and later edits win', 
   assert.equal(cleared.proxyId, 'manual-proxy')
 })
 
+test('template blanks survive import prefill and explicit edits win, including weight one', () => {
+  const load = loader()
+  const { emptyAccountCreateForm, accountImportSettings } = load('views/accounts/components/AccountCreateModal/model.ts')
+  const { prefillAccountTemplate } = load('views/accounts/components/AccountCreateModal/template.ts')
+  const base = { ...emptyAccountCreateForm(), provider: 'openai' }
+  const template = { id: 'blank', revision: 1, config: { name: 'Blank', enabled: true, concurrencyLimit: null, weight: null, groupIds: [], preserveOutboundProxy: true } }
+  const form = prefillAccountTemplate({ ...base, concurrencyLimit: '50', weight: '20' }, template)
+  assert.equal(form.concurrencyLimit, '')
+  assert.equal(form.weight, '')
+  assert.equal(accountImportSettings(form).preserveBlankScheduling, true)
+  assert.equal(accountImportSettings(form).weight, null)
+  assert.equal(accountImportSettings(form).concurrencyLimit, null)
+  const cleared = prefillAccountTemplate(form, null)
+  assert.equal(accountImportSettings(cleared).weight, 1)
+  assert.equal('preserveBlankScheduling' in accountImportSettings(cleared), false)
+  form.weight = '1'
+  assert.equal(accountImportSettings(form).weight, 1)
+  assert.equal(accountImportSettings(form).concurrencyLimit, null)
+  form.weight = ''
+  form.concurrencyLimit = '50'
+  assert.equal(accountImportSettings(form).weight, null)
+  assert.equal(accountImportSettings(form).concurrencyLimit, 50)
+  assert.throws(() => accountImportSettings({ ...base, weight: '' }))
+})
+
 test('partial and legacy templates preserve optional settings and exact exits until edited', () => {
   const load = loader()
   const { emptyAccountCreateForm, accountImportSettings, accountCreateEgress } = load('views/accounts/components/AccountCreateModal/model.ts')
@@ -1116,6 +1141,7 @@ test('OAuth creation and existing-account relogin keep their original APIs and s
       customName: 'OAuth batch',
       enabled: true,
       concurrencyLimit: null,
+      preserveBlankScheduling: true,
       weight: 1,
       groupIds: [],
     })

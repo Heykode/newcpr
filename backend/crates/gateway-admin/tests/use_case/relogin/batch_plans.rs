@@ -48,7 +48,7 @@ async fn mixed_batch_preserves_saved_settings_and_only_initializes_new_entries()
         id: "removed-template".into(),
         revision: 1,
     });
-    plan.enrollment.config.weight = 31;
+    plan.enrollment.config.weight = Some(31);
     plan.enrollment.config.concurrency_limit = Some(3);
     let expected_settings = serde_json::to_value(&plan.enrollment).unwrap();
     h.store.rows.lock().unwrap().insert(old.clone(), original);

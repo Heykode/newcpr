@@ -7,7 +7,7 @@ import { accountEgressPatch, sameAccountEgress } from '@/utils/account-egress'
 import { normalizeAccountName } from '@/utils/account-name'
 import { accountModelAccessError } from '../../utils/modelAccess'
 import { purchaseCostPatch } from '../../utils/purchaseCost'
-import { parseAccountSchedulingForm } from '../../utils/schedulingForm'
+import { parseAccountSchedulingForm, parseTemplateSchedulingForm } from '../../utils/schedulingForm'
 
 export type AccountCreateProvider = 'batch' | 'openai' | 'xai' | 'antigravity'
 export type AccountImportMode = 'oauth' | 'access_token' | 'refresh_token' | 'json' | 'two_fa'
@@ -91,12 +91,17 @@ export function accountCreateEgress(form: AccountCreateForm, openai: boolean) {
   return accountEgressPatch(form, openai)
 }
 
+export function accountImportScheduling(form: AccountCreateForm) {
+  const parse = form.importTemplate ? parseTemplateSchedulingForm : parseAccountSchedulingForm
+  return parse(form.concurrencyLimit, form.weight)
+}
+
 export function accountImportSettings(form: AccountCreateForm, provider = form.provider) {
   const modelError = accountModelAccessError(form.modelAccess)
   if (modelError)
     throw new Error(modelError)
   const customName = normalizeAccountName(form.customName)
-  const scheduling = parseAccountSchedulingForm(form.concurrencyLimit, form.weight)
+  const scheduling = accountImportScheduling(form)
   if (!scheduling.valid)
     throw new Error(scheduling.message)
   const { requestProxySource, egressMode, outboundProxyId } = accountCreateEgress(form, provider === 'openai')
@@ -112,6 +117,9 @@ export function accountImportSettings(form: AccountCreateForm, provider = form.p
     ...(requestProxySource === undefined ? {} : { requestProxySource }),
     ...(egressMode === undefined ? {} : { egressMode }),
     ...scheduling.values,
+    ...(form.importTemplate && (scheduling.values.concurrencyLimit === null || scheduling.values.weight === null)
+      ? { preserveBlankScheduling: true }
+      : {}),
     groupIds: [...new Set(form.groupIds)],
     ...(form.modelAccess ? { modelAccess: { ...form.modelAccess, models: [...form.modelAccess.models] } } : {}),
   }

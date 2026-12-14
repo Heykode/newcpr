@@ -1075,7 +1075,7 @@ async fn new_account_form_preserves_or_replaces_import_route_and_uses_final_sett
             None
         };
         settings.custom_name = Some("Edited account".into());
-        settings.weight = gateway_core::account::AccountWeight::new(31).unwrap();
+        settings.weight = gateway_core::account::AccountWeight::new(31);
         settings.group_ids = vec![
             gateway_core::routing::AccountGroupId::new("grp_00000000000000000000000000000092")
                 .unwrap(),

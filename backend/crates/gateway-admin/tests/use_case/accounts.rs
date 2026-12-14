@@ -5085,10 +5085,8 @@ pub(super) fn import_settings() -> gateway_admin::model::accounts::AccountImport
         enabled: false,
         turn_state_injection_enabled: None,
         request_proxy_source: Default::default(),
-        concurrency_limit: Some(
-            gateway_core::account::AccountConcurrencyLimit::new(3).expect("concurrency"),
-        ),
-        weight: gateway_core::account::AccountWeight::new(7).expect("weight"),
+        concurrency_limit: Some(gateway_core::account::AccountConcurrencyLimit::new(3)),
+        weight: gateway_core::account::AccountWeight::new(7),
         group_ids: vec![
             gateway_core::routing::AccountGroupId::new("grp_00000000000000000000000000000091")
                 .expect("group ID"),

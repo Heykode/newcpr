@@ -798,8 +798,8 @@ impl DefaultReloginService {
                         enabled: true,
                         turn_state_injection_enabled: None,
                         request_proxy_source: Default::default(),
-                        concurrency_limit: None,
-                        weight: crate::model::accounts::AccountWeight::DEFAULT,
+                        concurrency_limit: Some(None),
+                        weight: Some(crate::model::accounts::AccountWeight::DEFAULT),
                         group_ids: Vec::new(),
                     });
                 // Egress overrides must not clear the enrollment name.

@@ -76,8 +76,8 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
-        concurrency_limit: None,
-        weight: gateway_core::account::AccountWeight::DEFAULT,
+        concurrency_limit: Some(None),
+        weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         model_access: None,
         group_ids: vec![],
     };
@@ -980,8 +980,8 @@ async fn google_purchase_import_uses_verified_subject_without_codex_workspace() 
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
-        concurrency_limit: None,
-        weight: gateway_core::account::AccountWeight::DEFAULT,
+        concurrency_limit: Some(None),
+        weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         model_access: None,
         group_ids: vec![],
     };
