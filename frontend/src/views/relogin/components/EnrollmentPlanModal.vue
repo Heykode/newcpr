@@ -44,7 +44,13 @@ function resultLabel(id: string) {
   const row = props.batchRows?.find(row => row.id === id)
   return row?.displayName || row?.email || id
 }
-const initialForm = { ...emptyAccountCreateForm(), provider: 'openai' as const }
+const route = props.row?.credentialEgress
+const initialForm = {
+  ...emptyAccountCreateForm(),
+  provider: 'openai' as const,
+  proxyMode: 'preserve',
+  credentialProxyId: route?.source === 'credential' ? route.proxyId ?? undefined : undefined,
+}
 const restored = plan ? prefillAccountTemplate(initialForm, { id: plan.template?.id ?? '', revision: plan.template?.revision ?? 0, config: plan.config }) : initialForm
 if (plan) {
   if (!plan.template)
@@ -177,7 +183,7 @@ async function submitBatch(command: Parameters<typeof saveBatchEnrollmentPlans>[
         下方设置仅用于尚未保存入池设置的账号。
       </p>
     </div>
-    <AccountSetupFields v-if="showSettings && !batchResults" ref="fields" v-model="form" hide-provider :groups="groups" :groups-loading="loading" :disabled="busy" :proxy-error="proxyError" />
+    <AccountSetupFields v-if="showSettings && !batchResults" ref="fields" v-model="form" hide-provider preserve-egress :groups="groups" :groups-loading="loading" :disabled="busy" :proxy-error="proxyError" />
     <div v-if="batchFailures.length" class="grid gap-3" role="alert">
       <p class="m-0 text-cp-sm">
         已完成的账号已取消勾选。以下账号未完成，请关闭窗口核对后重新安排。

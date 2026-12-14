@@ -29,10 +29,6 @@ export function enrollmentSettings(form: AccountCreateForm) {
 }
 
 export type EnrollmentEntry = ReloginEntry
-export function separateCredentialExit(row: EnrollmentEntry) {
-  const label = row.credentialEgress?.label
-  return label !== row.egress?.label ? label : undefined
-}
 export const enrollmentLabels = { draft: '已存草稿', scheduled: '已定时', waiting_quota: '等待额度', quota_triggered: '已达标待执行', queued: '已排队', running: '入池中', failed: '执行失败', verification: '待人工处理', uncertain: '推送待确认', done: '入池安排已完成', completed_early: '已提前完成' }
 
 export function canArrange(row: EnrollmentEntry) {

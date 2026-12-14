@@ -305,6 +305,18 @@ async function main() {
     await dialog.waitFor({ state: 'hidden' })
     assert.deepEqual(writes.at(-1).body, { accountIds: ['acct_sample_0', 'acct_sample_1'], requestProxySource: 'account', outboundProxyId: '', egressMode: 'random_ipv6_reuse' })
 
+    for (const id of ['acct_sample_0', 'acct_sample_1'])
+      await page.locator(`tr[data-row-key="${id}"]`).getByRole('checkbox', { name: '选择账号', exact: true }).locator('..').click()
+    await page.getByRole('button', { name: '批量操作', exact: true }).click()
+    await page.getByRole('button', { name: '编辑 (2)', exact: true }).click()
+    const maintenance = dialog.getByRole('combobox', { name: '凭据维护出口', exact: true })
+    assert.match(await maintenance.textContent(), /保留账号原设置/)
+    await maintenance.click()
+    await page.getByRole('option').filter({ hasText: '跟随账号出口' }).click()
+    await dialog.getByRole('button', { name: '保存更改', exact: true }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.deepEqual(writes.at(-1).body, { accountIds: ['acct_sample_0', 'acct_sample_1'], credentialProxyId: null })
+
     await page.getByRole('button', { name: '账号模板', exact: true }).click()
     await page.getByRole('button', { name: '管理模板', exact: true }).click()
     await dialog.getByRole('button', { name: '新建模板', exact: true }).click()

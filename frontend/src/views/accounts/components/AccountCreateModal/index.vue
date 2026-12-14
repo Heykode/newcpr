@@ -110,7 +110,7 @@ async function importExample() {
     accountImportSettings(form.value)
     await previewPlanCommand({ mode: 'import-sample', settings: enrollmentSettings(form.value), exit: accountCreateEgress(form.value, true) })
     open.value = false
-    toast.success('示例账号已提交，可在失效重登查看')
+    toast.success('示例账号已提交，可在账号维护查看')
   }
   catch (cause) { toast.error(errorMessage(cause)) }
   finally { importingExample.value = false }

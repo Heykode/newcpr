@@ -3152,6 +3152,34 @@ mod errors {
     }
 
     #[tokio::test]
+    async fn manual_refresh_stops_before_exchange_when_maintenance_is_unavailable() {
+        let server = MockServer::start().await;
+        let (bundle, store, _config) = refresh_fixture(&server, false, true).await;
+        store
+            .maintenance_unavailable
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        for before in [
+            store.account("acct_refresh_error").unwrap(),
+            store.seed_siwc("acct_siwc").await,
+        ] {
+            let error = bundle
+                .admin_provider()
+                .prepare_refresh(PrepareCredentialRefresh {
+                    account: account_record(&before),
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), Kind::Unavailable);
+            assert_eq!(
+                error.public_message(),
+                Some("凭据维护出口不可用，请检查代理后重试")
+            );
+            assert_eq!(store.account(before.id().as_str()).unwrap(), before);
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn manual_refresh_classifies_deactivation_and_401_rejection_without_leaking_details() {
         for (status, kind, message) in [
             (400, Kind::Invalid, "Codex 账号已被停用，请检查账号状态"),

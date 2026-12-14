@@ -42,6 +42,7 @@ export function useAccountBatchEditor(options: {
   const catalogAccount = shallowRef<Pick<Account, 'id' | 'provider'>>()
   const proxyMode = shallowRef('preserve')
   const proxyId = shallowRef('')
+  const credentialProxyId = shallowRef<string | null>()
   const selectedGroupIds = ref<string[]>([])
   const updateEnabled = ref(false)
   const updateConcurrencyLimit = ref(false)
@@ -58,6 +59,7 @@ export function useAccountBatchEditor(options: {
     || updateWeight.value
     || updateModelAccess.value
     || updateGroups.value
+    || (requestProxyAvailable.value && credentialProxyId.value !== undefined)
     || (updateProxy.value && proxyMode.value !== 'preserve'),
   )
   const saveAction = useAsyncAction()
@@ -76,6 +78,7 @@ export function useAccountBatchEditor(options: {
     updateModelAccess.value = false
     updateGroups.value = false
     updateProxy.value = false
+    credentialProxyId.value = undefined
   }
 
   function open() {
@@ -161,6 +164,8 @@ export function useAccountBatchEditor(options: {
         payload.modelAccess = { ...modelAccess.value, models: [...modelAccess.value.models] }
       if (updateGroups.value)
         payload.groupIds = [...new Set(selectedGroupIds.value)]
+      if (requestProxyAvailable.value && credentialProxyId.value !== undefined)
+        payload.credentialProxyId = credentialProxyId.value
       if (updateProxy.value) {
         const mode = proxyMode.value
         const hasOpenai = editingAccounts.some(account => account.provider === 'openai')
@@ -221,6 +226,7 @@ export function useAccountBatchEditor(options: {
     provider,
     proxyMode,
     proxyId,
+    credentialProxyId,
     selectedGroupIds,
     updateEnabled,
     updateConcurrencyLimit,

@@ -563,11 +563,15 @@ async function runViewport(page, state, base, output, width) {
   state.rejectUpdate = false
   const target = state.records.find(item => item.id === 'existing-auto')
   target.accountCount = 2
+  target.businessAccountCount = 2
+  target.maintenanceAccountCount = 1
+  target.pendingProfileCount = 3
   await page.reload()
   const enablementBefore = structuredClone(target)
   const confirmation = page.getByRole('alertdialog')
   await (await action(target.id, '禁用代理')).click()
-  await confirmation.getByText(/后续请求将改为直连/).waitFor()
+  await confirmation.getByText(/改用部署默认出口.*独立维护绑定（1 个）将暂停维护/).waitFor()
+  await confirmation.getByText(/另有 3 份未入池资料/).waitFor()
   await snapshot('disable-confirmation')
   await confirmation.getByRole('button', { name: '取消', exact: true }).click()
   await confirmation.waitFor({ state: 'hidden' })
@@ -590,7 +594,7 @@ async function runViewport(page, state, base, output, width) {
   await clearNotices(page)
   state.rejectUpdate = false
   await (await action(target.id, '删除代理')).click()
-  await confirmation.getByText(/自动解除 2 个账号/).waitFor()
+  await confirmation.getByText(/解除 2 个业务绑定.*独立维护绑定（1 个）会保留/).waitFor()
   await snapshot('delete-bound-confirmation')
   await post(page, 'delete', confirmation.getByRole('button', { name: '确认', exact: true }))
   await row(target.id).waitFor({ state: 'hidden' })
@@ -635,7 +639,7 @@ async function main() {
   const server = await createServer({
     root: fileURLToPath(new URL('../..', import.meta.url)),
     cacheDir: `${output}/vite-cache`,
-    server: { host: '127.0.0.1', port: 0 },
+    server: { host: '127.0.0.1', port: 0, hmr: false },
     plugins: [{
       name: 'isolated-proxy-auto-location-qa',
       configResolved(config) { config.server.proxy = {} },

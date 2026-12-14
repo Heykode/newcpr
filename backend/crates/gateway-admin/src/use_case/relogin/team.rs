@@ -1,10 +1,33 @@
 //! Persistent, explicit team operations on the existing relogin worker.
 use super::*;
+use crate::model::relogin_maintenance::ReloginImportEgress;
 use crate::model::team_maintenance::*;
 use crate::ports::provider::ProviderAdminErrorKind;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::time::Instant;
+
+fn inherits_business_proxy(config: &ReloginTemplateConfig) -> bool {
+    config.preserve_outbound_proxy
+        && !config
+            .egress_mode
+            .flatten()
+            .is_some_and(|mode| mode.is_active())
+}
+
+pub(super) fn inherit_egress(config: &mut ReloginTemplateConfig, original: &ReloginImportEgress) {
+    if inherits_business_proxy(config) {
+        config.outbound_proxy_id = original.proxy_id.clone();
+        config.preserve_outbound_proxy = config.outbound_proxy_id.is_none();
+        config.egress_mode = config.egress_mode.or(original.mode);
+        config.request_proxy_source = config
+            .request_proxy_source
+            .or(original.request_proxy_source);
+    }
+    if config.credential_proxy_id.is_none() {
+        config.credential_proxy_id = original.credential_proxy_id.clone().map(Some);
+    }
+}
 
 pub(super) fn lock_keys(entry: &ReloginEntry) -> Vec<String> {
     let mut keys = BTreeSet::from([entry.email.clone()]);
@@ -152,14 +175,52 @@ impl DefaultReloginService {
             {
                 return Err(AdminError::conflict("请先处理待核实或等待确认的团队任务"));
             }
+            if entry.maintenance.team.proxy_id.is_some() {
+                return Err(AdminError::conflict(
+                    "请先确认旧母号代理的维护出口，再取消登记",
+                ));
+            }
+        } else if let Some(proxy) = proxy_id {
+            if has_enrollment_work(&entry) {
+                return Err(AdminError::conflict(
+                    "有待处理的入池任务，请先处理再修改维护出口",
+                ));
+            }
+            let pool = self.pool().await?;
+            let matches = matching_accounts(&entry, &pool);
+            let account = egress::route_account(&entry, &matches)?;
+            if !proxy.is_empty() {
+                let record = self.proxies.get(proxy).await.map_err(store_error)?;
+                if !record.enabled || record.id != proxy {
+                    return Err(AdminError::unavailable(
+                        "维护代理已停用或不存在，请重新选择",
+                    ));
+                }
+            }
+            entry.maintenance.team.mother = true;
             entry.maintenance.team.proxy_id = None;
-        } else if let Some(id) = proxy_id {
-            entry.maintenance.team.proxy_id = if id.is_empty() {
-                None
-            } else {
-                self.mother_proxy(id).await?;
-                Some(id.to_owned())
-            };
+            let selected = (!proxy.is_empty()).then(|| proxy.to_owned());
+            if account.is_none()
+                && let Some(plan) = entry.enrollment_plan.as_mut()
+                && plan.state == EnrollmentPlanState::Draft
+            {
+                plan.enrollment.config.credential_proxy_id = Some(selected.clone());
+            }
+            entry
+                .maintenance
+                .import_egress
+                .get_or_insert_with(Default::default)
+                .credential_proxy_id = selected;
+            let expected = Self::advance_entry(&mut entry)?;
+            if let Some(revision) = self
+                .store()?
+                .save_profile_route(&entry, expected, account, context)
+                .await
+                .map_err(store_error)?
+            {
+                publish_committed(self.snapshot.as_ref(), revision).await?;
+            }
+            return Ok(());
         }
         self.store()?
             .record_maintenance(id, None, context)
@@ -611,7 +672,7 @@ impl DefaultReloginService {
             .unwrap()
             .workspace_id
             .clone();
-        let request = match self.manual_request(entry, pool, Some(workspace)).await {
+        let request = match self.login_request(entry, pool, Some(workspace)).await {
             Ok(request) => request,
             Err(error) => {
                 let batch = entry.maintenance.team.batch.as_mut().unwrap();
@@ -907,17 +968,35 @@ impl DefaultReloginService {
         } else {
             None
         };
-        if child
-            .as_ref()
-            .is_some_and(|c| matching_accounts(c, &pool).is_empty())
+        if let Some(child) = child.as_mut()
             && let Some(enrollment) = &batch.enrollment
+            && !matches!(item.step, TeamStep::Push | TeamStep::ApplyQuality)
         {
-            child.as_mut().unwrap().maintenance.import_egress =
-                Some(crate::model::relogin_maintenance::ReloginImportEgress {
-                    credential_proxy_id: enrollment.config.credential_proxy_id.clone().flatten(),
-                    proxy_id: enrollment.config.outbound_proxy_id.clone(),
-                    mode: enrollment.config.egress_mode,
-                });
+            let matches = matching_accounts(child, &pool);
+            let check_route = matches!(item.step, TeamStep::Inspect | TeamStep::Authorize);
+            let new_workspace = !matches
+                .iter()
+                .any(|account| account.upstream_account_id.as_ref() == Some(&batch.workspace_id));
+            if new_workspace && (matches.is_empty() || check_route) {
+                let mut config = enrollment.config.clone();
+                if matches.is_empty() {
+                    if let Some(original) = &child.maintenance.import_egress {
+                        inherit_egress(&mut config, original);
+                    }
+                } else {
+                    let original = self.team_source_egress(child, &matches, &config)?;
+                    inherit_egress(&mut config, &original);
+                }
+                if check_route {
+                    config.settings()?;
+                    self.store()?
+                        .validate_template_references(&config)
+                        .await
+                        .map_err(store_error)?;
+                }
+                // Authorization replaces the old target. Retain its route for the push step.
+                child.maintenance.import_egress = Some((&config).into());
+            }
         }
         if matches!(
             item.step,
@@ -1287,6 +1366,69 @@ fn step_label(step: TeamStep) -> &'static str {
 }
 
 impl DefaultReloginService {
+    fn team_source_egress(
+        &self,
+        child: &ReloginEntry,
+        matches: &[&AccountRecord],
+        config: &ReloginTemplateConfig,
+    ) -> Result<ReloginImportEgress, AdminError> {
+        let account = egress::route_account(child, matches)?
+            .ok_or_else(|| AdminError::conflict("未找到原工作区"))?;
+        let state = self
+            .provider
+            .relogin_egress_state()
+            .map_err(|error| map_provider_error(error, "relogin egress"))?;
+        let mut result = None;
+        for row in matches
+            .iter()
+            .filter(|row| row.upstream_user_id == account.upstream_user_id)
+        {
+            let mut route = ReloginImportEgress::default();
+            route.credential_proxy_id = row.credential_proxy_id.clone();
+            if row.outbound_proxy.is_some() && row.outbound_proxy_id.is_none() {
+                return Err(AdminError::conflict(
+                    "原账号代理没有可继承的绑定，请先统一账号出口",
+                ));
+            }
+            route.proxy_id = row.outbound_proxy_id.clone();
+            route.request_proxy_source = Some(row.request_proxy_source);
+            if let Some(state) = &state {
+                let id = ProviderAccountId::new(row.id.clone())
+                    .map_err(|_| AdminError::invalid("账号标识无效"))?;
+                route.mode = Some(
+                    *state
+                        .account_overrides
+                        .get(&id)
+                        .ok_or_else(|| AdminError::conflict("账号出口配置已变化，请刷新后重试"))?,
+                );
+            }
+            if result.as_ref().is_some_and(|previous| previous != &route) {
+                return Err(AdminError::conflict(
+                    "同一账号的工作区出口不同，请先在账号管理中批量统一出口",
+                ));
+            }
+            result = Some(route);
+        }
+        let route = result.ok_or_else(|| AdminError::conflict("未找到原工作区"))?;
+        if (!inherits_business_proxy(config) && config.outbound_proxy_id != route.proxy_id)
+            || config
+                .credential_proxy_id
+                .as_ref()
+                .is_some_and(|id| id != &route.credential_proxy_id)
+            || config
+                .request_proxy_source
+                .is_some_and(|source| Some(source) != route.request_proxy_source)
+            || config
+                .egress_mode
+                .is_some_and(|mode| mode != route.mode.flatten())
+        {
+            return Err(AdminError::conflict(
+                "入池出口与已有账号不同，请保留原设置或先统一账号出口",
+            ));
+        }
+        Ok(route)
+    }
+
     async fn team_enroll(
         &self,
         batch: &TeamBatch,
@@ -1426,9 +1568,13 @@ impl DefaultReloginService {
             ProviderAccountId::new(account.id.clone())
                 .map_err(|_| AdminError::internal("账号 ID 不合法"))?
         } else {
-            let settings = enrollment.settings()?;
+            let mut resolved = enrollment.clone();
+            if let Some(route) = &child.maintenance.import_egress {
+                inherit_egress(&mut resolved.config, route);
+            }
+            let settings = resolved.settings()?;
             self.store()?
-                .validate_template_references(&enrollment.config)
+                .validate_template_references(&resolved.config)
                 .await
                 .map_err(store_error)?;
             child.status = ReloginStatus::Pushing;
@@ -1436,7 +1582,7 @@ impl DefaultReloginService {
             let result = self
                 .openai
                 .import_new_workspace_document(ImportCredentials {
-                    outbound_proxy_id: enrollment.config.outbound_proxy_id.clone(),
+                    outbound_proxy_id: resolved.config.outbound_proxy_id,
                     settings: Some(settings),
                     context: batch.context.clone(),
                     document: ProviderDocument::new(OpaqueProviderData::new(

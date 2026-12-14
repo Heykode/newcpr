@@ -7,6 +7,15 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait ReloginStore: Send + Sync {
+    /// Commit an explicit maintenance selection with the profile revision, or neither.
+    async fn save_profile_route(
+        &self,
+        entry: &ReloginEntry,
+        expected: u64,
+        account: Option<&crate::model::accounts::AccountRecord>,
+        context: &crate::model::MutationContext,
+    ) -> AdminStoreResult<Option<crate::model::Revision>>;
+
     async fn save_enrollment_plan(
         &self,
         entry: &ReloginEntry,

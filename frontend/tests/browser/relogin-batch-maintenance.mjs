@@ -11,7 +11,7 @@ async function main() {
   const base = `http://127.0.0.1:${port}`
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-batch-maintenance'
   await mkdir(output, { recursive: true })
-  const server = spawn(process.execPath, ['tests/account-relogin-preview.mjs'], { env: { ...process.env, QA_PORT: port, QA_ENROLLMENT: '1' }, stdio: 'ignore' })
+  const server = spawn(process.execPath, ['tests/account-relogin-preview.mjs'], { env: { ...process.env, QA_PORT: port, QA_ENROLLMENT: '1', QA_DISABLE_HMR: '1' }, stdio: 'ignore' })
   const rows = ['first', 'second'].map(id => ({
     id,
     revision: 1,
@@ -83,10 +83,12 @@ async function main() {
     for (const row of rows) {
       const checkbox = page.getByRole('checkbox', { name: `选择 ${row.email}`, exact: true })
       await checkbox.locator('..').click()
+      assert.equal(await checkbox.isChecked(), true)
     }
+    assert.equal(await page.getByRole('checkbox', { name: /^选择 /, checked: true }).count(), rows.length)
     const batch = page.getByRole('dialog', { name: /^批量账号维护 ·/ })
     async function openBatch() {
-      await page.getByRole('main').getByRole('button', { name: '账号维护', exact: true }).click()
+      await page.getByRole('main').getByRole('button', { name: '批量维护', exact: true }).click()
       await batch.waitFor()
     }
     await openBatch()

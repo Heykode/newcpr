@@ -93,6 +93,7 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) before_credential_load: Mutex<Option<Box<dyn FnOnce() + Send + Sync>>>,
     pub(crate) credential_conflicts: AtomicUsize,
     pub(crate) credential_error: Mutex<Option<StoreErrorKind>>,
+    pub(crate) maintenance_unavailable: AtomicBool,
     pub(crate) credential_loads: AtomicUsize,
     pub(crate) pause_account_read: AtomicBool,
     pub(crate) account_reads: AtomicUsize,
@@ -357,6 +358,16 @@ impl MemoryAccountStore {
 
 #[async_trait]
 impl ProviderAccountStore for MemoryAccountStore {
+    async fn credential_refresh_proxy(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<gateway_core::account::OutboundProxy>, StoreError> {
+        if self.maintenance_unavailable.load(Ordering::SeqCst) {
+            return Err(store_error(StoreErrorKind::Unavailable));
+        }
+        Ok(account.outbound_proxy().cloned())
+    }
+
     async fn load_quota_warmup_state(
         &self,
         account: &ProviderAccount,

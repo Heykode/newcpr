@@ -1,9 +1,9 @@
 //! Codex AT/RT 刷新状态机；Redis lease + ProviderAccountStore CAS，无 SQL。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use futures::{StreamExt as _, stream};
@@ -35,6 +35,7 @@ const REFRESH_BACKOFF_WINDOW: Duration = Duration::from_secs(30 * 60);
 const REFRESH_BACKOFF_MAX_ATTEMPTS: u32 = 5;
 /// 耗尽指数退避后的 OAuth 恢复周期。
 const REFRESH_RECOVERY_DELAY: Duration = Duration::from_secs(10 * 60);
+const ROUTE_RECHECK_DELAY: Duration = Duration::from_secs(60);
 /// 过期 AT 仍允许 RT 恢复的最长窗口。
 const REFRESH_RECOVERY_WINDOW: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -186,6 +187,7 @@ pub enum CodexCredentialRefreshError {
 }
 
 pub struct CodexCredentialRefreshService {
+    route_rechecks: Mutex<BTreeMap<ProviderAccountId, Instant>>,
     egress_runtime: Option<Arc<CodexEgressRuntime>>,
     repository: CodexCredentialRepository,
     refresher: Arc<dyn TokenRefresher>,
@@ -203,6 +205,7 @@ impl CodexCredentialRefreshService {
         runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
     ) -> Self {
         Self {
+            route_rechecks: Mutex::default(),
             egress_runtime: None,
             repository,
             refresher,
@@ -326,9 +329,30 @@ impl CodexCredentialRefreshService {
             Err(error) => return Err(error.into()),
         };
         let account = &due.account;
+        let proxy = match self
+            .repository
+            .store()
+            .credential_refresh_proxy(account)
+            .await
+        {
+            Ok(proxy) => proxy,
+            Err(error) if error.kind() == gateway_core::error::StoreErrorKind::Conflict => {
+                return Ok(CodexCredentialRefreshOutcome::Stale { account_id });
+            }
+            Err(_) => {
+                // Forced recovery ignores next_refresh_at. Exclude the row before the next
+                // query so a route outage cannot rewrite credentials or starve later rows.
+                self.route_rechecks
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .insert(account.id().clone(), Instant::now() + ROUTE_RECHECK_DELAY);
+                tracing::warn!(%account_id, "credential maintenance route unavailable");
+                return Ok(CodexCredentialRefreshOutcome::Transient { account_id });
+            }
+        };
         let failure = match data {
             super::CodexCredentialData::Siwc(data) => {
-                match super::siwc::refresh(data, account.outbound_proxy()).await {
+                match super::siwc::refresh(data, proxy.as_ref()).await {
                     Ok(grant) => {
                         let expires_at = grant.expires_at;
                         let next_refresh_at = grant.next_refresh_at;
@@ -372,7 +396,7 @@ impl CodexCredentialRefreshService {
                     .refresh_for_account(
                         account.id(),
                         refresh_token.expose_secret(),
-                        account.outbound_proxy(),
+                        proxy.as_ref(),
                     )
                     .await
                 {
@@ -474,6 +498,15 @@ impl CodexCredentialRefreshService {
         })?;
         let limit = NonZeroU32::new(MAX_REFRESH_BATCH)
             .ok_or(CredentialRepositoryError::InvalidCredentialData(None))?;
+        let excluded = {
+            let mut rechecks = self
+                .route_rechecks
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let observed = Instant::now();
+            rechecks.retain(|_, until| *until > observed);
+            excluded.iter().chain(rechecks.keys()).cloned().collect()
+        };
         let query = ProviderRefreshQuery::new(
             provider,
             now.checked_add(policy.margin().saturating_mul(2))
@@ -481,7 +514,7 @@ impl CodexCredentialRefreshService {
             now.checked_sub(REFRESH_RECOVERY_WINDOW)
                 .unwrap_or(SystemTime::UNIX_EPOCH),
             now,
-            excluded.iter().cloned().collect(),
+            excluded,
             limit,
         );
         let candidates = self.repository.list_refresh_candidates(query).await?;

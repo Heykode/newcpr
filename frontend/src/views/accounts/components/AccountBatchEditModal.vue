@@ -40,6 +40,7 @@ const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess', {
 const updateModelAccess = defineModel<boolean>('updateModelAccess', { required: true })
 const proxyMode = defineModel<string>('proxyMode', { required: true })
 const proxyId = defineModel<string>('proxyId', { required: true })
+const credentialProxyId = defineModel<string | null>('credentialProxyId')
 const selectedGroupIds = defineModel<string[]>('selectedGroupIds', { required: true })
 const updateEnabled = defineModel<boolean>('updateEnabled', { required: true })
 const updateConcurrencyLimit = defineModel<boolean>('updateConcurrencyLimit', { required: true })
@@ -69,12 +70,15 @@ const egressMode = defineModel<string>('egressMode', { required: true })
       v-model:selected-group-ids="selectedGroupIds"
       v-model:proxy-mode="proxyMode"
       v-model:proxy-id="proxyId"
+      v-model:credential-proxy-id="credentialProxyId"
       v-model:egress-mode="egressMode"
       v-model:update-enabled="updateEnabled"
       v-model:update-concurrency-limit="updateConcurrencyLimit"
       v-model:update-weight="updateWeight"
       v-model:update-groups="updateGroups"
       v-model:update-proxy="updateProxy"
+      :credential-egress="requestProxyAvailable"
+      template-egress
       :provider="provider"
       name-available
       model-access-available
@@ -87,6 +91,9 @@ const egressMode = defineModel<string>('egressMode', { required: true })
       @catalog-refreshed="emit('catalogRefreshed')"
     />
 
+    <p v-if="updateProxy && proxyMode === 'ipv6' && egressMode.startsWith('fixed_') && selectedCount > 1" class="mt-2 text-cp-xs text-cp-warning-text">
+      同一身份的所有工作区都选中时，冲突的固定 IPv6 将统一为最早绑定的地址。地址停用时仍不可用。
+    </p>
     <AccountPurchaseFields
       v-model:amount="purchaseAmount"
       v-model:sale-price="salePrice"

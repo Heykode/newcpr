@@ -420,12 +420,7 @@ impl ReloginEntry {
             plan.when = None;
         }
         if let Some(enrollment) = self.enrollment.take() {
-            self.maintenance.import_egress =
-                Some(super::relogin_maintenance::ReloginImportEgress {
-                    credential_proxy_id: enrollment.config.credential_proxy_id.clone().flatten(),
-                    proxy_id: enrollment.config.outbound_proxy_id,
-                    mode: enrollment.config.egress_mode,
-                });
+            self.maintenance.import_egress = Some((&enrollment.config).into());
         }
     }
 

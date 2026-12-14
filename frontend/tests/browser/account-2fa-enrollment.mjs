@@ -135,15 +135,18 @@ async function main() {
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     reloginPage = true
     await page.setViewportSize({ width: 1440, height: 900 })
-    await page.goto(`${base}/relogin`)
+    await progress.getByRole('link', { name: '查看账号维护', exact: true }).click()
+    await page.waitForURL(`${base}/team-maintenance`)
     assert.equal(await page.getByRole('button', { name: '导出JSON', exact: true }).count(), 0)
     for (const entry of reloginEntries.slice(0, 2))
       await page.locator(`tr[data-row-key="${entry.id}"]`).getByRole('checkbox').first().locator('..').click()
     const confirm = page.getByRole('alertdialog')
+    await page.getByRole('button', { name: '更多操作', exact: true }).click()
     await page.getByRole('button', { name: '导出JSON', exact: true }).click()
     await confirm.getByRole('button', { name: '取消', exact: true }).click()
     assert.equal(exports.length, 0, 'cancel does not read secrets')
     for (const format of ['json', 'two_fa']) {
+      await page.getByRole('button', { name: '更多操作', exact: true }).click()
       await page.getByRole('button', { name: format === 'json' ? '导出JSON' : '导出2FA', exact: true }).click()
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 900 })

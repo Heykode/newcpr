@@ -946,6 +946,7 @@ impl CodexCredentialAdminService {
         &self,
         current: LoadedCredential,
         guards: ProviderRefreshGuards,
+        proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
         let account_id = current.account.id().clone();
         if current.account.provider().as_str() != PROVIDER_NAME {
@@ -957,7 +958,7 @@ impl CodexCredentialAdminService {
             return Err(CodexCredentialAdminError::InvalidCredential);
         }
         if let CodexCredentialData::Siwc(data) = data {
-            let grant = super::siwc::refresh(data, current.account.outbound_proxy())
+            let grant = super::siwc::refresh(data, proxy)
                 .await
                 .map_err(map_refresh_failure)?;
             let mut prepared = grant.rotation(&current.account)?;
@@ -976,11 +977,7 @@ impl CodexCredentialAdminService {
             .ok_or(CodexCredentialAdminError::MissingRefreshToken)?;
         let tokens = self
             .refresher
-            .refresh_for_account(
-                &account_id,
-                refresh_token.expose_secret(),
-                current.account.outbound_proxy(),
-            )
+            .refresh_for_account(&account_id, refresh_token.expose_secret(), proxy)
             .await
             .inspect_err(|error| log_manual_refresh_failure(&account_id, error))
             .map_err(map_refresh_failure)?;

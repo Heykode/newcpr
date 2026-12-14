@@ -3958,5 +3958,77 @@
     "file_sha256": "22d9b8a12f4e3cd74758dbb07ae1c3be6293e0ba5eddd3b34020386a23dae37d",
     "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
     "reason": "Re-reviewed the unchanged synthetic loopback parser rejection test after adding native plan sorting coverage. The test rejects embedded database credentials and never opens this URL."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 35,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "67a2d50bb2845a354154b03afae3748669dd1152f0c944342ec3c3bef3ce984f",
+    "reason": "Rechecked the unchanged batch partial-result fixture against the reviewed version. Its reserved example host and synthetic credentials exercise response redaction."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 438,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "0daf5322378ec1f4089cffe5f7839bf43e667f3177f1d4ac94651b4fcd8a7d43",
+    "reason": "Compared the mock probe expectation with the previously reviewed test. The in-memory binding counts shifted the unchanged synthetic example URL."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 504,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "68c0f9074b2a4b0317d8586a6524a6153303a423e298086c96185772796837d3",
+    "reason": "Verified the proxy lifecycle test still supplies the same synthetic example URL to the memory store. New assertions cover account binding counts."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 706,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Rechecked the standalone mock probe input. The previous synthetic example for testing without saving a proxy is byte-identical."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 747,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Verified the existing-connection preservation test uses the previously reviewed synthetic probe input on a reserved example host."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 866,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "6ca8102fb3d417f5b9c43b2b86187c41e05688ea3a984cfa48578f057c3e4d93",
+    "reason": "Rechecked the unchanged example host and synthetic authentication in the manual location preservation fixture after the binding response additions."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 984,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "c36a0dbdd71274dfb45379085d8b6535806e84789a7edb39c1c60e508b0a311b",
+    "reason": "Compared the forged-location rejection input with the prior approved fixture. The synthetic example URL and mock probe are unchanged."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 1008,
+    "file_sha256": "5406b0ff95406899f1c5c1136b2b93bc40cf1306449c8d3138c10f4a1bdd31f5",
+    "line_sha256": "63d4577a64fca62c832587c61c7d4b25339f51b479a1dfa6d91fdda45a8f5964",
+    "reason": "Rechecked the reserved example.org input in the invalid site-target test. The unchanged synthetic URL is rejected before probing."
+  },
+  {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1576,
+    "file_sha256": "f1152da37acc90c974837aea942a6d520217a9b95a7e9977b59cff0015985fee",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Confirmed the pending-enrollment persistence test retains the previously reviewed public TOTP test vector byte for byte. Earlier maintenance routing tests shifted its position."
   }
 ]

@@ -451,6 +451,110 @@ fn replace(
 }
 
 #[tokio::test]
+async fn fixed_ipv6_legacy_split_blocks_until_explicit_full_batch() {
+    use gateway_admin::ports::store::AccountStore;
+    let Some(db) = TestDatabase::create("ipv6_legacy_split").await else {
+        return;
+    };
+    let accounts = PgProviderAccountRepository::new(db.pool.clone());
+    let store = PgProviderEgressRepository::new(db.pool.clone());
+    store
+        .replace(
+            replace(&load(&store).await, EgressMode::FixedIpv6Reuse, pool(true)),
+            &context(),
+        )
+        .await
+        .unwrap();
+    for id in ["acct_a", "acct_b"] {
+        let mut seed = account(id, "shared-user");
+        seed.upstream_account_id = Some(id.to_owned());
+        accounts.insert_provider_account(seed).await.unwrap();
+    }
+    sqlx::query("update provider_egress_fixed_affinity set address='2001:db8::2' where upstream_account_key='acct_b'")
+        .execute(&db.pool).await.unwrap();
+    let a = ProviderAccountId::new("acct_a").unwrap();
+    let b = ProviderAccountId::new("acct_b").unwrap();
+    assert!(load(&store).await.fixed_bindings.is_empty());
+    assert!(
+        ProviderEgressStorePort::ensure_fixed_affinity(&store, &a)
+            .await
+            .is_err()
+    );
+    let admin = super::admin_account_store(&db.pool);
+    for ids in [vec!["acct_a"], vec!["acct_a", "acct_b"]] {
+        let mut command = batch(&ids);
+        command.egress_mode = Some(Some(EgressMode::FixedIpv6Fresh));
+        let result = admin
+            .batch_update_accounts(command, Default::default(), &context())
+            .await;
+        assert_eq!(result.is_ok(), ids.len() == 2);
+    }
+    let config = load(&store).await;
+    assert_eq!(config.fixed_bindings[&a], config.fixed_bindings[&b]);
+    assert_eq!(config.fixed_bindings[&a], pool(true)[0].address);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn fixed_ipv6_workspace_creation_reuses_the_principal_binding_and_mode() {
+    let Some(db) = TestDatabase::create("principal_ipv6").await else {
+        return;
+    };
+    let accounts = PgProviderAccountRepository::new(db.pool.clone());
+    let store = PgProviderEgressRepository::new(db.pool.clone());
+    store
+        .replace(
+            replace(&load(&store).await, EgressMode::Unchanged, pool(true)),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let original = ProviderAccountId::new("acct_first").unwrap();
+    let next = ProviderAccountId::new("acct_next").unwrap();
+    for id in [&original, &next] {
+        let mut seed = account(id.as_str(), "shared-user");
+        seed.upstream_account_id = Some(id.to_string());
+        accounts.insert_provider_account(seed).await.unwrap();
+        if id == &original {
+            store
+                .set_account(
+                    SetProviderAccountEgress {
+                        account_id: original.clone(),
+                        expected_revision: Revision::new(load(&store).await.revision).unwrap(),
+                        mode: Some(EgressMode::FixedIpv6Reuse),
+                    },
+                    &context(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let saved = load(&store).await;
+    assert_eq!(saved.fixed_bindings[&original], saved.fixed_bindings[&next]);
+    assert_eq!(
+        saved.account_overrides[&next],
+        Some(EgressMode::FixedIpv6Reuse)
+    );
+    let updated = store
+        .set_account(
+            SetProviderAccountEgress {
+                account_id: next,
+                expected_revision: Revision::new(saved.revision).unwrap(),
+                mode: Some(EgressMode::RandomIpv6Reuse),
+            },
+            &context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        updated.config.account_overrides[&original],
+        Some(EgressMode::RandomIpv6Reuse)
+    );
+    assert_eq!(updated.config.revision, saved.revision + 1);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn fixed_affinity_prefers_vacant_then_rotates_and_survives_deletion_and_disabled_history() {
     let Some(database) = TestDatabase::create("ipv6_affinity").await else {
         return;

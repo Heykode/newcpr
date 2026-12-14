@@ -319,6 +319,7 @@ const {
   provider: batchProvider,
   proxyMode: batchProxyMode,
   proxyId: batchProxyId,
+  credentialProxyId: batchCredentialProxyId,
   selectedGroupIds: batchGroupIds,
   updateEnabled: batchUpdateEnabled,
   updateConcurrencyLimit: batchUpdateConcurrencyLimit,
@@ -859,6 +860,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:update-model-access="batchUpdateModelAccess"
       v-model:proxy-mode="batchProxyMode"
       v-model:proxy-id="batchProxyId"
+      v-model:credential-proxy-id="batchCredentialProxyId"
       v-model:selected-group-ids="batchGroupIds"
       v-model:update-enabled="batchUpdateEnabled"
       v-model:update-concurrency-limit="batchUpdateConcurrencyLimit"

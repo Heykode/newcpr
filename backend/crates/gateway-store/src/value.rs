@@ -113,6 +113,19 @@ pub(crate) fn admin_store_error(resource: &'static str, error: StoreError) -> Ad
     if matches!(
         &error,
         StoreError::Conflict {
+            entity: "principal egress",
+            ..
+        }
+    ) {
+        return AdminStoreError::new(
+            AdminStoreErrorKind::Conflict,
+            "principal egress",
+            "workspace routes disagree",
+        );
+    }
+    if matches!(
+        &error,
+        StoreError::Conflict {
             entity: "provider device identity",
             ..
         }

@@ -66,6 +66,8 @@ mod core_adapter;
 mod devices;
 mod mapping;
 mod model_catalogs;
+mod principal_egress;
+pub(crate) use principal_egress::principal_route_ids;
 mod purchase_costs;
 mod quota_forecast;
 mod quota_learning;

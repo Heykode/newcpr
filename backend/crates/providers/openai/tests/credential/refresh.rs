@@ -341,6 +341,52 @@ fn refresh_service(
 }
 
 #[tokio::test]
+async fn refresh_route_failure_defers_without_exchange_or_invalidating_credentials() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_route";
+    seed_refreshable_account(
+        &store,
+        id,
+        SystemTime::now() - Duration::from_secs(9000),
+        None,
+    )
+    .await;
+    let before = store.account(id).unwrap();
+    let siwc = store.seed_siwc("acct_route_siwc").await;
+    store
+        .apply_state_change(AccountStateChange {
+            account_id: siwc.id().clone(),
+            expected_revision: siwc.revision(),
+            credential_state: CredentialState::Expired,
+            observed_at: SystemTime::now(),
+            error_reason: Some(AccountErrorReason::AccessTokenExpired),
+            message: None,
+        })
+        .await
+        .unwrap();
+    let siwc_before = store.account("acct_route_siwc").unwrap();
+    store.maintenance_unavailable.store(true, Ordering::SeqCst);
+    let refresher = SingleUseRefresher::new();
+    let service = refresh_service(
+        &store,
+        Arc::clone(&refresher),
+        MutableRuntimePolicy::new(Duration::from_secs(60)),
+    );
+    let outcomes = service.refresh_due().await.unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, CodexCredentialRefreshOutcome::Transient { .. }))
+    );
+    let after = store.account(id).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(store.account("acct_route_siwc").unwrap(), siwc_before);
+    assert_eq!(refresher.calls(), 0);
+    assert!(service.refresh_due().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn rejected_unexpired_oauth_is_blocked_until_refresh_and_keeps_manual_pause() {
     for enabled in [true, false] {
         let store = Arc::new(MemoryAccountStore::default());

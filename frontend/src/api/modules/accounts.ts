@@ -579,6 +579,7 @@ interface AccountUpdateParam {
 }
 
 interface AccountBatchUpdateParam {
+  credentialProxyId?: string | null
   platformIcon?: string
   quotaSettings?: Record<string, AccountQuotaBucketSettings>
   autoUseQuotaCredits?: boolean

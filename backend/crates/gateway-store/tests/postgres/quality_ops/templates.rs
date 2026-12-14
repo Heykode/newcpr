@@ -484,6 +484,57 @@ async fn template_controls_codex_and_scheduling_and_probe_lifecycle() {
 }
 
 #[tokio::test]
+async fn template_restore_shares_only_changed_routes_across_workspaces() {
+    let Some(db) = TestDatabase::create("quality_shared_routes").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    sqlx::query(
+        "insert into outbound_proxies(id,name,proxy_url,last_test_success) values
+        ('old','Original','http://127.0.0.1:18080/',true),
+        ('new','Temporary','http://127.0.0.1:18081/',true)",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("update provider_accounts set upstream_user_id='shared',upstream_account_id=id,
+        weight=6,credential_proxy_id='old',outbound_proxy_id='old',outbound_proxy_url='http://127.0.0.1:18080/'
+        where id in ('acct_quality_a','acct_quality_c')")
+        .execute(&db.pool).await.unwrap();
+    let mut template = template(&db).await;
+    template.config.outbound_proxy_id = Some("new".into());
+    template.config.credential_proxy_id = Some(Some("new".into()));
+    sqlx::query("update account_relogin_templates set config=$1")
+        .bind(serde_json::to_value(&template.config).unwrap())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let mut cfg = config("acct_quality_a");
+    cfg.failure_action = QualityFailureAction::ApplyAccountTemplate;
+    cfg.failure_template = Some(template);
+    cfg.auto_restore = true;
+    let rule = store
+        .save(None, None, cfg, Utc::now(), &context())
+        .await
+        .unwrap();
+    let run = scheduled_round(&store, &rule, &[QualityVerdict::Incorrect]).await;
+    assert_eq!(run.action.as_deref(), Some("template_applied"));
+    let count = |id: &'static str| {
+        sqlx::query_scalar::<_, i64>(
+            "select count(*) from provider_accounts where upstream_user_id='shared'
+         and outbound_proxy_id=$1 and credential_proxy_id=$1 and (id='acct_quality_a' or weight=6)",
+        )
+        .bind(id)
+        .fetch_one(&db.pool)
+    };
+    assert_eq!(count("new").await.unwrap(), 2);
+    let run = scheduled_round(&store, &rule, &[QualityVerdict::Correct]).await;
+    assert_eq!(run.action.as_deref(), Some("template_restored"));
+    assert_eq!(count("old").await.unwrap(), 2);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn template_recovery_restores_complete_configuration_and_preserves_credentials() {
     for mode in [
         QualityDetectionMode::Answer,

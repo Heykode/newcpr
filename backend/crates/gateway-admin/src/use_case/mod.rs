@@ -52,6 +52,11 @@ use gateway_core::{
 };
 
 fn map_store_error(error: AdminStoreError, resource: &'static str) -> AdminError {
+    if error.resource() == "principal egress" {
+        return AdminError::conflict(
+            "同一账号的工作区出口不一致，请在账号管理中选中该账号全部工作区，批量确认出口后重试",
+        );
+    }
     if error.kind() == AdminStoreErrorKind::Conflict
         && error.resource() == "provider device identity"
     {

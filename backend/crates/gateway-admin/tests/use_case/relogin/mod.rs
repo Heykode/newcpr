@@ -57,6 +57,18 @@ fn conflict() -> AdminStoreError {
 
 #[async_trait]
 impl ReloginStore for MemoryStore {
+    async fn save_profile_route(
+        &self,
+        entry: &ReloginEntry,
+        expected: u64,
+        account: Option<&AccountRecord>,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<Option<gateway_admin::model::Revision>> {
+        assert!(account.is_none());
+        self.save(entry, Some(expected)).await?;
+        Ok(None)
+    }
+
     async fn save_enrollment_plan(
         &self,
         entry: &ReloginEntry,

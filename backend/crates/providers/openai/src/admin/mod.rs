@@ -848,9 +848,22 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .load_credential(&account_id, current.account.revision())
             .await
             .map_err(map_store_error)?;
+        let proxy = self
+            .accounts
+            .credential_refresh_proxy(&current.account)
+            .await
+            .map_err(|error| {
+                if error.kind() == StoreErrorKind::Conflict {
+                    map_store_error(error)
+                } else {
+                    provider_admin_error(ProviderAdminErrorKind::Unavailable)
+                        .with_public_message("凭据维护出口不可用，请检查代理后重试")
+                        .with_source(error)
+                }
+            })?;
         let prepared = self
             .credentials
-            .manual_refresh(current, guards)
+            .manual_refresh(current, guards, proxy.as_ref())
             .await
             .map_err(map_credential_admin_error)?;
         prepared_rotation(prepared, command.account.provider_kind)

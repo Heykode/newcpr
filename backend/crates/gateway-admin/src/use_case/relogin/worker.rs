@@ -446,11 +446,7 @@ impl DefaultReloginService {
                     }
                     route_entry.target = Some(route.clone());
                 }
-                let login = if entry.maintenance.queued_login.is_some() && !entry.automatic_job {
-                    self.manual_request(&route_entry, &pool, workspace_id).await
-                } else {
-                    self.login_request(&route_entry, &pool, workspace_id).await
-                };
+                let login = self.login_request(&route_entry, &pool, workspace_id).await;
                 let request = match login {
                     Ok(request) => request,
                     Err(error) => {

@@ -74,6 +74,14 @@ pub struct QuotaWarmupStateUpdate<'a> {
 /// `provider_accounts` 的数据库中立端口。
 #[async_trait]
 pub trait ProviderAccountStore: Send + Sync {
+    /// Resolve at refresh time. Stores without separate maintenance settings use the account route.
+    async fn credential_refresh_proxy(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<super::OutboundProxy>, StoreError> {
+        Ok(account.outbound_proxy().cloned())
+    }
+
     async fn load_quota_warmup_state(
         &self,
         _account: &ProviderAccount,

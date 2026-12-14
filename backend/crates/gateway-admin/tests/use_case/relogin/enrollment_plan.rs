@@ -7,6 +7,83 @@ fn intent() -> ReloginEnrollment {
 }
 
 #[tokio::test]
+async fn draft_routes_inherit_per_entry_and_explicit_follow_clears_only_maintenance() {
+    use gateway_admin::model::relogin_maintenance::ReloginImportEgress;
+    let h = Harness::new(vec![]).await;
+    let mut revisions = BTreeMap::new();
+    for email in ["first@example.invalid", "second@example.invalid"] {
+        let id = h.import(email).await;
+        let mut row = h.row(&id).await;
+        row.maintenance.import_egress = Some(ReloginImportEgress {
+            proxy_id: Some(format!("business-{id}")),
+            credential_proxy_id: Some(format!("maintenance-{id}")),
+            ..Default::default()
+        });
+        revisions.insert(id.clone(), row.revision);
+        h.store.rows.lock().unwrap().insert(id, row);
+    }
+    let mut enrollment = intent();
+    enrollment.config.preserve_outbound_proxy = true;
+    let results = h
+        .services
+        .relogin()
+        .arrange_imports(
+            ImportedEnrollmentPlanCommand {
+                quota_rule: None,
+                revisions,
+                mode: EnrollmentPlanMode::Draft,
+                when: None,
+                enrollment: enrollment.clone(),
+                template: None,
+            },
+            &context("draft-egress"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    for result in results {
+        assert!(result.success);
+        let id = result.id;
+        let row = h.row(&id).await;
+        let saved = row.enrollment_plan.unwrap().enrollment.config;
+        assert_eq!(
+            saved.credential_proxy_id,
+            Some(Some(format!("maintenance-{id}")))
+        );
+        assert_eq!(saved.outbound_proxy_id, Some(format!("business-{id}")));
+        enrollment.config.credential_proxy_id = Some(None);
+        h.services
+            .relogin()
+            .arrange(
+                EnrollmentPlanCommand {
+                    id: id.clone(),
+                    revision: row.revision,
+                    quota_rule: None,
+                    mode: EnrollmentPlanMode::Draft,
+                    when: None,
+                    enrollment: Some(enrollment.clone()),
+                    template: None,
+                },
+                &context("draft-follow"),
+            )
+            .await
+            .unwrap();
+        let row = h.row(&id).await;
+        let saved = row.maintenance.import_egress.unwrap();
+        assert_eq!(saved.proxy_id, Some(format!("business-{id}")));
+        assert_eq!(saved.credential_proxy_id, None);
+        assert_eq!(
+            row.enrollment_plan
+                .unwrap()
+                .enrollment
+                .config
+                .credential_proxy_id,
+            Some(None)
+        );
+    }
+}
+
+#[tokio::test]
 async fn imported_drafts_skip_existing_pool_plans_and_stale_versions_and_never_enqueue() {
     let h = Harness::new(vec![account_record("openai")]).await;
     let pooled = h.import("test@example.invalid").await;
@@ -239,6 +316,9 @@ pub(super) fn proxies(enabled: bool) -> Arc<super::super::proxies::TestProxies> 
                 .unwrap(),
             revision: revision(1),
             account_count: 0,
+            business_account_count: 0,
+            maintenance_account_count: 0,
+            pending_profile_count: None,
             last_test_at: None,
             last_test: None,
             created_at: Utc::now(),

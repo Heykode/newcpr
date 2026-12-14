@@ -35,7 +35,7 @@ export const routes: RouteRecordRaw[] = [
       {
         path: 'relogin',
         name: 'relogin',
-        component: () => import('@/views/relogin/index.vue'),
+        redirect: { name: 'team-maintenance' },
       },
       {
         path: 'proxies',

@@ -31,7 +31,7 @@ const props = withDefaults(defineProps<{
 const mode = defineModel<string>('mode', { required: true })
 const proxyId = defineModel<string>('proxyId', { required: true })
 const egressMode = defineModel<string>('egressMode', { required: true })
-const { proxies, loading, loadProxies } = useProxyCatalog()
+const { proxies, loading, loadProxies, suffixes } = useProxyCatalog()
 const localConfig = shallowRef<Ipv6EgressConfig>()
 const localConfigError = shallowRef(false)
 const config = computed(() => props.egressReadState ? props.egressReadState.config : localConfig.value)
@@ -49,6 +49,7 @@ const proxyOptions = computed<ProxyOption[]>(() => [
     : []),
   ...proxies.value.map(proxy => ({
     proxy,
+    suffix: suffixes.value.get(proxy.id),
     value: proxy.id,
     label: `${proxy.name.trim() || proxy.endpoint}${!proxy.enabled
       ? t('accounts.proxy.disabledSuffix')

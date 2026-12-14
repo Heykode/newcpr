@@ -10,6 +10,7 @@ import AccountProxyTestBadge from './AccountProxyTestBadge.vue'
 
 export interface ProxyOption extends SelectOption {
   proxy?: OutboundProxyRecord
+  suffix?: string
 }
 
 const props = defineProps<{
@@ -20,8 +21,15 @@ const props = defineProps<{
 }>()
 const { t } = useI18n({ useScope: 'global' })
 const muted = computed(() => props.disabled || props.option.disabled)
+const test = computed(() => props.result === undefined && props.option.proxy?.enabled ? props.option.proxy.lastTest : props.result)
 const count = computed(() => props.option.proxy?.accountCount)
-const countLabel = computed(() => t('accounts.proxy.boundAccounts', { count: count.value }))
+const countLabel = computed(() => {
+  const row = props.option.proxy
+  const total = t('accounts.proxy.boundAccounts', { count: count.value })
+  if (row?.businessAccountCount == null)
+    return total
+  return `${total} · 业务 ${row.businessAccountCount} · 维护 ${row.maintenanceAccountCount ?? 0}${row.pendingProfileCount ? ` · 未入池 ${row.pendingProfileCount}` : ''}`
+})
 </script>
 
 <template>
@@ -40,7 +48,8 @@ const countLabel = computed(() => t('accounts.proxy.boundAccounts', { count: cou
         {{ option.description }}
       </span>
     </span>
-    <span v-if="count != null || result?.success" class="flex shrink-0 items-center gap-2 @max-xs:flex-col @max-xs:items-end @max-xs:gap-0.5">
+    <span v-if="option.suffix" class="max-w-1/3 shrink-0 font-mono text-cp-xs break-all whitespace-normal text-cp-text-secondary" :title="option.proxy?.id">#{{ option.suffix }}</span>
+    <span v-if="count != null || test?.success" class="flex shrink-0 items-center gap-2 @max-xs:flex-col @max-xs:items-end @max-xs:gap-0.5">
       <AccountProxyHint v-if="count != null" :label="countLabel" :in-option="inOption" :disabled="disabled">
         <BaseTag type="primary" size="sm" :disabled="muted" class="min-w-5! justify-center tabular-nums @max-xs:min-h-4! @max-xs:py-0!">
           {{ count }}
@@ -49,7 +58,7 @@ const countLabel = computed(() => t('accounts.proxy.boundAccounts', { count: cou
           <div class="px-3 py-2 text-cp-xs">{{ countLabel }}</div>
         </template>
       </AccountProxyHint>
-      <AccountProxyTestBadge :result="result" :in-option="inOption" :disabled="disabled" />
+      <AccountProxyTestBadge :result="test" :in-option="inOption" :disabled="disabled" />
     </span>
   </span>
 </template>

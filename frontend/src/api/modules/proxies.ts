@@ -49,6 +49,9 @@ export interface OutboundProxyRecord {
   hasAuthentication: boolean
   revision: number
   accountCount: number
+  businessAccountCount?: number
+  maintenanceAccountCount?: number
+  pendingProfileCount?: number
   lastTestAt: string | null
   lastTest: OutboundProxyTest | null
   createdAt: string
@@ -61,6 +64,8 @@ interface ProxyPage {
 }
 
 export interface OutboundProxyAccount {
+  businessBound?: boolean
+  maintenanceBound?: boolean
   platformIcon?: string | null
   id: string
   name: string

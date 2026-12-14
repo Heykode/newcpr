@@ -14,9 +14,12 @@ async function main() {
   })
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-relogin-qa'
   await mkdir(output, { recursive: true })
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce' })
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, reducedMotion: 'reduce', permissions: ['clipboard-read', 'clipboard-write'] })
   const errors = []
-  page.on('pageerror', error => errors.push(error.message))
+  page.on('pageerror', (error) => {
+    errors.push(error.message)
+    console.error('Browser error:', error.message)
+  })
   const now = new Date().toISOString()
   function row(id, overrides = {}) {
     return {
@@ -48,6 +51,8 @@ async function main() {
   let rows = [
     row('team-account', {
       lastAttemptAt: now,
+      lastReloginAt: now,
+      reloginCount: 2,
       displayName: '团队主账号',
       status: 'ready',
       planType: 'self_serve_business_prolite',
@@ -84,6 +89,12 @@ async function main() {
     let data = null
     if (path.endsWith('/auth/status')) {
       data = { authenticated: true }
+    }
+    else if (path === '/api/admin/quality-ops/monitoring') {
+      data = {}
+    }
+    else if (path === '/api/admin/proxies') {
+      data = { items: [], page: { page: 1, pageSize: 200, total: 0, totalPages: 1 } }
     }
     else if (path === '/api/admin/relogin') {
       data = { items: [...rows].sort((a, b) => b.importedAt.localeCompare(a.importedAt)), settings }
@@ -147,7 +158,7 @@ async function main() {
 
   try {
     await page.goto(`${process.env.QA_BASE_URL || 'http://127.0.0.1:5179'}/relogin`)
-    await page.getByRole('heading', { name: '失效重登', exact: true }).waitFor()
+    await page.getByRole('heading', { name: '账号维护', exact: true }).waitFor()
     await page.getByText('team-account@example.invalid', { exact: true }).waitFor()
     assert.equal(await page.locator('tbody tr').count(), 3)
     const team = page.locator('tbody tr[data-row-key="team-account"]')
@@ -155,29 +166,33 @@ async function main() {
     assert.equal(totpReads, 0)
     assert.equal(historyReads, 0)
     const headers = await page.getByRole('columnheader').allTextContents()
-    assert.equal(headers.indexOf('上次重登时间'), headers.indexOf('账号') + 1)
-    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    assert.ok(headers.includes('自动恢复'))
+    const count = team.locator('[data-column-key="automatic"] [title^="最近成功重登"]')
+    assert.equal((await count.textContent()).trim(), '2')
+    assert.match(await count.getAttribute('title'), /UTC\+8/)
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 })
       const current = width < 768 ? teamCard : team
-      await current.getByRole('button', { name: '团队主账号', exact: true }).click()
+      await current.locator('button[title="查看 2FA / JSON"]').filter({ hasText: '团队主账号' }).click()
       const totp = page.getByRole('dialog', { name: '账号资料', exact: true })
       await totp.getByRole('radio', { name: '2FA', exact: true }).click()
       await totp.locator('code').filter({ hasText: 'team-account@example.invalid----sample-password----JBSWY3DPEHPK3PXP' }).waitFor()
       await totp.getByRole('button', { name: '复制完整 2FA 资料', exact: true }).click()
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith('team-account@'), undefined, { timeout: 4000 })
       assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'team-account@example.invalid----sample-password----JBSWY3DPEHPK3PXP\n')
       await totp.getByRole('radio', { name: 'JSON', exact: true }).click()
       await totp.locator('code').filter({ hasText: 'synthetic-json-token' }).waitFor()
       assert.ok(!(await totp.textContent()).includes('sample-password'))
       await totp.getByRole('button', { name: '复制 JSON', exact: true }).click()
+      await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith('{'), undefined, { timeout: 4000 })
       assert.equal(JSON.parse(await page.evaluate(() => navigator.clipboard.readText())).email, 'team-account@example.invalid')
       await totp.getByRole('radio', { name: '2FA', exact: true }).click()
       await totp.locator('code').filter({ hasText: 'sample-password' }).waitFor()
       await page.keyboard.press('Escape')
       await totp.waitFor({ state: 'hidden' })
       assert.equal(await page.getByText('JBSWY3DPEHPK3PXP', { exact: true }).count(), 0)
-      await current.locator('button[title="查看重登详情"]').click()
-      const history = page.getByRole('dialog', { name: '重登详情', exact: true })
+      await current.locator('button[title="查看操作记录"], button[aria-label="查看操作历史"]').click()
+      const history = page.getByRole('dialog', { name: '操作记录', exact: true })
       await history.getByText('登录成功', { exact: true }).waitFor()
       await history.getByText('推送失败', { exact: true }).waitFor()
       await history.getByRole('button', { name: '加载更多', exact: true }).click()
@@ -219,9 +234,9 @@ async function main() {
     await totp.waitFor({ state: 'hidden' })
 
     await team.getByText('凭据失效', { exact: true }).waitFor()
-    assert.match(await team.locator('[data-column-key="pool"] [title]').getAttribute('title'), /401/)
-    assert.equal(await team.getByRole('button', { name: '重登', exact: true }).count(), 1)
-    assert.equal(await team.getByRole('button', { name: '推送', exact: true }).count(), 1)
+    assert.match(await team.getByText('凭据失效', { exact: true }).locator('..').getAttribute('title'), /401/)
+    assert.equal(await team.getByRole('button', { name: '更多账号操作', exact: true }).count(), 1)
+    assert.equal(await team.getByRole('button', { name: '推送凭据', exact: true }).count(), 1)
     for (const width of [1920, 1440, 1280]) {
       await page.setViewportSize({ width, height: 1000 })
       const overflow = await page.locator('tbody td[data-column-key="plan"]').evaluateAll(cells => cells.map((cell) => {
@@ -244,7 +259,8 @@ async function main() {
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
     await page.screenshot({ path: `${output}/desktop-dark.png`, fullPage: true })
     await page.getByRole('button', { name: '切换浅色模式', exact: true }).click()
-    await team.getByRole('button', { name: '选择工作区', exact: true }).click()
+    await team.getByRole('button', { name: '更多账号操作', exact: true }).click()
+    await page.getByRole('button', { name: '自动恢复工作区', exact: true }).click()
     const workspaceDialog = page.getByRole('dialog')
     await workspaceDialog.waitFor()
     assert.equal(await workspaceDialog.getByRole('textbox').count(), 0)
@@ -254,13 +270,13 @@ async function main() {
     await page.keyboard.press('Escape')
     await workspaceDialog.waitFor({ state: 'hidden' })
     rows = rows.map(row => row.id === 'team-account' ? { ...row, displayName: '已更名的团队账号' } : row)
-    await page.getByRole('button', { name: '刷新重登列表', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await team.getByRole('button', { name: '已更名的团队账号', exact: true }).waitFor()
     await page.getByRole('textbox', { name: '搜索账号名称或邮箱', exact: true }).fill('已更名')
     assert.equal(await page.locator('tbody tr').count(), 1)
     rows = rows.map(row => row.id === 'team-account' ? { ...row, displayName: '团队主账号' } : row)
     await page.getByRole('textbox', { name: '搜索账号名称或邮箱', exact: true }).fill('')
-    await page.getByRole('button', { name: '刷新重登列表', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await page.getByRole('textbox', { name: '搜索账号名称或邮箱', exact: true }).fill('free-account')
     await page.locator('tbody tr[data-row-key="team-account"]').waitFor({ state: 'hidden' })
     assert.equal(await page.locator('tbody tr').count(), 1)
@@ -273,17 +289,17 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('[aria-label="free-account@example.invalid 自动重登"]')?.checked === false)
     assert.equal(rows.find(row => row.id === 'free-account').automatic, false)
 
-    await page.getByRole('button', { name: '导入', exact: true }).click()
+    await page.getByRole('button', { name: '导入账号资料', exact: true }).click()
     await page.getByRole('textbox', { name: '账号资料', exact: true }).fill(
       'legacy@example.invalid----p----123e4567-e89b-12d3-a456-426614174000----!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!',
     )
     await page.getByText('格式错误', { exact: true }).waitFor()
-    assert.equal(await page.getByRole('button', { name: '确认导入', exact: true }).isDisabled(), true)
+    assert.equal(await page.getByRole('button', { name: '保存资料', exact: true }).isDisabled(), true)
     assert.equal(await page.getByRole('dialog').getByText('邮箱验证码', { exact: false }).count(), 0)
     await page.getByRole('textbox', { name: '账号资料', exact: true }).fill(
       'new-one@example.invalid----p%----JBSWY3DPEHPK3PXP\nnew-two@example.invalid----p----JBSWY3DPEHPK3PXP',
     )
-    await page.getByRole('button', { name: '确认导入', exact: true }).click()
+    await page.getByRole('button', { name: '保存资料', exact: true }).click()
     await page.getByText('new-one@example.invalid', { exact: true }).waitFor()
     assert.match(await page.locator('tbody tr').first().getAttribute('data-row-key'), /^new-/)
     assert.equal(mutations.filter(item => item.path.endsWith('/queue')).length, 0)
@@ -295,35 +311,36 @@ async function main() {
     await page.locator('tbody tr').first().locator('[data-swipe-select-handle]').first().scrollIntoViewIfNeeded()
     const first = page.locator('tbody tr').nth(0).locator('[data-swipe-select-handle]').first()
     const third = page.locator('tbody tr').nth(2).locator('[data-swipe-select-handle]').first()
-    const a = await first.boundingBox()
-    const b = await third.boundingBox()
-    await page.mouse.move(a.x + 10, a.y + 10)
-    await page.mouse.down()
-    await page.mouse.move(b.x + 10, b.y + 10, { steps: 10 })
-    await page.mouse.up()
+    async function dragFirstThree() {
+      const a = await first.boundingBox()
+      const b = await third.boundingBox()
+      await page.mouse.move(a.x + 10, a.y + 10)
+      await page.mouse.down()
+      await page.mouse.move(b.x + 10, b.y + 10, { steps: 10 })
+      await page.mouse.up()
+    }
+    await dragFirstThree()
     await page.getByText('已选 3 项', { exact: true }).waitFor()
-    await page.mouse.move(a.x + 10, a.y + 10)
-    await page.mouse.down()
-    await page.mouse.move(b.x + 10, b.y + 10, { steps: 10 })
-    await page.mouse.up()
+    await dragFirstThree()
     await page.getByText('已选 0 项', { exact: true }).waitFor()
 
-    await team.getByRole('button', { name: '推送', exact: true }).click()
-    await page.getByRole('alertdialog').waitFor()
+    await team.getByRole('button', { name: '推送凭据', exact: true }).click()
+    const pushDialog = page.getByRole('dialog', { name: '推送凭据', exact: true })
+    await pushDialog.waitFor()
     assert.equal(mutations.filter(item => item.path.endsWith('/push')).length, 0)
-    await page.getByRole('alertdialog').getByRole('button', { name: '确认', exact: true }).click()
+    await pushDialog.getByRole('button', { name: '推送凭据', exact: true }).click()
     await page.getByRole('alert').filter({ hasText: '资料已变化' }).waitFor()
     const push = mutations.find(item => item.path.endsWith('/push'))
     assert.deepEqual(push.body, { ids: ['team-account'], revisions: { 'team-account': 1 } })
     rows = rows.map(row => row.id === 'team-account' ? { ...row, status: 'uncertain' } : row)
-    await page.getByRole('button', { name: '刷新重登列表', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await team.getByText('推送待核实', { exact: true }).waitFor()
-    assert.ok(await team.getByRole('button', { name: '推送', exact: true }).isDisabled())
-    await team.getByText('新凭据已验证', { exact: true }).waitFor()
+    assert.equal(await team.getByRole('button', { name: '推送凭据', exact: true }).count(), 0)
+    await team.locator('[data-column-key="credential"]').getByText('待推送', { exact: true }).waitFor()
     rows = rows.map(row => row.id === 'team-account'
       ? { ...row, status: 'ready', poolStatus: 'synced', poolAccounts: row.poolAccounts.map(account => ({ ...account, enabled: false, status: 'normal', errorReason: null, errorMessage: null })) }
       : row)
-    await page.getByRole('button', { name: '刷新重登列表', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await team.getByText('已同步到号池', { exact: true }).waitFor()
     await team.getByText('暂停调度', { exact: true }).waitFor()
 
@@ -337,7 +354,7 @@ async function main() {
           },
         }
       : row)
-    await page.getByRole('button', { name: '刷新重登列表', exact: true }).click()
+    await page.getByRole('button', { name: '刷新页面', exact: true }).click()
     await team.getByText('重试冷却中', { exact: true }).waitFor()
     await team.getByText(/^剩余 \d+分\d+秒$/).waitFor()
     assert.equal(await team.getByText('已同步到号池', { exact: true }).count(), 0)
@@ -349,33 +366,40 @@ async function main() {
       await page.screenshot({ path: `${output}/recovery-${width}.png`, fullPage: true })
     }
     await page.setViewportSize({ width: 1440, height: 1000 })
-    await page.getByRole('combobox', { name: '处理状态筛选' }).click()
-    await page.getByRole('option', { name: '重试冷却中', exact: true }).click()
+    await page.getByRole('button', { name: '最近操作筛选' }).click()
+    await page.getByRole('button', { name: '重试冷却中', exact: true }).click()
     assert.equal(await page.locator('tbody tr').count(), 1)
-    await page.getByRole('combobox', { name: '处理状态筛选' }).click()
-    await page.getByRole('option', { name: '全部处理状态', exact: true }).click()
+    await page.getByRole('button', { name: '全部处理状态', exact: true }).click()
+    await page.keyboard.press('Escape')
 
+    await page.getByRole('button', { name: '维护设置', exact: true }).click()
     await page.getByRole('spinbutton', { name: '重登并发', exact: true }).fill('2')
     await Promise.all([
       page.waitForResponse(response => response.url().endsWith('/relogin/settings')),
       page.getByRole('button', { name: '保存并发设置', exact: true }).click(),
     ])
     assert.equal(settings.concurrency, 2)
+    await page.keyboard.press('Escape')
+    await page.getByRole('dialog', { name: '维护设置' }).waitFor({ state: 'hidden' })
 
     await page.getByRole('checkbox', { name: '选择 new-one@example.invalid', exact: true }).locator('..').click()
     await page.getByRole('checkbox', { name: '选择 new-two@example.invalid', exact: true }).locator('..').click()
     await page.getByRole('button', { name: '批量重登', exact: true }).click()
-    await page.getByRole('alertdialog', { name: '确认重登', exact: true }).getByRole('button', { name: '确认', exact: true }).click()
-    await page.locator('tbody tr').filter({ hasText: 'new-one@example.invalid' }).getByText('重登中', { exact: true }).waitFor()
-    assert.deepEqual(mutations.find(item => item.path.endsWith('/queue')).body.ids, ['new-one', 'new-two'])
+    const queue = page.getByRole('dialog', { name: '立即重登', exact: true })
+    await queue.getByRole('radio', { name: /原工作区/ }).click()
+    await queue.getByRole('button', { name: '加入队列', exact: true }).click()
+    await page.locator('tbody tr[data-row-key="new-one"] [data-column-key="status"]').getByText('重登中', { exact: true }).waitFor()
+    assert.deepEqual(mutations.find(item => item.path.endsWith('/queue')).body, { ids: ['new-one', 'new-two'], workspaceMode: 'original' })
+    await page.getByRole('button', { name: '更多操作', exact: true }).click()
     await page.getByRole('button', { name: '批量删除资料', exact: true }).click()
-    await page.getByRole('alertdialog').getByRole('button', { name: '确认', exact: true }).click()
+    const deleteDialog = page.getByRole('alertdialog', { name: '删除重登资料', exact: true })
+    await deleteDialog.getByRole('button', { name: '删除资料', exact: true }).click()
     await page.locator('tbody tr[data-row-key="new-one"]').waitFor({ state: 'hidden' })
-    await page.getByRole('alertdialog').waitFor({ state: 'hidden' })
+    await deleteDialog.waitFor({ state: 'hidden' })
     await page.getByText('重登资料已删除，号池账号保持不变', { exact: true }).waitFor({ state: 'hidden' })
 
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.getByRole('heading', { name: '失效重登', exact: true }).waitFor()
+    await page.getByRole('heading', { name: '账号维护', exact: true }).waitFor()
     await page.screenshot({ path: `${output}/mobile.png`, fullPage: true })
     const overflow = await page.evaluate(() => ({
       width: document.documentElement.clientWidth,
@@ -386,7 +410,7 @@ async function main() {
     await page.screenshot({ path: `${output}/mobile-320.png`, fullPage: true })
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.getByRole('button', { name: '导入', exact: true }).click()
+    await page.getByRole('button', { name: '导入账号资料', exact: true }).click()
     await page.getByRole('dialog').waitFor()
     await page.screenshot({ path: `${output}/mobile-import.png`, fullPage: true })
     const dialog = await page.getByRole('dialog').boundingBox()

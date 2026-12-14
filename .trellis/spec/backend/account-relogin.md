@@ -231,6 +231,9 @@ task cancellation and ordinary missing-entry/revision fences.
   uncertain push states. Reimporting valid TOTP material resets the row through normal
   revision fencing; unknown legacy fields are no longer serialized on subsequent writes.
 - Relogin/maintenance resolves an explicit account `credential_proxy_id` first; when absent, it follows the current effective account route. This setting is independent of the ordinary request route.
+  Resolve the current route after the OAuth or SIWC refresh lease. Unavailable maintenance routes block exchange and do not spend the authentication retry budget. Keep ordinary disabled-proxy behavior unchanged.
+  Share only routing fields across OpenAI OAuth and SIWC rows with the same nonempty upstream user ID. Explicit reconciliation requires all conflicting workspaces. Never infer principal identity from email alone.
+  The mother profile edits the same credential setting transactionally with the material revision. Retain legacy mother references for explicit confirmation when the settings differ. Deregistration preserves the shared route.
   Unpooled material retains its imported proxy independently of enrollment/auto-push intent;
   clearing legacy enrollment first copies both ordinary and maintenance routes. Explicit template route overrides apply
   only to new pushes; preserve inherits import, clear uses deployment default. Validate the
@@ -724,7 +727,9 @@ make the OAuth code exchange explicit and preserve unknown states until reconcil
 - `credentialProxyId` is an independent managed-proxy reference in account import/edit/template settings. Omission preserves an existing binding; null follows the account route; an ID selects the maintenance proxy. Migration 0097 adds the account field without modifying existing migrations. Inference retains its existing route. A missing/disabled maintenance proxy fails explicitly; deleting it cannot silently switch maintenance to direct.
 - Every SQL projection consumed by `account_summary_from_row` must include `credential_proxy_id`, including account-group member and monitor queries. Validate these paths against isolated PostgreSQL when extending the shared account summary; nullable data does not permit a missing result column. Legacy full-row upgrade tests must assert the new null default separately while retaining equality for all pre-existing fields.
 - Login-library imports retain the maintenance route in private JSONB before the account exists. Relogin, authorization, devices, workspaces and security actions use one resolved maintenance route snapshot. OAuth code exchange and credential import token/PAT acquisition use this route independently of the account route saved to the pool. Existing-account credential rotations preserve local settings.
-- Provider refresh-token processing outside these maintenance/import operations retains its existing account route; do not silently change inference or background refresh behavior as part of this setting.
+- OpenAI OAuth/SIWC refresh resolves the current maintenance binding. A missing or disabled independent binding blocks maintenance. Ordinary business proxy fallback is unchanged.
+- Merge omitted import settings per entry before freezing a plan. An explicit null follows the account route. Updating an unpooled mother's maintenance proxy updates its draft. Validate enabled status and successful tests before enrollment.
+- Template recovery propagates only changed routes to the same nonempty OpenAI principal. Preserve per-workspace scheduling and ownership checks. Historical snapshots without maintenance fields do not own that binding.
 - Authenticated `POST /api/admin/relogin/enrollment-plan` uses `{id,revision,mode,when?,quotaRule?,newAccount?,template?}` with draft/now/scheduled/quota/cancel modes. Store frozen account settings and administrator context in the entry JSONB. Safe list projection omits context and all login material. The plan save and audit share a revision-fenced transaction.
 - The existing single-instance worker activates due plans under its shared gate and capacity limits. Recheck pool absence before activation; reuse enrollment retry, workspace and create-only push fences. Pausing delays due plans. Explicit scheduled/now/quota actions resume a manually paused login; saving a draft does not. Cancellation keeps a draft and prevents a later timer activation. Restart keeps schedules; interrupted pushes remain uncertain and are never blindly replayed.
 - Production UI must call the production endpoint without DEV gates. Development sample controls may remain isolated. A preview or stored mock state is not acceptance for persistent routing or scheduled execution; require service execution and real isolated PostgreSQL roundtrips as well as UI checks.
@@ -836,6 +841,13 @@ the account would change roles from mother to child. These persisted reservation
 must not block the original automatic relogin path; only queued/running team work
 coordinates live credential maintenance. Reconcile fresh material revisions when
 the administrator resumes the uncertain team operation.
+
+When joining with automatic enrollment, resolve omitted proxy settings per child
+from its imported material or original pooled workspace. Keep business and
+credential settings independent. Never inherit the mother's proxy. Check for
+conflicting source workspaces before the first team operation and again before
+authorization. Keep the resolved route across authorization and validate the
+effective references before creating the target. An existing target keeps its settings.
 
 Team workspace creation uses its own create-only store entry point. Preserve the
 ordinary relogin email guard; only the team entry point permits another workspace

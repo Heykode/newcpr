@@ -17,6 +17,57 @@ fn loaded_credential_from_record(
 
 #[async_trait]
 impl ProviderAccountStore for PgProviderAccountRepository {
+    async fn credential_refresh_proxy(
+        &self,
+        account: &CoreProviderAccount,
+    ) -> Result<Option<gateway_core::account::OutboundProxy>, CoreStoreError> {
+        // Changing either binding does not advance the credential revision. Resolve both
+        // from one snapshot after the refresh lease, never from the queued candidate.
+        let (explicit, url) = sqlx::query_as::<_, (bool, Option<String>)>(
+            "select a.credential_proxy_id is not null or guard.blocked,
+                    case when guard.blocked then null
+                         when a.credential_proxy_id is not null then m.proxy_url
+                         when coalesce(b.enabled, true) then a.outbound_proxy_url end
+             from provider_accounts a
+             left join outbound_proxies m on m.id=a.credential_proxy_id and m.enabled
+             left join outbound_proxies b on b.id=a.outbound_proxy_id
+             cross join lateral (
+                 select exists(select 1 from account_relogin_entries r
+                     where lower(r.email)=lower(a.email)
+                       and r.material#>>'{maintenance,team,mother}'='true'
+                       and r.material#>>'{maintenance,team,proxy_id}' is not null
+                       and r.material#>>'{maintenance,team,proxy_id}' is distinct from a.credential_proxy_id
+                       and (r.material#>>'{target,user_id}' is null
+                            or r.material#>>'{target,user_id}'=a.upstream_user_id))
+                    or exists(select 1 from provider_accounts other
+                         where other.provider_kind=a.provider_kind
+                           and other.authentication_kind in ('oauth','siwc')
+                           and other.upstream_user_id=a.upstream_user_id
+                           and nullif(trim(a.upstream_user_id),'') is not null
+                           and (other.credential_proxy_id is distinct from a.credential_proxy_id
+                             or (a.credential_proxy_id is null and
+                                (other.outbound_proxy_id,other.outbound_proxy_url)
+                                is distinct from (a.outbound_proxy_id,a.outbound_proxy_url)))) as blocked
+             ) guard
+             where a.id=$1 and a.credential_revision=$2 and a.provider_kind=$3",
+        )
+        .bind(account.id().as_str())
+        .bind(i64::try_from(account.revision().get())
+            .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?)
+        .bind(account.provider().as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, error))?
+        .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::Conflict))?;
+        if explicit && url.is_none() {
+            return Err(CoreStoreError::new(CoreStoreErrorKind::Unavailable));
+        }
+        url.as_deref()
+            .map(gateway_core::account::OutboundProxy::parse)
+            .transpose()
+            .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))
+    }
+
     async fn load_quota_warmup_state(
         &self,
         account: &CoreProviderAccount,

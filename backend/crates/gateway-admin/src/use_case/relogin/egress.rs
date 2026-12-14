@@ -2,53 +2,41 @@
 use super::*;
 use crate::model::relogin_maintenance::ReloginEgressView;
 
-impl DefaultReloginService {
-    pub(super) async fn mother_proxy(
-        &self,
-        id: &str,
-    ) -> Result<gateway_core::account::OutboundProxy, AdminError> {
-        let record = self
-            .proxies
-            .get(id)
-            .await
-            .map_err(|_| AdminError::unavailable("母号代理不可用，请检查代理管理或重新选择"))?;
-        if record.id != id || !record.enabled {
-            return Err(AdminError::unavailable(
-                "母号代理已停用或不存在，请重新选择",
-            ));
-        }
-        Ok(record.proxy)
+pub(super) fn route_account<'a>(
+    entry: &ReloginEntry,
+    matches: &[&'a AccountRecord],
+) -> Result<Option<&'a AccountRecord>, AdminError> {
+    let selected = statistics_account(entry, matches);
+    if entry.target.is_some() && selected.is_none() {
+        return Err(AdminError::conflict("原账号目标已变化，请重新选择工作区"));
     }
-
-    pub(super) async fn manual_request(
-        &self,
-        entry: &ReloginEntry,
-        pool: &[AccountRecord],
-        workspace_id: Option<String>,
-    ) -> Result<ReloginRequest, AdminError> {
-        let team = &entry.maintenance.team;
-        if team.mother
-            && let Some(id) = &team.proxy_id
-        {
-            if entry.target.is_some()
-                && statistics_account(entry, &matching_accounts(entry, pool)).is_none()
+    let account = selected.or_else(|| matches.first().copied());
+    if let Some(first) = account {
+        for other in matches.iter().copied().filter(|row| row.id != first.id) {
+            if first
+                .upstream_user_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+                || other.upstream_user_id != first.upstream_user_id
             {
-                return Err(AdminError::conflict("原账号目标已变化，请重新选择工作区"));
+                if selected.is_none() {
+                    return Err(AdminError::conflict(
+                        "同邮箱存在不同登录身份，请先选择工作区",
+                    ));
+                }
+                continue;
             }
-            return Ok(ReloginRequest {
-                web_session: entry.maintenance.session.clone(),
-                email: entry.email.clone(),
-                password: entry.password.clone(),
-                mfa_secret: entry.mfa_secret.clone(),
-                workspace_id,
-                outbound_proxy: Some(self.mother_proxy(id).await?),
-                source_ip: None,
-                egress_mode: None,
-            });
+            if !same_maintenance_route(first, other) {
+                return Err(AdminError::conflict(
+                    "同一账号的工作区出口不同，请先在账号管理中批量统一出口",
+                ));
+            }
         }
-        self.login_request(entry, pool, workspace_id).await
     }
+    Ok(account)
+}
 
+impl DefaultReloginService {
     pub(super) async fn login_request(
         &self,
         entry: &ReloginEntry,
@@ -56,15 +44,7 @@ impl DefaultReloginService {
         workspace_id: Option<String>,
     ) -> Result<ReloginRequest, AdminError> {
         let matches = matching_accounts(entry, pool);
-        let selected = statistics_account(entry, &matches);
-        if entry.target.is_some() && selected.is_none() {
-            return Err(AdminError::conflict("原账号目标已变化，请重新选择工作区"));
-        }
-        let account = selected.or_else(|| {
-            // Highest-plan selection may inspect several workspaces of one principal.
-            // Only an identical effective route permits sharing that Web login.
-            matches.first().copied()
-        });
+        let account = route_account(entry, &matches)?;
         let mut proxies = BTreeMap::new();
         let mut route = self
             .maintenance_egress_view(entry, account, &mut proxies)
@@ -89,7 +69,7 @@ impl DefaultReloginService {
                 .get(id)
                 .ok_or_else(|| AdminError::unavailable("凭据维护出口暂不可用"))?;
             if !record.enabled {
-                return Err(AdminError::unavailable("凭据维护出口已停用，请更换出口"));
+                return Err(AdminError::unavailable("凭据维护代理已停用，请更换出口"));
             }
             Some(record.proxy.clone())
         } else if let Some(account) = account {
@@ -126,14 +106,27 @@ impl DefaultReloginService {
         account: Option<&AccountRecord>,
         proxies: &mut BTreeMap<String, crate::model::proxies::ProxyRecord>,
     ) -> Result<ReloginEgressView, AdminError> {
+        if let Some(legacy) = entry.maintenance.team.proxy_id.as_deref()
+            && entry.maintenance.team.mother
+            && maintenance_proxy_id(entry, account) != Some(legacy)
+        {
+            return Err(AdminError::conflict(
+                "旧母号代理与维护出口不同，请在母号管理中确认维护出口",
+            ));
+        }
         let Some(id) = maintenance_proxy_id(entry, account) else {
             return self.egress_view(entry, account, proxies).await;
         };
         if !proxies.contains_key(id) {
-            proxies.insert(
-                id.to_owned(),
-                self.proxies.get(id).await.map_err(store_error)?,
-            );
+            let record = self
+                .proxies
+                .get(id)
+                .await
+                .map_err(|_| AdminError::unavailable("凭据维护代理不存在或暂不可用"))?;
+            if record.id != id {
+                return Err(AdminError::unavailable("凭据维护代理已变化，请重新选择"));
+            }
+            proxies.insert(id.to_owned(), record);
         }
         let record = &proxies[id];
         let test = record.last_test.as_ref().filter(|test| test.success);
@@ -160,7 +153,37 @@ impl DefaultReloginService {
         })
     }
 
-    pub(super) async fn egress_view(
+    pub(super) async fn business_egress_view(
+        &self,
+        entry: &ReloginEntry,
+        account: Option<&AccountRecord>,
+        proxies: &mut BTreeMap<String, crate::model::proxies::ProxyRecord>,
+    ) -> Result<ReloginEgressView, AdminError> {
+        use gateway_core::account::RequestProxySource;
+        let source = account
+            .map(|row| row.request_proxy_source)
+            .or_else(|| import_request_source(entry))
+            .unwrap_or_default();
+        let label = match source {
+            RequestProxySource::Account => return self.egress_view(entry, account, proxies).await,
+            RequestProxySource::ProxyPool => "动态代理池",
+            RequestProxySource::Mihomo => "Mihomo 动态代理",
+        };
+        Ok(ReloginEgressView {
+            kind: source.as_str().into(),
+            label: label.into(),
+            source: if account.is_some() {
+                "account"
+            } else {
+                "import"
+            }
+            .into(),
+            account_id: account.map(|row| row.id.clone()),
+            ..Default::default()
+        })
+    }
+
+    async fn egress_view(
         &self,
         entry: &ReloginEntry,
         account: Option<&AccountRecord>,
@@ -307,6 +330,22 @@ pub(super) fn import_proxy_id(entry: &ReloginEntry) -> Option<&str> {
                 .and_then(|value| value.proxy_id.as_deref())
         })
 }
+
+pub(super) fn import_request_source(
+    entry: &ReloginEntry,
+) -> Option<gateway_core::account::RequestProxySource> {
+    entry
+        .enrollment
+        .as_ref()
+        .map(|value| value.config.request_proxy_source)
+        .unwrap_or_else(|| {
+            entry
+                .maintenance
+                .import_egress
+                .as_ref()
+                .and_then(|value| value.request_proxy_source)
+        })
+}
 pub(super) fn import_egress_mode(
     entry: &ReloginEntry,
 ) -> Option<Option<gateway_core::provider_ports::egress::EgressMode>> {
@@ -330,12 +369,10 @@ pub(super) fn maintenance_proxy_id<'a>(
     if let Some(account) = account {
         return account.credential_proxy_id.as_deref();
     }
-    if let Some(enrollment) = &entry.enrollment {
-        return enrollment
-            .config
-            .credential_proxy_id
-            .as_ref()
-            .and_then(|id| id.as_deref());
+    if let Some(enrollment) = &entry.enrollment
+        && let Some(id) = &enrollment.config.credential_proxy_id
+    {
+        return id.as_deref();
     }
     entry
         .maintenance
@@ -348,6 +385,8 @@ pub(super) fn same_maintenance_route(left: &AccountRecord, right: &AccountRecord
     if left.credential_proxy_id.is_some() || right.credential_proxy_id.is_some() {
         left.credential_proxy_id.is_some() && left.credential_proxy_id == right.credential_proxy_id
     } else {
-        left.effective_outbound_proxy() == right.effective_outbound_proxy()
+        left.outbound_proxy_id == right.outbound_proxy_id
+            && left.request_proxy_source == right.request_proxy_source
+            && left.effective_outbound_proxy() == right.effective_outbound_proxy()
     }
 }

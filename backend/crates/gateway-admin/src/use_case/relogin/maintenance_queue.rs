@@ -162,7 +162,7 @@ impl DefaultReloginService {
                 }
                 route_entry.target = Some(route.clone());
             }
-            self.manual_request(
+            self.login_request(
                 &route_entry,
                 pool,
                 entry

@@ -173,6 +173,8 @@ impl ProxyStore for MemoryProxies {
         }
         Ok(ProxyAccountPage {
             items: vec![ProxyAccountRef {
+                business_bound: true,
+                maintenance_bound: false,
                 platform_icon: None,
                 id: "acct_linked".to_owned(),
                 name: "工作账号".to_owned(),
@@ -204,6 +206,9 @@ impl ProxyStore for MemoryProxies {
             proxy: command.proxy,
             revision: Revision::new(1).unwrap(),
             account_count: 0,
+            business_account_count: 0,
+            maintenance_account_count: 0,
+            pending_profile_count: Some(0),
             last_test: None,
             last_test_at: None,
             created_at: Utc::now(),
@@ -510,6 +515,8 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     );
     assert!(created["data"]["record"].get("proxyUrl").is_none());
     assert_eq!(created["data"]["record"]["accountCount"], 0);
+    assert_eq!(created["data"]["record"]["businessAccountCount"], 0);
+    assert_eq!(created["data"]["record"]["maintenanceAccountCount"], 0);
     assert!(created["data"]["record"].get("accounts").is_none());
 
     let (status, linked) = request(
@@ -528,6 +535,7 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
         linked["data"]["items"],
         json!([{
             "id":"acct_linked", "name":"工作账号", "email":"work@example.invalid",
+            "businessBound":true, "maintenanceBound":false,
             "provider":"openai", "platformIcon":null, "enabled":true, "authenticationKind":"oauth",
             "planType":"plus", "planTypeDisplay":"Plus", "groups":[]
         }])
