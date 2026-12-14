@@ -28,10 +28,10 @@ async fn routes(
                 a.request_proxy_source, a.credential_proxy_id, o.mode
          from provider_accounts a
          left join provider_egress_account_overrides o on o.provider_account_id=a.id
-         where a.provider_kind='openai' and a.authentication_kind in ('oauth','siwc')
+         where a.provider_kind='openai' and a.authentication_kind = 'oauth'
            and a.upstream_user_id in (
              select upstream_user_id from provider_accounts
-             where id=any($1) and provider_kind='openai' and authentication_kind in ('oauth','siwc')
+             where id=any($1) and provider_kind='openai' and authentication_kind = 'oauth'
                and nullif(trim(upstream_user_id),'') is not null)
          order by a.id for update of a",
     )
@@ -102,8 +102,8 @@ pub(super) async fn inherit_new_workspaces(
                join provider_accounts b on b.provider_kind=a.provider_kind
                 and b.upstream_user_id=a.upstream_user_id and b.id<>a.id
                where a.id=$1 and a.provider_kind='openai'
-                and a.authentication_kind in ('oauth','siwc')
-                and b.authentication_kind in ('oauth','siwc'))",
+                and a.authentication_kind = 'oauth'
+                and b.authentication_kind = 'oauth')",
         )
         .bind(id)
         .fetch_one(&mut **tx)

@@ -48,7 +48,6 @@ export function useAccountOnboarding(options: {
   let oauthController: AbortController | undefined
   let oauthContext: {
     provider: ImportProvider
-    siwc: boolean
     reauthorizing: boolean
     settings: ReturnType<typeof accountImportSettings> | undefined
     qualityTemplate: ReturnType<typeof accountImportQualityTemplate>
@@ -99,7 +98,7 @@ export function useAccountOnboarding(options: {
   }
 
   async function handleCreate() {
-    if (createForm.value.mode === 'oauth' || createForm.value.mode === 'siwc') {
+    if (createForm.value.mode === 'oauth') {
       await completeOAuth()
       return
     }
@@ -112,7 +111,7 @@ export function useAccountOnboarding(options: {
         if (proxyError)
           throw new Error(proxyError)
         const mode = createForm.value.mode
-        if (mode === 'oauth' || mode === 'siwc')
+        if (mode === 'oauth')
           throw new Error('请选择凭据导入方式')
         if (mode === 'two_fa') {
           if (createForm.value.provider !== 'openai' || reauthorizingAccount.value)
@@ -174,10 +173,6 @@ export function useAccountOnboarding(options: {
     await authorizingOAuthAction.run(
       async () => {
         const input = newAccountInput()
-        const siwc = createForm.value.mode === 'siwc'
-        const agentName = createForm.value.agentName
-        if (siwc && !reauthorizingAccount.value && (!agentName?.trim() || new TextEncoder().encode(agentName).length > 512 || /\p{Cc}/u.test(agentName)))
-          throw new Error(t('accounts.onboarding.siwcAgentNameInvalid'))
         const account = reauthorizingAccount.value
         const proxyError = accountProxyError(createForm.value)
         if (!account && proxyError)
@@ -188,7 +183,6 @@ export function useAccountOnboarding(options: {
         oauthController = controller
         const context = {
           provider: requireImportProvider(input.provider),
-          siwc,
           reauthorizing: !!account,
           settings: account ? undefined : accountImportSettings(createForm.value),
           qualityTemplate: account ? undefined : accountImportQualityTemplate(createForm.value),
@@ -196,7 +190,6 @@ export function useAccountOnboarding(options: {
         let result
         try {
           result = await startAccountOAuth({
-            ...(siwc && !account ? { authenticationKind: 'siwc' as const, agentName: agentName.trim() } : {}),
             ...(!account && input.provider === 'openai' && createForm.value.credentialProxyId !== undefined ? { credentialProxyId: createForm.value.credentialProxyId } : {}),
             ...input,
             outboundProxyId: !account && createForm.value.proxyMode === 'proxy' ? createForm.value.proxyId.trim() : undefined,
@@ -291,7 +284,7 @@ export function useAccountOnboarding(options: {
         await finishCreate(
           context.reauthorizing
             ? t('accounts.onboarding.reauthorized')
-            : `${formatProviderLabel(context.provider)} ${context.siwc ? 'SIWC' : 'OAuth'} ${t('accounts.onboarding.accountAdded')}`,
+            : `${formatProviderLabel(context.provider)} OAuth ${t('accounts.onboarding.accountAdded')}`,
           templateWarning,
         )
       },
@@ -320,7 +313,7 @@ export function useAccountOnboarding(options: {
       ...emptyAccountCreateForm(),
       provider: account.provider,
       step: 'import',
-      mode: account.authenticationKind === 'siwc' ? 'siwc' : 'oauth',
+      mode: 'oauth',
     }
     showCreateModal.value = true
     void handleAuthorizeOAuth()
@@ -354,8 +347,7 @@ export function useAccountOnboarding(options: {
           : provider !== 'openai' && !['direct', 'proxy'].includes(createForm.value.proxyMode)
             ? 'direct'
             : createForm.value.proxyMode,
-        mode: provider === 'batch' ? 'json' : reauthorizingAccount.value?.authenticationKind === 'siwc' ? 'siwc' : 'oauth',
-        agentName: '',
+        mode: createForm.value.provider === 'batch' ? 'json' : 'oauth',
         importTexts: { access_token: '', refresh_token: '', json: '', two_fa: '' },
         replaceExisting2fa: false,
         oauthFlowId: '',
@@ -373,7 +365,6 @@ export function useAccountOnboarding(options: {
       () => createForm.value.credentialProxyId ?? null,
       () => createForm.value.provider,
       () => createForm.value.mode,
-      () => createForm.value.agentName,
       () => createForm.value.step,
     ],
     invalidateOAuth,

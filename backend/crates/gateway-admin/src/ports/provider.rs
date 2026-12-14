@@ -706,10 +706,6 @@ impl AccountPlanSort for ProviderAdminRegistry {
     }
 
     fn label(&self, mut plan: AccountPlan) -> String {
-        if plan.authentication == "siwc" && explicit_plan_type(plan.plan_type.as_deref()).is_none()
-        {
-            return "Agent".to_owned();
-        }
         let quota = ProviderQuota {
             plan_type: plan.observed_type,
             plan_type_display: plan

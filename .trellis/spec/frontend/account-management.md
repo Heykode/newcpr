@@ -129,15 +129,13 @@ unrecovered; it does not represent currently schedulable accounts.
   imports retain old semantics. Clearing selection keeps the filled draft but stops
   applying the template; reopen resets it. Do not display an obsolete template summary
   beside edited form values.
-- OAuth, SIWC and 2FA reuse prefilled settings through their existing APIs, not template-import
-  flags. OAuth and SIWC freeze provider, authentication method, purchase inputs, scheduling and monitoring-template
+- OAuth and 2FA reuse prefilled settings through their existing APIs, not template-import
+  flags. OAuth flows freeze provider, authentication method, purchase inputs, scheduling and monitoring-template
   revision when the link is generated. Closing or switching provider, mode, step or proxy
   aborts the modal request and ignores stale results; expiry does not cancel an
   in-flight completion. Reauthorization remains settings-free; 2FA existing-account behavior remains
   credential-only. Do not restore the retired State control.
-- New OpenAI SIWC registrations require an independent `agentName`, not the local account
-  name. Changing it invalidates the link and callback. Reauthorization uses the issued
-  registration without asking for a new name. Report the method used by the completed flow.
+- Do not expose SIWC registration or submit agentName or authenticationKind to OAuth start.
 - Verify form/submission regressions and `browser/account-import-template.mjs` with
   synthetic data on desktop/mobile, including manual edits, back/reopen and final payload.
 
@@ -1222,7 +1220,7 @@ quota-snapshot fallback to filtering. Raw queries retain single-value matching.
 
 `sortBy=planType` is independent of the filter. The server orders all matching
 rows by displayed plan, creation time and ID in the requested direction before
-paging. SIWC without a plan uses the `Agent` badge. Do not re-sort a page locally.
+paging. Do not re-sort a page locally.
 Persist the choice on desktop and mobile. A changed plan or display name on
 quota refresh requires reloading the current page, even if the ID is unchanged.
 

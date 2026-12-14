@@ -162,12 +162,23 @@ pub struct ClientApiKeySort {
     pub direction: ClientApiKeySortDirection,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClientApiKeyCursorValue {
-    Name(String),
-    Enabled(bool),
-    CreatedAt(DateTime<Utc>),
-    LastUsedAt(Option<DateTime<Utc>>),
+pub use gateway_admin::model::client_keys::ClientKeyCursorValue as ClientApiKeyCursorValue;
+
+impl ClientApiKeySort {
+    fn admin(self) -> AdminClientKeySort {
+        AdminClientKeySort {
+            field: match self.field {
+                ClientApiKeySortField::Name => AdminClientKeySortField::Name,
+                ClientApiKeySortField::Enabled => AdminClientKeySortField::Enabled,
+                ClientApiKeySortField::CreatedAt => AdminClientKeySortField::CreatedAt,
+                ClientApiKeySortField::LastUsedAt => AdminClientKeySortField::LastUsedAt,
+            },
+            direction: match self.direction {
+                ClientApiKeySortDirection::Asc => AdminSortDirection::Asc,
+                ClientApiKeySortDirection::Desc => AdminSortDirection::Desc,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,29 +223,9 @@ impl ClientApiKeyCursor {
 
     fn validate(&self) -> StoreResult<()> {
         require_nonempty(ENTITY, "cursor id", &self.id)?;
-        let matches_sort = matches!(
-            (self.sort.field, &self.value),
-            (
-                ClientApiKeySortField::Name,
-                ClientApiKeyCursorValue::Name(_)
-            ) | (
-                ClientApiKeySortField::Enabled,
-                ClientApiKeyCursorValue::Enabled(_)
-            ) | (
-                ClientApiKeySortField::CreatedAt,
-                ClientApiKeyCursorValue::CreatedAt(_)
-            ) | (
-                ClientApiKeySortField::LastUsedAt,
-                ClientApiKeyCursorValue::LastUsedAt(_)
-            )
-        );
-        if !matches_sort {
-            return Err(invalid("cursor value does not match its sort field"));
-        }
-        if let ClientApiKeyCursorValue::Name(name) = &self.value {
-            require_nonempty(ENTITY, "cursor name", name)?;
-        }
-        Ok(())
+        self.value
+            .validate_for(self.sort.admin().field)
+            .map_err(invalid)
     }
 }
 
@@ -1099,38 +1090,20 @@ fn store_client_key_cursor(
     cursor: AdminClientKeyCursor,
     sort: ClientApiKeySort,
 ) -> AdminStoreResult<ClientApiKeyCursor> {
-    let value = match cursor.value {
-        AdminClientKeyCursorValue::Name(value) => ClientApiKeyCursorValue::Name(value),
-        AdminClientKeyCursorValue::Enabled(value) => ClientApiKeyCursorValue::Enabled(value),
-        AdminClientKeyCursorValue::CreatedAt(value) => ClientApiKeyCursorValue::CreatedAt(value),
-        AdminClientKeyCursorValue::LastUsedAt(value) => ClientApiKeyCursorValue::LastUsedAt(value),
-    };
-    ClientApiKeyCursor::new(sort, value, cursor.id.as_str().to_owned())
+    if cursor.sort != sort.admin() {
+        return Err(admin_store_error(
+            ENTITY,
+            invalid("cursor sort does not match query"),
+        ));
+    }
+    ClientApiKeyCursor::new(sort, cursor.value, cursor.id.as_str().to_owned())
         .map_err(|error| admin_store_error(ENTITY, error))
 }
 
 fn admin_client_key_cursor(cursor: ClientApiKeyCursor) -> AdminStoreResult<AdminClientKeyCursor> {
-    let sort = AdminClientKeySort {
-        field: match cursor.sort.field {
-            ClientApiKeySortField::Name => AdminClientKeySortField::Name,
-            ClientApiKeySortField::Enabled => AdminClientKeySortField::Enabled,
-            ClientApiKeySortField::CreatedAt => AdminClientKeySortField::CreatedAt,
-            ClientApiKeySortField::LastUsedAt => AdminClientKeySortField::LastUsedAt,
-        },
-        direction: match cursor.sort.direction {
-            ClientApiKeySortDirection::Asc => AdminSortDirection::Asc,
-            ClientApiKeySortDirection::Desc => AdminSortDirection::Desc,
-        },
-    };
-    let value = match cursor.value {
-        ClientApiKeyCursorValue::Name(value) => AdminClientKeyCursorValue::Name(value),
-        ClientApiKeyCursorValue::Enabled(value) => AdminClientKeyCursorValue::Enabled(value),
-        ClientApiKeyCursorValue::CreatedAt(value) => AdminClientKeyCursorValue::CreatedAt(value),
-        ClientApiKeyCursorValue::LastUsedAt(value) => AdminClientKeyCursorValue::LastUsedAt(value),
-    };
     Ok(AdminClientKeyCursor {
-        sort,
-        value,
+        sort: cursor.sort.admin(),
+        value: cursor.value,
         id: ClientApiKeyId::new(cursor.id)
             .map_err(|_| admin_store_error(ENTITY, invalid("invalid client key id")))?,
     })

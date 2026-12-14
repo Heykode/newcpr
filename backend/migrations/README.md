@@ -130,6 +130,7 @@ Smart/Sticky 内嵌权重不变。旧程序严格拒绝未知键，调回零不�
 `0119_request_profile_size.sql` 调整全局请求画像的大小校验；`0120_credential_schema.sql`
 为已知旧版凭据文档标记结构版本。`0121_siwc_purchase_identity.sql` 仅在成本账本内为
 SIWC 主体绑定空工作区，保留已有 OAuth 与 Google 身份的成本、售价和历史消费。
+`0122_retire_openai_siwc.sql` 归档旧 SIWC 账号、分组成员、排班和出口覆盖后移出账号池。保留分组、下游 Key 绑定及成本历史；仅有账号退役时递增配置版本。归档含敏感凭据，按原账号数据保护，不提供管理端导出。
 
 升级前核对 `_sqlx_migrations`：已有 `0117` 时必须是主线的 `account sale price`。
 运行过旧分支 `0117_quota_reset_tolerance.sql` 的数据库不能直接升级。隔离测试库应重建，

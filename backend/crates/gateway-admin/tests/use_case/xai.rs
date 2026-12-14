@@ -155,8 +155,6 @@ async fn xai_first_authorization_commits_before_refreshing_quota_and_survives_re
         let started = services
             .xai()
             .start_authorization(StartAuthorization {
-                agent_name: None,
-                authentication_kind: None,
                 credential_proxy_id: None,
                 outbound_proxy: None,
                 context: context("oauth-create-xai"),

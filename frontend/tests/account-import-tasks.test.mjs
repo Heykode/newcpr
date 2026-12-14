@@ -162,7 +162,7 @@ function mountOnboarding(t, api = {}, globals = {}) {
     state.createForm.value.provider = provider
     state.createForm.value.mode = mode
     state.createForm.value.step = 'import'
-    if (mode !== 'oauth' && mode !== 'siwc')
+    if (mode !== 'oauth')
       state.createForm.value.importTexts[mode] = value
   }
   return { state, input, submissions, created, oauthStarts, oauthCompletions, enrollments, qualityApplications, notifications, reloads: () => reloads }
@@ -1586,54 +1586,26 @@ test('imported accounts show their own email, retain duplicates, and safely fall
   assert.doesNotMatch(html, /acct_first|acct_second|acct_escaped|unrelated@example|<script>/)
 })
 
-test('SIWC and Codex OAuth report the actual authorization method after creation', async (t) => {
-  for (const [mode, label] of [['oauth', 'OAuth'], ['siwc', 'SIWC']]) {
-    const h = mountOnboarding(t)
-    h.input('openai', mode)
-    if (mode === 'siwc')
-      h.state.createForm.value.agentName = 'Studio'
-    await h.state.handleAuthorizeOAuth()
-    h.state.createForm.value.oauthCallback = 'synthetic'
-    await h.state.handleCreate()
-    assert.equal(h.oauthCompletions.length, 1)
-    assert.equal(h.notifications.successes.at(-1), `Codex ${label} 账号已添加`)
-  }
+test('Codex OAuth creation omits retired registration fields', async (t) => {
+  const h = mountOnboarding(t)
+  h.input('openai', 'oauth')
+  await h.state.handleAuthorizeOAuth()
+  h.state.createForm.value.oauthCallback = 'synthetic'
+  await h.state.handleCreate()
+  assert.equal(h.oauthCompletions.length, 1)
+  assert.equal(h.oauthStarts[0].agentName, undefined)
+  assert.equal(h.oauthStarts[0].authenticationKind, undefined)
+  assert.equal(h.notifications.successes.at(-1), 'Codex OAuth 账号已添加')
 })
 
-test('SIWC separates the registration name, invalidates old flows and preserves the issued client on reauthorization', async (t) => {
+test('Codex reauthorization binds the original account without registration or template settings', async (t) => {
   const h = mountOnboarding(t)
-  h.input('openai', 'siwc')
-  for (const name of ['', '  ', 'a\nb', '名'.repeat(171)]) {
-    h.state.createForm.value.agentName = name
-    await h.state.handleAuthorizeOAuth()
-    assert.equal(h.notifications.errors.at(-1), '请填写有效的智能体名称（最多 512 字节）')
-  }
-  assert.equal(h.oauthStarts.length, 0)
-  h.state.createForm.value.agentName = '  Studio 名  '
-  h.state.createForm.value.customName = 'Local'
-  await h.state.handleAuthorizeOAuth()
-  assert.equal(h.oauthStarts[0].authenticationKind, 'siwc')
-  assert.equal(h.oauthStarts[0].agentName, 'Studio 名')
-  assert.equal(h.oauthStarts[0].name, '')
-  assert.ok(h.state.createForm.value.oauthAuthUrl)
-  h.state.createForm.value.oauthCallback = 'synthetic'
-  h.state.createForm.value.agentName = 'Other'
-  assert.equal(h.state.createForm.value.oauthCallback, '')
-  assert.equal(h.state.createForm.value.oauthAuthUrl, '')
-  await h.state.handleCreate()
-  assert.equal(h.oauthCompletions.length, 0)
-  await h.state.handleAuthorizeOAuth()
-  h.state.createForm.value.mode = 'oauth'
-  assert.equal(h.state.createForm.value.oauthFlowId, '')
-  await h.state.handleAuthorizeOAuth()
-  assert.equal(h.oauthStarts[2].agentName, undefined)
-  assert.equal(h.oauthStarts[2].authenticationKind, undefined)
-  h.state.showCreateModal.value = false
-  h.state.openReauthorizeAccount({ id: 'acct_test', provider: 'openai', name: 'Local', authenticationKind: 'siwc', capabilities: { reauthorize: true } })
+  h.state.openReauthorizeAccount({ id: 'acct_test', provider: 'openai', name: 'Local', authenticationKind: 'oauth', capabilities: { reauthorize: true } })
   await flush()
-  assert.equal(h.state.createForm.value.mode, 'siwc')
-  assert.equal(h.oauthStarts[3].accountId, 'acct_test')
-  assert.equal(h.oauthStarts[3].agentName, undefined)
+  assert.equal(h.state.createForm.value.mode, 'oauth')
+  assert.equal(h.oauthStarts[0].accountId, 'acct_test')
+  assert.equal(h.oauthStarts[0].agentName, undefined)
+  assert.equal(h.oauthStarts[0].authenticationKind, undefined)
   h.state.createForm.value.oauthCallback = 'synthetic'
   await h.state.handleCreate()
   assert.equal(h.oauthCompletions.length, 1)

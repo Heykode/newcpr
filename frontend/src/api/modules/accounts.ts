@@ -91,7 +91,7 @@ export interface CodexQuotaOverdraftState {
 }
 
 export interface AccountQuota {
-  modelRateLimits: { model: string, until: string, untilDisplay: string, recoveryProbeRequired: boolean }[]
+  modelRateLimits: { model: string, until: string, untilDisplay: string }[]
   pausedWindows: string[]
   refreshedAtDisplay: string
   refreshedAtRelative?: import('../time').RelativeTimeView | null
@@ -639,8 +639,6 @@ interface CreateAccountImportTaskParam {
 }
 
 interface AccountOAuthStartParam {
-  authenticationKind?: 'oauth' | 'siwc'
-  agentName?: string
   credentialProxyId?: string | null
   outboundProxyId?: string
   provider: string

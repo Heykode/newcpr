@@ -85,22 +85,6 @@ const INSTALLATION_ID_KEYS: &[&str] = &[
     "x-codex-installation-id",
 ];
 
-// SIWC has no Codex device or turn state. Never traverse user input or tool results.
-pub(crate) fn strip_siwc_identity(body: &mut Map<String, Value>) {
-    for key in CROSS_ACCOUNT_IDENTITY_KEYS
-        .iter()
-        .chain(ACCOUNT_BOUND_STATE_KEYS)
-        .chain(INSTALLATION_ID_KEYS)
-        .chain(TURN_METADATA_KEYS)
-        .chain(TURN_STATE_KEYS)
-        .chain(CROSS_ACCOUNT_CLIENT_HEADERS)
-    {
-        if *key != "previous_response_id" {
-            body.shift_remove(*key);
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestAccountScope {
     Same,
@@ -128,7 +112,7 @@ pub fn encode_generate_request(
 ) -> Result<CodexResponsesRequest, CodexRequestEncodeError> {
     let mut encoded =
         encode_generate_request_with_location(request, upstream_model, Some(location))?;
-    crate::compat::normalize_responses_options(encoded.body_mut(), false);
+    crate::compat::normalize_responses_options(encoded.body_mut());
     Ok(encoded)
 }
 

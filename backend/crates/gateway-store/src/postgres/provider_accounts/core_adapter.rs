@@ -41,7 +41,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                             or r.material#>>'{target,user_id}'=a.upstream_user_id))
                     or exists(select 1 from provider_accounts other
                          where other.provider_kind=a.provider_kind
-                           and other.authentication_kind in ('oauth','siwc')
+                           and other.authentication_kind = 'oauth'
                            and other.upstream_user_id=a.upstream_user_id
                            and nullif(trim(a.upstream_user_id),'') is not null
                            and (other.credential_proxy_id is distinct from a.credential_proxy_id

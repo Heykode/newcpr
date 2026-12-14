@@ -1509,7 +1509,6 @@ impl AccountCapabilitiesView {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountModelRateLimitView {
-    pub recovery_probe_required: bool,
     pub model: String,
     pub until: String,
     pub until_display: String,

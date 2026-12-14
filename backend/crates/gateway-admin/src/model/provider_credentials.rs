@@ -267,8 +267,6 @@ pub enum AuthorizationMutationTarget {
 /// 必须完整进入 Provider opaque pending payload、并在 complete 后原样恢复的事务信封。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAuthorizationMutation {
-    agent_name: Option<String>,
-    authentication_kind: Option<String>,
     credential_proxy_id: Option<String>,
     credential_proxy: Option<gateway_core::account::OutboundProxy>,
     provider_kind: ProviderKind,
@@ -287,8 +285,6 @@ impl PendingAuthorizationMutation {
     ) -> Self {
         Self {
             provider_kind,
-            authentication_kind: None,
-            agent_name: None,
             target,
             owner_binding,
             outbound_proxy: None,
@@ -320,28 +316,6 @@ impl PendingAuthorizationMutation {
     ) -> Self {
         self.outbound_proxy = proxy;
         self
-    }
-
-    #[must_use]
-    pub fn with_agent_name(mut self, name: Option<String>) -> Self {
-        self.agent_name = name;
-        self
-    }
-
-    #[must_use]
-    pub fn agent_name(&self) -> Option<&str> {
-        self.agent_name.as_deref()
-    }
-
-    #[must_use]
-    pub fn with_authentication_kind(mut self, kind: Option<String>) -> Self {
-        self.authentication_kind = kind;
-        self
-    }
-
-    #[must_use]
-    pub fn authentication_kind(&self) -> Option<&str> {
-        self.authentication_kind.as_deref()
     }
 
     #[must_use]
@@ -413,15 +387,6 @@ impl PendingAuthorizationMutation {
                 Value::String(self.owner_binding.started_request_id().to_owned()),
             ),
         ]);
-        if let Some(name) = &self.agent_name {
-            document.insert("agent_name".to_owned(), Value::String(name.clone()));
-        }
-        if let Some(kind) = &self.authentication_kind {
-            document.insert(
-                "authentication_kind".to_owned(),
-                Value::String(kind.clone()),
-            );
-        }
         if let Some(id) = &self.credential_proxy_id {
             document.insert("credential_proxy_id".to_owned(), Value::String(id.clone()));
         }
@@ -516,8 +481,6 @@ impl PendingAuthorizationMutation {
             },
         )
         .with_outbound_proxy(proxy)
-        .with_authentication_kind(document.authentication_kind)
-        .with_agent_name(document.agent_name)
         .with_credential_proxy(credential_proxy)
         .with_credential_proxy_id(document.credential_proxy_id)
         .with_outbound_proxy_id(document.outbound_proxy_id))
@@ -527,8 +490,6 @@ impl PendingAuthorizationMutation {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredAuthorizationMutationV1 {
-    agent_name: Option<String>,
-    authentication_kind: Option<String>,
     credential_proxy_id: Option<String>,
     #[serde(default)]
     credential_proxy_url: Option<String>,
@@ -564,8 +525,6 @@ enum StoredAuthorizationOwnerV1 {
 /// 启动 Provider OAuth Authorization Code 流程。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartAuthorization {
-    pub agent_name: Option<String>,
-    pub authentication_kind: Option<String>,
     pub credential_proxy_id: Option<String>,
     pub context: MutationContext,
     pub name: String,
@@ -994,7 +953,6 @@ pub struct ProviderQuotaWindow {
 /// 账号用量统计周期，按周优先、月次之选择；短期限流窗口不参与统计面板。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AccountUsagePeriod {
-    General,
     Weekly,
     Monthly,
     Daily,

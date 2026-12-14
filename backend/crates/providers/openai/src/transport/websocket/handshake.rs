@@ -59,18 +59,7 @@ impl CodexWebSocketConnection {
         websocket_key: &str,
         business_headers: Vec<(String, String)>,
     ) -> Self {
-        Self::at_endpoint(
-            responses_websocket_endpoint(base_url),
-            websocket_key,
-            business_headers,
-        )
-    }
-
-    fn at_endpoint(
-        endpoint: String,
-        websocket_key: &str,
-        business_headers: Vec<(String, String)>,
-    ) -> Self {
+        let endpoint = responses_websocket_endpoint(base_url);
         let mut headers = Vec::new();
         if let Some(host) = websocket_host_header(&endpoint) {
             headers.push(("Host".to_string(), host));
@@ -104,14 +93,8 @@ impl CodexWebSocketConnection {
         request: &CodexResponsesRequest,
     ) -> Result<CodexWebSocketRequest, serde_json::Error> {
         Ok(
-            Self::response_create_opening(
-                base_url,
-                websocket_key,
-                business_headers,
-                request,
-                false,
-            )
-            .with_payload(websocket_response_create_payload_text(request)?),
+            Self::response_create_opening(base_url, websocket_key, business_headers, request)
+                .with_payload(websocket_response_create_payload_text(request)?),
         )
     }
 
@@ -120,20 +103,9 @@ impl CodexWebSocketConnection {
         websocket_key: &str,
         business_headers: Vec<(String, String)>,
         request: &CodexResponsesRequest,
-        siwc: bool,
     ) -> ResponseCreateOpening {
-        let path = if siwc {
-            "/responses"
-        } else {
-            CODEX_RESPONSES_PATH
-        };
-        let connection = Self::at_endpoint(
-            websocket_endpoint(base_url, path),
-            websocket_key,
-            business_headers,
-        );
         ResponseCreateOpening {
-            connection,
+            connection: Self::responses(base_url, websocket_key, business_headers),
             continuation: WebSocketContinuationRequirement::from_request(request),
             codex_search_declared: crate::compat::declares_hosted_search(request.body()),
             generate: request.generate(),
@@ -143,11 +115,7 @@ impl CodexWebSocketConnection {
 
 /// 将 Codex backend base URL 转换为 Responses WebSocket endpoint。
 pub fn responses_websocket_endpoint(base_url: &str) -> String {
-    websocket_endpoint(base_url, CODEX_RESPONSES_PATH)
-}
-
-fn websocket_endpoint(base_url: &str, path: &str) -> String {
-    let endpoint = format!("{}{}", base_url.trim_end_matches('/'), path);
+    let endpoint = format!("{}{}", base_url.trim_end_matches('/'), CODEX_RESPONSES_PATH);
     if let Some(rest) = endpoint.strip_prefix("https://") {
         format!("wss://{rest}")
     } else if let Some(rest) = endpoint.strip_prefix("http://") {

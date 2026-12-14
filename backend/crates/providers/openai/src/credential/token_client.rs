@@ -584,18 +584,6 @@ pub fn openai_token_client(
     Ok(OpenAiTokenClient::new(client, config, profile))
 }
 
-pub(super) fn token_http_client(
-    proxy: Option<&gateway_core::account::OutboundProxy>,
-) -> Result<reqwest::Client, TokenClientBuildError> {
-    ensure_rustls_provider();
-    let builder = gateway_egress::http_client(proxy)
-        .map_err(|_| TokenClientBuildError)?
-        .redirect(Policy::none())
-        .connect_timeout(TOKEN_CONNECT_TIMEOUT)
-        .timeout(TOKEN_REQUEST_TIMEOUT);
-    build_reqwest_native_client_with_custom_ca(builder).map_err(|_| TokenClientBuildError)
-}
-
 #[derive(Deserialize)]
 struct RefreshTokenResponse {
     access_token: Option<String>,

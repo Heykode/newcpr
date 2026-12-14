@@ -1383,15 +1383,17 @@ impl DefaultReloginService {
             .iter()
             .filter(|row| row.upstream_user_id == account.upstream_user_id)
         {
-            let mut route = ReloginImportEgress::default();
-            route.credential_proxy_id = row.credential_proxy_id.clone();
             if row.outbound_proxy.is_some() && row.outbound_proxy_id.is_none() {
                 return Err(AdminError::conflict(
                     "原账号代理没有可继承的绑定，请先统一账号出口",
                 ));
             }
-            route.proxy_id = row.outbound_proxy_id.clone();
-            route.request_proxy_source = Some(row.request_proxy_source);
+            let mut route = ReloginImportEgress {
+                credential_proxy_id: row.credential_proxy_id.clone(),
+                proxy_id: row.outbound_proxy_id.clone(),
+                request_proxy_source: Some(row.request_proxy_source),
+                ..Default::default()
+            };
             if let Some(state) = &state {
                 let id = ProviderAccountId::new(row.id.clone())
                     .map_err(|_| AdminError::invalid("账号标识无效"))?;

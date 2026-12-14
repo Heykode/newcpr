@@ -25,7 +25,6 @@ mod response_meta;
 pub(crate) mod routing_affinity;
 pub(crate) mod session;
 mod session_proxy;
-pub(crate) mod siwc;
 pub mod subscription;
 pub mod tls;
 pub mod usage;

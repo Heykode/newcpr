@@ -138,26 +138,24 @@ function editorHarness(t, overrides = {}, readConfig = async () => ({ accountOve
 }
 
 test('OpenAI transport edits use the original revision and never cross accounts', async (t) => {
-  for (const authenticationKind of ['oauth', 'siwc']) {
-    const { editor, accounts, requests } = editorHarness(t, { authenticationKind, connection: { transport: 'prefer_websocket', credentialRevision: 3 } })
-    const row = accounts.value[0]
-    editor.open(row)
-    assert.equal(editor.selectedTransport.value, 'prefer_websocket')
-    await editor.save()
-    assert.equal('connection' in requests[0], false)
-    editor.open(row)
-    row.connection.credentialRevision = 4
-    editor.selectedTransport.value = 'http'
-    await editor.save()
-    assert.deepEqual(plain(requests[1].connection), { transport: 'http', credentialRevision: 3 })
-    editor.clear()
+  const { editor, accounts, requests } = editorHarness(t, { authenticationKind: 'oauth', connection: { transport: 'prefer_websocket', credentialRevision: 3 } })
+  const row = accounts.value[0]
+  editor.open(row)
+  assert.equal(editor.selectedTransport.value, 'prefer_websocket')
+  await editor.save()
+  assert.equal('connection' in requests[0], false)
+  editor.open(row)
+  row.connection.credentialRevision = 4
+  editor.selectedTransport.value = 'http'
+  await editor.save()
+  assert.deepEqual(plain(requests[1].connection), { transport: 'http', credentialRevision: 3 })
+  editor.clear()
+  assert.equal(editor.selectedTransport.value, '')
+  for (const other of [{ ...row, provider: 'xai' }, { ...row, connection: undefined }]) {
+    editor.open(other)
     assert.equal(editor.selectedTransport.value, '')
-    for (const other of [{ ...row, provider: 'xai' }, { ...row, connection: undefined }]) {
-      editor.open(other)
-      assert.equal(editor.selectedTransport.value, '')
-      await editor.save()
-      assert.equal('connection' in requests.at(-1), false)
-    }
+    await editor.save()
+    assert.equal('connection' in requests.at(-1), false)
   }
 })
 

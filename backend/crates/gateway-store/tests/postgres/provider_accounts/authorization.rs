@@ -339,13 +339,6 @@ async fn google_authorization_cost_and_receipt_commit_together() {
     assert_authorization_cost("google_authorization_cost", prepared).await;
 }
 
-#[tokio::test]
-async fn siwc_authorization_cost_and_receipt_commit_together() {
-    let mut prepared = credential("acct_siwc_receipt", "siwc-subject");
-    prepared.authentication_kind = "siwc".into();
-    assert_authorization_cost("siwc_authorization_cost", prepared).await;
-}
-
 async fn assert_authorization_cost(name: &str, prepared: PreparedCredentialCreate) {
     use gateway_admin::model::{
         account_purchase::AccountPurchaseUpdate, accounts::AccountImportSettings,

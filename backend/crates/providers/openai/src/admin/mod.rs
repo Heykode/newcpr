@@ -290,12 +290,11 @@ impl ProviderAdmin for OpenAiAdminProvider {
         _account_id: &ProviderAccountId,
         authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
-        let siwc = authentication_kind == crate::credential::SIWC;
         let oauth = authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH;
         gateway_admin::model::accounts::ProviderAccountCapabilities {
-            credential_refresh: oauth || siwc,
-            reauthorize: oauth || siwc,
-            credential_export: oauth || siwc,
+            credential_refresh: oauth,
+            reauthorize: oauth,
+            credential_export: oauth,
             model_catalog_download: oauth,
             quota_settings_supported: oauth,
             quota_credits: oauth,
@@ -311,10 +310,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
     }
 
     fn is_direct_account(&self, authentication_kind: &str) -> bool {
-        matches!(
-            authentication_kind,
-            crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH | crate::credential::SIWC
-        )
+        authentication_kind == crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
     }
 
     fn peer_model_eligible(&self, account: &AccountRecord, model: &str) -> Option<bool> {
@@ -879,13 +875,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
             rolling_usage: _,
         } = request;
         let mut account = self.account(&account_id).await?;
-        if account.authentication_kind() == crate::credential::SIWC {
-            return if refresh {
-                Err(provider_admin_error(ProviderAdminErrorKind::Unsupported))
-            } else {
-                Ok(empty_quota())
-            };
-        }
         let snapshot = if refresh {
             let snapshot = Some(
                 self.quota
@@ -929,7 +918,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         let ids = requests
             .iter()
             .zip(&identities)
-            .filter(|(request, _)| request.account.authentication_kind != crate::credential::SIWC)
             .filter_map(|(_, identity)| identity.as_ref().ok().map(|(id, _)| id.clone()))
             .collect::<Vec<_>>();
         let observations = if ids.is_empty() {
@@ -951,9 +939,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .zip(identities)
             .map(|(request, identity)| {
                 let (id, revision) = identity?;
-                if request.account.authentication_kind == crate::credential::SIWC {
-                    return Ok(empty_quota());
-                }
                 let snapshot = {
                     observations
                         .as_ref()
@@ -1125,9 +1110,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         use gateway_admin::model::quality_ops::QualityModelChoice;
 
         let account = self.account(account_id).await?;
-        if account.authentication_kind() == crate::credential::SIWC {
-            return Err(provider_admin_error(ProviderAdminErrorKind::Unsupported));
-        }
         if account.responses_upstream() == gateway_core::account::ResponsesUpstream::Excel {
             return Ok(Vec::new());
         }
@@ -2176,7 +2158,6 @@ fn map_oauth_error(error: CodexOAuthAdminError) -> ProviderAdminError {
     use ProviderAdminErrorKind as Kind;
     let (kind, message) = match &error {
         Error::InvalidInput => (Kind::Invalid, "OpenAI 授权参数不合法，请重新发起授权"),
-        Error::SharingDisabled => (Kind::Invalid, "请在 ChatGPT 授权时允许共享套餐用量"),
         Error::CallbackRejected => (Kind::Invalid, "OpenAI 授权回调校验失败，请重新发起授权"),
         Error::TokenRejected | Error::Exchange(Exchange::Rejected) => {
             (Kind::Invalid, "OpenAI 拒绝了授权码，请重新发起授权")
@@ -2224,7 +2205,6 @@ fn map_oauth_error(error: CodexOAuthAdminError) -> ProviderAdminError {
 const fn oauth_error_code(error: &CodexOAuthAdminError) -> &'static str {
     use crate::credential::token_client::AuthorizationCodeExchangeError as Exchange;
     match error {
-        CodexOAuthAdminError::SharingDisabled => "sharing_disabled",
         CodexOAuthAdminError::InvalidInput => "invalid_input",
         CodexOAuthAdminError::NotFound => "not_found",
         CodexOAuthAdminError::Conflict => "conflict",

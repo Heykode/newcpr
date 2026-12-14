@@ -352,11 +352,18 @@ async fn refresh_route_failure_defers_without_exchange_or_invalidating_credentia
     )
     .await;
     let before = store.account(id).unwrap();
-    let siwc = store.seed_siwc("acct_route_siwc").await;
+    seed_refreshable_account(
+        &store,
+        "acct_route_expired",
+        SystemTime::now() + Duration::from_secs(9000),
+        None,
+    )
+    .await;
+    let expired = store.account("acct_route_expired").unwrap();
     store
         .apply_state_change(AccountStateChange {
-            account_id: siwc.id().clone(),
-            expected_revision: siwc.revision(),
+            account_id: expired.id().clone(),
+            expected_revision: expired.revision(),
             credential_state: CredentialState::Expired,
             observed_at: SystemTime::now(),
             error_reason: Some(AccountErrorReason::AccessTokenExpired),
@@ -364,7 +371,7 @@ async fn refresh_route_failure_defers_without_exchange_or_invalidating_credentia
         })
         .await
         .unwrap();
-    let siwc_before = store.account("acct_route_siwc").unwrap();
+    let expired_before = store.account("acct_route_expired").unwrap();
     store.maintenance_unavailable.store(true, Ordering::SeqCst);
     let refresher = SingleUseRefresher::new();
     let service = refresh_service(
@@ -381,7 +388,7 @@ async fn refresh_route_failure_defers_without_exchange_or_invalidating_credentia
     );
     let after = store.account(id).unwrap();
     assert_eq!(after, before);
-    assert_eq!(store.account("acct_route_siwc").unwrap(), siwc_before);
+    assert_eq!(store.account("acct_route_expired").unwrap(), expired_before);
     assert_eq!(refresher.calls(), 0);
     assert!(service.refresh_due().await.unwrap().is_empty());
 }

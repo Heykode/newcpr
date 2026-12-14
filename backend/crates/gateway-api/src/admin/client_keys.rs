@@ -552,27 +552,10 @@ pub fn decode_client_key_cursor(encoded: &str) -> Result<ClientKeyCursorData, Wi
 
 fn validate_client_key_cursor(cursor: &ClientKeyCursorData) -> Result<(), WireValidationError> {
     validate_required_text(&cursor.id, "cursor")?;
-    let matching = matches!(
-        (cursor.sort.field, &cursor.value),
-        (ClientKeySortField::Name, ClientKeyCursorValue::Name(value)) if !value.trim().is_empty()
-    ) || matches!(
-        (cursor.sort.field, &cursor.value),
-        (
-            ClientKeySortField::Enabled,
-            ClientKeyCursorValue::Enabled(_)
-        ) | (
-            ClientKeySortField::CreatedAt,
-            ClientKeyCursorValue::CreatedAt(_)
-        ) | (
-            ClientKeySortField::LastUsedAt,
-            ClientKeyCursorValue::LastUsedAt(_)
-        )
-    );
-    if matching {
-        Ok(())
-    } else {
-        Err(WireValidationError::new("cursor"))
-    }
+    domain_cursor(cursor.clone())?
+        .value
+        .validate_for(domain_sort(cursor.sort).field)
+        .map_err(|_| WireValidationError::new("cursor"))
 }
 
 const fn domain_sort(sort: ClientKeySort) -> DomainSort {

@@ -420,6 +420,47 @@ pub struct GrokInferenceTransportError {
     sensitive_context_redacted: bool,
 }
 
+pub(super) const EMPTY_UPSTREAM_SIGNALS: &[&str] = &[
+    "empty model output",
+    "no content/tool_calls",
+    "no client-visible content",
+    "empty_upstream",
+    "empty upstream",
+];
+pub(super) const MODEL_CAPACITY_SIGNALS: &[&str] = &[
+    "capacity",
+    "overloaded",
+    "server_busy",
+    "too many concurrent",
+];
+
+impl GrokInferenceTransportError {
+    pub(crate) fn indicates_model_capacity(&self) -> bool {
+        self.has_signal(MODEL_CAPACITY_SIGNALS)
+    }
+
+    pub(crate) fn indicates_empty_upstream(&self) -> bool {
+        self.has_signal(EMPTY_UPSTREAM_SIGNALS)
+    }
+
+    fn has_signal(&self, signals: &[&str]) -> bool {
+        // 注入的 transport 可能只提供上游错误码或结构化消息
+        self.diagnostic()
+            .and_then(ProviderDiagnostic::code)
+            .is_some_and(|code| contains_failure_signal(code, signals))
+            || self.upstream_code().is_some_and(|code| {
+                contains_failure_signal(&code.as_str().to_ascii_lowercase(), signals)
+            })
+            || self.client_visible_upstream_error().is_some_and(|detail| {
+                contains_failure_signal(&detail.message().to_ascii_lowercase(), signals)
+            })
+    }
+}
+
+fn contains_failure_signal(text: &str, signals: &[&str]) -> bool {
+    signals.iter().any(|signal| text.contains(signal))
+}
+
 impl GrokInferenceTransportError {
     #[must_use]
     pub fn with_upstream_failure_fields(

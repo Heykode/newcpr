@@ -105,6 +105,22 @@ async fn import_default_proxy_preserves_explicit_account_exits() {
 }
 
 #[tokio::test]
+async fn direct_import_rejects_unknown_authentication_even_with_oauth_tokens() {
+    let service = CodexCredentialAdminService::new(
+        Arc::new(UnusedRefresher),
+        Arc::new(TestLeaseCoordinator::default()),
+        runtime_policy(),
+    );
+    for field in ["authentication_kind", "authenticationKind"] {
+        let value = serde_json::json!({
+            (field): "unknown",
+            "access_token": "synthetic-access-token",
+        });
+        assert!(service.prepare_import_document(value).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn legacy_siwc_tokens_never_fall_back_to_oauth() {
     let service = CodexCredentialAdminService::new(
         Arc::new(UnusedRefresher),

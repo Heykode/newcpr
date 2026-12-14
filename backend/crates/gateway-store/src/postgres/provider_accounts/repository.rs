@@ -373,33 +373,6 @@ impl PgProviderAccountRepository {
         rows.into_iter().map(account_summary_from_row).collect()
     }
 
-    async fn carry_transport_model_quotas(&self, id: &str, previous: u64, next: u64) {
-        let Some(store) = &self.protection else {
-            return;
-        };
-        let (Ok(account), Ok(from), Ok(to)) = (
-            CoreProviderAccountId::new(id.to_owned()),
-            CoreCredentialRevision::new(previous),
-            CoreCredentialRevision::new(next),
-        ) else {
-            return;
-        };
-        // 事务回滚不能移动 Redis 状态；版本条件使提交后的重试幂等。
-        for _ in 0..2 {
-            if matches!(
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(1),
-                    store.carry_transport_model_quotas(&account, from, to)
-                )
-                .await,
-                Ok(Ok(()))
-            ) {
-                return;
-            }
-        }
-        tracing::warn!("transport model quota handoff failed after account commit");
-    }
-
     pub(super) async fn advance_protection(&self, id: &str, revision: u64) {
         let Some(store) = &self.protection else {
             return;
@@ -1001,21 +974,21 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                 };
                 let owner=state_retention::StateOwnerSnapshot::capture(&mut transaction,id).await?;
                 // 只改 transport；不得用表单里的旧凭据替换刷新后的注册信息。
-                let changed=sqlx::query_as::<_, (i64, bool)>(
+                let changed=sqlx::query_scalar::<_,i64>(
                     "update provider_accounts set provider_credentials_json =
                        case when $3::text='prefer_websocket' then provider_credentials_json - 'transport'
                        else jsonb_set(provider_credentials_json,'{transport}',to_jsonb($3::text)) end,
                      credential_revision=credential_revision+1, turn_state_binding_revision=credential_revision+1,
                      quota_warmup_revision=quota_warmup_revision+1, updated_at=greatest(now(),updated_at)
-                     where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind in ('oauth','siwc')
+                     where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind = 'oauth'
                        and coalesce(provider_credentials_json->>'transport','prefer_websocket') <> $3
-                     returning credential_revision, authentication_kind='siwc'")
+                     returning credential_revision")
                     .bind(id).bind(to_i64(change.credential_revision)?).bind(transport)
                     .fetch_optional(&mut *transaction).await.map_err(|error|postgres_unavailable("set account transport").with_source(error))?;
-                if let Some((next, siwc)) = changed {
+                if let Some(next) = changed {
                     self.retain_turn_state(&mut transaction,owner).await?;
-                    changed_transport=Some((id.clone(),change.credential_revision,to_u64(next)?,siwc));
-                } else if !sqlx::query_scalar::<_,bool>("select exists(select 1 from provider_accounts where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind in ('oauth','siwc') and coalesce(provider_credentials_json->>'transport','prefer_websocket')=$3)")
+                    changed_transport=Some((id.clone(),to_u64(next)?));
+                } else if !sqlx::query_scalar::<_,bool>("select exists(select 1 from provider_accounts where id=$1 and credential_revision=$2 and provider_kind='openai' and authentication_kind = 'oauth' and coalesce(provider_credentials_json->>'transport','prefer_websocket')=$3)")
                     .bind(id).bind(to_i64(change.credential_revision)?).bind(transport)
                     .fetch_one(&mut *transaction).await.map_err(|error|postgres_unavailable("check account transport").with_source(error))? {
                     return Err(StoreError::Conflict {entity:ENTITY,id:id.clone(),kind:ConflictKind::StaleRevision});
@@ -1101,10 +1074,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
         let revision =
             finish_admin_transaction(transaction, result, "provider account admin state change")
                 .await?;
-        if let Some((id, previous, next, siwc)) = changed_transport {
-            if siwc {
-                self.carry_transport_model_quotas(&id, previous, next).await;
-            }
+        if let Some((id, next)) = changed_transport {
             self.advance_protection(&id, next).await;
         }
         Ok(revision)

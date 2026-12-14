@@ -117,10 +117,6 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResponsesEligibility {
     FullInput,
-    CodexOnly,
-    Stateful,
-    StatefulWebSocket,
-    WithoutStorage,
     WebSocket,
 }
 
@@ -448,11 +444,14 @@ impl CodexCredentialSelector {
         let upstream = Self::request_upstream(account, request);
         account.provider() == &self.provider_kind
             && upstream == gateway_core::account::ResponsesUpstream::Codex
-            && (account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
-                || (account.authentication_kind() == super::SIWC
-                    && !request.guardian
-                    && request.eligibility != ResponsesEligibility::CodexOnly))
-            && !request.upstream_model.is_some_and(super::requires_api_key)
+            && !(account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                && request.upstream_model.is_some_and(|model| {
+                    let model = model.rsplit('/').next().unwrap_or(model);
+                    model.eq_ignore_ascii_case("grok")
+                        || model
+                            .get(..5)
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("grok-"))
+                }))
             && (!request.image_request
                 || account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH
                 || !account
@@ -545,7 +544,7 @@ impl CodexCredentialSelector {
             image_borrowing: std::sync::atomic::AtomicBool::new(false),
             upstream_model: request.upstream_model,
             responses_model: false,
-            eligibility: ResponsesEligibility::CodexOnly,
+            eligibility: ResponsesEligibility::FullInput,
             transport_by_revision: Mutex::default(),
             image_request: request.image_request,
             search_request: request.search_request,
@@ -1920,10 +1919,8 @@ impl CodexCredentialSelector {
         diagnostic: bool,
     ) -> Result<bool, CredentialSelectionError> {
         let expires_at = account.access_token_expires_at().filter(|_| {
-            matches!(
-                account.authentication_kind(),
-                CODEX_AUTHENTICATION_KIND_OAUTH | super::SIWC
-            ) && account.has_refresh_token()
+            account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+                && account.has_refresh_token()
         });
         let pending_refresh =
             expires_at.and_then(|_| self.feedback().pending_refresh(account.id(), now));
@@ -2479,7 +2476,6 @@ impl CodexCredentialLease {
             .catalog
             .as_ref()
             .and_then(|catalog| catalog.model(model));
-        // SIWC 的标准模型列表可能只有 ID。主动探测显式请求关闭推理，不能依赖模型默认档
         let Some(entry) = entry.filter(|entry| {
             entry.capabilities().reasoning()
                 != crate::transport::CodexCatalogCapabilityEvidence::Unknown
@@ -2639,8 +2635,6 @@ pub enum CredentialSelectionError {
         "no available WebSocket account; compatible account quota exhausted: {quota_exhausted}"
     )]
     WebSocketUnavailable { quota_exhausted: bool },
-    #[error("Sign in with ChatGPT requires full input history over HTTP.")]
-    FullInputRequired,
     #[error("upstream safety policy temporarily excludes accounts for this session")]
     SessionPolicyRestricted,
     #[error("account quota policy prevents scheduling for this session")]

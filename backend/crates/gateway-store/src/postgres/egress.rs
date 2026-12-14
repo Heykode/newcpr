@@ -136,12 +136,12 @@ async fn load_config_in_transaction(
          where a.provider_kind='openai' and s.id=1
          ), conflicts as (
            select principal from bindings
-           where principal is not null and authentication_kind in ('oauth','siwc')
+           where principal is not null and authentication_kind = 'oauth'
            group by principal having count(distinct address::inet)>1
          )
          select id,address from bindings b
          where mode not in ('fixed_ipv6_reuse','fixed_ipv6_fresh')
-            or authentication_kind not in ('oauth','siwc')
+            or authentication_kind <> 'oauth'
             or not exists(select 1 from conflicts c where c.principal=b.principal)",
     )
     .fetch_all(&mut **transaction)
@@ -309,8 +309,8 @@ pub(crate) async fn ensure_fixed_affinity_in_transaction(
          join provider_egress_fixed_affinity f on f.provider_kind=a.provider_kind
            and f.upstream_user_key=a.upstream_user_id and f.upstream_account_key=a.upstream_account_id
          where a.provider_kind='openai' and a.upstream_user_id=$1
-           and a.authentication_kind in ('oauth','siwc') and a.id<>$2
-           and exists(select 1 from provider_accounts where id=$2 and authentication_kind in ('oauth','siwc'))
+           and a.authentication_kind = 'oauth' and a.id<>$2
+           and exists(select 1 from provider_accounts where id=$2 and authentication_kind = 'oauth')
          limit 2",
     )
     .bind(&user_key)
@@ -404,7 +404,7 @@ pub(super) async fn reconcile_fixed_batch(
           from provider_accounts a
           left join provider_egress_fixed_affinity f on f.provider_kind=a.provider_kind
             and f.upstream_account_key=a.upstream_account_id and f.upstream_user_key=a.upstream_user_id
-          where a.provider_kind='openai' and a.authentication_kind in ('oauth','siwc')
+          where a.provider_kind='openai' and a.authentication_kind = 'oauth'
             and nullif(trim(a.upstream_user_id),'') is not null
           group by a.upstream_user_id
           having bool_and(a.id=any($1::text[])) and count(distinct f.address::inet)>1
@@ -413,7 +413,7 @@ pub(super) async fn reconcile_fixed_batch(
         from targets t join provider_accounts a on a.upstream_user_id=t.upstream_user_id
         where f.provider_kind='openai' and f.upstream_user_key=t.upstream_user_id
           and f.upstream_account_key=a.upstream_account_id and a.id=any($1)
-          and a.provider_kind='openai' and a.authentication_kind in ('oauth','siwc')
+          and a.provider_kind='openai' and a.authentication_kind = 'oauth'
           and f.address<>t.original",
     )
     .bind(selected)

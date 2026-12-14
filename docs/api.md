@@ -263,7 +263,7 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 再映射 `sessionId`、`threadId`，最后应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
 只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
 完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
-`fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。SIWC 仍走独立传输合同。
+`fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。
 Responses 转发当前请求回传的 turn-state；不从历史会话补取，明确换号时清除。
 `x-codex-turn-id` 按普通业务扩展头透传，不再提取为内部轮次字段；正文、`client_metadata` 和 `x-codex-turn-metadata` 的轮次信息继续有效。
 WS 握手的轮次状态与元数据头仅用于首次执行，当前帧的状态优先；帧元数据和原始请求头分别转发。
@@ -419,7 +419,7 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `GET` | `/api/admin/accounts/detail` | `accountId` | 查询账号详情、额度和本地用量 |
 | `GET` | `/api/admin/accounts/export` | `accountIds`、`confirm=export_sensitive_accounts` | 显式导出最多 200 个账号的敏感 Provider 文档 |
 | `POST` | `/api/admin/accounts/import` | `{ provider, data, settings?, outboundProxyId? }` | 导入或按上游身份更新账号，可同时应用调度、分组设置与默认代理 |
-| `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 按账号认证方式刷新凭据（包括 OpenAI SIWC），不刷新额度 |
+| `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 按账号认证方式刷新凭据，不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号仅启用；已启用账号显式清除本地错误/额度/cooldown，不访问上游 |
 | `POST` | `/api/admin/accounts/rotate` | OpenAI rotation 字段 | 手工替换 OpenAI OAuth token |
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
@@ -435,7 +435,7 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `GET` | `/api/admin/accounts/models` | `accountId` | 优先读取 Provider 模型目录缓存，缺失时有限实时拉取；返回 `{ models, observedAt, observedAtDisplay }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
 | `POST` | `/api/admin/accounts/connection-test` | JSON：`accountId`、`modelId`、`interface`、`stream`、`prompt` | 通过 SSE 返回实时连接测试事件，不作为业务 Responses 用量记录 |
-| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, credentialProxyId?, authenticationKind?, agentName? }` | 创建授权流程；仅 OpenAI 新注册 SIWC 需要智能体名称；`accountId` 表示重新授权 |
+| `POST` | `/api/admin/accounts/oauth/start` | `{ provider, name, accountId?, outboundProxyId?, credentialProxyId? }` | 创建授权流程；`accountId` 表示重新授权 |
 | `POST` | `/api/admin/accounts/oauth/complete` | `{ provider, flowId, callbackUrl, settings? }` | 消费 OAuth callback；首次授权可附带账号设置，重新授权保留原设置 |
 
 模型目录查询和刷新响应中的 `observedAt` 表示 Provider 最近一次成功获取目录的时间，
@@ -467,7 +467,7 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 
 账号目录先筛选、排序，再分页。省略排序时按本地创建时间 `addedAt` 降序，时间相同按本地 ID
 降序（新号在前）。`sortBy=planType` 按套餐展示名排序，同名时依次比较创建时间和本地 ID，
-三项均遵循 `sortDirection`。无明确套餐的 SIWC 按徽标 `Agent` 归组，其余没有可用名称的账号
+三项均遵循 `sortDirection`。没有可用名称的账号
 按“未知套餐”归组。`planType` 筛选仍匹配账号保存的原始值；`openai:<原始值>` 匹配同名别名组，
 与 `provider` 取交集，不把额度快照补全值纳入筛选。
 
@@ -735,7 +735,7 @@ RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token �
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
 已有账号保留原有分组、权重与并发设置。重新授权不接受 `settings`，普通 credential refresh/rotation 也保留账号设置。
 
-管理端先配置账号设置，再选择 OAuth、SIWC、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
+管理端先配置账号设置，再选择 OAuth、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
 旧 OAuth 链接失效。文件中显式的出站配置优先于表单代理，未指定时使用表单代理。
 账号列表的每个 item 返回轻量 `groups: [{ id, name, enabled }]`。
 
@@ -892,40 +892,16 @@ OAuth start 使用：
 客户端不得提交 `credentialRevision`、旧 token 身份或其他并发控制字段。complete 请求也不重复提交
 `accountId`，后端通过 `flowId` 中保存的目标绑定完成授权。
 
-### Sign in with ChatGPT
-
-首次注册使用 `provider: "openai"`、`authenticationKind: "siwc"` 和单独的 `agentName`。
-名称不得为空、含控制字符或超过 512 个 UTF-8 字节，不以账号备注代替。回调固定为
-`http://127.0.0.1:1455/auth/callback`，需保留 `code`、`state` 和注册返回的 `client_id`。
-重新授权按已存注册和主体校验，不切换认证方式。未授予 `chatgpt.tokens.use.direct` 时不能入池。
-
-SIWC 默认优先 WebSocket，可在单账号编辑中选择 HTTP/SSE。两种传输都使用固定 Responses 端点，
-强制 `store:false`，保留 `max_output_tokens`，拒绝后台生成、`conversation` 和托管 `prompt`。
-只有原 WebSocket 连接可使用 `previous_response_id`，包括明确因输出上限结束且有响应 ID 的情况；
-HTTP、外部响应 ID 或原连接丢失时需携带完整历史重发。它不使用 Codex Cookie、专用账号头或账号自定义端点，不提供
-Codex 额度、重置卡或个人资料能力。账号用量为创建以来的本地累计值，不作为周额度读数。
-授权创建、文件导入和批量编辑支持 `purchaseCost`。SIWC 的购入成本按 OpenAI 主体关联，
-与同一主体的 OAuth 工作区分账。重导时省略成本会保留已有价格和周期，升级前无法确认归属的消费不补记。
-独立 Compact、Images、Search、Live、Guardian 及透支探测不会租用 SIWC。普通 Chat 仍先转换成
-完整 Responses；保留工具调用和工具输出，清除顶层账号、设备、跟踪和会话标识。
-SIWC 出站移除 `input` 中的所有 `configuration_update`，只看最后一条更新。其 `reasoning.effort`
-有效时写入请求顶层，保留其他推理字段；缺失、为空或类型非法时取消覆盖，恢复顶层基线；
-没有更新时，仅持有原生续接状态且有非空 `previous_response_id` 才继承。非空字符串和无符号整数
-（含 0）保留原类型，观测记录统一用文本。普通 OAuth 不移除更新项。
+### OpenAI OAuth 传输与模型授权
 
 要求上游 WebSocket 的预热、新链和原连接续接不能降级到 HTTP。显式配置
-`connection.transport: "http"` 的 OAuth 和 SIWC 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
+`connection.transport: "http"` 的 OAuth 不能接此类请求。若存在可用的纯 HTTP 账号而缺少
 可用的 WebSocket 账号，返回 `websocket_account_unavailable`，提示可改用 HTTP/SSE；
 已失效或已耗尽的纯 HTTP 账号不能单独触发这一提示。
 
-OpenAI OAuth 和 SIWC 在账号列表、详情及单账号更新中使用 `connection: {transport,credentialRevision}`。
+OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {transport,credentialRevision}`。
 `transport` 只接受 `prefer_websocket` 和 `http`。不修改时省略；更新使用打开表单时的凭据版本，
-版本冲突则整次保存回滚。批量编辑不接受该设置。账号文件的 `connection` 只含传输方式，旧版 SIWC 缺省时优先 WS。
-
-SIWC 遇到 `subscription_sharing_usage_limit_exceeded` 时仅限制该账号的目标模型；其他模型仍按各自资格调度。
-`quota.modelRateLimits[].recoveryProbeRequired` 为真时，`until` 表示计划探测时间，不是解禁时间。
-后台或手动测试同一模型成功后才能清除匹配的限制，不清除独立的整号保护或普通限流。
-仅切换 SIWC 传输偏好不会解除待探测的模型限制。新版本沿用探测时间和退避进度，切换前的探测结果不能解除新版本的限制。
+版本冲突则整次保存回滚。批量编辑不接受该设置。账号文件的 `connection` 只含传输方式。
 
 `access_programs.cyber` 显式选择 `daybreak_blue` 或 `daybreak_red` 时，必须有当前账号及实际目标模型的
 原生目录授权。别名按映射后的模型判断，客户端密钥的分组与模型限制仍然有效。无匹配项时不降为标准档。
@@ -937,8 +913,7 @@ SIWC 遇到 `subscription_sharing_usage_limit_exceeded` 时仅限制该账号的
 - OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，内部统一保存为
   `accessToken`、`refreshToken`、`idToken`，不接受含义模糊的 `token`。
   仅有 refresh token 时先换取 access token。
-- SIWC 使用 `authenticationKind: "siwc"` 和版本 2 的完整凭据。旧式条目显式声明
-  `authentication_kind: "siwc"` 时拒绝导入，不能将其中的令牌按普通 OAuth 处理。
+- 已退役 SIWC。显式声明非 OAuth 认证类型的 OpenAI 导入文件会被拒绝，不会按普通 OAuth 解析。
 - 普通 OAuth 的身份补全复用官方 `token_data.rs::parse_chatgpt_jwt_claims`：优先解析 `idToken`，缺失字段再由
   `accessToken` 补齐；`email` 优先 JWT 顶层值、其次 `https://api.openai.com/profile.email`，用户 ID
   优先 `chatgpt_user_id`、其次 `user_id`。该路径不调用 `whoami`，也不信任导入文档顶层的

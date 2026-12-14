@@ -4030,5 +4030,13 @@
     "file_sha256": "f1152da37acc90c974837aea942a6d520217a9b95a7e9977b59cff0015985fee",
     "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
     "reason": "Confirmed the pending-enrollment persistence test retains the previously reviewed public TOTP test vector byte for byte. Earlier maintenance routing tests shifted its position."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "3fa63bab5a9140281ec7f5024f3a5f26e79c49a6b9f353cc73459394c93d5f8f",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Manually checked the unchanged synthetic loopback URL in the parser rejection test. Only the native plan sort fixture and its expected order changed for SIWC retirement; the parser does not connect to the database."
   }
 ]

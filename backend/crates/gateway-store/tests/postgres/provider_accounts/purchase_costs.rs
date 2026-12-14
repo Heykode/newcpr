@@ -100,7 +100,7 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
             vec![
                 identified("acct_purchase_import_a", "import_user_a", "workspace_a"),
                 identified("acct_purchase_import_b", "import_user_b", "workspace_b"),
-                siwc_account("acct_purchase_siwc", "import_user_a"),
+                identified("acct_purchase_peer", "import_user_a", "workspace_c"),
             ],
         ))
         .await
@@ -121,19 +121,23 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
     )
     .await;
     settings.purchase_cost = None;
-    let siwc = view(&db.pool, "acct_purchase_siwc").await;
-    assert_eq!(siwc.sale_price_cny_per_usd.as_deref(), Some("0.4000000000"));
-    assert_eq!(siwc.profit_cny, None);
-    assert_eq!(siwc.usage_usd, "0", "OAuth usage must not reach SIWC");
+    let peer = view(&db.pool, "acct_purchase_peer").await;
+    assert_eq!(peer.sale_price_cny_per_usd.as_deref(), Some("0.4000000000"));
+    assert_eq!(peer.profit_cny, None);
+    assert_eq!(peer.usage_usd, "0", "usage must not cross workspaces");
     let repeated = repo
         .import_provider_accounts(import(
             settings.clone(),
-            vec![siwc_account("acct_siwc_duplicate", "import_user_a")],
+            vec![identified(
+                "acct_peer_duplicate",
+                "import_user_a",
+                "workspace_c",
+            )],
         ))
         .await
         .unwrap();
-    assert_eq!(repeated.account_ids, ["acct_purchase_siwc"]);
-    assert_eq!(view(&db.pool, "acct_purchase_siwc").await, siwc);
+    assert_eq!(repeated.account_ids, ["acct_purchase_peer"]);
+    assert_eq!(view(&db.pool, "acct_purchase_peer").await, peer);
     repo.import_provider_accounts(import(
         settings.clone(),
         vec![identified(
@@ -199,7 +203,7 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
         view(&db.pool, "acct_purchase_import_a").await.usage_usd,
         "10.0000000000"
     );
-    assert_eq!(view(&db.pool, "acct_purchase_siwc").await, siwc);
+    assert_eq!(view(&db.pool, "acct_purchase_peer").await, peer);
     assert_eq!(
         view(&db.pool, "acct_purchase_import_a")
             .await
@@ -1181,6 +1185,45 @@ async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kin
         .await
         .unwrap();
     assert_eq!(view(&db.pool, "acct_siwc_again").await, after);
+    let group = "grp_00000000000000000000000000000abc";
+    sqlx::query("insert into account_groups (id,name,color,created_at,updated_at) values ($1,'Archived','#112233FF',now(),now())")
+        .bind(group).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into client_api_keys(id,name,key,created_at,updated_at) values ('key_upgrade','Upgrade fixture',$1,now(),now())")
+        .bind(format!("sk_{}", "u".repeat(43))).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into client_api_key_groups(client_api_key_id,account_group_id,created_at) values ('key_upgrade',$1,now())")
+        .bind(group).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into account_group_accounts (account_group_id,provider_account_id,created_at) values ($1,'acct_siwc_again',now())")
+        .bind(group).execute(&db.pool).await.unwrap();
+    sqlx::query("insert into account_schedules (account_id, shifts) values ('acct_siwc_again','[]'), ('acct_oauth_peer','[]')")
+        .execute(&db.pool).await.unwrap();
+    let revision = sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    through(122).run(&db.pool).await.unwrap();
+    through(122).run(&db.pool).await.unwrap();
+    let archived = sqlx::query_scalar::<_,bool>(
+        "select account->>'authentication_kind'='siwc'
+             and memberships->0->>'account_group_id'=$1 and schedule->>'account_id'=account_id
+             and exists (select 1 from account_groups where id=$1)
+             and exists (select 1 from client_api_key_groups where client_api_key_id='key_upgrade' and account_group_id=$1)
+             and not exists (select 1 from account_group_accounts where account_group_id=$1)
+             and not exists (select 1 from provider_accounts where authentication_kind='siwc')
+             and exists (select 1 from account_schedules where account_id='acct_oauth_peer')
+             and exists (select 1 from account_purchase_bindings where provider_account_ref=account_id)
+             and (select config_revision from runtime_settings)=$2
+           from retired_openai_siwc_accounts where account_id='acct_siwc_again'"
+    ).bind(group).bind(revision+1).fetch_one(&db.pool).await.unwrap();
+    assert!(archived);
+    assert_eq!(
+        store.load_account_purchase_costs(&peers).await.unwrap(),
+        original
+    );
+    assert!(
+        repo.insert_provider_account(siwc_account("acct_retired", subject))
+            .await
+            .is_err()
+    );
     db.close().await;
 }
 

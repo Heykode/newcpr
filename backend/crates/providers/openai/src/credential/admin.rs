@@ -127,14 +127,8 @@ struct ParsedCodexImportAccount {
     model_access: Option<gateway_core::account::AccountModelAccess>,
     name: Option<String>,
     email: Option<String>,
-    authentication: ParsedCodexAuthentication,
+    authentication: ParsedOAuthAuthentication,
     outbound_proxy: Option<gateway_core::account::OutboundProxy>,
-}
-
-#[derive(Debug)]
-enum ParsedCodexAuthentication {
-    OAuth(ParsedOAuthAuthentication),
-    Siwc(CodexCprSiwcAuthorization),
 }
 
 struct ParsedOAuthAuthentication {
@@ -225,19 +219,6 @@ impl fmt::Debug for CodexCprExportDocument {
             .field("account_count", &self.accounts.len())
             .field("accounts", &"<redacted>")
             .finish()
-    }
-}
-
-// SIWC 的令牌与签发它的动态注册必须一同迁移，不能按普通 OAuth 令牌重新交换
-struct CodexCprSiwcAuthorization {
-    credentials: super::SiwcCredential,
-    access_token_expires_at: DateTime<Utc>,
-    next_refresh_at: Option<DateTime<Utc>>,
-}
-
-impl fmt::Debug for CodexCprSiwcAuthorization {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("Siwc([REDACTED])")
     }
 }
 
@@ -356,74 +337,6 @@ impl CodexCredentialAdminError {
             | Self::RefreshLeaseUnavailable
             | Self::RefreshUnavailable => None,
         }
-    }
-}
-
-impl super::siwc::Grant {
-    pub(super) fn create(
-        self,
-        name: String,
-    ) -> Result<NewProviderAccount, CodexCredentialAdminError> {
-        let account = ProviderAccount::new(
-            ProviderAccountId::new(format!("acct_{}", uuid::Uuid::now_v7().simple()))
-                .map_err(|_| CodexCredentialAdminError::InvalidInput)?,
-            ProviderKind::new(PROVIDER_NAME)
-                .map_err(|_| CodexCredentialAdminError::InvalidInput)?,
-            name,
-            Some(self.data.subject.clone()),
-            super::SIWC.to_owned(),
-            CredentialRevision::new(1).map_err(|_| CodexCredentialAdminError::InvalidCredential)?,
-            Some(self.expires_at),
-        )
-        .with_profile(self.email, None, None)
-        .with_account_facts(
-            true,
-            CredentialState::Ready,
-            QuotaState::unknown(),
-            None,
-            None,
-        )
-        .with_refresh_schedule(true, self.next_refresh_at);
-        let credential =
-            CodexCredentialCodec::encode_complete(CodexCredentialData::Siwc(self.data))
-                .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
-        Ok(NewProviderAccount {
-            account,
-            credential,
-            model_access: None,
-        })
-    }
-
-    pub(super) fn rotation(
-        self,
-        account: &ProviderAccount,
-    ) -> Result<PreparedCodexCredentialRotation, CodexCredentialAdminError> {
-        if account.authentication_kind() != super::SIWC
-            || account.upstream_user_id() != Some(self.data.subject.as_str())
-        {
-            return Err(CodexCredentialAdminError::InvalidCredential);
-        }
-        let profile = super::repository::unchanged_profile(account);
-        let credential =
-            CodexCredentialCodec::encode_complete(CodexCredentialData::Siwc(self.data))
-                .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
-        let credential = CredentialCasUpdate::new(
-            account.id().clone(),
-            account.revision(),
-            profile.clone(),
-            credential,
-            true,
-            Some(self.expires_at),
-            self.next_refresh_at,
-        )
-        .map_err(|_| CodexCredentialAdminError::InvalidCredential)?
-        .preserving_profile();
-        Ok(PreparedCodexCredentialRotation {
-            profile,
-            credential,
-            replacement_identity: None,
-            refresh_guards: None,
-        })
     }
 }
 
@@ -568,28 +481,6 @@ impl CodexCredentialAdmin {
             let expires = account.access_token_expires_at().map(DateTime::<Utc>::from);
             let next = account.next_refresh_at().map(DateTime::<Utc>::from);
             let (credentials, connection) = match data {
-                CodexCredentialData::Siwc(data)
-                    if account.authentication_kind() == super::SIWC
-                        && account.has_refresh_token()
-                        && account.upstream_user_id() == Some(data.subject.as_str()) =>
-                {
-                    (
-                        json!({
-                            "schemaVersion": data.schema_version,
-                            "installationId": data.installation_id,
-                            "clientId": data.client_id,
-                            "subject": data.subject,
-                            "accessToken": data.access_token,
-                            "refreshToken": data.refresh_token,
-                            "idToken": data.id_token,
-                            "accessTokenExpiresAt": expires.ok_or(CodexCredentialAdminError::InvalidCredential)?,
-                            "earliestRefreshAt": data.earliest_refresh_at,
-                            "nextRefreshAt": next,
-                            "scopes": data.scopes,
-                        }),
-                        Some(json!({"transport": data.transport})),
-                    )
-                }
                 CodexCredentialData::OAuth(data)
                     if account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
                         && account.has_refresh_token() == data.refresh_token.is_some() =>
@@ -957,14 +848,6 @@ impl CodexCredentialAdminService {
         if data.authentication_kind() != current.account.authentication_kind() {
             return Err(CodexCredentialAdminError::InvalidCredential);
         }
-        if let CodexCredentialData::Siwc(data) = data {
-            let grant = super::siwc::refresh(data, proxy)
-                .await
-                .map_err(map_refresh_failure)?;
-            let mut prepared = grant.rotation(&current.account)?;
-            prepared.refresh_guards = Some(guards);
-            return Ok(prepared);
-        }
         let runtime = CodexCredentialCodec::decode(&current.credential)
             .map_err(|_| CodexCredentialAdminError::InvalidCredential)?;
         let oauth = runtime
@@ -1061,27 +944,7 @@ impl CodexCredentialAdminService {
         }
         let mut accounts = Vec::with_capacity(candidates.len());
         for candidate in candidates {
-            let authentication = match candidate.authentication {
-                ParsedCodexAuthentication::Siwc(auth) => {
-                    let grant = super::siwc::Grant {
-                        expires_at: auth.access_token_expires_at.into(),
-                        next_refresh_at: auth
-                            .next_refresh_at
-                            .max(auth.credentials.earliest_refresh_at)
-                            .map(SystemTime::from),
-                        data: auth.credentials,
-                        email: candidate.email,
-                    };
-                    let mut prepared = grant.create(candidate.name.unwrap_or_default())?;
-                    prepared.account = prepared
-                        .account
-                        .with_outbound_proxy(candidate.outbound_proxy);
-                    prepared.model_access = candidate.model_access;
-                    accounts.push(prepared);
-                    continue;
-                }
-                ParsedCodexAuthentication::OAuth(auth) => auth,
-            };
+            let authentication = candidate.authentication;
             let account_id = format!("acct_{}", uuid::Uuid::now_v7().simple());
             let typed_account_id = ProviderAccountId::new(account_id.clone())
                 .map_err(|_| CodexCredentialAdminError::InvalidInput)?;
@@ -1323,10 +1186,13 @@ fn parse_oauth_import_account(
             || credentials.get("schemaVersion").is_some()
         {
             parse_file_authentication(value)?
-        } else if value.get("authentication_kind").and_then(Value::as_str) == Some(super::SIWC) {
+        } else if value
+            .get("authentication_kind")
+            .is_some_and(|kind| kind.as_str() != Some(CODEX_AUTHENTICATION_KIND_OAUTH))
+        {
             return Err(CodexCredentialAdminError::InvalidCredential);
         } else {
-            ParsedCodexAuthentication::OAuth(parse_oauth_import_tokens(value)?)
+            parse_oauth_import_tokens(value)?
         },
         outbound_proxy: None,
     })
@@ -1352,22 +1218,6 @@ struct OAuthFileCredentials {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct SiwcFileCredentials {
-    schema_version: u32,
-    installation_id: String,
-    client_id: String,
-    subject: String,
-    access_token: String,
-    refresh_token: String,
-    id_token: Option<String>,
-    scopes: Vec<String>,
-    access_token_expires_at: DateTime<Utc>,
-    earliest_refresh_at: Option<DateTime<Utc>>,
-    next_refresh_at: Option<DateTime<Utc>>,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OAuthConnection {
     transport: ResponsesTransport,
@@ -1375,39 +1225,9 @@ struct OAuthConnection {
 
 fn parse_file_authentication(
     value: &Value,
-) -> Result<ParsedCodexAuthentication, CodexCredentialAdminError> {
+) -> Result<ParsedOAuthAuthentication, CodexCredentialAdminError> {
     const INVALID: CodexCredentialAdminError = CodexCredentialAdminError::InvalidCredential;
     match value.get("authenticationKind").and_then(Value::as_str) {
-        Some(super::SIWC) => {
-            let entry = FileAccount::<SiwcFileCredentials, OAuthConnection>::deserialize(value)
-                .map_err(|_| INVALID)?;
-            let data = entry.credentials;
-            if entry.user_id.as_deref() != Some(data.subject.as_str()) {
-                return Err(INVALID);
-            }
-            let credentials = super::SiwcCredential {
-                transport: entry
-                    .connection
-                    .map_or_else(ResponsesTransport::oauth_default, |c| c.transport),
-                schema_version: data.schema_version,
-                installation_id: data.installation_id,
-                client_id: data.client_id,
-                subject: data.subject,
-                access_token: data.access_token,
-                refresh_token: data.refresh_token,
-                id_token: data.id_token,
-                scopes: data.scopes,
-                earliest_refresh_at: data.earliest_refresh_at,
-            };
-            // 完整文件先验证所有注册，再开始任何可能轮换令牌的上游请求。
-            CodexCredentialCodec::encode_complete(CodexCredentialData::Siwc(credentials.clone()))
-                .map_err(|_| INVALID)?;
-            Ok(ParsedCodexAuthentication::Siwc(CodexCprSiwcAuthorization {
-                credentials,
-                access_token_expires_at: data.access_token_expires_at,
-                next_refresh_at: data.next_refresh_at,
-            }))
-        }
         Some(CODEX_AUTHENTICATION_KIND_OAUTH) => {
             let entry = FileAccount::<OAuthFileCredentials, OAuthConnection>::deserialize(value)
                 .map_err(|_| INVALID)?;
@@ -1426,21 +1246,19 @@ fn parse_file_authentication(
             {
                 return Err(INVALID);
             }
-            Ok(ParsedCodexAuthentication::OAuth(
-                ParsedOAuthAuthentication {
-                    registration: Some(super::security::OAuthRegistration {
-                        installation_id: data.installation_id,
-                        client_id: data.client_id,
-                        scopes: data.scopes,
-                        transport: connection.transport,
-                    }),
-                    access_token: Some(data.access_token),
-                    refresh_token: data.refresh_token,
-                    id_token: data.id_token,
-                    access_token_expires_at: data.access_token_expires_at,
-                    next_refresh_at: data.next_refresh_at,
-                },
-            ))
+            Ok(ParsedOAuthAuthentication {
+                registration: Some(super::security::OAuthRegistration {
+                    installation_id: data.installation_id,
+                    client_id: data.client_id,
+                    scopes: data.scopes,
+                    transport: connection.transport,
+                }),
+                access_token: Some(data.access_token),
+                refresh_token: data.refresh_token,
+                id_token: data.id_token,
+                access_token_expires_at: data.access_token_expires_at,
+                next_refresh_at: data.next_refresh_at,
+            })
         }
         _ => Err(INVALID),
     }

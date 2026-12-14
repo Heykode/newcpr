@@ -3,7 +3,6 @@ import type { AccountRow } from '../../constants'
 
 import { computed } from 'vue'
 import { useUiClock } from '@/composables/useUiClock'
-import { t } from '@/i18n'
 import { groupedAccountQuotaWindows, visibleSummaryQuotaWindows } from '../../constants'
 import AccountQuotaOverdraftStatus from '../AccountQuotaOverdraft/Status.vue'
 import AccountQuotaCredits from '../AccountQuotaPanel/Credits.vue'
@@ -42,8 +41,6 @@ const tokenDisplay = computed(() => {
 const additionalEntryCount = computed(() => Math.max(summaryEntries.value.length - 1, 0))
 const usdCost = computed(() => props.account.usage.costs.find(cost => cost.currency.toUpperCase() === 'USD'))
 const accountTypeLabel = computed(() => {
-  if (props.account.authenticationKind === 'siwc')
-    return 'SIWC'
   if (props.account.authenticationKind === 'oauth')
     return 'OAuth'
   if (props.account.authenticationKind === 'api_key')
@@ -97,9 +94,9 @@ const accountTypeLabel = computed(() => {
         </span>
       </div>
     </template>
-    <div v-else-if="account.usage.windowKind === 'recent_week' || account.authenticationKind === 'siwc'" class="flex flex-wrap items-baseline justify-between gap-2 text-cp-xs">
-      <span class="text-cp-text-secondary">{{ account.authenticationKind === 'siwc' ? t('accounts.quota.cumulative') : account.usage.windowLabelDisplay }}</span>
-      <span v-if="(account.usage.totalTokens ?? 0) > 0" class="font-mono tabular-nums">{{ account.usage.totalTokensDisplay }} Tokens</span>
+    <div v-else-if="account.usage.windowKind === 'recent_week'" class="flex flex-wrap items-baseline justify-between gap-2 text-cp-xs">
+      <span class="text-cp-text-secondary">{{ account.usage.windowLabelDisplay }}</span>
+      <span class="font-mono tabular-nums">{{ account.usage.totalTokensDisplay }} Tokens</span>
     </div>
     <AccountUsageWindow v-else variant="compact" />
     <div :class="comfortable ? 'flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1' : 'contents'" :data-account-inline-billing="comfortable || undefined">
@@ -111,7 +108,7 @@ const accountTypeLabel = computed(() => {
       />
       <div :class="comfortable ? 'contents' : 'flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1'" class="text-[10px] font-emphasis text-cp-text-tertiary">
         <span
-          v-if="summaryEntries.length > 0 || account.usage.windowKind === 'recent_week' || account.authenticationKind === 'siwc'"
+          v-if="summaryEntries.length > 0 || account.usage.windowKind === 'recent_week'"
           class="min-w-0 break-all text-cp-text-quaternary"
           :title="usdCost ? undefined : '暂无统计数据，不代表账号不可用'"
         >

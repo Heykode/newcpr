@@ -351,36 +351,6 @@ impl CodexCredentialRefreshService {
             }
         };
         let failure = match data {
-            super::CodexCredentialData::Siwc(data) => {
-                match super::siwc::refresh(data, proxy.as_ref()).await {
-                    Ok(grant) => {
-                        let expires_at = grant.expires_at;
-                        let next_refresh_at = grant.next_refresh_at;
-                        let update = grant
-                            .rotation(account)
-                            .map_err(|_| CodexCredentialRefreshError::InvalidRefreshResponse)?
-                            .credential
-                            .with_account_state(
-                                CredentialState::Ready,
-                                SystemTime::now(),
-                                None,
-                                None,
-                            );
-                        let result = super::repository::cas_revision(
-                            self.repository
-                                .store()
-                                .compare_and_swap_credential(update)
-                                .await
-                                .map_err(CredentialRepositoryError::from)?,
-                        );
-                        return self
-                            .rotation_outcome(account, result, Some(expires_at), next_refresh_at)
-                            .await;
-                    }
-                    Err(failure) => failure,
-                }
-            }
-
             super::CodexCredentialData::OAuth(data) => {
                 let secret = CodexOAuthSecret {
                     access_token: SecretString::from(data.access_token),
@@ -537,15 +507,6 @@ impl CodexCredentialRefreshService {
                 continue;
             }
             let account_id = loaded.account.id().to_string();
-            if loaded.account.authentication_kind() == super::SIWC
-                && !loaded.account.needs_authentication_refresh()
-                && loaded
-                    .account
-                    .access_token_expires_at()
-                    .is_some_and(|expiry| !super::siwc::refresh_due(expiry, now))
-            {
-                continue;
-            }
             match self.repository.decode_runtime_credential(&loaded) {
                 Ok(runtime)
                     if runtime

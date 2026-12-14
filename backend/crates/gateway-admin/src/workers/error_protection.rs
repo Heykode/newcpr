@@ -68,22 +68,7 @@ impl DaemonTask for RecoveryWorker {
                     }
                 }
             };
-            let model_lane = async {
-                let mut interval = tokio::time::interval(Duration::from_secs(30));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tokio::select! { biased; ()=cancellation.cancelled()=>break, _=interval.tick()=>{} }
-                    match cancellation
-                        .run_until_cancelled(self.0.recover_model_quotas())
-                        .await
-                    {
-                        None => break,
-                        Some(Err(error)) => tracing::warn!(%error,"读取模型额度探测计划失败"),
-                        Some(Ok(())) => {}
-                    }
-                }
-            };
-            tokio::join!(lane(), model_lane);
+            lane().await;
             Ok(())
         })
     }

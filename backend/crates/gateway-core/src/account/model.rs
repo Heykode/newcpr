@@ -1176,7 +1176,7 @@ impl ProviderAccount {
     #[must_use]
     pub fn needs_authentication_refresh(&self) -> bool {
         self.provider.as_str() == "openai"
-            && matches!(self.authentication_kind.as_str(), "oauth" | "siwc")
+            && (self.authentication_kind.as_str() == "oauth")
             && self.has_refresh_token
             && self.credential_state == CredentialState::Expired
             && self.last_error_reason == Some(AccountErrorReason::AccessTokenExpired)

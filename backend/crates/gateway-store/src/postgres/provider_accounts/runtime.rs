@@ -27,7 +27,7 @@ pub(crate) fn account_directory_projection(
         .flatten()
         .filter(|cooldown| {
             cooldown.credential_revision().get() == account.credential_revision.get()
-                && (cooldown.quota_probe().is_some() || cooldown.until() > now)
+                && cooldown.until() > now
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -133,8 +133,7 @@ pub(crate) async fn load_rate_limited_until(
                 .unwrap_or_default()
                 .iter()
                 .any(|model| {
-                    (model.quota_probe().is_some() || model.until() > now)
-                        && model.credential_revision() == account.revision
+                    model.until() > now && model.credential_revision() == account.revision
                 });
             let until = cooldown.max(protection).filter(|until| *until > now);
             (until.is_some() || model_limited).then(|| {
