@@ -42,6 +42,7 @@ pub const GROK_FREE_ROLLING_WINDOW_SECONDS: u64 = 86_400;
 /// xAI Provider 从动态 billing JSON 解析出的旧账号页安全投影。
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrokBillingPresentation {
+    plan_type: Option<String>,
     used_percent: Option<f64>,
     period_type: Option<String>,
     period_start: Option<String>,
@@ -62,6 +63,11 @@ pub enum GrokQuotaPeriodKind {
 }
 
 impl GrokBillingPresentation {
+    #[must_use]
+    pub fn plan_type(&self) -> Option<&str> {
+        self.plan_type.as_deref()
+    }
+
     fn reset_at(&self) -> Option<DateTime<Utc>> {
         self.period_end()?.parse().ok()
     }
@@ -1449,6 +1455,7 @@ fn billing_presentation(
             _ => None,
         });
     Ok(GrokBillingPresentation {
+        plan_type: dynamic_string(Some(snapshot.document()), "subscriptionTier"),
         used_percent,
         period_type: dynamic_string(current_period, "type"),
         period_start: dynamic_string(current_period, "start")

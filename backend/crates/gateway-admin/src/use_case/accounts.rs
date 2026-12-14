@@ -48,7 +48,7 @@ use crate::{
     },
     ports::{
         provider::ProviderAdminRegistry,
-        store::{AccountRuntimeStore, AccountStore, SettingsStore},
+        store::{AccountListContext, AccountRuntimeStore, AccountStore, SettingsStore},
     },
 };
 
@@ -815,7 +815,13 @@ impl AccountsService for DefaultAccountsService {
             .map_err(|error| map_store_error(error, "account runtime"))?;
         let mut page = self
             .accounts
-            .list_accounts(query, runtime)
+            .list_accounts(
+                query,
+                AccountListContext {
+                    runtime,
+                    plan_sort: Some(&self.providers),
+                },
+            )
             .await
             .map_err(|error| map_store_error(error, "account directory"))?;
         let mut protections = self

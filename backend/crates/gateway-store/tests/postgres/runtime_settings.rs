@@ -214,7 +214,7 @@ async fn request_profiles_upgrade_preserves_rows_and_accepts_compact_byte_limit(
         account::OpaqueProviderData, provider_ports::ProviderUserAgentOverride,
         routing::ProviderKind,
     };
-    let old = settings_migrator_through(117);
+    let old = settings_migrator_through(118);
     let Some(db) = TestDatabase::create_with_migrator("profile_bytes", &old).await else {
         return;
     };
@@ -1892,7 +1892,7 @@ async fn quota_reset_weights_upgrade_and_persist_through_runtime_snapshot() {
     for (field, value) in before.as_object().unwrap() {
         assert_eq!(&after[field], value, "{field}");
     }
-    settings_migrator_through(116)
+    settings_migrator_through(117)
         .run(&database.pool)
         .await
         .unwrap();
@@ -2170,7 +2170,7 @@ async fn openai_request_defaults_migration_preserves_explicit_policies_and_advan
 {
     use gateway_core::account::OpenAiRequestCountry;
     let old = settings_migrator_through(111);
-    // 只检查 0112 的修订号与幂等性；0117 会独立推进修订号。
+    // 只检查 0112 的修订号与幂等性；0118 会独立推进修订号。
     let request_defaults = settings_migrator_through(112);
     for (country, residency, expected_country, expected_residency, changed) in [
         (

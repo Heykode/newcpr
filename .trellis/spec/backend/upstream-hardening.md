@@ -45,7 +45,7 @@ of Smart's three-field `ResetWindowWeights`. The top-level `QuotaResetConfig`
 requires a JSON object with the same three coefficients plus integer `toleranceMinutes` (0..=1440).
 Reject positional arrays, incomplete, null, unknown or invalid values and posted read-only defaults
 with 422, even when another strategy is active. Never validate minutes as a weight.
-Migration 0117 adds zero only where missing, retaining 0093 weights and advancing
+Migration 0118 adds zero only where missing, retaining 0093 weights and advancing
 both revisions. Keep defaults response-only and freeze configuration per plan.
 
 After eligibility, affinity, weight tiers and capacity, zero minutes preserves

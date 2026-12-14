@@ -461,7 +461,7 @@ impl AccountStore for PgAdminAccountStore {
     async fn list_accounts(
         &self,
         query: AdminAccountListQuery,
-        runtime: gateway_admin::model::accounts::AccountRuntimeSnapshot,
+        context: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
         if query.page == 0 {
             return Err(AdminStoreError::new(
@@ -471,7 +471,7 @@ impl AccountStore for PgAdminAccountStore {
             ));
         }
         let now = Utc::now();
-        let protections = &runtime.error_protections;
+        let runtime = &context.runtime;
         let rate_limited_until: BTreeMap<String, std::time::SystemTime> = runtime
             .rate_limited_until
             .iter()
@@ -509,7 +509,7 @@ impl AccountStore for PgAdminAccountStore {
             now,
             active_rate_limited_ids,
             active_model_revisions,
-            protections,
+            &context,
         )
         .await?;
         let item_ids = page
@@ -528,7 +528,7 @@ impl AccountStore for PgAdminAccountStore {
             .map(|(summary, platform_icon, transport)| {
                 let account_id = summary.id.clone();
                 let (projection, model_cooldowns) =
-                    super::runtime::account_directory_projection(&summary, now.into(), &runtime);
+                    super::runtime::account_directory_projection(&summary, now.into(), runtime);
                 let mut account = admin_account_record(summary)?;
                 account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
                 account.quality_monitoring = monitoring.remove(&account_id);

@@ -27,6 +27,8 @@ const emit = defineEmits<{
 const open = defineModel<boolean>({ required: true })
 const customName = defineModel<string>('customName', { required: true })
 const purchaseAmount = defineModel<string>('purchaseAmount', { default: '' })
+const salePrice = defineModel<string>('salePrice', { default: '' })
+const updateSalePrice = defineModel<boolean>('updateSalePrice', { default: false })
 const purchaseCycleStart = defineModel<string>('purchaseCycleStart', { default: '' })
 const updatePurchaseCost = defineModel<boolean>('updatePurchaseCost', { default: false })
 const updateCustomName = defineModel<boolean>('updateCustomName', { required: true })
@@ -85,7 +87,16 @@ const egressMode = defineModel<string>('egressMode', { required: true })
       @catalog-refreshed="emit('catalogRefreshed')"
     />
 
-    <AccountPurchaseFields v-model:amount="purchaseAmount" v-model:cycle-start="purchaseCycleStart" v-model:apply="updatePurchaseCost" class="mt-5" batch :disabled="saving" />
+    <AccountPurchaseFields
+      v-model:amount="purchaseAmount"
+      v-model:sale-price="salePrice"
+      v-model:cycle-start="purchaseCycleStart"
+      v-model:apply="updatePurchaseCost"
+      v-model:apply-sale-price="updateSalePrice"
+      class="mt-5"
+      batch
+      :disabled="saving"
+    />
 
     <template #footer>
       <BaseButton variant="secondary" :disabled="saving" @click="open = false">

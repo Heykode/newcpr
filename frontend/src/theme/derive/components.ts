@@ -305,7 +305,7 @@ function deriveSoftSurfaceMap(
     // 暗色通过大范围低对比的明暗过渡表现体积，避免亮边形成金属倒角
     cardShadow: scaleShadowAlpha(dark
       ? `inset 0 3px 10px ${withAlpha(WHITE, 0.035)}, inset 0 -2px 8px ${withAlpha(ink, 0.14)}, 0 -3px 12px -4px ${withAlpha(WHITE, 0.018)}, 0 8px 18px -12px ${withAlpha(ink, 0.42)}`
-      : `inset 0 2px 1px ${withAlpha(highlight, 0.92)}, inset 0 -2px 3px ${withAlpha(ink, 0.055)}, 0 3px 5px -3px ${withAlpha(ink, 0.16)}, 0 16px 28px -20px ${withAlpha(ink, 0.28)}`, shadowStrength),
+      : `inset 0 2px 1px ${withAlpha(highlight, 0.92)}, inset 0 -2px 3px ${withAlpha(ink, 0.055)}, 0 3px 5px -3px ${withAlpha(ink, 0.16)}, 0 10px 20px -14px ${withAlpha(ink, 0.28)}`, shadowStrength),
     // 侧栏沿用容器底色，宽投影过渡到页面，避免贴边的深色竖线。
     layoutSiderShadow: scaleShadowAlpha(`0 4px 20px -8px ${withAlpha(ink, dark ? 0.42 : 0.135)}`, shadowStrength),
     layoutSiderMaskBg: surfaces.colorBgMask,

@@ -132,6 +132,22 @@ pub trait ProviderEgressStore: Send + Sync {
     ) -> AdminStoreResult<ProviderEgressMutation>;
 }
 
+/// 目录查询的运行时快照及可选的套餐排序能力。
+#[derive(Default)]
+pub struct AccountListContext<'a> {
+    pub runtime: AccountRuntimeSnapshot,
+    pub plan_sort: Option<&'a dyn super::provider::AccountPlanSort>,
+}
+
+impl From<AccountRuntimeSnapshot> for AccountListContext<'_> {
+    fn from(runtime: AccountRuntimeSnapshot) -> Self {
+        Self {
+            runtime,
+            plan_sort: None,
+        }
+    }
+}
+
 /// 账号目录与公共账号写操作。
 #[async_trait]
 pub trait AccountStore: Send + Sync {
@@ -145,7 +161,7 @@ pub trait AccountStore: Send + Sync {
     async fn list_accounts(
         &self,
         query: AccountListQuery,
-        runtime: AccountRuntimeSnapshot,
+        context: AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage>;
 
     async fn load_account(

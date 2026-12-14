@@ -14,8 +14,13 @@ mod purchase_costs {
         let batch: BatchUpdateAccountsRequest =
             serde_json::from_value(json!({"accountIds":["acct_test"]})).unwrap();
         assert!(batch.purchase_cost.is_none());
-        for amount in [json!("50.0000000001"), json!(null)] {
-            let purchase = json!({"amountCny":amount,"cycleStart":"2026-01-31"});
+        for purchase in [
+            json!({"amountCny":"50.0000000001","cycleStart":"2026-01-31"}),
+            json!({"amountCny":null,"cycleStart":"2026-01-31"}),
+            json!({"salePriceCnyPerUsd":"0","cycleStart":null}),
+            json!({"salePriceCnyPerUsd":null,"cycleStart":null}),
+            json!({"amountCny":"50","salePriceCnyPerUsd":"0.40","cycleStart":"2026-01-31"}),
+        ] {
             let batch: BatchUpdateAccountsRequest =
                 serde_json::from_value(json!({"accountIds":["acct_test"],"purchaseCost":purchase}))
                     .unwrap();
@@ -37,6 +42,8 @@ mod purchase_costs {
             json!({"amountCny":3}),
             json!({"amountCny":"-1"}),
             json!({"amountCny":"1e3"}),
+            json!({"salePriceCnyPerUsd":"-1"}),
+            json!({"amountCny":"1","salePriceCnyPerUsd":"1e3"}),
             json!({"amountCny":"1","cycleStart":"2100-01-01"}),
         ] {
             let request = serde_json::from_value::<BatchUpdateAccountsRequest>(
@@ -186,10 +193,11 @@ mod query {
     }
 
     #[test]
-    fn account_query_should_parse_creation_and_relogin_sort_fields_from_url() {
+    fn account_query_should_parse_creation_plan_and_relogin_sort_fields_from_url() {
         for (field, expected_field) in [
             ("createdAt", AccountSortField::CreatedAt),
             ("addedAt", AccountSortField::CreatedAt),
+            ("planType", AccountSortField::PlanType),
             ("reloginCount", AccountSortField::ReloginCount),
         ] {
             for (direction, expected) in
@@ -1110,6 +1118,36 @@ mod response {
                 assert_eq!(stored.responses_upstream, upstream);
                 assert_eq!(stored.excel_403_warning_at, Some(warning_at));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_sorted_list_surfaces_store_failures_and_projects_the_observed_plan() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let path = "/api/admin/accounts?sortBy=planType&sortDirection=asc";
+        let response = request_account(&fixture, Method::GET, path).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        for (stored, observed, display, expected, label) in [
+            (Some("unknown"), Some("free"), None, Some("free"), "Free"),
+            (
+                Some("plus"),
+                Some("free"),
+                Some("Other"),
+                Some("plus"),
+                "Plus",
+            ),
+            (None, Some("pro"), Some("Pro Tier"), Some("pro"), "Pro Tier"),
+            (None, None, None, None, "未知套餐"),
+        ] {
+            let mut item = account_fixture();
+            item.account.plan_type = stored.map(str::to_owned);
+            item.quota.plan_type = observed.map(str::to_owned);
+            item.quota.plan_type_display = display.map(str::to_owned);
+            *fixture.account.lock().unwrap() = Some(item);
+            let value = account_response(&fixture, Method::GET, path, true).await;
+            assert_eq!(value["planType"], json!(expected));
+            assert_eq!(value["planTypeDisplay"], label);
         }
     }
 

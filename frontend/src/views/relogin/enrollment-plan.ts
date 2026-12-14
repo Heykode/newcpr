@@ -20,6 +20,7 @@ const settingKeys = [
   'weight',
   'concurrencyLimit',
   'purchaseAmount',
+  'salePrice',
   'purchaseCycleStart',
 ] as const
 

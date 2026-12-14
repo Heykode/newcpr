@@ -12,7 +12,7 @@ async function main() {
   const port = process.env.QA_PORT || '5192'
   const base = `http://127.0.0.1:${port}`
   const server = spawn(process.execPath, ['tests/relogin-count-preview.mjs'], {
-    env: { ...process.env, QA_PORT: port },
+    env: { ...process.env, QA_PORT: port, QA_DISABLE_HMR: '1' },
     stdio: 'ignore',
   })
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-2fa-ui'
@@ -82,6 +82,7 @@ async function main() {
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
     assert.equal(await dialog.getByRole('switch', { name: '切换 Excel 入口', exact: true }).count(), 0)
+    await dialog.getByRole('textbox', { name: '每账号售价', exact: true }).fill('0.45')
     await dialog.getByRole('button', { name: '继续导入', exact: true }).click()
     await dialog.getByRole('radio', { name: '2FA', exact: true }).click()
     const material = [
@@ -114,6 +115,7 @@ async function main() {
     await dialog.waitFor({ state: 'hidden' })
     assert.equal(submissions.length, 1)
     assert.equal(submissions[0].text, material)
+    assert.deepEqual(submissions[0].settings.purchaseCost, { salePriceCnyPerUsd: '0.45' })
     assert.equal('excel403Action' in submissions[0].settings, false)
     assert.equal('excelCacheCreationAsInput' in submissions[0].settings, false)
     const progress = page.getByRole('region', { name: '2FA导入进度' })

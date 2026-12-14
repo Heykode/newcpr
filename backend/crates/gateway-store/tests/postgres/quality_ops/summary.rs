@@ -2,7 +2,7 @@ use super::*;
 use gateway_admin::{
     model::{
         PageSize,
-        accounts::{AccountListQuery, AccountPage, AccountRuntimeSnapshot},
+        accounts::{AccountListQuery, AccountPage},
     },
     ports::store::AccountStore,
 };
@@ -20,7 +20,7 @@ async fn page(db: &TestDatabase, search: Option<&str>, number: u32) -> AccountPa
                 plan_type: None,
                 sort: None,
             },
-            AccountRuntimeSnapshot::default(),
+            Default::default(),
         )
         .await
         .unwrap()

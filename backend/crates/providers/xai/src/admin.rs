@@ -347,6 +347,14 @@ impl ProviderAdmin for XaiAdminProvider {
         Some(self.is_direct_account(&account.authentication_kind))
     }
 
+    fn quota_plan_fields(&self) -> Option<gateway_admin::ports::provider::QuotaPlanFields> {
+        Some(gateway_admin::ports::provider::QuotaPlanFields {
+            authentication: crate::credential::XAI_AUTHENTICATION_KIND_OAUTH,
+            plan: &["subscriptionTier"],
+            display: None,
+        })
+    }
+
     fn provider_kind(&self) -> &ProviderKind {
         &self.provider_kind
     }
@@ -1267,7 +1275,9 @@ fn project_quota(
         paused_windows: Vec::new(),
         credits: None,
         plan_type_display: None,
-        plan_type: None,
+        plan_type: billing
+            .and_then(|value| value.plan_type())
+            .map(str::to_owned),
         observed_at: snapshot.as_ref().map(GrokQuotaSnapshot::observed_at),
         refresh_token_expires_at,
         windows: vec![window],

@@ -384,7 +384,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
                 plan_type: None,
                 sort: None,
             },
-            AccountRuntimeSnapshot::default(),
+            Default::default(),
         )
         .await
         .unwrap();
@@ -1579,7 +1579,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                     status: Some(status),
                     ..query.clone()
                 },
-                runtime.clone(),
+                runtime.clone().into(),
             )
             .await
             .unwrap();
@@ -1608,7 +1608,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                     status: Some(AccountStatus::Disabled),
                     ..query.clone()
                 },
-                runtime.clone(),
+                runtime.clone().into(),
             )
             .await
             .unwrap();
@@ -1646,7 +1646,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                         }),
                         ..query.clone()
                     },
-                    runtime.clone(),
+                    runtime.clone().into(),
                 )
                 .await
                 .unwrap();
@@ -1734,7 +1734,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                         status: Some(status),
                         ..query.clone()
                     },
-                    runtime.clone(),
+                    runtime.clone().into(),
                 )
                 .await
                 .unwrap();
@@ -2100,7 +2100,8 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                     now + TimeDelta::minutes(5),
                 )]),
                 in_flight: None,
-            },
+            }
+            .into(),
         )
         .await
         .expect("filter active runtime status in PostgreSQL page query");

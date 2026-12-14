@@ -417,7 +417,7 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
             json!({"enabled":true,"offShiftSession":"keep","earlyFinish":false,"limitPercent":80})
         )
     );
-    // 0117 补齐容差并推进设置修订号；第二次运行不能再改变这一行。
+    // 0118 补齐容差并推进设置修订号；第二次运行不能再改变这一行。
     let mut expected_settings = settings_before;
     let windows = &mut expected_settings["quota_reset_window_weights_json"];
     assert_eq!(*windows, json!({"fiveHour":0,"weekly":0,"monthly":0}));
@@ -450,7 +450,7 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
                 .insert("quality_quota_recovered_at".into(), Value::Null)
                 .is_none()
         );
-        // 0119 versions both empty credential documents without changing their owners.
+        // 0120 versions both empty credential documents without changing their owners.
         assert_eq!(account["provider_credentials_json"], json!({}));
         account["provider_credentials_json"] = json!({"schema_version": 2});
     }

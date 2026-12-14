@@ -108,6 +108,18 @@ test('upstream material and complete profiles keep explicit customization last',
   }
 })
 
+test('only light soft cards use the shorter outer shadow and respect shadow strength', () => {
+  const { createTheme } = load(resolve(root, 'core/resolve.ts'))
+  const shadow = (name, preset, shadowStrength, colorId = 'relay-blue') =>
+    createTheme({ name, colorId, preset, customization: { seed: { shadowStrength } } }).tokens['--cp-card-shadow']
+  assert.match(shadow('light', 'soft', 100), /0 10px 20px -14px #[\dA-F]{8}$/u)
+  assert.match(shadow('dark', 'soft', 100), /0 8px 18px -12px #[\dA-F]{8}$/u)
+  assert.match(shadow('light', 'default', 100), /0 10px 22px -18px/u)
+  assert.notEqual(shadow('light', 'soft', 60), shadow('light', 'soft', 100))
+  assert.equal(shadow('light', 'soft', 0), 'none')
+  assert.equal(shadow('light', 'soft', 100, 'qianxing'), 'none')
+})
+
 test('soft material changes only the default sidebar radius and keeps explicit component dimensions', () => {
   const { createTheme } = load(resolve(root, 'core/resolve.ts'))
   for (const name of ['light', 'dark']) {

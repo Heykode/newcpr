@@ -51,6 +51,7 @@ if (plan) {
     restored.importTemplate = null
   restored.customName = plan.customName ?? ''
   restored.purchaseAmount = plan.purchaseCost?.amountCny ?? ''
+  restored.salePrice = plan.purchaseCost?.salePriceCnyPerUsd ?? ''
   restored.purchaseCycleStart = plan.purchaseCost?.cycleStart ?? ''
   restored.qualityTemplate = plan.qualityTemplate ? { ...plan.qualityTemplate, name: '已保存的监测模板' } : null
 }

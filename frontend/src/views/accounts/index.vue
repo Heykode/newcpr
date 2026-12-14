@@ -303,6 +303,8 @@ const {
   showBatchEditModal,
   customName: batchCustomName,
   purchaseAmount: batchPurchaseAmount,
+  salePrice: batchSalePrice,
+  updateSalePrice: batchUpdateSalePrice,
   purchaseCycleStart: batchPurchaseCycleStart,
   updatePurchaseCost: batchUpdatePurchaseCost,
   updateCustomName: batchUpdateCustomName,
@@ -342,6 +344,7 @@ const {
   platformIcon: editingPlatformIcon,
   customName: editingCustomName,
   purchaseAmount: editingPurchaseAmount,
+  salePrice: editingSalePrice,
   purchaseCycleStart: editingPurchaseCycleStart,
   editingAccount,
   schedulingEnabled,
@@ -799,6 +802,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
 
     <AccountEditModal
       v-model:purchase-amount="editingPurchaseAmount"
+      v-model:sale-price="editingSalePrice"
       v-model:purchase-cycle-start="editingPurchaseCycleStart"
       v-model:platform-icon="editingPlatformIcon"
       v-model:custom-name="editingCustomName"
@@ -840,6 +844,8 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
     />
     <AccountBatchEditModal
       v-model:purchase-amount="batchPurchaseAmount"
+      v-model:sale-price="batchSalePrice"
+      v-model:update-sale-price="batchUpdateSalePrice"
       v-model:purchase-cycle-start="batchPurchaseCycleStart"
       v-model:update-purchase-cost="batchUpdatePurchaseCost"
       v-model:custom-name="batchCustomName"

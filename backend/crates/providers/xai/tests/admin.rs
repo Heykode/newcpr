@@ -291,6 +291,56 @@ async fn xai_admin_provider_restores_full_pending_envelope_and_binds_owner() {
 }
 
 #[tokio::test]
+async fn cached_subscription_tier_is_visible_without_changing_quota_or_account_plan() {
+    use gateway_core::account::{QuotaObservation, QuotaState};
+    let store = Arc::new(MemoryProviderAccountStore::default());
+    let input = create_input("plan_cache", "subject-plan-cache");
+    seed_input(&store, &input).await.unwrap();
+    let account = store.account(&input.account_id).unwrap();
+    let bundle = provider_xai::initialize(
+        xai_config(),
+        provider_ports_with_catalog(
+            Arc::clone(&store),
+            Arc::new(TestOAuthPending::default()),
+            Arc::new(TestCatalogCache::default()),
+        ),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let admin = bundle.admin_provider();
+    let request = || ProviderQuotaRequest {
+        account_id: account.id().clone(),
+        refresh: false,
+        rolling_usage: None,
+    };
+    assert!(admin.quota(request()).await.unwrap().plan_type.is_none());
+    store
+        .compare_and_swap_quota(QuotaObservation {
+            merge_base: None,
+            quota_pause: None,
+            plan_type: None,
+            account_id: account.id().clone(),
+            expected_revision: account.revision(),
+            quota: OpaqueProviderData::new(Map::from_iter([(
+                "subscriptionTier".into(),
+                json!("SuperGrokPro"),
+            )])),
+            observed_at: SystemTime::now(),
+            state: QuotaState::unknown(),
+        })
+        .await
+        .unwrap();
+    let quota = admin.quota(request()).await.unwrap();
+    assert_eq!(quota.plan_type.as_deref(), Some("SuperGrokPro"));
+    assert_eq!(quota.windows[0].key, "free-rolling-24h");
+    assert_eq!(
+        store.account(account.id()).unwrap().plan_type(),
+        account.plan_type()
+    );
+}
+
+#[tokio::test]
 async fn xai_admin_provider_projects_cached_quota_models_and_canonical_export() {
     let store = Arc::new(MemoryProviderAccountStore::default());
     let input = create_input("admin_projection", "subject-admin-projection");

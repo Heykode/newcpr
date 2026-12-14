@@ -96,7 +96,8 @@ async fn import_templates_freeze_the_complete_config_without_mutating_accounts()
     let mut settings = template_config().settings().unwrap();
     settings.custom_name = Some("Imported batch".into());
     let purchase = gateway_admin::model::account_purchase::AccountPurchaseUpdate {
-        amount_cny: Some("50.125".into()),
+        amount_cny: Some(Some("50.125".into())),
+        sale_price_cny_per_usd: Some(Some("0.40".into())),
         cycle_start: Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()),
     };
     settings.purchase_cost = Some(purchase.clone());

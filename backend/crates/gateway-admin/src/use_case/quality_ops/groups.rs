@@ -169,7 +169,7 @@ impl QualityOpsService {
                                 plan_type: None,
                                 sort: None,
                             },
-                            runtime.clone(),
+                            runtime.clone().into(),
                         )
                         .await
                         .map_err(|e| map_store_error(e, "quality matching accounts"))?;

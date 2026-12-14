@@ -63,7 +63,7 @@ regressions whenever extending the migration chain, even for nullable metadata c
 
 ### Global request profiles
 
-Both global write paths enforce 64 KiB per compact JSON object. Migration `0118`
+Both global write paths enforce 64 KiB per compact JSON object. Migration `0119`
 retains the UA mode checks and excludes only structural formatting spaces added
 by `jsonb::text`. Test upgrades with saved rows, nested JSON at the limit, and
 one byte over. A reset restores the default without erasing `legacy_selection`.

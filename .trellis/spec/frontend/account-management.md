@@ -214,15 +214,18 @@ Correct: forward options through every layer and prove the actual click avoids a
 
 The `purchaseCost` column follows priority; column preferences migrate from v3 to v4
 once and respect later hiding. Shared fields serve import, single and opt-in batch
-edits. Blank import cost preserves existing metadata; explicit edit clearing sends
-`amountCny: null`. Reopening batch edit resets the opt-in and drafts. Single editing
-compares against the opened snapshot and omits unchanged cost settings.
+edits. Monthly cost and sale price are independent: blank imports omit the field;
+explicit edit clearing sends `amountCny: null` or `salePriceCnyPerUsd: null`.
+Reopening batch edit resets both opt-ins and drafts. Single editing compares against
+the opened snapshot and a sale-only edit must not resubmit the cost or cycle anchor.
+Keep the sale price in enrollment plans and OAuth snapshots, outside reusable templates.
 
 Use server decimal strings for calculation results. The unit is CNY per USD usage,
-not a dimensionless markup. Unknown cost or no usage displays a dash; known zero
-cost with usage displays zero. Keep the cell numeric-only (or a dash); put cost,
-usage, units, the Shanghai anniversary period and incomplete-history warnings in
-the tooltip. Reuse normal account-list refreshes.
+not a dimensionless markup. Render two lines in the same cell: 成本 (breakeven)
+and 利润 (`profitCny`, green with its sign), both with two decimals. Show a dash
+for missing values, including profit without a price or usage; known zero is 0.00.
+Keep precise values, units, the Shanghai anniversary period and incomplete-history
+warnings in the tooltip. Reuse normal account-list refreshes.
 Never infer principal identity from email or erase usage while editing a price.
 
 ## Unified Account Egress
@@ -416,7 +419,8 @@ pagination.
 - Local keys: `cpr.accounts.connection-test-settings` and
   `cpr.accounts.visible-columns`.
 - `readAccountColumnKeys(raw)` migrates `addedAtDisplay` to `addedAt`.
-- `GET /api/admin/accounts` sorts by `addedAt` / `createdAt` and `asc` / `desc`.
+- `GET /api/admin/accounts` accepts `addedAt` / `createdAt` and `asc` / `desc`.
+  An absent, cleared or invalid sort preference falls back to `addedAt desc`.
 - IPv6 updates submit `revision`, `defaultMode`, and the complete `addresses`.
 - Account responses include `effectiveConcurrencyLimit: number`; the existing
   `concurrencyLimit: number | null` remains the editable override.
@@ -1202,6 +1206,12 @@ Free includes `free/free_workspace/guest`; Business includes
 SQL matches the stored account plan, trims grouped values, and applies the alias
 set and provider intersection before counting/paging. This change does not add
 quota-snapshot fallback to filtering. Raw queries retain single-value matching.
+
+`sortBy=planType` is independent of the filter. The server orders all matching
+rows by displayed plan, creation time and ID in the requested direction before
+paging. SIWC without a plan uses the `Agent` badge. Do not re-sort a page locally.
+Persist the choice on desktop and mobile. A changed plan or display name on
+quota refresh requires reloading the current page, even if the ID is unchanged.
 
 #### Validation and errors
 

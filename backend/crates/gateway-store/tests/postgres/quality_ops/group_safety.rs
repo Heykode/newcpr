@@ -2,7 +2,7 @@ use super::*;
 use gateway_admin::{
     model::{
         PageSize,
-        accounts::{AccountGroupFilter, AccountListQuery, AccountRuntimeSnapshot, AccountStatus},
+        accounts::{AccountGroupFilter, AccountListQuery, AccountStatus},
     },
     ports::store::AccountStore,
 };
@@ -300,7 +300,7 @@ async fn quality_group_candidates_follow_real_account_group_and_status_transitio
     };
     assert!(
         accounts
-            .list_accounts(query.clone(), AccountRuntimeSnapshot::default())
+            .list_accounts(query.clone(), Default::default())
             .await
             .unwrap()
             .items
@@ -321,7 +321,7 @@ async fn quality_group_candidates_follow_real_account_group_and_status_transitio
         .unwrap();
     for expected in [vec!["acct_quality_a"], vec!["acct_quality_b"]] {
         let page = accounts
-            .list_accounts(query.clone(), AccountRuntimeSnapshot::default())
+            .list_accounts(query.clone(), Default::default())
             .await
             .unwrap();
         let new: Vec<_> = page

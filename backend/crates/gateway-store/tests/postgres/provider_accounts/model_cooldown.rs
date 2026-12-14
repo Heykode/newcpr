@@ -200,7 +200,7 @@ async fn overdraft_model_cooldown_keeps_status_filter_summary_and_detail_consist
                             plan_type: None,
                             sort: None,
                         },
-                        runtime.clone(),
+                        runtime.clone().into(),
                     )
                     .await
                     .unwrap();
@@ -288,7 +288,7 @@ async fn model_cooldown_status_filter_and_details_share_revision_and_expiry_rule
                 plan_type: None,
                 sort: None,
             },
-            runtime.clone(),
+            runtime.clone().into(),
         )
         .await
         .unwrap();

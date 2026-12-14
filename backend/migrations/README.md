@@ -117,8 +117,20 @@ unset CPR_DATABASE_URL CPR_REDIS_URL CPR_DATABASE_PASSWORD CPR_REDIS_PASSWORD
 最近完成探测的开始时间。仅为即时复测去重使用；不改写已有账号状态、额度、规则配置或历史。
 升级后新二进制依赖这两个可空列，部署需按迁移流程处理；不得绕过镜像和 schema 校验。
 
-`0117_quota_reset_tolerance.sql` 扩展 `0093` 建立的 `quota_reset_window_weights_json`。
+`0117_account_sale_price.sql` 为已有成本身份增加可空的 `sale_price_cny_per_usd`。
+不回填售价或利润，不修改月成本、周期、消费记录或用户计费。列表和编辑依赖新列，
+升级按迁移流程处理，不能直接回退到缺少该迁移的旧镜像。
+
+`0118_quota_reset_tolerance.sql` 扩展 `0093` 建立的 `quota_reset_window_weights_json`。
 列默认值增加 `toleranceMinutes: 0`；仅给缺少该键的行补零，保留原权重，将
 `settings_revision` 和 `config_revision` 置为原配置修订号加一，并刷新 `updated_at`。
 Smart/Sticky 内嵌权重不变。旧程序严格拒绝未知键，调回零不等于回滚 schema。
 升级须协调服务端、管理端和外部设置写入方，先备份、核实恢复方案并走迁移感知流程。
+
+`0119_request_profile_size.sql` 调整全局请求画像的大小校验；`0120_credential_schema.sql`
+为已知旧版凭据文档标记结构版本。`0121_siwc_purchase_identity.sql` 仅在成本账本内为
+SIWC 主体绑定空工作区，保留已有 OAuth 与 Google 身份的成本、售价和历史消费。
+
+升级前核对 `_sqlx_migrations`：已有 `0117` 时必须是主线的 `account sale price`。
+运行过旧分支 `0117_quota_reset_tolerance.sql` 的数据库不能直接升级。隔离测试库应重建，
+持久库应先停下并另行评估备份恢复及数据迁移，不得手改迁移记录或校验和。

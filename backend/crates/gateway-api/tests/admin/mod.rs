@@ -1165,9 +1165,14 @@ struct UnusedStore {
 impl AccountStore for UnusedStore {
     async fn list_accounts(
         &self,
-        _: AccountListQuery,
-        _: AccountRuntimeSnapshot,
+        query: AccountListQuery,
+        context: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
+        if query.sort.is_some_and(|sort| {
+            sort.field == gateway_admin::model::accounts::AccountSortField::PlanType
+        }) {
+            assert!(context.plan_sort.is_some());
+        }
         let account = self
             .account
             .lock()

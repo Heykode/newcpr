@@ -33,6 +33,28 @@ use crate::model::{
     quota_forecast_sampling::QuotaForecastObservation,
 };
 
+/// 仅从匹配认证方式且已有观测的额度快照提取套餐标量。
+#[derive(serde::Serialize)]
+pub struct QuotaPlanFields {
+    pub authentication: &'static str,
+    pub plan: &'static [&'static str],
+    pub display: Option<&'static [&'static str]>,
+}
+
+/// 在目录快照内同步解析展示名，不访问上游或另取数据库连接。
+pub trait AccountPlanSort: Send + Sync {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields>;
+    fn label(&self, plan: AccountPlan) -> String;
+}
+
+pub struct AccountPlan {
+    pub provider: String,
+    pub authentication: String,
+    pub plan_type: Option<String>,
+    pub observed_type: Option<String>,
+    pub observed_display: Option<String>,
+}
+
 /// 按原生 Token 口径计算的报价输入，额外费用由调用方处理
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderUsagePricingInput {
@@ -437,6 +459,10 @@ pub trait ProviderAdmin: Send + Sync {
         Some(default_plan_type_display(plan_type))
     }
 
+    fn quota_plan_fields(&self) -> Option<QuotaPlanFields> {
+        None
+    }
+
     /// 返回与套餐列同名的全部原始类型；未提供筛选目录时不接受套餐组查询。
     fn plan_type_aliases(&self, _plan_type: &str) -> Option<Vec<String>> {
         None
@@ -669,6 +695,31 @@ pub trait ProviderAdmin: Send + Sync {
 #[derive(Clone)]
 pub struct ProviderAdminRegistry {
     providers: Arc<BTreeMap<ProviderKind, Arc<dyn ProviderAdmin>>>,
+}
+
+impl AccountPlanSort for ProviderAdminRegistry {
+    fn quota_fields(&self) -> BTreeMap<String, QuotaPlanFields> {
+        self.providers
+            .iter()
+            .filter_map(|(kind, provider)| Some((kind.to_string(), provider.quota_plan_fields()?)))
+            .collect()
+    }
+
+    fn label(&self, mut plan: AccountPlan) -> String {
+        if plan.authentication == "siwc" && explicit_plan_type(plan.plan_type.as_deref()).is_none()
+        {
+            return "Agent".to_owned();
+        }
+        let quota = ProviderQuota {
+            plan_type: plan.observed_type,
+            plan_type_display: plan
+                .observed_display
+                .filter(|label| !label.trim().is_empty()),
+            ..Default::default()
+        };
+        self.resolve_account_plan(&plan.provider, &mut plan.plan_type, Some(&quota))
+            .unwrap_or_else(|| "未知套餐".to_owned())
+    }
 }
 
 impl ProviderAdminRegistry {

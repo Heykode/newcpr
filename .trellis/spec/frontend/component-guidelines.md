@@ -131,6 +131,8 @@ Questions to answer:
 
 ### 主题与共享侧栏（官方 UI 4ff8a588 适配）
 
+- 浅色 `soft` 卡片最外层阴影使用 `0 10px 20px -14px` 和原有 `0.28` 透明度。
+  保留内层、暗色、普通材质和强度缩放；零强度和 `qianxing` 的无阴影规则仍优先。
 - `createTheme({ name, preset, colorId, primaryColor, customization })` 统一派生。
   `themeCustomization.profile` 记录尺寸来源 `id` 和预设填入的 `inherited` 键，只有与来源尺寸相符的标记有效。
   切换 `themeProfiles` 只替换继承项，保留手动项、来源不明的旧配置、直接 Token 和独立材质。

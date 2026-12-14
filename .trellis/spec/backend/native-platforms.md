@@ -64,6 +64,18 @@
 - AGY 主动额度查询写回时，Store 在同一事务核对账号仍启用、凭据版本和有效代理 URL 与开始时相符。发生冲突时保留已有额度、套餐和目录。
 - 同次目录确认额度组完整成员后保存bucket_models；未知保持未知，不从缺失数据推测0。
 
+## 账号目录的套餐排序
+
+- `AccountListContext` 传递运行时快照和可选的 `AccountPlanSort`。仅 `sortBy=planType`
+  需要解析器；缺失时报错，质量管理的无排序读取不依赖 Provider 注册表。
+- 在同一查询预算、连接和只读快照里按原条件筛选，按 Provider 声明提取已有 OAuth 观测的套餐字符串：
+  OpenAI `plan_type`、AGY `tier.id` 与 `plan_description`、xAI `subscriptionTier`。
+  不取全量额度正文，不逐号回查或触发刷新，不写回套餐、改变额度窗口或调度资格。
+- 复用 `resolve_account_plan` 和 Provider 别名。明确套餐优先，空白或 `unknown` 才补全；
+  AGY 描述不能为空或与账号套餐冲突。无明确套餐的 SIWC 按 `Agent`，其他无名称的按“未知套餐”。
+  展示名、创建时间、ID 同向排序后分页。默认仍为创建时间和 ID 降序。筛选只认原始值与已有别名组。
+- 回归覆盖三平台混排、同名同时间、正反向跨页、空页汇总、筛选交集、缺失解析器和大列表。
+
 ## xAI 原生会话与请求头
 
 - 原生 Responses 保留原始 SSE，仅提取生命周期、用量和计费事实；Chat 从原生 wire 转换。不维护中间正文状态，不改写客户端工具字段。

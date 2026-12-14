@@ -458,12 +458,18 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 
 账号列表支持以下稳定值：
 
-- `provider`: `all`、`openai`、`xai`；
+- `provider`: `all`、`openai`、`antigravity`、`xai`；
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤；
 - `status`: `normal`、`quota_exhausted`、`rate_limited`、`disabled`、`error`；
 - `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID，不区分大小写）、`status`、`planType`、`usage`、`lastUsedAt`、`reloginCount`、
   `addedAt`（或 `createdAt`）、`expiresAt`；
 - `sortDirection`: `asc`、`desc`。
+
+账号目录先筛选、排序，再分页。省略排序时按本地创建时间 `addedAt` 降序，时间相同按本地 ID
+降序（新号在前）。`sortBy=planType` 按套餐展示名排序，同名时依次比较创建时间和本地 ID，
+三项均遵循 `sortDirection`。无明确套餐的 SIWC 按徽标 `Agent` 归组，其余没有可用名称的账号
+按“未知套餐”归组。`planType` 筛选仍匹配账号保存的原始值；`openai:<原始值>` 匹配同名别名组，
+与 `provider` 取交集，不把额度快照补全值纳入筛选。
 
 管理目录状态优先判断启停：`enabled=false` 一律返回 `disabled`（页面显示“暂停”）；
 启用账号再按凭据错误、额度耗尽、限流、额度上限暂停、正常的顺序派生状态。
@@ -476,8 +482,10 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 OpenAI 区分 `ProLite`、`Pro`、`ProMax`；`self_serve_business_prolite` 显示为 `Business Premium`，
 `self_serve_business_usage_based` 显示为 `Business`。保留空格、括号和未知 OpenAI 套餐的原始拼写。
 未提供专属名称规则的 Provider 沿用通用大驼峰格式。
-账号套餐为空或 `unknown` 时，后端优先用已保存的上游额度响应
-中的明确套餐值补全 `planType` 和 `planTypeDisplay`；两处均无套餐信息时才显示“未知套餐”。
+账号套餐为空或 `unknown` 时，目录可从已观测的 OAuth 额度快照补全 `planType`：
+OpenAI 使用 `plan_type`，Antigravity 使用 `tier.id`，xAI 使用 `subscriptionTier`。
+Antigravity 的非空 `plan_description` 在不与账号套餐冲突时用作展示名。缺少展示名时
+`planTypeDisplay` 返回“未知套餐”。排序不触发上游刷新，不回写账号套餐。
 
 账号列表、详情及返回完整账号视图的刷新接口包含只读 `effectiveConcurrencyLimit`：
 账号配置了 `concurrencyLimit` 时使用该覆盖值，否则继承本次查询读取的运行参数
@@ -1430,7 +1438,7 @@ Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号
 三个系数各为 0–10、最多一位小数；容差为 0–1440 的整数分钟。数组、缺失、null、未知字段、
 非法数字或回传只读的 `quotaResetWindowWeightsDefaults` 均返回 422，配置不变。
 读取的默认值为四项全零。Smart/Sticky 的 `requestTuning.smartScheduling.resetWindowWeights`
-仍只接受原来三项权重，不能传分钟。迁移 0117 保留旧权重并给缺少容差的配置补零。
+仍只接受原来三项权重，不能传分钟。迁移 0118 保留旧权重并给缺少容差的配置补零。
 
 资格、亲和、账号权重层和可用容量优先。容差为零时不分流：全零系数按最早重置，
 否则按加权重置分。启用两个或更多窗口时始终按加权分，保存容差但暂不使用。

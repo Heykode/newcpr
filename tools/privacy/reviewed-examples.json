@@ -3950,5 +3950,13 @@
     "file_sha256": "78db6ecab77a39059a78146752c4eb1eff96d35c6e39c239be81fe5e033cde72",
     "line_sha256": "672e8c043762f0d19731edafc8593ae53d3e2ceed9684b233c709941e6c6a91e",
     "reason": "Rechecked the unchanged rename-key pattern after adding Git snapshot steps. The negated character class matches an arbitrary path segment in a synthetic example, not a personal directory."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "22d9b8a12f4e3cd74758dbb07ae1c3be6293e0ba5eddd3b34020386a23dae37d",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Re-reviewed the unchanged synthetic loopback parser rejection test after adding native plan sorting coverage. The test rejects embedded database credentials and never opens this URL."
   }
 ]

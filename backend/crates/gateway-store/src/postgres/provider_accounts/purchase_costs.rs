@@ -26,13 +26,19 @@ pub(super) async fn update(
         ));
     }
     sqlx::query(
-        "update account_purchase_identities p set monthly_cost_cny=$2::text::numeric,
-           cycle_anchor=coalesce($3, p.cycle_anchor, (now() at time zone 'Asia/Shanghai')::date)
+        "update account_purchase_identities p set
+           monthly_cost_cny=case when $2 then $3::text::numeric else p.monthly_cost_cny end,
+           sale_price_cny_per_usd=case when $4 then $5::text::numeric else p.sale_price_cny_per_usd end,
+           cycle_anchor=coalesce($6, p.cycle_anchor,
+             case when $2 then (now() at time zone 'Asia/Shanghai')::date end)
          where p.id in (select identity_id from account_purchase_bindings
                         where provider_account_ref=any($1::text[]))",
     )
     .bind(account_ids)
-    .bind(patch.amount_cny.as_deref())
+    .bind(patch.amount_cny.is_some())
+    .bind(patch.amount_cny.as_ref().and_then(Option::as_deref))
+    .bind(patch.sale_price_cny_per_usd.is_some())
+    .bind(patch.sale_price_cny_per_usd.as_ref().and_then(Option::as_deref))
     .bind(patch.cycle_start)
     .execute(&mut **transaction)
     .await
@@ -47,8 +53,13 @@ pub(super) async fn load<'e>(
     if account_ids.is_empty() {
         return Ok(BTreeMap::new());
     }
+    // usage × (sale price − breakeven) without rounding the intermediate division.
     let rows = sqlx::query(
         "select b.provider_account_ref, p.monthly_cost_cny::text as amount_cny,
+           p.sale_price_cny_per_usd::text as sale_price,
+           case when usage.amount>0 then
+             round(usage.amount * p.sale_price_cny_per_usd - p.monthly_cost_cny, 2)::text
+           end as profit_cny,
            p.cycle_anchor, period.period_start, period.period_end,
            coalesce(usage.amount,0)::text as usage_usd,
            case when usage.amount>0 and p.monthly_cost_cny is not null
@@ -71,6 +82,8 @@ pub(super) async fn load<'e>(
                 get(&row, "provider_account_ref")?,
                 AccountPurchaseView {
                     amount_cny: get(&row, "amount_cny")?,
+                    sale_price_cny_per_usd: get(&row, "sale_price")?,
+                    profit_cny: get(&row, "profit_cny")?,
                     cycle_anchor: get(&row, "cycle_anchor")?,
                     period_start: get(&row, "period_start")?,
                     period_end: get(&row, "period_end")?,

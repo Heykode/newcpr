@@ -537,6 +537,10 @@ struct Harness {
 
 impl Harness {
     async fn create() -> Option<Self> {
+        Self::create_with_ports().await.map(|(harness, _)| harness)
+    }
+
+    async fn create_with_ports() -> Option<(Self, ProviderStorePorts)> {
         let database_url = test_endpoint("CPR_TEST_DATABASE_URL", "postgres")?;
         let redis_url = test_endpoint("CPR_TEST_REDIS_URL", "redis")
             .expect("Redis is required when the PostgreSQL integration test is enabled");
@@ -611,24 +615,29 @@ impl Harness {
             .resolve_and_validate(&runtime.path().join("deploy"))
             .unwrap();
         // Provider initialization registers the actual CodexDeviceCodec in this repository.
-        let provider = provider_openai::initialize(config, ports).await.unwrap();
+        let provider = provider_openai::initialize(config, ports.clone())
+            .await
+            .unwrap();
         let store = PgAdminAccountStore::with_repository(
             pool.clone(),
             repository.as_ref().clone(),
             Some(cooldowns),
             ObservabilityQueryBudget::try_new(1, Duration::from_secs(1)).unwrap(),
         );
-        Some(Self {
-            admin_pool,
-            pool,
-            namespace,
-            redis,
-            repository,
-            store,
-            provider,
-            server,
-            _runtime: runtime,
-        })
+        Some((
+            Self {
+                admin_pool,
+                pool,
+                namespace,
+                redis,
+                repository,
+                store,
+                provider,
+                server,
+                _runtime: runtime,
+            },
+            ports,
+        ))
     }
 
     async fn import(&self, access: &str, id: Option<&str>) -> ProviderAccountId {
@@ -782,6 +791,178 @@ fn document(access: &str, id: Option<&str>) -> ProviderDocument {
         .unwrap()
         .clone(),
     ))
+}
+
+#[tokio::test]
+async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refreshing() {
+    use gateway_admin::{
+        model::{
+            PageSize,
+            accounts::{AccountListQuery, AccountSort, AccountSortField, SortDirection},
+            provider_credentials::ProviderQuotaRequest,
+        },
+        ports::{provider::ProviderAdminRegistry, store::AccountListContext},
+    };
+    let Some((harness, ports)) = Harness::create_with_ports().await else {
+        return;
+    };
+    let xai = provider_xai::initialize(
+        provider_xai::XaiConfig {
+            wire_profile: Default::default(),
+        },
+        ports.clone(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    let agy = provider_antigravity::initialize(ports, harness._runtime.path().join("antigravity"))
+        .await
+        .unwrap();
+    let providers = ProviderAdminRegistry::new([
+        harness.provider.admin_provider(),
+        xai.admin_provider(),
+        agy.admin.clone(),
+    ])
+    .unwrap();
+    let tier = |label: &str| {
+        json!({
+            "tier": {"id": "paid"}, "plan_description": label,
+            "summary": {"groups": []}, "models": {}
+        })
+    };
+    // 同一批导入，按套餐展示名再按 ID 排序。无名称的记录都应落在同一个组。
+    for (id, provider, auth, plan, observation) in [
+        (
+            "s",
+            "openai",
+            "siwc",
+            Some("unknown"),
+            Some(json!({"plan_type": "pro"})),
+        ),
+        ("t", "openai", "oauth", Some("team"), None),
+        (
+            "a",
+            "openai",
+            "oauth",
+            None,
+            Some(json!({"plan_type": "self_serve_business_usage_based"})),
+        ),
+        (
+            "g",
+            "antigravity",
+            "oauth",
+            Some("paid"),
+            Some(tier("Cloud Plus")),
+        ),
+        (
+            "f",
+            "openai",
+            "oauth",
+            Some("guest"),
+            Some(json!({"plan_type": "plus"})),
+        ),
+        (
+            "p",
+            "xai",
+            "oauth",
+            Some("plus"),
+            Some(json!({"subscriptionTier": "Basic"})),
+        ),
+        (
+            "x",
+            "xai",
+            "oauth",
+            None,
+            Some(json!({"subscriptionTier": "SuperGrokPro"})),
+        ),
+        (
+            "u1",
+            "antigravity",
+            "oauth",
+            Some("other"),
+            Some(tier("Basic")),
+        ),
+        ("u2", "antigravity", "oauth", None, Some(tier("  "))),
+        ("u3", "openai", "oauth", None, None),
+        ("u4", "openai", "oauth", None, Some(json!({"plan_type": 1}))),
+        (
+            "u5",
+            "xai",
+            "other",
+            None,
+            Some(json!({"subscriptionTier": "Basic"})),
+        ),
+    ] {
+        sqlx::query(
+            "insert into provider_accounts (
+                id, provider_kind, name, upstream_user_id, authentication_kind,
+                provider_credentials_json, has_refresh_token, credential_state,
+                credential_observed_at, created_at, updated_at, plan_type,
+                provider_quota_json, quota_observed_at
+             ) values ($1, $2, $1, $1, $3, '{}', false, 'ready',
+                       now(), '2025-01-01 00:00:00+00', now(), $4, $5::jsonb,
+                       case when $5 is not null then now() end)",
+        )
+        .bind(format!("acct_{id}"))
+        .bind(provider)
+        .bind(auth)
+        .bind(plan)
+        .bind(observation)
+        .execute(&harness.pool)
+        .await
+        .unwrap();
+    }
+    let before = harness.snapshot().await;
+    let quota = agy
+        .admin
+        .quota(ProviderQuotaRequest {
+            account_id: ProviderAccountId::new("acct_g").unwrap(),
+            refresh: false,
+            rolling_usage: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(quota.plan_type.as_deref(), Some("paid"));
+    assert_eq!(quota.plan_type_display.as_deref(), Some("Cloud Plus"));
+    let mut expected = [
+        "s", "a", "t", "g", "f", "p", "x", "u1", "u2", "u3", "u4", "u5",
+    ]
+    .map(|id| format!("acct_{id}"));
+    for direction in [SortDirection::Asc, SortDirection::Desc] {
+        let mut ids = Vec::new();
+        for page in 1..=3 {
+            let result = harness
+                .store
+                .list_accounts(
+                    AccountListQuery {
+                        page,
+                        page_size: PageSize::new(4).unwrap(),
+                        provider_kind: None,
+                        group_filter: None,
+                        search: None,
+                        status: None,
+                        plan_type: None,
+                        sort: Some(AccountSort {
+                            field: AccountSortField::PlanType,
+                            direction,
+                        }),
+                    },
+                    AccountListContext {
+                        plan_sort: Some(&providers),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.total, 12);
+            ids.extend(result.items.into_iter().map(|item| item.account.id));
+        }
+        assert_eq!(ids, expected);
+        expected.reverse();
+    }
+    assert_eq!(harness.snapshot().await, before);
+    assert!(harness.server.received_requests().await.unwrap().is_empty());
+    harness.close().await;
 }
 
 #[tokio::test]

@@ -1052,7 +1052,8 @@ async fn new_account_form_preserves_or_replaces_import_route_and_uses_final_sett
         );
         settings.purchase_cost = Some(
             gateway_admin::model::account_purchase::AccountPurchaseUpdate {
-                amount_cny: Some("12.5".into()),
+                amount_cny: Some(Some("12.5".into())),
+                sale_price_cny_per_usd: None,
                 cycle_start: None,
             },
         );
