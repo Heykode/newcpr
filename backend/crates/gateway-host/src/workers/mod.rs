@@ -431,6 +431,7 @@ async fn supervise_scheduled(
             run_local_cycle(&id, task.as_ref(), &cancellation, &health).await
         };
 
+        let allow_wake = matches!(outcome, ScheduledOutcome::Succeeded);
         let delay = match outcome {
             ScheduledOutcome::Succeeded => {
                 health.succeeded(&id, WorkerRuntimeState::Idle, 1);
@@ -461,7 +462,8 @@ async fn supervise_scheduled(
         };
         tokio::select! {
             () = cancellation.cancelled() => break,
-            () = tokio::time::sleep(delay) => {}
+            () = tokio::time::sleep(delay) => {},
+            () = task.wait_for_wake(), if allow_wake => {},
         }
     }
     health.stopped(&id);

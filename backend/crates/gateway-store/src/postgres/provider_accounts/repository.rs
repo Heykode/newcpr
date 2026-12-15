@@ -614,7 +614,10 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
                  end,
                  updated_at = greatest(now(), updated_at, $4)
              where id = $1 and credential_revision = $2
-               and (credential_observed_at is null or credential_observed_at <= $4)",
+               and (credential_observed_at is null or credential_observed_at <= $4)
+               and not ($3 = 'ready' and $5 is not distinct from 'access_token_expired'
+                        and credential_state = 'expired'
+                        and last_error_reason is not distinct from 'credential_expired')",
         )
         .bind(update.account_id)
         .bind(to_i64(update.expected_revision.get())?)
@@ -642,7 +645,10 @@ impl ProviderAccountRepository for PgProviderAccountRepository {
                  updated_at = greatest(now(), updated_at, $4)
              where id = $1 and credential_revision = $2
                and upstream_user_id is not null
-               and (credential_observed_at is null or credential_observed_at <= $4)",
+               and (credential_observed_at is null or credential_observed_at <= $4)
+               and not ($3 = 'ready' and $5 is not distinct from 'access_token_expired'
+                        and credential_state = 'expired'
+                        and last_error_reason is not distinct from 'credential_expired')",
         )
         .bind(update.account_id)
         .bind(to_i64(update.expected_revision.get())?)

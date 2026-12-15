@@ -154,6 +154,10 @@ pub(super) struct OpenAiOAuthRefreshTask {
 }
 
 impl ScheduledTask for OpenAiOAuthRefreshTask {
+    fn wait_for_wake(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.service.wait_for_refresh_request())
+    }
+
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
         Box::pin(async move {
             if context.cancellation().is_cancelled() {

@@ -36,12 +36,24 @@ impl CookieDataUpdate<'_> {
 #[derive(Clone)]
 pub struct CodexCredentialRepository {
     store: Arc<dyn ProviderAccountStore>,
+    refresh_requested: Arc<tokio::sync::Notify>,
 }
 
 impl CodexCredentialRepository {
     #[must_use]
-    pub const fn new(store: Arc<dyn ProviderAccountStore>) -> Self {
-        Self { store }
+    pub fn new(store: Arc<dyn ProviderAccountStore>) -> Self {
+        Self {
+            store,
+            refresh_requested: Arc::default(),
+        }
+    }
+
+    pub(crate) fn request_refresh(&self) {
+        self.refresh_requested.notify_one();
+    }
+
+    pub(crate) async fn wait_for_refresh_request(&self) {
+        self.refresh_requested.notified().await;
     }
 
     #[must_use]

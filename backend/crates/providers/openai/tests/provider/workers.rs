@@ -91,6 +91,84 @@ fn account_scope(account_id: &str) -> Arc<FrozenAccountScope> {
 }
 
 #[tokio::test]
+async fn rejected_access_token_wakes_the_registered_oauth_worker_once() {
+    let account_id = "acct_refresh_wake";
+    let store = Arc::new(MemoryAccountStore::default());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: account_id.to_owned(),
+            name: account_id.to_owned(),
+            secret: secret("at-refresh-wake"),
+            verified_account: profile("chatgpt-refresh-wake"),
+            next_refresh_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+            enabled: true,
+        })
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": {"code": "token_revoked", "message": "rejected access token"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut config = valid_config();
+    config.config.api.base_url = server.uri();
+    let mut bundle =
+        provider_openai::initialize(config.config, provider_ports_with_accounts(store.clone()))
+            .await
+            .unwrap();
+    let worker = bundle
+        .take_worker_contributions()
+        .into_iter()
+        .find_map(|contribution| match contribution {
+            WorkerContribution::Registration(registration)
+                if registration.id.owner() == "openai"
+                    && registration.id.kind() == gateway_core::task::WorkerKind::OAuthRefresh =>
+            {
+                Some(registration)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let WorkerRunnable::Scheduled { task, .. } = worker.runnable else {
+        panic!("OAuth refresh must be scheduled");
+    };
+    assert!(
+        timeout(Duration::from_millis(10), task.wait_for_wake())
+            .await
+            .is_err()
+    );
+    let mut stream = bundle
+        .core_provider()
+        .execute(request(account_id), attempt("req_refresh_wake", account_id))
+        .await
+        .unwrap();
+    let mut rejected = false;
+    while let Some(event) = stream.next().await {
+        rejected |= event.is_err();
+    }
+    assert!(rejected);
+    assert!(
+        store
+            .account(account_id)
+            .unwrap()
+            .access_token_expires_at()
+            .unwrap()
+            <= SystemTime::now()
+    );
+    timeout(Duration::from_millis(100), task.wait_for_wake())
+        .await
+        .unwrap();
+    assert!(
+        timeout(Duration::from_millis(10), task.wait_for_wake())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn catalog_etag_failure_returns_to_supervisor_and_recovers_pending_refresh() {
     let account_id = "acct_catalog_etag_worker";
     let store = Arc::new(MemoryAccountStore::default());

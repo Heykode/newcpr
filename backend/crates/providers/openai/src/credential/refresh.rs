@@ -197,6 +197,10 @@ pub struct CodexCredentialRefreshService {
 }
 
 impl CodexCredentialRefreshService {
+    pub(crate) async fn wait_for_refresh_request(&self) {
+        self.repository.wait_for_refresh_request().await;
+    }
+
     pub fn new(
         repository: CodexCredentialRepository,
         refresher: Arc<dyn TokenRefresher>,

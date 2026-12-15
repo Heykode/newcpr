@@ -384,6 +384,148 @@ async fn relogin_cached_manual_success_waits_for_confirmation_without_repeating_
 }
 
 #[tokio::test]
+async fn automatic_retry_reuses_only_an_unexpired_result_for_the_original_binding() {
+    for case in [
+        "same",
+        "cookie",
+        "expired",
+        "rotated",
+        "disabled",
+        "uncertain",
+        "auto_off",
+        "paused",
+        "recovered",
+        "loop_guard",
+        "shutdown",
+    ] {
+        let h = Harness::new(vec![account(true)]).await;
+        let id = h.import("test@example.invalid").await;
+        if case == "uncertain" {
+            h.accounts.fail_next_commit();
+        } else {
+            h.provider.fail_next(ProviderAdminErrorKind::Invalid);
+        }
+        h.cycle().await;
+        let mut row = h.row(&id).await;
+        assert!(row.synced_at.is_none());
+        let original_attempt = row.last_attempt.as_ref().unwrap().id.clone();
+        assert_eq!(
+            row.last_attempt.as_ref().unwrap().result,
+            ReloginAttemptResult::Succeeded
+        );
+        row.next_attempt_at = Some(Utc::now() - Duration::seconds(1));
+        match case {
+            "expired" => row.credential.as_mut().unwrap().expires_at = Utc::now(),
+            "rotated" => {
+                let mut target = account(true);
+                target.credential_revision = revision(target.credential_revision.get() + 1);
+                target.turn_state_binding_revision = target.credential_revision;
+                h.accounts.set_accounts(vec![target]);
+            }
+            "cookie" => {
+                let mut target = account(true);
+                target.credential_revision = revision(target.credential_revision.get() + 1);
+                h.accounts.set_accounts(vec![target]);
+            }
+            "disabled" => {
+                let mut target = account(true);
+                target.enabled = false;
+                h.accounts.set_accounts(vec![target]);
+            }
+            "auto_off" => row.automatic = false,
+            "loop_guard" => row.automatic_started_at = vec![Utc::now(); 3],
+            "paused" => {
+                h.services
+                    .relogin()
+                    .configure(ReloginSettings {
+                        paused: true,
+                        ..ReloginSettings::default()
+                    })
+                    .await
+                    .unwrap();
+            }
+            "recovered" => {
+                let mut target = account(true);
+                target.credential_state = CredentialState::Ready;
+                target.last_error_reason = None;
+                h.accounts.set_accounts(vec![target]);
+            }
+            _ => {}
+        }
+        h.store.rows.lock().unwrap().insert(id.clone(), row);
+        if case == "shutdown" {
+            let context = cycle_context();
+            context.cancellation().cancel();
+            h.task.run_cycle(context).await.unwrap();
+        } else {
+            h.cycle().await;
+        }
+        let current = h.row(&id).await;
+        let new_login = matches!(case, "expired" | "rotated");
+        assert_eq!(
+            h.provider.relogin_requests.lock().unwrap().len(),
+            1 + usize::from(new_login),
+            "{case}"
+        );
+        assert_eq!(
+            current.last_attempt.as_ref().unwrap().id != original_attempt,
+            new_login,
+            "{case}"
+        );
+        let should_sync = !matches!(
+            case,
+            "disabled" | "uncertain" | "auto_off" | "paused" | "recovered" | "shutdown"
+        );
+        assert_eq!(current.synced_at.is_some(), should_sync, "{case}");
+        if matches!(case, "same" | "cookie" | "loop_guard") {
+            assert_eq!(
+                current.automatic_started_at.len(),
+                if case == "loop_guard" { 3 } else { 1 }
+            );
+            assert_eq!(
+                current.last_attempt.unwrap().push_result,
+                ReloginPushResult::Succeeded
+            );
+            assert_eq!(h.accounts.audit_requests().len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn automatic_cached_push_retries_share_the_bounded_failure_budget() {
+    for max_retries in [0, 1, 2] {
+        let h = Harness::new(vec![account(true)]).await;
+        let id = h.import("test@example.invalid").await;
+        h.services
+            .relogin()
+            .configure(ReloginSettings {
+                max_retries,
+                ..ReloginSettings::default()
+            })
+            .await
+            .unwrap();
+        for attempt in 1..=max_retries + 1 {
+            let mut row = h.row(&id).await;
+            row.next_attempt_at = None;
+            h.store.rows.lock().unwrap().insert(id.clone(), row);
+            h.provider.fail_next(ProviderAdminErrorKind::Invalid);
+            h.cycle().await;
+            assert_eq!(h.row(&id).await.automatic_attempts, attempt);
+            assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 1);
+            assert!(h.row(&id).await.synced_at.is_none());
+        }
+        let mut row = h.row(&id).await;
+        row.next_attempt_at = None;
+        h.store.rows.lock().unwrap().insert(id.clone(), row);
+        assert_eq!(state(&h, &id).await, "retry_limit");
+        h.cycle().await;
+        assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 1);
+        assert_eq!(h.row(&id).await.automatic_attempts, max_retries + 1);
+        assert!(h.accounts.audit_requests().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn relogin_definite_push_failure_retains_delay_and_unknown_push_never_replays() {
     for ambiguous in [false, true] {
         let h = Harness::new(vec![account(true)]).await;
