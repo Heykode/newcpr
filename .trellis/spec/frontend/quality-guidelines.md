@@ -25,6 +25,10 @@
   or leave stale loading states. Reuse request-layer error feedback once.
   See [pagination](./paged-query-and-dashboard.md) and
   [account management](./account-management.md).
+- Keep errors scoped to their data source. A background poll failure must not
+  hide independently loaded content; clear that error only when its request
+  succeeds. Compact row menus must retain eligible single-row operations and
+  their confirmation flow, not just reduce visible controls.
 - Run affected `frontend/tests` cases. For UI changes, exercise real interactions
   on the approved host, using synthetic data as needed. Record browser, viewport
   and tested states. A screenshot shows layout, not that a click worked; a

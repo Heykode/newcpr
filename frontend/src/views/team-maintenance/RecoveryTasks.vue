@@ -7,9 +7,11 @@ import { teamDesk } from '@/api/modules/team-desk'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
+import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import { toast } from '@/components/base/BaseToast'
+import RowActionMenu from '@/components/RowActionMenu.vue'
 import { errorMessage } from '@/utils/async'
 import { formatDateTime } from '@/utils/date'
 import DeskPages from './DeskPages.vue'
@@ -128,14 +130,16 @@ async function execute() {
       <div class="flex flex-wrap items-center gap-2">
         <BaseCheckbox :label="row.task.email" show-label class="mr-auto min-w-0 break-all" :disabled="busy" :model-value="selected.has(row.task.id)" @update:model-value="v => selected = toggleSelection(selected, [row.task.id], v)" />
         <strong>{{ labels[row.task.status] }} · {{ steps[row.task.step] }}</strong>
-        <BaseButton v-for="op in options.filter(o => ['pause', 'resume', 'retry', 'mother_kick', 'child_leave', 'delete'].includes(o.value) && canControl(row.task, o.value as RecoveryControl))" :key="op.value" size="sm" :disabled="busy" @click="confirm([row], op.value as RecoveryControl)">
-          {{ op.label }}
-        </BaseButton>
+        <RowActionMenu :label="`更多 ${row.task.email} 的恢复操作`" menu-class="w-48 p-1.5" :disabled="busy">
+          <BaseMenuItem v-for="op in options.filter(o => canControl(row.task, o.value as RecoveryControl))" :key="op.value" :tone="op.value === 'delete' ? 'destructive' : 'neutral'" :disabled="busy" @click.stop="confirm([row], op.value as RecoveryControl)">
+            {{ op.label }}
+          </BaseMenuItem>
+        </RowActionMenu>
       </div>
-      <div class="break-all text-cp-xs text-cp-text-secondary">
+      <div v-if="scope === 'all'" class="break-all text-cp-xs text-cp-text-secondary">
         {{ row.motherEmail }} · {{ row.task.workspaceId }}
       </div>
-      <p class="break-all">
+      <p v-if="row.task.message" class="break-all">
         {{ row.task.message }}
       </p>
       <p v-if="row.task.step === 'dwell' && row.task.dueAt">

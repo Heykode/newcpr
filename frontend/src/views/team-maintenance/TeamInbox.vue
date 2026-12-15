@@ -25,7 +25,8 @@ const unread = ref(false)
 const search = ref('')
 const filter = ref('')
 const category = ref('')
-const status = ref('')
+const mailboxError = ref('')
+const syncError = ref('')
 const results = ref<Record<string, string>>({})
 const selected = ref(new Set<string>())
 const busy = ref(false)
@@ -73,6 +74,7 @@ async function pollSync() {
     const current = await teamDesk('mail_sync', {})
     if (!alive)
       return
+    syncError.value = ''
     job.value = current
     syncing.value = !!current && ['queued', 'running', 'stopping'].includes(current.state)
     stopping.value = current?.state === 'stopping'
@@ -87,7 +89,7 @@ async function pollSync() {
   }
   catch (e) {
     if (alive)
-      status.value = errorMessage(e)
+      syncError.value = errorMessage(e)
   }
   finally { polling = false }
 }
@@ -126,7 +128,7 @@ async function refresh() {
     if (request.signal.aborted)
       return
     boxes.value = next
-    status.value = ''
+    mailboxError.value = ''
     if (opened.value && !next.some(b => b.mailbox === opened.value?.mailbox))
       mailOpen.value = false
     if (mailbox.value && !boxes.value.some(b => b.mailbox === mailbox.value))
@@ -138,7 +140,7 @@ async function refresh() {
     boxes.value = []
     selected.value.clear()
     mailOpen.value = false
-    status.value = errorMessage(e)
+    mailboxError.value = errorMessage(e)
   }
   finally {
     if (!request.signal.aborted)
@@ -226,8 +228,11 @@ void pollSync()
         <RefreshCw class="size-4" />
       </BaseIconButton>
     </div>
-    <p v-if="status" role="alert" class="text-cp-error">
-      {{ status }}
+    <p v-if="syncError" role="alert" class="text-cp-error">
+      {{ syncError }}
+    </p>
+    <p v-if="mailboxError" role="alert" class="text-cp-error">
+      {{ mailboxError }}
     </p>
     <p v-else-if="!boxes.length && !refreshing" class="py-4 text-cp-text-secondary">
       暂无已授权的收件邮箱
@@ -255,7 +260,7 @@ void pollSync()
         </BaseIconButton>
       </div>
     </div>
-    <template v-if="boxes.length && !status">
+    <template v-if="boxes.length && !mailboxError">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
         <BaseInput v-model="search" class="min-w-40 flex-1" placeholder="搜索发件人、主题、正文或邮箱" aria-label="搜索邮件" clearable @keydown.enter="filter = search.trim()" @update:model-value="v => { if (!v) filter = '' }" />
         <BaseButton variant="secondary" :loading="loading" @click="filter === search.trim() ? load(0) : filter = search.trim()">

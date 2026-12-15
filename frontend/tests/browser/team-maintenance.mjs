@@ -70,6 +70,7 @@ async function main() {
   const reviews = []
   const otherReviews = []
   let pendingSync
+  let failMailSyncPolls = 0
   let syncJob = null
   let recoverySettings = { joinMethod: 'mother_invite', removeMethod: 'mother_kick', dwellMinutes: 5, operationIntervalSeconds: 10, nextIntervalSeconds: 10, concurrency: 2 }
   const archived = []
@@ -121,6 +122,11 @@ async function main() {
       else if (path === '/api/admin/team-maintenance/desk') {
         const body = route.request().postDataJSON()
         deskCalls.push(body)
+        if (body.action === 'mail_sync' && failMailSyncPolls > 0) {
+          failMailSyncPolls--
+          await route.fulfill({ status: 503, json: { code: 503, message: '模拟同步状态查询失败' } })
+          return
+        }
         if (body.action === 'start_mail_sync') {
           syncJob = { id: `sync-${deskCalls.length}`, state: 'running', mailboxes: body.mailboxes, results: {} }
           const current = syncJob
@@ -142,7 +148,7 @@ async function main() {
         const responses = {
           recovery_settings: { revision: 1, settings: recoverySettings },
           save_recovery_settings: null,
-          recovery_tasks: view.recovery.tasks.filter(t => !body.workspaceId || body.workspaceId === t.workspaceId).slice(body.offset, body.offset + 51).map(task => ({ motherId: 'mother', motherEmail: 'mother@example.invalid', revision: rows[0].revision, task })),
+          recovery_tasks: view.recovery.tasks.filter(t => (!body.workspaceId || body.workspaceId === t.workspaceId) && (!body.active || !['succeeded', 'cancelled', 'manual_done'].includes(t.status))).slice(body.offset, body.offset + 51).map(task => ({ motherId: 'mother', motherEmail: 'mother@example.invalid', revision: rows[0].revision, task })),
           recovery_events: [{ at: date, step: 'inspect', message: '已保存准备状态' }],
           start_mail_sync: { id: syncJob?.id },
           mail_sync: syncJob,
@@ -189,6 +195,10 @@ async function main() {
             }
             else if (body.operation === 'resume') {
               task.status = 'queued'
+            }
+            else if (body.operation === 'cancel') {
+              task.status = 'cancelled'
+              task.step = 'done'
             }
             else if (body.operation === 'child_leave') {
               task.step = 'manual_remove'
@@ -284,6 +294,7 @@ async function main() {
       await page.getByRole('button', { name: '团队操作', exact: true }).click()
       await page.getByRole('button', { name, exact: true }).click()
     }
+    const openTab = label => page.getByRole('radio', { name: label, exact: true }).click()
     const openMaintenance = async () => {
       await page.getByRole('button', { name: '更多账号操作', exact: true }).first().click()
       await page.getByText('登录与授权', { exact: true }).click()
@@ -302,6 +313,55 @@ async function main() {
     }
     qualityRequests = 0
     await page.goto(`${base}/team-maintenance`)
+    if (process.env.QA_INBOX_POLL_REGRESSION === '1') {
+      await openTab('邮件管理')
+      const message = page.getByRole('button', { name: /工作区变更通知/ })
+      await message.waitFor()
+      failMailSyncPolls = 1
+      await page.waitForResponse(response => response.url().endsWith('/team-maintenance/desk') && response.request().postDataJSON()?.action === 'mail_sync' && response.status() === 503)
+      await page.getByRole('alert').filter({ hasText: '模拟同步状态查询失败' }).waitFor()
+      assert.equal(await message.count(), 1, 'mail rows remain available when background sync status polling fails')
+      await message.click()
+      const mailDialog = page.getByRole('dialog', { name: '邮件详情', exact: true })
+      await mailDialog.getByText(/只读正文/).waitFor()
+      await page.getByRole('alert').filter({ hasText: '模拟同步状态查询失败' }).waitFor({ state: 'hidden' })
+      return
+    }
+    if (process.env.QA_RECOVERY_ACTIONS_REGRESSION === '1') {
+      view.recovery.tasks.push({
+        id: 'recovery-menu',
+        workspaceId: snapshot.workspaceId,
+        email: 'child-1@example.invalid',
+        step: 'prepare',
+        status: 'queued',
+        message: '等待恢复',
+        createdAt: date,
+        nextAt: date,
+      })
+      await page.setViewportSize({ width: 320, height: 850 })
+      await openTab('席位恢复')
+      const section = page.getByText('自动恢复任务', { exact: true }).locator('../..')
+      const row = section.locator('article').filter({ hasText: 'child-1@example.invalid' })
+      await row.waitFor()
+      const ownerWorkspace = row.getByText('mother@example.invalid · workspace-team', { exact: true })
+      await ownerWorkspace.waitFor()
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+      await page.getByRole('combobox', { name: '恢复任务范围', exact: true }).click()
+      await page.getByRole('option', { name: '当前母号', exact: true }).click()
+      await ownerWorkspace.waitFor({ state: 'hidden' })
+      await page.getByRole('combobox', { name: '恢复任务范围', exact: true }).click()
+      await page.getByRole('option', { name: '全部母号与工作区', exact: true }).click()
+      await ownerWorkspace.waitFor()
+      await row.getByRole('button', { name: '更多 child-1@example.invalid 的恢复操作', exact: true }).click()
+      assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['暂停', '取消未开始任务', '母号移出', '子号退出', '删除任务'])
+      await page.getByRole('menuitem', { name: '取消未开始任务', exact: true }).click()
+      const cancelRecovery = page.getByRole('alertdialog', { name: '取消未开始任务（1）', exact: true })
+      await cancelRecovery.getByRole('button', { name: '确认', exact: true }).click()
+      await cancelRecovery.waitFor({ state: 'hidden' })
+      await page.getByText('暂无自动恢复任务', { exact: true }).waitFor()
+      assert.equal(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).operation, 'cancel')
+      return
+    }
     await page.getByText('智商正常', { exact: true }).waitFor()
     assert.equal(qualityRequests, 1)
     const mark = page.locator('[data-team-entry="mother"] [data-mother-mark]')
@@ -612,7 +672,6 @@ async function main() {
     assert.equal(commands.at(-1).action, 'workspace_merge')
     assert.equal(commands.at(-1).confirm, 'start_workspace_merge')
     assert.equal(commands.at(-1).newAccount, undefined)
-    const openTab = label => page.getByRole('radio', { name: label, exact: true }).click()
     await openTab('空间合并')
     await openTab('移出空间')
     await page.getByRole('checkbox', { name: '空间账号 child-0@example.invalid' }).locator('..').click()
@@ -698,17 +757,29 @@ async function main() {
       await recoveryDialog.waitFor({ state: 'hidden' })
       assert.deepEqual(deskCalls.find(c => c.action === 'start_recovery').settings, { joinMethod: 'child_request', removeMethod: 'child_leave', dwellMinutes: 7, operationIntervalSeconds: 13, nextIntervalSeconds: 17, concurrency: 3 })
       await page.getByText('自动恢复任务', { exact: true }).waitFor()
+      view.recovery.tasks.push({ ...view.recovery.tasks[0], id: 'recovery-cancel', email: 'cancel@example.invalid', step: 'prepare', status: 'queued' })
+      await page.getByRole('button', { name: '刷新任务', exact: true }).click()
+      const recoveryTaskSection = page.getByText('自动恢复任务', { exact: true }).locator('../..')
+      const cancelRow = recoveryTaskSection.locator('article').filter({ hasText: 'cancel@example.invalid' })
+      await cancelRow.getByRole('button', { name: '更多 cancel@example.invalid 的恢复操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '取消未开始任务', exact: true }).click()
+      const cancelRecovery = page.getByRole('alertdialog', { name: '取消未开始任务（1）', exact: true })
+      await cancelRecovery.getByRole('button', { name: '确认', exact: true }).click()
+      await cancelRecovery.waitFor({ state: 'hidden' })
+      assert.equal(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).operation, 'cancel')
       await page.getByRole('checkbox', { name: '全选任务', exact: true }).locator('..').click()
       await page.getByRole('button', { name: '执行（1）', exact: true }).click()
       const pauseRecovery = page.getByRole('alertdialog', { name: '暂停（1）', exact: true })
       await pauseRecovery.getByRole('button', { name: '确认', exact: true }).click()
       await pauseRecovery.waitFor({ state: 'hidden' })
       assert.deepEqual(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).taskIds, ['recovery-auto-held'])
-      await page.getByRole('button', { name: '核实并继续', exact: true }).click()
+      await page.getByRole('button', { name: '更多 child-1@example.invalid 的恢复操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '核实并继续', exact: true }).click()
       const resumeRecovery = page.getByRole('alertdialog', { name: '核实并继续（1）', exact: true })
       await resumeRecovery.getByRole('button', { name: '确认', exact: true }).click()
       await resumeRecovery.waitFor({ state: 'hidden' })
-      await page.getByRole('button', { name: '子号退出', exact: true }).click()
+      await page.getByRole('button', { name: '更多 child-1@example.invalid 的恢复操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '子号退出', exact: true }).click()
       const leaveRecovery = page.getByRole('alertdialog', { name: '子号退出（1）', exact: true })
       await leaveRecovery.getByText(/不会标记自动恢复成功/).waitFor()
       await leaveRecovery.getByRole('button', { name: '确认', exact: true }).click()
@@ -723,7 +794,8 @@ async function main() {
       view.recovery.tasks[0].workspaceId = 'workspace-no-longer-available'
       await page.getByRole('button', { name: '刷新任务', exact: true }).click()
       await page.getByText(/mother@example.invalid · workspace-no-longer-available/).waitFor()
-      await page.getByRole('button', { name: '暂停', exact: true }).click()
+      await page.getByRole('button', { name: '更多 child-1@example.invalid 的恢复操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '暂停', exact: true }).click()
       const lostTaskPause = page.getByRole('alertdialog', { name: '暂停（1）', exact: true })
       await lostTaskPause.getByRole('button', { name: '确认', exact: true }).click()
       await lostTaskPause.waitFor({ state: 'hidden' })
@@ -802,10 +874,15 @@ async function main() {
       ])
       await page.getByText('新增 1 · 跳过 0', { exact: true }).waitFor()
       assert.ok(deskCalls.filter(c => c.action === 'inbox').length >= inboxReads + 2, 'reopening a completed background sync refreshes the inbox after reading its result')
+      failMailSyncPolls = 1
+      await page.waitForResponse(response => response.url().endsWith('/team-maintenance/desk') && response.request().postDataJSON()?.action === 'mail_sync' && response.status() === 503)
+      await page.getByRole('alert').filter({ hasText: '模拟同步状态查询失败' }).waitFor()
+      await page.getByRole('button', { name: /工作区变更通知/ }).waitFor()
       await page.getByRole('button', { name: /工作区变更通知/ }).click()
       const mailDialog = page.getByRole('dialog', { name: '邮件详情' })
       await mailDialog.getByText(/只读正文/).waitFor()
       assert.equal(await mailDialog.locator('img').count(), 0)
+      await page.getByRole('alert').filter({ hasText: '模拟同步状态查询失败' }).waitFor({ state: 'hidden' })
       await page.keyboard.press('Escape')
       await mailDialog.waitFor({ state: 'hidden' })
       revoked = true
