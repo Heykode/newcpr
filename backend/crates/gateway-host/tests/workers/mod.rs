@@ -62,6 +62,22 @@ impl ScheduledTask for CountingTask {
 }
 
 #[derive(Clone)]
+struct WakingTask {
+    counting: CountingTask,
+    wake: Arc<Notify>,
+}
+
+impl ScheduledTask for WakingTask {
+    fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>> {
+        self.counting.run_cycle(context)
+    }
+
+    fn wait_for_wake(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.wake.notified())
+    }
+}
+
+#[derive(Clone)]
 struct PanicOnceTask {
     runs: Arc<AtomicUsize>,
 }
@@ -564,6 +580,62 @@ async fn renewal_failure_cancels_old_cycle_before_another_leader_cycle_starts() 
 
     assert_eq!(task.maximum_active.load(Ordering::SeqCst), 1);
     supervisor.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_wake_shortens_idle_without_bypassing_backoff_or_busy_leases() {
+    for case in ["idle", "failed", "busy"] {
+        let task = WakingTask {
+            counting: CountingTask::new(usize::from(case == "failed")),
+            wake: Arc::default(),
+        };
+        let leases = Arc::new(FakeLeasePort::default());
+        if case == "busy" {
+            leases.script(
+                target_worker(),
+                [
+                    LeaseStep::Busy(Some(Duration::from_millis(10))),
+                    LeaseStep::Acquired,
+                ],
+            );
+        }
+        let supervisor = supervisor();
+        supervisor
+            .start(target_plan(task.clone(), backoff_schedule()), leases)
+            .unwrap();
+        yield_until(|| {
+            if case == "busy" {
+                task_health(&supervisor, &target_worker()).state == WorkerRuntimeState::Standby
+            } else {
+                task.counting.runs.load(Ordering::SeqCst) == 1
+            }
+        })
+        .await;
+        task.wake.notify_one();
+        if case == "idle" {
+            yield_until(|| task.counting.runs.load(Ordering::SeqCst) == 2).await;
+        } else {
+            tokio::time::advance(Duration::from_millis(9)).await;
+            assert_eq!(
+                task.counting.runs.load(Ordering::SeqCst),
+                usize::from(case == "failed")
+            );
+            tokio::time::advance(Duration::from_millis(1)).await;
+            // A pending wake can be consumed only after the guarded retry succeeds.
+            let expected = if case == "failed" { 3 } else { 2 };
+            yield_until(|| task.counting.runs.load(Ordering::SeqCst) == expected).await;
+        }
+        let completed = task.counting.runs.load(Ordering::SeqCst);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            task.counting.runs.load(Ordering::SeqCst),
+            completed,
+            "{case}"
+        );
+        supervisor.shutdown(Duration::from_secs(1)).await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

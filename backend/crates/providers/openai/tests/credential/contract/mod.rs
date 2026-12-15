@@ -1246,6 +1246,70 @@ fn credential_expired_failure_marks_unified_account_expired() {
 }
 
 #[test]
+fn terminal_refresh_expiry_survives_later_business_and_diagnostic_rejections() {
+    for diagnostic in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_primary", "at-primary");
+        let account = store.account("acct_primary").unwrap();
+        block_on(store.expire_access_token(&account, SystemTime::now())).unwrap();
+        block_on(store.apply_state_change(AccountStateChange {
+            account_id: account.id().clone(),
+            expected_revision: account.revision(),
+            credential_state: CredentialState::Expired,
+            observed_at: SystemTime::now(),
+            error_reason: Some(AccountErrorReason::CredentialExpired),
+            message: Some("refresh_token_invalidated".to_owned()),
+        }))
+        .unwrap();
+        let terminal = store.account("acct_primary").unwrap();
+        let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+        let authentication = store.authentication(terminal.id());
+        if diagnostic {
+            block_on(selector.record_diagnostic_failure(
+                &terminal,
+                &authentication,
+                CodexAccountFailure::CredentialExpired,
+                Some("token_revoked".to_owned()),
+            ))
+            .unwrap();
+        } else {
+            block_on(selector.record_failure(
+                &terminal,
+                &authentication,
+                CodexAccountFailure::CredentialExpired,
+                Some("token_revoked".to_owned()),
+            ))
+            .unwrap();
+        }
+        assert_eq!(store.account("acct_primary").unwrap(), terminal);
+    }
+}
+
+#[test]
+fn expired_access_recovery_keeps_a_failure_reason_without_an_upstream_message() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "at-primary");
+    let account = store.account("acct_primary").unwrap();
+    block_on(store.expire_access_token(&account, SystemTime::now())).unwrap();
+    let expired = store.account("acct_primary").unwrap();
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    block_on(selector.record_failure(
+        &expired,
+        &store.authentication(expired.id()),
+        CodexAccountFailure::CredentialExpired,
+        None,
+    ))
+    .unwrap();
+    let retained = store.account("acct_primary").unwrap();
+    assert_eq!(retained.credential_state(), CredentialState::Ready);
+    assert_eq!(
+        retained.last_error_reason(),
+        Some(AccountErrorReason::AccessTokenExpired)
+    );
+    assert!(retained.last_error_message().is_some());
+}
+
+#[test]
 fn credential_expired_failure_keeps_expired_oauth_for_bounded_refresh_recovery() {
     let store = Arc::new(MemoryAccountStore::default());
     let mut expired_profile = profile("chatgpt-acct_primary");

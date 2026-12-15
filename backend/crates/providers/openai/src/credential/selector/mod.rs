@@ -247,6 +247,12 @@ pub struct CodexCredentialSelector {
     scheduling_projection: super::scheduling_projection::SchedulingProjectionCache,
 }
 
+enum ExpiryUpdate {
+    Recorded,
+    WakeRefresh,
+    RetrySnapshot,
+}
+
 enum SessionAffinityLookup {
     Missing,
     Bound(ProviderSessionAffinityBinding),
@@ -1869,7 +1875,7 @@ impl CodexCredentialSelector {
         diagnostic: bool,
     ) -> Result<(), CredentialSelectionError> {
         // 空闲时保持到期写入与恢复标记先于 RT exchange；租约忙也不能丢弃 401
-        let _guard = if sent.has_refresh_token() {
+        let guard = if sent.has_refresh_token() {
             self.credential_mutation_guard(sent).await?
         } else {
             None
@@ -1880,8 +1886,19 @@ impl CodexCredentialSelector {
                 .apply_credential_expiry(&account, now, message.clone(), diagnostic)
                 .await
             {
-                Ok(true) => return Ok(()),
-                Ok(false) | Err(CredentialSelectionError::AccountSnapshotChanged) => (),
+                Ok(ExpiryUpdate::Recorded) => return Ok(()),
+                Ok(ExpiryUpdate::WakeRefresh) => {
+                    // Refresh takes this same lease. Drop would release it asynchronously.
+                    if let Some(guard) = guard
+                        && guard.release().await.is_err()
+                    {
+                        tracing::warn!("Failed to release credential lease before OAuth refresh");
+                    }
+                    self.repository.request_refresh();
+                    return Ok(());
+                }
+                Ok(ExpiryUpdate::RetrySnapshot)
+                | Err(CredentialSelectionError::AccountSnapshotChanged) => (),
                 Err(error) => return Err(error),
             }
             // Cookie CAS 保留到期时间；若它先推进版本，只对仍是出站 AT 的新快照重试
@@ -1905,7 +1922,13 @@ impl CodexCredentialSelector {
         now: SystemTime,
         message: Option<String>,
         diagnostic: bool,
-    ) -> Result<bool, CredentialSelectionError> {
+    ) -> Result<ExpiryUpdate, CredentialSelectionError> {
+        // RT 已确认失效后，同一凭据的资源服务 401 不能重新打开续期窗口。
+        if account.credential_state() == CredentialState::Expired
+            && account.last_error_reason() == Some(AccountErrorReason::CredentialExpired)
+        {
+            return Ok(ExpiryUpdate::Recorded);
+        }
         let expires_at = account.access_token_expires_at().filter(|_| {
             account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
                 && account.has_refresh_token()
@@ -1924,7 +1947,7 @@ impl CodexCredentialSelector {
                 .await
                 .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?;
             if !expired {
-                return Ok(false);
+                return Ok(ExpiryUpdate::RetrySnapshot);
             }
             self.feedback()
                 .record_rejection(account.id(), account.revision(), now);
@@ -1932,7 +1955,11 @@ impl CodexCredentialSelector {
                 account_id = %account.id(),
                 "OpenAI access token rejected before expiry; deferring to OAuth refresh"
             );
-            return Ok(true);
+            return Ok(if pending_refresh.is_none() {
+                ExpiryUpdate::WakeRefresh
+            } else {
+                ExpiryUpdate::Recorded
+            });
         }
         let state = if expires_at.is_some_and(|expiry| expiry <= now)
             && refresh_recovery_deadline(expires_at).is_some_and(|deadline| deadline > now)
@@ -1948,6 +1975,15 @@ impl CodexCredentialSelector {
             CredentialState::Ready
         } else {
             CredentialState::Expired
+        };
+        let message = if state == CredentialState::Ready {
+            Some(
+                message
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or_else(|| "OpenAI access token expired".to_owned()),
+            )
+        } else {
+            message
         };
         self.apply_credential_state(
             account,
@@ -1967,8 +2003,12 @@ impl CodexCredentialSelector {
         if let Some(rejected) = pending_refresh {
             self.feedback()
                 .record_rejection(account.id(), rejected, now);
+        } else if state == CredentialState::Ready
+            && account.last_error_reason() != Some(AccountErrorReason::AccessTokenExpired)
+        {
+            return Ok(ExpiryUpdate::WakeRefresh);
         }
-        Ok(true)
+        Ok(ExpiryUpdate::Recorded)
     }
 
     async fn apply_credential_state(

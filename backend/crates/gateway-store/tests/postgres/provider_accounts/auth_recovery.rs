@@ -1,6 +1,70 @@
 use super::*;
 
 #[tokio::test]
+async fn terminal_expiry_survives_later_access_rejections_but_allows_fresh_success() {
+    let Some(database) = TestDatabase::create("expiry_priority").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let id = ProviderAccountId::new("acct_expiry_priority").unwrap();
+    let mut seed = account(id.as_str(), "user-expiry-priority");
+    seed.has_refresh_token = true;
+    repository.insert_provider_account(seed).await.unwrap();
+    let now = SystemTime::now();
+    let change = |offset, credential_state, error_reason| AccountStateChange {
+        account_id: id.clone(),
+        expected_revision: CredentialRevision::new(1).unwrap(),
+        credential_state,
+        observed_at: now + std::time::Duration::from_secs(offset),
+        error_reason,
+        message: error_reason.map(|_| "synthetic rejection".to_owned()),
+    };
+    repository
+        .apply_state_change(change(
+            1,
+            CredentialState::Expired,
+            Some(AccountErrorReason::CredentialExpired),
+        ))
+        .await
+        .unwrap();
+    for diagnostic in [false, true] {
+        let rejected = change(
+            2,
+            CredentialState::Ready,
+            Some(AccountErrorReason::AccessTokenExpired),
+        );
+        let result = if diagnostic {
+            repository.apply_diagnostic_state_change(rejected).await
+        } else {
+            repository.apply_state_change(rejected).await
+        };
+        let current = repository
+            .load_current_credential(&id)
+            .await
+            .unwrap()
+            .account;
+        assert_eq!(current.credential_state(), CredentialState::Expired);
+        assert_eq!(
+            current.last_error_reason(),
+            Some(AccountErrorReason::CredentialExpired)
+        );
+        assert!(result.is_err());
+    }
+    repository
+        .apply_diagnostic_state_change(change(3, CredentialState::Ready, None))
+        .await
+        .unwrap();
+    let current = repository
+        .load_current_credential(&id)
+        .await
+        .unwrap()
+        .account;
+    assert_eq!(current.credential_state(), CredentialState::Ready);
+    assert_eq!(current.last_error_reason(), None);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn model_rejection_expiry_preserves_cookie_cas_and_fences_token_rotation() {
     let Some(database) = TestDatabase::create("rejected_oauth_expiry").await else {
         return;
