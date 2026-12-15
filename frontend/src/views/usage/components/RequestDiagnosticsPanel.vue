@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { OpsError, OpsErrorMetadata, UsageRecordDetail } from '@/api'
+import type { OpsErrorMetadata, UsageRecordDetail } from '@/api'
 import { Download, RefreshCw } from '@lucide/vue'
 import { computed } from 'vue'
 import { getRequestDiagnosticsBundle } from '@/api'
@@ -13,7 +13,8 @@ import RequestCaptureDetails from './RequestCaptureDetails.vue'
 import RequestTransportFailure from './RequestTransportFailure.vue'
 import UsageDetailCodePanel from './UsageDetailCodePanel.vue'
 
-const props = withDefaults(defineProps<{ requestId: string, initialDetail?: UsageRecordDetail, metadata?: OpsErrorMetadata, errorRecord?: OpsError, active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ requestId: string, initialDetail?: UsageRecordDetail, metadata?: OpsErrorMetadata, pairedRequestId?: string, active?: boolean }>(), { active: true })
+const emit = defineEmits<{ switchRequest: [id: string] }>()
 const { downloadBlob } = useDownload()
 const { loading: exporting, run: runExport } = useAsyncAction()
 const { selectedId, detail, loading, error, refresh } = useRequestDiagnostics(() => props.requestId, () => props.active, props.initialDetail)
@@ -22,8 +23,14 @@ const events = computed(() => (trace.value?.events ?? []).map(event => ({
   ...event,
   content: JSON.stringify(event.data, null, 2),
 })))
-const selectedError = computed(() => props.errorRecord?.requestId === selectedId.value ? props.errorRecord : undefined)
 const canExport = computed(() => !!selectedId.value)
+
+function selectRelated(id: string) {
+  if (id === props.pairedRequestId)
+    emit('switchRequest', id)
+  else
+    selectedId.value = id
+}
 
 function download() {
   if (!canExport.value || exporting.value)
@@ -66,9 +73,6 @@ function download() {
     <p class="mb-3 text-cp-xs leading-relaxed text-cp-text-secondary">
       导出包含关联请求、错误与诊断事实；认证信息自动脱敏，分享前请审阅业务内容。
     </p>
-    <p v-if="!loading && !selectedError" class="text-cp-xs leading-relaxed text-cp-text-secondary">
-      当前页面没有错误摘要，导出时将重新读取此请求的关联记录。
-    </p>
     <p v-if="loading" role="status" class="text-cp-sm text-cp-text-secondary">
       正在加载诊断记录…
     </p>
@@ -81,7 +85,7 @@ function download() {
         尝试记录可能不完整，诊断包会保留此缺口，不能仅按列表条数判断实际尝试次数。
       </p>
       <div v-if="detail.relatedRequests?.length" class="mb-3 flex flex-wrap gap-2">
-        <BaseButton v-for="related in detail.relatedRequests" :key="related.requestId" variant="soft" size="sm" class="max-w-full" @click="selectedId = related.requestId">
+        <BaseButton v-for="related in detail.relatedRequests" :key="related.requestId" variant="soft" size="sm" class="max-w-full" @click="selectRelated(related.requestId)">
           {{ related.relation === 'recovers' ? '查看先前失败' : detail.replay?.verified === false ? '查看候选请求' : '查看恢复请求' }} · {{ related.requestId }}
         </BaseButton>
       </div>

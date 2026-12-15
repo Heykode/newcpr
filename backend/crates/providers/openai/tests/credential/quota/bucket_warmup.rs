@@ -208,6 +208,83 @@ async fn zero_percent_request_skips_cycle_and_survives_usage_refresh() {
 }
 
 #[tokio::test]
+async fn premium_marker_with_only_general_usage_skips_zero_percent_warmup() {
+    let (store, server, now, reset) = setup().await;
+    let quota = service(&store, &server);
+    quota
+        .execute_bucket_warmup_at(Utc.timestamp_opt(reset - 1, 0).unwrap())
+        .await
+        .unwrap();
+    let account = store.account("acct_bucket_warmup").unwrap();
+    let next = reset + 604800;
+    quota
+        .synchronize_passive_headers(
+            &account,
+            &[
+                ("x-codex-active-limit".into(), "premium".into()),
+                ("x-codex-secondary-used-percent".into(), "0".into()),
+                ("x-codex-secondary-window-minutes".into(), "10080".into()),
+                ("x-codex-secondary-reset-at".into(), next.to_string()),
+            ],
+            SystemTime::now(),
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await
+        .unwrap();
+    let saved = store.quota_json("acct_bucket_warmup").unwrap();
+    assert_eq!(saved["active_limit"], "premium");
+    assert!(saved["rate_limits_by_limit_id"].get("premium").is_none());
+    mount_usage(&server, next, 0, 1).await;
+    mount_warmup(&server, 0).await;
+    quota.refresh_account(account.id()).await.unwrap();
+    let result = service(&store, &server)
+        .execute_bucket_warmup_at(now)
+        .await
+        .unwrap();
+    assert_eq!((result.warmed_up, result.failed), (0, 0));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn premium_usage_requires_a_successful_generic_window_without_a_dedicated_bucket() {
+    let (store, server, _, _) = setup().await;
+    let quota = service(&store, &server);
+    let account = store.account("acct_bucket_warmup").unwrap();
+    let now = SystemTime::now();
+    let mut headers = vec![
+        ("x-codex-active-limit".into(), "premium".into()),
+        ("x-codex-secondary-used-percent".into(), "0".into()),
+        ("x-codex-secondary-window-minutes".into(), "10080".into()),
+    ];
+    quota
+        .synchronize_passive_headers(
+            &account,
+            &headers,
+            now - Duration::from_secs(1),
+            QuotaRefreshAuthority::PreserveAccess,
+        )
+        .await
+        .unwrap();
+    let failed = store.quota_json("acct_bucket_warmup").unwrap();
+    assert!(failed.get("_cpr_bucket_last_used_at").is_none());
+
+    headers.push(("x-premium-primary-used-percent".into(), "2".into()));
+    quota
+        .synchronize_passive_headers(
+            &account,
+            &headers,
+            now,
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await
+        .unwrap();
+    let saved = store.quota_json("acct_bucket_warmup").unwrap();
+    let used = &saved["_cpr_bucket_last_used_at"];
+    assert!(used.get("codex").is_none());
+    assert_eq!(used["premium"], json!(chrono::DateTime::<Utc>::from(now)));
+}
+
+#[tokio::test]
 async fn named_bucket_request_does_not_skip_general_bucket() {
     let (store, server, now, reset) = setup().await;
     let quota = service(&store, &server);

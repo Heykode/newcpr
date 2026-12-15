@@ -382,16 +382,21 @@ Continuation 仍受原请求的 Client Key、账号范围、Provider 和发送/�
 - xAI 原生续接仅保存账号/session 元数据，失效返回 `previous_response_not_found`，由客户端提交完整历史重发；
 - scope 外账号、跨 Key 复用或不明确发送结果均 fail closed。
 
-Codex OAuth 的 HTTP 全量历史由独占租用的上游 WS 比较。连接只持有上一轮的响应 ID、项数和
-绑定 Client Key 与请求属性的前缀摘要，随连接回收，不保存完整 transcript。增量只改写出站副本，
+Codex OAuth 的 Responses SSE 和 Chat JSON/SSE 完整历史由独占租用的上游 WS 比较。连接只持有上一轮的响应 ID、项数和
+绑定 Client Key、入口协议与请求属性的前缀摘要，随连接回收，不保存完整 transcript。增量只改写出站副本，
 本次完整请求仍可用于安全回退；实际发送帧用于大小检查与审计。账号和出口等池键隔离、
 按账号建连名额与既有空闲回收继续由原连接池管理。
 续接属性按固定官方实现比较 model、tools、tool_choice、parallel_tool_calls、reasoning、store、stream、
 include、service_tier、prompt_cache_key、prompt_cache_options 和 text；其他请求扩展不额外阻断增量。
-历史项按 Codex ResponseItem 及嵌套回传结构计算只读摘要，统一缺省值、空 reasoning content 和别名；未知类型按原值比较。
+Responses 历史项按 Codex ResponseItem 及嵌套回传结构计算只读摘要，统一缺省值、空 reasoning content 和别名；未知类型按原值比较。
 上游采样元数据和客户端内部分析字段不参与比较；客户端工具结果元数据及其调用位置、名称、参数必须保留。
 正文、工具参数、工具定义、schema、annotations 和 logprobs 不合并，也不改写或保存正文。
-允许空增量及完整空输出；未完成、缺失输出项或前缀不匹配继续走完整请求。摘要仍绑定 Client Key 和物理连接。
+两种协议都允许空增量，只有 Responses 接受完整空输出。Chat 从转换前的入口判定协议，按转换后、已清洗的出站内容匹配。
+只接受一条纯文本助手回复或一次普通函数调用；跨轮忽略回填时重建的消息 ID，保留函数调用 ID、名称和原始参数。
+同一轮内，`ChatStream` 用首个有效输出项 ID 的摘要核对分片、完成项和终态。ID 可省略，格式无效或冲突只取消该轮 Chat 自动续接资格。
+用户消息和工具结果按完整项比较。未完成、缺失输出项、无法回填或前缀不匹配继续走完整请求。
+Chat 在 `HttpHistory::observe` 中同时检查流式字段和完成状态；流中已出现的不可回填信息不能被精简终态覆盖。
+不改变原生 Responses 的历史比较、物理连接归还时机或显式续接 ID 提取。
 
 
 会话绑定由 Store 保存带代次的账号事实，Provider 在取得租约后、发送前执行 CAS；冲突释放租约并重读。
@@ -539,8 +544,10 @@ credential 与 quota 是两组独立事实：credential refresh 不等于 quota 
   以及 Session continuation、Guardian 与头像缓存；历史 State 保留既有 revision 防线。
 - 普通 Responses、文本与额度刷新按头名前缀分桶：通用 `x-codex-primary-*`、
   `x-codex-secondary-*` 更新 Codex 额度，即使 active-limit 为 `premium` 也不迁移。
-  仅图片生成/编辑端点在活动计量项没有独立 key 时迁移通用窗口，成功与失败路径一致；
+  仅图片生成/编辑端点在活动计量项为 `image_gen` 或 `imagegen_premium` 且没有对应独立 key 时迁移通用窗口，成功与失败路径一致；
   具名额度不覆盖 Codex 周窗口，也不改变账号级套餐访问结论。保留原观测时间和写入权限。
+- 被动合并和历史观测共用镜像去重：主窗口相同时，还需核对通用桶有事实的次窗口。仅返回通用窗口的 `premium`
+  成功请求以 `codex` 记录使用时刻，原活动标识和点数判定不变。
 - quota refresh、正常推理返回的 rate-limit headers 和后台健康任务汇入同一额度事实；套餐只用于展示与
   目录 cache 隔离，不创建套餐专属状态机。
 

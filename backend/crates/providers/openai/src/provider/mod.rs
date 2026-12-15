@@ -78,8 +78,9 @@ use crate::transport::profile::{
     APPCAST_POLL_INTERVAL, CodexDesktopReleaseService, CodexWireProfileState,
 };
 use crate::transport::protocol::responses::{
-    CodexResponsesRequest, PREVIOUS_RESPONSE_NOT_FOUND_CODE, PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE,
-    PreviousResponseScope, ResponseEventSignals, TransportRequirement, transport_requirement,
+    CodexResponsesRequest, HistoryProtocol, PREVIOUS_RESPONSE_NOT_FOUND_CODE,
+    PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE, PreviousResponseScope, ResponseEventSignals,
+    TransportRequirement, transport_requirement,
 };
 use crate::transport::protocol::websocket::WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE;
 use crate::transport::request::{
@@ -825,6 +826,9 @@ impl Provider for CodexProvider {
         );
         let mut upstream_request = encode_generate_request(generate, upstream_model.as_str(), None)
             .map_err(map_request_error)?;
+        if is_chat {
+            upstream_request.history_protocol = HistoryProtocol::Chat;
+        }
         upstream_request.quality_probe = generate.quality_probe().cloned();
         quality_probe::initialize(
             &mut upstream_request,

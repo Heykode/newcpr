@@ -9148,7 +9148,14 @@ async fn image_quota_headers_keep_the_codex_weekly_window_and_access_state() {
         (ImageRequestKind::Generation, "/codex/images/generations"),
         (ImageRequestKind::Edit, "/codex/images/edits"),
     ] {
-        for status in [200, 400] {
+        for (status, active) in [
+            (200, "imagegen_premium"),
+            (400, "imagegen_premium"),
+            (200, "image_gen"),
+            (400, "image_gen"),
+            (200, "premium"),
+            (400, "premium"),
+        ] {
             let store = Arc::new(MemoryAccountStore::default());
             let account_id = "acct_provider_contract";
             create_account(&store, account_id).await;
@@ -9180,15 +9187,19 @@ async fn image_quota_headers_keep_the_codex_weekly_window_and_access_state() {
                 .expect("initial weekly quota");
             let initial = quota.read_account(account.id()).await.unwrap().unwrap();
             let response = br#"{"data":[{"b64_json":"AAEC"}]}"#;
-            // 生图响应仅用 active-limit 标明归属，窗口仍使用通用 x-codex 头
+            let (used, minutes, reset) = if active == "premium" {
+                ("97", "10080", "1900604800")
+            } else {
+                ("0", "1440", "1900000000")
+            };
             Mock::given(method("POST"))
                 .and(path(endpoint))
                 .respond_with(
                     ResponseTemplate::new(status)
-                        .insert_header("x-codex-active-limit", "imagegen_premium")
-                        .insert_header("x-codex-primary-used-percent", "0")
-                        .insert_header("x-codex-primary-window-minutes", "1440")
-                        .insert_header("x-codex-primary-reset-at", "1900000000")
+                        .insert_header("x-codex-active-limit", active)
+                        .insert_header("x-codex-primary-used-percent", used)
+                        .insert_header("x-codex-primary-window-minutes", minutes)
+                        .insert_header("x-codex-primary-reset-at", reset)
                         .insert_header("x-codex-secondary-used-percent", "0")
                         .insert_header("x-codex-secondary-window-minutes", "0")
                         .insert_header("x-codex-secondary-reset-at", "")
@@ -9238,10 +9249,27 @@ async fn image_quota_headers_keep_the_codex_weekly_window_and_access_state() {
                 .iter()
                 .find(|window| window.is_account_wide())
                 .unwrap();
+            if active == "premium" {
+                // 次级头提供了 0% 但没有周期，不能把它当成第二个周窗口。
+                let windows = snapshot.windows();
+                assert!(windows.iter().all(|window| window.is_account_wide()));
+                assert_eq!(
+                    windows
+                        .iter()
+                        .filter(|window| window.window_seconds() == Some(604_800))
+                        .count(),
+                    1
+                );
+                assert_eq!(core.key(), initial.windows()[0].key());
+                assert_eq!(core.window_seconds(), Some(604_800));
+                assert_eq!(core.used_percent(), Some(97.0));
+                server.verify().await;
+                continue;
+            }
             let image = snapshot
                 .windows()
                 .iter()
-                .find(|window| window.source() == "imagegen_premium")
+                .find(|window| window.source() == active)
                 .unwrap();
             assert_eq!(core, &initial.windows()[0]);
             assert_eq!(image.window_seconds(), Some(86_400));

@@ -25,7 +25,9 @@ use crate::transport::{
     headers::websocket_header_pairs,
     profile::CodexWireProfileState,
     protocol::{
-        responses::{CodexResponsesRequest, TransportRequirement, transport_requirement},
+        responses::{
+            CodexResponsesRequest, HistoryProtocol, TransportRequirement, transport_requirement,
+        },
         websocket::{
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
             websocket_payload_audit_snapshot, websocket_response_create_payload_text,
@@ -491,7 +493,7 @@ impl CodexBackendClient {
         )
         .await;
         let can_reduce_history = requirement == TransportRequirement::NewChain
-            && request.stream()
+            && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {

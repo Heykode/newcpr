@@ -54,11 +54,18 @@
 
 ### HTTP 全历史的连接内增量
 
-- 普通 HTTP/SSE
-  `store=false` 生成请求，在独占池化物理连接后比较历史；显式续接、下游 WS、非流式及预热旁路。
+- Codex OAuth 的 Responses SSE 与 Chat JSON/SSE `store=false` 新链生成请求，在独占池化物理连接后比较历史；
+  显式续接、下游 WS、原生 Responses 非流式及预热旁路。入口协议在 Chat 转换前确定，不从上游正文或客户端扩展字段推断。
 - 请求属性采用 Codex 的 model、tools、tool_choice、parallel_tool_calls、reasoning、store、stream、include、service_tier、prompt_cache_key、prompt_cache_options 和 text；每轮扩展不额外阻断续接。
-  已鉴权下游 Key 和上一轮完整输入/输出的顺序摘要共同决定复用；允许空增量和完整空输出，历史或上述属性变化、输出不完整时不得误用旧 response ID。
-- 历史摘要区分 Input/Output，按固定 Codex ResponseItem 及嵌套回传结构投影，统一省略/null、reasoning 空 content 和 compaction 别名；未知类型保留原值比较。
+  已鉴权下游 Key、入口协议和上一轮完整输入/输出的顺序摘要共同决定复用；允许空增量，历史或上述属性变化、输出不完整时不得误用旧 response ID。
+- Chat JSON/SSE 可交替使用。上一轮须为单条可回填的非空助手纯文本，或单次普通函数调用（调用 ID、名称、原始参数完全匹配）。
+  其余输入逐项保留缓存断点和工具结果等扩展字段。推理、拒答、加密项、非空标注或 logprobs、多项及空输出均不续接。
+  Chat 已交付的流式标注、概率或其他不可回填内容不能因完成项或终态省略而重新取得增量资格。
+  同一轮内分片 `item_id` 和输出项 `id` 可省略，出现时须为相同的非空字符串。即使正文相同，ID 冲突后下一轮也必须全量发送。
+  该约束不跨轮比较重建的消息 ID，不替代函数 `call_id` 比较。验证冲突时覆盖有无逐项完成事件及后续正常恢复增量。
+  `response.completed` 必须带 `status=completed`，`output` 可省略但存在时须为数组；仅取消该轮 Chat 自动匹配，不改变原生终态交付、连接回池或显式续接。
+  验收须通过正常 Provider 初始化和 Chat 入口核对真实 WS 出站帧，不向 Chat 注入原生 Responses 会话状态。
+- Responses 允许完整空输出。历史摘要区分 Input/Output，按固定 Codex ResponseItem 及嵌套回传结构投影，统一省略/null、reasoning 空 content 和 compaction 别名；未知类型保留原值比较。
   上游内部结果元数据与客户端分析字段不参与；客户端回传的工具结果元数据、调用位置/名称/参数参与。工具定义、schema、annotations、logprobs 和业务参数保留完整 JSON。
   规范夹具来自固定官方 Codex serde，不能以本地摘要算法生成预期。
 - 摘要随 socket 生命周期回收；只裁剪出站副本。日志与大小检查使用实际出站帧，HTTP 回退

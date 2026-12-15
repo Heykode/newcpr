@@ -34,10 +34,12 @@ malformed terminals and explicit failed statuses are not success.
   when `x-codex-active-limit` is `premium` or another name. Header prefixes own
   the buckets; active-limit alone does not reassign ordinary model quota.
 - Only image generation/edit endpoints use `parse_image_rate_limit_headers`.
-  If the active limit is not `codex` and its key is absent, move the generic
-  window to that active key. Preserve explicit named buckets, including a
-  name-only entry. Image observations must not overwrite the Codex weekly
-  window or independently change its access state.
+  Move a generic window only if the active limit is `image_gen` or
+  `imagegen_premium` and its own key is absent. Preserve explicit named
+  buckets, including a name-only entry. A non-image marker such as `premium`
+  leaves the generic window in `codex`, updating the existing weekly window
+  rather than duplicating it. A dedicated image window must not overwrite
+  that weekly window or independently change its access state.
 - Carry the image endpoint context through both successful JSON responses and
   `OpenAiFailureContext`; preserve capture time and passive-write authority.
 - Verify parser positive/negative cases, ordinary premium headers exhausting
@@ -51,6 +53,10 @@ merge only the recorded response into an empty document, discard default windows
 that mirror named buckets, and match the exact window key. Never borrow a current
 snapshot to fill a missing historical bucket. This shared native parser does not
 enable the excluded plugin quota-history query API.
+When the generic primary matches a named primary, drop the generic copy only if
+the same named bucket also matches any meaningful generic secondary. A zero
+secondary with neither duration nor reset is a placeholder, not an independent
+window. Apply this check before weekly readings and snapshot replacement.
 
 ## Reset Facts
 
@@ -189,6 +195,10 @@ require the current denial's fresh evidence.
 Passive successful requests and semantic output record per-generic-bucket usage timestamps even
 at rounded zero percent. Active refresh preserves this evidence; named/image buckets do not mark
 generic subscription use. Bucket progress is durable and separate from quota observations.
+If `premium` is only a marker and the sole observation is a generic bucket with
+a real window, keep `active_limit` intact but record usage against `codex`.
+Do not extrapolate this exception to a dedicated bucket, unknown marker,
+metadata alone, or a failed request without usage evidence.
 The worker rechecks five minutes after a registered reset and claims one combined request only
 when the enabled bucket is still unused. A CAS fences credential revision, progress revision,
 settings, observation time, enabled/access/pause state and model policy. Configuration or identity

@@ -12,6 +12,7 @@ import { createPinia } from 'pinia'
 import { i18n, setLocale } from '/src/i18n'
 import Concurrency from '/src/views/accounts/components/AccountConcurrencyModal.vue'
 import Detail from '/src/views/usage/components/UsageDetailModal.vue'
+import Diagnostics from '/src/views/usage/components/RequestDiagnosticsPanel.vue'
 import Records from '/src/views/usage/components/UsageRecordsTable.vue'
 import { useThemeStore } from '/src/stores/modules/theme.ts'
 import '/src/styles/index.css'
@@ -25,6 +26,7 @@ const app = createApp({ setup: () => () => h('main', { style: 'padding:12px' }, 
     rows: [{id:'a',outcome:'failed',errorMessage:'Final failure summary'}, {id:'b',outcome:'succeeded',errorMessage:'Earlier failure must stay hidden'}, {id:'c',outcome:'incomplete',errorCode:'incomplete_code'}],
   }) : null,
   mode.value === 'error' ? h(Detail, { ref:detail }) : null,
+  mode.value === 'diagnostics' ? h(Diagnostics, { requestId:'fail' }) : null,
   mode.value === 'concurrency' ? h(Concurrency, {accountId:'synthetic', modelValue:open.value,'onUpdate:modelValue':v=>open.value=v}) : null,
 ]) }).use(pinia).use(i18n)
 useThemeStore(pinia).initializeTheme()
@@ -51,6 +53,8 @@ async function main() {
       const page = await browser.newPage({ viewport: { width, height: 900 } })
       const errors = []
       const calls = []
+      const captures = []
+      const downloads = []
       page.on('pageerror', error => errors.push(error.message))
       await page.route('**/*', async (route) => {
         const url = new URL(route.request().url())
@@ -69,13 +73,15 @@ async function main() {
         }
         else if (path === '/api/admin/usage/records/detail') {
           const id = url.searchParams.get('id')
-          const failure = { id: 'fail', logicalOutcome: 'failed' }
-          const recovery = { id: 'recovery', logicalOutcome: 'succeeded', inputTokens: 100, cachedInputTokens: 80, uncachedInputTokens: 20 }
+          const verified = id !== 'legacy' && id !== 'candidate'
+          const failure = { id: verified ? 'fail' : 'legacy', logicalOutcome: 'failed' }
+          const recovery = { id: verified ? 'recovery' : 'candidate', logicalOutcome: 'succeeded', inputTokens: 100, cachedInputTokens: 80, uncachedInputTokens: 20 }
+          const isRecovery = id === recovery.id
           data = {
             id,
             requestId: id,
             recovered: id === 'legacy' || id === 'fail',
-            logicalOutcome: id === 'recovery' ? 'succeeded' : 'failed',
+            logicalOutcome: isRecovery ? 'succeeded' : 'failed',
             message: 'Synthetic final failure',
             accountName: 'Synthetic account',
             route: '/v1/responses',
@@ -97,12 +103,23 @@ async function main() {
             trace: null,
             attempts: [],
             attemptsComplete: false,
-            relatedRequests: [],
-            replay: id === 'failed-request' ? null : { verified: id !== 'legacy', failure: id === 'legacy' ? { ...failure, id } : failure, recovery, first: recovery, history: 'equal', accountChanged: true },
+            relatedRequests: id === 'failed-request'
+              ? []
+              : [{
+                  requestId: isRecovery ? failure.id : recovery.id,
+                  relation: isRecovery ? 'recovers' : 'recovered_by',
+                  outcome: isRecovery ? 'failed' : 'succeeded',
+                }],
+            replay: id === 'failed-request' ? null : { verified, failure, recovery, first: verified ? recovery : null, history: verified ? 'equal' : null, accountChanged: true },
           }
         }
         else if (path === '/api/admin/request-captures/by-request') {
+          captures.push(url.searchParams.get('requestId'))
           data = []
+        }
+        else if (path === '/api/admin/usage/diagnostics/export') {
+          downloads.push(url.searchParams.get('requestId'))
+          return route.fulfill({ contentType: 'application/zip', body: 'synthetic' })
         }
         else {
           throw new Error(`Unexpected API request: ${path}`)
@@ -137,12 +154,30 @@ async function main() {
       await page.getByRole('button', { name: '完整详情', exact: true }).click()
       await page.getByRole('dialog', { name: '使用记录详情', exact: true }).waitFor()
       const reads = () => calls.filter(path => path === '/api/admin/usage/records/detail').length
+      const panel = page.locator('section[aria-label="请求诊断"]')
+      const related = name => panel.getByRole('button', { name })
+      async function checkSelection(id, tab) {
+        await panel.getByText(id, { exact: true }).waitFor()
+        await panel.getByText('暂无详细采集材料', { exact: false }).waitFor()
+        assert.equal(await page.getByRole('radio', { name: tab, exact: true }).isChecked(), true)
+        assert.equal(await page.locator('dt').filter({ hasText: /^请求 ID$/ }).locator('..').locator('dd').first().textContent(), id)
+        assert.equal(captures.at(-1), id)
+        assert.equal(await panel.getByText('当前页面没有错误摘要', { exact: false }).count(), 0)
+        const [download] = await Promise.all([page.waitForEvent('download'), related('导出诊断包').click()])
+        assert.equal(downloads.at(-1), id)
+        assert.equal(download.suggestedFilename(), `diagnostics-${id}.zip`)
+        assert.equal(await download.failure(), null)
+      }
       assert.equal(reads(), 1)
       await page.evaluate(() => window.qa.detail.value.open({ id: 'fail', outcome: 'failed' }))
       await page.getByText('用量对比', { exact: true }).click()
       await page.getByText('首次重放', { exact: true }).waitFor()
+      await related('查看恢复请求').click()
+      await checkSelection('recovery', '恢复请求')
+      await related('查看先前失败').click()
+      await checkSelection('fail', '续写失败')
       await page.getByRole('radio', { name: '恢复请求' }).click()
-      await page.getByText('recovery', { exact: true }).first().waitFor()
+      await panel.getByText('recovery', { exact: true }).waitFor()
       await page.getByRole('radio', { name: '续写失败' }).click()
       await page.getByText('Synthetic final failure', { exact: true }).waitFor()
       assert.equal(reads(), 3)
@@ -154,6 +189,10 @@ async function main() {
       await page.getByText('恢复状态', { exact: true }).waitFor()
       assert.equal(await page.getByText('未确认', { exact: true }).count(), 1)
       assert.equal(await page.getByText('已恢复', { exact: true }).count(), 0)
+      await related('查看候选请求').click()
+      await checkSelection('candidate', '候选请求')
+      await related('查看先前失败').click()
+      await checkSelection('legacy', '续写失败')
       const viewport = page.getByRole('dialog').locator('div[tabindex="0"].overflow-auto').first()
       const offset = await viewport.evaluate((el) => {
         el.scrollTop = 80
@@ -161,12 +200,19 @@ async function main() {
       })
       assert.ok(offset > 0)
       await page.getByRole('radio', { name: '候选请求' }).click()
-      await page.getByText('recovery', { exact: true }).first().waitFor()
+      await panel.getByText('candidate', { exact: true }).waitFor()
       await page.getByRole('radio', { name: '续写失败' }).click()
       await page.getByText('未确认', { exact: true }).waitFor()
       assert.equal(await page.getByText('恢复状态', { exact: true }).count(), 1)
       assert.equal(await viewport.evaluate(el => el.scrollTop), offset)
       assert.equal(reads(), 5)
+      await page.evaluate(() => window.qa.mode.value = 'diagnostics')
+      await related('查看恢复请求').click()
+      await panel.getByText('recovery', { exact: true }).waitFor()
+      await related('返回本次请求').click()
+      await panel.getByText('fail', { exact: true }).waitFor()
+      await related('查看恢复请求').waitFor()
+      assert.equal(reads(), 8)
       await page.evaluate(() => {
         window.qa.mode.value = 'concurrency'
         window.qa.open.value = true

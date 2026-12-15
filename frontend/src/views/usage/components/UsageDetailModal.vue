@@ -50,6 +50,7 @@ const options = computed(() => {
     },
   ]
 })
+const pairedRequestId = computed(() => options.value.find(option => option.value !== activeId.value)?.value)
 
 const title = computed(() => {
   if (options.value.length)
@@ -108,7 +109,15 @@ defineExpose({ open })
         <UsageDetailState v-if="loading || error" :loading="loading" :error="error" @retry="reloadDetail" />
         <UsageErrorDetail v-else-if="record && isError" :record="record" :candidate="candidate" />
         <UsageRecordDetail v-else-if="record" :record="record" :candidate="candidate" />
-        <RequestDiagnosticsPanel v-if="record" :key="activeId" :request-id="record.requestId" :initial-detail="detail" :active="visible" />
+        <RequestDiagnosticsPanel
+          v-if="record"
+          :key="activeId"
+          :request-id="record.requestId"
+          :initial-detail="detail"
+          :active="visible"
+          :paired-request-id="pairedRequestId"
+          @switch-request="switchRequest"
+        />
       </div>
     </BaseScrollbar>
 

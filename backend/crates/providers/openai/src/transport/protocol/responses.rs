@@ -139,6 +139,14 @@ pub(crate) const X_CODEX_TURN_STATE_CLIENT_METADATA_KEY: &str = "x-codex-turn-st
 /// 本地生成 history unavailable 错误时使用的官方提示文本。
 pub(crate) const PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE: &str =
     "Previous response was not found. Retrying the full request.";
+
+/// 连接内的历史按回填协议匹配，不从已经转换的上游正文推断。
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HistoryProtocol {
+    Responses,
+    Chat,
+}
+
 /// Codex Responses 上游请求体。
 ///
 /// 发往上游的 Responses 请求。`body` 持有客户端原始 JSON object，逐字段（含顺序、
@@ -185,6 +193,7 @@ pub struct CodexResponsesRequest {
     pub client_user_agent: Option<String>,
     /// 已鉴权客户端 API key 的稳定 ID，用于事实归因和连接历史续接隔离。
     pub client_api_key_id: Option<String>,
+    pub(crate) history_protocol: HistoryProtocol,
     /// Original protocol anchors retained across wire projections and owned continuations.
     pub(crate) identity_seed: Option<crate::transport::qx_application::CodexIdentitySeed>,
     pub(crate) correlation_originals: std::collections::BTreeMap<String, String>,
@@ -728,6 +737,7 @@ impl CodexResponsesRequest {
             client_ip: None,
             client_user_agent: None,
             client_api_key_id: None,
+            history_protocol: HistoryProtocol::Responses,
             identity_seed: None,
             correlation_originals: std::collections::BTreeMap::new(),
             use_websocket: false,
