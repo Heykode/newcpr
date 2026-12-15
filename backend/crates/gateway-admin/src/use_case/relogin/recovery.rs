@@ -46,6 +46,44 @@ pub(super) fn same_attempt(entry: &ReloginEntry, account: &AccountRecord) -> boo
         .is_some_and(|target| target.matches_account(account))
 }
 
+pub(super) fn can_retry_cached_push(
+    entry: &ReloginEntry,
+    account: &AccountRecord,
+    now: DateTime<Utc>,
+) -> bool {
+    entry.status == ReloginStatus::Ready
+        && entry.automatic_job
+        && entry.synced_at.is_none()
+        && entry.enrollment.is_none()
+        && entry.manual_push_context.is_none()
+        && entry.workspace_mode == ReloginWorkspaceMode::Original
+        && same_attempt(entry, account)
+        && entry
+            .target
+            .as_ref()
+            .is_some_and(|target| target.matches_account(account))
+        && entry.credential.as_ref().is_some_and(|credential| {
+            credential.expires_at > now
+                && credential.email.eq_ignore_ascii_case(&entry.email)
+                && account.upstream_user_id.as_deref() == Some(credential.user_id.as_str())
+                && account.upstream_account_id.as_deref() == Some(credential.workspace_id.as_str())
+                && entry
+                    .preferred_workspace_id
+                    .as_ref()
+                    .is_none_or(|workspace| workspace == &credential.workspace_id)
+                && entry
+                    .selected_workspace_id
+                    .as_ref()
+                    .is_none_or(|workspace| workspace == &credential.workspace_id)
+        })
+        && entry.last_attempt.as_ref().is_some_and(|attempt| {
+            attempt.source == ReloginAttemptSource::Automatic
+                && attempt.operation.is_none()
+                && attempt.result == ReloginAttemptResult::Succeeded
+                && attempt.push_result == ReloginPushResult::Failed
+        })
+}
+
 pub(super) fn view(
     entry: &ReloginEntry,
     pool: &[AccountRecord],
@@ -152,6 +190,9 @@ fn eligibility(
         && let Some(wait) = retry_wait(entry, settings, now)
     {
         return wait;
+    }
+    if can_retry_cached_push(entry, account, now) {
+        return RecoveryView::new("waiting", "新凭据已获取，等待重试推送");
     }
     let mut starts = recent_starts(entry, now);
     if starts.len() >= MAX_AUTOMATIC_STARTS {

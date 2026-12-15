@@ -243,6 +243,9 @@ impl DefaultReloginService {
                 })
                 .collect();
             for mut entry in entries.clone() {
+                if shutdown.is_cancelled() {
+                    break;
+                }
                 if let Some(index) = seat_recovery::next(&entries, &entry, Utc::now()) {
                     if gate.load() + jobs.len() >= settings.concurrency {
                         break;
@@ -387,7 +390,8 @@ impl DefaultReloginService {
                         }
                         continue;
                     }
-                    if !recovery::view(&entry, &pool, &settings, Utc::now()).waiting() {
+                    let now = Utc::now();
+                    if !recovery::view(&entry, &pool, &settings, now).waiting() {
                         continue;
                     }
                     if entry.enrollment.is_some() && entry.target.is_none() {
@@ -403,6 +407,23 @@ impl DefaultReloginService {
                         }) else {
                             continue;
                         };
+                        if recovery::can_retry_cached_push(&entry, account, now) {
+                            // Reserve the same retry budget without starting another login.
+                            let previous_deadline = entry.next_attempt_at.take();
+                            entry.automatic_attempts += 1;
+                            self.save(&mut entry).await?;
+                            if shutdown.is_cancelled() {
+                                entry.automatic_attempts -= 1;
+                                entry.next_attempt_at = previous_deadline;
+                                self.save(&mut entry).await?;
+                                break;
+                            }
+                            let interval = chrono::Duration::seconds(i64::from(
+                                settings.retry_interval_seconds,
+                            ));
+                            self.push_login_result(&mut entry, interval).await?;
+                            continue;
+                        }
                         if entry.synced_at.is_some() || !recovery::same_attempt(&entry, account) {
                             entry.automatic_attempts = 0;
                             entry.next_attempt_at = None;
@@ -783,29 +804,38 @@ impl DefaultReloginService {
             && !shutdown.is_cancelled()
             && !self.store()?.settings().await.map_err(store_error)?.paused
         {
-            let context = current
-                .manual_push_context
-                .clone()
-                .or_else(|| {
-                    current
-                        .enrollment
-                        .as_ref()
-                        .map(|enrollment| enrollment.context.clone())
-                })
-                .unwrap_or_else(|| MutationContext {
-                    actor: MutationActor::System,
-                    request_id: format!("relogin_{}", uuid::Uuid::now_v7()),
-                });
-            if let Err(error) = self.push_entry(&mut current, &context).await {
-                current.next_attempt_at = Some(Utc::now() + retry_interval);
-                if current.status == ReloginStatus::Ready
-                    && (current.manual_push_context.is_some() || current.enrollment.is_some())
-                {
-                    current.status = ReloginStatus::Failed;
-                }
-                current.message = format!("新凭据已保存，推送未完成：{}", error.message());
-                self.save(&mut current).await?;
+            self.push_login_result(&mut current, retry_interval).await?;
+        }
+        Ok(())
+    }
+
+    async fn push_login_result(
+        &self,
+        entry: &mut ReloginEntry,
+        retry_interval: chrono::Duration,
+    ) -> Result<(), AdminError> {
+        let context = entry
+            .manual_push_context
+            .clone()
+            .or_else(|| {
+                entry
+                    .enrollment
+                    .as_ref()
+                    .map(|enrollment| enrollment.context.clone())
+            })
+            .unwrap_or_else(|| MutationContext {
+                actor: MutationActor::System,
+                request_id: format!("relogin_{}", uuid::Uuid::now_v7()),
+            });
+        if let Err(error) = self.push_entry(entry, &context).await {
+            entry.next_attempt_at = Some(Utc::now() + retry_interval);
+            if entry.status == ReloginStatus::Ready
+                && (entry.manual_push_context.is_some() || entry.enrollment.is_some())
+            {
+                entry.status = ReloginStatus::Failed;
             }
+            entry.message = format!("新凭据已保存，推送未完成：{}", error.message());
+            self.save(entry).await?;
         }
         Ok(())
     }

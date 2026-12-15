@@ -158,7 +158,12 @@ task cancellation and ordinary missing-entry/revision fences.
   remains `Pushing`/`Uncertain`. Do not generalize this exception to all failures.
 - For existing-account push, prepare and validate rotation before persisting `Pushing`.
   A preparation error has not attempted the pool commit: retain `Ready`, the cached
-  document and its revision so an explicit push can retry. New-account import still
+  document and its revision so a push can retry. Automatic recovery may reuse that
+  unexpired result after a definite failed push, retaining its original login history
+  and authentication binding. Recheck eligibility, identity and workspace through the
+  existing push path. Each push retry consumes the same configured failure budget and
+  cooldown, without recording another password/TOTP start. Unknown commits remain
+  fenced, and manual results still require confirmation. New-account import still
   fences before calling the combined prepare/commit import use case. Do not move the
   fence past the commit or downgrade post-commit publication/settlement failures.
 - Manual and automatic login share bounded concurrency. Publish in-memory occupancy
@@ -179,6 +184,14 @@ task cancellation and ordinary missing-entry/revision fences.
   Cookie writes cannot reset the budget.
   Preserve a JSONB-defaulted rolling history of automatic starts across success and
   reimport: at most three starts in fifteen minutes, including across new bindings.
+- A resource-service 401 cannot downgrade `Expired` plus `CredentialExpired` into
+  bounded access-token recovery for the same credential revision. Enforce this in
+  both the Provider and atomic normal/diagnostic Store writes. A fresh successful
+  observation may still restore Ready under the existing timestamp fence.
+  The first persisted access-token rejection wakes the existing OAuth refresh task
+  after successful idle cycles. Coalesce notifications and retain refresh policy,
+  per-account/global capacity, leader leases, failure backoff and cancellation.
+  The periodic interval remains the fallback when no local notification is available.
 - `account_relogin_settings` owns `maxRetries` (default 2, range 0..10) and
   `retryIntervalSeconds` (default 30, range 1..86400). Migration 0070 renames
   the column from migration 0034, changes the former five-minute default to thirty

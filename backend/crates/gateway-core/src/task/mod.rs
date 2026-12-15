@@ -337,6 +337,11 @@ impl WorkerCycleContext {
 /// 由 Host 周期调用的短生命任务。
 pub trait ScheduledTask: Send + Sync {
     fn run_cycle(&self, context: WorkerCycleContext) -> BoxFuture<'_, Result<(), WorkerTaskError>>;
+
+    /// 提前结束成功周期后的空闲等待；Host 仍保留失败退避和 leader lease。
+    fn wait_for_wake(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 /// 一次 daemon 运行的取消与成功进度，重启时必须创建新上下文
