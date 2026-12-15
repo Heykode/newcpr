@@ -1,0 +1,14 @@
+{
+  "from_version": "3.69.0",
+  "to_version": "3.70.0",
+  "from_migrations_tree": "e83545bc8e8f5dc8817e37d931a2af7779bdd0ea",
+  "to_migrations_tree": "2c42bf2af80873f4ed8260bc130d2835839d2d5e",
+  "added": [
+    "0123_team_management.sql",
+    "0124_team_recovery_and_mail.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}
