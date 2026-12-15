@@ -219,6 +219,10 @@ pub struct MaterialVersion {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct MaintenanceState {
     #[serde(default)]
+    pub recovery_preparation: Option<super::seat_recovery::RecoveryPreparation>,
+    #[serde(default)]
+    pub recovery_owner: Option<String>,
+    #[serde(default)]
     pub team: super::team_maintenance::TeamState,
     #[serde(default)]
     pub job: Option<MaintenanceJob>,
@@ -243,7 +247,11 @@ pub struct MaintenanceState {
 }
 impl MaintenanceState {
     pub fn busy(&self) -> bool {
-        self.team.busy() || self.job.is_some() || self.view.state == "running"
+        self.recovery_owner.is_some()
+            || self.team.busy()
+            || self.team.recovery.running()
+            || self.job.is_some()
+            || self.view.state == "running"
     }
     /// Shared precondition for automatic recovery and every explicit queue entry point.
     pub fn blocks_login(&self) -> bool {

@@ -133,6 +133,9 @@ impl DefaultReloginService {
             let pool = self.pool().await?;
             // No jobs survive process shutdown. Never leave a persisted running row stuck forever.
             for entry in &mut entries {
+                if !gate.active.contains_key(&entry.email) && seat_recovery::interrupted(entry) {
+                    self.save(entry).await?;
+                }
                 if entry.maintenance.team.batch.as_ref().is_some_and(|b| {
                     b.status == crate::model::team_maintenance::TeamTaskStatus::Running
                 }) && !gate.active.contains_key(&entry.email)
@@ -207,8 +210,23 @@ impl DefaultReloginService {
             if settings.paused || shutdown.is_cancelled() {
                 return Ok(Vec::new());
             }
-            let mut jobs = Vec::new();
-            let mut reserved = std::collections::BTreeSet::new();
+            let mut jobs = self
+                .claim_recovery_preparations(
+                    &mut entries,
+                    &pool,
+                    &gate,
+                    settings.concurrency.saturating_sub(gate.load()),
+                )
+                .await?;
+            let mut reserved: std::collections::BTreeSet<_> =
+                jobs.iter().map(|(e, _, _)| e.email.clone()).collect();
+            for (entry, _, _) in &jobs {
+                if let Some(prepared) = &entry.maintenance.recovery_preparation
+                    && let Some(mother) = entries.iter().find(|e| e.id == prepared.mother_id)
+                {
+                    reserved.insert(mother.email.clone());
+                }
+            }
             let team_targets: std::collections::BTreeSet<_> = entries
                 .iter()
                 .filter_map(|e| e.maintenance.team.batch.as_ref())
@@ -224,7 +242,39 @@ impl DefaultReloginService {
                         .map(|i| i.email.clone())
                 })
                 .collect();
-            for mut entry in entries {
+            for mut entry in entries.clone() {
+                if let Some(index) = seat_recovery::next(&entries, &entry, Utc::now()) {
+                    if gate.load() + jobs.len() >= settings.concurrency {
+                        break;
+                    }
+                    let task = &entry.maintenance.team.recovery.tasks[index];
+                    let keys = [
+                        entry.email.clone(),
+                        task.email.clone(),
+                        format!("team:{}", task.workspace_id),
+                    ];
+                    if keys
+                        .iter()
+                        .any(|key| gate.active.contains_key(key) || reserved.contains(key))
+                    {
+                        continue;
+                    }
+                    if gate
+                        .team_ready
+                        .get(&task.workspace_id)
+                        .is_some_and(|at| *at > tokio::time::Instant::now())
+                    {
+                        continue;
+                    }
+                    if let Some(request) = self.claim_recovery(&mut entry, &pool, index).await? {
+                        if let Some(current) = entries.iter_mut().find(|e| e.id == entry.id) {
+                            *current = entry.clone();
+                        }
+                        reserved.extend(keys);
+                        jobs.push((entry, request, CancellationToken::new()));
+                        continue;
+                    }
+                }
                 if entry.maintenance.team.busy() {
                     if gate.load() + jobs.len() >= settings.concurrency {
                         break;
@@ -487,6 +537,23 @@ impl DefaultReloginService {
             }
             // Publish in-memory occupancy only after all fallible claim writes complete.
             for (entry, _, cancellation) in &jobs {
+                if entry.maintenance.team.recovery.running() {
+                    for key in seat_recovery::lock_keys(entry)
+                        .into_iter()
+                        .filter(|key| key != &entry.email)
+                    {
+                        gate.active.insert(
+                            key,
+                            ActiveLogin {
+                                counts_slot: false,
+                                recovery_preparation: false,
+                                preparation_mother: None,
+                                cancellation: cancellation.clone(),
+                                owner: Arc::downgrade(owner),
+                            },
+                        );
+                    }
+                }
                 if entry.maintenance.team.busy() {
                     for key in team::lock_keys(entry)
                         .into_iter()
@@ -496,16 +563,38 @@ impl DefaultReloginService {
                             key,
                             ActiveLogin {
                                 counts_slot: false,
+                                recovery_preparation: false,
+                                preparation_mother: None,
                                 cancellation: cancellation.clone(),
                                 owner: Arc::downgrade(owner),
                             },
                         );
                     }
                 }
+                let preparation_mother = entry
+                    .maintenance
+                    .recovery_preparation
+                    .as_ref()
+                    .and_then(|p| entries.iter().find(|e| e.id == p.mother_id))
+                    .map(|e| e.email.clone());
+                if let Some(email) = &preparation_mother {
+                    gate.active.insert(
+                        email.clone(),
+                        ActiveLogin {
+                            counts_slot: false,
+                            recovery_preparation: false,
+                            preparation_mother: None,
+                            cancellation: cancellation.clone(),
+                            owner: Arc::downgrade(owner),
+                        },
+                    );
+                }
                 gate.active.insert(
                     entry.email.clone(),
                     ActiveLogin {
                         counts_slot: true,
+                        recovery_preparation: entry.maintenance.recovery_preparation.is_some(),
+                        preparation_mother,
                         cancellation: cancellation.clone(),
                         owner: Arc::downgrade(owner),
                     },
@@ -523,6 +612,16 @@ impl DefaultReloginService {
         cancellation: CancellationToken,
         shutdown: &CancellationToken,
     ) -> Result<(), AdminError> {
+        if entry.maintenance.recovery_preparation.is_some() {
+            return self
+                .execute_recovery_preparation(entry, request, cancellation, shutdown)
+                .await;
+        }
+        if entry.maintenance.team.recovery.running() {
+            return self
+                .execute_recovery(entry, request, cancellation, shutdown)
+                .await;
+        }
         if entry.maintenance.team.busy() {
             return self
                 .execute_team(entry, request, cancellation, shutdown)

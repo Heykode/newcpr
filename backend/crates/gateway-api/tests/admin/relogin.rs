@@ -40,6 +40,10 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
     for (path, body) in [
         ("/api/admin/relogin", None),
         (
+            "/api/admin/team-maintenance/desk",
+            Some(json!({"action":"groups"})),
+        ),
+        (
             "/api/admin/team-maintenance/detail",
             Some(json!({"id":"a"})),
         ),
@@ -148,6 +152,21 @@ async fn relogin_rejects_missing_confirmation_versions_and_unknown_fields() {
     fixture.auth.insert_session("valid-session");
     for (path, body) in [
         ("/api/admin/relogin/history", json!({"before": "abc"})),
+        (
+            "/api/admin/team-maintenance/desk",
+            json!({"action":"start_recovery","id":"a","workspaceId":"team",
+                "memberIds":["member"],"settings":{},"confirm":"recover_seats"}),
+        ),
+        (
+            "/api/admin/team-maintenance/desk",
+            json!({"action":"control_recoveries","id":"a","revision":1,
+                "taskIds":["task"],"operation":"unknown"}),
+        ),
+        (
+            "/api/admin/team-maintenance/desk",
+            json!({"action":"control_recoveries","id":"a","revision":1,
+                "taskIds":["task"],"operation":"resume","skipVerification":true}),
+        ),
         (
             "/api/admin/team-maintenance/start",
             json!({"id":"a","action":"invite","workspaceId":"team","seatType":"default","targets":[]}),

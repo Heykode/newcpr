@@ -1,7 +1,8 @@
-//! Dedicated login library, fenced independently from managed credentials.
+//! 账号维护资料库，独立于托管凭据进行版本校验。
 
 use async_trait::async_trait;
 use gateway_admin::model::relogin_templates::{ReloginTemplate, ReloginTemplateConfig};
+use gateway_admin::model::team_maintenance::{TeamTaskStatus, TeamView};
 use gateway_admin::{
     model::relogin::{MAX_ENTRIES, ReloginEntry, ReloginSettings},
     ports::{
@@ -10,6 +11,8 @@ use gateway_admin::{
     },
 };
 use sqlx::{PgConnection, PgPool, Row};
+
+mod desk;
 
 pub struct PgReloginStore {
     pool: PgPool,
@@ -113,6 +116,53 @@ async fn save_row(
 
 #[async_trait]
 impl ReloginStore for PgReloginStore {
+    async fn save_team(&self, entry: &ReloginEntry, expected: u64) -> AdminStoreResult<()> {
+        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        let team = &entry.maintenance.team;
+        if team.mother
+            && !team.history.is_empty()
+            && team
+                .batch
+                .as_ref()
+                .is_some_and(|b| b.status == TeamTaskStatus::Queued)
+        {
+            // The archive and new live batch must commit together. Routine worker
+            // updates then only serialize the current batch, not past events.
+            let mut live = entry.clone();
+            live.maintenance.team.history.clear();
+            save_row(&mut tx, &live, Some(expected), false).await?;
+        } else {
+            save_row(&mut tx, entry, Some(expected), false).await?;
+        }
+        desk::observe_team(&mut tx, entry).await?;
+        tx.commit().await.map_err(unavailable)
+    }
+
+    async fn team_view(&self, id: &str) -> AdminStoreResult<Option<TeamView>> {
+        // One statement keeps the detail and its ten most recent public records
+        // on the same side of a concurrent batch replacement.
+        let row: Option<sqlx::types::Json<ReloginEntry>> = sqlx::query_scalar(
+            "SELECT jsonb_set(e.material, '{maintenance,team,history}',
+                coalesce((SELECT jsonb_agg(t.detail ORDER BY t.id DESC) FROM (
+                    SELECT id,detail FROM team_task_archive WHERE entry_id=e.id
+                    ORDER BY id DESC LIMIT 10
+                ) t), e.material#>'{maintenance,team,history}', '[]'::jsonb))
+             FROM account_relogin_entries e WHERE e.id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(unavailable)?;
+        Ok(row.map(|entry| entry.0.maintenance.team.view(true)))
+    }
+
+    async fn team_desk(
+        &self,
+        request: gateway_admin::model::team_desk::DeskRequest,
+        context: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<serde_json::Value> {
+        desk::execute(&self.pool, request, context).await
+    }
     async fn save_profile_route(
         &self,
         entry: &ReloginEntry,
@@ -458,6 +508,24 @@ impl ReloginStore for PgReloginStore {
                     .map_err(unavailable)
             })
             .collect()
+    }
+    async fn entry(&self, id: &str) -> AdminStoreResult<Option<ReloginEntry>> {
+        let row: Option<sqlx::types::Json<ReloginEntry>> =
+            sqlx::query_scalar("SELECT material FROM account_relogin_entries WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(unavailable)?;
+        Ok(row.map(|value| value.0))
+    }
+    async fn entry_revision(&self, id: &str) -> AdminStoreResult<Option<u64>> {
+        let revision: Option<i64> =
+            sqlx::query_scalar("SELECT revision FROM account_relogin_entries WHERE id=$1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(unavailable)?;
+        revision.map(u64::try_from).transpose().map_err(unavailable)
     }
     async fn save(&self, entry: &ReloginEntry, expected: Option<u64>) -> AdminStoreResult<()> {
         let mut transaction = self.pool.begin().await.map_err(unavailable)?;

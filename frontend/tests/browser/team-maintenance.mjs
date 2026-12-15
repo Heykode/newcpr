@@ -1,7 +1,7 @@
 /* eslint-disable no-console -- standalone browser regression runner. */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 
@@ -62,7 +62,17 @@ async function main() {
     seats: [{ seatType: 'default', paid: 5, held: 0, available: 3, used: 2 }],
     seatsError: null,
   }
-  const view = { mother: true, batch: null, snapshot, history: [] }
+  const view = { mother: true, batch: null, snapshot, history: [], recovery: { tasks: [] } }
+  const deskCalls = []
+  const mailbox = 'ops@example.invalid'
+  const date = '2026-01-01T00:00:00Z'
+  const mail = { id: 'mail-1', mailbox, sender: 'team@example.invalid', category: 'team', subject: '工作区变更通知', receivedAt: date, read: false }
+  const reviews = []
+  const otherReviews = []
+  let pendingSync
+  const archived = []
+  let deleted = false
+  let revoked = false
   const commands = []
   const maintenanceCommands = []
   const controls = []
@@ -106,6 +116,63 @@ async function main() {
       if (path === '/api/admin/relogin' && route.request().method() === 'GET') {
         data = { settings: { concurrency: 1, paused, maxRetries: 2, retryIntervalSeconds: 30 }, items: rows }
       }
+      else if (path === '/api/admin/team-maintenance/desk') {
+        const body = route.request().postDataJSON()
+        deskCalls.push(body)
+        if (body.action === 'fetch_mail' && pendingSync)
+          await pendingSync
+        const responses = {
+          archive: { items: archived.slice(body.before ? 1 : 0, body.before ? 2 : 1), more: !body.before && archived.length > 1 },
+          groups: [],
+          report_index: [{ entryId: 'mother', workspaceId: snapshot.workspaceId, checkedAt: snapshot.checkedAt, seats: snapshot.seats }],
+          reports: [{ workspaceId: snapshot.workspaceId, checkedAt: date, visits: 1, costUsd: '3.50', seats: snapshot.seats }],
+          visits: [{ email: 'former@example.invalid', joinedAt: null, observedAt: date, leftAt: date, teams: 2 }],
+          numbers: [{ id: 'phone', number: '+1****0137', entryId: 'mother', state: 'pending', updatedAt: date, revision: 3 }],
+          number_history: [{ entryId: 'mother', state: 'pending', at: date }],
+          update_number: null,
+          recoveries: reviews,
+          active_reviews: [...reviews, ...otherReviews],
+          mailboxes: [{ mailbox, checkedAt: date, state: 'ok', more: true, count: deleted ? 0 : 1, unread: 0 }, { mailbox: 'other@example.invalid', state: 'unchecked', more: false, count: 0, unread: 0 }],
+          fetch_mail: { state: body.mailbox === mailbox ? 'ok' : 'denied', added: 1, skipped: 0, pending: false },
+          inbox: deleted ? [] : [mail],
+          read_mail: { body: '<img src="https://example.invalid/tracker">只读正文' },
+          delete_mail: null,
+          review_seat: null,
+          control_review: 'paused',
+          start_recovery: null,
+          control_recoveries: null,
+        }
+        if (body.action === 'delete_mail')
+          deleted = true
+        if (body.action === 'read_mail')
+          mail.read = true
+        if (body.action === 'review_seat')
+          reviews.push({ id: 'review', entryId: body.id, workspaceId: body.workspaceId, memberId: body.memberId, email: 'held@example.invalid', seatType: 'prolite', state: 'waiting', events: [], revision: 1, checkedAt: body.checkedAt })
+        if (body.action === 'control_review')
+          reviews[0].state = 'paused'
+        if (body.action === 'start_recovery') {
+          for (const memberId of body.memberIds) {
+            const held = snapshot.heldMembers.find(m => m.id === memberId)
+            view.recovery.tasks.push({ id: `recovery-${memberId}`, workspaceId: body.workspaceId,
+              entryId: 'child-1', email: held.email, memberId, settings: body.settings,
+              step: 'inspect', status: 'queued', message: '等待恢复', events: [], nextAt: date })
+          }
+        }
+        if (body.action === 'control_recoveries') {
+          for (const task of view.recovery.tasks.filter(t => body.taskIds.includes(t.id))) {
+            if (body.operation === 'pause') task.status = 'paused'
+            else if (body.operation === 'resume') task.status = 'queued'
+            else if (body.operation === 'child_leave') {
+              task.step = 'manual_remove'
+              task.message = '等待手动离队核实'
+            }
+          }
+        }
+        assert.ok(body.action in responses, `unexpected desk action ${body.action}`)
+        data = responses[body.action]
+        if (revoked && ['mailboxes', 'inbox'].includes(body.action))
+          data = []
+      }
       else if (path === '/api/admin/team-maintenance/detail') {
         if (pendingDetail)
           await pendingDetail
@@ -138,6 +205,10 @@ async function main() {
           else if (control.resume) {
             view.batch.items[0].step = 'await_removal'
           }
+        }
+        else if (!control.resume && view.batch) {
+          view.batch.status = 'cancelled'
+          view.batch.items[0].status = 'cancelled'
         }
         data = null
       }
@@ -405,6 +476,24 @@ async function main() {
     const download = page.waitForEvent('download')
     await page.getByRole('button', { name: '导出结果', exact: true }).click()
     assert.equal((await download).suggestedFilename(), 'team-maintenance-history.json')
+    archived.push({ ...view.batch, id: 'archived-2' }, { ...view.batch, id: 'archived-1' })
+    const allResults = page.waitForEvent('download')
+    await page.getByRole('button', { name: '导出全部记录', exact: true }).click()
+    const all = await allResults
+    assert.equal(all.suggestedFilename(), 'team-maintenance-all.json')
+    assert.deepEqual(JSON.parse(await readFile(await all.path(), 'utf8')).map(b => b.id), [view.batch.id, 'archived-2', 'archived-1'])
+    archived[0].workspaceId = 'archive-only'
+    archived.length = 1
+    const historySearch = page.getByRole('textbox', { name: '搜索历史任务' })
+    await historySearch.fill('archive-only')
+    await page.getByRole('button', { name: '查询历史', exact: true }).click()
+    await page.getByText('archive-only', { exact: true }).waitFor()
+    const filteredDownload = page.waitForEvent('download')
+    await page.getByRole('button', { name: '导出结果', exact: true }).click()
+    assert.deepEqual(JSON.parse(await readFile(await (await filteredDownload).path(), 'utf8')).map(b => b.id), ['archived-2'])
+    assert.equal(await page.getByRole('button', { name: '停止后续步骤', exact: true }).count(), 0)
+    archived.length = 0
+    await historySearch.fill('')
     view.batch.status = 'failed'
     view.batch.items[0].status = 'failed'
     view.batch.items[0].step = 'apply_quality'
@@ -495,6 +584,154 @@ async function main() {
     assert.equal(commands.at(-1).action, 'workspace_merge')
     assert.equal(commands.at(-1).confirm, 'start_workspace_merge')
     assert.equal(commands.at(-1).newAccount, undefined)
+    const openTab = label => page.getByRole('radio', { name: label, exact: true }).click()
+    await openTab('空间合并')
+    await openTab('移出空间')
+    await page.getByRole('checkbox', { name: '空间账号 child-0@example.invalid' }).locator('..').click()
+    assert.equal(await page.getByRole('button', { name: '母号移出', exact: true }).isDisabled(), true)
+    await openTab('任务记录')
+    async function verifyDesk() {
+      await openTab('母号管理')
+      rows[0].maintenance.workspaces.push({ id: 'workspace-alt', name: '第二工作区', planType: 'business', available: true })
+      await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+      await page.getByRole('button', { name: '各工作区统计', exact: true }).click()
+      await page.getByText('暂无统计', { exact: true }).waitFor()
+      await page.getByText(/累计费用 \$3\.50/).waitFor()
+      await page.getByText(/全部工作区 2 · 已知可用 3 · 1 个容量未知/).waitFor()
+      await page.getByRole('combobox', { name: 'mother@example.invalid 操作工作区' }).click()
+      await page.getByRole('option').filter({ hasText: '第二工作区' }).click()
+      const selectedMother = page.getByRole('checkbox', { name: '选择母号 mother@example.invalid', exact: true })
+      await selectedMother.locator('..').click()
+      assert.equal(await selectedMother.isChecked(), true)
+      const switchTarget = page.getByRole('combobox', { name: 'mother@example.invalid 操作工作区' })
+      await switchTarget.click()
+      await page.getByRole('option').filter({ hasText: longName }).click()
+      assert.equal(await selectedMother.isChecked(), false, 'switching between available workspaces must clear selection')
+      await switchTarget.click()
+      await page.getByRole('option').filter({ hasText: '第二工作区' }).click()
+      await selectedMother.locator('..').click()
+      snapshot.members.push({ id: 'outside', role: 'member', active: true, seatType: 'default', email: 'outside@example.invalid', name: 'Outside' })
+      rows[0].maintenance.workspaces.pop()
+      await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+      await switchTarget.waitFor({ state: 'hidden' })
+      assert.equal(await selectedMother.isChecked(), false)
+      await openTab('空间合并')
+      await page.getByRole('button', { name: '空间合并任务', exact: true }).waitFor()
+      await openTab('移出空间')
+      const outside = page.getByRole('checkbox', { name: '空间账号 outside@example.invalid' })
+      await outside.locator('..').click()
+      assert.equal(await page.getByRole('button', { name: '子号退出', exact: true }).isDisabled(), true)
+      await page.getByRole('button', { name: '母号移出', exact: true }).click()
+      await remove.getByText('outside@example.invalid', { exact: true }).waitFor()
+      await remove.getByRole('button', { name: '取消', exact: true }).click()
+      await remove.waitFor({ state: 'hidden' })
+      await outside.locator('..').click()
+      await page.getByRole('checkbox', { name: '空间账号 child-0@example.invalid' }).locator('..').click()
+      await page.getByRole('button', { name: '母号移出', exact: true }).click()
+      await remove.getByText('child-0@example.invalid', { exact: true }).waitFor()
+      await remove.getByRole('button', { name: '取消', exact: true }).click()
+      await remove.waitFor({ state: 'hidden' })
+      await openTab('工作区与成员')
+      await page.getByText(/首次记录/).waitFor()
+      await page.getByRole('textbox', { name: '搜索成员', exact: true }).fill('no-match')
+      await page.getByText('成员 0', { exact: true }).waitFor()
+      await page.getByRole('textbox', { name: '搜索成员', exact: true }).fill('')
+      snapshot.heldMembers = [{ id: 'held', role: 'member', email: 'held@example.invalid', active: false, deactivatedAt: date, reclaimableSeatType: 'prolite', seatType: 'prolite', name: 'Held' }]
+      snapshot.seats.push({ seatType: 'prolite', held: 1, available: 0, paid: 1, used: 0 })
+      otherReviews.push({ id: 'occupied', entryId: 'another', workspaceId: 'elsewhere', memberId: 'elsewhere-member', email: 'HELD@example.invalid', motherEmail: 'another@example.invalid', state: 'waiting', revision: 1 })
+      await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+      await openTab('席位恢复')
+      await page.getByText('其他工作区未结束（1）', { exact: true }).waitFor()
+      await page.getByText('已有恢复或核实任务', { exact: true }).waitFor()
+      assert.equal(await page.getByRole('checkbox', { name: '全部候选' }).isDisabled(), true)
+      otherReviews.length = 0
+      await page.getByRole('button', { name: '刷新记录', exact: true }).click()
+      await page.getByText('其他工作区未结束（1）', { exact: true }).waitFor({ state: 'hidden' })
+      await page.getByText('全部候选', { exact: true }).click()
+      await page.getByRole('button', { name: '仅人工核实（1）' }).click()
+      await page.getByText('等待新快照', { exact: true }).waitFor()
+      await page.getByRole('button', { name: '暂停', exact: true }).click()
+      await page.getByRole('button', { name: '继续', exact: true }).waitFor()
+      snapshot.heldMembers.push({ id: 'auto-held', role: 'member', email: 'child-1@example.invalid', active: false, deactivatedAt: date, reclaimableSeatType: 'prolite', seatType: 'prolite', name: 'Auto held' })
+      snapshot.checkedAt = new Date(Date.now() + 1000).toISOString()
+      await page.getByRole('button', { name: '刷新页面', exact: true }).click()
+      await page.getByRole('checkbox', { name: /^child-1@example.invalid ·/ }).locator('..').click()
+      await page.getByRole('combobox', { name: '拉回方式', exact: true }).click()
+      await page.getByRole('option', { name: '子号申请', exact: true }).click()
+      await page.getByRole('combobox', { name: '离队方式', exact: true }).click()
+      await page.getByRole('option', { name: '子号自行退出', exact: true }).click()
+      await page.getByRole('spinbutton', { name: '停留分钟', exact: true }).fill('7')
+      await page.getByRole('spinbutton', { name: '操作间隔秒', exact: true }).fill('13')
+      await page.getByRole('spinbutton', { name: '下一个间隔秒', exact: true }).fill('17')
+      await page.getByRole('spinbutton', { name: '登录准备并发', exact: true }).fill('3')
+      await page.getByRole('button', { name: '自动恢复（1）', exact: true }).click()
+      const recoveryDialog = page.getByRole('alertdialog', { name: '自动恢复临停席位', exact: true })
+      await recoveryDialog.getByRole('button', { name: '确认', exact: true }).click()
+      await recoveryDialog.waitFor({ state: 'hidden' })
+      assert.deepEqual(deskCalls.find(c => c.action === 'start_recovery').settings, { joinMethod: 'child_request', removeMethod: 'child_leave', dwellMinutes: 7, operationIntervalSeconds: 13, nextIntervalSeconds: 17, concurrency: 3 })
+      await page.getByText('自动恢复任务', { exact: true }).waitFor()
+      await page.getByRole('checkbox', { name: '全选任务', exact: true }).locator('..').click()
+      await page.getByRole('button', { name: '执行（1）', exact: true }).click()
+      const pauseRecovery = page.getByRole('alertdialog', { name: '暂停（1）', exact: true })
+      await pauseRecovery.getByRole('button', { name: '确认', exact: true }).click()
+      await pauseRecovery.waitFor({ state: 'hidden' })
+      assert.deepEqual(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).taskIds, ['recovery-auto-held'])
+      await page.getByRole('button', { name: '核实并继续', exact: true }).click()
+      const resumeRecovery = page.getByRole('alertdialog', { name: '核实并继续（1）', exact: true })
+      await resumeRecovery.getByRole('button', { name: '确认', exact: true }).click()
+      await resumeRecovery.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: '子号退出', exact: true }).click()
+      const leaveRecovery = page.getByRole('alertdialog', { name: '子号退出（1）', exact: true })
+      await leaveRecovery.getByText(/不会标记自动恢复成功/).waitFor()
+      await leaveRecovery.getByRole('button', { name: '确认', exact: true }).click()
+      await leaveRecovery.waitFor({ state: 'hidden' })
+      await page.getByText('等待手动离队核实', { exact: true }).waitFor()
+      assert.equal(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).operation, 'child_leave')
+      await openTab('验证管理')
+      await page.getByRole('button', { name: '编辑绑定与状态' }).click()
+      const phoneDialog = page.getByRole('dialog', { name: '编辑 +1****0137' })
+      assert.equal(await phoneDialog.getByRole('button', { name: '保存号码' }).isDisabled(), true)
+      await phoneDialog.getByRole('combobox', { name: '人工验证状态' }).click()
+      await page.getByRole('option', { name: '人工确认通过', exact: true }).click()
+      await phoneDialog.getByRole('button', { name: '保存号码' }).click()
+      await phoneDialog.waitFor({ state: 'hidden' })
+      assert.deepEqual(deskCalls.find(c => c.action === 'update_number'), { action: 'update_number', id: 'phone', revision: 3, operation: { type: 'verified' } })
+      await openTab('邮件管理')
+      assert.equal(await page.getByRole('button', { name: '登记已有母号', exact: true }).count(), 0)
+      let releaseSync
+      pendingSync = new Promise((resolve) => {
+        releaseSync = resolve
+      })
+      await page.getByRole('button', { name: '同步全部邮箱', exact: true }).click()
+      await page.getByRole('button', { name: '停止后续同步', exact: true }).click()
+      releaseSync()
+      await page.getByText('已停止后续同步，已处理 1/2 个邮箱', { exact: true }).first().waitFor()
+      assert.equal(deskCalls.filter(c => c.action === 'fetch_mail').length, 1)
+      pendingSync = new Promise((resolve) => {
+        releaseSync = resolve
+      })
+      await page.getByRole('button', { name: '同步全部邮箱', exact: true }).click()
+      await page.getByRole('button', { name: '停止后续同步', exact: true }).waitFor()
+      await openTab('验证管理')
+      await openTab('邮件管理')
+      await page.getByRole('button', { name: '停止后续同步', exact: true }).waitFor()
+      releaseSync()
+      pendingSync = undefined
+      await page.getByText('授权失败', { exact: true }).waitFor()
+      assert.equal(deskCalls.filter(c => c.action === 'fetch_mail').length, 3)
+      await page.getByText('新增 1 · 跳过 0', { exact: true }).waitFor()
+      await page.getByRole('button', { name: /工作区变更通知/ }).click()
+      const mailDialog = page.getByRole('dialog', { name: '邮件详情' })
+      await mailDialog.getByText(/只读正文/).waitFor()
+      assert.equal(await mailDialog.locator('img').count(), 0)
+      await page.keyboard.press('Escape')
+      await mailDialog.waitFor({ state: 'hidden' })
+      revoked = true
+      await page.getByRole('button', { name: '刷新邮件列表' }).click()
+      await page.getByText('暂无已授权的收件邮箱', { exact: true }).waitFor()
+      await page.getByRole('button', { name: /工作区变更通知/ }).waitFor({ state: 'hidden' })
+      revoked = false
+    }
     await page.getByRole('button', { name: '核实入队与迁移', exact: true }).click()
     await page.getByRole('button', { name: '确认移出成员', exact: true }).click()
     const finalRemove = page.getByRole('dialog', { name: '合并后移出成员', exact: true })
@@ -557,6 +794,7 @@ async function main() {
     assert.equal(commands.at(-1).confirm, 'confirm_auto_merge_and_remove')
     assert.equal(commands.at(-1).timing.intervalSeconds, 17)
     assert.equal(commands.at(-1).newAccount, undefined)
+    await verifyDesk()
     await page.getByRole('radio', { name: '母号管理', exact: true }).click()
     await page.getByRole('button', { name: '设置维护出口', exact: true }).click()
     const proxyDialog = page.getByRole('dialog', { name: '设置维护出口', exact: true })
@@ -580,11 +818,13 @@ async function main() {
         await page.getByRole('button', { name: theme === 'dark' ? '切换暗黑模式' : '切换浅色模式', exact: true }).click()
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 })
-        for (const label of ['母号管理', '工作区与成员', '账号管理', '任务记录']) {
+        for (const label of ['母号管理', '工作区与成员', '账号管理', '任务记录', '空间合并', '席位恢复', '邮件管理', '验证管理']) {
           await page.getByRole('radio', { name: label, exact: true }).click()
           assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${theme}/${width}/${label}`)
-          if (label !== '母号管理')
-            await page.screenshot({ path: `${output}/team-${label === '账号管理' ? 'children' : label === '工作区与成员' ? 'members' : 'history'}-${theme}-${width}.png`, fullPage: true })
+          if (label !== '母号管理') {
+            const names = { 账号管理: 'children', 工作区与成员: 'members', 任务记录: 'history', 空间合并: 'spaces', 席位恢复: 'seats', 邮件管理: 'inbox', 验证管理: 'numbers' }
+            await page.screenshot({ path: `${output}/team-${names[label]}-${theme}-${width}.png`, fullPage: true })
+          }
         }
         await page.getByRole('radio', { name: '账号管理', exact: true }).click()
         await mark.waitFor()
@@ -604,6 +844,12 @@ async function main() {
       }
     }
     await page.setViewportSize({ width: 1440, height: 1000 })
+    await openTab('邮件管理')
+    await page.getByText('本页邮件', { exact: true }).click()
+    await page.getByRole('button', { name: '删除本地副本（1）' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: '确认', exact: true }).click()
+    await page.getByText('暂无匹配的邮件', { exact: true }).waitFor()
+    assert.deepEqual(deskCalls.find(c => c.action === 'delete_mail').ids, ['mail-1'])
     await page.getByRole('radio', { name: '账号管理', exact: true }).click()
     await openMaintenance()
     const maintenance = page.getByRole('dialog', { name: '账号维护', exact: true })

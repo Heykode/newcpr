@@ -36,6 +36,7 @@ mod enrollment_quota;
 mod maintenance;
 mod maintenance_queue;
 mod recovery;
+mod seat_recovery;
 mod team;
 mod workspace;
 
@@ -57,6 +58,18 @@ fn conflict() -> AdminStoreError {
 
 #[async_trait]
 impl ReloginStore for MemoryStore {
+    async fn team_desk(
+        &self,
+        request: gateway_admin::model::team_desk::DeskRequest,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<serde_json::Value> {
+        match request {
+            gateway_admin::model::team_desk::DeskRequest::ActiveReviews => {
+                Ok(serde_json::json!([]))
+            }
+            _ => panic!("unexpected team desk call"),
+        }
+    }
     async fn save_profile_route(
         &self,
         entry: &ReloginEntry,

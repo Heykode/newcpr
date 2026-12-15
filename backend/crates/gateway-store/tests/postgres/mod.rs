@@ -342,6 +342,15 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "request_capture_tasks",
             "retired_openai_siwc_accounts",
             "runtime_settings",
+            "team_contact_profiles",
+            "team_mail_messages",
+            "team_mail_sync",
+            "team_member_visits",
+            "team_number_history",
+            "team_number_records",
+            "team_seat_reviews",
+            "team_task_archive",
+            "team_workspace_reports",
         ]
     );
     assert_eq!(session_settings, ("codex-proxy-rs".to_owned(), 30, 5, 30));

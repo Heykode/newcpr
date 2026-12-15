@@ -12,6 +12,8 @@ fn outcome(member: bool) -> TeamOutcome {
             role: "standard-user".into(),
             seat_type: "default".into(),
             active: true,
+            joined_at: None,
+            deactivated_at: None,
             reclaimable_seat_type: None,
         }),
         invited: false,
@@ -41,10 +43,12 @@ fn snapshot() -> TeamOutcome {
             workspace_id: "workspace-team".into(),
             name: "Team".into(),
             plan_type: Some("team".into()),
+            expires_at: None,
             checked_at: Utc::now(),
             members_unavailable: false,
             invitations_unavailable: false,
             members: outcome(true).member.into_iter().collect(),
+            held_members: None,
             invitations: vec![],
             seats: vec![TeamSeat {
                 seat_type: "default".into(),
@@ -1297,6 +1301,166 @@ async fn guided_command(h: &Harness, mother: &str, child: &str) -> TeamCommand {
 }
 
 #[tokio::test]
+async fn team_personal_batch_checks_every_source_and_keeps_stopped_items_stopped() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let other = h.import("second-child@example.invalid").await;
+    let ctx = context("personal-batch");
+    for scenario in ["confirmation", "source", "timing", "ok"] {
+        let mut cmd = guided_command(&h, &mother, &child).await;
+        cmd.action = TeamAction::MergePersonal;
+        cmd.targets
+            .extend(guided_command(&h, &mother, &other).await.targets);
+        cmd.timing.stop_on_failure = true;
+        cmd.confirm = Some("confirm_personal_batch".into());
+        match scenario {
+            "confirmation" => cmd.confirm = Some("maintain_team".into()),
+            "source" => cmd.targets[1].source_workspace_id = Some("stale".into()),
+            "timing" => cmd.timing.after_merge = Some(121),
+            _ => {}
+        }
+        let result = service.team_start(cmd, &ctx).await;
+        assert_eq!(result.is_ok(), scenario == "ok");
+    }
+    *h.provider.team_script.lock().unwrap() = [Ok(outcome(false))].into();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.items[0].status, TeamTaskStatus::Failed);
+    assert_eq!(batch.items[0].events[0].step, TeamStep::Inspect);
+    assert_eq!(batch.items[1].status, TeamTaskStatus::Cancelled);
+    assert_eq!(h.provider.team_calls.lock().unwrap().len(), 1);
+    service
+        .team_resume_or_cancel(&mother, h.row(&mother).await.revision, true, &ctx)
+        .await
+        .unwrap();
+    *h.provider.team_script.lock().unwrap() = [Ok(outcome(true)), Ok(outcome(false))].into();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.items[0].status, TeamTaskStatus::Succeeded);
+    assert_eq!(
+        batch.items[0].events.last().unwrap().step,
+        TeamStep::MergePersonal
+    );
+    assert_eq!(batch.items[1].status, TeamTaskStatus::Cancelled);
+    assert_eq!(batch.status, TeamTaskStatus::Cancelled);
+    assert_eq!(h.provider.team_calls.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn team_scan_preserves_failed_operation_until_explicitly_closed() {
+    let (h, mother, child) = setup().await;
+    let service = h.services.relogin();
+    let ctx = context("failed-operation");
+    *h.provider.team_script.lock().unwrap() = [Ok(TeamOutcome {
+        requested: true,
+        ..outcome(false)
+    })]
+    .into();
+    service
+        .team_start(command(&h, &mother, &child, TeamAction::Kick).await, &ctx)
+        .await
+        .unwrap();
+    h.cycle().await;
+    let before = h.row(&mother).await;
+    assert_eq!(
+        before.maintenance.team.batch.as_ref().unwrap().status,
+        TeamTaskStatus::Failed
+    );
+    for action in [TeamAction::ScanSeats, TeamAction::Refresh] {
+        let mut scan = command(&h, &mother, &child, action).await;
+        scan.targets.clear();
+        assert!(service.team_start(scan, &ctx).await.is_err());
+    }
+    assert_eq!(h.row(&mother).await.revision, before.revision);
+    service
+        .team_resume_or_cancel(&mother, before.revision, false, &ctx)
+        .await
+        .unwrap();
+    let mut scan = command(&h, &mother, &child, TeamAction::Refresh).await;
+    scan.targets.clear();
+    service.team_start(scan, &ctx).await.unwrap();
+    let detail = service.team_detail(&mother).await.unwrap();
+    assert_eq!(detail.history[0].status, TeamTaskStatus::Cancelled);
+    assert!(detail.history[0].items[0].message.contains("邀请"));
+}
+
+#[tokio::test]
+async fn team_single_personal_merge_checks_known_directory_before_queueing() {
+    let (h, mother, child) = setup().await;
+    let mut cmd = guided_command(&h, &mother, &child).await;
+    cmd.action = TeamAction::MergePersonal;
+    cmd.confirm = Some("maintain_team".into());
+    cmd.targets[0].source_workspace_id = Some("stale".into());
+    assert!(
+        h.services
+            .relogin()
+            .team_start(cmd, &context("single-source"))
+            .await
+            .is_err()
+    );
+    assert!(h.row(&mother).await.maintenance.team.batch.is_none());
+}
+
+#[tokio::test]
+async fn team_pre_removal_check_does_not_claim_success_with_a_pending_request() {
+    for invited in [false, true] {
+        let (h, mother, child) = setup().await;
+        let service = h.services.relogin();
+        let mut cmd = guided_command(&h, &mother, &child).await;
+        cmd.action = TeamAction::AutoMergeRemove;
+        cmd.confirm = Some("confirm_auto_merge_and_remove".into());
+        *h.provider.team_script.lock().unwrap() = [
+            Ok(outcome(true)),
+            Ok(outcome(false)),
+            Ok(TeamOutcome {
+                invited,
+                requested: !invited,
+                ..outcome(false)
+            }),
+            Ok(snapshot()),
+        ]
+        .into();
+        service
+            .team_start(cmd, &context("pending-removal"))
+            .await
+            .unwrap();
+        h.cycle().await;
+        let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+        assert_eq!(batch.status, TeamTaskStatus::Failed);
+        assert_eq!(batch.items[0].step, TeamStep::InspectRemoval);
+        assert!(
+            h.provider
+                .team_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|c| c.0 != TeamOperation::Remove)
+        );
+    }
+}
+
+#[tokio::test]
+async fn team_departure_with_pending_invitation_does_not_claim_completion() {
+    let (h, mother, child) = setup().await;
+    let cmd = command(&h, &mother, &child, TeamAction::Kick).await;
+    let service = h.services.relogin();
+    *h.provider.team_script.lock().unwrap() = [Ok(TeamOutcome {
+        invited: true,
+        ..outcome(false)
+    })]
+    .into();
+    service
+        .team_start(cmd, &context("team-pending-departure"))
+        .await
+        .unwrap();
+    h.cycle().await;
+    let batch = service.team_detail(&mother).await.unwrap().batch.unwrap();
+    assert_eq!(batch.status, TeamTaskStatus::Failed);
+    assert!(batch.items[0].message.contains("邀请"));
+    assert_eq!(h.provider.team_calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn team_retry_limits_reject_invalid_values_and_zero_disables_retries() {
     let (h, mother, child) = setup().await;
     let service = h.services.relogin();
@@ -1307,6 +1471,7 @@ async fn team_retry_limits_reject_invalid_values_and_zero_disables_retries() {
             interval_seconds,
             retry_count,
             retry_seconds,
+            ..Default::default()
         };
         assert!(service.team_start(cmd, &ctx).await.is_err());
     }

@@ -8,6 +8,11 @@
 - Compare managed proxy bindings by ID. Disambiguate duplicate names in the list and selectors. A shared test IP does not establish binding identity.
 - Show one maintenance route for a mother. Registration preserves it. Present the old mother proxy for explicit reconciliation only. Batch credential settings distinguish omission, explicit null and a selected proxy ID.
 - Team enrollment defaults to preserving both child routes. Allow returning to preservation after choosing an override. Omit unchanged fields and keep an explicit credential reset distinct from omission.
+- Keep the space desk and original team commands on the same confirmation path. Freeze each personal source and separately confirm a batch transfer or subsequent removal. Drop a checked mother when its selected workspace changes or disappears. Count a shared workspace once and keep unknown capacity distinct from zero.
+- Scope history, reports and reviews to the selected mother and workspace where applicable. Identify active reviews across workspaces even if their original workspace disappears. Abort stale reads and exports. Apply one filter to visible tasks and both exports; never expose controls for a hidden batch. Label manual seat and number confirmations as such.
+- Keep contact groups independent of scheduling groups. Display inbox messages as plain text only. Mailbox configuration stays on the server and deletion affects only local copies.
+- Keep automatic seat recovery separate from manual review records. Show preparation, dwell, switch, removal and release verification explicitly; manual exit is not automatic success. Login preparation concurrency is shared across mothers, not the number of dwelling tasks.
+- Preserve automatic-task selection and confirmation during snapshot polls; clear them on mother/workspace changes. Freeze revisions and task IDs on confirmation. Do not display login codes in the inbox or add public forwarding actions.
 
 ## Overview Codex quality count
 

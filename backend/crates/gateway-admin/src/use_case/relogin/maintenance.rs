@@ -132,6 +132,8 @@ impl DefaultReloginService {
                 entry.email.clone(),
                 ActiveLogin {
                     counts_slot: true,
+                    recovery_preparation: false,
+                    preparation_mother: None,
                     cancellation: cancellation.clone(),
                     owner: Arc::downgrade(&owner),
                 },
