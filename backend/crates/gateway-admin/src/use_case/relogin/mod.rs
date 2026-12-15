@@ -39,6 +39,7 @@ mod enrollment_plan;
 mod enrollment_quota;
 mod export;
 mod history;
+pub(crate) mod mail_worker;
 mod maintenance;
 mod maintenance_queue;
 mod recovery;
@@ -1068,11 +1069,28 @@ impl ReloginService for DefaultReloginService {
         context: &MutationContext,
     ) -> Result<serde_json::Value, AdminError> {
         request.validate()?;
+        if let crate::model::team_desk::DeskRequest::SaveMailbox { mailbox, .. } = &request {
+            let gate = self.gate.lock().await;
+            if gate
+                .active
+                .contains_key(&mailbox.trim().to_ascii_lowercase())
+            {
+                return Err(AdminError::conflict("账号正在执行，请结束后修改收件配置"));
+            }
+            return self
+                .store()?
+                .team_desk(request, context)
+                .await
+                .map_err(store_error);
+        }
         if matches!(
             request,
             crate::model::team_desk::DeskRequest::StartRecovery { .. }
                 | crate::model::team_desk::DeskRequest::ControlRecovery { .. }
                 | crate::model::team_desk::DeskRequest::ControlRecoveries { .. }
+                | crate::model::team_desk::DeskRequest::RecoveryTasks { .. }
+                | crate::model::team_desk::DeskRequest::RecoverySettings { .. }
+                | crate::model::team_desk::DeskRequest::SaveRecoverySettings { .. }
         ) {
             return self.recovery_command(request, context).await;
         }
@@ -1318,6 +1336,7 @@ impl ReloginService for DefaultReloginService {
         }
         entry.maintenance.login_paused = false;
         entry.maintenance.queued_login = None;
+        entry.maintenance.recovery_preparation = None;
         entry.target = Some(target.clone());
         entry.workspace_mode = ReloginWorkspaceMode::Original;
         entry.workspace_targets.clear();
@@ -1350,6 +1369,24 @@ impl ReloginService for DefaultReloginService {
         let settings = self.store()?.settings().await.map_err(store_error)?;
         let now = Utc::now();
         let mut items = Vec::with_capacity(entries.len());
+        let recovery_active: std::collections::BTreeSet<_> = {
+            let gate = self.gate.lock().await;
+            let mut active = std::collections::BTreeSet::new();
+            for entry in &entries {
+                if gate.active.contains_key(&entry.email)
+                    && entry.maintenance.team.recovery.running()
+                {
+                    active.extend(seat_recovery::lock_keys(entry));
+                }
+            }
+            for (email, job) in &gate.active {
+                if job.recovery_preparation {
+                    active.insert(email.clone());
+                    active.extend(job.preparation_mother.iter().cloned());
+                }
+            }
+            active
+        };
         let mut proxies = BTreeMap::new();
         for entry in entries {
             let recovery = recovery::view(&entry, &pool, &settings, now);
@@ -1453,6 +1490,7 @@ impl ReloginService for DefaultReloginService {
                 last_activity: entry.maintenance.last_activity.clone(),
                 egress,
                 maintenance: crate::model::relogin_maintenance::MaintenanceView {
+                    recovery_running: recovery_active.contains(&entry.email),
                     uncertain: entry.maintenance.uncertain,
                     login_paused: entry.maintenance.login_paused,
                     ..entry.maintenance.view.clone()
@@ -1623,6 +1661,7 @@ impl ReloginService for DefaultReloginService {
                     return Err(AdminError::conflict("账号已有活动任务"));
                 }
                 entry.maintenance.login_paused = false;
+                entry.maintenance.recovery_preparation = None;
                 workspace::prepare_queue(&mut entry, &pool, mode)?;
                 entry.automatic_job = false;
                 entry.manual_push_context = None;

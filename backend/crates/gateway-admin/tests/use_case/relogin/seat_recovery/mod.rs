@@ -281,7 +281,7 @@ async fn recovery_four_combinations_use_correct_principals_and_release_reservati
 }
 
 #[tokio::test]
-async fn unknown_invite_is_not_replayed_on_resume_and_can_be_reconciled() {
+async fn unknown_invite_is_automatically_reconciled_without_replay() {
     let (h, mother, _) = setup(RecoveryJoin::MotherInvite, RecoveryRemove::MotherKick).await;
     tick(&h, &mother, vec![Ok(snapshot("held"))]).await;
     tick(
@@ -295,11 +295,9 @@ async fn unknown_invite_is_not_replayed_on_resume_and_can_be_reconciled() {
     )
     .await;
     assert!(task(&h, &mother).await.join_sent);
-    assert_eq!(task(&h, &mother).await.status, RecoveryStatus::Failed);
-    control(&h, &mother, RecoveryControl::Resume).await.unwrap();
+    assert_eq!(task(&h, &mother).await.status, RecoveryStatus::Waiting);
     tick(&h, &mother, vec![Ok(snapshot("held")), Ok(empty())]).await;
-    assert_eq!(task(&h, &mother).await.status, RecoveryStatus::Failed);
-    control(&h, &mother, RecoveryControl::Resume).await.unwrap();
+    assert_eq!(task(&h, &mother).await.status, RecoveryStatus::Waiting);
     tick(&h, &mother, vec![Ok(snapshot("joined"))]).await;
     assert_eq!(task(&h, &mother).await.step, RecoveryStep::Dwell);
     assert_eq!(
@@ -403,7 +401,7 @@ async fn switch_unknown_result_requires_explicit_retry_and_keeps_mutation_identi
     )
     .await;
     assert!(task(&h, &mother).await.switch_sent);
-    control(&h, &mother, RecoveryControl::Resume).await.unwrap();
+    assert_eq!(task(&h, &mother).await.status, RecoveryStatus::Waiting);
     tick(&h, &mother, vec![Ok(snapshot("joined"))]).await;
     assert_eq!(
         h.provider
@@ -586,6 +584,7 @@ async fn recovery_lanes_preserve_capacity_cooldown_and_paused_exit_ownership() {
     second.step = RecoveryStep::Inspect;
     let mut state = RecoveryState {
         tasks: vec![first, second],
+        ..Default::default()
     };
     state.tasks[0].next_at = now + Duration::minutes(5);
     assert!(

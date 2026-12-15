@@ -51,6 +51,7 @@ pub fn retention_cutoff(
 
 pub mod system;
 pub mod team_desk;
+pub mod team_mail;
 pub mod team_maintenance;
 pub mod user_agent;
 

@@ -7,6 +7,15 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait ReloginStore: Send + Sync {
+    async fn mailbox(
+        &self,
+        _email: &str,
+    ) -> AdminStoreResult<Option<Option<crate::model::team_mail::Mailbox>>> {
+        Ok(None)
+    }
+    async fn sync_mail_cycle(&self) -> AdminStoreResult<()> {
+        Ok(())
+    }
     async fn team_desk(
         &self,
         request: crate::model::team_desk::DeskRequest,

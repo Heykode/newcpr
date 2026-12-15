@@ -168,6 +168,8 @@ pub struct MaintenanceJob {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MaintenanceView {
+    #[serde(default)]
+    pub recovery_running: bool,
     pub action: Option<MaintenanceAction>,
     pub state: String,
     pub message: String,
@@ -247,8 +249,8 @@ pub struct MaintenanceState {
 }
 impl MaintenanceState {
     pub fn busy(&self) -> bool {
-        self.recovery_owner.is_some()
-            || self.team.busy()
+        // Recovery reservations outlive execution; the shared gate owns live locks.
+        self.team.busy()
             || self.team.recovery.running()
             || self.job.is_some()
             || self.view.state == "running"

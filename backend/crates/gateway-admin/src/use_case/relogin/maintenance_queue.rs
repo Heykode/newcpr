@@ -125,6 +125,7 @@ impl DefaultReloginService {
                         command.action
                     },
                 });
+                entry.maintenance.recovery_preparation = None;
                 entry.maintenance.view.action = Some(command.action);
                 entry.maintenance.view.state = "queued".into();
                 entry.maintenance.view.message = "已加入维护队列".into();

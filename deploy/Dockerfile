@@ -33,6 +33,7 @@ COPY backend/Cargo.toml backend/Cargo.lock ./
 COPY backend/apps ./apps
 COPY backend/crates ./crates
 COPY backend/migrations ./migrations
+COPY backend/runtime ./runtime
 COPY release/version.yaml /app/release/version.yaml
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \

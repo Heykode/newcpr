@@ -658,6 +658,9 @@ pub async fn initialize_with_timezone(
     .map_err(|_| AdminError::internal("Import worker registration is invalid"))?;
     worker_contributions.push(WorkerContribution::Registration(registration));
     if store.relogin().is_some() {
+        worker_contributions.push(use_case::relogin::mail_worker::contribution(
+            relogin.clone(),
+        )?);
         worker_contributions.push(use_case::relogin::contribution(relogin)?);
     }
     worker_contributions.push(workers::user_agent_reconciliation(

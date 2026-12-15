@@ -7,7 +7,8 @@ use gateway_admin::model::{
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction, types::Json};
-mod inbox;
+pub(super) mod inbox;
+pub(super) mod mail_jobs;
 
 pub(super) async fn observe_team(
     db: &mut PgConnection,
@@ -130,7 +131,21 @@ pub(super) async fn execute(
 ) -> AdminStoreResult<Value> {
     use DeskRequest::*;
     match request {
-        StartRecovery { .. } | ControlRecovery { .. } | ControlRecoveries { .. } => Err(conflict()),
+        StartRecovery { .. }
+        | ControlRecovery { .. }
+        | ControlRecoveries { .. }
+        | RecoveryTasks { .. }
+        | RecoverySettings { .. }
+        | SaveRecoverySettings { .. } => Err(conflict()),
+        RecoveryEvents {
+            id,
+            task_id,
+            offset,
+        } => {
+            let rows: Vec<Value> = sqlx::query_scalar("SELECT detail FROM team_recovery_events WHERE entry_id=$1 AND task_id=$2 ORDER BY at DESC,event_key DESC LIMIT 51 OFFSET $3")
+                .bind(id).bind(task_id).bind(i64::from(offset)).fetch_all(pool).await.map_err(unavailable)?;
+            Ok(json!(rows))
+        }
         Archive { id, before, search } => {
             let items: Vec<Json<gateway_admin::model::team_maintenance::TeamBatchView>> = sqlx::query_scalar("SELECT detail FROM team_task_archive
                 WHERE entry_id=$1 AND ($2::text IS NULL OR id<$2)
@@ -388,9 +403,15 @@ pub(super) async fn execute(
             revision,
             operation,
         } => control_review(pool, context, id, revision, operation).await,
-        Mailboxes | FetchMail { .. } | Inbox { .. } | ReadMail { .. } | DeleteMail { .. } => {
-            inbox::execute(pool, request, context).await
-        }
+        Mailboxes
+        | FetchMail { .. }
+        | Inbox { .. }
+        | ReadMail { .. }
+        | DeleteMail { .. }
+        | SaveMailbox { .. }
+        | StartMailSync { .. }
+        | MailSync
+        | StopMailSync { .. } => inbox::execute(pool, request, context).await,
     }
 }
 

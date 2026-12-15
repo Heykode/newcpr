@@ -70,6 +70,8 @@ async function main() {
   const reviews = []
   const otherReviews = []
   let pendingSync
+  let syncJob = null
+  let recoverySettings = { joinMethod: 'mother_invite', removeMethod: 'mother_kick', dwellMinutes: 5, operationIntervalSeconds: 10, nextIntervalSeconds: 10, concurrency: 2 }
   const archived = []
   let deleted = false
   let revoked = false
@@ -119,9 +121,33 @@ async function main() {
       else if (path === '/api/admin/team-maintenance/desk') {
         const body = route.request().postDataJSON()
         deskCalls.push(body)
-        if (body.action === 'fetch_mail' && pendingSync)
-          await pendingSync
+        if (body.action === 'start_mail_sync') {
+          syncJob = { id: `sync-${deskCalls.length}`, state: 'running', mailboxes: body.mailboxes, results: {} }
+          const current = syncJob
+          pendingSync?.then(() => {
+            current.results[mailbox] = { state: 'ok', added: 1, skipped: 0, pending: false }
+            if (current.state === 'stopping') {
+              current.state = 'stopped'
+            }
+            else {
+              current.results['other@example.invalid'] = { state: 'denied', added: 0, skipped: 0, pending: false }
+              current.state = 'succeeded'
+            }
+          })
+        }
+        if (body.action === 'stop_mail_sync')
+          syncJob.state = 'stopping'
+        if (['save_recovery_settings', 'start_recovery'].includes(body.action))
+          recoverySettings = body.settings
         const responses = {
+          recovery_settings: { revision: 1, settings: recoverySettings },
+          save_recovery_settings: null,
+          recovery_tasks: view.recovery.tasks.filter(t => !body.workspaceId || body.workspaceId === t.workspaceId).slice(body.offset, body.offset + 51).map(task => ({ motherId: 'mother', motherEmail: 'mother@example.invalid', revision: rows[0].revision, task })),
+          recovery_events: [{ at: date, step: 'inspect', message: '已保存准备状态' }],
+          start_mail_sync: { id: syncJob?.id },
+          mail_sync: syncJob,
+          stop_mail_sync: null,
+          save_mailbox: null,
           archive: { items: archived.slice(body.before ? 1 : 0, body.before ? 2 : 1), more: !body.before && archived.length > 1 },
           groups: [],
           report_index: [{ entryId: 'mother', workspaceId: snapshot.workspaceId, checkedAt: snapshot.checkedAt, seats: snapshot.seats }],
@@ -132,7 +158,7 @@ async function main() {
           update_number: null,
           recoveries: reviews,
           active_reviews: [...reviews, ...otherReviews],
-          mailboxes: [{ mailbox, checkedAt: date, state: 'ok', more: true, count: deleted ? 0 : 1, unread: 0 }, { mailbox: 'other@example.invalid', state: 'unchecked', more: false, count: 0, unread: 0 }],
+          mailboxes: [{ mailbox, checkedAt: date, state: 'ok', more: true, count: deleted ? 0 : 1, unread: 0, kind: 'imap', revision: 1, host: 'mail.example.invalid', user: mailbox }, { mailbox: 'other@example.invalid', state: 'unchecked', more: false, count: 0, unread: 0, kind: 'pickup', revision: 1 }],
           fetch_mail: { state: body.mailbox === mailbox ? 'ok' : 'denied', added: 1, skipped: 0, pending: false },
           inbox: deleted ? [] : [mail],
           read_mail: { body: '<img src="https://example.invalid/tracker">只读正文' },
@@ -153,15 +179,17 @@ async function main() {
         if (body.action === 'start_recovery') {
           for (const memberId of body.memberIds) {
             const held = snapshot.heldMembers.find(m => m.id === memberId)
-            view.recovery.tasks.push({ id: `recovery-${memberId}`, workspaceId: body.workspaceId,
-              entryId: 'child-1', email: held.email, memberId, settings: body.settings,
-              step: 'inspect', status: 'queued', message: '等待恢复', events: [], nextAt: date })
+            view.recovery.tasks.push({ id: `recovery-${memberId}`, workspaceId: body.workspaceId, entryId: 'child-1', email: held.email, memberId, settings: body.settings, step: 'inspect', status: 'queued', message: '等待恢复', events: [], nextAt: date })
           }
         }
         if (body.action === 'control_recoveries') {
           for (const task of view.recovery.tasks.filter(t => body.taskIds.includes(t.id))) {
-            if (body.operation === 'pause') task.status = 'paused'
-            else if (body.operation === 'resume') task.status = 'queued'
+            if (body.operation === 'pause') {
+              task.status = 'paused'
+            }
+            else if (body.operation === 'resume') {
+              task.status = 'queued'
+            }
             else if (body.operation === 'child_leave') {
               task.step = 'manual_remove'
               task.message = '等待手动离队核实'
@@ -687,6 +715,39 @@ async function main() {
       await leaveRecovery.waitFor({ state: 'hidden' })
       await page.getByText('等待手动离队核实', { exact: true }).waitFor()
       assert.equal(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).operation, 'child_leave')
+      await page.getByRole('button', { name: '步骤记录', exact: true }).click()
+      const recoveryLog = page.getByRole('dialog', { name: '步骤记录', exact: true })
+      await recoveryLog.getByText(/已保存准备状态/).waitFor()
+      await page.keyboard.press('Escape')
+      const originalWorkspace = view.recovery.tasks[0].workspaceId
+      view.recovery.tasks[0].workspaceId = 'workspace-no-longer-available'
+      await page.getByRole('button', { name: '刷新任务', exact: true }).click()
+      await page.getByText(/mother@example.invalid · workspace-no-longer-available/).waitFor()
+      await page.getByRole('button', { name: '暂停', exact: true }).click()
+      const lostTaskPause = page.getByRole('alertdialog', { name: '暂停（1）', exact: true })
+      await lostTaskPause.getByRole('button', { name: '确认', exact: true }).click()
+      await lostTaskPause.waitFor({ state: 'hidden' })
+      view.recovery.tasks[0].workspaceId = originalWorkspace
+      const originalTasks = [...view.recovery.tasks]
+      view.recovery.tasks = Array.from({ length: 51 }, (_, i) => ({ ...originalTasks[0], id: `paged-recovery-${i}`, email: `paged-${i}@example.invalid`, status: 'queued' }))
+      await page.getByRole('button', { name: '刷新任务', exact: true }).click()
+      const recoverySection = page.getByText('自动恢复任务', { exact: true }).locator('../..')
+      await recoverySection.getByRole('checkbox', { name: 'paged-0@example.invalid', exact: true }).locator('..').click()
+      await recoverySection.getByRole('button', { name: '执行（1）', exact: true }).waitFor()
+      await recoverySection.getByRole('button', { name: '下一页', exact: true }).click()
+      await recoverySection.getByRole('checkbox', { name: 'paged-50@example.invalid', exact: true }).waitFor()
+      assert.equal(await recoverySection.getByRole('button', { name: '执行（0）', exact: true }).isDisabled(), true)
+      await recoverySection.getByRole('checkbox', { name: 'paged-50@example.invalid', exact: true }).locator('..').click()
+      await recoverySection.getByRole('button', { name: '执行（1）', exact: true }).click()
+      const pagePause = page.getByRole('alertdialog', { name: '暂停（1）', exact: true })
+      await pagePause.getByRole('button', { name: '确认', exact: true }).click()
+      await pagePause.waitFor({ state: 'hidden' })
+      assert.deepEqual(deskCalls.filter(c => c.action === 'control_recoveries').at(-1).taskIds, ['paged-recovery-50'])
+      view.recovery.tasks = originalTasks
+      await openTab('验证管理')
+      await openTab('席位恢复')
+      await page.getByRole('button', { name: '保存恢复参数', exact: true, disabled: false }).waitFor()
+      assert.equal(await page.getByRole('spinbutton', { name: '停留分钟', exact: true }).inputValue(), '7')
       await openTab('验证管理')
       await page.getByRole('button', { name: '编辑绑定与状态' }).click()
       const phoneDialog = page.getByRole('dialog', { name: '编辑 +1****0137' })
@@ -698,15 +759,28 @@ async function main() {
       assert.deepEqual(deskCalls.find(c => c.action === 'update_number'), { action: 'update_number', id: 'phone', revision: 3, operation: { type: 'verified' } })
       await openTab('邮件管理')
       assert.equal(await page.getByRole('button', { name: '登记已有母号', exact: true }).count(), 0)
+      await page.getByRole('button', { name: '添加收件邮箱', exact: true }).click()
+      const mailboxDialog = page.getByRole('dialog', { name: '添加收件邮箱', exact: true })
+      await mailboxDialog.getByRole('textbox', { name: '账号邮箱', exact: true }).fill('new@example.invalid')
+      await mailboxDialog.getByRole('combobox', { name: '收件方式', exact: true }).click()
+      await page.getByRole('option', { name: '自有取件链接', exact: true }).click()
+      await mailboxDialog.getByLabel('取件链接', { exact: true }).fill('https://mail.example.invalid/messages/synthetic')
+      await mailboxDialog.getByRole('button', { name: '保存', exact: true }).click()
+      await mailboxDialog.waitFor({ state: 'hidden' })
+      assert.equal(deskCalls.filter(c => c.action === 'save_mailbox').at(-1).settings.pickup_url, 'https://mail.example.invalid/messages/synthetic')
       let releaseSync
       pendingSync = new Promise((resolve) => {
         releaseSync = resolve
       })
       await page.getByRole('button', { name: '同步全部邮箱', exact: true }).click()
-      await page.getByRole('button', { name: '停止后续同步', exact: true }).click()
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/team-maintenance/desk') && response.request().postDataJSON()?.action === 'stop_mail_sync'),
+        page.getByRole('button', { name: '停止后续同步', exact: true }).click(),
+      ])
       releaseSync()
-      await page.getByText('已停止后续同步，已处理 1/2 个邮箱', { exact: true }).first().waitFor()
-      assert.equal(deskCalls.filter(c => c.action === 'fetch_mail').length, 1)
+      await page.getByRole('button', { name: '同步全部邮箱', exact: true }).waitFor()
+      assert.equal(deskCalls.filter(c => c.action === 'start_mail_sync').length, 1)
+      assert.equal(deskCalls.filter(c => c.action === 'stop_mail_sync').length, 1)
       pendingSync = new Promise((resolve) => {
         releaseSync = resolve
       })
@@ -718,8 +792,16 @@ async function main() {
       releaseSync()
       pendingSync = undefined
       await page.getByText('授权失败', { exact: true }).waitFor()
-      assert.equal(deskCalls.filter(c => c.action === 'fetch_mail').length, 3)
+      assert.equal(deskCalls.filter(c => c.action === 'start_mail_sync').length, 2)
       await page.getByText('新增 1 · 跳过 0', { exact: true }).waitFor()
+      await openTab('验证管理')
+      const inboxReads = deskCalls.filter(c => c.action === 'inbox').length
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/team-maintenance/desk') && response.request().postDataJSON()?.action === 'inbox' && deskCalls.filter(c => c.action === 'inbox').length >= inboxReads + 2),
+        openTab('邮件管理'),
+      ])
+      await page.getByText('新增 1 · 跳过 0', { exact: true }).waitFor()
+      assert.ok(deskCalls.filter(c => c.action === 'inbox').length >= inboxReads + 2, 'reopening a completed background sync refreshes the inbox after reading its result')
       await page.getByRole('button', { name: /工作区变更通知/ }).click()
       const mailDialog = page.getByRole('dialog', { name: '邮件详情' })
       await mailDialog.getByText(/只读正文/).waitFor()

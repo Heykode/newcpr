@@ -14,7 +14,9 @@ export type NumberChange = { type: 'bind', entry: string } | { type: NumberState
 export interface NumberHistory { entryId: string | null, state: NumberState, at: string }
 export interface NumberRecord { id: string, number: string, entryId: string | null, state: NumberState, revision: number, updatedAt: string }
 export type MailState = 'unchecked' | 'ok' | 'failed' | 'changed' | 'denied'
-export interface Mailbox { mailbox: string, checkedAt: string | null, state: MailState, more: boolean, count: number, unread: number }
+export interface Mailbox { mailbox: string, checkedAt: string | null, state: MailState, more: boolean, count: number, unread: number, revision: number, kind: 'imap' | 'pickup', host?: string, user?: string }
+export type MailboxSettings = { host: string, user: string, password: string } | { pickup_url: string }
+export interface MailSyncJob { id: string, state: 'queued' | 'running' | 'stopping' | 'stopped' | 'succeeded', mailboxes: string[], results: Record<string, MailResult> }
 export interface MailSummary { id: string, mailbox: string, subject: string, sender: string, category: string, receivedAt: string, read: boolean }
 export interface MailResult { state: MailState, added: number, skipped: number, pending: boolean }
 export interface RecoverySettings { joinMethod: 'mother_invite' | 'child_request', removeMethod: 'mother_kick' | 'child_leave', dwellMinutes: number, operationIntervalSeconds: number, nextIntervalSeconds: number, concurrency: number }
@@ -31,8 +33,17 @@ export interface RecoveryTask {
   nextAt: string
   events: { at: string, step: string, message: string }[]
 }
+export interface RecoveryRow { motherId: string, motherEmail: string, revision: number, task: RecoveryTask }
 
 interface DeskOperations {
+  recovery_tasks: [{ id?: string, workspaceId?: string, offset: number, active: boolean }, RecoveryRow[]]
+  recovery_events: [{ id: string, taskId: string, offset: number }, RecoveryTask['events']]
+  recovery_settings: [{ id: string }, { revision: number, settings: RecoverySettings }]
+  save_recovery_settings: [{ id: string, revision: number, settings: RecoverySettings }, void]
+  save_mailbox: [{ mailbox: string, revision: number, settings: MailboxSettings | null }, void]
+  start_mail_sync: [{ mailboxes: string[], older: boolean }, { id: string }]
+  mail_sync: [object, MailSyncJob | null]
+  stop_mail_sync: [{ id: string }, void]
   start_recovery: [{ id: string, revision: number, workspaceId: string, memberIds: string[], settings: RecoverySettings, confirm: 'recover_seats' }, void]
   control_recovery: [{ id: string, revision: number, taskId: string, operation: RecoveryControl }, void]
   control_recoveries: [{ id: string, revision: number, taskIds: string[], operation: RecoveryControl }, void]

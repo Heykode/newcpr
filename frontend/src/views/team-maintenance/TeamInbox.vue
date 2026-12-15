@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import type { Mailbox, MailState, MailSummary } from '@/api/modules/team-desk'
-import { RefreshCw, Trash2 } from '@lucide/vue'
+import type { Mailbox, MailState, MailSummary, MailSyncJob } from '@/api/modules/team-desk'
+import { Pencil, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { useIntervalFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { teamDesk } from '@/api/modules/team-desk'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -14,6 +15,7 @@ import { toast } from '@/components/base/BaseToast'
 import { errorMessage } from '@/utils/async'
 import { formatDateTime } from '@/utils/date'
 import DeskPages from './DeskPages.vue'
+import MailboxEditor from './MailboxEditor.vue'
 import { toggleSelection } from './presentation'
 import { useDeskPage } from './useDeskPage'
 
@@ -31,6 +33,10 @@ const syncing = defineModel<boolean>('syncing', { required: true })
 const completed = ref(0)
 const total = ref(0)
 const stopping = ref(false)
+const job = shallowRef<MailSyncJob | null>(null)
+const editorOpen = ref(false)
+const editing = shallowRef<Mailbox>()
+const removing = shallowRef<Mailbox>()
 const refreshing = ref(false)
 const deleting = ref(false)
 const mailOpen = ref(false)
@@ -57,6 +63,59 @@ watch(mailOpen, (value) => {
     opened.value = undefined
   }
 })
+let polling = false
+let syncedResults = ''
+async function pollSync() {
+  if (polling || !alive)
+    return
+  polling = true
+  try {
+    const current = await teamDesk('mail_sync', {})
+    if (!alive)
+      return
+    job.value = current
+    syncing.value = !!current && ['queued', 'running', 'stopping'].includes(current.state)
+    stopping.value = current?.state === 'stopping'
+    total.value = current?.mailboxes.length ?? 0
+    completed.value = Object.keys(current?.results ?? {}).length
+    results.value = Object.fromEntries(Object.entries(current?.results ?? {}).map(([box, r]) => [box, r.state === 'ok' ? `新增 ${r.added} · 跳过 ${r.skipped}${r.pending ? ' · 仍有新邮件' : ''}` : labels[r.state]]))
+    const resultKey = JSON.stringify([current?.id, current?.state, current?.results])
+    if (current && resultKey !== syncedResults && (completed.value > 0 || !syncing.value)) {
+      syncedResults = resultKey
+      await Promise.all([refresh(), load(0)])
+    }
+  }
+  catch (e) {
+    if (alive)
+      status.value = errorMessage(e)
+  }
+  finally { polling = false }
+}
+useIntervalFn(() => {
+  if (!document.hidden)
+    void pollSync()
+}, 2000)
+async function stopSync() {
+  if (!job.value || stopping.value)
+    return
+  try {
+    await teamDesk('stop_mail_sync', { id: job.value.id })
+    await pollSync()
+  }
+  catch (e) { toast.error(errorMessage(e)) }
+}
+async function removeMailbox() {
+  if (!removing.value || busy.value)
+    return
+  busy.value = true
+  try {
+    await teamDesk('save_mailbox', { mailbox: removing.value.mailbox, revision: removing.value.revision, settings: null })
+    removing.value = undefined
+    await Promise.all([refresh(), load(0)])
+  }
+  catch (e) { toast.error(errorMessage(e)) }
+  finally { busy.value = false }
+}
 async function refresh() {
   boxRequest?.abort()
   const request = new AbortController()
@@ -93,37 +152,15 @@ async function refreshList() {
   await Promise.all([refresh(), load()])
 }
 async function sync(target: Mailbox[], older = false) {
-  if (busy.value || refreshing.value || !target.length)
+  if (busy.value || syncing.value || refreshing.value || !target.length)
     return
   busy.value = true
-  syncing.value = true
-  stopping.value = false
-  completed.value = 0
-  total.value = target.length
   try {
-    for (const box of target) {
-      if (!alive || stopping.value)
-        break
-      results.value[box.mailbox] = '同步中'
-      try {
-        const result = await teamDesk('fetch_mail', { mailbox: box.mailbox, older })
-        results.value[box.mailbox] = result.state === 'ok'
-          ? `新增 ${result.added} · 跳过 ${result.skipped}${result.pending ? ' · 仍有新邮件' : ''}`
-          : labels[result.state]
-      }
-      catch (e) {
-        results.value[box.mailbox] = errorMessage(e)
-      }
-      completed.value++
-    }
-    if (alive) {
-      await Promise.all([refresh(), load(0)])
-      if (completed.value < total.value)
-        toast.warning(`已停止后续同步，已处理 ${completed.value}/${total.value} 个邮箱`)
-    }
+    await teamDesk('start_mail_sync', { mailboxes: target.map(b => b.mailbox), older })
+    await pollSync()
   }
+  catch (e) { toast.error(errorMessage(e)) }
   finally {
-    syncing.value = false
     busy.value = false
   }
 }
@@ -166,18 +203,22 @@ async function remove() {
   }
 }
 void refresh()
+void pollSync()
 </script>
 
 <template>
   <section class="min-w-0 space-y-3 text-cp-sm">
     <div class="flex min-w-0 flex-wrap items-center gap-2">
+      <BaseIconButton label="添加收件邮箱" :disabled="busy" @click="editing = undefined; editorOpen = true">
+        <Plus class="size-4" />
+      </BaseIconButton>
       <BaseSelect v-model="mailbox" class="min-w-0 flex-1" :options="options" aria-label="收件邮箱" :disabled="busy" />
       <BaseButton v-if="!syncing" :disabled="busy || refreshing || !targets.length" @click="sync(targets)">
         {{ mailbox ? '同步邮箱' : '同步全部邮箱' }}
       </BaseButton>
       <template v-else>
         <span role="status">同步 {{ completed }}/{{ total }}</span>
-        <BaseButton v-if="completed + 1 < total" variant="secondary" :disabled="stopping" @click="stopping = true">
+        <BaseButton variant="secondary" :disabled="stopping" @click="stopSync">
           {{ stopping ? '正在停止' : '停止后续同步' }}
         </BaseButton>
       </template>
@@ -200,10 +241,16 @@ void refresh()
           </div>
         </div>
         <span :class="['ok', 'unchecked'].includes(box.state) ? 'text-cp-text-secondary' : 'text-cp-warning'">{{ results[box.mailbox] || labels[box.state] }}</span>
-        <BaseButton v-if="box.more" variant="secondary" size="sm" :disabled="busy" @click="sync([box], true)">
+        <BaseButton v-if="box.more" variant="secondary" size="sm" :disabled="busy || syncing" @click="sync([box], true)">
           收取更早邮件
         </BaseButton>
-        <BaseIconButton :label="`同步 ${box.mailbox}`" :disabled="busy" @click="sync([box])">
+        <BaseIconButton :label="`修改 ${box.mailbox} 收件配置`" :disabled="busy" @click="editing = box; editorOpen = true">
+          <Pencil class="size-4" />
+        </BaseIconButton>
+        <BaseIconButton :label="`移除 ${box.mailbox} 收件配置`" :disabled="busy" @click="removing = box">
+          <Trash2 class="size-4" />
+        </BaseIconButton>
+        <BaseIconButton :label="`同步 ${box.mailbox}`" :disabled="busy || syncing" @click="sync([box])">
           <RefreshCw class="size-4" />
         </BaseIconButton>
       </div>
@@ -244,6 +291,10 @@ void refresh()
       </div>
       <DeskPages :page="page" :more="more" :loading="loading" @change="load" />
     </template>
+    <MailboxEditor v-model="editorOpen" :mailbox="editing" @saved="refreshList" />
+    <BaseConfirmModal :model-value="!!removing" title="移除收件配置" destructive :loading="busy" @update:model-value="v => { if (!v) removing = undefined }" @confirm="removeMailbox">
+      {{ removing?.mailbox }}
+    </BaseConfirmModal>
     <BaseModal v-model="mailOpen" title="邮件详情" size="lg">
       <div v-if="opened" class="space-y-3 [overflow-wrap:anywhere]">
         <strong>{{ opened.subject || '无主题' }}</strong>

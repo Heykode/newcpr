@@ -1,4 +1,4 @@
-//! 团队管理分页查询与显式操作。请求中不接受邮箱服务器、密钥或验证码。
+//! 管理员团队分页查询与显式操作；收件配置为私有资料，不返回验证码。
 use super::AdminError;
 use serde::Deserialize;
 
@@ -10,6 +10,39 @@ use serde::Deserialize;
     deny_unknown_fields
 )]
 pub enum DeskRequest {
+    SaveMailbox {
+        mailbox: String,
+        revision: u64,
+        settings: Option<super::team_mail::Mailbox>,
+    },
+    StartMailSync {
+        mailboxes: Vec<String>,
+        #[serde(default)]
+        older: bool,
+    },
+    MailSync,
+    StopMailSync {
+        id: String,
+    },
+    RecoveryTasks {
+        id: Option<String>,
+        workspace_id: Option<String>,
+        offset: u32,
+        active: bool,
+    },
+    RecoveryEvents {
+        id: String,
+        task_id: String,
+        offset: u32,
+    },
+    RecoverySettings {
+        id: String,
+    },
+    SaveRecoverySettings {
+        id: String,
+        revision: u64,
+        settings: super::seat_recovery::RecoverySettings,
+    },
     StartRecovery {
         id: String,
         revision: u64,
@@ -129,6 +162,22 @@ pub enum ReviewOperation {
 impl DeskRequest {
     pub fn validate(&self) -> Result<(), AdminError> {
         let valid = match self {
+            Self::SaveMailbox {
+                mailbox, settings, ..
+            } => {
+                if let Some(settings) = settings {
+                    settings.validate()?;
+                }
+                !mailbox.is_empty()
+                    && mailbox.len() <= 254
+                    && mailbox.contains('@')
+                    && !mailbox.chars().any(char::is_control)
+            }
+            Self::StartMailSync { mailboxes, .. } => (1..=500).contains(&mailboxes.len()),
+            Self::SaveRecoverySettings { settings, .. } => {
+                settings.validate()?;
+                true
+            }
             Self::ControlRecoveries { task_ids, .. } => {
                 (1..=1000).contains(&task_ids.len())
                     && task_ids

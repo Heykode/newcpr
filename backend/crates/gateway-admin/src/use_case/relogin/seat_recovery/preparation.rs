@@ -90,6 +90,17 @@ impl DefaultReloginService {
                         continue;
                     }
                 }
+                if entries[ci].status.active()
+                    || entries[ci].status == ReloginStatus::Uncertain
+                    || entries[ci].maintenance.job.is_some()
+                    || entries[ci].maintenance.view.state == "running"
+                    || entries[ci].maintenance.uncertain
+                    || entries[ci].maintenance.pending_totp.is_some()
+                    || entries[mi].status.active()
+                    || entries[mi].maintenance.blocks_login()
+                {
+                    continue;
+                }
                 let preparing = gate
                     .active
                     .values()

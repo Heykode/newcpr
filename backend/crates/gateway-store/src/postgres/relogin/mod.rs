@@ -95,6 +95,13 @@ async fn save_row(
     if result.rows_affected() != 1 {
         return Err(conflict());
     }
+    for task in &entry.maintenance.team.recovery.tasks {
+        sqlx::query("INSERT INTO team_recovery_events(entry_id,task_id,event_key,at,detail)
+            SELECT $1,$2,md5(event::text),(event->>'at')::timestamptz,event FROM jsonb_array_elements($3) event
+            ON CONFLICT DO NOTHING")
+            .bind(&entry.id).bind(&task.id).bind(sqlx::types::Json(&task.events))
+            .execute(&mut *connection).await.map_err(unavailable)?;
+    }
     for attempt in entry
         .last_attempt
         .iter()
@@ -116,6 +123,21 @@ async fn save_row(
 
 #[async_trait]
 impl ReloginStore for PgReloginStore {
+    async fn mailbox(
+        &self,
+        email: &str,
+    ) -> AdminStoreResult<Option<Option<gateway_admin::model::team_mail::Mailbox>>> {
+        let row: Option<(Option<sqlx::types::Json<gateway_admin::model::team_mail::Mailbox>>,)> =
+            sqlx::query_as("SELECT settings FROM team_mailboxes WHERE mailbox=$1")
+                .bind(email.to_ascii_lowercase())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(unavailable)?;
+        Ok(row.map(|(value,)| value.map(|value| value.0)))
+    }
+    async fn sync_mail_cycle(&self) -> AdminStoreResult<()> {
+        desk::mail_jobs::cycle(&self.pool).await
+    }
     async fn save_team(&self, entry: &ReloginEntry, expected: u64) -> AdminStoreResult<()> {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         let team = &entry.maintenance.team;

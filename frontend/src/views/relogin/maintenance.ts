@@ -22,7 +22,7 @@ export function sessionLabel(row: ReloginEntry) {
   return ({ valid: '有效', expired: '已失效', absent: '未建立' } as Record<string, string>)[row.maintenance?.sessionState ?? ''] ?? '未检测'
 }
 export function maintenanceBusy(row: ReloginEntry) {
-  return ['queued', 'running'].includes(row.team?.batch?.status ?? '') || ['queued', 'running'].includes(row.maintenance?.state ?? '') || ['queued', 'running', 'pushing'].includes(row.status)
+  return !!row.maintenance?.recoveryRunning || ['queued', 'running'].includes(row.team?.batch?.status ?? '') || ['queued', 'running'].includes(row.maintenance?.state ?? '') || ['queued', 'running', 'pushing'].includes(row.status)
 }
 export function recentOperationAt(row: ReloginEntry) {
   return [row.lastAttemptAt || row.lastReloginAt, row.maintenance?.checkedAt, row.lastActivity?.startedAt]
@@ -53,6 +53,8 @@ export function matchesMaintenanceStatus(row: ReloginEntry, status: string) {
 }
 
 export function maintenanceResult(row: ReloginEntry) {
+  if (row.maintenance?.recoveryRunning)
+    return { label: '席位恢复执行中', tone: 'text-cp-primary' }
   if (['queued', 'running'].includes(row.maintenance?.state ?? ''))
     return { label: row.maintenance?.state === 'queued' ? '维护排队中' : '维护执行中', tone: 'text-cp-primary' }
   if (['queued', 'running', 'pushing'].includes(row.status))
@@ -80,6 +82,8 @@ export function knownMaintenanceWorkspaces(row: ReloginEntry | null) {
 }
 
 export function queueDisabledReason(row: ReloginEntry, busy: boolean, paused: boolean) {
+  if (row.maintenance?.recoveryRunning)
+    return '席位恢复正在执行，请等待当前步骤结束'
   if (busy)
     return '正在提交操作，请稍候'
   if (paused)
@@ -89,6 +93,8 @@ export function queueDisabledReason(row: ReloginEntry, busy: boolean, paused: bo
   return ({ queued: '已在重登队列中，等待执行', running: '正在重登，请等待完成或取消任务', pushing: '正在推送凭据，请等待完成' } as Record<string, string>)[row.status]
 }
 export function queueButtonLabel(row: ReloginEntry, paused: boolean) {
+  if (row.maintenance?.recoveryRunning)
+    return '维护中'
   if (['queued', 'running'].includes(row.maintenance?.state ?? ''))
     return '维护中'
   return ({ queued: '排队中', running: '重登中', pushing: '推送中' } as Record<string, string>)[row.status] ?? (paused ? '队列已暂停' : '立即重登')

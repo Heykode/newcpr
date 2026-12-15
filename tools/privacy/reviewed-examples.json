@@ -4054,5 +4054,29 @@
     "file_sha256": "b34c583b851bc7e7ca4e3aa79eddbf1921f5e1e7d11748fe30617b038db97d0d",
     "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
     "reason": "Manually re-reviewed the existing public TOTP test vector after moving the PostgreSQL relogin tests into a module directory. The complete pending-enrollment persistence test and fixture line are byte-identical to the previously reviewed version; only the file path and preceding tests changed."
+  },
+  {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin/mod.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1882,
+    "file_sha256": "51911e89368110d898d35cd7b1626d631c9dcfaf4958512ec0899df9897d5f48",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Manually rechecked the existing public TOTP vector and complete pending-enrollment persistence test against the prior reviewed module version. Both remain byte-identical; mailbox claim and recovery history regressions changed preceding lines."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/relogin_worker_test.py",
+    "rule": "gitleaks:generic-api-key",
+    "line": 312,
+    "file_sha256": "732cb6d78b91f3fd98e79fc3b9ca648dbd6b217edc3784279b90f7c15a4e0a62",
+    "line_sha256": "b694d43bcd4cf81f0a75c5b6e286b07b3f4936dc9e7e30592017b7b0b819b117",
+    "reason": "Manually rechecked the unchanged illustrative UUID and invalid-material rejection test against the earlier reviewed fixture. Loading the shared mailbox helper shifted its line by two; no real account secret is present."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/relogin_worker_test.py",
+    "rule": "authenticated-url",
+    "line": 389,
+    "file_sha256": "732cb6d78b91f3fd98e79fc3b9ca648dbd6b217edc3784279b90f7c15a4e0a62",
+    "line_sha256": "47e73e43e21ddf5e79f265d16deb345c7d52a1cf04c0683c90e5d50b4e49aee3",
+    "reason": "Manually rechecked the unchanged synthetic authenticated URL and complete URL allowlist rejection test. It performs no network request; loading the shared mailbox helper shifted its line by two."
   }
 ]

@@ -55,6 +55,50 @@ impl DefaultReloginService {
     ) -> Result<serde_json::Value, AdminError> {
         let gate = self.gate.lock().await;
         let entries = self.entries().await?;
+        if let DeskRequest::RecoveryTasks {
+            id,
+            workspace_id,
+            offset,
+            active,
+        } = &request
+        {
+            let mut tasks: Vec<_> = entries
+                .iter()
+                .filter(|e| id.as_ref().is_none_or(|id| e.id == *id))
+                .flat_map(|e| {
+                    e.maintenance
+                        .team
+                        .recovery
+                        .tasks
+                        .iter()
+                        .map(move |t| (e, t))
+                })
+                .filter(|(_, t)| {
+                    workspace_id.as_ref().is_none_or(|id| t.workspace_id == *id)
+                        && (!active || t.unfinished())
+                })
+                .collect();
+            tasks.sort_by(|(_, a), (_, b)| {
+                b.created_at
+                    .cmp(&a.created_at)
+                    .then_with(|| b.id.cmp(&a.id))
+            });
+            let rows: Vec<_> = tasks.into_iter().skip(*offset as usize).take(51).map(|(e, t)| {
+                let mut task = t.clone();
+                task.events.clear();
+                serde_json::json!({"motherId":e.id,"motherEmail":e.email,"revision":e.revision,"task":task})
+            }).collect();
+            return Ok(serde_json::json!(rows));
+        }
+        if let DeskRequest::RecoverySettings { id } = &request {
+            let entry = entries
+                .iter()
+                .find(|e| e.id == *id)
+                .ok_or_else(|| AdminError::not_found("母号资料不存在"))?;
+            return Ok(
+                serde_json::json!({"revision":entry.revision,"settings":entry.maintenance.team.recovery.settings}),
+            );
+        }
         let request = match request {
             DeskRequest::ControlRecovery {
                 id,
@@ -71,7 +115,8 @@ impl DefaultReloginService {
         };
         let (id, revision) = match &request {
             DeskRequest::StartRecovery { id, revision, .. }
-            | DeskRequest::ControlRecoveries { id, revision, .. } => (id, revision),
+            | DeskRequest::ControlRecoveries { id, revision, .. }
+            | DeskRequest::SaveRecoverySettings { id, revision, .. } => (id, revision),
             _ => return Err(AdminError::invalid("恢复操作不合法")),
         };
         let mut mother = entries
@@ -86,6 +131,12 @@ impl DefaultReloginService {
         let mut cancel_active = false;
         let mut cancel_children = Vec::new();
         match request {
+            DeskRequest::SaveRecoverySettings { settings, .. } => {
+                if gate.active.contains_key(&mother.email) {
+                    return Err(AdminError::conflict("母号正在执行，请稍后保存"));
+                }
+                mother.maintenance.team.recovery.settings = settings;
+            }
             DeskRequest::StartRecovery {
                 workspace_id,
                 member_ids,
@@ -96,6 +147,7 @@ impl DefaultReloginService {
                 if confirm != "recover_seats" {
                     return Err(AdminError::invalid("请确认自动恢复席位"));
                 }
+                mother.maintenance.team.recovery.settings = settings.clone();
                 if self.store()?.settings().await.map_err(store_error)?.paused
                     || !mother.maintenance.team.mother
                     || mother.maintenance.blocks_login()
@@ -234,7 +286,25 @@ impl DefaultReloginService {
                         .find(|t| t.id == task_id)
                         .ok_or_else(|| AdminError::not_found("恢复任务不存在"))?;
                     let running = task.status == RecoveryStatus::Running;
-                    let preparing = gate.active.contains_key(&task.email);
+                    let preparing = gate
+                        .active
+                        .get(&task.email)
+                        .is_some_and(|job| job.recovery_preparation);
+                    if !running
+                        && !preparing
+                        && gate.active.contains_key(&task.email)
+                        && matches!(
+                            operation,
+                            RecoveryControl::Cancel
+                                | RecoveryControl::Delete
+                                | RecoveryControl::MotherKick
+                                | RecoveryControl::ChildLeave
+                        )
+                    {
+                        return Err(AdminError::conflict(
+                            "子号正在执行其他维护，请等待当前步骤结束",
+                        ));
+                    }
                     let child_email = task.email.clone();
                     match operation {
                         RecoveryControl::Pause if task.unfinished() => {
@@ -262,7 +332,15 @@ impl DefaultReloginService {
                                 };
                             }
                             task.status = RecoveryStatus::Queued;
-                            task.next_at = Utc::now();
+                            task.next_at = task
+                                .mutation_started_at
+                                .map(|at| {
+                                    at + chrono::Duration::seconds(
+                                        task.settings.operation_interval_seconds.into(),
+                                    )
+                                })
+                                .unwrap_or_else(Utc::now)
+                                .max(Utc::now());
                             task.record("等待核实后继续");
                         }
                         RecoveryControl::MotherKick | RecoveryControl::ChildLeave
@@ -291,7 +369,15 @@ impl DefaultReloginService {
                             task.step = RecoveryStep::ManualRemove;
                             task.status = RecoveryStatus::Queued;
                             task.checks = 0;
-                            task.next_at = task.next_at.max(Utc::now());
+                            task.next_at = task
+                                .mutation_started_at
+                                .map(|at| {
+                                    at + chrono::Duration::seconds(
+                                        task.settings.operation_interval_seconds.into(),
+                                    )
+                                })
+                                .unwrap_or_else(Utc::now)
+                                .max(Utc::now());
                             task.record("等待手动离队核实；已停止自动换席流程");
                             if let Some(mut child) =
                                 entries.iter().find(|e| e.id == task.entry_id).cloned()
@@ -355,7 +441,8 @@ impl DefaultReloginService {
                             | RecoveryControl::Delete
                             | RecoveryControl::MotherKick
                             | RecoveryControl::ChildLeave
-                    ) {
+                    ) && (running || preparing)
+                    {
                         cancel_children.push(child_email);
                     }
                 }
@@ -483,12 +570,29 @@ impl DefaultReloginService {
             return Ok(());
         };
         if let Err(error) = result {
-            task.status = if shutdown.is_cancelled() {
-                RecoveryStatus::Queued
+            if shutdown.is_cancelled() {
+                task.status = RecoveryStatus::Queued;
+                task.record(error.message());
+            } else if task.write_pending()
+                && matches!(
+                    error.kind(),
+                    AdminErrorKind::Unavailable
+                        | AdminErrorKind::BadGateway
+                        | AdminErrorKind::UpstreamResultUnknown
+                )
+            {
+                match steps::pending(&mut task, "上游响应未确认，正在查询实际结果")
+                {
+                    Ok(()) => task.status = RecoveryStatus::Waiting,
+                    Err(error) => {
+                        task.status = RecoveryStatus::Failed;
+                        task.record(error.message());
+                    }
+                }
             } else {
-                RecoveryStatus::Failed
-            };
-            task.record(error.message());
+                task.status = RecoveryStatus::Failed;
+                task.record(error.message());
+            }
         } else if task.status == RecoveryStatus::Running {
             task.status = RecoveryStatus::Waiting;
         }

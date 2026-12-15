@@ -67,6 +67,7 @@ impl DefaultReloginService {
             let pool = self.pool().await?;
             let route_entry = entry.clone();
             prepare_authorization(&mut entry, &pool, &command)?;
+            entry.maintenance.recovery_preparation = None;
             self.store()?
                 .record_maintenance(&entry.id, Some(command.action), context)
                 .await
@@ -465,6 +466,7 @@ impl DefaultReloginService {
         }
         entry.password = command.password;
         entry.mfa_secret = secret;
+        entry.maintenance.recovery_preparation = None;
         // Ordinary edits never resolve an uncertain remote mutation. Explicit manual
         // reconciliation preserves the candidate (including its enrollment) in history.
         if command.confirm_maintenance_resolution {

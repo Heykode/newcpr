@@ -128,7 +128,7 @@ fn wait(task: &mut RecoveryTask, message: &str) {
     task.record(message);
 }
 
-fn pending(task: &mut RecoveryTask, message: &str) -> Result<(), AdminError> {
+pub(super) fn pending(task: &mut RecoveryTask, message: &str) -> Result<(), AdminError> {
     task.checks += 1;
     if task.checks >= 12 {
         return Err(AdminError::conflict(format!(
@@ -488,9 +488,7 @@ impl DefaultReloginService {
                             task.confirm_sent
                         };
                         if sent && !task.retry_mutation {
-                            return Err(AdminError::conflict(
-                                "上次发送结果尚未确认，未重复提交；核实后可重试",
-                            ));
+                            return pending(task, "上次发送结果尚未确认，正在核实，未重复提交");
                         }
                         let operation = if task.step == RecoveryStep::Join {
                             match task.settings.join_method {

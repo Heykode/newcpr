@@ -172,6 +172,7 @@ export type MaintenanceAction = 'edit_material' | 'check_session' | 'devices' | 
 export interface MaintenanceDevice { id: string, sessionId: string | null, deviceIdHash: string | null, name: string, platform: string, current: boolean, trusted: boolean, lastActiveAt: number | null }
 export interface MaintenanceWorkspace { id: string, name: string, planType: string | null, available: boolean }
 export interface MaintenanceView {
+  recoveryRunning?: boolean
   action: MaintenanceAction | null
   state: string
   message: string

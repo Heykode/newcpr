@@ -21,6 +21,8 @@ use tokio::{
 };
 
 const WORKER: &str = concat!(
+    include_str!("../../../../../runtime/mail_pickup.py"),
+    "\n",
     include_str!("team_worker.py"),
     "\n",
     include_str!("relogin_worker.py")
@@ -37,6 +39,9 @@ pub(crate) async fn login(
 ) -> Result<ReloginCredential, ProviderAdminError> {
     let input = serde_json::to_vec(&serde_json::json!({
         "email": request.email,
+        "mailbox": request.mailbox,
+        "mailbox_managed": request.mailbox_managed,
+        "mailbox_unavailable": request.mailbox_unavailable,
         "password": request.password,
         "mfa_secret": request.mfa_secret,
         "workspace_id": request.workspace_id,
@@ -236,6 +241,9 @@ pub(crate) async fn maintain(
     use gateway_admin::model::relogin_maintenance::*;
     let input = serde_json::to_vec(&serde_json::json!({
         "email": request.login.email, "password": request.login.password,
+        "mailbox": request.login.mailbox,
+        "mailbox_managed": request.login.mailbox_managed,
+        "mailbox_unavailable": request.login.mailbox_unavailable,
         "mfa_secret": request.login.mfa_secret, "workspace_id": request.login.workspace_id,
         "source_ip": request.login.source_ip,
         "proxy": request.login.outbound_proxy.as_ref().map(|proxy| proxy.expose_url()),
@@ -359,6 +367,9 @@ pub(crate) async fn maintain_team(
     use gateway_admin::model::team_maintenance::TeamOutcome;
     let input = serde_json::to_vec(&serde_json::json!({
         "email": request.login.email, "password": request.login.password,
+        "mailbox": request.login.mailbox,
+        "mailbox_managed": request.login.mailbox_managed,
+        "mailbox_unavailable": request.login.mailbox_unavailable,
         "mfa_secret": request.login.mfa_secret, "workspace_id": request.login.workspace_id,
         "source_ip": request.login.source_ip,
         "proxy": request.login.outbound_proxy.as_ref().map(|p| p.expose_url()),

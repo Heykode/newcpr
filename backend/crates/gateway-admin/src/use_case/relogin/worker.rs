@@ -248,6 +248,14 @@ impl DefaultReloginService {
                         break;
                     }
                     let task = &entry.maintenance.team.recovery.tasks[index];
+                    if entries.iter().any(|child| {
+                        child.id == task.entry_id
+                            && (child.status.active()
+                                || child.status == ReloginStatus::Uncertain
+                                || child.maintenance.blocks_login())
+                    }) {
+                        continue;
+                    }
                     let keys = [
                         entry.email.clone(),
                         task.email.clone(),
@@ -302,6 +310,7 @@ impl DefaultReloginService {
                     if gate.active.contains_key(&entry.email) {
                         continue;
                     }
+                    entry.maintenance.recovery_preparation = None;
                     if let Some(request) = self.claim_maintenance_job(&mut entry, &pool).await? {
                         reserved.insert(entry.email.clone());
                         jobs.push((entry, request, CancellationToken::new()));
@@ -522,6 +531,7 @@ impl DefaultReloginService {
                 entry.synced_at = None;
                 entry.credential = None;
                 entry.status = ReloginStatus::Running;
+                entry.maintenance.recovery_preparation = None;
                 entry.message = "正在登录并验证工作区".to_owned();
                 if let Some(queued) = &entry.maintenance.queued_login {
                     entry.maintenance.view.action = Some(queued.action.action());

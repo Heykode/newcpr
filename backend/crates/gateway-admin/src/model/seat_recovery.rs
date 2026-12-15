@@ -145,6 +145,16 @@ pub struct RecoveryTask {
     pub events: Vec<RecoveryEvent>,
 }
 impl RecoveryTask {
+    pub fn write_pending(&self) -> bool {
+        match self.step {
+            RecoveryStep::Join => self.join_sent,
+            RecoveryStep::Confirm | RecoveryStep::VerifyJoin => self.confirm_sent || self.join_sent,
+            RecoveryStep::Switch => self.switch_sent,
+            RecoveryStep::Remove | RecoveryStep::VerifyRelease => self.remove_sent,
+            RecoveryStep::ManualRemove => self.manual_remove_sent,
+            _ => false,
+        }
+    }
     pub fn preparing(&self) -> bool {
         matches!(
             self.step,
@@ -195,6 +205,7 @@ impl RecoveryTask {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RecoveryState {
+    pub settings: RecoverySettings,
     pub tasks: Vec<RecoveryTask>,
 }
 impl RecoveryState {

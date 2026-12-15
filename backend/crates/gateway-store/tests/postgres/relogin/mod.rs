@@ -18,6 +18,150 @@ use gateway_store::postgres::{
 };
 
 #[tokio::test]
+async fn managed_mailboxes_hide_secrets_fence_updates_and_jobs_survive_reopen() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_desk::DeskRequest};
+    use serde_json::{Value, json};
+    let Some(database) = TestDatabase::create("managed_mailboxes").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "mailbox-test".into(),
+    };
+    let desk =
+        |data: Value| store.team_desk(serde_json::from_value::<DeskRequest>(data).unwrap(), &ctx);
+    let save = json!({"action":"save_mailbox","mailbox":"Reader@Example.Invalid","revision":0,"settings":{"pickup_url":"https://mail.example.invalid/messages/synthetic"}});
+    desk(save.clone()).await.unwrap();
+    assert!(desk(save).await.is_err());
+    let listed = desk(json!({"action":"mailboxes"})).await.unwrap();
+    assert_eq!(listed[0]["kind"], "pickup");
+    assert_eq!(listed[0]["revision"], 1);
+    assert!(!listed.to_string().contains("synthetic"));
+    assert!(
+        store
+            .mailbox("reader@example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+    let start =
+        json!({"action":"start_mail_sync","mailboxes":["reader@example.invalid"],"older":false});
+    let job = desk(start.clone()).await.unwrap();
+    assert!(desk(start).await.is_err());
+    let reopened = PgReloginStore::new(database.pool.clone());
+    let active = reopened
+        .team_desk(DeskRequest::MailSync, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(active["id"], job["id"]);
+    desk(json!({"action":"stop_mail_sync","id":job["id"]}))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE team_mail_jobs SET updated_at=now()-interval '61 seconds'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    reopened.sync_mail_cycle().await.unwrap();
+    assert_eq!(
+        desk(json!({"action":"mail_sync"})).await.unwrap()["state"],
+        "stopped"
+    );
+    desk(json!({"action":"save_mailbox","mailbox":"reader@example.invalid","revision":1,"settings":null})).await.unwrap();
+    assert!(
+        store
+            .mailbox("reader@example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        desk(json!({"action":"mailboxes"})).await.unwrap(),
+        json!([])
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn mail_sync_late_worker_cannot_overwrite_a_stop_or_new_claim() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_desk::DeskRequest};
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(database) = TestDatabase::create("mail_claim_fence").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "mail-claim-test".into(),
+    };
+    for stopped in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (arrived, waiting) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut signals = Some((arrived, released));
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let received = socket.read(&mut request).await.unwrap();
+                assert!(received > 0, "pickup client must send a request");
+                if let Some((arrived, released)) = signals.take() {
+                    arrived.send(()).unwrap();
+                    released.await.unwrap();
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"messages\":[]}").await.unwrap();
+            }
+        });
+        let mailbox = if stopped {
+            "stop@example.invalid"
+        } else {
+            "claim@example.invalid"
+        };
+        let request: DeskRequest = serde_json::from_value(json!({"action":"save_mailbox","mailbox":mailbox,"revision":0,"settings":{"pickup_url":format!("http://{address}/pickup")}})).unwrap();
+        store.team_desk(request, &ctx).await.unwrap();
+        let job = store
+            .team_desk(
+                DeskRequest::StartMailSync {
+                    mailboxes: vec![mailbox.into()],
+                    older: false,
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let running = store.sync_mail_cycle();
+        let supersede = async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE team_mail_jobs SET state=$2,claim_generation=claim_generation+1,results=$3 WHERE id=$1")
+                .bind(job["id"].as_str().unwrap()).bind(if stopped { "stopped" } else { "running" })
+                .bind(sqlx::types::Json(json!({"newer":"preserved"}))).execute(&database.pool).await.unwrap();
+            release.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(running, supersede);
+        result.unwrap();
+        server.await.unwrap();
+        let current = store.team_desk(DeskRequest::MailSync, &ctx).await.unwrap();
+        assert_eq!(
+            current["state"],
+            if stopped { "stopped" } else { "running" }
+        );
+        assert_eq!(current["results"], json!({"newer":"preserved"}));
+        sqlx::query("UPDATE team_mail_jobs SET state='stopped'")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn seat_recovery_preparation_and_lanes_survive_reopen_with_atomic_fences() {
     use gateway_admin::model::seat_recovery::*;
     let Some(database) = TestDatabase::create("seat_recovery_persistence").await else {
@@ -66,6 +210,8 @@ async fn seat_recovery_preparation_and_lanes_survive_reopen_with_atomic_fences()
         result: Some(Ok(())),
     });
     mother.maintenance.team.recovery.tasks.push(task.clone());
+    mother.maintenance.team.recovery.tasks[0].record("已保存准备状态");
+    mother.maintenance.team.recovery.settings.dwell_minutes = 7;
     store
         .save_batch(&[(mother.clone(), None), (child.clone(), None)])
         .await
@@ -73,6 +219,22 @@ async fn seat_recovery_preparation_and_lanes_survive_reopen_with_atomic_fences()
     let reopened = PgReloginStore::new(database.pool.clone());
     let loaded = reopened.entry(&mother.id).await.unwrap().unwrap();
     let restored = &loaded.maintenance.team.recovery.tasks[0];
+    assert_eq!(loaded.maintenance.team.recovery.settings.dwell_minutes, 7);
+    let logs = reopened
+        .team_desk(
+            gateway_admin::model::team_desk::DeskRequest::RecoveryEvents {
+                id: mother.id.clone(),
+                task_id: task.id.clone(),
+                offset: 0,
+            },
+            &gateway_admin::model::MutationContext {
+                actor: gateway_admin::model::MutationActor::System,
+                request_id: "recovery-events".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(logs[0]["message"], "已保存准备状态");
     assert_eq!(restored.step, RecoveryStep::PrepareExit);
     assert_eq!(restored.status, RecoveryStatus::Paused);
     assert!(restored.lane && restored.switch_sent);
@@ -1917,12 +2079,34 @@ async fn team_mailbox_access_and_local_deletion_are_isolated() {
         0
     );
     assert!(desk(read).await.is_err());
-    assert_eq!(desk(boxes).await.unwrap()[0]["count"], 0);
+    assert_eq!(desk(boxes.clone()).await.unwrap()[0]["count"], 0);
     let texts: Vec<String> = sqlx::query_scalar("SELECT body FROM team_mail_messages ORDER BY id")
         .fetch_all(&database.pool)
         .await
         .unwrap();
     assert_eq!(texts, ["", "Other text"]);
+    desk(
+        json!({"action":"save_mailbox","mailbox":"reader@example.invalid","revision":0,
+        "settings":{"host":"override.example.invalid","user":"managed","password":"synthetic"}}),
+    )
+    .await
+    .unwrap();
+    update_config("changed-file-reader");
+    let managed = desk(boxes.clone()).await.unwrap();
+    assert_eq!(managed[0]["host"], "override.example.invalid");
+    assert_eq!(managed[0]["revision"], 1);
+    desk(json!({"action":"save_mailbox","mailbox":"reader@example.invalid","revision":1,"settings":null}))
+        .await.unwrap();
+    update_config("reader");
+    assert_eq!(desk(boxes).await.unwrap(), json!([]));
+    assert!(
+        store
+            .mailbox("reader@example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
     database.close().await;
 }
 

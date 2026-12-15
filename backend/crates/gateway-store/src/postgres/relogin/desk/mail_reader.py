@@ -168,6 +168,24 @@ def collect(client, request):
 def main():
     request = json.load(sys.stdin)
     settings = request.pop("settings")
+    if 'pickup_url' in settings:
+        from email.message import EmailMessage
+        messages, skipped = [], 0
+        for item in pickup_read(settings['pickup_url'], request['alias']):
+            mail = EmailMessage()
+            mail['From'] = text(item.get('from') or item.get('sender') or 'Mailbox', 300).replace('\n', ' ')
+            mail['Subject'] = text('Login verification code' if pickup_code(item, request['alias']) else item.get('subject') or 'Mail', 500).replace('\n', ' ')
+            body = '\n'.join(str(item.get(k) or '') for k in ('text', 'body', 'html', 'content', 'code', 'otp', 'verificationCode', 'verification_code', 'email_code', 'emailCode', 'verify_code', 'verifyCode'))
+            mail.set_content(pickup_text(body))
+            timestamp = next((pickup_time(item[k]) for k in ('received_at', 'receivedAt', 'created_at', 'createdAt', 'timestamp', 'time', 'date') if k in item), None)
+            if timestamp is not None:
+                mail['Date'] = datetime.fromtimestamp(timestamp, timezone.utc).strftime('%a, %d %b %Y %H:%M:%S %z')
+            parsed = parse_message(mail.as_bytes(), request['mailbox'], 'pickup', pickup_identity(item))
+            if parsed:
+                messages.append(parsed)
+            else:
+                skipped += 1
+        return {'state': 'ok', 'messages': messages, 'skipped': skipped, 'more': False, 'pending': False}
     with imaplib.IMAP4_SSL(settings["host"], 993, ssl_context=ssl.create_default_context(), timeout=8) as client:
         try:
             client.login(settings["user"], settings["password"])

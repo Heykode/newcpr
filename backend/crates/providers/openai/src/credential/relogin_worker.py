@@ -54,9 +54,19 @@ class _MailText(HTMLParser):
     def __init__(self):
         super().__init__()
         self.parts = []
+        self.ignore = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("head", "style", "script"):
+            self.ignore += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("head", "style", "script"):
+            self.ignore = max(0, self.ignore - 1)
 
     def handle_data(self, value):
-        self.parts.append(value)
+        if not self.ignore:
+            self.parts.append(value)
 
 
 class LoginMailbox:
@@ -83,7 +93,7 @@ class LoginMailbox:
         if len(matches) != 1:
             raise ValueError("mailbox configuration")
         value = matches[0]
-        if not isinstance(value, dict) or set(value) != {"host", "user", "password"}:
+        if not isinstance(value, dict) or set(value) not in ({"host", "user", "password"}, {"pickup_url"}):
             raise ValueError("mailbox configuration")
         if any(not isinstance(v, str) or not v.strip() or any(ord(c) < 32 for c in v)
                for v in value.values()):
@@ -110,7 +120,22 @@ class LoginMailbox:
     def __init__(self, email):
         self.email = email.lower()
         self.config = self.settings(email)
+        self.explicit = False
+        self.initialize()
+
+    @classmethod
+    def configured(cls, email, config):
+        mailbox = object.__new__(cls)
+        mailbox.email, mailbox.config, mailbox.explicit = email.lower(), config, True
+        mailbox.initialize()
+        return mailbox
+
+    def initialize(self):
         self.used = set()
+        self.pickup = None
+        if self.config and 'pickup_url' in self.config:
+            self.pickup = PickupCursor(self.config['pickup_url'], self.email)
+            return
         if self.config is not None:
             # Establish the cursor before the authorization request can send mail.
             with self.connect() as client:
@@ -154,20 +179,25 @@ class LoginMailbox:
             raise LoginError("email_verification_required")
         deadline = min(deadline, time.monotonic() + 90)
         while time.monotonic() < deadline:
-            if self.settings(self.email) != self.config:
+            if not self.explicit and self.settings(self.email) != self.config:
                 raise LoginError("mailbox_changed")
+            if self.pickup is not None:
+                code = self.pickup.poll()
+                if code:
+                    return code
+                time.sleep(min(2, max(0, deadline - time.monotonic())))
+                continue
             with self.connect() as client:
                 if int(client.response("UIDVALIDITY")[1][0]) != self.validity:
                     raise LoginError("mailbox_changed")
                 upper = int(client.response("UIDNEXT")[1][0])
-                if upper - self.next_uid > 500:
-                    raise LoginError("mailbox_overflow")
                 if upper > self.next_uid:
                     ids = self.checked(client.uid("SEARCH", None, "UID",
                                                   f"{self.next_uid}:{upper - 1}"))[0].split()
-                    for uid in sorted({int(v) for v in ids}, reverse=True):
-                        if not self.next_uid <= uid < upper:
-                            continue
+                    fresh = {int(v) for v in ids if self.next_uid <= int(v) < upper}
+                    if len(fresh) > 500:
+                        raise LoginError("mailbox_overflow")
+                    for uid in sorted(fresh, reverse=True):
                         rows = self.checked(client.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)"))
                         raw = next((row[1] for row in rows if isinstance(row, tuple)), b"")
                         try:
@@ -175,7 +205,7 @@ class LoginMailbox:
                         except (ValueError, TypeError, LookupError, UnicodeError):
                             code = None
                         if code and code not in self.used:
-                            if self.settings(self.email) != self.config:
+                            if not self.explicit and self.settings(self.email) != self.config:
                                 raise LoginError("mailbox_changed")
                             self.used.add(code)
                             self.next_uid = upper
@@ -491,7 +521,10 @@ class Login:
 
     def prepare_login_mailbox(self):
         try:
-            self.login_mailbox = LoginMailbox(self.request["email"])
+            if self.request.get('mailbox_unavailable'):
+                raise ValueError('mailbox unavailable')
+            self.login_mailbox = (LoginMailbox.configured(self.request["email"], self.request['mailbox'])
+                                  if self.request.get('mailbox_managed') else LoginMailbox(self.request["email"]))
             self.mailbox_error = False
         except Exception:
             # Each authorization flow needs its own cursor before it can send mail.

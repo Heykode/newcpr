@@ -1,9 +1,13 @@
 """Synthetic messages only. No use of a network or account configuration."""
+import io
+import json
 import runpy
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-reader = runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/postgres/relogin/desk/mail_reader.py"))
+pickup = runpy.run_path(str(Path(__file__).resolve().parents[3] / "runtime/mail_pickup.py"))
+reader = runpy.run_path(str(Path(__file__).resolve().parents[1] / "src/postgres/relogin/desk/mail_reader.py"), init_globals=pickup)
 
 
 class Inbox:
@@ -36,6 +40,18 @@ class Inbox:
 
 
 class MailTests(unittest.TestCase):
+    def test_pickup_code_fields_create_only_redacted_arrival_notifications(self):
+        request = json.dumps({'settings': {'pickup_url': 'https://mail.example.invalid/pickup'},
+                              'alias': 'reader@example.invalid', 'mailbox': 'scope'})
+        for field in ('code', 'otp', 'verificationCode', 'verification_code', 'email_code', 'emailCode', 'verify_code', 'verifyCode'):
+            item = {field: '135790', 'subject': 'Invoice private-subject', 'from': 'private@example.invalid'}
+            with patch('sys.stdin', io.StringIO(request)), patch.dict(reader['main'].__globals__, pickup_read=lambda *args: [item]):
+                page = reader['main']()
+            self.assertEqual(len(page['messages']), 1)
+            self.assertEqual(page['messages'][0]['category'], 'security')
+            for private in ('135790', 'private-subject', 'private@example.invalid'):
+                self.assertNotIn(private, str(page))
+
     def test_login_verification_arrival_only_exposes_a_fixed_notice(self):
         raw = (b'From: Display-name-secret <private@example.invalid>\r\n'
                b'Subject: Your sign-in code: private-subject\r\n'

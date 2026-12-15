@@ -880,12 +880,20 @@ individual manual confirmation before marking a review complete. A new scan need
 dated deactivations and an unambiguous Premium hold count. A missing standard seat
 is not a reason to reject a read-only review. Group, number and
 review mutations use revision fences. Never reuse a verification state after rebinding.
-Only read mail from server-configured, authorized IMAPS inboxes using read-only
-selection and PEEK. Release database connections before network reads, recheck
+Only read mail from authorized IMAPS inboxes using read-only selection and PEEK,
+or administrator-configured pickup URLs. Database mailbox overrides and revocations
+take precedence over the private file. Secret settings are stdin-only for workers;
+list DTOs never return passwords or pickup URLs. Configuration mutations use CAS
+and reject active account jobs. Release database connections before network reads, recheck
 authorization before storing, scope cursors and messages by alias, server and user,
 and keep read/delete operations local to authorized copies. For recognized login
 verification mail, keep a fixed arrival notice without any mail-supplied display
 text. Receiving a notice never changes an account's verification state.
+Persist administrator-requested mail sync jobs independently of browser lifetime
+and relogin capacity. A stop permits the current mailbox to finish and prevents
+the next one. Expired claims can repeat only read-only fetches; generation and
+state fences reject late settlement after a newer claim or stop. Scope pickup
+messages by recipient when supplied, reject cross-origin redirects and bound reads.
 See `docs/team-account-maintenance.md` for entry points and explicit differences.
 
 Automatic seat recovery is separate from manual reviews and ordinary TeamBatch.
@@ -904,3 +912,14 @@ a separate terminal state. Unknown writes are read-reconciled; explicit retries 
 Cancellation, deletion and revisions fence late results. Never mutate business credentials
 or request scheduling from the recovery flow. Test all four join/removal combinations,
 restarts, pauses, concurrency and PostgreSQL atomic persistence on the approved host.
+Waiting recovery reservations must not indefinitely block ordinary relogin or
+profile maintenance. Active execution still shares the existing gate. Pausing or
+cancelling a recovery must not cancel an unrelated ordinary login. Manual departure
+skips dwell and switching but retains write spacing. Unknown mutations have at most
+twelve read-only reconciliation attempts before requiring explicit intervention.
+Persist recovery settings with entry revisions; freeze them per task. Global task
+queries support mother/workspace scope, omit inline events and private identity.
+Keep the latest 100 events inline and archive complete events transactionally in
+the dedicated paged table. Deleting a task retains its archive; deleting its entry
+cascades it. Recovery UI batch selection is page-scoped and confirmations freeze
+task IDs and revisions. No recovery or mailbox path changes inference routing.
