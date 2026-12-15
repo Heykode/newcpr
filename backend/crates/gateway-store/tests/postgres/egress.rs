@@ -193,7 +193,7 @@ async fn unified_reimport_explicitly_clears_old_proxy_but_legacy_import_does_not
 
 #[tokio::test]
 async fn implicit_default_exit_only_applies_to_new_identities_and_duplicate_imports_preserve_routes()
-{
+ {
     use gateway_admin::{
         model::{accounts::ImportTemplateProxyMode, relogin_templates::ReloginTemplateConfig},
         ports::store::AccountStore,
