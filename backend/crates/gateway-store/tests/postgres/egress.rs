@@ -192,7 +192,8 @@ async fn unified_reimport_explicitly_clears_old_proxy_but_legacy_import_does_not
 }
 
 #[tokio::test]
-async fn implicit_default_exit_only_applies_to_new_identities_and_duplicate_imports_preserve_routes() {
+async fn implicit_default_exit_only_applies_to_new_identities_and_duplicate_imports_preserve_routes()
+{
     use gateway_admin::{
         model::{accounts::ImportTemplateProxyMode, relogin_templates::ReloginTemplateConfig},
         ports::store::AccountStore,
@@ -209,7 +210,11 @@ async fn implicit_default_exit_only_applies_to_new_identities_and_duplicate_impo
     let egress = PgProviderEgressRepository::new(database.pool.clone());
     egress
         .replace(
-            replace(&load(&egress).await, EgressMode::RandomIpv6Reuse, pool(true)),
+            replace(
+                &load(&egress).await,
+                EgressMode::RandomIpv6Reuse,
+                pool(true),
+            ),
             &context(),
         )
         .await
@@ -350,7 +355,8 @@ async fn implicit_default_exit_only_applies_to_new_identities_and_duplicate_impo
         .await
         .expect("a repeated import must preserve the existing IPv6 strategy");
     assert_eq!(
-        load(&egress).await.account_overrides[&ProviderAccountId::new("acct_default_mode").unwrap()],
+        load(&egress).await.account_overrides
+            [&ProviderAccountId::new("acct_default_mode").unwrap()],
         Some(EgressMode::FixedIpv6Reuse)
     );
     database.close().await;

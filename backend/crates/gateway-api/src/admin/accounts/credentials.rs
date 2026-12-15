@@ -228,7 +228,10 @@ impl AccountImportRequest {
             settings.validate()?;
         }
         let provider = AccountProvider::parse(&self.provider)?;
-        if self.settings.as_ref().is_some_and(|settings| settings.default_exit_for_new_only)
+        if self
+            .settings
+            .as_ref()
+            .is_some_and(|settings| settings.default_exit_for_new_only)
             && (self.template.is_some() || self.outbound_proxy_id.is_some())
         {
             return Err(WireValidationError::new("defaultExitForNewOnly"));
