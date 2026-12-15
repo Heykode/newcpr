@@ -26,6 +26,7 @@ export interface BaseTableColumn<Row extends TableRow = TableRow> {
   key: string
   label?: string
   kind?: TableColumnKind
+  actionCount?: 1 | 2 | 3
   size?: TableColumnSize
   align?: TableColumnAlign
   sortable?: boolean | string
@@ -173,13 +174,19 @@ export function defineTableColumns<Row extends TableRow>(columns: BaseTableColum
   return columns
 }
 
+// 单按钮列留足英文表头，每个额外按钮增加一份控件和间距。
+export function actionColumnWidth(count: 1 | 2 | 3) {
+  return 72 + (count - 1) * 36
+}
+
 export function resolveColumns<Row extends TableRow>(
   columns: BaseTableColumn<Row>[],
 ): ResolvedTableColumn<Row>[] {
   const resolved = columns.map((column): ResolvedTableColumn<Row> => {
     const kind = column.kind ?? 'text'
     const recipe = columnRecipes[kind]
-    const basisWidth = column.width ?? column.minWidth ?? recipe.basisWidth ?? columnWidths[column.size ?? recipe.size]
+    const actionWidth = kind === 'actions' && column.actionCount ? actionColumnWidth(column.actionCount) : undefined
+    const basisWidth = column.width ?? column.minWidth ?? actionWidth ?? recipe.basisWidth ?? columnWidths[column.size ?? recipe.size]
 
     return {
       ...column,

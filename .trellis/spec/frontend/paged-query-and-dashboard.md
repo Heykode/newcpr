@@ -106,11 +106,30 @@ API、SQL 与缓存键都必须接收完整筛选，不能只传时间与 Provid
 
 The common usage toolbar wraps by field width; expanded filters auto-fit rather
 than enforcing two columns. Display the effective time range on its button and
-apply both custom boundaries together. Individual condition chips remove only
+apply both custom boundaries together. Use the same date validation in URL drafts
+and the picker: positive elapsed duration of at most 366 days, no future local
+date and no rolling 30-day cutoff. Keep seconds and local daylight-saving
+boundaries. Date and provider stay on one row; the compact provider menu and
+the wide segmented control share their options and selected value.
+Individual condition chips remove only
 that condition, preserving time, selected accounts and the current view.
 Chart and diagnostics placement may change with viewport width; their transforms,
 request parameters, ranking and pagination remain unchanged. Full-width diagnostics
-keep existing columns and horizontal scrolling where necessary.
+keep existing columns and horizontal scrolling where necessary. The wide
+diagnostic selector and compact dropdown share all seven dimensions, including
+Key × model, and the same loading state. Show the dimension of the returned
+data in the heading. Stack trend values on narrow cards rather than clipping them.
+
+## 用量详情与历史重放
+
+- 列表不预读详情。错误摘要、完整详情、请求诊断和导出使用同一请求身份；
+  首次打开复用已读详情，主动刷新仍读服务器。切换和关闭取消上一次读取，
+  关闭清除成对记录，迟到响应不能覆盖当前弹窗或重新打开已经关闭的弹窗。
+- 只有 `replay.verified` 才展示历史、缓存键和用量对比。`first` 不等于
+  `recovery`：首次重放也可能失败。未核实的后续请求只能显示为候选，
+  摘要和完整详情均不得将它标为已确认恢复。缺少用量时不补零。
+- 同一弹窗切换成对记录时保留各自的阅读位置及完整详情状态。测试必须覆盖
+  读失败重试、旧记录、关闭后重新读取、关联切换、独立导出和窄屏滚动。
 
 ## 请求错误来源与独立列配置
 

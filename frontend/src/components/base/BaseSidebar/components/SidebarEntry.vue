@@ -12,7 +12,6 @@ withDefaults(defineProps<{
   expanded?: boolean
   controls?: string
   disabled?: boolean
-  feedbackMuted: boolean
 }>(), {
   nested: false,
   expandable: false,
@@ -30,13 +29,11 @@ const emit = defineEmits<{
     <template #trigger="{ close }">
       <button
         type="button"
-        class="relative inline-flex w-full cursor-pointer items-center rounded-cp border-0 bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cp-control-outline disabled:cursor-not-allowed disabled:text-cp-text-disabled motion-reduce:transition-none"
+        class="relative inline-flex w-full cursor-pointer items-center rounded-cp border-0 bg-transparent transition-colors duration-200 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cp-control-outline disabled:cursor-not-allowed disabled:text-cp-text-disabled motion-reduce:transition-none"
         :class="[
           nested ? 'h-10 gap-2 px-3 text-left text-cp-sm' : 'h-10 text-cp leading-[1.15]',
           collapsed ? 'justify-center' : nested ? '' : 'gap-2.5 px-3',
-          active ? 'font-semibold text-cp-primary-text' : 'font-normal text-cp-text-secondary',
-          feedbackMuted ? 'transition-none' : 'transition-colors duration-200',
-          !active && !feedbackMuted && !item.disabled && !disabled ? 'hover:bg-cp-menu-item-hover-bg hover:text-cp-text' : undefined,
+          active ? 'font-semibold text-cp-primary-text motion-safe:hover:delay-(--cp-motion-slow)' : 'font-normal text-cp-text-secondary enabled:hover:bg-cp-menu-item-hover-bg enabled:hover:text-cp-text',
         ]"
         :disabled="disabled || item.disabled"
         :aria-label="collapsed ? item.label : undefined"

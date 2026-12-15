@@ -13,7 +13,7 @@ use tower::ServiceExt as _;
 use super::response::usage_record_with_account;
 use crate::admin::{AdminTestFixture, AdminTestState};
 
-async fn export(
+pub(super) async fn export(
     fixture: &AdminTestFixture,
     query: &str,
     authenticated: bool,
@@ -102,6 +102,7 @@ async fn diagnostic_export_keeps_retry_evidence_and_original_errors_but_not_cred
         {"stage": "retry.decided", "data": {"phase": "execute", "retryable": false, "clientRetrySuppressed": true, "replayBarrierReached": false}},
     ]});
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: usage_record_with_account(
             "req_err",
             "acct_err",
@@ -243,6 +244,7 @@ async fn related_read_failures_and_limits_keep_primary_evidence() {
         ),
     );
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: usage_record_with_account(
             "req_err",
             "acct_err",
@@ -333,6 +335,7 @@ async fn export_budget_keeps_format_target_and_existing_gap_records() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");
     fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
         request: usage_record_with_account(
             "req_err",
             "acct_err",

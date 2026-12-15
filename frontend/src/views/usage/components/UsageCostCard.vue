@@ -174,7 +174,7 @@ function formatTooltip(params: unknown) {
     as="article"
     :title="t('usage.cost.costEfficiency')"
     description="实际费用、缓存节省、服务层溢价与单位成本"
-    class="min-h-90 xl:h-full"
+    class="@container/cost h-full min-h-90 min-w-0"
   >
     <template #actions>
       <BaseSegmented v-model="activeView" :label="t('usage.cost.costView')" :options="viewOptions" :disabled="loading" class="w-50" />
@@ -182,7 +182,7 @@ function formatTooltip(params: unknown) {
 
     <template #body>
       <div class="grid min-h-66" :class="chart.hasData ? 'gap-3' : 'flex-1'">
-        <div v-if="chart.hasData" class="grid grid-cols-5 gap-1 rounded-xl bg-cp-fill-quaternary/45 p-2">
+        <div v-if="chart.hasData" class="grid grid-cols-2 gap-1 rounded-xl bg-cp-fill-quaternary/45 p-2 @min-[30rem]/cost:grid-cols-5">
           <div class="grid min-w-0 gap-1 px-1.5">
             <span class="truncate text-[10px] font-bold text-cp-text-quaternary">实际费用</span>
             <strong class="truncate font-mono text-cp-sm font-heavy tabular-nums text-cp-text">

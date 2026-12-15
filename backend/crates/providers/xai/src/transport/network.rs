@@ -1,6 +1,6 @@
 //! Explicit account egress with redirects and business retries disabled.
 
-use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext};
+use gateway_core::diagnostics::{StreamCapture, TraceContext};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io;
@@ -461,7 +461,7 @@ impl GrokInferenceTransport for ReqwestGrokInferenceTransport {
                 });
             let body = async_stream::stream! {
                 let mut body = Box::pin(body);
-                let mut capture = StreamCapture::new(trace.clone(), StreamFormat::Sse);
+                let mut capture = StreamCapture::new(trace.clone());
                 while let Some(chunk) = body.next().await {
                     match &chunk {
                         Ok(bytes) => capture.push(bytes),

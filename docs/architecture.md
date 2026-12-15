@@ -823,6 +823,13 @@ Coordinator 把冻结规则传给每次 Provider 尝试；Codex、xAI、AGY 在�
 `PlatformIconField` 组合内置品牌目录和 Provider 默认值，交互由本地 `BaseIconPicker` 管理；Vite 从同一目录生成懒加载图标模块与供 API 校验的 `platform-icons.json`，完整 dist 随原发行链路打包。
 `provider_accounts.platform_icon` 只由账号管理、导入、授权和模板事务写入；不进入 Provider 凭据、执行快照或调度热路径。后台导入解析模板后一次性校验所有图标。
 热点诊断的 providers 是查询临时聚合，不重复写入 MetricState JSON；facts、小时聚合和带 Key/账号筛选的贡献路径均按实际 provider 收集。
+
+续写恢复在原请求终态事务内按客户端 Key、亲和指纹、轮次指纹和恢复时间窗匹配。
+预热请求不参与；存在多个匹配失败时不归因。历史记录双方均缺轮次时，只保留唯一的候选关系。
+轮次指纹复用诊断快照，不新增数据库列，也不改变转发、调度或请求重试。
+Store 查询详情时按时间索引为每段最多取 256 个候选，按响应标识的作用域指纹核对父子链；
+Admin 仅将同一已注册 Provider 的两条已发送最终尝试交给该 Provider 比较。
+比较后释放额外轨迹并移除内部轮次指纹，详情与导出共用结果，普通列表不触发该查询。
 模型目录 hash 相同保留原 document，仍推进合格的观测与 ETag。统计 facts 移除 source_version，pending 队列仍持久化 change_version 并精确 ACK；回填不再为冗余事实列取得序列值。
 
 ## Fast 分组与续期状态

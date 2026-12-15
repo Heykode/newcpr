@@ -10,7 +10,6 @@ type UsageAreaStrength = 'strong' | 'subtle'
 interface UsageLineSeriesOptions {
   stack?: string
   area?: UsageAreaStrength | false
-  xAxisIndex?: number
   yAxisIndex?: number
 }
 
@@ -39,7 +38,7 @@ export function usageLineSeries(
     data: data.map(value => value ?? null),
     connectNulls: false,
     stack: options.stack,
-    xAxisIndex: options.xAxisIndex ?? 0,
+    xAxisIndex: 0,
     yAxisIndex: options.yAxisIndex ?? 0,
     smooth: true,
     showSymbol: showSymbols,
@@ -78,7 +77,6 @@ export function usageGapAwareLineSeries(
     ...sampleGapBridgeSeries(data, {
       name,
       color,
-      xAxisIndex: options.xAxisIndex,
       yAxisIndex: options.yAxisIndex,
       width: 2.2,
       z: 2,

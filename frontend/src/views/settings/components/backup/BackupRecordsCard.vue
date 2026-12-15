@@ -48,7 +48,7 @@ const columns = defineTableColumns<BackupRecord>([
   { key: 'expiresAt', label: '过期时间', kind: 'datetime' },
   { key: 'trigger', label: '触发方式', kind: 'status' },
   { key: 'startedAt', label: '开始时间', kind: 'datetime' },
-  { key: 'actions', label: '操作', kind: 'actions' },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 2 },
 ])
 
 function triggerLabel(value: string): string {

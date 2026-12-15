@@ -96,7 +96,7 @@ export const accountColumns = defineTableColumns<AccountRow>([
     format: value => optionalAccountCell(value),
     emptyText: '',
   },
-  { key: 'actions', label: '操作', kind: 'actions', size: 'lg' },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 3 },
 ])
 
 export const accountColumnOptions = accountColumns

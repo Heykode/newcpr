@@ -8,6 +8,7 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
+import { maxUsageRangeMs, usageTimeError } from '../utils/filters'
 
 const props = defineProps<{ range: UsageTimeRangeParams }>()
 const model = defineModel<UsageFilterDraft>({ required: true })
@@ -32,16 +33,23 @@ const rangeLabel = computed(() => {
   const first = dayjs(effective.value.startTime)
   const last = dayjs(effective.value.endTime)
   return first.isSame(last, 'day')
-    ? `${first.format('MM/DD')} ${first.format('HH:mm')}–${last.format('HH:mm')}`
-    : `${first.format('MM/DD HH:mm')}–${last.format('MM/DD HH:mm')}`
+    ? `${first.format('YYYY/MM/DD HH:mm:ss')}–${last.format('HH:mm:ss')}`
+    : `${first.format('YYYY/MM/DD HH:mm:ss')}–${last.format('YYYY/MM/DD HH:mm:ss')}`
 })
-const invalid = computed(() => !start.value || !end.value
-  || !dayjs(start.value).isValid() || !dayjs(end.value).isValid()
-  || !dayjs(end.value).isAfter(dayjs(start.value)))
+const inputFormat = 'YYYY-MM-DDTHH:mm:ss'
+const todayEnd = ref('')
+const latestEnd = computed(() => {
+  if (!start.value)
+    return todayEnd.value
+  const limit = dayjs(Date.parse(start.value) + maxUsageRangeMs).format(inputFormat)
+  return limit < todayEnd.value ? limit : todayEnd.value
+})
+const invalid = computed(() => start.value && end.value ? usageTimeError(start.value, end.value) : '请选择完整的起止时间')
 watch(open, async (visible) => {
   if (visible) {
-    start.value = dayjs(effective.value.startTime).format('YYYY-MM-DDTHH:mm:ss')
-    end.value = dayjs(effective.value.endTime).format('YYYY-MM-DDTHH:mm:ss')
+    todayEnd.value = dayjs().endOf('day').format(inputFormat)
+    start.value = dayjs(effective.value.startTime).format(inputFormat)
+    end.value = dayjs(effective.value.endTime).format(inputFormat)
     await nextTick()
     if (open.value)
       panel.value?.querySelector('input')?.focus()
@@ -90,23 +98,23 @@ function apply() {
         </div>
         <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3">
           <BaseFormItem label="开始时间">
-            <BaseInput v-model="start" type="datetime-local" step="1" aria-label="开始时间" />
+            <BaseInput v-model="start" type="datetime-local" step="1" :max="todayEnd" aria-label="开始时间" />
           </BaseFormItem>
           <BaseFormItem label="结束时间">
-            <BaseInput v-model="end" type="datetime-local" step="1" aria-label="结束时间" />
+            <BaseInput v-model="end" type="datetime-local" step="1" :min="start" :max="latestEnd" aria-label="结束时间" />
           </BaseFormItem>
         </div>
         <p class="m-0 text-cp-xs text-cp-text-secondary">
-          时区：{{ timezone }} · 同步更新图表和请求列表
+          时区：{{ timezone }}
         </p>
         <p v-if="invalid" role="status" class="m-0 text-cp-xs text-cp-error-text">
-          请选择完整时间，结束时间须晚于开始时间。
+          {{ invalid }}
         </p>
         <div class="flex justify-end gap-2">
           <BaseButton @click="open = false">
             取消
           </BaseButton>
-          <BaseButton type="submit" variant="primary" :disabled="invalid">
+          <BaseButton type="submit" variant="primary" :disabled="!!invalid">
             应用
           </BaseButton>
         </div>
@@ -123,5 +131,7 @@ function apply() {
 }
 .time-range-trigger :deep(> span:last-child) {
   width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 </style>

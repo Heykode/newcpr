@@ -16,7 +16,8 @@ use heck::ToUpperCamelCase;
 
 use crate::model::accounts::{AccountPlanFilter, ConnectionTestEndpoint, TurnStateProbeOutcome};
 use crate::model::observability::{
-    CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput,
+    CalculatedBillingBreakdown, DashboardWireProfile, ProviderBillingInput, ReplayAttempt,
+    ReplayComparison,
 };
 use crate::model::provider_credentials::{
     AuthorizationStarted, CompleteAuthorization, ConsumeProviderResetCredit,
@@ -250,6 +251,11 @@ impl<'a> AccountFactsChange<'a> {
 /// 全部由 [`crate::ports::store::AccountStore`] 提交。运行时资源通知只在事务成功后发生。
 #[async_trait]
 pub trait ProviderAdmin: Send + Sync {
+    /// 只有所属平台可以解释出站摘要，不支持时不猜测缓存或历史是否相同。
+    fn compare_replay(&self, _before: &ReplayAttempt, _first: &ReplayAttempt) -> ReplayComparison {
+        ReplayComparison::default()
+    }
+
     fn response_used_quota_credits(&self, _headers: &serde_json::Value) -> bool {
         false
     }

@@ -6,6 +6,7 @@ import BaseCard from '@/components/base/BaseCard.vue'
 
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
+import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
@@ -35,15 +36,15 @@ const props = withDefaults(
 defineEmits<{ pageChange: [page: number] }>()
 const dimension = defineModel('dimension', { type: String, required: true })
 
-const dimensionOptions = [
-  { label: '模型', value: 'model' },
-  { label: 'Key × 模型', value: 'keyModel' },
-  { label: '账号', value: 'account' },
-  { label: '密钥', value: 'apiKey' },
-  { label: '平台', value: 'provider' },
-  { label: '传输', value: 'transport' },
-  { label: '错误', value: 'failureClass' },
-]
+const dimensionOptions = computed(() => [
+  { label: t('usage.fields.model'), value: 'model' },
+  { label: `Key × ${t('usage.fields.model')}`, value: 'keyModel' },
+  { label: t('usage.filters.account'), value: 'account' },
+  { label: t('usage.diagnostics.key'), value: 'apiKey' },
+  { label: t('usage.fields.platformType'), value: 'provider' },
+  { label: t('usage.diagnostics.transport'), value: 'transport' },
+  { label: t('usage.filters.error'), value: 'failureClass' },
+])
 
 const resultDimension = computed(() => props.diagnostics.dimension || dimension.value)
 
@@ -97,12 +98,8 @@ const diagnosticColumns = computed(() => defineTableColumns<DiagnosticDisplayIte
     : []),
 ]))
 
-const selectedDimensionLabel = computed(
-  () => dimensionOptions.find(option => option.value === dimension.value)?.label ?? '维度',
-)
-
 const resultDimensionLabel = computed(
-  () => dimensionOptions.find(option => option.value === resultDimension.value)?.label ?? '维度',
+  () => dimensionOptions.value.find(option => option.value === resultDimension.value)?.label ?? t('usage.diagnostics.dimensions'),
 )
 
 const sortedItems = computed(() => resultDimension.value === 'keyModel'
@@ -165,17 +162,26 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
   <BaseCard
     as="article"
     :title="t('usage.diagnostics.title')"
-    :description="`按${selectedDimensionLabel}定位高影响请求`"
-    class="h-105 min-h-105 max-h-105 min-w-0 w-full lg:h-full lg:min-h-90 lg:max-h-105"
+    :description="t('usage.diagnostics.groupBy', { resultDimensionLabel })"
+    class="@container/diagnostics h-105 min-h-105 max-h-105 min-w-0 w-full lg:h-full lg:min-h-90 lg:max-h-105"
   >
     <template #actions>
-      <BaseSelect
-        v-model="dimension"
-        :aria-label="t('usage.diagnostics.diagnosticDimension')"
-        :options="dimensionOptions"
-        :disabled="loading"
-        class="w-36 max-w-full"
-      />
+      <div class="flex justify-end">
+        <BaseSegmented
+          v-model="dimension"
+          :label="t('usage.diagnostics.diagnosticDimension')"
+          :options="dimensionOptions"
+          :disabled="loading"
+          class="@max-[48rem]/diagnostics:hidden"
+        />
+        <BaseSelect
+          v-model="dimension"
+          :aria-label="t('usage.diagnostics.diagnosticDimension')"
+          :options="dimensionOptions"
+          :disabled="loading"
+          class="w-36 max-w-full @min-[48rem]/diagnostics:hidden"
+        />
+      </div>
     </template>
 
     <template #body>

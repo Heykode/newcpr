@@ -1,8 +1,9 @@
 import type { ShallowRef } from 'vue'
 
-import { onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
+import { onBeforeUnmount, shallowRef } from 'vue'
 
-const VIEWPORT_GUTTER = 8
+const DRAG_GUTTER = 8
 const interactiveSelector = 'button, a, input, select, textarea, [role="button"], [data-modal-drag-ignore]'
 
 interface DragSession {
@@ -11,14 +12,21 @@ interface DragSession {
   startY: number
   originX: number
   originY: number
-  minX: number
   maxX: number
-  minY: number
   maxY: number
 }
 
-function clamp(value: number, min: number, max: number) {
-  return Math.min(max, Math.max(min, value))
+function clamp(value: number, limit: number) {
+  return Math.min(limit, Math.max(-limit, value))
+}
+
+function getDragLimits(panel: HTMLElement) {
+  // 面板居中，左右和上下各能移动剩余空间的一半，预留边距后仍需能放回中心。
+  const overlay = panel.parentElement!
+  return {
+    maxX: Math.max(0, (overlay.clientWidth - panel.offsetWidth) / 2 - DRAG_GUTTER),
+    maxY: Math.max(0, (overlay.clientHeight - panel.offsetHeight) / 2 - DRAG_GUTTER),
+  }
 }
 
 export function useModalDrag(
@@ -63,16 +71,8 @@ export function useModalDrag(
     }
 
     event.preventDefault()
-    offset.x = clamp(
-      session.originX + event.clientX - session.startX,
-      session.minX,
-      session.maxX,
-    )
-    offset.y = clamp(
-      session.originY + event.clientY - session.startY,
-      session.minY,
-      session.maxY,
-    )
+    offset.x = clamp(session.originX + event.clientX - session.startX, session.maxX)
+    offset.y = clamp(session.originY + event.clientY - session.startY, session.maxY)
     applyPosition()
   }
 
@@ -88,20 +88,13 @@ export function useModalDrag(
     if (!element)
       return
 
-    const rect = element.getBoundingClientRect()
-    const viewportWidth = document.documentElement.clientWidth
-    const viewportHeight = document.documentElement.clientHeight
-
     session = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       originX: offset.x,
       originY: offset.y,
-      minX: offset.x - rect.left + VIEWPORT_GUTTER,
-      maxX: offset.x + viewportWidth - rect.right - VIEWPORT_GUTTER,
-      minY: offset.y - rect.top + VIEWPORT_GUTTER,
-      maxY: offset.y + viewportHeight - rect.bottom - VIEWPORT_GUTTER,
+      ...getDragLimits(element),
     }
     isDragging.value = true
     event.preventDefault()
@@ -116,28 +109,6 @@ export function useModalDrag(
     endDrag()
   }
 
-  function updatePosition() {
-    const element = target.value
-    if (!element)
-      return
-
-    const rect = element.getBoundingClientRect()
-    const viewportWidth = document.documentElement.clientWidth
-    const viewportHeight = document.documentElement.clientHeight
-
-    if (rect.left < VIEWPORT_GUTTER)
-      offset.x += VIEWPORT_GUTTER - rect.left
-    else if (rect.right > viewportWidth - VIEWPORT_GUTTER)
-      offset.x -= rect.right - viewportWidth + VIEWPORT_GUTTER
-
-    if (rect.top < VIEWPORT_GUTTER)
-      offset.y += VIEWPORT_GUTTER - rect.top
-    else if (rect.bottom > viewportHeight - VIEWPORT_GUTTER)
-      offset.y -= rect.bottom - viewportHeight + VIEWPORT_GUTTER
-
-    applyPosition()
-  }
-
   function resetPosition() {
     endDrag()
     offset.x = 0
@@ -145,20 +116,22 @@ export function useModalDrag(
     applyPosition()
   }
 
-  function handleResize() {
-    endDrag()
-    updatePosition()
-  }
+  // 正文切换和遮罩可用区域变化都可能让原有拖动偏移越界。
+  useResizeObserver(() => [target.value, target.value?.parentElement], () => {
+    const panel = target.value
+    if (!panel || (!session && !offset.x && !offset.y))
+      return
 
-  onMounted(() => window.addEventListener('resize', handleResize))
-  onBeforeUnmount(() => {
     endDrag()
-    window.removeEventListener('resize', handleResize)
+    const { maxX, maxY } = getDragLimits(panel)
+    offset.x = clamp(offset.x, maxX)
+    offset.y = clamp(offset.y, maxY)
+    applyPosition()
   })
+  onBeforeUnmount(() => endDrag())
 
   return {
     cancelDrag: endDrag,
-    constrainPosition: updatePosition,
     handlePointerDown,
     isDragging,
     resetPosition,

@@ -45,7 +45,7 @@ const {
 </script>
 
 <template>
-  <BaseCard as="article" :title="t('dashboard.trends.title')" class="min-h-95 w-full">
+  <BaseCard as="article" :title="t('dashboard.trends.title')" class="@container/trend min-h-95 w-full">
     <template #actions>
       <BaseSegmented
         v-model="activeKind"
@@ -58,7 +58,7 @@ const {
 
     <template #body>
       <div class="grid gap-3.5">
-        <div class="grid h-14.25 min-w-0 grid-cols-3 gap-1.5 rounded-xl bg-cp-fill-quaternary/45 p-1.5">
+        <div class="grid min-h-14.25 min-w-0 gap-1.5 rounded-xl bg-cp-fill-quaternary/45 p-1.5 @min-[32rem]/trend:grid-cols-3">
           <button
             v-for="item in props.summary"
             :key="item.label"
@@ -82,12 +82,12 @@ const {
                 },
               ]"
             />
-            <span class="grid min-w-0 gap-1.5">
-              <span class="truncate text-[10px] leading-none font-bold text-cp-text-secondary">
+            <span class="flex min-w-0 flex-wrap items-center justify-between gap-1.5 @min-[32rem]/trend:grid">
+              <span class="text-[10px] leading-none font-bold text-cp-text-secondary">
                 {{ item.label }}
               </span>
               <strong
-                class="truncate font-mono text-cp-xl leading-none font-heavy tabular-nums text-cp-text"
+                class="min-w-0 font-mono text-cp-xl leading-none font-heavy wrap-anywhere tabular-nums text-cp-text"
               >
                 {{ item.value }}
               </strong>

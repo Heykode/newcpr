@@ -3,7 +3,7 @@ import type { UsageTimeRangeParams } from '../composables/useUsageTimeRange'
 import type { UsageFilterDraft } from '../utils/filters'
 import type { UsageAccountOption } from '@/api'
 import { RotateCcw, Search, SlidersHorizontal, X } from '@lucide/vue'
-import { onClickOutside, watchDebounced } from '@vueuse/core'
+import { onClickOutside, useElementSize, watchDebounced } from '@vueuse/core'
 import { computed, onScopeDispose, ref, shallowRef, useId, watch } from 'vue'
 import { getUsageAccountOptions } from '@/api'
 import BaseButton from '@/components/base/BaseButton.vue'
@@ -16,6 +16,9 @@ import UsageTimeRangePicker from './UsageTimeRangePicker.vue'
 
 const props = defineProps<{ range: UsageTimeRangeParams, errors: boolean, error?: string }>()
 const model = defineModel<UsageFilterDraft>({ required: true })
+const filterArea = ref<HTMLElement>()
+const { width: filterWidth } = useElementSize(filterArea)
+const compactProvider = computed(() => filterWidth.value > 0 && filterWidth.value < 480)
 const expanded = ref(false)
 const moreId = useId()
 const accountRoot = ref<HTMLElement>()
@@ -174,9 +177,12 @@ function conditionText(field: typeof conditionFields[number]) {
 
 <template>
   <!-- eslint-disable vue-a11y/label-has-for -- BaseInput/BaseSelect render labelable controls within these labels. -->
-  <section class="min-w-0" aria-label="请求筛选">
+  <section ref="filterArea" class="@container/usage-filters min-w-0" aria-label="请求筛选">
     <div class="usage-filter-fields">
-      <UsageTimeRangePicker v-model="model" :range="range" class="usage-filter-time" />
+      <div class="usage-filter-time flex min-w-0 items-end gap-2">
+        <UsageTimeRangePicker v-model="model" :range="range" class="flex-1" />
+        <slot name="provider" :compact="compactProvider" />
+      </div>
       <label class="usage-filter-search">
         <span class="mb-1 block text-cp-xs text-cp-text-secondary">搜索</span>
         <BaseInput clearable :model-value="model.search || ''" placeholder="邮箱、备注、请求 ID、错误信息" aria-label="请求搜索" @update:model-value="set('search', $event)">
@@ -277,7 +283,7 @@ function conditionText(field: typeof conditionFields[number]) {
   min-width: 0;
 }
 .usage-filter-fields > .usage-filter-time {
-  flex: 1.6 1 270px;
+  flex: 1.6 1 430px;
 }
 .usage-filter-fields > .usage-filter-search {
   flex: 1.4 1 190px;
@@ -295,7 +301,7 @@ function conditionText(field: typeof conditionFields[number]) {
   gap: 14px 12px;
   align-items: start;
 }
-@media (max-width: 600px) {
+@container usage-filters (max-width: 600px) {
   .usage-filter-fields > .usage-filter-time,
   .usage-filter-fields > .usage-filter-search {
     flex-basis: 100%;

@@ -195,7 +195,7 @@ where
         let trace = if matches!(account_selection, AccountSelection::Quality(..)) {
             TraceContext::audit_only(request_id.as_str())
         } else {
-            TraceContext::new(request_id.as_str())
+            TraceContext::for_turn(request_id.as_str(), request.continuation.turn_hash.clone())
         }
         .with_capture(capture);
         trace.record(

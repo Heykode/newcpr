@@ -53,7 +53,7 @@ const items = computed(() => [
 </script>
 
 <template>
-  <section class="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4" :aria-label="t('usage.usageOverview')">
+  <section class="grid shrink-0 grid-cols-1 gap-3 @min-[28rem]/usage:grid-cols-2 @min-[58rem]/usage:grid-cols-4" :aria-label="t('usage.usageOverview')">
     <BaseCard
       v-for="item in items"
       :key="item.key"
@@ -66,7 +66,7 @@ const items = computed(() => [
         <span class="block pr-6 text-cp-sm leading-snug text-cp-text-secondary">
           {{ item.label }}
         </span>
-        <strong class="block truncate text-[27px] leading-tight font-semibold tracking-tight tabular-nums text-cp-text">
+        <strong class="block text-[27px] leading-tight font-semibold wrap-anywhere tabular-nums text-cp-text">
           {{ item.value }}
         </strong>
         <span class="block text-cp-xs leading-snug text-cp-text-secondary">

@@ -47,6 +47,20 @@ const numericKeys = new Set<string>([
 const errorKeys = new Set<string>(['failureKind', 'errorCode', 'errorPhase', 'recovery', 'errorScope'])
 const viewKeys = new Set<string>(['view', 'timeRange'])
 export type UsageFilterDraft = Partial<Record<typeof usageFilterKeys[number], string>>
+export const maxUsageRangeMs = 366 * 24 * 60 * 60 * 1000
+
+export function usageTimeError(start: string, end: string) {
+  const from = Date.parse(start)
+  const to = Date.parse(end)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to)
+    return '结束时间必须晚于开始时间'
+  if (to - from > maxUsageRangeMs)
+    return '时间范围不能超过 366 天'
+  const today = new Date()
+  if (to > today.setHours(23, 59, 59, 999))
+    return '结束日期不能晚于今天'
+  return ''
+}
 
 export function readUsageFilterDraft(query: Record<string, unknown>): UsageFilterDraft {
   return Object.fromEntries(usageFilterKeys.flatMap((key) => {
@@ -106,10 +120,7 @@ export function usageFilterError(draft: UsageFilterDraft) {
   }
   if ((draft.startTime && !draft.endTime) || (!draft.startTime && draft.endTime))
     return '请选择完整的起止时间'
-  if (draft.startTime && draft.endTime
-    && (!Number.isFinite(Date.parse(draft.startTime)) || !Number.isFinite(Date.parse(draft.endTime))
-      || Date.parse(draft.startTime) >= Date.parse(draft.endTime))) {
-    return '结束时间必须晚于开始时间'
-  }
+  if (draft.startTime && draft.endTime)
+    return usageTimeError(draft.startTime, draft.endTime)
   return ''
 }

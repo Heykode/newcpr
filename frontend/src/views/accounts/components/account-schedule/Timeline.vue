@@ -7,7 +7,7 @@ import { computed, onUpdated, shallowRef, useTemplateRef } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
-import { defineTableColumns } from '@/components/base/BaseTable/columns'
+import { actionColumnWidth, defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { t } from '@/i18n'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
@@ -32,7 +32,7 @@ const coverageColors = [
 ]
 const accountWidth = 176
 const timelineMinWidth = 620
-const operationsWidth = 64
+const operationsWidth = actionColumnWidth(1)
 const columns = defineTableColumns<ScheduleRow>([
   {
     key: 'account',
@@ -53,7 +53,6 @@ const columns = defineTableColumns<ScheduleRow>([
     key: 'operations',
     label: t('accounts.schedule.operations'),
     kind: 'actions',
-    align: 'center',
     width: operationsWidth,
     emptyText: '',
   },

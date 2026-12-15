@@ -54,7 +54,7 @@ const trendKind = defineModel<DashboardTrendKind>('trendKind', { required: true 
 </script>
 
 <template>
-  <div class="w-full">
+  <div class="@container/dashboard w-full">
     <BasePageHeader :title="t('dashboard.title')">
       <template #description>
         <span>{{ t('dashboard.today') }}</span>
@@ -78,14 +78,14 @@ const trendKind = defineModel<DashboardTrendKind>('trendKind', { required: true 
     </BasePageHeader>
 
     <section
-      class="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-4 2xl:gap-6"
+      class="mt-6 grid grid-cols-1 gap-4 @min-[34rem]/dashboard:grid-cols-2 @min-[70rem]/dashboard:grid-cols-4 @min-[86rem]/dashboard:gap-6"
       :aria-label="t('dashboard.metrics.title')"
     >
       <MetricCard v-for="metric in metrics" :key="metric.title" :metric="metric" />
     </section>
 
     <section
-      class="mt-6 grid grid-cols-1 gap-6 2xl:grid-cols-[minmax(0,948fr)_minmax(0,608fr)] 2xl:gap-7"
+      class="mt-6 grid grid-cols-1 gap-6 @min-[74rem]/dashboard:grid-cols-[minmax(0,948fr)_minmax(0,608fr)] @min-[86rem]/dashboard:gap-7"
     >
       <RequestTrendCard
         v-model:kind="trendKind"

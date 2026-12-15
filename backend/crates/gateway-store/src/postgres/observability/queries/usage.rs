@@ -564,6 +564,7 @@ pub(crate) async fn usage_record_detail(
     ).bind(request_id).fetch_all(&mut *connection).await
         .map_err(|error| postgres_unavailable("load related recovery requests").with_source(error))?;
     Ok(UsageRecordDetail {
+        replay: super::replay::replay_evidence(connection, &request, &related_requests).await?,
         request,
         attempts,
         trace,

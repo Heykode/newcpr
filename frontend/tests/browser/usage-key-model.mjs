@@ -166,6 +166,10 @@ async function requestFrom(page, action) {
 }
 
 async function choose(page, select, label) {
+  if (await select.getAttribute('role') === 'radiogroup') {
+    await select.getByRole('radio', { name: label, exact: true }).click()
+    return
+  }
   await select.click()
   const listbox = page.locator(`#${await select.getAttribute('aria-controls')}`)
   await listbox.waitFor()
@@ -288,13 +292,25 @@ async function runViewport(page, state, base, output, width) {
   const initial = await requestFrom(page, () => page.goto(new URL('/usage', base).href))
   assert.equal(initial.status(), 200)
   const card = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '热点诊断', exact: true }) })
-  const dimension = card.getByRole('combobox', { name: '诊断维度', exact: true })
+  const dimension = card.getByRole(width === 1440 ? 'radiogroup' : 'combobox', { name: '诊断维度', exact: true })
   const nav = card.getByRole('navigation', { name: 'Key 模型分页' })
   const next = nav.getByRole('button', { name: '下一页', exact: true })
   const previous = nav.getByRole('button', { name: '上一页', exact: true })
   const provider = page.getByRole('radiogroup', { name: '按平台筛选', exact: true })
+  async function chooseProvider(name) {
+    if (await provider.isVisible())
+      return provider.getByRole('radio', { name, exact: true }).click()
+    await page.getByRole('button', { name: /^按平台筛选：/ }).click()
+    assert.equal(await page.locator('[role="menuitem"][aria-current="true"]').count(), 1)
+    await page.getByRole('menuitem', { name, exact: true }).click()
+  }
   const capture = (phase, column, rowIndex) => snapshot(page, card, state, output, width, phase, column, rowIndex)
   await card.getByRole('columnheader', { name: '风险分', exact: true }).waitFor()
+  assert.ok(await dimension.isVisible(), `diagnostic controls at ${width}px`)
+  if (width === 1440) {
+    assert.equal(await dimension.getByRole('radio').count(), 7)
+    assert.ok(await dimension.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  }
   assert.equal(await nav.count(), 0)
   assert.equal(diagnosticsCalls(state).at(-1).query.dimension, 'model')
   const baseline = apiCounts(state)
@@ -351,7 +367,7 @@ async function runViewport(page, state, base, output, width) {
   assert.deepEqual(apiCounts(state), baseline, 'page retry remains local to diagnostics')
   await capture('retry-succeeded')
 
-  await requestFrom(page, () => provider.getByRole('radio', { name: 'Codex', exact: true }).click())
+  await requestFrom(page, () => chooseProvider('Codex'))
   query = { ...query, currentPage: '1', provider: 'openai' }
   assert.deepEqual(diagnosticsCalls(state).at(-1).query, query)
   await assertPage(card, query)
@@ -393,7 +409,7 @@ async function runViewport(page, state, base, output, width) {
     await next.click()
     staleRequest = await bounded(stale.started, 'stale page request starts')
     const cancelled = page.waitForEvent('requestfailed', { predicate: request => request === staleRequest })
-    await requestFrom(page, () => provider.getByRole('radio', { name: 'xAI', exact: true }).click())
+    await requestFrom(page, () => chooseProvider('xAI'))
     await cancelled
     query = { ...query, provider: 'xai', currentPage: '1' }
     await assertPage(card, query)
@@ -421,7 +437,7 @@ async function runViewport(page, state, base, output, width) {
     const analyticsBefore = apiCounts(state)
     state.failNext = 2
     const failure = await requestFrom(page, () => filter === 'provider'
-      ? provider.getByRole('radio', { name: 'Codex', exact: true }).click()
+      ? chooseProvider('Codex')
       : chooseTimeRange(page, '最近 30 天'))
     assert.equal(failure.status(), 503)
     assert.deepEqual(diagnosticsCalls(state).at(-1).query, expectedQuery, `${filter} change requests the new first page`)

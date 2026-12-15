@@ -50,6 +50,7 @@ const columns = computed<TableColumn<PricingRow>[]>(() => ([
     key: 'actions',
     label: t('common.fields.actions'),
     kind: 'actions',
+    actionCount: 2,
   },
 ]))
 

@@ -15,7 +15,7 @@ const tables = [
     refresh: '刷新使用记录',
     storage: 'codex-proxy:table-columns:usage-records',
     hidden: { key: 'model', label: '模型' },
-    required: ['账号', '操作'],
+    required: ['操作'],
     columns: ['accountEmail', 'provider', 'model', 'outcome', 'reasoningEffort', 'route', 'upstreamTransport', 'clientTransport', 'tokenDetails', 'billing', 'clientApiKeyName', 'latency', 'performance', 'createdAtDisplay', 'clientIp', 'userAgent', 'actions'],
   },
   {
@@ -129,31 +129,6 @@ function fixtures() {
       completionRate: 0.5,
       requestChangeRate: null,
       successRateChange: null,
-      points: [],
-    },
-    performance: {
-      ...Object.fromEntries([
-        'latencyP50Ms',
-        'latencyP95Ms',
-        'latencyP99Ms',
-        'firstTokenP50Ms',
-        'firstTokenP95Ms',
-        'firstTokenP99Ms',
-        'admissionDecisionP50Ms',
-        'admissionDecisionP95Ms',
-        'accountSelectionWaitP50Ms',
-        'accountSelectionWaitP95Ms',
-        'outputThroughputP10',
-        'outputThroughputP50',
-        'outputThroughputP90',
-        'capacityUtilization',
-        'capacityUtilizationP95',
-      ].map(key => [key, null])),
-      latencyCoverage: 0,
-      firstTokenCoverage: 0,
-      admissionDecisionCoverage: 0,
-      accountSelectionWaitCoverage: 0,
-      capacityCoverage: 0,
       points: [],
     },
     cost: {
@@ -298,9 +273,16 @@ async function assertColumns(page, table, hidden = false) {
       assert.match(await row.locator('[data-column-key="tokenDetails"]').textContent() ?? '', /90\s*40\s*20/)
   }
   else {
-    const plan = rows.nth(0).locator('[data-column-key="accountPlanType"] [title="Academic Researchers Plus"] span')
+    const plan = rows.nth(0).locator('[data-column-key="accountPlanType"]').getByText('Academic Researchers Plus', { exact: true })
     assert.equal((await plan.textContent())?.trim(), 'Academic Researchers Plus')
-    assert.ok(await plan.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1))
+    assert.ok(await plan.evaluate((el) => {
+      const box = el.parentElement.getBoundingClientRect()
+      const text = document.createRange()
+      text.selectNodeContents(el)
+      const lines = Array.from(text.getClientRects())
+      return lines.length > 0 && lines.every(line => line.left >= box.left - 1 && line.right <= box.right + 1
+        && line.top >= box.top - 1 && line.bottom <= box.bottom + 1)
+    }), 'Wrapped plan must display the complete label without clipping')
     assert.equal((await rows.nth(1).locator('[data-column-key="accountPlanType"]').textContent())?.trim(), '\u2014')
   }
 }
@@ -328,6 +310,11 @@ async function openSettings(page, table) {
   assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
   assert.equal(await trigger.getAttribute('aria-controls'), await dialog.getAttribute('id'))
   await waitForFocus(page, dialog.locator('input:not(:disabled)').first())
+  if (table.id === 'success') {
+    const account = dialog.getByRole('checkbox', { name: '账号', exact: true })
+    assert.equal(await account.isEnabled(), true, 'request account visibility is configurable')
+    assert.equal(await account.isChecked(), true, 'request account is shown by default')
+  }
   for (const label of table.required) {
     const checkbox = dialog.getByRole('checkbox', { name: label, exact: true })
     assert.equal(await checkbox.isDisabled(), true, `${table.id}: required ${label}`)
@@ -350,9 +337,12 @@ async function checkKeyboard(page, table) {
   await page.getByRole('dialog', { name: table.settings, exact: true }).waitFor({ state: 'hidden' })
   await waitForFocus(page, page.getByRole('button', { name: table.settings, exact: true }))
   const dialog = await openSettings(page, table)
-  const inputs = await dialog.locator('input:not(:disabled)').count()
-  for (let index = 0; index < inputs; index += 1)
+  const controls = dialog.locator('input:not(:disabled),button:not(:disabled)')
+  const count = await controls.count()
+  for (let index = 1; index < count; index += 1) {
     await page.keyboard.press('Tab')
+    await waitForFocus(page, controls.nth(index))
+  }
   await waitForFocus(page, dialog.getByRole('button', { name: '恢复默认', exact: true }))
   await page.keyboard.press('Tab')
   await dialog.waitFor({ state: 'hidden' })

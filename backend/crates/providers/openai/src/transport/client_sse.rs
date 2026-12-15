@@ -1,4 +1,4 @@
-use gateway_core::diagnostics::{StreamCapture, StreamFormat, TraceContext, diagnostic_json};
+use gateway_core::diagnostics::{StreamCapture, TraceContext, diagnostic_json};
 
 use std::{
     sync::{Arc, OnceLock},
@@ -1128,7 +1128,7 @@ fn http_sse_stream(
         }));
     let stream = Box::pin(async_stream::stream! {
         let mut stream = stream;
-        let mut capture = StreamCapture::new(trace.clone(), StreamFormat::Sse);
+        let mut capture = StreamCapture::new(trace.clone());
         while let Some(chunk) = stream.next().await {
             match &chunk {
                 Ok(bytes) => capture.push(bytes),

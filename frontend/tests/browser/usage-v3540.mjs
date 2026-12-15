@@ -48,7 +48,7 @@ async function main() {
       const action = table.locator('tbody [data-column-key="actions"]').first()
       assert.equal(await errorCell.evaluate(node => getComputedStyle(node).position), 'sticky')
       assert.equal(await action.evaluate(node => getComputedStyle(node).position), 'sticky')
-      const trigger = errorCell.getByRole('button')
+      const trigger = errorCell.getByRole('button', { name: /upstream_unavailable/ })
       await trigger.click()
       const popup = page.getByRole('tooltip').filter({ hasText: message })
       await popup.waitFor()

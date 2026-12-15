@@ -9,32 +9,24 @@ const root = fileURLToPath(new URL('../..', import.meta.url))
 const entry = `
 import { createApp, h, ref } from 'vue'
 import { createPinia } from 'pinia'
+import { i18n, setLocale } from '/src/i18n'
 import Concurrency from '/src/views/accounts/components/AccountConcurrencyModal.vue'
-import ErrorDetail from '/src/views/usage/components/UsageErrorDetailModal.vue'
-import FullDetail from '/src/views/usage/components/UsageRecordDetailModal.vue'
+import Detail from '/src/views/usage/components/UsageDetailModal.vue'
 import Records from '/src/views/usage/components/UsageRecordsTable.vue'
 import { useThemeStore } from '/src/stores/modules/theme.ts'
 import '/src/styles/index.css'
-const mode = ref('table'), open = ref(false), full = ref(false)
-const record = ref({
-  id: 'failed-request', requestId: 'failed-request', logicalOutcome: 'failed', message: 'Synthetic final failure',
-  accountName: 'Synthetic account', route: '/v1/responses', requestedModel: 'test-model',
-  upstreamModel: 'test-model', clientTransport: 'http_sse', upstreamTransport: 'websocket',
-  statusCode: 502, clientStatusCode: 502, upstreamStatusCode: 429,
-  createdAtDisplay: '2026-10-18 12:00', latencyMsDisplay: '2 秒',
-  firstTokenLatencyMsDisplay: '1 秒', attemptCount: 1, tokenDetails: {}, costs: [], providerMetadata: {},
-  costCoverage: {}, attemptsComplete: false,
-})
+await setLocale('zh-Hans')
+const mode = ref('table'), open = ref(false), detail = ref(null)
 const pinia = createPinia()
-window.qa = { mode, open, full, record }
+window.qa = { mode, open, detail }
 const app = createApp({ setup: () => () => h('main', { style: 'padding:12px' }, [
   mode.value === 'table' ? h(Records, {
     columns: [{key:'outcome', label:'状态', kind:'custom'}, {key:'errorMessage',label:'最终错误',kind:'custom'}],
     rows: [{id:'a',outcome:'failed',errorMessage:'Final failure summary'}, {id:'b',outcome:'succeeded',errorMessage:'Earlier failure must stay hidden'}, {id:'c',outcome:'incomplete',errorCode:'incomplete_code'}],
   }) : null,
-  mode.value === 'error' ? h(full.value ? FullDetail : ErrorDetail, {record:record.value, modelValue:open.value, 'onUpdate:modelValue':v=>open.value=v, onFullDetail:()=>full.value=true}) : null,
+  mode.value === 'error' ? h(Detail, { ref:detail }) : null,
   mode.value === 'concurrency' ? h(Concurrency, {accountId:'synthetic', modelValue:open.value,'onUpdate:modelValue':v=>open.value=v}) : null,
-]) }).use(pinia)
+]) }).use(pinia).use(i18n)
 useThemeStore(pinia).initializeTheme()
 app.mount('#app')
 `
@@ -76,7 +68,38 @@ async function main() {
           data = { page: pageNumber, pageSize: 100, total: 101, items: ids.map(id => ({ leaseId: `lease-${id}`, expiresAtMs: Date.now() + 30000, detail: { requestId: `request-${id}`, clientKeyId: 'public-key-id', model: 'test-model', startedAtMs: Date.now() } })) }
         }
         else if (path === '/api/admin/usage/records/detail') {
-          data = { requestId: 'failed-request', trace: null, attemptsComplete: false, relatedRequests: [] }
+          const id = url.searchParams.get('id')
+          const failure = { id: 'fail', logicalOutcome: 'failed' }
+          const recovery = { id: 'recovery', logicalOutcome: 'succeeded', inputTokens: 100, cachedInputTokens: 80, uncachedInputTokens: 20 }
+          data = {
+            id,
+            requestId: id,
+            recovered: id === 'legacy' || id === 'fail',
+            logicalOutcome: id === 'recovery' ? 'succeeded' : 'failed',
+            message: 'Synthetic final failure',
+            accountName: 'Synthetic account',
+            route: '/v1/responses',
+            requestedModel: 'test-model',
+            upstreamModel: 'test-model',
+            clientTransport: 'http_sse',
+            upstreamTransport: 'websocket',
+            statusCode: 502,
+            clientStatusCode: 502,
+            upstreamStatusCode: 429,
+            createdAtDisplay: '2026-10-18 12:00',
+            latencyMsDisplay: '2 秒',
+            firstTokenLatencyMsDisplay: '1 秒',
+            attemptCount: 1,
+            tokenDetails: {},
+            costs: [],
+            metadata: {},
+            costCoverage: {},
+            trace: null,
+            attempts: [],
+            attemptsComplete: false,
+            relatedRequests: [],
+            replay: id === 'failed-request' ? null : { verified: id !== 'legacy', failure: id === 'legacy' ? { ...failure, id } : failure, recovery, first: recovery, history: 'equal', accountChanged: true },
+          }
         }
         else if (path === '/api/admin/request-captures/by-request') {
           data = []
@@ -97,16 +120,53 @@ async function main() {
       await page.waitForTimeout(100)
       assert.equal(calls.length, 0, 'closed error dialog must not fetch diagnostics')
       await page.evaluate(() => {
-        window.qa.open.value = true
+        document.documentElement.style.setProperty('--app-titlebar-inset', '48px')
+        window.qa.detail.value.open({ id: 'failed-request', outcome: 'failed' })
       })
       await page.getByRole('dialog', { name: '错误详情', exact: true }).waitFor()
       await page.getByText('Synthetic final failure', { exact: true }).waitFor()
       await page.getByText('尝试记录可能不完整', { exact: true }).waitFor()
+      const header = page.locator('.cp-modal-header')
+      await header.hover()
+      await page.mouse.down()
+      await page.mouse.move(width / 2, 0, { steps: 5 })
+      await page.mouse.up()
+      assert.ok((await header.boundingBox()).y >= 48)
       if (output)
         await page.screenshot({ path: join(output, `error-${width}.png`), fullPage: true })
       await page.getByRole('button', { name: '完整详情', exact: true }).click()
       await page.getByRole('dialog', { name: '使用记录详情', exact: true }).waitFor()
-      assert.ok(calls.includes('/api/admin/usage/records/detail'))
+      const reads = () => calls.filter(path => path === '/api/admin/usage/records/detail').length
+      assert.equal(reads(), 1)
+      await page.evaluate(() => window.qa.detail.value.open({ id: 'fail', outcome: 'failed' }))
+      await page.getByText('用量对比', { exact: true }).click()
+      await page.getByText('首次重放', { exact: true }).waitFor()
+      await page.getByRole('radio', { name: '恢复请求' }).click()
+      await page.getByText('recovery', { exact: true }).first().waitFor()
+      await page.getByRole('radio', { name: '续写失败' }).click()
+      await page.getByText('Synthetic final failure', { exact: true }).waitFor()
+      assert.equal(reads(), 3)
+      await page.evaluate(() => window.qa.detail.value.open({ id: 'legacy', outcome: 'failed' }))
+      await page.getByRole('radio', { name: '候选请求' }).waitFor()
+      await page.getByText('未确认', { exact: true }).waitFor()
+      assert.equal(await page.getByText('历史重放诊断').count(), 0)
+      await page.getByRole('button', { name: '完整详情', exact: true }).click()
+      await page.getByText('恢复状态', { exact: true }).waitFor()
+      assert.equal(await page.getByText('未确认', { exact: true }).count(), 1)
+      assert.equal(await page.getByText('已恢复', { exact: true }).count(), 0)
+      const viewport = page.getByRole('dialog').locator('div[tabindex="0"].overflow-auto').first()
+      const offset = await viewport.evaluate((el) => {
+        el.scrollTop = 80
+        return el.scrollTop
+      })
+      assert.ok(offset > 0)
+      await page.getByRole('radio', { name: '候选请求' }).click()
+      await page.getByText('recovery', { exact: true }).first().waitFor()
+      await page.getByRole('radio', { name: '续写失败' }).click()
+      await page.getByText('未确认', { exact: true }).waitFor()
+      assert.equal(await page.getByText('恢复状态', { exact: true }).count(), 1)
+      assert.equal(await viewport.evaluate(el => el.scrollTop), offset)
+      assert.equal(reads(), 5)
       await page.evaluate(() => {
         window.qa.mode.value = 'concurrency'
         window.qa.open.value = true
@@ -115,10 +175,18 @@ async function main() {
         throw new Error(JSON.stringify({ body: await page.locator('body').textContent(), calls, errors }))
       })
       assert.equal(await page.locator('tbody tr').count(), 101)
-      const panel = page.locator('[aria-busy]')
-      const height = await panel.evaluate(element => ({ height: element.clientHeight, scroll: element.scrollHeight }))
-      assert.ok(height.scroll > height.height)
-      assert.ok(height.height <= 540)
+      // Rows grow with the table; the modal owns the bounded scrolling area.
+      const dialog = page.getByRole('dialog', { name: '账号实时并发' })
+      const scrollArea = dialog.locator('div[tabindex="0"].overflow-auto').first()
+      const lastRow = dialog.locator('tbody tr').last()
+      assert.match(await lastRow.textContent(), /request-100/)
+      assert.ok(await scrollArea.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight < window.innerHeight))
+      await lastRow.scrollIntoViewIfNeeded()
+      const bounds = await scrollArea.boundingBox()
+      const last = await lastRow.boundingBox()
+      assert.ok(bounds.y >= 48 && bounds.y + bounds.height <= 900)
+      assert.ok(last.y >= bounds.y - 1 && last.y + last.height <= bounds.y + bounds.height + 1)
+      assert.ok(await scrollArea.evaluate(el => el.scrollTop > 0))
       if (output)
         await page.screenshot({ path: join(output, `post-concurrency-${width}.png`), fullPage: true })
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)

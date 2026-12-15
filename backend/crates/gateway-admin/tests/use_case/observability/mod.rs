@@ -1,5 +1,6 @@
 mod analytics_cache;
 mod errors;
+mod replay;
 
 use std::{
     str::FromStr as _,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { OpsError, OpsErrorMetadata } from '@/api'
+import type { OpsError, OpsErrorMetadata, UsageRecordDetail } from '@/api'
 import { Download, RefreshCw } from '@lucide/vue'
 import { computed } from 'vue'
 import { getRequestDiagnosticsBundle } from '@/api'
@@ -13,10 +13,10 @@ import RequestCaptureDetails from './RequestCaptureDetails.vue'
 import RequestTransportFailure from './RequestTransportFailure.vue'
 import UsageDetailCodePanel from './UsageDetailCodePanel.vue'
 
-const props = withDefaults(defineProps<{ requestId: string, metadata?: OpsErrorMetadata, errorRecord?: OpsError, active?: boolean }>(), { active: true })
+const props = withDefaults(defineProps<{ requestId: string, initialDetail?: UsageRecordDetail, metadata?: OpsErrorMetadata, errorRecord?: OpsError, active?: boolean }>(), { active: true })
 const { downloadBlob } = useDownload()
 const { loading: exporting, run: runExport } = useAsyncAction()
-const { selectedId, detail, loading, error, refresh } = useRequestDiagnostics(() => props.requestId, () => props.active)
+const { selectedId, detail, loading, error, refresh } = useRequestDiagnostics(() => props.requestId, () => props.active, props.initialDetail)
 const trace = computed(() => detail.value?.trace)
 const events = computed(() => (trace.value?.events ?? []).map(event => ({
   ...event,
@@ -82,7 +82,7 @@ function download() {
       </p>
       <div v-if="detail.relatedRequests?.length" class="mb-3 flex flex-wrap gap-2">
         <BaseButton v-for="related in detail.relatedRequests" :key="related.requestId" variant="soft" size="sm" class="max-w-full" @click="selectedId = related.requestId">
-          {{ related.relation === 'recovered_by' ? '查看恢复请求' : '查看先前失败' }} · {{ related.requestId }}
+          {{ related.relation === 'recovers' ? '查看先前失败' : detail.replay?.verified === false ? '查看候选请求' : '查看恢复请求' }} · {{ related.requestId }}
         </BaseButton>
       </div>
       <RequestTransportFailure :events="trace?.events ?? []" :metadata="selectedId === requestId ? metadata : undefined" />

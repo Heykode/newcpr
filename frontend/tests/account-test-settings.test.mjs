@@ -343,6 +343,21 @@ test('model catalog failures are visible before the connection test starts', asy
   }
 })
 
+test('only an explicit true completes a successful test', async () => {
+  for (const success of [false, 'true', undefined]) {
+    const query = mountTest(new Map(), { autoComplete: false })
+    try {
+      query.state.openConnectionTest({ id: 'account-a' })
+      await new Promise(resolve => setImmediate(resolve))
+      const pending = query.state.handleTestConnection()
+      query.send({ type: 'test_complete', success })
+      await pending
+      assert.equal(query.state.connectionTestStatus.value, 'error')
+    }
+    finally { query.stop() }
+  }
+})
+
 test('proxy diagnostics describe only provider failures before sending and appear once', async () => {
   for (const [event, expected] of [
     [{ source: 'provider', sendState: 'not_sent', proxyHint: 'invalid_configuration' }, '账号代理配置无效'],

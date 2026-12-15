@@ -3,16 +3,14 @@ import type { EChartsOption } from 'echarts'
 import type { UsageViewModel } from '../utils/records'
 import type { UsageAttempt } from '@/api'
 import { computed } from 'vue'
-import BaseButton from '@/components/base/BaseButton.vue'
 
-import BaseModal from '@/components/base/BaseModal/index.vue'
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import BaseChart from '@/components/charts/BaseChart.vue'
 import { chartTooltipStyle } from '@/components/charts/tooltip'
 import { useChartPalette } from '@/composables/useChartPalette'
 import { t } from '@/i18n'
-import { displayValue, fieldLabelClass, fieldValueBaseClass, fieldValueClass } from '../utils/detail'
+import { attemptOutcomeText, displayValue, fieldLabelClass, fieldValueBaseClass, fieldValueClass } from '../utils/detail'
 import { usageDisplayOutcome } from '../utils/errors'
 import { formatDuration } from '../utils/format'
 import {
@@ -29,21 +27,12 @@ import {
   visibleRequestText,
   visibleResponseText,
 } from '../utils/records'
-import RequestDiagnosticsPanel from './RequestDiagnosticsPanel.vue'
 import UsageAccountCell from './UsageAccountCell.vue'
 import UsageDetailCodePanel from './UsageDetailCodePanel.vue'
 import UsageDetailFieldGrid from './UsageDetailFieldGrid.vue'
-import UsageDetailState from './UsageDetailState.vue'
 import UsageStatusCodeBadge from './UsageStatusCodeBadge.vue'
 
-const props = defineProps<{
-  record: UsageViewModel | null
-  loading?: boolean
-  error?: string
-}>()
-
-const emit = defineEmits<{ retry: [] }>()
-const open = defineModel<boolean>({ default: false })
+const props = defineProps<{ record: UsageViewModel, candidate?: boolean }>()
 const { palette } = useChartPalette()
 
 const requestText = computed(() => props.record ? visibleRequestText(props.record) : '')
@@ -95,7 +84,7 @@ const clientUpstreamItems = computed(() => [
   { label: 'WS 关闭码', value: props.record?.websocketCloseCode, mono: true },
   { label: '续接失败原因', value: props.record?.continuationUnavailableReason, wrap: true },
   { label: '连接退出原因', value: props.record?.upstreamConnectionExitReason, wrap: true },
-  { label: '恢复状态', value: props.record?.recovered ? '已恢复' : '未记录恢复' },
+  { label: '恢复状态', value: props.candidate ? t('usage.replay.unconfirmed') : props.record?.recovered ? '已恢复' : '未记录恢复' },
   { label: '上游建议等待（毫秒）', value: props.record?.retryAfterMs },
   { label: '上游原始错误代码', value: props.record?.upstreamError?.code, mono: true },
   { label: '上游原始错误类型', value: props.record?.upstreamError?.errorType, mono: true },
@@ -161,17 +150,6 @@ const attemptRows = computed<AttemptRow[]>(() =>
     latencyMs: attempt.latencyMs,
   })),
 )
-
-function attemptOutcomeText(outcome: string) {
-  const labels: Record<string, string> = {
-    succeeded: '成功',
-    failed: '失败',
-    cancelled: '取消',
-    incomplete: '未完成',
-    running: '进行中',
-  }
-  return labels[outcome] ?? outcome
-}
 
 function attemptOutcomeClass(outcome: string) {
   if (outcome === 'succeeded')
@@ -290,209 +268,192 @@ const tokenDonutOption = computed<EChartsOption>(() => {
 </script>
 
 <template>
-  <BaseModal
-    v-model="open"
-    :title="t('usage.request.usageRecordDetails')"
-    :description="t('usage.request.description')"
-    tone="info"
-    size="xl"
-  >
-    <UsageDetailState v-if="loading || error" :loading="loading" :error="error" @retry="emit('retry')" />
-    <div v-else-if="record" class="grid min-w-0 gap-3">
+  <div class="grid min-w-0 gap-3">
+    <section :class="panelClass">
+      <dl
+        class="grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 lg:grid-cols-[minmax(0,2fr)_100px_minmax(0,1fr)_180px]"
+      >
+        <div class="col-span-2 min-w-0 lg:col-span-1">
+          <dt :class="fieldLabelClass">
+            {{ t('usage.filters.account') }}
+          </dt>
+          <dd
+            class="mt-1.5 mb-0 min-w-0 break-all font-mono text-cp-sm leading-snug font-heavy text-cp-text"
+            :title="displayValue(accountDisplay)"
+          >
+            {{ displayValue(accountDisplay) }}
+          </dd>
+        </div>
+
+        <div class="min-w-0">
+          <dt :class="fieldLabelClass">
+            {{ t('usage.request.statusCode') }}
+          </dt>
+          <dd :class="fieldValueClass(true)" :title="displayValue(record.statusCode)">
+            {{ displayValue(record.statusCode) }}
+          </dd>
+        </div>
+
+        <div class="min-w-0">
+          <dt :class="fieldLabelClass">
+            {{ t('usage.request.message') }}
+          </dt>
+          <dd :class="fieldValueClass()" :title="displayValue(record.message)">
+            {{ displayValue(record.message) }}
+          </dd>
+        </div>
+
+        <div class="col-span-2 min-w-0 lg:col-span-1">
+          <dt :class="fieldLabelClass">
+            {{ t('usage.fields.time') }}
+          </dt>
+          <dd :class="fieldValueClass(true)" :title="displayValue(record.createdAtDisplay)">
+            {{ displayValue(record.createdAtDisplay) }}
+          </dd>
+        </div>
+      </dl>
+
+      <dl
+        class="mt-4 grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-[minmax(160px,1.4fr)_repeat(5,minmax(0,1fr))]"
+      >
+        <div v-for="item in overviewItems" :key="item.label" class="min-w-0">
+          <dt :class="fieldLabelClass">
+            {{ item.label }}
+          </dt>
+          <dd :class="fieldValueClass(item.mono)" :title="displayValue(item.value)">
+            {{ displayValue(item.value) }}
+          </dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="grid min-w-0 gap-3 lg:grid-cols-2">
       <section :class="panelClass">
-        <dl
-          class="grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4 lg:grid-cols-[minmax(0,2fr)_100px_minmax(0,1fr)_180px]"
-        >
-          <div class="col-span-2 min-w-0 lg:col-span-1">
-            <dt :class="fieldLabelClass">
-              {{ t('usage.filters.account') }}
-            </dt>
-            <dd
-              class="mt-1.5 mb-0 min-w-0 break-all font-mono text-cp-sm leading-snug font-heavy text-cp-text"
-              :title="displayValue(accountDisplay)"
-            >
-              {{ displayValue(accountDisplay) }}
-            </dd>
-          </div>
-
-          <div class="min-w-0">
-            <dt :class="fieldLabelClass">
-              {{ t('usage.request.statusCode') }}
-            </dt>
-            <dd :class="fieldValueClass(true)" :title="displayValue(record.statusCode)">
-              {{ displayValue(record.statusCode) }}
-            </dd>
-          </div>
-
-          <div class="min-w-0">
-            <dt :class="fieldLabelClass">
-              {{ t('usage.request.message') }}
-            </dt>
-            <dd :class="fieldValueClass()" :title="displayValue(record.message)">
-              {{ displayValue(record.message) }}
-            </dd>
-          </div>
-
-          <div class="col-span-2 min-w-0 lg:col-span-1">
-            <dt :class="fieldLabelClass">
-              {{ t('usage.fields.time') }}
-            </dt>
-            <dd :class="fieldValueClass(true)" :title="displayValue(record.createdAtDisplay)">
-              {{ displayValue(record.createdAtDisplay) }}
-            </dd>
-          </div>
-        </dl>
-
-        <dl
-          class="mt-4 grid min-w-0 grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-[minmax(160px,1.4fr)_repeat(5,minmax(0,1fr))]"
-        >
-          <div v-for="item in overviewItems" :key="item.label" class="min-w-0">
-            <dt :class="fieldLabelClass">
-              {{ item.label }}
-            </dt>
-            <dd :class="fieldValueClass(item.mono)" :title="displayValue(item.value)">
-              {{ displayValue(item.value) }}
-            </dd>
-          </div>
-        </dl>
-      </section>
-
-      <section class="grid min-w-0 gap-3 lg:grid-cols-2">
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.request.modelsAndRouting') }}
-          </h3>
-          <UsageDetailFieldGrid :items="modelRouteItems" />
-        </section>
-
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.request.clientAndUpstream') }}
-          </h3>
-          <UsageDetailFieldGrid :items="clientUpstreamItems" />
-        </section>
+        <h3 :class="panelTitleClass">
+          {{ t('usage.request.modelsAndRouting') }}
+        </h3>
+        <UsageDetailFieldGrid :items="modelRouteItems" />
       </section>
 
       <section :class="panelClass">
         <h3 :class="panelTitleClass">
-          {{ t('usage.request.requestId') }}
+          {{ t('usage.request.clientAndUpstream') }}
         </h3>
-        <UsageDetailFieldGrid :items="identifierItems" />
+        <UsageDetailFieldGrid :items="clientUpstreamItems" />
       </section>
+    </section>
 
-      <section class="grid min-w-0 gap-3 lg:grid-cols-2">
-        <section class="flex min-h-0 flex-col" :class="panelClass">
-          <h3 :class="panelTitleClass">
-            Token
-          </h3>
-          <div
-            class="mt-3 grid min-h-38 min-w-0 flex-1 grid-cols-1 content-center items-center gap-3 sm:grid-cols-[150px_minmax(0,1fr)]"
-          >
-            <div class="relative mx-auto w-38 sm:mx-0">
-              <BaseChart :option="tokenDonutOption" :height="152" />
-              <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-                <div class="grid text-center">
-                  <span class="text-cp-xs leading-none font-bold text-cp-text-quaternary">
-                    {{ t('usage.request.total') }}
-                  </span>
-                  <strong
-                    class="mt-1 font-mono text-[16px] leading-none font-extrabold tabular-nums text-cp-text"
-                  >
-                    {{ tokenDetails?.totalTokensDisplay ?? '—' }}
-                  </strong>
-                </div>
+    <section :class="panelClass">
+      <h3 :class="panelTitleClass">
+        {{ t('usage.request.requestId') }}
+      </h3>
+      <UsageDetailFieldGrid :items="identifierItems" />
+    </section>
+
+    <section class="grid min-w-0 gap-3 lg:grid-cols-2">
+      <section class="flex min-h-0 flex-col" :class="panelClass">
+        <h3 :class="panelTitleClass">
+          Token
+        </h3>
+        <div
+          class="mt-3 grid min-h-38 min-w-0 flex-1 grid-cols-1 content-center items-center gap-3 sm:grid-cols-[150px_minmax(0,1fr)]"
+        >
+          <div class="relative mx-auto w-38 sm:mx-0">
+            <BaseChart :option="tokenDonutOption" :height="152" />
+            <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+              <div class="grid text-center">
+                <span class="text-cp-xs leading-none font-bold text-cp-text-quaternary">
+                  {{ t('usage.request.total') }}
+                </span>
+                <strong
+                  class="mt-1 font-mono text-[16px] leading-none font-extrabold tabular-nums text-cp-text"
+                >
+                  {{ tokenDetails?.totalTokensDisplay ?? '—' }}
+                </strong>
               </div>
             </div>
-
-            <dl class="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3">
-              <div v-for="item in tokenChartItems" :key="item.label" class="min-w-0">
-                <dt class="flex min-w-0 items-center gap-1.5" :class="fieldLabelClass">
-                  <i
-                    class="size-1.75 shrink-0 rounded-full"
-                    :style="{ backgroundColor: item.color }"
-                  />
-                  <span class="truncate">{{ item.label }}</span>
-                </dt>
-                <dd
-                  class="font-mono tabular-nums" :class="[fieldValueBaseClass]"
-                >
-                  {{ displayValue(item.display) }}
-                </dd>
-              </div>
-            </dl>
           </div>
-        </section>
 
-        <section :class="panelClass">
-          <h3 :class="panelTitleClass">
-            {{ t('usage.fields.cost') }}
-          </h3>
-          <UsageDetailFieldGrid :items="billingItems" />
-        </section>
+          <dl class="grid min-w-0 grid-cols-2 gap-x-4 gap-y-3">
+            <div v-for="item in tokenChartItems" :key="item.label" class="min-w-0">
+              <dt class="flex min-w-0 items-center gap-1.5" :class="fieldLabelClass">
+                <i
+                  class="size-1.75 shrink-0 rounded-full"
+                  :style="{ backgroundColor: item.color }"
+                />
+                <span class="truncate">{{ item.label }}</span>
+              </dt>
+              <dd
+                class="font-mono tabular-nums" :class="[fieldValueBaseClass]"
+              >
+                {{ displayValue(item.display) }}
+              </dd>
+            </div>
+          </dl>
+        </div>
       </section>
 
-      <section v-if="attemptRows.length" :class="panelClass">
+      <section :class="panelClass">
         <h3 :class="panelTitleClass">
-          {{ t('usage.error.attempts') }}
+          {{ t('usage.fields.cost') }}
         </h3>
-        <BaseTable
-          class="attempt-table mt-2.5 h-auto! min-w-0 font-mono tabular-nums"
-          :columns="attemptColumns"
-          :rows="attemptRows"
-          density="compact"
-          row-key="id"
-        >
-          <template #outcome="{ row }">
-            <span :class="attemptOutcomeClass(row.outcome)">
-              {{ attemptOutcomeText(row.outcome) }}
-            </span>
-          </template>
-          <template #statusCode="{ row }">
-            <UsageStatusCodeBadge
-              :status-code="typeof row.statusCode === 'number' ? row.statusCode : null"
-            />
-          </template>
-          <template #account="{ row }">
-            <UsageAccountCell :record="row.account" />
-          </template>
-          <template #latencyMs="{ row }">
-            <span class="font-mono font-bold tabular-nums text-cp-text">
-              {{ formatDuration(row.latencyMs) }}
-            </span>
-          </template>
-        </BaseTable>
+        <UsageDetailFieldGrid :items="billingItems" />
       </section>
+    </section>
 
-      <section
-        v-if="requestText || responseText"
-        class="grid min-h-0 grid-cols-1 gap-3 lg:grid-cols-2"
+    <section v-if="attemptRows.length" :class="panelClass">
+      <h3 :class="panelTitleClass">
+        {{ t('usage.error.attempts') }}
+      </h3>
+      <BaseTable
+        class="attempt-table mt-2.5 h-auto! min-w-0 font-mono tabular-nums"
+        :columns="attemptColumns"
+        :rows="attemptRows"
+        density="compact"
+        row-key="id"
       >
-        <div v-if="requestText" class="min-h-0" :class="[panelClass]">
-          <UsageDetailCodePanel :title="t('usage.request.requestContent')" max-height="180px" :content="requestText" />
-        </div>
+        <template #outcome="{ row }">
+          <span :class="attemptOutcomeClass(row.outcome)">
+            {{ attemptOutcomeText(row.outcome) }}
+          </span>
+        </template>
+        <template #statusCode="{ row }">
+          <UsageStatusCodeBadge
+            :status-code="typeof row.statusCode === 'number' ? row.statusCode : null"
+          />
+        </template>
+        <template #account="{ row }">
+          <UsageAccountCell :record="row.account" />
+        </template>
+        <template #latencyMs="{ row }">
+          <span class="font-mono font-bold tabular-nums text-cp-text">
+            {{ formatDuration(row.latencyMs) }}
+          </span>
+        </template>
+      </BaseTable>
+    </section>
 
-        <div v-if="responseText" class="min-h-0" :class="[panelClass]">
-          <UsageDetailCodePanel :title="t('usage.error.responseContent')" max-height="180px" :content="responseText" />
-        </div>
-      </section>
+    <section
+      v-if="requestText || responseText"
+      class="grid min-h-0 grid-cols-1 gap-3 lg:grid-cols-2"
+    >
+      <div v-if="requestText" class="min-h-0" :class="[panelClass]">
+        <UsageDetailCodePanel :title="t('usage.request.requestContent')" max-height="180px" :content="requestText" />
+      </div>
 
-      <section v-if="record.providerMetadata" class="min-h-0" :class="[panelClass]">
-        <UsageDetailCodePanel
-          :title="t('usage.error.metadata')"
-          max-height="min(32dvh, 340px)"
-          :content="JSON.stringify(record.providerMetadata, null, 2)"
-        />
-      </section>
-    </div>
+      <div v-if="responseText" class="min-h-0" :class="[panelClass]">
+        <UsageDetailCodePanel :title="t('usage.error.responseContent')" max-height="180px" :content="responseText" />
+      </div>
+    </section>
 
-    <RequestDiagnosticsPanel v-if="record" :request-id="record.requestId" :active="open" />
-
-    <template #footer>
-      <BaseButton variant="primary" @click="open = false">
-        {{ t('common.actions.close') }}
-      </BaseButton>
-    </template>
-  </BaseModal>
+    <section v-if="record.providerMetadata" class="min-h-0" :class="[panelClass]">
+      <UsageDetailCodePanel
+        :title="t('usage.error.metadata')"
+        max-height="min(32dvh, 340px)"
+        :content="JSON.stringify(record.providerMetadata, null, 2)"
+      />
+    </section>
+  </div>
 </template>
 
 <style scoped>

@@ -71,7 +71,7 @@ const shownCost = computed(() => costView(props.cost.data))
 </template>
 
 <style scoped>
-@media (min-width: 1100px) {
+@container usage (min-width: 940px) {
   .usage-insights {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -88,7 +88,7 @@ const shownCost = computed(() => costView(props.cost.data))
     grid-area: 3 / 1 / auto / -1;
   }
 }
-@media (min-width: 1600px) {
+@container usage (min-width: 1440px) {
   .usage-insights {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }

@@ -1782,8 +1782,22 @@ Worker 按 `expiresAt <= 当前时间` 判定到期。
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
 
 用量查询可组合页码/游标、时间范围、Provider、Client Key、账号、模型、route、transport、状态码、
-request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可取 `model`、`account`、
-`apiKey`、`provider`、`transport`、`failureClass`、`status`。
+request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可取 `model`、`keyModel`、
+`account`、`apiKey`、`provider`、`transport`、`failureClass`、`status`。只有 `keyModel` 接受
+`currentPage` 和 `pageSize`，默认第 1 页，每页 20 条。
+
+用量查询的 `startTime`、`endTime` 成对提交，以实际时间差校验，须大于零且不超过
+366 × 24 小时。没有“只能从近 30 天开始”的限制；结果仍取决于数据保留期。
+页面使用浏览器本地时间输入、按 UTC 提交，跨夏令时也按实际时长计算。
+
+详情和诊断包中的 `replay` 仅用于 WebSocket 续写失败后的历史重放诊断，不会执行请求。
+`failure` 是原始失败，`recovery` 是已关联的后续成功请求；`verified=false` 时仅作候选，
+不能据此确认重放。`verified=true` 表示已确认首次重放，首次也可能失败。
+`before`、`first`、`next` 分别为原父请求、首次重放、恢复后的直接后继，并非按时间相邻取样。
+各阶段的 `inputTokens`、`cachedInputTokens`、`uncachedInputTokens` 区分未知与零。
+`accountChanged`、`cacheKeyEqual` 和 `history` 缺少证据时独立返回 `null`。
+`history` 的取值为 `equal`、`instructions`、`tools`、`message`、`tool_result`、`input`。
+比较结果不证明缓存命中或失效原因。列表不查询额外样本，详情不附加其他请求的原始轨迹。
 
 专用账号筛选 `accountSearch` 只匹配请求或错误事件当时保存的账号名称、邮箱，
 区分大小写，`%`、`_`、`\` 均按普通字符处理。账号改名或删除不改变历史匹配结果。

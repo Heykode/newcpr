@@ -11,6 +11,9 @@
 - Reuse the existing owner and check every affected caller, including alternate
   transports. Do not add speculative compatibility, duplicate defaults or a
   second state machine. Explain why a new shared contract is needed.
+- Follow provider-specific facts through capture, persistence, readback, display
+  and export. Only the owning provider interprets its private fields. Shared
+  code dispatches typed results; missing or ambiguous evidence stays unknown.
 - Follow adjacent Rust modules: short Chinese `//!` file descriptions for new
   modules and tests, local comments for reasons and invariants, not change logs.
 

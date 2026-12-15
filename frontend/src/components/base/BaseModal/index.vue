@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from '@lucide/vue'
-import { useEventListener, useResizeObserver } from '@vueuse/core'
+import { useEventListener } from '@vueuse/core'
 import { nextTick, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { t } from '@/i18n'
 
@@ -46,18 +46,12 @@ let entered = false
 const panel = useTemplateRef<HTMLElement>('panel')
 const titleId = useId()
 const descriptionId = useId()
-const { cancelDrag, constrainPosition, handlePointerDown, isDragging, resetPosition } = useModalDrag(
+const { cancelDrag, handlePointerDown, isDragging, resetPosition } = useModalDrag(
   panel,
   () => props.draggable,
 )
 let previouslyFocused: HTMLElement | null = null
 let ownsScrollLock = false
-
-// 内容分段可能在弹窗打开期间改变面板高度；拖拽偏移必须随尺寸重新约束到视口内。
-useResizeObserver(panel, () => {
-  if (open.value)
-    constrainPosition()
-})
 
 const focusableSelector = [
   'a[href]',
@@ -232,7 +226,7 @@ defineExpose({ focus: () => panel.value?.focus() })
         v-if="rendered"
         v-show="open"
         :inert="!open"
-        class="fixed inset-0 z-50 grid grid-cols-1 place-items-center overflow-hidden bg-cp-bg-mask p-3 backdrop-filter-(--cp-modal-mask-filter) sm:p-6 [@media(prefers-reduced-transparency:reduce)]:backdrop-filter-none"
+        class="fixed inset-x-0 top-[var(--app-titlebar-inset,0px)] bottom-0 z-50 grid grid-cols-1 grid-rows-1 place-items-center overflow-hidden bg-cp-bg-mask p-3 backdrop-filter-(--cp-modal-mask-filter) sm:p-6 [@media(prefers-reduced-transparency:reduce)]:backdrop-filter-none"
         role="presentation"
         @keydown="handleKeydown"
       >
@@ -245,7 +239,7 @@ defineExpose({ focus: () => panel.value?.focus() })
         />
         <section
           ref="panel"
-          class="cp-modal-panel relative grid max-h-[calc(100dvh-1.5rem)] w-full min-w-0 overflow-hidden rounded-cp-modal bg-cp-modal-bg shadow-cp-modal sm:max-h-[calc(100dvh-3rem)]"
+          class="cp-modal-panel relative grid max-h-full w-full min-w-0 overflow-hidden rounded-cp-modal bg-cp-modal-bg shadow-cp-modal"
           :class="[
             sizeClasses[size],
             $slots.default ? 'grid-rows-[auto_minmax(0,1fr)_auto]' : 'grid-rows-[auto_auto]',

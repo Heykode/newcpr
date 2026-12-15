@@ -80,8 +80,7 @@ interface ConnectionTestContentEvent {
 
 interface ConnectionTestCompleteEvent {
   type: 'test_complete'
-  success: boolean
-  error?: string
+  success: true
 }
 
 type ConnectionTestFailureSource = 'gateway' | 'provider' | 'upstream'
@@ -146,6 +145,8 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
     throw new TypeError('invalid connection-test event')
   if (!CONNECTION_TEST_EVENT_TYPES.has(value.type as ConnectionTestEvent['type']))
     return null
+  if (value.type === 'test_complete' && (!('success' in value) || value.success !== true))
+    throw new TypeError('invalid connection-test completion')
   return value as ConnectionTestEvent
 }
 
@@ -412,21 +413,10 @@ export function useAccountConnectionTest(options: { reload: () => Promise<unknow
       return
     }
     if (event.type === 'test_complete') {
-      if (event.success) {
-        if (!connectionTestContent.value) {
-          setConnectionTestLog('response', '响应完成', 'success', '上游已完成，没有返回文本内容')
-        }
-        appendConnectionTestLog('测试完成', 'success')
-        finishConnectionTest('success')
-      }
-      else {
-        recordConnectionTestFailure(
-          'test-complete-failure',
-          '测试失败',
-          '测试连接失败',
-          { error: event.error ?? null },
-        )
-      }
+      if (!connectionTestContent.value)
+        setConnectionTestLog('response', '响应完成', 'success', '上游已完成，没有返回文本内容')
+      appendConnectionTestLog('测试完成', 'success')
+      finishConnectionTest('success')
       clearConnectionTestRun()
       void options.reload()
       return
