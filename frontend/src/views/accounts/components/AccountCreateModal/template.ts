@@ -14,7 +14,7 @@ export function prefillAccountTemplate(form: AccountCreateForm, selected: Accoun
     },
   }
   const config = template.config
-  const next = { ...form, importTemplate: template }
+  const next = { ...form, importTemplate: template, outboundEdited: false }
   if (config.credentialProxyId !== undefined)
     next.credentialProxyId = config.credentialProxyId
   if (config.platformIcon !== undefined)

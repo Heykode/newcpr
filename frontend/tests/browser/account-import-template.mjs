@@ -52,6 +52,17 @@ async function main() {
         excel403Action: 'disable_excel',
       },
     }
+    const preserveTemplate = {
+      id: 'template-preserve-exit',
+      revision: 1,
+      config: {
+        name: '保留出口模板',
+        enabled: true,
+        weight: 1,
+        groupIds: [],
+        preserveOutboundProxy: true,
+      },
+    }
     const qualityTemplate = {
       id: 'quality-template-import',
       revision: 2,
@@ -68,7 +79,7 @@ async function main() {
       const request = route.request()
       const path = new URL(request.url()).pathname.replace(/^\/dev/, '')
       if (path === '/api/admin/relogin/templates')
-        return respond(route, [template])
+        return respond(route, [template, preserveTemplate])
       if (path === '/api/admin/quality-ops/templates')
         return respond(route, [qualityTemplate])
       if (path === '/api/admin/accounts/reset-credits/cache' || path === '/api/admin/accounts/reset-credits/batches')
@@ -90,10 +101,12 @@ async function main() {
       return route.continue()
     })
     const dialog = page.getByRole('dialog', { name: /^(账号设置|导入账号)$/ })
+    const tunnel = dialog.getByRole('combobox', { name: '出站隧道', exact: true })
     await page.goto(`${base}/accounts`)
     await page.waitForLoadState('networkidle')
     await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
     await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
+    assert.match(await tunnel.textContent(), /部署默认出口/)
     await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).click()
     await page.getByRole('option', { name: template.config.name, exact: true }).click()
     await dialog.getByRole('combobox', { name: '导入监测模板', exact: true }).click()
@@ -103,7 +116,7 @@ async function main() {
     assert.equal(await dialog.getByRole('radio', { name: '停用', exact: true }).getAttribute('aria-checked'), 'true')
     assert.equal(await dialog.getByRole('switch', { name: '切换 Excel 入口', exact: true }).count(), 0)
     assert.equal(await dialog.getByRole('switch', { name: '忽略历史中的加密消息内容', exact: true }).count(), 0)
-    assert.match(await dialog.getByRole('combobox', { name: '出站隧道', exact: true }).textContent(), /模板代理/)
+    assert.match(await tunnel.textContent(), /模板代理/)
     assert.equal(await dialog.getByRole('checkbox', { name: '模板分组', exact: true }).isChecked(), true)
     for (const theme of ['light', 'dark']) {
       await page.setViewportSize({ width: 1440, height: 1000 })
@@ -124,7 +137,7 @@ async function main() {
     }
     await page.setViewportSize({ width: 1440, height: 1000 })
     await dialog.getByRole('spinbutton', { name: '账号调度权重', exact: true }).fill('21')
-    await dialog.getByRole('combobox', { name: '出站隧道', exact: true }).click()
+    await tunnel.click()
     await page.getByRole('option', { name: /^部署默认出口/ }).click()
     await dialog.getByRole('button', { name: '继续导入', exact: true }).click()
     assert.equal(await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).count(), 0)
@@ -147,6 +160,7 @@ async function main() {
     assert.equal('excelIgnoreEncryptedContent' in item.settings, false)
     assert.deepEqual(item.settings.groupIds, [groupId])
     assert.equal(item.settings.clearOutboundProxy, true)
+    assert.equal(item.settings.egressMode, 'unchanged')
     assert.equal('outboundProxyId' in item, false)
     const tasks = page.getByRole('dialog', { name: '导入任务', exact: true })
     await tasks.getByRole('button', { name: '关闭', exact: true }).last().click()
@@ -156,6 +170,7 @@ async function main() {
     assert.match(await dialog.getByRole('combobox', { name: '导入监测模板', exact: true }).textContent(), /不使用模板/)
     assert.equal(await dialog.getByRole('spinbutton', { name: '账号调度权重', exact: true }).inputValue(), '1')
     await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
+    assert.match(await tunnel.textContent(), /部署默认出口/)
     await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).click()
     await page.getByRole('option', { name: template.config.name, exact: true }).click()
     await dialog.getByRole('spinbutton', { name: '账号并发限制', exact: true }).fill('')
@@ -170,8 +185,34 @@ async function main() {
     assert.equal(blank.preserveBlankScheduling, true)
     assert.equal(blank.concurrencyLimit, null)
     assert.equal(blank.weight, null)
+    await tasks.getByRole('button', { name: '关闭', exact: true }).last().click()
+    await tasks.waitFor({ state: 'hidden' })
+
+    await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
+    await tunnel.click()
+    await page.getByRole('option', { name: /^部署默认出口/ }).click()
+    await dialog.getByRole('button', { name: '继续导入', exact: true }).click()
+    await dialog.getByRole('radio', { name: 'AT', exact: true }).click()
+    await dialog.getByRole('textbox', { name: 'Access Token', exact: true }).fill('synthetic-explicit-default')
+    await dialog.getByRole('button', { name: '创建导入任务', exact: true }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(submissions.length, 3)
+    const explicitlyDefaulted = submissions[2].items[0].settings
+    assert.equal(explicitlyDefaulted.clearOutboundProxy, true)
+    assert.equal('defaultExitForNewOnly' in explicitlyDefaulted, false)
+    await tasks.getByRole('button', { name: '关闭', exact: true }).last().click()
+    await tasks.waitFor({ state: 'hidden' })
+
+    await page.getByRole('button', { name: /^(导入账号|Import)$/ }).click()
+    await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
+    await dialog.getByRole('combobox', { name: '导入账号模板', exact: true }).click()
+    await page.getByRole('option', { name: preserveTemplate.config.name, exact: true }).click()
+    await dialog.getByRole('radio', { name: '批量导入', exact: true }).click()
+    assert.match(await tunnel.textContent(), /保持当前/)
+    assert.equal(await dialog.getByRole('combobox', { name: '凭据维护出口', exact: true }).count(), 1)
     assert.deepEqual(errors, [])
-    process.stdout.write('Passed: first-step prefill, final edited payload, back/reopen, six responsive layouts.\n')
+    process.stdout.write('Passed: template prefill, explicit default intent, maintenance exit visibility, responsive layouts.\n')
   }
   finally {
     await browser?.close()

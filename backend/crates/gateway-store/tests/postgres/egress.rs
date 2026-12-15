@@ -153,8 +153,13 @@ async fn unified_reimport_explicitly_clears_old_proxy_but_legacy_import_does_not
     seed.outbound_proxy = Some(OutboundProxy::parse("http://proxy.example:8080").unwrap());
     repository.insert_provider_account(seed).await.unwrap();
     let config: ReloginTemplateConfig = serde_json::from_value(serde_json::json!({
-        "name": "Import", "enabled": true, "weight": 1, "groupIds": [], "preserveOutboundProxy": true
-    })).unwrap();
+        "name": "Import",
+        "enabled": true,
+        "weight": 1,
+        "groupIds": [],
+        "preserveOutboundProxy": true
+    }))
+    .unwrap();
     for clear in [false, true] {
         let mut settings = config.settings().unwrap();
         settings.clear_outbound_proxy = clear;
@@ -183,6 +188,171 @@ async fn unified_reimport_explicitly_clears_old_proxy_but_legacy_import_does_not
         .unwrap();
         assert_eq!(proxy.is_none(), clear);
     }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn implicit_default_exit_only_applies_to_new_identities_and_duplicate_imports_preserve_routes() {
+    use gateway_admin::{
+        model::{accounts::ImportTemplateProxyMode, relogin_templates::ReloginTemplateConfig},
+        ports::store::AccountStore,
+    };
+    use gateway_store::postgres::{
+        ImportProviderAccounts, NewProviderAccount, ProviderAccountAdminRepository,
+        ProviderAccountAdminScope,
+    };
+
+    let Some(database) = TestDatabase::create("default_exit_for_new").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let egress = PgProviderEgressRepository::new(database.pool.clone());
+    egress
+        .replace(
+            replace(&load(&egress).await, EgressMode::RandomIpv6Reuse, pool(true)),
+            &context(),
+        )
+        .await
+        .unwrap();
+
+    let config: ReloginTemplateConfig = serde_json::from_value(serde_json::json!({
+        "name": "Import",
+        "enabled": true,
+        "weight": 1,
+        "groupIds": [],
+        "preserveOutboundProxy": true
+    }))
+    .unwrap();
+    let mut audit_sequence = 0_u8;
+    let mut command = |candidate: NewProviderAccount| {
+        audit_sequence += 1;
+        let id = candidate.id.clone();
+        let mut settings = config.settings().unwrap();
+        settings.template_proxy_mode = Some(ImportTemplateProxyMode::DefaultForNew);
+        ImportProviderAccounts {
+            accounts: vec![candidate],
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".into(),
+            },
+            settings: Some(settings),
+            outbound_proxy: None,
+            audit: super::provider_accounts::audit(
+                &format!("default-exit-import-{audit_sequence}"),
+                "import",
+                &id,
+            ),
+        }
+    };
+
+    let mut fresh = account("acct_default_fresh", "fresh-user");
+    fresh.upstream_account_id = Some("workspace-fresh".into());
+    repository
+        .import_provider_accounts(command(fresh))
+        .await
+        .expect("a new identity should use the deployment default");
+    let fresh_modes = load(&egress).await;
+    assert_eq!(
+        fresh_modes.account_overrides[&ProviderAccountId::new("acct_default_fresh").unwrap()],
+        Some(EgressMode::Unchanged)
+    );
+    egress
+        .replace(
+            replace(&fresh_modes, EgressMode::Unchanged, pool(true)),
+            &context(),
+        )
+        .await
+        .unwrap();
+
+    let mut existing = account("acct_default_existing", "existing-user");
+    existing.upstream_account_id = Some("workspace-existing".into());
+    repository.insert_provider_account(existing).await.unwrap();
+    let mut added = account("acct_default_added", "existing-user");
+    added.upstream_account_id = Some("workspace-added".into());
+    repository
+        .import_provider_accounts(command(added))
+        .await
+        .expect("a new workspace must inherit an existing identity's route");
+    let inherited = load(&egress).await;
+    assert_eq!(
+        inherited.account_overrides[&ProviderAccountId::new("acct_default_added").unwrap()],
+        None,
+        "an existing null override must remain inherited"
+    );
+
+    let inherited = load(&egress).await;
+    egress
+        .replace(
+            replace(&inherited, EgressMode::Unchanged, pool(true)),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let proxy = OutboundProxy::parse("http://proxy.example:8080").unwrap();
+    let mut routed = account("acct_default_routed", "routed-user");
+    routed.upstream_account_id = Some("workspace-routed".into());
+    routed.outbound_proxy = Some(proxy.clone());
+    repository
+        .insert_provider_account(routed.clone())
+        .await
+        .unwrap();
+    let admin = super::admin_account_store(&database.pool);
+    let mut routed_workspace = account("acct_default_routed_workspace", "routed-user");
+    routed_workspace.upstream_account_id = Some("workspace-routed-b".into());
+    repository
+        .import_provider_accounts(command(routed_workspace))
+        .await
+        .expect("a new workspace must inherit the existing proxy");
+    let inherited_proxy: Option<String> = sqlx::query_scalar(
+        "select outbound_proxy_url from provider_accounts where id='acct_default_routed_workspace'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(inherited_proxy.as_deref(), Some(proxy.expose_url()));
+    assert_eq!(
+        load(&egress).await.account_overrides
+            [&ProviderAccountId::new("acct_default_routed_workspace").unwrap()],
+        None
+    );
+    routed.outbound_proxy = None;
+    repository
+        .import_provider_accounts(command(routed))
+        .await
+        .expect("a repeated credential import must not clear the saved proxy");
+    let proxy_url: Option<String> = sqlx::query_scalar(
+        "select outbound_proxy_url from provider_accounts where id='acct_default_routed'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(proxy_url.as_deref(), Some(proxy.expose_url()));
+    let routed_modes = load(&egress).await;
+    assert_eq!(
+        routed_modes.account_overrides[&ProviderAccountId::new("acct_default_routed").unwrap()],
+        None,
+        "reimport must leave the existing account override untouched"
+    );
+
+    let mut mode_account = account("acct_default_mode", "mode-user");
+    mode_account.upstream_account_id = Some("workspace-mode".into());
+    repository
+        .insert_provider_account(mode_account.clone())
+        .await
+        .unwrap();
+    let mut update = batch(&["acct_default_mode"]);
+    update.egress_mode = Some(Some(EgressMode::FixedIpv6Reuse));
+    admin
+        .batch_update_accounts(update, Default::default(), &context())
+        .await
+        .unwrap();
+    repository
+        .import_provider_accounts(command(mode_account))
+        .await
+        .expect("a repeated import must preserve the existing IPv6 strategy");
+    assert_eq!(
+        load(&egress).await.account_overrides[&ProviderAccountId::new("acct_default_mode").unwrap()],
+        Some(EgressMode::FixedIpv6Reuse)
+    );
     database.close().await;
 }
 

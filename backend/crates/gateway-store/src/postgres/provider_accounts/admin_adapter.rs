@@ -1302,7 +1302,11 @@ pub(super) fn prepare_import(
         {
             changed_fields.push("outbound_proxy".to_owned());
         }
-        if settings.egress_mode.is_some() {
+        if settings.egress_mode.is_some()
+            || (provider_kind == "openai"
+                && settings.template_proxy_mode
+                    == Some(gateway_admin::model::accounts::ImportTemplateProxyMode::DefaultForNew))
+        {
             changed_fields.push("egress_mode".to_owned());
         }
         changed_fields.push("enabled".to_owned());

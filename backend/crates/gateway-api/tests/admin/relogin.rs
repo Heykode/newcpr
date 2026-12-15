@@ -496,6 +496,48 @@ async fn relogin_icon_validation_covers_templates_enrollment_plans_and_push() {
 }
 
 #[tokio::test]
+async fn relogin_flows_reject_account_creation_only_exit_intent() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let settings = json!({
+        "enabled": true,
+        "weight": 1,
+        "concurrencyLimit": null,
+        "groupIds": [],
+        "defaultExitForNewOnly": true
+    });
+    let form = json!({"settings":settings});
+    for (path, body) in [
+        ("enroll", json!({"text":"fixture","settings":settings})),
+        (
+            "enrollment-plan",
+            json!({"id":"entry","revision":1,"mode":"draft","newAccount":form}),
+        ),
+        (
+            "import/plans",
+            json!({"revisions":{"entry":1},"mode":"draft","newAccount":form}),
+        ),
+        (
+            "push",
+            json!({"ids":["entry"],"revisions":{"entry":1},"newAccount":form}),
+        ),
+    ] {
+        assert_eq!(
+            request(
+                &fixture,
+                &format!("/api/admin/relogin/{path}"),
+                Some(body),
+                true,
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST,
+            "{path} must not accept ordinary account-import exit intent"
+        );
+    }
+}
+
+#[tokio::test]
 async fn quota_enrollment_rules_reach_the_service_and_reject_internal_trigger_fields() {
     let fixture = AdminTestFixture::new().await;
     fixture.auth.insert_session("valid-session");

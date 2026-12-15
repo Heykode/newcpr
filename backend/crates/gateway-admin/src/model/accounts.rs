@@ -56,7 +56,7 @@ pub struct AccountImportSettings {
     pub platform_icon: Option<String>,
     /// Absent preserves the binding; explicit null follows the account route.
     pub credential_proxy_id: Option<Option<String>>,
-    /// Internal template intent; None retains ordinary document import precedence.
+    /// Internal import exit intent; None retains ordinary document import precedence.
     pub template_proxy_mode: Option<ImportTemplateProxyMode>,
     pub purchase_cost: Option<super::account_purchase::AccountPurchaseUpdate>,
     pub clear_outbound_proxy: bool,
@@ -77,6 +77,9 @@ pub struct AccountImportSettings {
 pub enum ImportTemplateProxyMode {
     Preserve,
     Replace,
+    /// The untouched deployment-default selection: do not change existing routes.
+    /// New OpenAI identities without an older workspace get an `unchanged` override.
+    DefaultForNew,
 }
 
 /// Local display metadata, never provider identity or credential material.

@@ -42,7 +42,7 @@ const props = withDefaults(defineProps<{
   templateScheduling?: boolean
 }>(), { preserveProxy: true, batch: false, nameAvailable: false, modelAccessAvailable: false, preserveModelAccess: false })
 
-const emit = defineEmits<{ catalogRefreshed: [] }>()
+const emit = defineEmits<{ catalogRefreshed: [], outboundChange: [] }>()
 const platformIcon = defineModel<string>('platformIcon')
 const customName = defineModel<string>('customName', { default: '' })
 const updateCustomName = defineModel<boolean>('updateCustomName', { default: false })
@@ -215,6 +215,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
       :current-proxy-id="currentProxyId"
       :account-id="accountId"
       :disabled="disabled || (batch && !updateProxy)"
+      @change="emit('outboundChange')"
     >
       <template v-if="batch" #extra>
         <BaseCheckbox

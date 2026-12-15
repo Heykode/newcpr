@@ -94,6 +94,43 @@ pub(super) async fn inherit_new_workspaces(
     created: &BTreeSet<String>,
     settings: Option<&AccountImportSettings>,
 ) -> StoreResult<()> {
+    if !created.is_empty()
+        && settings.is_some_and(|settings| {
+            settings.template_proxy_mode
+                == Some(gateway_admin::model::accounts::ImportTemplateProxyMode::DefaultForNew)
+        })
+    {
+        let created_ids = created.iter().cloned().collect::<Vec<_>>();
+        let default_ids = sqlx::query_scalar::<_, String>(
+            "select a.id from provider_accounts a
+             where a.id = any($1::text[]) and a.provider_kind = 'openai'
+               and not (
+                 a.authentication_kind = 'oauth'
+                 and nullif(trim(a.upstream_user_id), '') is not null
+                 and exists (
+                   select 1 from provider_accounts b
+                   where b.provider_kind = 'openai'
+                     and b.authentication_kind = 'oauth'
+                     and b.upstream_user_id = a.upstream_user_id
+                     and b.id <> a.id
+                     and not (b.id = any($1::text[]))
+                 )
+               )
+             order by a.id",
+        )
+        .bind(&created_ids)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|e| postgres_unavailable("resolve new account default exits").with_source(e))?;
+        if !default_ids.is_empty() {
+            super::super::egress::set_account_modes_in_transaction(
+                tx,
+                &default_ids,
+                Some(gateway_core::provider_ports::egress::EgressMode::Unchanged),
+            )
+            .await?;
+        }
+    }
     // The first workspace has nothing to inherit. Avoid loading route columns
     // when seeding historical databases that predate maintenance bindings.
     if let [id] = ids

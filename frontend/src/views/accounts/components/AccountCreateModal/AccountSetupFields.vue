@@ -21,6 +21,11 @@ defineProps<{
 }>()
 const form = defineModel<AccountCreateForm>({ required: true })
 const settingsRef = useTemplateRef<InstanceType<typeof AccountSettingsFields>>('settingsFields')
+function onOutboundChange() {
+  form.value.outboundEdited = true
+  if (form.value.proxyMode !== 'legacy')
+    form.value.templateEgress = undefined
+}
 defineExpose({ validate: () => settingsRef.value?.validate() })
 </script>
 
@@ -67,7 +72,7 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       v-model:egress-mode="form.egressMode"
       show-platform-icon
       :provider="form.provider"
-      :credential-egress="form.provider === 'openai'"
+      :credential-egress="form.provider === 'openai' || form.provider === 'batch'"
       :request-proxy-available="form.provider === 'openai' || form.provider === 'batch'"
       name-available
       model-access-available
@@ -75,10 +80,11 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       :groups="groups"
       :groups-loading="groupsLoading"
       :preserve-proxy="preserveEgress || form.importTemplate !== null || form.proxyMode === 'preserve'"
-      :template-egress="preserveEgress"
+      :template-egress="preserveEgress || form.importTemplate !== null"
       :template-scheduling="form.importTemplate !== null"
       :disabled="disabled"
       :proxy-error="proxyError"
+      @outbound-change="onOutboundChange"
     />
     <AccountPurchaseFields v-model:amount="form.purchaseAmount" v-model:sale-price="form.salePrice" v-model:cycle-start="form.purchaseCycleStart" importing :disabled="disabled" />
   </div>

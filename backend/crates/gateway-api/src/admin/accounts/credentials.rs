@@ -61,6 +61,8 @@ pub struct AccountImportSettingsRequest {
     pub purchase_cost: Option<gateway_admin::model::account_purchase::AccountPurchaseUpdate>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_outbound_proxy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default_exit_for_new_only: bool,
     #[serde(
         default,
         deserialize_with = "super::wire::deserialize_optional_nullable",
@@ -145,18 +147,42 @@ impl AccountImportSettingsRequest {
         parse_concurrency_limit(self.concurrency_limit)?;
         self.weight_patch()?;
         validate_wire_group_ids(&self.group_ids)?;
+        if self.default_exit_for_new_only
+            && (self.clear_outbound_proxy
+                || self.egress_mode.is_some()
+                || self.request_proxy_source.is_some())
+        {
+            return Err(WireValidationError::new("defaultExitForNewOnly"));
+        }
         Ok(())
     }
 
     pub(crate) fn into_settings(
         self,
     ) -> Result<gateway_admin::model::accounts::AccountImportSettings, WireValidationError> {
+        if self.default_exit_for_new_only {
+            return Err(WireValidationError::new("defaultExitForNewOnly"));
+        }
+        self.into_settings_inner()
+    }
+
+    pub(crate) fn into_import_settings(
+        self,
+    ) -> Result<gateway_admin::model::accounts::AccountImportSettings, WireValidationError> {
+        self.into_settings_inner()
+    }
+
+    fn into_settings_inner(
+        self,
+    ) -> Result<gateway_admin::model::accounts::AccountImportSettings, WireValidationError> {
+        let default_exit_for_new_only = self.default_exit_for_new_only;
         let weight = self.weight_patch()?;
         let limit = parse_concurrency_limit(self.concurrency_limit)?;
         Ok(gateway_admin::model::accounts::AccountImportSettings {
             platform_icon: self.platform_icon,
             credential_proxy_id: self.credential_proxy_id,
-            template_proxy_mode: None,
+            template_proxy_mode: default_exit_for_new_only
+                .then_some(gateway_admin::model::accounts::ImportTemplateProxyMode::DefaultForNew),
             purchase_cost: self.purchase_cost,
             clear_outbound_proxy: self.clear_outbound_proxy,
             egress_mode: self.egress_mode,
@@ -202,6 +228,11 @@ impl AccountImportRequest {
             settings.validate()?;
         }
         let provider = AccountProvider::parse(&self.provider)?;
+        if self.settings.as_ref().is_some_and(|settings| settings.default_exit_for_new_only)
+            && (self.template.is_some() || self.outbound_proxy_id.is_some())
+        {
+            return Err(WireValidationError::new("defaultExitForNewOnly"));
+        }
         if provider != AccountProvider::OpenAi
             && self
                 .settings
@@ -237,7 +268,7 @@ impl AccountImportRequest {
             outbound_proxy_id: self.outbound_proxy_id,
             settings: self
                 .settings
-                .map(AccountImportSettingsRequest::into_settings)
+                .map(AccountImportSettingsRequest::into_import_settings)
                 .transpose()
                 .map_err(map_wire_error)?,
             context,
@@ -356,7 +387,7 @@ impl CompleteAccountAuthorizationRequest {
             CompleteAuthorization {
                 settings: self
                     .settings
-                    .map(AccountImportSettingsRequest::into_settings)
+                    .map(AccountImportSettingsRequest::into_import_settings)
                     .transpose()?,
                 context,
                 flow_id: self.flow_id,

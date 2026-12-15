@@ -605,6 +605,7 @@ interface AccountDeleteParams {
 
 export interface AccountImportSettings {
   preserveBlankScheduling?: boolean
+  defaultExitForNewOnly?: boolean
   platformIcon?: string
   credentialProxyId?: string | null
   purchaseCost?: AccountPurchaseUpdate

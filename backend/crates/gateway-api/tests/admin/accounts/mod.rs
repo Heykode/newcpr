@@ -2956,6 +2956,62 @@ mod import_settings {
             );
         }
     }
+
+    #[test]
+    fn default_exit_for_new_only_is_round_trippable_and_rejects_conflicting_routes() {
+        let settings = json!({
+            "enabled": true,
+            "concurrencyLimit": null,
+            "weight": 1,
+            "groupIds": [],
+            "defaultExitForNewOnly": true
+        });
+        for provider in ["openai", "xai", "antigravity"] {
+            let import: AccountImportRequest = serde_json::from_value(json!({
+                "provider": provider, "data": {}, "settings": settings
+            }))
+            .unwrap();
+            assert!(import.validate().is_ok());
+            assert_eq!(
+                serde_json::to_value(import).unwrap()["settings"]["defaultExitForNewOnly"],
+                true
+            );
+            let oauth: CompleteAccountAuthorizationRequest = serde_json::from_value(json!({
+                "provider": provider, "flowId": "flow-test", "callbackUrl": "code", "settings": settings
+            }))
+            .unwrap();
+            assert!(oauth.validate().is_ok());
+        }
+
+        for (key, value) in [
+            ("clearOutboundProxy", json!(true)),
+            ("egressMode", json!("unchanged")),
+            ("requestProxySource", json!("account")),
+        ] {
+            let mut conflicting = settings.clone();
+            conflicting[key] = value;
+            let import: AccountImportRequest = serde_json::from_value(json!({
+                "provider": "openai", "data": {}, "settings": conflicting
+            }))
+            .unwrap();
+            assert_eq!(
+                import.validate().unwrap_err().field(),
+                "defaultExitForNewOnly"
+            );
+        }
+
+        let import: AccountImportRequest = serde_json::from_value(json!({
+            "provider": "openai",
+            "data": {},
+            "outboundProxyId": "proxy-selected",
+            "settings": settings
+        }))
+        .unwrap();
+        assert_eq!(
+            import.validate().unwrap_err().field(),
+            "defaultExitForNewOnly"
+        );
+    }
 }
 
 #[test]
