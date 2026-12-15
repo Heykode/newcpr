@@ -1,4 +1,4 @@
-//! 诊断文件的 HTTP 下载与受控数据投影，普通详情响应不携带时间线
+//! 诊断文件的 HTTP 下载与受控数据投影，压缩包将请求时间线与详情分开存放
 
 use axum::{extract::State, http::header, response::IntoResponse};
 use gateway_admin::model::{

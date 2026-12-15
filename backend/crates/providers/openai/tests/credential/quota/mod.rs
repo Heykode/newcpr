@@ -474,6 +474,66 @@ async fn passive_quota_updates_keep_core_and_model_specific_buckets_independent(
 }
 
 #[tokio::test]
+async fn matching_primary_does_not_hide_a_distinct_general_weekly_window() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_shared_primary";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let service = quota_service(&store);
+    let now = SystemTime::now();
+    // 先是仅通用桶有周窗口，然后两桶都有周窗口，再验证完整镜像和空占位不覆盖通用桶。
+    for (step, (general, minutes, named, expected)) in [
+        ("97", "10080", None, 97.0),
+        ("98", "10080", Some("11"), 98.0),
+        ("11", "10080", Some("11"), 98.0),
+        ("0", "0", None, 98.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut headers = vec![
+            ("x-codex-active-limit".into(), "image_gen".into()),
+            ("x-codex-primary-used-percent".into(), "0".into()),
+            ("x-image-gen-primary-used-percent".into(), "0".into()),
+            ("x-codex-secondary-used-percent".into(), general.into()),
+            ("x-codex-secondary-window-minutes".into(), minutes.into()),
+        ];
+        if let Some(named) = named {
+            headers.push(("x-image-gen-secondary-used-percent".into(), named.into()));
+            headers.push((
+                "x-image-gen-secondary-window-minutes".into(),
+                "10080".into(),
+            ));
+        }
+        let rate_limits =
+            gateway_protocol::openai::events::parse_image_rate_limit_headers(&headers).unwrap();
+        service
+            .synchronize_passive_rate_limits(
+                &account,
+                &[CodexRateLimitObservation {
+                    rate_limits,
+                    observed_at: now - Duration::from_secs(4 - step as u64),
+                }],
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap();
+        let saved = store.quota_json(id).unwrap();
+        let buckets = &saved["rate_limits_by_limit_id"];
+        assert_eq!(
+            buckets["codex"]["secondary_window"]["used_percent"],
+            json!(expected),
+            "step {step}"
+        );
+        assert_eq!(
+            buckets["image_gen"]["primary_window"]["used_percent"],
+            json!(0.0)
+        );
+        assert!(saved["_cpr_bucket_last_used_at"].get("codex").is_none());
+    }
+}
+
+#[tokio::test]
 async fn websocket_additional_rate_limit_resolves_by_name_without_touching_core() {
     let store = Arc::new(MemoryAccountStore::default());
     let account_id = "acct_websocket_additional_limit";

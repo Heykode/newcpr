@@ -44,6 +44,144 @@ def member(email='child@example.invalid', role='standard-user'):
     return {'id': 'member-id', 'email': email, 'name': 'Child', 'role': role, 'seat_type': 'default'}
 
 class TeamTests(unittest.TestCase):
+    def test_login_preparation_does_not_call_team_or_mutation_routes(self):
+        f = Fixture('prepare_login')
+        established = []
+        f.establish_web = lambda **kw: established.append(kw)
+        self.assertEqual(worker.run_team(f), {'ok': True, 'web_session': None})
+        self.assertEqual(established, [{'allow_login': True}])
+        self.assertEqual(f.calls, [])
+        self.assertFalse(f.effect_started)
+
+    def recovery_fixture(self, operation='recovery_snapshot'):
+        f = Fixture(operation, [dict(member(), seat_type='prolite')])
+        f.request['team']['mutation'] = ['00000000-0000-4000-8000-000000000001',
+                                         '00000000-0000-4000-8000-000000000002']
+        def reply(method, url, kw):
+            if 'active_vacancy_hold' in url:
+                return Response({'items': []})
+            if '/subscriptions?' in url:
+                return Response({'seat_capacity': [dict(type=k, paid=3, held=0, available=2)
+                                                   for k in ('default', 'prolite')]})
+        f.override = reply
+        return f
+
+    def test_recovery_snapshot_never_uses_legacy_capacity_fallback(self):
+        f = self.recovery_fixture()
+        self.assertIsNone(worker.run_team(f)['snapshot']['seatsError'])
+        valid_reply = f.override
+        f.override = lambda method, url, kw: Response({}) if '/subscriptions?' in url else valid_reply(method, url, kw)
+        with self.assertRaisesRegex(worker.LoginError, '^team_capacity_unknown$'):
+            worker.run_team(f)
+        self.assertFalse(any('seat_type_counts' in url for _, url, _ in f.calls))
+        self.assertFalse(f.effect_started)
+
+    def test_switch_preserves_mutation_ids_and_never_purchases_seats(self):
+        f = self.recovery_fixture('switch_seat')
+        worker.run_team(f)
+        writes = [c for c in f.calls if c[0] != 'GET']
+        self.assertEqual(len(writes), 1)
+        method, url, kw = writes[0]
+        self.assertEqual(method, 'POST')
+        self.assertTrue(url.endswith('/users/member-id/seat/update'))
+        self.assertEqual(kw['json'], {'operation': 'switch', 'seat_type': 'default',
+                         'flow_id': f.request['team']['mutation'][0],
+                         'mutation_attempt_id': f.request['team']['mutation'][1]})
+        worker.run_team(f)
+        self.assertEqual([c[2]['json'] for c in f.calls if c[0] == 'POST'], [kw['json'], kw['json']])
+
+    def test_switch_blocks_exhausted_capacity_and_invalid_mutation(self):
+        for bad in ('capacity', 'missing', 'invalid', 'owner', 'inactive', 'wrong-id'):
+            with self.subTest(bad=bad):
+                f = self.recovery_fixture('switch_seat')
+                if bad == 'capacity':
+                    f.override = lambda method, url, kw: Response({'seat_capacity': [dict(type=k, paid=3, held=0, available=0) for k in ('default', 'prolite')]}) if '/subscriptions?' in url else None
+                elif bad == 'missing': f.request['team'].pop('mutation')
+                elif bad == 'invalid': f.request['team']['mutation'] = ['not-uuid', 'not-uuid']
+                elif bad == 'owner': f.members[0]['role'] = 'account-owner'
+                elif bad == 'inactive': f.members[0]['deactivated_time'] = '2026-01-01T00:00:00Z'
+                else: f.request['team']['memberId'] = 'different'
+                with self.assertRaises(worker.LoginError): worker.run_team(f)
+                self.assertFalse(f.effect_started)
+                self.assertTrue(all(c[0] == 'GET' for c in f.calls))
+
+    def test_automatic_remove_requires_default_but_manual_remove_preserves_choice(self):
+        for operation in ('recovery_remove', 'recovery_leave'):
+            f = self.recovery_fixture(operation)
+            if operation.endswith('leave'): f.request['email'] = 'child@example.invalid'
+            with self.assertRaisesRegex(worker.LoginError, '^team_protected_member$'):
+                worker.run_team(f)
+            self.assertFalse(f.effect_started)
+            f.members[0]['seat_type'] = 'default'
+            worker.run_team(f)
+            self.assertEqual(sum(c[0] == 'DELETE' for c in f.calls), 1)
+            f.request['team']['operation'] = operation.removeprefix('recovery_')
+            f.members[0]['seat_type'] = 'prolite'
+            worker.run_team(f)
+            self.assertEqual(sum(c[0] == 'DELETE' for c in f.calls), 2)
+
+    def test_seat_review_requires_valid_deactivation_and_subscription_capacity(self):
+        counters = [{'type': k, 'paid': 3, 'held': 1, 'available': 2}
+                    for k in ('default', 'prolite')]
+        hold = dict(member(), reclaimable_seat_type='prolite', deactivated_time='2026-01-01T00:00:00Z')
+        f = Fixture('scan_seats')
+        def reply(method, url, kw):
+            if 'active_vacancy_hold' in url:
+                return Response({'items': [hold]})
+            if '/subscriptions?' in url:
+                return Response({'seat_capacity': counters})
+        f.override = reply
+        self.assertIsNone(worker.run_team(f)['snapshot']['seatsError'])
+        for bad_date in ('invalid', '2026-01-01T00:00:00', False):
+            with self.subTest(bad_date=bad_date):
+                hold['deactivated_time'] = bad_date
+                with self.assertRaisesRegex(worker.LoginError, '^team_response_invalid$'):
+                    worker.run_team(f)
+        hold['deactivated_time'] = '2026-01-01T00:00:00Z'
+        complete = list(counters)
+        for partial in ([complete[0]], [*complete, complete[1]],
+                        [complete[0], dict(complete[1], held=None)]):
+            with self.subTest(partial=partial):
+                counters = partial
+                snapshot = worker.run_team(f)['snapshot']
+                self.assertTrue(snapshot['seatsError'])
+                self.assertEqual(snapshot['heldMembers'][0]['id'], 'member-id')
+        f.request['team']['operation'] = 'snapshot'
+        self.assertIsNone(worker.run_team(f)['snapshot']['seatsError'])
+        f.request['team']['operation'] = 'scan_seats'
+        counters = [dict(complete[1], available=None, held=0)]
+        self.assertIsNone(worker.run_team(f)['snapshot']['seatsError'])
+        self.assertTrue(all(method == 'GET' for method, _, _ in f.calls))
+
+    def test_seat_scan_is_explicit_and_separate_from_members(self):
+        f = Fixture("scan_seats", [member()])
+        hold = dict(member("former@example.invalid"), id="former", reclaimable_seat_type="prolite",
+                    deactivated_time="2026-01-01T00:00:00Z")
+        f.override = lambda method, url, kw: Response({"items": [hold], "total": 1}) if "active_vacancy_hold" in url else None
+        data = worker.run_team(f)["snapshot"]
+        self.assertEqual([m["id"] for m in data["heldMembers"]], ["former"])
+        self.assertEqual(data["heldMembers"][0]["deactivatedAt"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual([m["id"] for m in data["members"]], ["member-id"])
+        self.assertTrue(all(call[0] == "GET" for call in f.calls))
+        hold["deactivated_time"] = None
+        with self.assertRaises(worker.LoginError):
+            worker.run_team(f)
+        regular = Fixture("snapshot", [member()])
+        self.assertIsNone(worker.run_team(regular)["snapshot"]["heldMembers"])
+        self.assertFalse(any("active_vacancy_hold" in call[1] for call in regular.calls))
+
+    def test_dates_are_scoped_and_never_guess_local_time(self):
+        f = Fixture('snapshot', [dict(member(), created_time='2026-02-01T10:00:00+08:00')])
+        target = dict(f.memberships()[0], entitlement={'expires_at': '2026-03-01T00:00:00Z'})
+        f.memberships = lambda: [target, {'id': 'other', 'entitlement': {'expires_at': '2026-04-01T00:00:00Z'}}]
+        data = worker.run_team(f)['snapshot']
+        self.assertEqual(data['expiresAt'], '2026-03-01T00:00:00+00:00')
+        self.assertEqual(data['members'][0]['joinedAt'], '2026-02-01T02:00:00+00:00')
+        self.assertIsNone(worker.team_timestamp('2026-12-01T10:00:00'))
+        self.assertIsNone(worker.team_timestamp('not-a-date'))
+        duplicate = dict(target, entitlement={'expires_at': '2026-04-01T00:00:00Z'})
+        self.assertIsNone(worker.team_expiry([target, duplicate], 'team-id'))
+
     def test_snapshot_uses_real_name_and_preserves_seat_unknown(self):
         f = Fixture('snapshot', [member()])
         data = worker.run_team(f)['snapshot']

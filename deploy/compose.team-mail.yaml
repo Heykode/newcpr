@@ -1,0 +1,11 @@
+services:
+  codex-proxy-rs:
+    environment:
+      CPR_TEAM_MAILBOX_FILE: /run/secrets/team-mailboxes.json
+    volumes:
+      - type: bind
+        source: ${CPR_TEAM_MAILBOX_FILE:?Set the private mailbox file path}
+        target: /run/secrets/team-mailboxes.json
+        read_only: true
+        bind:
+          create_host_path: false

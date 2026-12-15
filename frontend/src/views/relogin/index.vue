@@ -2,6 +2,7 @@
 import type { EnrollmentEntry } from './enrollment-plan'
 import type { QualityMonitoring } from '@/api/modules/quality-ops'
 import type { ReloginBatchResult, ReloginEntry, ReloginList, ReloginPushSelection, ReloginWorkspaceMode } from '@/api/modules/relogin'
+import type { ContactGroup } from '@/api/modules/team-desk'
 import { CalendarClock, ChevronDown, Funnel, GripVertical, MoreHorizontal, Pause, Play, RefreshCw, Save, Search, Upload, X } from '@lucide/vue'
 import { useIntervalFn, useMediaQuery, useNow } from '@vueuse/core'
 
@@ -20,6 +21,7 @@ import {
   setReloginAutomatic,
   setReloginWorkspace,
 } from '@/api/modules/relogin'
+import { teamDesk } from '@/api/modules/team-desk'
 import { registerTeamMother } from '@/api/modules/team-maintenance'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
@@ -86,6 +88,63 @@ const emit = defineEmits<{ visible: [rows: ReloginEntry[]], activate: [], refres
 const selected = defineModel<Set<string>>('selected', { required: true })
 const working = defineModel<boolean>('busy', { required: true })
 const role = shallowRef('')
+const contactGroup = shallowRef('')
+const profiles = shallowRef(new Map<string, ContactGroup>())
+const groupError = shallowRef('')
+const groupOpen = shallowRef(false)
+const groupName = shallowRef('')
+const groupTargets = shallowRef<Record<string, number>>({})
+const groupOptions = computed(() => [
+  { value: '', label: '全部资料分组' },
+  { value: 'none', label: '未分组' },
+  ...[...new Set([...profiles.value.values()].map(p => p.name).filter(Boolean))].sort().map(name => ({ label: name, value: `group:${name}` })),
+])
+let profileRequest: AbortController | undefined
+async function loadProfiles() {
+  profileRequest?.abort()
+  const controller = new AbortController()
+  profileRequest = controller
+  try {
+    const values = await teamDesk('groups', {}, controller.signal)
+    if (controller.signal.aborted)
+      return
+    profiles.value = new Map(values.map(p => [p.id, p]))
+    if (!groupOptions.value.some(option => option.value === contactGroup.value))
+      contactGroup.value = ''
+    groupError.value = ''
+  }
+  catch (e) {
+    if (!controller.signal.aborted)
+      groupError.value = errorMessage(e)
+  }
+}
+function editGroup() {
+  groupTargets.value = Object.fromEntries([...selected.value].map(id => [id, profiles.value.get(id)?.revision ?? 0]))
+  const names = new Set([...selected.value].map(id => profiles.value.get(id)?.name ?? ''))
+  groupName.value = names.size === 1 ? [...names][0]! : ''
+  groupOpen.value = true
+}
+async function saveGroup(name: string) {
+  if (working.value)
+    return
+  working.value = true
+  try {
+    await teamDesk('set_group', { revisions: groupTargets.value, name })
+    groupOpen.value = false
+    selected.value = new Set()
+    contactGroup.value = ''
+    toast.success('资料分组已保存')
+  }
+  catch (e) {
+    groupOpen.value = false
+    toast.error(errorMessage(e))
+  }
+  finally {
+    await loadProfiles()
+    working.value = false
+  }
+}
+void loadProfiles()
 const busy = computed({
   get: () => working.value || (props.membersRefreshing && ['regular', 'child'].includes(role.value)),
   set: (value: boolean) => { working.value = value },
@@ -211,8 +270,10 @@ function matchesRole(row: ReloginEntry) {
 const emptyText = computed(() => props.memberEmails === null && ['regular', 'child'].includes(role.value)
   ? '当前工作区成员列表暂不可用'
   : t('appearance.preview.components.noMatchingAccountYet'))
-watch(role, () => {
+const page = shallowRef(1)
+watch([role, contactGroup], () => {
   selected.value = new Set()
+  page.value = 1
 })
 const search = shallowRef('')
 const egressFilter = shallowRef('')
@@ -222,8 +283,7 @@ const pool = shallowRef('')
 const automatic = shallowRef('')
 const recent = shallowRef('')
 const recentOptions = [{ value: '', label: '全部时间' }, { value: '1', label: '最近 24 小时' }, { value: '7', label: '最近 7 天' }, { value: '30', label: '最近 30 天' }, { value: 'never', label: '尚未操作' }]
-const filterCount = computed(() => [role.value, plan.value, pool.value, automatic.value, recent.value, status.value, webSessionFilter.value, egressFilter.value].filter(Boolean).length)
-const page = shallowRef(1)
+const filterCount = computed(() => [contactGroup.value, role.value, plan.value, pool.value, automatic.value, recent.value, status.value, webSessionFilter.value, egressFilter.value].filter(Boolean).length)
 const pageSize = shallowRef(20)
 const concurrency = shallowRef('1')
 const savedConcurrency = shallowRef(1)
@@ -249,6 +309,7 @@ const autoOptions = [{ value: '', label: '全部自动重登' }, { value: 'on', 
 const plans = computed(() => reloginPlanOptions(entries.value))
 const filtered = computed(() => entries.value.filter(row =>
   matchesRole(row)
+  && (!contactGroup.value || (contactGroup.value === 'none' ? !profiles.value.get(row.id)?.name : profiles.value.get(row.id)?.name === contactGroup.value.slice(6)))
   && `${reloginDisplayName(row)} ${row.email}`.toLowerCase().includes(search.value.trim().toLowerCase())
   && (!plan.value || reloginPlanDisplay(row) === plan.value)
   && matchesMaintenanceStatus(row, status.value)
@@ -440,7 +501,8 @@ const importError = shallowRef('')
 const preview = computed(() => importPreview(importText.value))
 const canImport = computed(() => !!preview.value.length && preview.value.length <= 500 && preview.value.every(row => row.valid)
   && (!asMother.value || (!props.proxyLoading && (!importProxy.value || props.proxyOptions.some(p => p.value === importProxy.value && !p.disabled)))))
-function openImport() {
+function openImport(mother = false) {
+  asMother.value = mother
   importing.value = true
 }
 watch(asMother, (enabled) => {
@@ -494,7 +556,9 @@ function saveImport() {
     }
     importing.value = false
     page.value = 1
-    toast.success(`已导入 ${result.imported} 个账号`)
+    const revisions = Object.values(result.revisions ?? {})
+    const added = revisions.filter(revision => revision === 1).length
+    toast.success(revisions.length === result.imported ? `已导入 ${result.imported} 个账号，新增 ${added}，更新 ${result.imported - added}` : `已导入 ${result.imported} 个账号`)
     if (!register && result.revisions && Object.keys(result.revisions).length && !disposed)
       importedPlans.value = result.revisions
   })
@@ -637,16 +701,22 @@ watch(importing, (open) => {
   }
 })
 onBeforeUnmount(() => {
+  profileRequest?.abort()
   disposed = true
   importText.value = ''
 })
-defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts })
+defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, loadProfiles })
 </script>
 
 <template>
   <div class="flex min-w-0 flex-1 flex-col gap-3 md:min-h-[25rem]">
     <div v-if="props.active && qualityError" role="status" class="text-cp-sm text-cp-warning">
       质量状态刷新失败。
+    </div>
+    <div v-if="props.active && groupError" role="alert" class="text-cp-sm text-cp-warning">
+      资料分组加载失败。<BaseButton variant="link" @click="loadProfiles">
+        重试
+      </BaseButton>
     </div>
     <div class="relogin-summary" aria-label="账号维护概览">
       <button v-for="item in summary" :key="item.key" type="button" class="relogin-summary-item" :class="{ active: status === item.key }" @click="status = item.key">
@@ -658,6 +728,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
     </div>
     <div class="flex items-center gap-2 md:flex-wrap md:gap-3">
       <BaseSelect v-if="!mobile" v-model="role" class="w-40 shrink-0" :options="roleOptions" aria-label="账号类型" />
+      <BaseSelect v-if="!mobile && (groupOptions.length > 2 || contactGroup)" v-model="contactGroup" class="w-40 shrink-0" :options="groupOptions" aria-label="资料分组" />
       <BaseInput v-model="search" :class="mobile ? 'min-w-0 flex-1' : 'w-full sm:max-w-80'" aria-label="搜索账号名称或邮箱" placeholder="搜索账号名称或邮箱" clearable>
         <template #prefix>
           <Search class="size-4" />
@@ -672,7 +743,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
         <span :class="{ 'font-semibold text-cp-primary': selected.size }">已选 {{ selected.size }} 项</span>
         <span>{{ filtered.length }} / {{ entries.length }} 个账号</span>
       </div>
-      <BaseButton v-if="!mobile" :disabled="!search && !filterCount" @click="search = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
+      <BaseButton v-if="!mobile" :disabled="!search && !filterCount" @click="search = ''; contactGroup = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
         清除筛选{{ filterCount ? `（${filterCount}）` : '' }}
       </BaseButton>
     </div>
@@ -680,7 +751,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
       <BaseCheckbox class="min-h-11 min-w-8 justify-center md:hidden" label="全选当前页" :model-value="allSelected" :indeterminate="partialSelected" :disabled="busy" @update:model-value="selectPage" />
       <span v-if="mobile" class="text-cp-sm text-cp-text-secondary">已选 {{ selected.size }} 项</span>
       <span v-if="mobile" class="ml-auto text-cp-xs tabular-nums text-cp-text-tertiary">{{ filtered.length }} / {{ entries.length }} 个账号</span>
-      <BaseButton v-if="mobile && (search || filterCount)" class="min-h-11 px-2" variant="ghost" @click="search = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
+      <BaseButton v-if="mobile && (search || filterCount)" class="min-h-11 px-2" variant="ghost" @click="search = ''; contactGroup = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
         清除筛选
       </BaseButton>
       <div v-if="showBatchActions" class="flex flex-wrap items-center gap-2">
@@ -714,6 +785,9 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
           </template>
           <template #default="{ close }">
             <div class="min-w-40 p-1">
+              <BaseMenuItem :disabled="busy || selected.size > 500 || !!groupError" @click="close(); editGroup()">
+                设置资料分组
+              </BaseMenuItem>
               <BaseMenuItem :disabled="busy || selected.size > 500" @click="close(); changeAutomatic([...selected], true)">
                 批量开启自动重登
               </BaseMenuItem>
@@ -762,6 +836,9 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
               <button type="button" class="block max-w-full truncate text-left font-semibold text-cp-link hover:underline disabled:text-cp-text disabled:no-underline" title="查看 2FA / JSON" @mousedown.stop @click.stop="credentialsEntry = row; credentialsOpen = true">
                 <AccountName :row="row" />
               </button>
+              <div v-if="profiles.get(row.id)?.name" class="truncate text-cp-xs text-cp-primary" :title="profiles.get(row.id)?.name">
+                {{ profiles.get(row.id)?.name }}
+              </div>
               <div v-if="reloginDisplayName(row) !== row.email" class="truncate text-cp-xs text-cp-text-secondary" :title="row.email">
                 {{ row.email }}
               </div>
@@ -905,6 +982,9 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
         @cancel="cancelTask(row)" @queue="queue([row.id])" @maintain="openMaintenance(row, $event)" @push="confirm('push', [row.id])" @workspace="edit(row)" @delete="confirm('delete', [row.id])"
       >
         <template #quality>
+          <div v-if="profiles.get(row.id)?.name" class="break-all text-cp-xs text-cp-primary">
+            {{ profiles.get(row.id)?.name }}
+          </div>
           <AccountQuality :row="row" :quality="quality" :loading="qualityLoading" :failed="qualityError" />
         </template>
       </ReloginMobileCard>
@@ -912,10 +992,32 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
     <BaseTablePagination :pagination="{ currentPage: page, pageSize, total: filtered.length }" :loading="busy" @page-change="page = $event" @page-size-change="pageSize = $event" />
     <div v-if="overlayStyle" :style="overlayStyle" class="pointer-events-none fixed z-50 border border-cp-primary bg-cp-primary/10" />
 
+    <BaseModal v-model="groupOpen" title="设置资料分组" :dismissible="!working">
+      <div class="grid gap-3">
+        <div>已选 {{ Object.keys(groupTargets).length }} 个账号</div>
+        <BaseInput v-model="groupName" aria-label="资料分组名称" placeholder="分组名称" :maxlength="64" :disabled="working" />
+        <div class="flex flex-wrap gap-1">
+          <BaseButton v-for="option in groupOptions.slice(2)" :key="option.value" variant="link" class="max-w-full" :disabled="working" @click="groupName = option.label">
+            <span class="truncate">{{ option.label }}</span>
+          </BaseButton>
+        </div>
+      </div>
+      <template #footer>
+        <BaseButton variant="secondary" :disabled="working" @click="saveGroup('')">
+          移出分组
+        </BaseButton>
+        <BaseButton :disabled="!groupName.trim()" :loading="working" @click="saveGroup(groupName.trim())">
+          保存分组
+        </BaseButton>
+      </template>
+    </BaseModal>
     <BaseModal v-model="mobileFiltersOpen" title="筛选账号" size="sm">
       <div class="grid gap-4">
         <BaseFormItem label="账号类型">
           <BaseSelect v-model="role" :options="roleOptions" aria-label="账号类型" />
+        </BaseFormItem>
+        <BaseFormItem label="资料分组">
+          <BaseSelect v-model="contactGroup" :options="groupOptions" aria-label="资料分组" />
         </BaseFormItem>
         <BaseFormItem label="PLAN">
           <BaseSelect v-model="plan" :options="plans" aria-label="PLAN 筛选" />
@@ -940,7 +1042,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts }
         </BaseFormItem>
       </div>
       <template #footer>
-        <BaseButton class="min-h-11" :disabled="!filterCount" @click="role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
+        <BaseButton class="min-h-11" :disabled="!filterCount" @click="contactGroup = ''; role = ''; status = ''; plan = ''; pool = ''; automatic = ''; recent = ''; webSessionFilter = ''; egressFilter = ''">
           重置筛选
         </BaseButton>
         <BaseButton class="min-h-11" variant="primary" @click="mobileFiltersOpen = false">

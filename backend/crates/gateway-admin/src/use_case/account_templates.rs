@@ -64,6 +64,8 @@ pub(super) fn apply_prefilled_import(
         .as_mut()
         .ok_or_else(|| AdminError::invalid("缺少导入设置"))?;
     // The edited form owns settings; the template still supplies its revision fence.
+    // Older clients also submit a blank template limit as explicit null.
+    settings.concurrency_limit = settings.concurrency_limit.flatten().map(Some);
     settings.template_proxy_mode = Some(
         if settings.clear_outbound_proxy || command.outbound_proxy_id.is_some() {
             ImportTemplateProxyMode::Replace
@@ -240,8 +242,8 @@ impl AccountTemplatesService for DefaultAccountTemplatesService {
                     enabled: Some(settings.enabled),
                     turn_state_injection_enabled: settings.turn_state_injection_enabled,
                     request_proxy_source: settings.request_proxy_source,
-                    concurrency_limit: Some(settings.concurrency_limit),
-                    weight: Some(settings.weight),
+                    concurrency_limit: settings.concurrency_limit,
+                    weight: settings.weight,
                     group_ids: Some(settings.group_ids),
                     outbound_proxy: (!template.config.preserve_outbound_proxy).then_some(
                         match template.config.outbound_proxy_id {

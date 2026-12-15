@@ -3,7 +3,7 @@ import type { ComponentSize } from '../controls/types'
 import type { BaseTablePagination, PagerItem } from './pagination'
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Ellipsis } from '@lucide/vue'
 import { useRafFn, useResizeObserver } from '@vueuse/core'
-import { computed, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, shallowRef, TransitionGroup, useTemplateRef, watch } from 'vue'
 import { t } from '@/i18n'
 
 import BaseIconButton from '../BaseIconButton.vue'
@@ -179,29 +179,34 @@ function paginationPageClass(page: number) {
         >
           <!-- 隐藏方案保留实际尺寸供测量，外层隔离溢出与交互 -->
           <div ref="pagerGroup" class="flex w-max items-center gap-2">
-            <template v-for="item in items" :key="item">
-              <BaseIconButton
-                v-if="typeof item !== 'number'"
-                :size="componentSize"
-                :disabled="loading"
-                :class="loading ? undefined : 'group/jump'"
-                :label="t(item === 'prev' ? 'ui.previousPages' : 'ui.nextPages', { count: PAGE_JUMP })"
-                @click="goToPage(currentPage + (item === 'prev' ? -PAGE_JUMP : PAGE_JUMP))"
-              >
-                <Ellipsis aria-hidden="true" class="group-hover/jump:hidden group-focus-visible/jump:hidden" />
-                <component :is="item === 'prev' ? ChevronsLeft : ChevronsRight" aria-hidden="true" class="hidden group-hover/jump:block group-focus-visible/jump:block" />
-              </BaseIconButton>
-              <button
-                v-else
-                type="button"
-                :class="paginationPageClass(item)"
-                :disabled="loading || item === currentPage"
-                :aria-current="item === currentPage ? 'page' : undefined"
-                @click="goToPage(item)"
-              >
-                {{ item }}
-              </button>
-            </template>
+            <component
+              :is="variant === activePagerVariant ? TransitionGroup : 'div'"
+              v-bind="variant === activePagerVariant ? { name: 'cp-pagination', leaveActiveClass: 'hidden' } : { class: 'contents' }"
+            >
+              <span v-for="item in items" :key="item" class="flex">
+                <BaseIconButton
+                  v-if="typeof item !== 'number'"
+                  :size="componentSize"
+                  :disabled="loading"
+                  :class="loading ? undefined : 'group/jump'"
+                  :label="t(item === 'prev' ? 'ui.previousPages' : 'ui.nextPages', { count: PAGE_JUMP })"
+                  @click="goToPage(currentPage + (item === 'prev' ? -PAGE_JUMP : PAGE_JUMP))"
+                >
+                  <Ellipsis aria-hidden="true" class="group-hover/jump:hidden group-focus-visible/jump:hidden" />
+                  <component :is="item === 'prev' ? ChevronsLeft : ChevronsRight" aria-hidden="true" class="hidden group-hover/jump:block group-focus-visible/jump:block" />
+                </BaseIconButton>
+                <button
+                  v-else
+                  type="button"
+                  :class="paginationPageClass(item)"
+                  :disabled="loading || item === currentPage"
+                  :aria-current="item === currentPage ? 'page' : undefined"
+                  @click="goToPage(item)"
+                >
+                  {{ item }}
+                </button>
+              </span>
+            </component>
           </div>
         </div>
 
@@ -218,3 +223,24 @@ function paginationPageClass(page: number) {
     </div>
   </footer>
 </template>
+
+<style scoped>
+.cp-pagination-move {
+  transition: transform var(--cp-motion-fast) var(--cp-ease-standard);
+}
+
+/* 首页跟随上一页按钮一起定位，避免省略号收起时两者重叠 */
+.cp-pagination-move:first-child {
+  transition-duration: 0s;
+}
+
+.cp-pagination-enter-active {
+  transition: opacity var(--cp-motion-fast) var(--cp-ease-standard);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cp-pagination-enter-from {
+    opacity: 0;
+  }
+}
+</style>

@@ -25,9 +25,14 @@ pub(super) async fn matches(
     let mut groups = config.group_ids.clone();
     groups.sort();
     let mut desired = json!({
-        "enabled":config.enabled, "concurrency_limit":config.concurrency_limit,
-        "weight":config.weight, "group_ids":groups,
+        "enabled":config.enabled, "group_ids":groups,
     });
+    if let Some(limit) = config.concurrency_limit {
+        desired["concurrency_limit"] = json!(limit);
+    }
+    if let Some(weight) = config.weight {
+        desired["weight"] = json!(weight);
+    }
     if let Some(icon) = &config.platform_icon {
         desired["platform_icon"] = if icon.is_empty() {
             Value::Null

@@ -22,7 +22,7 @@ window.qa = { open, selected, left }
 const pinia = createPinia()
 const app = createApp({ setup: () => () => h('main', { style:'padding:12px;min-width:0' }, [
  h(Menu), h('h1', t('usage.page.requestDetails')),
- h(Credits, {credits:{hasCredits:true,unlimited:false,balance:'12345678901234567890.125'}}),
+ h(Credits, {account:{provider:'openai',quota:{credits:{hasCredits:true,unlimited:false,balance:'12345678901234567890.125'}}}}),
  h(ImportModal, {modelValue:open.value, 'onUpdate:modelValue':v=>open.value=v, onSelect:()=>selected.value++, onAfterLeave:()=>left.value++}),
  h('div', {style:'height:600px;margin-top:16px'}, [h(Preview, {theme:'light',style:{}, class:'h-full', 'data-testid':'preview'}, {default:()=>h(Dashboard)})]),
 ]) }).use(pinia).use(i18n)
@@ -93,15 +93,28 @@ async function main() {
         await page.unrouteAll()
         const report = { blocked: [], api: [] }
         await isolateNetwork(page.context(), new URL(base), report)
-        await page.evaluate(() => localStorage.setItem('codex-proxy-rs-locale', 'zh-Hans'))
         await page.goto(`${base}/usage`)
+        const dimensions = page.getByRole(width === 1440 ? 'radiogroup' : 'combobox', { name: 'Diagnostic dimension', exact: true })
+        await dimensions.waitFor()
+        if (width === 1440) {
+          assert.equal(await dimensions.getByRole('radio', { name: 'Key × Model', exact: true }).count(), 1)
+          assert.ok(await dimensions.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+        }
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+        await page.screenshot({ path: `${output}/usage-en-${width}.png`, fullPage: true })
+        await page.evaluate(() => localStorage.setItem('codex-proxy-rs-locale', 'zh-Hans'))
+        await page.reload()
         await page.getByLabel('请求搜索', { exact: true }).waitFor()
         const placement = await page.locator('section[aria-label="请求筛选"]').evaluate((filters) => {
-          const heading = [...document.querySelectorAll('h2')].find(el => el.textContent.trim() === '请求明细')
-          return Boolean(heading?.closest('section,article')?.contains(filters)
-            && (heading.compareDocumentPosition(filters) & Node.DOCUMENT_POSITION_FOLLOWING))
+          const headings = [...document.querySelectorAll('h2')]
+          return ['热点诊断', '请求明细'].every((title) => {
+            const heading = headings.find(el => el.textContent.trim() === title)
+            return heading && !heading.closest('section,article')?.contains(filters)
+              && Boolean(filters.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING)
+          })
         })
-        assert.equal(placement, true, 'usage filters stay inside request details')
+        assert.equal(placement, true, 'shared usage filters precede diagnostics and request details')
+        assert.equal(await page.getByRole('button', { name: '筛选时间范围', exact: true }).count(), 1)
         assert.deepEqual(report.blocked, [])
         await page.screenshot({ path: `${output}/usage-${width}.png`, fullPage: true })
         assert.deepEqual(errors, [])

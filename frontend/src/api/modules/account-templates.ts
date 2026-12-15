@@ -13,7 +13,7 @@ export interface AccountTemplateConfig {
   enabled: boolean
   turnStateInjectionEnabled?: boolean | null
   concurrencyLimit: number | null
-  weight: number
+  weight: number | null
   groupIds: string[]
   outboundProxyId: string | null
 }

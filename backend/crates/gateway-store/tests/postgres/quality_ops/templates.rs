@@ -120,6 +120,39 @@ async fn template_model_access_preserves_omission_and_applies_explicit_policy() 
 }
 
 #[tokio::test]
+async fn quality_template_blanks_preserve_limits_and_do_not_trigger_reapplication() {
+    let Some(db) = TestDatabase::create("quality_blank_scheduling").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    sqlx::query(
+        "update provider_accounts set concurrency_limit=50,weight=10 where id='acct_quality_a'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut blank = template(&db).await;
+    blank.config.concurrency_limit = None;
+    blank.config.weight = None;
+    sqlx::query("update account_relogin_templates set config=$1 where id=$2")
+        .bind(serde_json::to_value(&blank.config).unwrap())
+        .bind(&blank.id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let rule = save(&store, &blank, 1).await;
+    for expected in ["template_applied", "template_unchanged"] {
+        let run = scheduled_round(&store, &rule, &[QualityVerdict::Incorrect]).await;
+        assert_eq!(run.action.as_deref(), Some(expected));
+        let after = snapshot(&db).await;
+        assert_eq!(after["account"]["concurrency_limit"], 50);
+        assert_eq!(after["account"]["weight"], 10);
+        assert_eq!(after["groups"][0]["account_group_id"], GROUP);
+    }
+    db.close().await;
+}
+
+#[tokio::test]
 async fn quality_template_preserves_account_outbound_when_requested() {
     let Some(db) = TestDatabase::create("quality_template_preserve_proxy").await else {
         return;
@@ -175,7 +208,7 @@ async fn template_threshold_snapshot_and_complete_application_are_atomic() {
         .unwrap();
     let mut forged = authoritative.clone();
     forged.config.enabled = false;
-    forged.config.weight = 90;
+    forged.config.weight = Some(90);
     let before_save = snapshot(&db).await;
     let rule = save(&store, &forged, 2).await;
     assert_eq!(rule.config.failure_template.as_ref(), Some(&authoritative));
@@ -1440,7 +1473,7 @@ async fn quality_recovery_template_is_independent_live_and_idempotent() {
     let mut recovery = failure.clone();
     recovery.id = "quality-recovery-template".into();
     recovery.config.name = "Recovered account".into();
-    recovery.config.weight = 31;
+    recovery.config.weight = Some(31);
     sqlx::query(
         "insert into account_relogin_templates(id,revision,name,config) values($1,1,$2,$3)",
     )

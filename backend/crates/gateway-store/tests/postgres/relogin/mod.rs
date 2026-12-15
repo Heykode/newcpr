@@ -1,3 +1,4 @@
+//! 账号维护资料、团队管理台与版本隔离的数据库回归。
 use super::{
     TestDatabase, admin_account_store,
     provider_accounts::{account, audit, credential_update, profile},
@@ -15,6 +16,281 @@ use gateway_store::postgres::{
     ProviderAccountAdminRepository, ProviderAccountAdminScope, ProviderAccountRepository,
     RotateProviderAccount,
 };
+
+#[tokio::test]
+async fn managed_mailboxes_hide_secrets_fence_updates_and_jobs_survive_reopen() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_desk::DeskRequest};
+    use serde_json::{Value, json};
+    let Some(database) = TestDatabase::create("managed_mailboxes").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "mailbox-test".into(),
+    };
+    let desk =
+        |data: Value| store.team_desk(serde_json::from_value::<DeskRequest>(data).unwrap(), &ctx);
+    let save = json!({"action":"save_mailbox","mailbox":"Reader@Example.Invalid","revision":0,"settings":{"pickup_url":"https://mail.example.invalid/messages/synthetic"}});
+    desk(save.clone()).await.unwrap();
+    assert!(desk(save).await.is_err());
+    let listed = desk(json!({"action":"mailboxes"})).await.unwrap();
+    assert_eq!(listed[0]["kind"], "pickup");
+    assert_eq!(listed[0]["revision"], 1);
+    assert!(!listed.to_string().contains("synthetic"));
+    assert!(
+        store
+            .mailbox("reader@example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
+    let start =
+        json!({"action":"start_mail_sync","mailboxes":["reader@example.invalid"],"older":false});
+    let job = desk(start.clone()).await.unwrap();
+    assert!(desk(start).await.is_err());
+    let reopened = PgReloginStore::new(database.pool.clone());
+    let active = reopened
+        .team_desk(DeskRequest::MailSync, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(active["id"], job["id"]);
+    desk(json!({"action":"stop_mail_sync","id":job["id"]}))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE team_mail_jobs SET updated_at=now()-interval '61 seconds'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    reopened.sync_mail_cycle().await.unwrap();
+    assert_eq!(
+        desk(json!({"action":"mail_sync"})).await.unwrap()["state"],
+        "stopped"
+    );
+    desk(json!({"action":"save_mailbox","mailbox":"reader@example.invalid","revision":1,"settings":null})).await.unwrap();
+    assert!(
+        store
+            .mailbox("reader@example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        desk(json!({"action":"mailboxes"})).await.unwrap(),
+        json!([])
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn mail_sync_late_worker_cannot_overwrite_a_stop_or_new_claim() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_desk::DeskRequest};
+    use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(database) = TestDatabase::create("mail_claim_fence").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "mail-claim-test".into(),
+    };
+    for stopped in [true, false] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (arrived, waiting) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut signals = Some((arrived, released));
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let received = socket.read(&mut request).await.unwrap();
+                assert!(received > 0, "pickup client must send a request");
+                if let Some((arrived, released)) = signals.take() {
+                    arrived.send(()).unwrap();
+                    released.await.unwrap();
+                }
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"messages\":[]}").await.unwrap();
+            }
+        });
+        let mailbox = if stopped {
+            "stop@example.invalid"
+        } else {
+            "claim@example.invalid"
+        };
+        let request: DeskRequest = serde_json::from_value(json!({"action":"save_mailbox","mailbox":mailbox,"revision":0,"settings":{"pickup_url":format!("http://{address}/pickup")}})).unwrap();
+        store.team_desk(request, &ctx).await.unwrap();
+        let job = store
+            .team_desk(
+                DeskRequest::StartMailSync {
+                    mailboxes: vec![mailbox.into()],
+                    older: false,
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let running = store.sync_mail_cycle();
+        let supersede = async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE team_mail_jobs SET state=$2,claim_generation=claim_generation+1,results=$3 WHERE id=$1")
+                .bind(job["id"].as_str().unwrap()).bind(if stopped { "stopped" } else { "running" })
+                .bind(sqlx::types::Json(json!({"newer":"preserved"}))).execute(&database.pool).await.unwrap();
+            release.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(running, supersede);
+        result.unwrap();
+        server.await.unwrap();
+        let current = store.team_desk(DeskRequest::MailSync, &ctx).await.unwrap();
+        assert_eq!(
+            current["state"],
+            if stopped { "stopped" } else { "running" }
+        );
+        assert_eq!(current["results"], json!({"newer":"preserved"}));
+        sqlx::query("UPDATE team_mail_jobs SET state='stopped'")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn seat_recovery_preparation_and_lanes_survive_reopen_with_atomic_fences() {
+    use gateway_admin::model::seat_recovery::*;
+    let Some(database) = TestDatabase::create("seat_recovery_persistence").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let mut mother = entry("recovery-mother", "mother@example.invalid");
+    let mut child = entry("recovery-child", "child@example.invalid");
+    let now = chrono::Utc::now();
+    let task = RecoveryTask {
+        id: "recovery-task".into(),
+        workspace_id: "team-workspace".into(),
+        entry_id: child.id.clone(),
+        email: child.email.clone(),
+        member_id: "member-child".into(),
+        settings: RecoverySettings::default(),
+        step: RecoveryStep::PrepareExit,
+        status: RecoveryStatus::Paused,
+        message: "等待继续".into(),
+        next_at: now,
+        created_at: now,
+        joined_at: Some(now),
+        due_at: Some(now),
+        lane: true,
+        entry_lane: false,
+        entry_ready_at: Some(now),
+        exit_prepared: false,
+        join_sent: true,
+        confirm_sent: true,
+        switch_sent: true,
+        remove_sent: false,
+        retry_mutation: false,
+        flow_id: uuid::Uuid::new_v4().to_string(),
+        mutation_id: uuid::Uuid::new_v4().to_string(),
+        initial_available: Some(1),
+        checks: 3,
+        mutation_started_at: Some(now),
+        manual_remove: None,
+        manual_remove_sent: false,
+        events: vec![],
+    };
+    child.maintenance.recovery_owner = Some(task.id.clone());
+    child.maintenance.recovery_preparation = Some(RecoveryPreparation {
+        mother_id: mother.id.clone(),
+        task_id: task.id.clone(),
+        result: Some(Ok(())),
+    });
+    mother.maintenance.team.recovery.tasks.push(task.clone());
+    mother.maintenance.team.recovery.tasks[0].record("已保存准备状态");
+    mother.maintenance.team.recovery.settings.dwell_minutes = 7;
+    store
+        .save_batch(&[(mother.clone(), None), (child.clone(), None)])
+        .await
+        .unwrap();
+    let reopened = PgReloginStore::new(database.pool.clone());
+    let loaded = reopened.entry(&mother.id).await.unwrap().unwrap();
+    let restored = &loaded.maintenance.team.recovery.tasks[0];
+    assert_eq!(loaded.maintenance.team.recovery.settings.dwell_minutes, 7);
+    let logs = reopened
+        .team_desk(
+            gateway_admin::model::team_desk::DeskRequest::RecoveryEvents {
+                id: mother.id.clone(),
+                task_id: task.id.clone(),
+                offset: 0,
+            },
+            &gateway_admin::model::MutationContext {
+                actor: gateway_admin::model::MutationActor::System,
+                request_id: "recovery-events".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(logs[0]["message"], "已保存准备状态");
+    assert_eq!(restored.step, RecoveryStep::PrepareExit);
+    assert_eq!(restored.status, RecoveryStatus::Paused);
+    assert!(restored.lane && restored.switch_sent);
+    assert_eq!(restored.mutation_id, task.mutation_id);
+    assert!(
+        reopened
+            .entry(&child.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .maintenance
+            .recovery_preparation
+            .unwrap()
+            .result
+            .unwrap()
+            .is_ok()
+    );
+    let mr = mother.revision;
+    let cr = child.revision;
+    mother.revision += 1;
+    child.revision += 1;
+    mother.maintenance.team.recovery.tasks[0].step = RecoveryStep::Remove;
+    child.maintenance.recovery_preparation = None;
+    assert!(
+        reopened
+            .save_batch(&[(mother.clone(), Some(mr)), (child.clone(), Some(cr + 1))])
+            .await
+            .is_err()
+    );
+    assert_eq!(store.entry(&mother.id).await.unwrap().unwrap().revision, mr);
+    assert!(
+        store
+            .entry(&child.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .maintenance
+            .recovery_preparation
+            .is_some()
+    );
+    reopened
+        .save_batch(&[(mother, Some(mr)), (child.clone(), Some(cr))])
+        .await
+        .unwrap();
+    assert!(
+        store
+            .entry(&child.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .maintenance
+            .recovery_preparation
+            .is_none()
+    );
+    database.close().await;
+}
 
 #[tokio::test]
 async fn enrollment_plan_survives_reopening_and_audit_is_atomic_with_revision_update() {
@@ -435,7 +711,7 @@ async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
     // Later template edits are not a binding to imported accounts.
     let mut updated = frozen.clone();
     updated.revision = 2;
-    updated.config.weight = 31;
+    updated.config.weight = Some(31);
     updated.config.concurrency_limit = None;
     updated.config.turn_state_injection_enabled = None;
     updated.config.model_access = None;
@@ -471,7 +747,7 @@ async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
         assert_eq!(
             row,
             (
-                if index == 0 { Some(4) } else { None },
+                Some(4),
                 if index == 0 { 23 } else { 31 },
                 true,
                 "codex".into(),
@@ -490,6 +766,36 @@ async fn shared_template_import_settings_apply_to_new_and_existing_accounts() {
             ),
             frozen.config.model_access
         );
+    }
+    updated.config.weight = None;
+    repository
+        .import_provider_accounts(ImportProviderAccounts {
+            settings: Some(updated.config.settings().unwrap()),
+            outbound_proxy: None,
+            scope: ProviderAccountAdminScope {
+                provider_kind: "openai".into(),
+            },
+            accounts: vec![
+                account("template-fresh", "fresh-user"),
+                account("template-repeat", "existing-user"),
+                account("template-repeat-new", "new-user"),
+            ],
+            audit: audit("template-blanks", "import", "provider_accounts"),
+        })
+        .await
+        .unwrap();
+    for (id, expected) in [
+        ("template-fresh", (None, 1)),
+        ("template-existing", (Some(4), 31)),
+        ("template-new", (Some(4), 23)),
+    ] {
+        let actual: (Option<i64>, i16) =
+            sqlx::query_as("select concurrency_limit, weight from provider_accounts where id=$1")
+                .bind(id)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+        assert_eq!(actual, expected, "{id}");
     }
     database.close().await;
 }
@@ -851,7 +1157,7 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
             enabled: false,
             turn_state_injection_enabled: Some(true),
             concurrency_limit: Some(7),
-            weight: 17,
+            weight: Some(17),
             group_ids: vec![group.into()],
             outbound_proxy_id: Some("proxy-template".into()),
         },
@@ -876,7 +1182,7 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
     duplicate.config.name = "TEAM SETTINGS".into();
     assert!(store.save_template(&duplicate, None).await.is_err());
     template.revision = 2;
-    template.config.weight = 23;
+    template.config.weight = Some(23);
     store.save_template(&template, Some(1)).await.unwrap();
     assert!(store.save_template(&template, Some(1)).await.is_err());
     assert!(store.delete_template(&template.id, 1).await.is_err());
@@ -1670,6 +1976,373 @@ async fn team_workspace_import_preserves_original_and_rejects_identity_collision
 }
 
 #[tokio::test]
+async fn team_mailbox_access_and_local_deletion_are_isolated() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_desk::DeskRequest};
+    use serde_json::{Value, json};
+
+    // Give only this test process a synthetic mailbox. Other tests can run in parallel.
+    if std::env::var_os("CPR_TEST_TEAM_MAIL_CHILD").is_none() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        serde_json::to_writer(
+            file.as_file(),
+            &json!({"reader@example.invalid": {
+                "host":"mail.example.invalid", "user":"reader", "password":"synthetic"
+            }}),
+        )
+        .unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "postgres::relogin::team_mailbox_access_and_local_deletion_are_isolated",
+            ])
+            .env("CPR_TEST_TEAM_MAIL_CHILD", "1")
+            .env("CPR_TEAM_MAILBOX_FILE", file.path())
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        return;
+    }
+    let Some(database) = TestDatabase::create("team_mailbox").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "test-inbox".into(),
+    };
+    let desk =
+        |data: Value| store.team_desk(serde_json::from_value::<DeskRequest>(data).unwrap(), &ctx);
+    let insert =
+        "INSERT INTO team_mail_messages(id,mailbox,category,sender,subject,body,received_at)
+        VALUES('one',encode(sha256(convert_to(E'reader@example.invalid\\nmail.example.invalid\\nreader','UTF8')),'hex'),'team','Team','Workspace','Local text',now()),
+        ('two','private@example.invalid','team','Other','Workspace','Other text',now())
+        ON CONFLICT DO NOTHING";
+    sqlx::query(insert).execute(&database.pool).await.unwrap();
+    let boxes = json!({"action":"mailboxes"});
+    let inbox =
+        json!({"action":"inbox","search":"WORK","category":"team","offset":0,"unread":true});
+    let initial = desk(boxes.clone()).await.unwrap();
+    assert_eq!(initial.as_array().unwrap().len(), 1);
+    assert_eq!(initial[0]["unread"], 1);
+    let mail = desk(inbox.clone()).await.unwrap();
+    assert_eq!(mail.as_array().unwrap().len(), 1);
+    assert_eq!(mail[0]["id"], "one");
+    assert_eq!(mail[0]["mailbox"], "reader@example.invalid");
+    assert!(mail[0].get("body").is_none());
+    assert_eq!(
+        desk(json!({"action":"inbox","search":"LOCAL TEXT","offset":0}))
+            .await
+            .unwrap(),
+        mail
+    );
+    assert!(
+        desk(json!({"action":"read_mail","id":"two"}))
+            .await
+            .is_err()
+    );
+    assert!(
+        desk(json!({"action":"delete_mail","ids":["one","two"]}))
+            .await
+            .is_err()
+    );
+    assert_eq!(desk(inbox.clone()).await.unwrap(), mail);
+    let read = json!({"action":"read_mail","id":"one"});
+    let update_config = |user: &str| {
+        let path = std::env::var_os("CPR_TEAM_MAILBOX_FILE").unwrap();
+        std::fs::write(
+            path,
+            serde_json::to_vec(&json!({"reader@example.invalid":{
+                "host":"mail.example.invalid","user":user,"password":"rotated-synthetic"
+            }}))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    update_config("different-reader");
+    assert!(desk(read.clone()).await.is_err());
+    assert_eq!(desk(inbox.clone()).await.unwrap(), json!([]));
+    assert_eq!(desk(boxes.clone()).await.unwrap()[0]["count"], 0);
+    update_config("reader");
+    assert_eq!(desk(read.clone()).await.unwrap()["body"], "Local text");
+    assert_eq!(desk(inbox).await.unwrap(), json!([]));
+    assert_eq!(desk(boxes.clone()).await.unwrap()[0]["unread"], 0);
+    desk(json!({"action":"delete_mail","ids":["one"]}))
+        .await
+        .unwrap();
+    assert_eq!(
+        sqlx::query(insert)
+            .execute(&database.pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        0
+    );
+    assert!(desk(read).await.is_err());
+    assert_eq!(desk(boxes.clone()).await.unwrap()[0]["count"], 0);
+    let texts: Vec<String> = sqlx::query_scalar("SELECT body FROM team_mail_messages ORDER BY id")
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(texts, ["", "Other text"]);
+    desk(
+        json!({"action":"save_mailbox","mailbox":"reader@example.invalid","revision":0,
+        "settings":{"host":"override.example.invalid","user":"managed","password":"synthetic"}}),
+    )
+    .await
+    .unwrap();
+    update_config("changed-file-reader");
+    let managed = desk(boxes.clone()).await.unwrap();
+    assert_eq!(managed[0]["host"], "override.example.invalid");
+    assert_eq!(managed[0]["revision"], 1);
+    desk(json!({"action":"save_mailbox","mailbox":"reader@example.invalid","revision":1,"settings":null}))
+        .await.unwrap();
+    update_config("reader");
+    assert_eq!(desk(boxes).await.unwrap(), json!([]));
+    assert!(
+        store
+            .mailbox("reader@example.invalid")
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn team_desk_keeps_workspace_history_and_requires_individual_seat_confirmation() {
+    use gateway_admin::model::{
+        MutationActor, MutationContext, team_desk::DeskRequest, team_maintenance::*,
+    };
+    use serde_json::{Value, json};
+    let Some(database) = TestDatabase::create("team_desk").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let mut row = entry("mother", "mother@example.invalid");
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "test-team-desk".into(),
+    };
+    let desk =
+        |data: Value| store.team_desk(serde_json::from_value::<DeskRequest>(data).unwrap(), &ctx);
+    row.maintenance.team.mother = true;
+    store.save(&row, None).await.unwrap();
+    let start = chrono::DateTime::parse_from_rfc3339("2026-01-01T01:00:00Z")
+        .unwrap()
+        .to_utc();
+    let mut snapshot = TeamSnapshot {
+        workspace_id: "team".into(),
+        name: "Test".into(),
+        plan_type: Some("business".into()),
+        expires_at: None,
+        checked_at: start,
+        held_members: None,
+        members_unavailable: false,
+        invitations_unavailable: false,
+        members: vec![TeamMember {
+            id: "child".into(),
+            name: "Child".into(),
+            email: "child@example.invalid".into(),
+            role: "member".into(),
+            active: false,
+            joined_at: Some(start - chrono::Duration::days(2)),
+            deactivated_at: Some(start),
+            seat_type: "prolite".into(),
+            reclaimable_seat_type: Some("prolite".into()),
+        }],
+        invitations: vec![],
+        seats: vec![TeamSeat {
+            seat_type: "prolite".into(),
+            paid: Some(2),
+            held: Some(1),
+            available: Some(1),
+            used: Some(0),
+        }],
+        seats_error: None,
+    };
+    snapshot.held_members = Some(snapshot.members.clone());
+    row.maintenance.team.snapshot = Some(snapshot.clone());
+    row.revision += 1;
+    store.save_team(&row, row.revision - 1).await.unwrap();
+    let reports = desk(json!({"action":"reports","id":"mother"}))
+        .await
+        .unwrap();
+    assert_eq!(reports[0]["visits"], 1);
+    let index = desk(json!({"action":"report_index"})).await.unwrap();
+    assert_eq!(index[0]["entryId"], row.id);
+    assert_eq!(index[0]["seats"][0]["held"], 1);
+    assert!(index[0].get("members").is_none());
+    assert!(reports[0]["costUsd"].is_null());
+    let visits =
+        json!({"action":"visits","id":"mother","workspaceId":"team","search":"CHILD","offset":0});
+    let first = desk(visits.clone()).await.unwrap();
+    assert_eq!(first[0]["teams"], 1);
+    assert!(first[0]["joinedAt"].is_string());
+    let create = json!({"action":"review_seat","id":"mother","workspaceId":"team","memberId":"child","checkedAt":start});
+    desk(create.clone()).await.unwrap();
+    assert!(desk(create).await.is_err());
+    let tasks =
+        json!({"action":"recoveries","id":"mother","workspaceId":"team","offset":0,"active":true});
+    let first = desk(tasks.clone()).await.unwrap();
+    let control = |operation: &str, revision: u64| {
+        desk(
+            json!({"action":"control_review","id":first[0]["id"],"operation":operation,"revision":revision}),
+        )
+    };
+    assert!(control("recheck", 1).await.is_err());
+    assert_eq!(control("pause", 1).await.unwrap(), "paused");
+    assert!(control("resume", 1).await.is_err());
+    assert_eq!(control("resume", 2).await.unwrap(), "waiting");
+    snapshot.seats[0].held = Some(0);
+    snapshot.checked_at += chrono::Duration::minutes(1);
+    row.maintenance.team.snapshot = Some(snapshot.clone());
+    row.revision += 1;
+    store.save_team(&row, row.revision - 1).await.unwrap();
+    assert_eq!(control("recheck", 3).await.unwrap(), "waiting");
+    assert!(control("confirm", 4).await.is_err());
+    snapshot.held_members = Some(Vec::new());
+    snapshot.checked_at += chrono::Duration::minutes(1);
+    row.maintenance.team.snapshot = Some(snapshot.clone());
+    row.revision += 1;
+    store.save_team(&row, row.revision - 1).await.unwrap();
+    assert_eq!(control("recheck", 4).await.unwrap(), "waiting");
+    assert!(control("confirm", 5).await.is_err());
+    let mut deregistered = row.clone();
+    deregistered.maintenance.team.mother = false;
+    deregistered.revision += 1;
+    assert!(store.save_team(&deregistered, row.revision).await.is_err());
+    let active = desk(json!({"action":"active_reviews"})).await.unwrap();
+    assert_eq!(active[0]["entryId"], row.id);
+    assert_eq!(active[0]["workspaceId"], "team");
+    snapshot.members.clear();
+    for missing in [true, false] {
+        snapshot.checked_at += chrono::Duration::minutes(1);
+        snapshot.members_unavailable = missing;
+        row.maintenance.team.snapshot = Some(snapshot.clone());
+        row.revision += 1;
+        store.save_team(&row, row.revision - 1).await.unwrap();
+        let recorded = desk(visits.clone()).await.unwrap();
+        assert_eq!(recorded[0]["leftAt"].is_null(), missing);
+        if missing {
+            assert!(control("recheck", 5).await.is_err());
+        }
+    }
+    assert_eq!(control("recheck", 5).await.unwrap(), "review");
+    assert_eq!(control("confirm", 6).await.unwrap(), "confirmed");
+    assert_eq!(desk(tasks).await.unwrap(), json!([]));
+    assert_eq!(
+        desk(json!({"action":"active_reviews"})).await.unwrap(),
+        json!([])
+    );
+    assert!(control("resume", 7).await.is_err());
+    row.maintenance.team.mother = false;
+    row.revision += 1;
+    store.save_team(&row, row.revision - 1).await.unwrap();
+    assert_eq!(
+        store.entry_revision(&row.id).await.unwrap(),
+        Some(row.revision)
+    );
+    assert!(
+        !store
+            .entry(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .maintenance
+            .team
+            .mother
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn team_desk_groups_numbers_and_archive_are_revision_fenced() {
+    use gateway_admin::model::{MutationActor, MutationContext, team_desk::DeskRequest};
+    use serde_json::{Value, json};
+    let Some(database) = TestDatabase::create("team_groups").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    let row = entry("first", "first@example.invalid");
+    let ctx = MutationContext {
+        actor: MutationActor::System,
+        request_id: "test-team-groups".into(),
+    };
+    let desk =
+        |data: Value| store.team_desk(serde_json::from_value::<DeskRequest>(data).unwrap(), &ctx);
+    store.save(&row, None).await.unwrap();
+    desk(json!({"action":"set_group","revisions":{"first":0},"name":"team-a"}))
+        .await
+        .unwrap();
+    assert!(
+        desk(json!({"action":"set_group","revisions":{"first":1,"missing":1},"name":"team-b"}))
+            .await
+            .is_err()
+    );
+    let groups = desk(json!({"action":"groups"})).await.unwrap();
+    assert_eq!(groups[0]["name"], "team-a");
+    assert_eq!(groups[0]["revision"], 1);
+    let add = json!({"action":"register_number","number":"+12025550137","entryId":"first"});
+    desk(add.clone()).await.unwrap();
+    assert!(desk(add).await.is_err());
+    let numbers = desk(json!({"action":"numbers"})).await.unwrap();
+    assert_eq!(numbers[0]["number"], "+1****0137");
+    let change = |operation: &str, revision: u64| {
+        desk(
+            json!({"action":"update_number","id":numbers[0]["id"],"revision":revision,"operation":{"type":operation}}),
+        )
+    };
+    change("verified", 1).await.unwrap();
+    assert!(change("unbind", 1).await.is_err());
+    change("unbind", 2).await.unwrap();
+    assert!(change("verified", 3).await.is_err());
+    let history = desk(json!({"action":"number_history","id":numbers[0]["id"],"offset":0}))
+        .await
+        .unwrap();
+    assert_eq!(history[0]["state"], "pending");
+    assert_eq!(history[1]["state"], "verified");
+    change("delete", 3).await.unwrap();
+    assert_eq!(desk(json!({"action":"numbers"})).await.unwrap(), json!([]));
+    for n in 0..12 {
+        let id = format!("batch-{n:02}");
+        let detail = json!({"id":id,"workspaceId":"workspace-a","seatType":"default","action":"refresh",
+            "status":"succeeded","createdAt":"2026-02-01T00:00:00Z","items":[],"enroll":false,"context":"not-public"});
+        sqlx::query("INSERT INTO team_task_archive(entry_id,id,detail) VALUES('first',$1,$2)")
+            .bind(id)
+            .bind(detail)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    }
+    let saved = desk(json!({"action":"archive","id":"first","search":"WORKSPACE"}))
+        .await
+        .unwrap();
+    assert_eq!(saved["more"], true);
+    assert_eq!(saved["items"].as_array().unwrap().len(), 10);
+    assert!(!saved.to_string().contains("not-public"));
+    let old = desk(json!({"action":"archive","id":"first","before":saved["items"][9]["id"]}))
+        .await
+        .unwrap();
+    assert_eq!(old["more"], false);
+    assert_eq!(old["items"].as_array().unwrap().len(), 2);
+    assert_eq!(store.entries().await.unwrap()[0].revision, row.revision);
+    desk(json!({"action":"register_number","number":"+12025550137","entryId":"first"}))
+        .await
+        .unwrap();
+    let stored = desk(json!({"action":"numbers"})).await.unwrap();
+    desk(json!({"action":"update_number","id":stored[0]["id"],"revision":1,"operation":{"type":"verified"}})).await.unwrap();
+    store.delete("first", row.revision).await.unwrap();
+    let detached = desk(json!({"action":"numbers"})).await.unwrap();
+    assert!(detached[0]["entryId"].is_null());
+    assert_eq!(detached[0]["state"], "pending");
+    assert_eq!(detached[0]["revision"], 3);
+    assert_eq!(desk(json!({"action":"groups"})).await.unwrap(), json!([]));
+    database.close().await;
+}
+
+#[tokio::test]
 async fn team_task_survives_reopen_with_private_context_fences() {
     use gateway_admin::model::{MutationActor, MutationContext, team_maintenance::*};
     let Some(database) = TestDatabase::create("team_persistence").await else {
@@ -1678,6 +2351,7 @@ async fn team_task_survives_reopen_with_private_context_fences() {
     let store = PgReloginStore::new(database.pool.clone());
     let mut row = entry("team-mother", "mother@example.invalid");
     row.maintenance.team = TeamState {
+        recovery: Default::default(),
         mother: true,
         proxy_id: Some("team-proxy".into()),
         snapshot_error: None,
@@ -1689,6 +2363,7 @@ async fn team_task_survives_reopen_with_private_context_fences() {
                 interval_seconds: 17,
                 retry_count: 4,
                 retry_seconds: 5,
+                ..Default::default()
             },
             action: TeamAction::Kick,
             workspace_id: "workspace-team".into(),
@@ -1701,6 +2376,7 @@ async fn team_task_survives_reopen_with_private_context_fences() {
             },
             created_at: chrono::Utc::now(),
             items: vec![TeamItem {
+                events: Vec::new(),
                 source_workspace_id: None,
                 entry_id: Some("child-entry".into()),
                 revision: Some(3),
@@ -1753,5 +2429,30 @@ async fn team_task_survives_reopen_with_private_context_fences() {
     loaded.revision += 1;
     reopened.save(&loaded, Some(row.revision)).await.unwrap();
     assert!(store.save(&row, Some(row.revision)).await.is_err());
+    let team = &mut loaded.maintenance.team;
+    let batch = team.batch.as_mut().unwrap();
+    batch.items[0].events.push(TeamEvent {
+        step: TeamStep::VerifyAbsent,
+        status: TeamTaskStatus::Uncertain,
+        elapsed_ms: 125,
+        at: chrono::Utc::now(),
+        message: "等待核实".into(),
+    });
+    team.history.push(TeamBatchView::from(&*batch));
+    batch.id = "team-next".into();
+    batch.items[0].events.clear();
+    batch.status = TeamTaskStatus::Queued;
+    loaded.revision += 1;
+    reopened
+        .save_team(&loaded, loaded.revision - 1)
+        .await
+        .unwrap();
+    let live = store.entries().await.unwrap().remove(0);
+    assert!(live.maintenance.team.history.is_empty());
+    let detail = store.team_view(&loaded.id).await.unwrap().unwrap();
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0].id, "team-task");
+    assert_eq!(detail.history[0].items[0].events[0].elapsed_ms, 125);
+    assert_eq!(detail.batch.unwrap().id, "team-next");
     database.close().await;
 }

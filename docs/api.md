@@ -176,6 +176,16 @@ OpenAI Provider 沿用既有 WebSocket/HTTP 选择，将上游请求副本规范
 默认 stream=false；流式与非流式都保留请求模型身份。工具、结构化输出、reasoning_effort、文件/图片和搜索字段按公共校验及所选目标的具体能力处理，目标不支持的参数返回字段错误；不能把转换支持当作上游模型支持。
 `stream_options.include_usage` 控制流式用量分片。Chat 正文中的 `use_websocket` 不是该转换协议的传输开关；上游 HTTP/WS 由 Provider 的连接池配置及选择策略决定。普通账号并发、身份、出口和亲和仍由原链路控制。
 
+每轮仍须提交完整的 `messages`。使用 Codex OAuth 上游 WebSocket 时，Chat 的 JSON 与 SSE 请求均可增量续接。
+对于 `store=false` 的生成请求，网关先应用隐私规则，再在同一物理连接上核对 Client Key、入口协议、模型、工具、推理等配置和完整历史前缀。
+匹配时只向上游发送 `previous_response_id` 和剩余输入（可为空），工具定义及本轮元数据仍随请求发送。实际用量以上游返回为准。
+
+上一轮必须只有一条可原样回填的助手纯文本回复，或一次调用 ID、函数名和原始参数均匹配的普通函数调用。
+历史被编辑、换连接、含推理项、拒答、多项输出或不能完整回填时发送完整输入。仅流式分片中出现的非空标注或 `logprobs` 也会阻止续接；
+完成事件与响应状态不一致时，下一轮同样发送完整输入。同一轮的分片、完成项和终态可省略输出项 ID，
+但提供时必须是相同的非空字符串，否则下一轮发送完整输入。跨轮回填允许重建消息 ID。连接只保留响应 ID、项数和摘要。
+Chat 与原生 Responses SSE 分开匹配；原生 Responses 非流式、显式续接、下游 WS 和预热不使用此优化。
+
 Codex 转换为 Chat 流时，收到首个无输出的 `response.created` 或 `response.in_progress` 就发送
 `role: assistant`。如果只有这个角色帧，且满足既有安全重试条件和预算，仍可重试或换号。
 同一请求沿用响应 ID、创建时间和原始模型，角色帧只发一次。交付正文、推理或工具调用等实际输出后不再透明重试。
@@ -624,6 +634,7 @@ The test concurrency limit returns 429.
 其次读取 `SSL_CERT_FILE`，并保留系统根证书；证书配置错误不会回退为不验证证书。
 出口测试通过不表示 Provider 账号权限或额度可用；账号可用性使用账号连接测试。
 导入请求可以携带顶层 `outboundProxyId`，在令牌交换前解析为默认出口；文件中显式的代理配置优先。
+`settings.defaultExitForNewOnly: true` 表示表单中的部署默认出口尚未被手动修改；它与模板和其他显式出口字段互斥，只为新账号设置部署默认 IPv6 策略，不清除重复导入账号原有代理或策略。同一 OpenAI 登录身份已有工作区时，新工作区仍继承其现有出口。
 文件及 AT/RT 导入从凭据交换到落库期间保护所选代理；此时修改、删除或写入测试结果返回 409，
 避免已轮换的凭据因代理状态变化而丢失。完成导入或请求取消后自动释放保护。
 OAuth 等待回调期间不持有保护；提交仍拒绝已删除、连接配置改变或测试失败的代理。
@@ -778,6 +789,7 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 同次用卡重试保持原进度；使用证据保留精确时间，并兼容旧秒级记录，同秒用卡前的使用不算新轮次使用。
 桶预热独立于全局 Cron。已观测窗口重置满 5 分钟后复查，只有本轮未使用的通用桶才预热；
 正常请求即使用量取整为 0% 也保留使用证据，主动刷新不会清除，具名桶不算作通用桶使用。
+`premium` 仅为活动标识且只返回通用额度窗口时，使用证据记在通用桶；有独立额度明细时仍按各自归属处理。
 同批到期窗口合并一次请求，持久 CAS 防止跨进程、重启重复领取；已领取请求超时或取消不自动重放。
 已登记周期曾有用量或触顶，而到期前的新观测归零且未触顶时，以观测时刻登记提前重置，五分钟后按原规则复查；实际使用过则不重复预热。边界、确认及使用时间均保留亚秒精度，兼容旧整秒记录。
 无重置时间则等待观测；停用、凭据不可用、额度耗尽、调度暂停或模型不允许时不执行。
@@ -914,6 +926,10 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 
 ### OpenAI 身份、额度与状态
 
+- 图片生成和编辑的成功、失败响应都按额度头区分通用和图片窗口。只有 `x-codex-active-limit`
+  为 `image_gen` 或 `imagegen_premium` 且没有对应专属额度头时，才把通用窗口归给该图片计量项。
+  `premium` 等非图片标识不改变通用周额度归属。
+  通用主窗口与具名主窗口相同时，若通用次窗口有独立额度数据，仍更新通用额度；完全重复的窗口继续去重。
 - OAuth 文件导入接受 camelCase 与 snake_case 的三个 token 字段，内部统一保存为
   `accessToken`、`refreshToken`、`idToken`，不接受含义模糊的 `token`。
   仅有 refresh token 时先换取 access token。
@@ -1782,8 +1798,22 @@ Worker 按 `expiresAt <= 当前时间` 判定到期。
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
 
 用量查询可组合页码/游标、时间范围、Provider、Client Key、账号、模型、route、transport、状态码、
-request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可取 `model`、`account`、
-`apiKey`、`provider`、`transport`、`failureClass`、`status`。
+request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可取 `model`、`keyModel`、
+`account`、`apiKey`、`provider`、`transport`、`failureClass`、`status`。只有 `keyModel` 接受
+`currentPage` 和 `pageSize`，默认第 1 页，每页 20 条。
+
+用量查询的 `startTime`、`endTime` 成对提交，以实际时间差校验，须大于零且不超过
+366 × 24 小时。没有“只能从近 30 天开始”的限制；结果仍取决于数据保留期。
+页面使用浏览器本地时间输入、按 UTC 提交，跨夏令时也按实际时长计算。
+
+详情和诊断包中的 `replay` 仅用于 WebSocket 续写失败后的历史重放诊断，不会执行请求。
+`failure` 是原始失败，`recovery` 是已关联的后续成功请求；`verified=false` 时仅作候选，
+不能据此确认重放。`verified=true` 表示已确认首次重放，首次也可能失败。
+`before`、`first`、`next` 分别为原父请求、首次重放、恢复后的直接后继，并非按时间相邻取样。
+各阶段的 `inputTokens`、`cachedInputTokens`、`uncachedInputTokens` 区分未知与零。
+`accountChanged`、`cacheKeyEqual` 和 `history` 缺少证据时独立返回 `null`。
+`history` 的取值为 `equal`、`instructions`、`tools`、`message`、`tool_result`、`input`。
+比较结果不证明缓存命中或失效原因。列表不查询额外样本，详情不附加其他请求的原始轨迹。
 
 专用账号筛选 `accountSearch` 只匹配请求或错误事件当时保存的账号名称、邮箱，
 区分大小写，`%`、`_`、`\` 均按普通字符处理。账号改名或删除不改变历史匹配结果。

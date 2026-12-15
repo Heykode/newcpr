@@ -20,7 +20,7 @@ cache="$(cd "$CPR_CARGO_CACHE" && pwd)"
 # Match backend-builder's inputs, including its pinned image toolchain. In
 # particular, do not accidentally activate a host checkout's rustup override.
 cp "$root/backend/Cargo.toml" "$root/backend/Cargo.lock" "$staging/backend/"
-cp -R "$root/backend/apps" "$root/backend/crates" "$root/backend/migrations" "$staging/backend/"
+cp -R "$root/backend/apps" "$root/backend/crates" "$root/backend/migrations" "$root/backend/runtime" "$staging/backend/"
 cp "$root/release/version.yaml" "$staging/release/"
 
 docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \

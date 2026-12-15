@@ -94,6 +94,7 @@ async fn cache_fingerprints_are_opt_in_bounded_and_never_retain_prompt_text() {
                 .find(|event| event["stage"] == "provider.request.outbound")
                 .unwrap();
             assert!(outbound["data"]["correlation"]["session-id"]["values"].is_array());
+            assert_eq!(outbound["data"]["input"]["itemKinds"][0], "message");
             for raw in [
                 "synthetic_private_instruction",
                 "synthetic_private_tool",

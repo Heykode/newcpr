@@ -75,7 +75,7 @@ function clearResult() {
             <p class="m-0 text-cp leading-[1.15] font-bold text-cp-text">
               {{ status.exists ? t('common.status.enabled') : t('settings.adminApiKey.notGenerated') }}
             </p>
-            <p class="mt-1.5 mb-0 truncate text-cp-sm leading-[1.15] font-emphasis text-cp-text-secondary">
+            <p class="mt-1.5 mb-0 text-cp-sm leading-snug font-emphasis wrap-anywhere text-cp-text-secondary">
               {{
                 loading
                   ? t('common.status.loading')

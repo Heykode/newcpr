@@ -28,6 +28,7 @@ const props = withDefaults(defineProps<{
   formProp?: string
   egressReadState?: AccountEgressReadState
 }>(), { preserve: true })
+const emit = defineEmits<{ change: [] }>()
 const mode = defineModel<string>('mode', { required: true })
 const proxyId = defineModel<string>('proxyId', { required: true })
 const egressMode = defineModel<string>('egressMode', { required: true })
@@ -191,6 +192,7 @@ const selectedTest = computed(() => result.value ?? (testTarget.value === 'deplo
           :disabled="fieldDisabled || loading"
           :placeholder="unresolved ? (egressReadState?.loading ? '正在读取出口…' : '出口读取失败') : '请选择'"
           :aria-label="t('accounts.proxy.outboundTunnel')"
+          @change="emit('change')"
         >
           <template #selection="{ option }">
             <AccountProxyOption :option="option" :result="selectedTest" :disabled="fieldDisabled || loading" />

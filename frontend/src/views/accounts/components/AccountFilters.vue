@@ -83,7 +83,7 @@ function resetFilters() {
 
 <template>
   <div
-    class="flex w-full flex-col gap-3"
+    class="@container/account-filters flex w-full flex-col gap-3"
     role="group"
     :aria-label="t('accounts.filters.label')"
   >
@@ -202,7 +202,7 @@ function resetFilters() {
 .account-filter-fields > .account-filter-plan {
   flex-basis: 230px;
 }
-@media (max-width: 600px) {
+@container account-filters (max-width: 600px) {
   .account-filter-fields > .account-filter-search {
     flex-basis: 100%;
   }

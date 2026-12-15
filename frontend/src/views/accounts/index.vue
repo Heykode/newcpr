@@ -388,10 +388,16 @@ const tableColumns = computed(() => {
   const columns = visibleAccountColumns.value
   if (!tableWidth.value)
     return columns
-  const resolved = resolveColumns(columns)
+  const resolved = resolveColumns(columns.map((column) => {
+    if (tableWidth.value < 448 && ['selection', 'expander'].includes(column.key))
+      return { ...column, width: tableWidth.value < 320 ? 28 : 32 }
+    if (column.key === 'actions' && tableWidth.value < 352)
+      return { ...column, width: 116 }
+    return column
+  }))
   const available = resolved.reduce((width, column) => column.sticky && column.key !== 'identity' ? width - column.basisWidth : width, tableWidth.value)
   return resolved.map(column => column.key === 'identity' && available < column.basisWidth
-    ? { ...column, width: Math.max(108, available) }
+    ? { ...column, width: Math.max(104, available) }
     : column)
 })
 const { cache: forecastCache } = useAccountListForecast(accounts)

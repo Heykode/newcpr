@@ -39,9 +39,11 @@ mod enrollment_plan;
 mod enrollment_quota;
 mod export;
 mod history;
+pub(crate) mod mail_worker;
 mod maintenance;
 mod maintenance_queue;
 mod recovery;
+mod seat_recovery;
 mod team;
 mod worker;
 mod workspace;
@@ -133,6 +135,11 @@ pub struct AccountReloginAction {
 
 #[async_trait]
 pub trait ReloginService: Send + Sync {
+    async fn team_desk(
+        &self,
+        request: crate::model::team_desk::DeskRequest,
+        context: &MutationContext,
+    ) -> Result<serde_json::Value, AdminError>;
     async fn team_detail(
         &self,
         id: &str,
@@ -299,6 +306,8 @@ struct Gate {
 
 struct ActiveLogin {
     counts_slot: bool,
+    recovery_preparation: bool,
+    preparation_mother: Option<String>,
     cancellation: CancellationToken,
     owner: std::sync::Weak<()>,
 }
@@ -399,6 +408,20 @@ impl DefaultReloginService {
     }
 
     fn stop(gate: &Gate, entry: &mut ReloginEntry) {
+        for task in &mut entry.maintenance.team.recovery.tasks {
+            if task.unfinished() {
+                task.status = crate::model::seat_recovery::RecoveryStatus::Paused;
+                task.record("任务已暂停，继续时先核实结果");
+                if let Some(active) = gate.active.get(&task.email) {
+                    active.cancellation.cancel();
+                }
+            }
+        }
+        if entry.maintenance.team.recovery.pending()
+            && let Some(active) = gate.active.get(&entry.email)
+        {
+            active.cancellation.cancel();
+        }
         if entry.maintenance.team.busy() {
             team::interrupt(entry, "团队任务已取消，请核对执行结果");
             if let Some(active) = gate.active.get(&entry.email) {
@@ -798,8 +821,8 @@ impl DefaultReloginService {
                         enabled: true,
                         turn_state_injection_enabled: None,
                         request_proxy_source: Default::default(),
-                        concurrency_limit: None,
-                        weight: crate::model::accounts::AccountWeight::DEFAULT,
+                        concurrency_limit: Some(None),
+                        weight: Some(crate::model::accounts::AccountWeight::DEFAULT),
                         group_ids: Vec::new(),
                     });
                 // Egress overrides must not clear the enrollment name.
@@ -957,6 +980,9 @@ impl DefaultReloginService {
 }
 
 fn store_error(error: crate::ports::store::AdminStoreError) -> AdminError {
+    if error.resource() == "team seat review" {
+        return AdminError::conflict("该母号仍有席位核实任务，请先在席位恢复中完成或取消");
+    }
     map_store_error(error, "relogin")
 }
 
@@ -1037,6 +1063,68 @@ fn result(id: String, outcome: Result<(), AdminError>) -> ReloginBatchResult {
 
 #[async_trait]
 impl ReloginService for DefaultReloginService {
+    async fn team_desk(
+        &self,
+        request: crate::model::team_desk::DeskRequest,
+        context: &MutationContext,
+    ) -> Result<serde_json::Value, AdminError> {
+        request.validate()?;
+        if let crate::model::team_desk::DeskRequest::SaveMailbox { mailbox, .. } = &request {
+            let gate = self.gate.lock().await;
+            if gate
+                .active
+                .contains_key(&mailbox.trim().to_ascii_lowercase())
+            {
+                return Err(AdminError::conflict("账号正在执行，请结束后修改收件配置"));
+            }
+            return self
+                .store()?
+                .team_desk(request, context)
+                .await
+                .map_err(store_error);
+        }
+        if matches!(
+            request,
+            crate::model::team_desk::DeskRequest::StartRecovery { .. }
+                | crate::model::team_desk::DeskRequest::ControlRecovery { .. }
+                | crate::model::team_desk::DeskRequest::ControlRecoveries { .. }
+                | crate::model::team_desk::DeskRequest::RecoveryTasks { .. }
+                | crate::model::team_desk::DeskRequest::RecoverySettings { .. }
+                | crate::model::team_desk::DeskRequest::SaveRecoverySettings { .. }
+        ) {
+            return self.recovery_command(request, context).await;
+        }
+        let _gate = if matches!(
+            request,
+            crate::model::team_desk::DeskRequest::ReviewSeat { .. }
+        ) {
+            Some(self.gate.lock().await)
+        } else {
+            None
+        };
+        if let crate::model::team_desk::DeskRequest::ReviewSeat { id, member_id, .. } = &request {
+            let entries = self.entries().await?;
+            if entries.iter().any(|e| {
+                e.maintenance.team.recovery.tasks.iter().any(|t| {
+                    t.unfinished()
+                        && (t.member_id == *member_id
+                            || entries
+                                .iter()
+                                .find(|e| e.id == *id)
+                                .and_then(|e| e.maintenance.team.snapshot.as_ref())
+                                .and_then(|s| s.held_members.as_ref())
+                                .and_then(|rows| rows.iter().find(|m| m.id == *member_id))
+                                .is_some_and(|m| m.email.eq_ignore_ascii_case(&t.email)))
+                })
+            }) {
+                return Err(AdminError::conflict("此成员已有自动恢复任务"));
+            }
+        }
+        self.store()?
+            .team_desk(request, context)
+            .await
+            .map_err(store_error)
+    }
     async fn team_detail(
         &self,
         id: &str,
@@ -1248,6 +1336,7 @@ impl ReloginService for DefaultReloginService {
         }
         entry.maintenance.login_paused = false;
         entry.maintenance.queued_login = None;
+        entry.maintenance.recovery_preparation = None;
         entry.target = Some(target.clone());
         entry.workspace_mode = ReloginWorkspaceMode::Original;
         entry.workspace_targets.clear();
@@ -1280,6 +1369,24 @@ impl ReloginService for DefaultReloginService {
         let settings = self.store()?.settings().await.map_err(store_error)?;
         let now = Utc::now();
         let mut items = Vec::with_capacity(entries.len());
+        let recovery_active: std::collections::BTreeSet<_> = {
+            let gate = self.gate.lock().await;
+            let mut active = std::collections::BTreeSet::new();
+            for entry in &entries {
+                if gate.active.contains_key(&entry.email)
+                    && entry.maintenance.team.recovery.running()
+                {
+                    active.extend(seat_recovery::lock_keys(entry));
+                }
+            }
+            for (email, job) in &gate.active {
+                if job.recovery_preparation {
+                    active.insert(email.clone());
+                    active.extend(job.preparation_mother.iter().cloned());
+                }
+            }
+            active
+        };
         let mut proxies = BTreeMap::new();
         for entry in entries {
             let recovery = recovery::view(&entry, &pool, &settings, now);
@@ -1383,6 +1490,7 @@ impl ReloginService for DefaultReloginService {
                 last_activity: entry.maintenance.last_activity.clone(),
                 egress,
                 maintenance: crate::model::relogin_maintenance::MaintenanceView {
+                    recovery_running: recovery_active.contains(&entry.email),
                     uncertain: entry.maintenance.uncertain,
                     login_paused: entry.maintenance.login_paused,
                     ..entry.maintenance.view.clone()
@@ -1553,6 +1661,7 @@ impl ReloginService for DefaultReloginService {
                     return Err(AdminError::conflict("账号已有活动任务"));
                 }
                 entry.maintenance.login_paused = false;
+                entry.maintenance.recovery_preparation = None;
                 workspace::prepare_queue(&mut entry, &pool, mode)?;
                 entry.automatic_job = false;
                 entry.manual_push_context = None;
@@ -1671,6 +1780,20 @@ impl ReloginService for DefaultReloginService {
                 emails.push(email);
             }
         }
+        if command.delete_relogin {
+            let entries = self.entries().await?;
+            if entries.iter().any(|entry| {
+                emails
+                    .iter()
+                    .any(|email| email.eq_ignore_ascii_case(&entry.email))
+                    && (entry.maintenance.recovery_owner.is_some()
+                        || entry.maintenance.team.recovery.pending())
+            }) {
+                return Err(AdminError::conflict(
+                    "请先结束或删除席位恢复任务，再删除账号资料",
+                ));
+            }
+        }
         let result = self.openai.delete(command).await;
         // A publication error can follow a committed delete. Cancel only jobs whose
         // library entry is now absent; failed transactions keep their existing work.
@@ -1692,6 +1815,18 @@ impl ReloginService for DefaultReloginService {
         validate_ids(ids)?;
         let gate = self.gate.lock().await;
         let entries = self.entries().await?;
+        if entries
+            .iter()
+            .filter(|entry| ids.contains(&entry.id))
+            .any(|entry| {
+                entry.maintenance.recovery_owner.is_some()
+                    || entry.maintenance.team.recovery.pending()
+            })
+        {
+            return Err(AdminError::conflict(
+                "请先结束或删除席位恢复任务，再删除账号资料",
+            ));
+        }
         for mut entry in entries.into_iter().filter(|entry| ids.contains(&entry.id)) {
             Self::stop(&gate, &mut entry);
             self.store()?

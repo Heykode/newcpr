@@ -81,6 +81,7 @@ pub(super) struct FakeProviderAdmin {
         >,
     >,
     pub(super) team_calls: Mutex<Vec<TeamCall>>,
+    pub(super) team_mutations: Mutex<Vec<Option<(String, String)>>>,
     kind: ProviderKind,
     pub(super) capabilities: Mutex<gateway_admin::model::accounts::ProviderAccountCapabilities>,
     usage_lookback: Mutex<gateway_admin::model::provider_credentials::AccountUsageLookback>,
@@ -134,6 +135,7 @@ impl FakeProviderAdmin {
         Arc::new(Self {
             team_script: Mutex::new(std::collections::VecDeque::new()),
             team_calls: Mutex::new(Vec::new()),
+            team_mutations: Mutex::new(Vec::new()),
             kind: ProviderKind::new(kind).expect("provider kind"),
             capabilities: Mutex::new(
                 gateway_admin::model::accounts::ProviderAccountCapabilities {
@@ -350,6 +352,7 @@ impl ProviderAdmin for FakeProviderAdmin {
         &self,
         request: gateway_admin::model::team_maintenance::TeamRequest,
     ) -> Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminError> {
+        self.team_mutations.lock().unwrap().push(request.mutation);
         self.team_calls.lock().unwrap().push((
             request.operation,
             request.login.email,
@@ -5085,10 +5088,8 @@ pub(super) fn import_settings() -> gateway_admin::model::accounts::AccountImport
         enabled: false,
         turn_state_injection_enabled: None,
         request_proxy_source: Default::default(),
-        concurrency_limit: Some(
-            gateway_core::account::AccountConcurrencyLimit::new(3).expect("concurrency"),
-        ),
-        weight: gateway_core::account::AccountWeight::new(7).expect("weight"),
+        concurrency_limit: Some(gateway_core::account::AccountConcurrencyLimit::new(3)),
+        weight: gateway_core::account::AccountWeight::new(7),
         group_ids: vec![
             gateway_core::routing::AccountGroupId::new("grp_00000000000000000000000000000091")
                 .expect("group ID"),

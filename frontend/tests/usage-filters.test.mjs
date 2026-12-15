@@ -90,6 +90,11 @@ test('shared filter validation rejects bad ranges and hides credentials and view
   assert.ok(usageFilterError({ upstreamMode: 'guess' }))
   assert.ok(usageFilterError({ accountIds: Array.from({ length: 51 }, (_, i) => `${i}`).join(',') }))
   assert.ok(usageFilterError({ startTime: range.startTime }))
+  const startTime = '2020-01-01T00:00:00Z'
+  assert.equal(usageFilterError({ startTime, endTime: '2021-01-01T00:00:00Z' }), '')
+  assert.match(usageFilterError({ startTime, endTime: '2021-01-01T00:00:01Z' }), /366/)
+  assert.match(usageFilterError({ startTime: '2020-11-01T00:00:00-07:00', endTime: '2021-11-02T00:00:00-08:00' }), /366/)
+  assert.ok(usageFilterError({ startTime: '2999-01-01T00:00:00Z', endTime: '2999-01-02T00:00:00Z' }))
   const draft = readUsageFilterDraft({ accountIds: 'a,b', search: 'sk_fake-secret-value', view: 'errors', timeRange: '7d', password: 'ignored', clientStatusCode: ['400', '500'] })
   assert.equal(draft.search, 'sk_fake-se')
   assert.equal(draft.password, undefined)

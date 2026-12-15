@@ -47,7 +47,7 @@ const {
 </script>
 
 <template>
-  <div ref="root" class="monitor-overview mt-3 shrink-0" :style="{ '--monitor-columns': Math.max(1, visible.length) }">
+  <div ref="root" class="monitor-overview mt-3 shrink-0" :class="{ 'monitor-compact': width > 0 && width < 480 }" :style="{ '--monitor-columns': Math.max(1, visible.length) }">
     <BaseCard as="article" padding="none" class="monitor-summary" :aria-label="`${t('accounts.overview.totalAccounts')} / ${t('accounts.overview.codexQualityNormal')}`">
       <div>
         <div class="flex items-center justify-between gap-1">
@@ -160,10 +160,10 @@ const {
 .monitor-error {
   grid-column: 1 / -1;
 }
-@media (max-width: 479px) {
-  .monitor-overview {
-    grid-template-columns: minmax(0, 1fr);
-  }
+.monitor-overview.monitor-compact {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (max-width: 479px) {
   .monitor-summary {
     min-height: 58px;
     display: grid;

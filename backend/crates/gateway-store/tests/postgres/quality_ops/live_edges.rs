@@ -89,7 +89,7 @@ async fn quality_live_group_enrollment_uses_current_template_without_weakening_r
     assert_eq!(rule.config.failure_template.as_ref().unwrap().revision, 3);
     assert_eq!(
         rule.config.failure_template.as_ref().unwrap().config.weight,
-        29
+        Some(29)
     );
     db.close().await;
 }

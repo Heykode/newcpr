@@ -13,6 +13,8 @@ SPEC = importlib.util.spec_from_file_location(
 )
 worker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(worker)
+import runpy
+worker.__dict__.update({key: value for key, value in runpy.run_path(str(Path(__file__).parents[4] / 'runtime/mail_pickup.py')).items() if not key.startswith('__')})
 
 
 def response(url, body=None, location=None):

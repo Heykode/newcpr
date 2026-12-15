@@ -33,13 +33,42 @@ def seat_kind(value):
     return {"premium": "prolite", "5x": "prolite", "standard": "default"}.get(key, key)
 
 
+def team_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.astimezone(timezone.utc).isoformat() if parsed.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def team_expiry(accounts, workspace):
+    # Only accept entitlement dates for the exact selected workspace.
+    dates = set()
+    for key, item in accounts.items() if isinstance(accounts, dict) else enumerate(accounts):
+        if not isinstance(item, dict):
+            continue
+        account = item.get("account", item)
+        entitlement = item.get("entitlement")
+        if not isinstance(account, dict) or not isinstance(entitlement, dict):
+            continue
+        if (account.get("account_id") or account.get("id") or key) == workspace:
+            date = team_timestamp(entitlement.get("expires_at"))
+            if date:
+                dates.add(date)
+    return dates.pop() if len(dates) == 1 else None
+
+
 def team_member(row):
     return {"id": team_text(row.get("id"), 128),
             "email": team_text(row.get("email") or row.get("email_address"), 254).lower(),
             "name": team_text(row.get("name")), "role": team_text(row.get("role"), 64),
             "seatType": seat_kind(row.get("seat_type") or row.get("seatType")),
             "active": row.get("deactivated_time") in (None, ""),
-            "reclaimableSeatType": team_text(row.get("reclaimable_seat_type"), 64) or None}
+            "joinedAt": team_timestamp(row.get("created_time")),
+            "deactivatedAt": team_timestamp(row.get("deactivated_time")),
+            "reclaimableSeatType": seat_kind(row.get("reclaimable_seat_type")) or None}
 
 
 def team_invitation(row):
@@ -139,9 +168,19 @@ def run_team(login):
         raise LoginError("team_response_invalid")
     workspace = team_id(command.get("workspaceId"))
     operation = command.get("operation")
+    if operation == "prepare_login":
+        login.establish_web(allow_login=True)
+        return {"ok": True, "web_session": login.web_snapshot()}
+    recovery_remove = operation in ("recovery_remove", "recovery_leave")
+    if recovery_remove:
+        operation = "remove" if operation == "recovery_remove" else "leave"
     email = team_text(command.get("email"), 254).lower()
     seat = command.get("seatType")
-    if operation not in ("snapshot", "inspect", "invite", "request_join", "approve", "accept", "remove", "leave", "merge_personal", "verify_merge_personal"):
+    recovery_scan = operation == "recovery_snapshot"
+    scan_seats = operation == "scan_seats" or recovery_scan
+    if scan_seats:
+        operation = "snapshot"
+    if operation not in ("snapshot", "inspect", "invite", "request_join", "approve", "accept", "remove", "leave", "switch_seat", "merge_personal", "verify_merge_personal"):
         raise LoginError("unsupported_action")
     if operation in ("invite", "approve") and seat not in ("default", "prolite"):
         raise LoginError("team_invalid_seat")
@@ -210,8 +249,9 @@ def run_team(login):
         acknowledged(fetch(method, path, payload))
 
     result = {"ok": True, "member": None, "invited": False, "requested": False}
-    if operation in ("snapshot", "inspect", "invite", "approve", "remove"):
-        directory = workspace_directory(login.memberships())
+    if operation in ("snapshot", "inspect", "invite", "approve", "remove", "switch_seat"):
+        accounts = login.memberships()
+        directory = workspace_directory(accounts)
         current = next((w for w in directory if w["id"] == workspace and w["available"]), None)
         if current is None or current["plan"] not in ("business", "enterprise", "edu"):
             raise LoginError("team_workspace_unavailable")
@@ -233,7 +273,12 @@ def run_team(login):
         except LoginError as error:
             if str(error) not in ("upstream_rejected", "team_capacity_unknown", "team_transport"):
                 raise
-        if not any(s["paid"] is not None or s["available"] is not None for s in seats):
+        if recovery_scan:
+            for kind in ("default", "prolite"):
+                counts = [s for s in seats if s["seatType"] == kind]
+                if len(counts) != 1 or any(counts[0][key] is None for key in ("paid", "held", "available")):
+                    raise LoginError("team_capacity_unknown")
+        if not recovery_scan and not any(s["paid"] is not None or s["available"] is not None for s in seats):
             pending = invitations
             if invitations and members is not None:
                 try:
@@ -254,33 +299,72 @@ def run_team(login):
             seats_error = "订阅信息不完整，显示备用席位统计" if seats else "席位信息暂不可用"
         if members is None and not seats:
             raise LoginError("team_response_invalid")
+        holds = None
+        if scan_seats:
+            # A separate filtered directory must never contribute to active member counts.
+            held_rows = rows(prefix + "/users?active_vacancy_hold_seat_type=prolite", ("items", "users", "members"))
+            holds = [team_member(row) for row in held_rows]
+            if any(not m["deactivatedAt"] or not m["email"] or m["reclaimableSeatType"] != "prolite" for m in holds):
+                raise LoginError("team_response_invalid")
+            # Read-only reviews need the Premium hold count, not a vacant standard seat.
+            if seats_error is None:
+                premium = [s for s in seats if s["seatType"] == "prolite"]
+                if len(premium) != 1 or premium[0]["held"] is None:
+                    seats_error = "订阅未返回唯一的 Premium 临停数量，请刷新后再核实"
         result["snapshot"] = {"workspaceId": workspace, "name": current["name"], "planType": current["plan"],
+                              "expiresAt": team_expiry(accounts, workspace),
+                              "heldMembers": holds,
                               "checkedAt": datetime.now(timezone.utc).isoformat(), "members": members or [],
                               "membersUnavailable": members is None, "invitationsUnavailable": invitations is None,
                               "invitations": invitations or [], "seats": seats, "seatsError": seats_error}
-    elif operation in ("inspect", "invite", "approve", "remove"):
+    elif operation in ("inspect", "invite", "approve", "remove", "switch_seat"):
         result["member"] = member()
         if operation == "inspect":
-            if result["member"] is None:
+            if result["member"] is None or not result["member"]["active"]:
                 result["requested"] = any(i["email"] == email for i in invites(requests=True))
                 result["invited"] = any(i["email"] == email for i in invites()) if not result["requested"] else False
-        elif operation == "invite" and result["member"] is None:
+        elif operation == "invite" and (result["member"] is None or not result["member"]["active"]):
             result["requested"] = any(i["email"] == email for i in invites(requests=True))
             if not result["requested"] and not any(i["email"] == email for i in invites()):
                 mutate("POST", prefix + "/invites", {"email_addresses": [email], "resend_emails": False,
                        "role": "standard-user", "seat_type": seat, "flow_id": str(uuid.uuid4()),
                        "submission_id": str(uuid.uuid4())})
             result["invited"] = True
-        elif operation == "approve" and result["member"] is None:
+        elif operation == "approve" and (result["member"] is None or not result["member"]["active"]):
             matches = [i for i in invites(requests=True) if i["email"] == email]
             if len(matches) != 1:
                 raise LoginError("team_request_missing")
             mutate("PATCH", prefix + "/invites/" + team_id(matches[0]["id"]),
                    {"role": "standard-user", "seat_type": seat, "accept_request": True})
+        elif operation == "switch_seat":
+            target = result["member"]
+            ids = command.get("mutation")
+            if (not target or not target["active"] or target["id"] != command.get("memberId")
+                    or email == login.request["email"].lower()
+                    or target["role"] not in ("standard-user", "member", "user")
+                    or target["seatType"] != "prolite" or seat != "default"):
+                raise LoginError("team_protected_member")
+            try:
+                if not isinstance(ids, list) or len(ids) != 2:
+                    raise ValueError()
+                for value in ids:
+                    uuid.UUID(value)
+            except (ValueError, TypeError, AttributeError):
+                raise LoginError("team_invalid_identifier") from None
+            seats = team_seats(login.body(fetch("GET", "/subscriptions?" + urlencode({"account_id": workspace}))))
+            for kind in ("default", "prolite"):
+                counts = [s for s in seats if s["seatType"] == kind]
+                if len(counts) != 1 or any(counts[0][key] is None for key in ("paid", "held", "available")):
+                    raise LoginError("team_capacity_unknown")
+            if next(s for s in seats if s["seatType"] == "default")["available"] < 1:
+                raise LoginError("team_capacity_unknown")
+            mutate("POST", prefix + "/users/" + team_id(target["id"]) + "/seat/update",
+                   {"operation": "switch", "seat_type": "default", "flow_id": ids[0], "mutation_attempt_id": ids[1]})
         elif operation == "remove" and result["member"] is not None:
             target = result["member"]
             if (target["id"] != command.get("memberId") or email == login.request["email"].lower()
-                    or target["role"] not in ("standard-user", "member", "user")):
+                    or target["role"] not in ("standard-user", "member", "user")
+                    or (recovery_remove and (not target["active"] or target["seatType"] != "default"))):
                 raise LoginError("team_protected_member")
             mutate("DELETE", prefix + "/users/" + team_id(target["id"]))
     elif operation == "request_join":
@@ -292,7 +376,8 @@ def run_team(login):
             raise LoginError("team_identity_mismatch")
         target = member()
         if target is not None:
-            if target["id"] != command.get("memberId") or target["role"] not in ("standard-user", "member", "user"):
+            if (target["id"] != command.get("memberId") or target["role"] not in ("standard-user", "member", "user")
+                    or (recovery_remove and (not target["active"] or target["seatType"] != "default"))):
                 raise LoginError("team_protected_member")
             mutate("DELETE", prefix + "/users/" + team_id(target["id"]))
     elif operation in ("merge_personal", "verify_merge_personal"):

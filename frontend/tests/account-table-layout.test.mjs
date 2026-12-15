@@ -16,6 +16,14 @@ function load(relativePath, dependencies = {}) {
 }
 
 const table = load('../src/components/base/BaseTable/columns.ts')
+test('table actions stay pinned right, left aligned and sized for every available button', () => {
+  for (const [actionCount, width] of [[1, 72], [2, 108], [3, 144]]) {
+    const [column] = table.resolveColumns([{ key: 'actions', kind: 'actions', actionCount }])
+    assert.equal(column.basisWidth, width)
+    assert.equal(column.sticky, 'right')
+    assert.equal(column.align, 'left')
+  }
+})
 const { accountColumns } = load('../src/views/accounts/constants.ts', {
   '@/components/base/BaseTable/columns': table,
 })

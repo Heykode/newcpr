@@ -168,6 +168,53 @@ function mountOnboarding(t, api = {}, globals = {}) {
   return { state, input, submissions, created, oauthStarts, oauthCompletions, enrollments, qualityApplications, notifications, reloads: () => reloads }
 }
 
+test('selecting Codex keeps the deployment exit for new imports and respects explicit template exits', async (t) => {
+  const h = mountOnboarding(t)
+  const { prefillAccountTemplate } = loader()('views/accounts/components/AccountCreateModal/template.ts')
+  const form = h.state.createForm
+  for (const [index, egressMode] of [undefined, 'unchanged', null, 'random_ipv6_fresh'].entries()) {
+    h.state.openCreateAccount()
+    if (egressMode !== undefined) {
+      form.value = prefillAccountTemplate(form.value, {
+        id: 'template-egress',
+        revision: 1,
+        config: { name: 'Exit', enabled: true, weight: 1, groupIds: [], requestProxySource: 'account', outboundProxyId: null, preserveOutboundProxy: false, egressMode },
+      })
+    }
+    const exit = form.value.proxyMode
+    form.value.provider = 'openai'
+    assert.equal(form.value.proxyMode, exit)
+    form.value.step = 'import'
+    form.value.mode = 'access_token'
+    form.value.importTexts.access_token = 'synthetic-input'
+    await h.state.handleCreate()
+    const [item] = h.submissions[index].items
+    if (egressMode === undefined) {
+      assert.equal(item.settings.defaultExitForNewOnly, true)
+      for (const key of ['egressMode', 'requestProxySource', 'clearOutboundProxy'])
+        assert.equal(key in item.settings, false)
+    }
+    else {
+      assert.equal(item.settings.egressMode, egressMode)
+      assert.equal(item.settings.requestProxySource, 'account')
+      assert.equal(item.settings.clearOutboundProxy, true)
+      assert.equal('defaultExitForNewOnly' in item.settings, false)
+    }
+    assert.equal(item.outboundProxyId, undefined)
+  }
+})
+
+test('explicitly selecting deployment default remains an explicit route change', () => {
+  const load = loader()
+  const { emptyAccountCreateForm, accountImportSettings } = load('views/accounts/components/AccountCreateModal/model.ts')
+  const form = { ...emptyAccountCreateForm(), provider: 'openai', outboundEdited: true }
+  const settings = accountImportSettings(form, 'openai', { defaultExitForNewOnly: true })
+  assert.equal(settings.clearOutboundProxy, true)
+  assert.equal(settings.requestProxySource, 'account')
+  assert.equal(settings.egressMode, 'unchanged')
+  assert.equal('defaultExitForNewOnly' in settings, false)
+})
+
 test('Google RT wraps every line in its provider document and retains cost, template and proxy settings', async (t) => {
   const h = mountOnboarding(t)
   h.input('antigravity', 'refresh_token', ' synthetic-google-a \r\n\n synthetic-google-b ')
@@ -500,6 +547,31 @@ test('first-step template prefill copies present settings and later edits win', 
   assert.equal(cleared.proxyId, 'manual-proxy')
 })
 
+test('template blanks survive import prefill and explicit edits win, including weight one', () => {
+  const load = loader()
+  const { emptyAccountCreateForm, accountImportSettings } = load('views/accounts/components/AccountCreateModal/model.ts')
+  const { prefillAccountTemplate } = load('views/accounts/components/AccountCreateModal/template.ts')
+  const base = { ...emptyAccountCreateForm(), provider: 'openai' }
+  const template = { id: 'blank', revision: 1, config: { name: 'Blank', enabled: true, concurrencyLimit: null, weight: null, groupIds: [], preserveOutboundProxy: true } }
+  const form = prefillAccountTemplate({ ...base, concurrencyLimit: '50', weight: '20' }, template)
+  assert.equal(form.concurrencyLimit, '')
+  assert.equal(form.weight, '')
+  assert.equal(accountImportSettings(form).preserveBlankScheduling, true)
+  assert.equal(accountImportSettings(form).weight, null)
+  assert.equal(accountImportSettings(form).concurrencyLimit, null)
+  const cleared = prefillAccountTemplate(form, null)
+  assert.equal(accountImportSettings(cleared).weight, 1)
+  assert.equal('preserveBlankScheduling' in accountImportSettings(cleared), false)
+  form.weight = '1'
+  assert.equal(accountImportSettings(form).weight, 1)
+  assert.equal(accountImportSettings(form).concurrencyLimit, null)
+  form.weight = ''
+  form.concurrencyLimit = '50'
+  assert.equal(accountImportSettings(form).weight, null)
+  assert.equal(accountImportSettings(form).concurrencyLimit, 50)
+  assert.throws(() => accountImportSettings({ ...base, weight: '' }))
+})
+
 test('partial and legacy templates preserve optional settings and exact exits until edited', () => {
   const load = loader()
   const { emptyAccountCreateForm, accountImportSettings, accountCreateEgress } = load('views/accounts/components/AccountCreateModal/model.ts')
@@ -526,6 +598,82 @@ test('partial and legacy templates preserve optional settings and exact exits un
   assert.throws(() => accountCreateEgress(pool, false), /仅支持/)
   pool.proxyMode = 'direct'
   assert.equal(accountCreateEgress(pool, false).outboundProxyId, '')
+})
+
+test('batch imports retain compatible template exits and scope maintenance proxy to OpenAI items', async (t) => {
+  const h = mountOnboarding(t)
+  const { prefillAccountTemplate } = loader()('views/accounts/components/AccountCreateModal/template.ts')
+  h.state.openCreateAccount()
+  h.state.createForm.value = prefillAccountTemplate({
+    ...h.state.createForm.value,
+    provider: 'openai',
+  }, {
+    id: 'preserve-template',
+    revision: 1,
+    config: { name: 'Preserve', enabled: true, weight: 1, groupIds: [], preserveOutboundProxy: true },
+  })
+  h.state.createForm.value.provider = 'batch'
+  await flush()
+  assert.equal(h.state.createForm.value.proxyMode, 'preserve')
+  h.state.createForm.value.mode = 'json'
+  h.state.createForm.value.step = 'import'
+  h.state.createForm.value.importTexts.json = JSON.stringify({ documents: [
+    { provider: 'openai', document: {} },
+    { provider: 'xai', document: {} },
+  ] })
+  h.state.createForm.value.credentialProxyId = 'maintenance-proxy'
+  await h.state.handleCreate()
+  const [openai, xai] = h.submissions[0].items
+  assert.equal(openai.settings.credentialProxyId, 'maintenance-proxy')
+  assert.equal('credentialProxyId' in xai.settings, false)
+  for (const item of [openai, xai]) {
+    assert.equal('clearOutboundProxy' in item.settings, false)
+    assert.equal('defaultExitForNewOnly' in item.settings, false)
+  }
+
+  h.input('batch', 'json', JSON.stringify({ documents: [
+    { provider: 'openai', document: {} },
+    { provider: 'xai', document: {} },
+  ] }))
+  await h.state.handleCreate()
+  const [newOpenai, newXai] = h.submissions[1].items
+  assert.equal(newOpenai.settings.defaultExitForNewOnly, true)
+  for (const key of ['clearOutboundProxy', 'egressMode', 'requestProxySource'])
+    assert.equal(key in newXai.settings, false)
+  assert.equal('defaultExitForNewOnly' in newXai.settings, false)
+})
+
+test('batch import keeps an incompatible explicit template exit and rejects affected documents', async (t) => {
+  const h = mountOnboarding(t)
+  const { prefillAccountTemplate } = loader()('views/accounts/components/AccountCreateModal/template.ts')
+  h.state.openCreateAccount()
+  h.state.createForm.value = prefillAccountTemplate({
+    ...h.state.createForm.value,
+    provider: 'openai',
+  }, {
+    id: 'ipv6-template',
+    revision: 1,
+    config: {
+      name: 'IPv6',
+      enabled: true,
+      weight: 1,
+      groupIds: [],
+      preserveOutboundProxy: false,
+      egressMode: 'random_ipv6_reuse',
+    },
+  })
+  h.state.createForm.value.provider = 'batch'
+  await flush()
+  assert.equal(h.state.createForm.value.proxyMode, 'ipv6')
+  h.state.createForm.value.mode = 'json'
+  h.state.createForm.value.step = 'import'
+  h.state.createForm.value.importTexts.json = JSON.stringify({ documents: [
+    { provider: 'openai', document: {} },
+    { provider: 'xai', document: {} },
+  ] })
+  await h.state.handleCreate()
+  assert.equal(h.submissions.length, 0)
+  assert.equal(h.notifications.errors.length, 1)
 })
 
 test('omitted template retains manual settings and template-only changes get a new submission ID', async (t) => {
@@ -1112,10 +1260,11 @@ test('OAuth creation and existing-account relogin keep their original APIs and s
     assert.deepEqual(h.oauthCompletions[0].settings, {
       clearOutboundProxy: true,
       requestProxySource: 'account',
-      ...(provider === 'openai' ? { egressMode: null } : {}),
+      ...(provider === 'openai' ? { egressMode: 'unchanged' } : {}),
       customName: 'OAuth batch',
       enabled: true,
       concurrencyLimit: null,
+      preserveBlankScheduling: true,
       weight: 1,
       groupIds: [],
     })
@@ -1133,6 +1282,17 @@ test('OAuth creation and existing-account relogin keep their original APIs and s
     assert.equal(h.submissions.length, 0)
     assert.equal(h.reloads(), 2)
   }
+})
+
+test('new OAuth without an exit template uses create-only default semantics', async (t) => {
+  const h = mountOnboarding(t)
+  h.input('openai', 'oauth')
+  await h.state.handleAuthorizeOAuth()
+  h.state.createForm.value.oauthCallback = 'synthetic-authorization-code'
+  await h.state.handleCreate()
+  assert.equal(h.oauthCompletions[0].settings.defaultExitForNewOnly, true)
+  for (const key of ['egressMode', 'requestProxySource', 'clearOutboundProxy'])
+    assert.equal(key in h.oauthCompletions[0].settings, false)
 })
 
 test('mount restores server jobs; reopening discovers terminal/new tasks without reimporting', async (t) => {

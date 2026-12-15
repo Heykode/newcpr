@@ -214,8 +214,11 @@ impl ReloginEnrollment {
                 request_proxy_source: settings.request_proxy_source,
                 excel_auto_disable_on_403: None,
                 excel_403_action: None,
-                concurrency_limit: settings.concurrency_limit.map(|limit| limit.get()),
-                weight: settings.weight.get(),
+                concurrency_limit: settings
+                    .concurrency_limit
+                    .flatten()
+                    .map(|limit| limit.get()),
+                weight: settings.weight.map(|weight| weight.get()),
                 group_ids: settings
                     .group_ids
                     .iter()
@@ -745,6 +748,9 @@ pub fn validate_ids(ids: &[String]) -> Result<(), AdminError> {
 
 #[derive(Clone)]
 pub struct ReloginRequest {
+    pub mailbox: Option<super::team_mail::Mailbox>,
+    pub mailbox_managed: bool,
+    pub mailbox_unavailable: bool,
     pub source_ip: Option<std::net::Ipv6Addr>,
     pub egress_mode: Option<gateway_core::provider_ports::egress::EgressMode>,
     pub web_session: Option<super::relogin_maintenance::WebSession>,

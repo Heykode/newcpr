@@ -154,8 +154,11 @@ impl RuntimeSnapshotHandle {
 
     pub fn publish(&self, snapshot: RuntimeSnapshot) {
         let mut state = write_unpoisoned(&self.state);
-        state.current = Some(Arc::new(snapshot));
+        let previous = state.current.replace(Arc::new(snapshot));
         state.suspended_at = None;
+        drop(state);
+        // 最后一个快照引用的资源回收不应阻塞新请求冻结配置。
+        drop(previous);
     }
 
     pub fn suspend(&self) {

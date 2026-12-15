@@ -291,11 +291,17 @@ function formatThroughput(value: number | null) {
     as="article"
     :title="t('usage.performance.title')"
     :description="t('usage.performance.description')"
-    class="min-h-90 xl:h-full"
+    class="@container/performance h-full min-h-90 min-w-0"
   >
     <template #actions>
       <div class="flex justify-end">
-        <BaseSegmented v-model="activeView" :label="t('usage.performance.performanceIndicators')" :options="viewOptions" :disabled="loading" />
+        <BaseSegmented
+          v-model="activeView"
+          :label="t('usage.performance.performanceIndicators')"
+          :options="viewOptions"
+          :disabled="loading"
+          class="@max-xs/performance:[&>button]:px-2"
+        />
       </div>
     </template>
 
@@ -304,7 +310,7 @@ function formatThroughput(value: number | null) {
         <div
           v-if="hasData"
           class="grid gap-2 rounded-lg bg-cp-fill-quaternary/45 p-2"
-          :class="activeView === 'load' ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'"
+          :class="activeView === 'load' ? 'grid-cols-2 @min-[26rem]/performance:grid-cols-4' : 'grid-cols-3'"
         >
           <div v-for="metric in summaryMetrics" :key="metric.label" class="grid min-w-0 gap-1 px-2">
             <span class="truncate text-[10px] font-bold text-cp-text-quaternary">{{ metric.label }}</span>

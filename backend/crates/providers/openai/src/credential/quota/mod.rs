@@ -2368,7 +2368,7 @@ fn merge_passive_quota<'a>(
                     .or_insert_with(|| serde_json::json!({}));
                 if let Some(usage) = usage.as_object_mut() {
                     usage.insert(
-                        active_limit.clone(),
+                        bucket_usage_source(rate_limits, &active_limit).to_owned(),
                         serde_json::json!(chrono::DateTime::<chrono::Utc>::from(used_at)),
                     );
                 }
@@ -2413,16 +2413,38 @@ fn merge_passive_metadata(quota: &mut Map<String, Value>, rate_limits: &ParsedRa
     }
 }
 
+fn observed_secondary(details: &RateLimitDetails) -> Option<RateLimitWindow> {
+    // 旧头可能额外附带无周期、无重置的 0% 占位，它不是独立的使用证据。
+    details.secondary.filter(|window| {
+        window.used_percent != 0.0 || window.window_minutes.is_some() || window.reset_at.is_some()
+    })
+}
+
+fn bucket_usage_source<'a>(limits: &ParsedRateLimits, active: &'a str) -> &'a str {
+    // premium 可能仅标记通用窗口。只调整预热证据，不改活动标识或点数判定。
+    if active == "premium"
+        && limits.limits.len() == 1
+        && let Some(core) = limits.limits.get(DEFAULT_CODEX_LIMIT_ID)
+        && (core.primary.is_some() || observed_secondary(core).is_some())
+    {
+        return DEFAULT_CODEX_LIMIT_ID;
+    }
+    active
+}
+
 fn default_limit_is_named_alias(rate_limits: &ParsedRateLimits) -> bool {
-    let Some(default_primary) = rate_limits
-        .limits
-        .get(DEFAULT_CODEX_LIMIT_ID)
-        .and_then(|details| details.primary)
-    else {
+    let Some(default) = rate_limits.limits.get(DEFAULT_CODEX_LIMIT_ID) else {
         return false;
     };
+    let Some(primary) = default.primary else {
+        return false;
+    };
+    // 主窗口镜像不代表通用桶独有的周窗口也是镜像。
+    let secondary = observed_secondary(default);
     rate_limits.limits.iter().any(|(limit_id, details)| {
-        limit_id != DEFAULT_CODEX_LIMIT_ID && details.primary == Some(default_primary)
+        limit_id != DEFAULT_CODEX_LIMIT_ID
+            && details.primary == Some(primary)
+            && secondary.is_none_or(|window| details.secondary == Some(window))
     })
 }
 

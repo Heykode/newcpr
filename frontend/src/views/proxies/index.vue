@@ -51,7 +51,7 @@ const columns = defineTableColumns<OutboundProxyRecord>([
   { key: 'latency', label: '耗时', kind: 'custom', size: 'sm' },
   { key: 'accounts', label: '关联账号', kind: 'custom', size: 'lg' },
   { key: 'testedAt', label: '测试时间', kind: 'datetime' },
-  { key: 'actions', label: '操作', kind: 'actions' },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 3 },
 ])
 const targetProxy = shallowRef<OutboundProxyRecord | null>(null)
 const targetSelection = shallowRef<OutboundProxyRecord[]>([])

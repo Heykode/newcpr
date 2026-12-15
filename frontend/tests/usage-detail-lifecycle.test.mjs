@@ -44,6 +44,41 @@ async function flush() {
   await vue.nextTick()
 }
 
+test('replay navigation cancels stale loads and keeps only the current dialog pair', async () => {
+  const { calls, state, scope } = fixture()
+  try {
+    const replay = { verified: false, failure: { id: 'a', logicalOutcome: 'failed' }, recovery: { id: 'b', logicalOutcome: 'succeeded' } }
+    state.handleViewDetail({ id: 'a', outcome: 'failed' })
+    calls[0].resolve({ ...replay.failure, replay })
+    await flush()
+    void state.switchDetail('b')
+    assert.equal(calls[1].query.id, 'b')
+    await state.switchDetail('a')
+    assert.equal(calls[1].options.signal.aborted, true)
+    calls[1].resolve(replay.recovery)
+    await flush()
+    assert.equal(state.selectedUsageRecord.value.id, 'a')
+    void state.switchDetail('b')
+    calls[2].reject(new Error('retry'))
+    await flush()
+    assert.equal(state.detailError.value, 'retry')
+    void state.reloadDetail()
+    calls[3].resolve({ ...replay.recovery, replay: { verified: true } })
+    await flush()
+    assert.equal(state.replay.value.verified, false)
+    await state.switchDetail('a')
+    await state.switchDetail('b')
+    await state.switchDetail('unknown')
+    assert.equal(calls.length, 4)
+    assert.equal(state.selectedUsageRecord.value.id, 'b')
+    state.showDetailModal.value = false
+    assert.equal(state.replay.value, null)
+    state.handleViewDetail({ id: 'b' })
+    assert.equal(calls.length, 5)
+  }
+  finally { scope.stop() }
+})
+
 test('details open immediately, discard stale responses and stay closed after dismissal', async () => {
   const { calls, state, scope } = fixture()
   try {

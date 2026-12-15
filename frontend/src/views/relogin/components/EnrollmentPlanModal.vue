@@ -51,10 +51,11 @@ const initialForm = {
   proxyMode: 'preserve',
   credentialProxyId: route?.source === 'credential' ? route.proxyId ?? undefined : undefined,
 }
-const restored = plan ? prefillAccountTemplate(initialForm, { id: plan.template?.id ?? '', revision: plan.template?.revision ?? 0, config: plan.config }) : initialForm
+let restored = plan ? prefillAccountTemplate(initialForm, { id: plan.template?.id ?? '', revision: plan.template?.revision ?? 0, config: plan.config }) : initialForm
 if (plan) {
+  // Immediate enrollment stores the settings but not the template selection.
   if (!plan.template)
-    restored.importTemplate = null
+    restored = prefillAccountTemplate(restored, null)
   restored.customName = plan.customName ?? ''
   restored.purchaseAmount = plan.purchaseCost?.amountCny ?? ''
   restored.salePrice = plan.purchaseCost?.salePriceCnyPerUsd ?? ''

@@ -114,9 +114,9 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
   },
   {
     key: 'actions',
-    label: '',
+    label: t('common.fields.actions'),
     kind: 'actions',
-    size: 'lg',
+    actionCount: 2,
   },
 ])))
 </script>
@@ -148,7 +148,7 @@ const columns = computed(() => (defineTableColumns<PrivacyRule>([
         {{ [...new Set(row.steps.map(step => actions.find(item => item.value === step.action)?.label))].join('、') }}
       </template>
       <template #actions="{ row }">
-        <div class="flex items-center justify-end gap-1">
+        <div class="flex items-center justify-start gap-1">
           <BaseIconButton size="sm" :disabled="disabled" :label="t('settings.privacy.rules.edit', { name: row.name })" @click="emit('edit', row)">
             <Pencil class="size-3.5" />
           </BaseIconButton>

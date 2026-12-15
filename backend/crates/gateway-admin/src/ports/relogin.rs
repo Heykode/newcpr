@@ -7,6 +7,24 @@ use async_trait::async_trait;
 
 #[async_trait]
 pub trait ReloginStore: Send + Sync {
+    async fn mailbox(
+        &self,
+        _email: &str,
+    ) -> AdminStoreResult<Option<Option<crate::model::team_mail::Mailbox>>> {
+        Ok(None)
+    }
+    async fn sync_mail_cycle(&self) -> AdminStoreResult<()> {
+        Ok(())
+    }
+    async fn team_desk(
+        &self,
+        request: crate::model::team_desk::DeskRequest,
+        context: &crate::model::MutationContext,
+    ) -> AdminStoreResult<serde_json::Value>;
+    /// Update the admin indexes only on batch replacement or a fresh snapshot.
+    async fn save_team(&self, entry: &ReloginEntry, expected: u64) -> AdminStoreResult<()> {
+        self.save(entry, Some(expected)).await
+    }
     /// Commit an explicit maintenance selection with the profile revision, or neither.
     async fn save_profile_route(
         &self,
@@ -54,6 +72,21 @@ pub trait ReloginStore: Send + Sync {
         context: &crate::model::MutationContext,
     ) -> AdminStoreResult<()>;
     async fn entries(&self) -> AdminStoreResult<Vec<ReloginEntry>>;
+    async fn entry(&self, id: &str) -> AdminStoreResult<Option<ReloginEntry>> {
+        Ok(self.entries().await?.into_iter().find(|e| e.id == id))
+    }
+    async fn entry_revision(&self, id: &str) -> AdminStoreResult<Option<u64>> {
+        Ok(self.entry(id).await?.map(|entry| entry.revision))
+    }
+    async fn team_view(
+        &self,
+        id: &str,
+    ) -> AdminStoreResult<Option<crate::model::team_maintenance::TeamView>> {
+        Ok(self
+            .entry(id)
+            .await?
+            .map(|entry| entry.maintenance.team.view(true)))
+    }
     /// None creates a row; Some requires exactly that revision.
     async fn save(&self, entry: &ReloginEntry, expected: Option<u64>) -> AdminStoreResult<()>;
     /// All rows must commit together or leave the library unchanged.

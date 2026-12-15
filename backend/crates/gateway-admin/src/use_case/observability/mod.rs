@@ -28,7 +28,7 @@ use crate::{
     },
     ports::{
         provider::{ProviderAdminErrorKind, ProviderAdminRegistry},
-        store::{AccountStore, ObservabilityStore, SettingsStore},
+        store::{AccountStore, AdminStoreResult, ObservabilityStore, SettingsStore},
     },
 };
 
@@ -36,6 +36,7 @@ use super::{map_provider_error, map_store_error};
 mod errors;
 mod export;
 mod metrics;
+mod replay;
 use crate::model::observability::{UsageInsight, UsageInsightMetric};
 mod store_cache;
 
@@ -128,6 +129,18 @@ impl DefaultObservabilityService {
             providers,
             timezone,
         }
+    }
+
+    pub(super) async fn load_usage_detail(&self, id: &str) -> AdminStoreResult<UsageDetail> {
+        let mut detail = self.store.usage_record_detail(id).await?;
+        // 轮次指纹只供 Store 确认关联，普通诊断时间线和导出均不需要它。
+        if let Some(serde_json::Value::Object(trace)) = &mut detail.trace {
+            trace.remove("turnHash");
+        }
+        if let Some(replay) = &mut detail.replay {
+            replay.compare_sent_attempts(&self.providers);
+        }
+        Ok(detail)
     }
 
     async fn load_dashboard_summary(
@@ -281,8 +294,7 @@ impl ObservabilityService for DefaultObservabilityService {
             return Err(AdminError::invalid("用量记录 ID 不能为空"));
         }
         let mut detail = self
-            .store
-            .usage_record_detail(request_id)
+            .load_usage_detail(request_id)
             .await
             .map_err(|error| map_store_error(error, "usage record"))?;
         self.enrich_detail_billing(std::slice::from_mut(&mut detail.request));

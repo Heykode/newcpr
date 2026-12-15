@@ -258,8 +258,8 @@
       "regenerate": "Regenerate",
       "generate": "Generate",
       "notGenerated": "Not generated",
-      "enabledDescription": "The full key can only be copied when generated",
-      "disabledDescription": "External systems cannot currently access the admin API with an API key",
+      "enabledDescription": "Full key shown only at creation",
+      "disabledDescription": "No key for external access",
       "generatedNotice": "Copy and save the full key before closing this dialog",
       "adminApiKeyUpdated": "Admin API key updated",
       "generated": "Admin API key generated",
@@ -292,12 +292,12 @@
     "concurrency": {
       "title": "Concurrency",
       "accountLimit": {
-        "label": "Default account concurrency",
-        "help": "Used unless overridden, 0 means unlimited"
+        "label": "Default concurrency",
+        "help": "Per account, 0 for unlimited"
       },
-      "keyQueueCapacity": "API key queue capacity",
-      "keyQueueHelp": "Per API key, 0 disables queuing",
-      "accountQueueCapacity": "Account queue capacity",
+      "keyQueueCapacity": "API key queue size",
+      "keyQueueHelp": "Per key, 0 disables queuing",
+      "accountQueueCapacity": "Account queue size",
       "accountQueueHelp": "Per account, 0 disables queuing",
       "autoReview": {
         "label": "Reserved auto review slots",
@@ -308,12 +308,12 @@
       "keyTimeoutHelp": "Maximum wait for a key slot before returning an error",
       "accountTimeout": "Account queue timeout",
       "accountTimeoutHelp": "Starts on first account queue entry and continues across retries",
-      "queueFailure": "When the account queue is full or times out",
+      "queueFailure": "Account queue failure",
       "queueFailureHelp": "Try another account with capacity or return the queue error if switching is unavailable",
       "queueFailureHelpTitle": "Account switching rules",
       "queueFailureDetails": "Check once without queuing again. Requests pinned to an account, native continuations, and requests bound to a parent session cannot switch on their own.",
       "returnError": "Return error",
-      "trySwitch": "Try another account",
+      "trySwitch": "Try switching",
       "advancedRetry": "Advanced retry and native connection settings",
       "retryGroup": "Retries and rate limits",
       "wsRetries": "Same-account transport retries",
@@ -329,7 +329,7 @@
       "routingAttemptsHelp": "1–32 total, including the initial attempt, same-account service retries and reselection.",
       "retryAfter": {
         "seconds": "Upstream retry wait limit (seconds)",
-        "label": "Upstream retry wait limit",
+        "label": "Max Retry-After wait",
         "waitLimit": "The default 240-second limit applies to each Retry-After wait rather than the total request time",
         "zeroLimit": "Set to 0 to treat any positive wait as over the limit",
         "switchConditions": "Longer waits are skipped. The request can try another account if allowed. Otherwise the error is returned."
@@ -409,13 +409,13 @@
       "customized": "Custom",
       "smartSchedulingSettings": "Smart scheduling settings",
       "smartLabel": "Smart",
-      "smartDescription": "Adjustable weights for load, remaining quota, health, and latency",
-      "quotaResetLabel": "Quota scheduling",
-      "quotaResetDescription": "Use remaining quota on accounts closest to reset",
+      "smartDescription": "Weigh load, remaining quota, health, and latency",
+      "quotaResetLabel": "Soonest reset",
+      "quotaResetDescription": "Prefer accounts closest to reset",
       "roundRobinLabel": "Round robin",
-      "roundRobinDescription": "Cycle through available accounts in order",
+      "roundRobinDescription": "Cycle through available accounts",
       "stickyLabel": "Sticky",
-      "stickyDescription": "Reuse the most recent account until unavailable",
+      "stickyDescription": "Keep the last account until unavailable",
       "quotaResetPrioritySettings": "Quota scheduling settings"
     },
     "access": {
@@ -726,7 +726,7 @@
         "access": "Security",
         "backups": "Backups"
       },
-      "description": "Manage scheduling, upstreams, pricing, security, retention and backups",
+      "description": "Scheduling, upstreams, pricing, security, retention, and backups",
       "sectionsLabel": "Settings sections",
       "undoAllBasicSettingsChanges": "Undo all basic settings changes",
       "unsavedChanges": {
@@ -753,9 +753,9 @@
       "cooldownTime": "Cooldown duration",
       "cooldownHelp": "A failed probe starts another cooldown",
       "cooldownTimeInSeconds": "Cooldown duration in seconds",
-      "recoveryProbeModel": "Recovery probe model",
-      "probeModelHelp": "Leave blank to use the first available model",
-      "requireSuccessfulProbe": "Require a successful probe",
+      "recoveryProbeModel": "Probe model",
+      "probeModelHelp": "Leave blank for the first available model",
+      "requireSuccessfulProbe": "Require success",
       "modelPlaceholder": "Select automatically",
       "rules": "Matching rules",
       "anyRule": "Count failures matching any rule",

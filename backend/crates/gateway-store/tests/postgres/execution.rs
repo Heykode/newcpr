@@ -1165,6 +1165,16 @@ async fn successful_new_chain_should_mark_recent_continuation_failure_recovered(
     assert_eq!(recovered.2, 1);
     assert_eq!(recovered.3, Some(4_000));
     assert!(recovered.4.is_some_and(|latency| latency >= 4_000));
+    let candidate = observability_repository(&database.pool)
+        .usage_record_detail("req_continuation_failed")
+        .await
+        .unwrap()
+        .replay
+        .unwrap();
+    assert!(candidate.first.is_none());
+    assert!(candidate.before.is_none());
+    assert_eq!(recovered.3, Some(4_000));
+    assert!(recovered.4.is_some_and(|latency| latency >= 4_000));
     database.close().await;
 }
 
@@ -1506,6 +1516,170 @@ async fn failed_or_late_new_chain_should_leave_continuation_failure_unresolved()
     .await
     .expect("load late unresolved continuation failure");
     assert_eq!(after_late, (None, None, 1));
+    database.close().await;
+}
+
+#[tokio::test]
+async fn ambiguous_continuation_failures_do_not_claim_the_next_request() {
+    let Some(database) = TestDatabase::create("ambiguous_replay").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let affinity = "a".repeat(64);
+    let start = Utc::now() - Duration::seconds(5);
+    seed_continuation_failure(pool, "req_a", &affinity, start).await;
+    seed_recovery_request(pool, "req_warm", &affinity, start + Duration::seconds(1)).await;
+    sqlx::query("update model_requests set request_kind='prewarm' where id='req_warm'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let store = PgExecutionStore::new(pool.clone());
+    ExecutionStore::finalize_model_request(&store, successful_core_finalization("req_warm"))
+        .await
+        .unwrap();
+    seed_continuation_failure(pool, "req_b", &affinity, start + Duration::seconds(2)).await;
+    seed_recovery_request(pool, "req_replay", &affinity, start + Duration::seconds(3)).await;
+    ExecutionStore::finalize_model_request(&store, successful_core_finalization("req_replay"))
+        .await
+        .unwrap();
+    let unclaimed: i64 = sqlx::query_scalar(
+        "select count(*) from model_requests where id in ('req_a', 'req_b')
+           and recovery_request_id is null and recovery_attempt_count = 0",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(unclaimed, 2);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn replay_uses_the_turn_and_response_chain_across_parallel_branches() {
+    use gateway_core::diagnostics::response_id_hash;
+    let Some(database) = TestDatabase::create("replay_chain").await else {
+        return;
+    };
+    let pool = &database.pool;
+    let store = PgExecutionStore::new(pool.clone());
+    let repository = observability_repository(pool);
+    let affinity = "a".repeat(64);
+    let start = Utc::now() - Duration::seconds(20);
+    let at = |offset| start + Duration::seconds(offset);
+    let hash = |response: &str| response_id_hash(response.as_bytes(), "key_continuation");
+    for (id, offset) in [("req_failed_a", 6), ("req_failed_b", 7)] {
+        seed_continuation_failure(pool, id, &affinity, at(offset)).await;
+        sqlx::query(
+            "update model_requests set diagnostic_trace_json=$2,
+            continuation_unavailable_reason='quota_exhausted',
+            continuation_previous_response_id_hash=$3 where id=$1",
+        )
+        .bind(id)
+        .bind(json!({"turnHash":if id=="req_failed_a" {"a".repeat(64)} else {"b".repeat(64)}}))
+        .bind(hash("req_parent"))
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    for (id, offset, previous) in [
+        ("req_parent", 0, None),
+        ("req_unrelated", 2, None),
+        ("req_first", 8, None),
+        ("req_success", 10, None),
+        ("req_sibling", 12, Some("req_unrelated")),
+        ("req_next", 14, Some("req_success")),
+        ("req_fork", 16, Some("req_success")),
+    ] {
+        seed_recovery_request(pool, id, &affinity, at(offset)).await;
+        sqlx::query(
+            "update model_requests set continuation_requested = ($2::text is not null),
+            continuation_previous_response_id_hash=$2, provider_kind='openai',
+            provider_account_ref=$3 where id=$1",
+        )
+        .bind(id)
+        .bind(previous.map(hash))
+        .bind(if offset < 8 {
+            "acct_status"
+        } else {
+            "acct_new"
+        })
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut end = successful_core_finalization(id);
+        end.completed_at = at(offset + 1).into();
+        end.client_response_id = Some(id.to_owned());
+        end.usage.input_tokens = Some(123);
+        end.usage.cached_tokens = Some(if id == "req_next" { 0 } else { 99 });
+        if id == "req_first" {
+            end.outcome = ExecutionOutcome::Failed;
+            end.error = Some(GatewayError::new(
+                GatewayErrorKind::UpstreamUnavailable,
+                "replay failed",
+            ));
+            end.usage = Usage::new();
+            end.client_status_code = Some(502);
+            end.client_response_id = None;
+        }
+        let trace = TraceContext::new(id);
+        trace
+            .attempt(1)
+            .record_evidence("test.evidence", json!({"id":id}));
+        let mut snapshot = trace.snapshot().unwrap();
+        snapshot["turnHash"] = json!("a".repeat(64));
+        end.diagnostic_trace_json = Some(snapshot.to_string());
+        ExecutionStore::finalize_model_request(&store, end)
+            .await
+            .unwrap();
+        if id == "req_next" {
+            for focus in ["req_failed_a", "req_success"] {
+                let evidence = repository
+                    .usage_record_detail(focus)
+                    .await
+                    .unwrap()
+                    .replay
+                    .unwrap();
+                assert_eq!(evidence.failure.id, "req_failed_a");
+                assert_eq!(evidence.reason.as_deref(), Some("quota_exhausted"));
+                assert_eq!(evidence.before.as_ref().unwrap().id, "req_parent");
+                assert_eq!(evidence.first.as_ref().unwrap().id, "req_first");
+                assert_eq!(
+                    evidence.first.as_ref().unwrap().uncached_input_tokens(),
+                    None
+                );
+                assert_eq!(evidence.recovery.as_ref().unwrap().id, "req_success");
+                assert_eq!(evidence.next.as_ref().unwrap().id, "req_next");
+                assert_eq!(
+                    evidence.next.as_ref().unwrap().uncached_input_tokens(),
+                    Some(123)
+                );
+                assert_eq!(evidence.account_changed(), Some(true));
+                for sample in [evidence.before.unwrap(), evidence.first.unwrap()] {
+                    let attempt = sample.sent_attempt.unwrap();
+                    assert_eq!(attempt.provider_kind.as_str(), "openai");
+                    assert_eq!(
+                        attempt.unique_event("test.evidence").unwrap()["id"],
+                        sample.id
+                    );
+                }
+                assert!(evidence.recovery.unwrap().sent_attempt.is_none());
+            }
+        }
+    }
+    let forked = repository
+        .usage_record_detail("req_failed_a")
+        .await
+        .unwrap()
+        .replay
+        .unwrap();
+    assert!(forked.next.is_none());
+    assert!(
+        repository
+            .usage_record_detail("req_failed_b")
+            .await
+            .unwrap()
+            .replay
+            .is_none()
+    );
     database.close().await;
 }
 

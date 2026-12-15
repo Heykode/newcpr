@@ -88,7 +88,13 @@ impl DefaultReloginService {
                 return Err(AdminError::unavailable("账号 IPv6 出口暂不可用"));
             }
         }
+        let mailbox = self.store()?.mailbox(&entry.email).await;
+        let mailbox_unavailable = mailbox.is_err();
+        let mailbox = mailbox.ok().flatten();
         Ok(ReloginRequest {
+            mailbox_managed: mailbox.is_some(),
+            mailbox: mailbox.flatten(),
+            mailbox_unavailable,
             web_session: entry.maintenance.session.clone(),
             email: entry.email.clone(),
             password: entry.password.clone(),

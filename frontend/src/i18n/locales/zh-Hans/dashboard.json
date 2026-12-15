@@ -47,6 +47,9 @@
       "interval": "自动刷新 30 秒"
     },
     "metrics": {
+      "vsYesterday": "较昨日",
+      "upSinceYesterday": "较昨日上升",
+      "downSinceYesterday": "较昨日下降",
       "title": "核心指标",
       "outputTokens": "输出",
       "inputTokens": "输入",

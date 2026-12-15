@@ -1302,11 +1302,21 @@ pub(super) fn prepare_import(
         {
             changed_fields.push("outbound_proxy".to_owned());
         }
-        if settings.egress_mode.is_some() {
+        if settings.egress_mode.is_some()
+            || (provider_kind == "openai"
+                && settings.template_proxy_mode
+                    == Some(gateway_admin::model::accounts::ImportTemplateProxyMode::DefaultForNew))
+        {
             changed_fields.push("egress_mode".to_owned());
         }
-        changed_fields
-            .extend(["enabled", "concurrency_limit", "weight", "group_ids"].map(str::to_owned));
+        changed_fields.push("enabled".to_owned());
+        if settings.concurrency_limit.is_some() {
+            changed_fields.push("concurrency_limit".to_owned());
+        }
+        if settings.weight.is_some() {
+            changed_fields.push("weight".to_owned());
+        }
+        changed_fields.push("group_ids".to_owned());
         if settings.turn_state_injection_enabled.is_some() {
             changed_fields.push("turn_state_injection_enabled".to_owned());
         }

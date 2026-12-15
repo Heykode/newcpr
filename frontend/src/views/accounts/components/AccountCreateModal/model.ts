@@ -7,7 +7,7 @@ import { accountEgressPatch, sameAccountEgress } from '@/utils/account-egress'
 import { normalizeAccountName } from '@/utils/account-name'
 import { accountModelAccessError } from '../../utils/modelAccess'
 import { purchaseCostPatch } from '../../utils/purchaseCost'
-import { parseAccountSchedulingForm } from '../../utils/schedulingForm'
+import { parseAccountSchedulingForm, parseTemplateSchedulingForm } from '../../utils/schedulingForm'
 
 export type AccountCreateProvider = 'batch' | 'openai' | 'xai' | 'antigravity'
 export type AccountImportMode = 'oauth' | 'access_token' | 'refresh_token' | 'json' | 'two_fa'
@@ -39,6 +39,7 @@ export interface AccountCreateForm {
   oauthCallback: string
   proxyMode: string
   proxyId: string
+  outboundEdited: boolean
   credentialProxyId?: string | null
   egressMode: string
 }
@@ -66,6 +67,7 @@ export function emptyAccountCreateForm(): AccountCreateForm {
     oauthCallback: '',
     proxyMode: 'direct',
     proxyId: '',
+    outboundEdited: false,
     egressMode: 'fixed_ipv6_reuse',
   }
 }
@@ -85,24 +87,41 @@ export function accountCreateEgress(form: AccountCreateForm, openai: boolean) {
   if (snapshot && sameAccountEgress(form, snapshot.draft)) {
     const patch = snapshot.patch
     if (!openai && ((patch.requestProxySource && patch.requestProxySource !== 'account') || (patch.egressMode && patch.egressMode !== 'unchanged')))
-      throw new Error('当前账号平台仅支持服务器直连或指定代理')
+      throw new Error('当前账号平台仅支持部署默认出口或指定代理')
     return { ...patch, ...(!openai ? { requestProxySource: undefined, egressMode: undefined } : {}) }
   }
   return accountEgressPatch(form, openai)
 }
 
-export function accountImportSettings(form: AccountCreateForm, provider = form.provider) {
+export function accountImportScheduling(form: AccountCreateForm) {
+  const parse = form.importTemplate ? parseTemplateSchedulingForm : parseAccountSchedulingForm
+  return parse(form.concurrencyLimit, form.weight)
+}
+
+export function accountImportSettings(
+  form: AccountCreateForm,
+  provider = form.provider,
+  options: { defaultExitForNewOnly?: boolean } = {},
+) {
   const modelError = accountModelAccessError(form.modelAccess)
   if (modelError)
     throw new Error(modelError)
   const customName = normalizeAccountName(form.customName)
-  const scheduling = parseAccountSchedulingForm(form.concurrencyLimit, form.weight)
+  const scheduling = accountImportScheduling(form)
   if (!scheduling.valid)
     throw new Error(scheduling.message)
-  const { requestProxySource, egressMode, outboundProxyId } = accountCreateEgress(form, provider === 'openai')
+  const defaultExitForNewOnly = options.defaultExitForNewOnly === true
+    && form.proxyMode === 'direct'
+    && !form.outboundEdited
+    && !form.importTemplate
+    && !form.templateEgress
+  const { requestProxySource, egressMode, outboundProxyId }: AccountEgressPatch = defaultExitForNewOnly
+    ? {}
+    : accountCreateEgress(form, provider === 'openai')
   const amount = form.purchaseAmount.trim() || undefined
   const salePrice = form.salePrice.trim() || undefined
   return {
+    ...(defaultExitForNewOnly && provider === 'openai' ? { defaultExitForNewOnly: true } : {}),
     ...(outboundProxyId === '' ? { clearOutboundProxy: true } : {}),
     ...(amount || salePrice ? { purchaseCost: purchaseCostPatch(amount, form.purchaseCycleStart, salePrice) } : {}),
     ...(form.platformIcon === undefined ? {} : { platformIcon: form.platformIcon }),
@@ -112,6 +131,9 @@ export function accountImportSettings(form: AccountCreateForm, provider = form.p
     ...(requestProxySource === undefined ? {} : { requestProxySource }),
     ...(egressMode === undefined ? {} : { egressMode }),
     ...scheduling.values,
+    ...(form.importTemplate && (scheduling.values.concurrencyLimit === null || scheduling.values.weight === null)
+      ? { preserveBlankScheduling: true }
+      : {}),
     groupIds: [...new Set(form.groupIds)],
     ...(form.modelAccess ? { modelAccess: { ...form.modelAccess, models: [...form.modelAccess.models] } } : {}),
   }

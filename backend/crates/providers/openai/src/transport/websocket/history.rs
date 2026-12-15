@@ -232,3 +232,134 @@ pub(super) fn fingerprint(value: impl Hash) -> [u8; 32] {
     value.hash(&mut hasher);
     hasher.0.finalize().into()
 }
+
+// Chat 回填时重建消息 ID，函数调用只保留 call_id、名称和原始参数
+// 只接受能逐项核对的完整输出，不跳过 reasoning 或拼接多条消息
+#[derive(Hash)]
+pub(super) enum ChatItem<'a> {
+    Text(&'a str),
+    Function {
+        call_id: &'a str,
+        name: &'a str,
+        arguments: &'a str,
+    },
+    Input(&'a Value),
+}
+
+impl ChatItem<'_> {
+    fn plain_text_metadata(part: &Value) -> bool {
+        ["annotations", "logprobs"]
+            .iter()
+            .all(|key| part[*key].is_null() || part[*key].as_array().is_some_and(Vec::is_empty))
+    }
+
+    fn plain_text_part(part: &Value) -> bool {
+        part["type"] == "output_text" && Self::plain_text_metadata(part)
+    }
+}
+
+// 只在同一轮上游输出内核对 ID，不把它带入下一轮 Chat 的前缀摘要。
+#[derive(Default)]
+pub(super) struct ChatStream {
+    item_id: Option<[u8; 32]>,
+}
+
+impl ChatStream {
+    pub(super) fn bind_id(&mut self, id: Option<&Value>) -> bool {
+        let Some(id) = id else {
+            return true;
+        };
+        let Some(id) = id.as_str().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        let digest = fingerprint(id);
+        *self.item_id.get_or_insert(digest) == digest
+    }
+
+    // Chat 编码器会累积流式事实，完成项与终态不一定重复这些字段。
+    pub(super) fn observe(&mut self, event: &str, value: &Value) -> bool {
+        let first_part = || value["output_index"] == 0 && value["content_index"] == 0;
+        match event {
+            "response.completed" => {
+                let response = &value["response"];
+                response["status"] == "completed"
+                    && response.get("output").is_none_or(Value::is_array)
+            }
+            "response.output_text.annotation.added"
+            | "response.refusal.delta"
+            | "response.refusal.done"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_text.done"
+            | "response.image_generation_call.partial_image" => false,
+            "response.output_text.delta" | "response.output_text.done" => {
+                first_part()
+                    && ChatItem::plain_text_metadata(value)
+                    && self.bind_id(value.get("item_id"))
+            }
+            "response.content_part.added" | "response.content_part.done" => {
+                first_part()
+                    && ChatItem::plain_text_part(&value["part"])
+                    && self.bind_id(value.get("item_id"))
+            }
+            "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
+                value["output_index"] == 0 && self.bind_id(value.get("item_id"))
+            }
+            "response.output_item.added" => {
+                let item = &value["item"];
+                if value["output_index"] != 0
+                    || !item["encrypted_content"].is_null()
+                    || !self.bind_id(item.get("id"))
+                {
+                    return false;
+                }
+                match item["type"].as_str() {
+                    Some("message") => item["content"].as_array().is_some_and(|parts| {
+                        parts.len() <= 1 && parts.iter().all(ChatItem::plain_text_part)
+                    }),
+                    Some("function_call") => {
+                        item["namespace"].is_null() && item["encrypted_function_args"].is_null()
+                    }
+                    _ => false,
+                }
+            }
+            _ => true,
+        }
+    }
+}
+
+impl<'a> ChatItem<'a> {
+    pub(super) fn replay(item: &'a Value) -> Option<Self> {
+        if !item["encrypted_content"].is_null()
+            || !(item["status"].is_null() || item["status"] == "completed")
+        {
+            return None;
+        }
+        match item["type"].as_str()? {
+            "message" if item["role"] == "assistant" => {
+                let [part] = item["content"].as_array()?.as_slice() else {
+                    return None;
+                };
+                if !Self::plain_text_part(part)
+                    || !(item["phase"].is_null() || item["phase"] == "final_answer")
+                {
+                    return None;
+                }
+                Some(Self::Text(
+                    part["text"].as_str().filter(|text| !text.is_empty())?,
+                ))
+            }
+            "function_call"
+                if item["namespace"].is_null() && item["encrypted_function_args"].is_null() =>
+            {
+                Some(Self::Function {
+                    call_id: item["call_id"].as_str().filter(|id| !id.is_empty())?,
+                    name: item["name"].as_str().filter(|name| !name.is_empty())?,
+                    arguments: item["arguments"].as_str()?,
+                })
+            }
+            _ => None,
+        }
+    }
+}

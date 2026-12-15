@@ -128,12 +128,12 @@ onScopeDispose(() => controller?.abort())
       <dt class="text-cp-text-secondary">
         账号并发
       </dt><dd class="m-0">
-        {{ selected.config.concurrencyLimit ?? '默认值' }}
+        {{ selected.config.concurrencyLimit ?? '保留原值' }}
       </dd>
       <dt class="text-cp-text-secondary">
         {{ t('accounts.scheduling.weight') }}
       </dt><dd class="m-0">
-        {{ selected.config.weight }}
+        {{ selected.config.weight ?? '保留原值' }}
       </dd>
       <dt class="text-cp-text-secondary">
         {{ t('accounts.scheduling.groupLabel') }}

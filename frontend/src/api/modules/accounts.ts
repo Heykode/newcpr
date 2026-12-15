@@ -604,6 +604,8 @@ interface AccountDeleteParams {
 }
 
 export interface AccountImportSettings {
+  preserveBlankScheduling?: boolean
+  defaultExitForNewOnly?: boolean
   platformIcon?: string
   credentialProxyId?: string | null
   purchaseCost?: AccountPurchaseUpdate
@@ -614,7 +616,7 @@ export interface AccountImportSettings {
   turnStateInjectionEnabled?: boolean
   requestProxySource?: import('@/utils/request-proxy-source').RequestProxySource
   concurrencyLimit: number | null
-  weight: number
+  weight: number | null
   modelAccess?: AccountModelAccess
   groupIds: string[]
 }

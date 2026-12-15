@@ -236,8 +236,10 @@ task cancellation and ordinary missing-entry/revision fences.
   Accept variant may return an unrendered page shell. Confirm a JSON password page
   or an HTML password form before submitting. Preserve
   email requirements after password/TOTP or during OAuth, and when password entry
-  returns to email verification. Report `email_verification_required`; never send
-  or read email codes. Cover both password-page representations and no-restart cases.
+  returns to email verification. When a server-authorized mailbox is configured,
+  collect only fresh matching login mail for the current flow and submit the code privately.
+  Otherwise report `email_verification_required`. Never expose or persist codes.
+  Cover both password-page representations, no-restart cases and mailbox failures.
 - Old JSONB rows with an empty TOTP secret remain readable/deletable but cannot queue,
   auto-login, enable automatic recovery or push cached credentials. The list hides their
   cached credentials and reports invalid material without mutating storage. Preserve
@@ -388,7 +390,11 @@ preserves acquisition mode and targets; push is a separate confirmation.
   and `template: { id, revision }` only. Resolve and validate one server-side snapshot,
   then use `AccountsService.batch_update` for atomic settings, auditing, provider
   notification and configuration publication. Groups replace assignments, empty groups
-  clear them, null concurrency restores defaults, and no proxy explicitly selects Direct.
+  clear them, and no proxy explicitly selects Direct. Blank template concurrency and
+  weight independently omit the scheduling patch, including quality actions and
+  matching. For imports, the insert defaults are global inheritance and weight 1;
+  an upsert must not replace existing values. Ordinary non-template null concurrency
+  still restores inheritance. Explicit weight 1 is never an omission.
   Reject State=true on any non-OpenAI target before mutation. No credential/device
   replacement, template binding, automatic retry or schema migration is implied.
 - Manual push optionally captures template ID/revision; resolve one immutable config
@@ -706,8 +712,10 @@ remote writes may complete and notify the list but never repopulate a closed dia
 - 302/HTML/negative logout acknowledgement -> uncertain, no success claim.
 - Missing directory target -> distinct diagnostic; explicit 402 disabled workspace -> terminal
   workspace-unavailable. Never classify the former solely as confirmed deactivation.
-- Remote password change / extra email or browser challenge -> manual official verification;
+- Remote password change / unsupported browser challenge -> manual official verification;
   no placeholder action that claims to implement automatic password changes.
+- Email challenge -> per-flow read-only IMAPS collection for an explicitly configured mailbox;
+  no configuration retains manual verification, unavailable configuration reports a safe error.
 
 ### 5. Good / Base / Bad Cases
 
@@ -873,4 +881,58 @@ rewrite a previous workspace's successful push when saving team enrollment.
 After enrollment, persist the explicitly selected team as the default relogin
 workspace; preserve the other pooled workspaces and the existing recovery rules.
 Safe list projections omit private task context, identity fences and large history.
+Keep `team-maintenance/desk` behind admin authentication and return no-store responses.
+Archive only the public batch view, atomically with the new batch. Read old events on
+detail requests, not routine worker updates. A failed business batch needs explicit
+resolution before replacement; a failed read-only scan is retryable. Record membership
+departures only from a complete, newer snapshot of the same mother and workspace.
+Disabled members remain present. Unresolved reviews prevent deregistration of the
+mother. Keep desk writes off the request path.
+Separate the held-seat scan from normal refresh. Require a new complete scan and
+individual manual confirmation before marking a review complete. A new scan needs
+dated deactivations and an unambiguous Premium hold count. A missing standard seat
+is not a reason to reject a read-only review. Group, number and
+review mutations use revision fences. Never reuse a verification state after rebinding.
+Only read mail from authorized IMAPS inboxes using read-only selection and PEEK,
+or administrator-configured pickup URLs. Database mailbox overrides and revocations
+take precedence over the private file. Secret settings are stdin-only for workers;
+list DTOs never return passwords or pickup URLs. Configuration mutations use CAS
+and reject active account jobs. Release database connections before network reads, recheck
+authorization before storing, scope cursors and messages by alias, server and user,
+and keep read/delete operations local to authorized copies. For recognized login
+verification mail, keep a fixed arrival notice without any mail-supplied display
+text. Receiving a notice never changes an account's verification state.
+Persist administrator-requested mail sync jobs independently of browser lifetime
+and relogin capacity. A stop permits the current mailbox to finish and prevents
+the next one. Expired claims can repeat only read-only fetches; generation and
+state fences reject late settlement after a newer claim or stop. Scope pickup
+messages by recipient when supplied, reject cross-origin redirects and bound reads.
 See `docs/team-account-maintenance.md` for entry points and explicit differences.
+
+Automatic seat recovery is separate from manual reviews and ordinary TeamBatch.
+Persist reservations, phase, sent flags, switch UUIDs, entry/exit lanes and deadlines.
+Login preparation uses its own child job under the existing maintenance capacity,
+with a preparation budget shared across mothers. Check live target identity before
+login and before every membership mutation. Serialize the short mother precheck and
+save its refreshed session before releasing mother occupancy; child login must not
+hold the mother or workspace lane. Consume preparation results and advance
+the mother task atomically. Prepare child login again before child-initiated exit.
+Entry lanes and cooldowns are workspace-scoped, including across mother profiles.
+The ordinary-seat lane lasts through switch, removal, release verification and cooldown;
+paused/failed tasks keep ownership. Only confirmed absence, no target hold or invitation,
+and at least one live standard vacancy establish automatic success. Manual exit has
+a separate terminal state. Unknown writes are read-reconciled; explicit retries keep UUIDs.
+Cancellation, deletion and revisions fence late results. Never mutate business credentials
+or request scheduling from the recovery flow. Test all four join/removal combinations,
+restarts, pauses, concurrency and PostgreSQL atomic persistence on the approved host.
+Waiting recovery reservations must not indefinitely block ordinary relogin or
+profile maintenance. Active execution still shares the existing gate. Pausing or
+cancelling a recovery must not cancel an unrelated ordinary login. Manual departure
+skips dwell and switching but retains write spacing. Unknown mutations have at most
+twelve read-only reconciliation attempts before requiring explicit intervention.
+Persist recovery settings with entry revisions; freeze them per task. Global task
+queries support mother/workspace scope, omit inline events and private identity.
+Keep the latest 100 events inline and archive complete events transactionally in
+the dedicated paged table. Deleting a task retains its archive; deleting its entry
+cascades it. Recovery UI batch selection is page-scoped and confirmations freeze
+task IDs and revisions. No recovery or mailbox path changes inference routing.

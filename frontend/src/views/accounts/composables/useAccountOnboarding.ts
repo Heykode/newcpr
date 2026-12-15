@@ -137,7 +137,7 @@ export function useAccountOnboarding(options: {
           data: entry.document,
           ...(createForm.value.importTemplate ? { template: accountImportTemplate(createForm.value, entry.provider), templateSettingsOverride: true } : {}),
           ...(createForm.value.qualityTemplate ? { qualityTemplate: accountImportQualityTemplate(createForm.value) } : {}),
-          settings: accountImportSettings(createForm.value, entry.provider),
+          settings: accountImportSettings(createForm.value, entry.provider, { defaultExitForNewOnly: true }),
           outboundProxyId: accountCreateEgress(createForm.value, entry.provider === 'openai').outboundProxyId || undefined,
         }))
         const encoded = JSON.stringify(items, (_key, value: unknown) => isRecord(value)
@@ -184,7 +184,7 @@ export function useAccountOnboarding(options: {
         const context = {
           provider: requireImportProvider(input.provider),
           reauthorizing: !!account,
-          settings: account ? undefined : accountImportSettings(createForm.value),
+          settings: account ? undefined : accountImportSettings(createForm.value, input.provider, { defaultExitForNewOnly: true }),
           qualityTemplate: account ? undefined : accountImportQualityTemplate(createForm.value),
         }
         let result
@@ -338,15 +338,13 @@ export function useAccountOnboarding(options: {
 
   watch(
     () => createForm.value.provider,
-    (provider, previousProvider) => {
+    (provider) => {
       createForm.value = {
         ...createForm.value,
         googleProfile: provider === 'antigravity' ? createForm.value.googleProfile : undefined,
-        proxyMode: provider === 'openai' && !previousProvider && createForm.value.proxyMode === 'direct'
-          ? 'inherit'
-          : provider !== 'openai' && !['direct', 'proxy'].includes(createForm.value.proxyMode)
-            ? 'direct'
-            : createForm.value.proxyMode,
+        proxyMode: provider !== 'openai' && provider !== 'batch' && !['direct', 'proxy', 'preserve', 'legacy'].includes(createForm.value.proxyMode)
+          ? 'direct'
+          : createForm.value.proxyMode,
         mode: createForm.value.provider === 'batch' ? 'json' : 'oauth',
         importTexts: { access_token: '', refresh_token: '', json: '', two_fa: '' },
         replaceExisting2fa: false,
@@ -362,7 +360,9 @@ export function useAccountOnboarding(options: {
     [
       () => createForm.value.proxyMode,
       () => createForm.value.proxyMode === 'proxy' ? createForm.value.proxyId.trim() : '',
-      () => createForm.value.credentialProxyId ?? null,
+      () => createForm.value.outboundEdited,
+      () => createForm.value.egressMode,
+      () => createForm.value.credentialProxyId,
       () => createForm.value.provider,
       () => createForm.value.mode,
       () => createForm.value.step,

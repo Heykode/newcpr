@@ -1,6 +1,7 @@
 //! OpenAI 管理边界：Provider preparation 与 Redis OAuth pending 适配。
 
 mod plans;
+mod replay;
 
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 use std::collections::BTreeMap;
@@ -16,7 +17,7 @@ use gateway_admin::model::accounts::ConnectionTestEndpoint;
 use gateway_admin::model::observability::{
     CalculatedBillingBreakdown, CurrencyCost, DashboardDesktopRelease, DashboardWireAttribute,
     DashboardWireProfile, DashboardWireTarget, DecimalAmount, DesktopReleaseStatus,
-    ProviderBillingInput,
+    ProviderBillingInput, ReplayAttempt, ReplayComparison,
 };
 use gateway_admin::model::provider_credentials::{
     AuthorizationMutationTarget, AuthorizationOwnerBinding, AuthorizationStarted,
@@ -169,6 +170,10 @@ impl OpenAiAdminProvider {
 
 #[async_trait]
 impl ProviderAdmin for OpenAiAdminProvider {
+    fn compare_replay(&self, before: &ReplayAttempt, first: &ReplayAttempt) -> ReplayComparison {
+        replay::compare(before, first)
+    }
+
     fn response_used_quota_credits(&self, headers: &serde_json::Value) -> bool {
         let Ok(headers) = serde_json::from_value::<Vec<(String, String)>>(headers.clone()) else {
             return false;

@@ -25,7 +25,7 @@ async fn prefilled_import_keeps_edited_settings_exit_and_template_revision_fence
     let service = h.services.account_templates();
     let mut config = template_config();
     config.enabled = false;
-    config.weight = 9;
+    config.weight = Some(9);
     let template = service.save_template(None, config).await.unwrap();
     for (proxy, clear, mode) in [
         (
@@ -38,7 +38,7 @@ async fn prefilled_import_keeps_edited_settings_exit_and_template_revision_fence
     ] {
         let mut command = import_command();
         let mut settings = template_config().settings().unwrap();
-        settings.weight = gateway_core::account::AccountWeight::new(31).unwrap();
+        settings.weight = gateway_core::account::AccountWeight::new(31);
         settings.enabled = true;
         settings.clear_outbound_proxy = clear;
         settings.egress_mode = Some(None);
@@ -101,7 +101,7 @@ async fn import_templates_freeze_the_complete_config_without_mutating_accounts()
         cycle_start: Some(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap()),
     };
     settings.purchase_cost = Some(purchase.clone());
-    settings.weight = gateway_core::account::AccountWeight::new(99).unwrap();
+    settings.weight = gateway_core::account::AccountWeight::new(99);
     command.settings = Some(settings);
     let prepared = service
         .prepare_import(command, template_selection(&template))
@@ -117,7 +117,7 @@ async fn import_templates_freeze_the_complete_config_without_mutating_accounts()
     assert!(h.accounts.import_settings().is_empty());
     assert!(h.accounts.batch_updates.lock().unwrap().is_empty());
 
-    config.weight = 41;
+    config.weight = Some(41);
     service
         .save_template(Some(template_selection(&template)), config)
         .await
@@ -366,8 +366,8 @@ async fn templates_apply_one_snapshot_to_one_or_many_accounts_without_credential
         assert_eq!(update.account_ids, ids);
         assert_eq!(update.enabled, Some(expected.enabled));
         assert_eq!(update.turn_state_injection_enabled, Some(true));
-        assert_eq!(update.concurrency_limit, Some(expected.concurrency_limit));
-        assert_eq!(update.weight, Some(expected.weight));
+        assert_eq!(update.concurrency_limit, expected.concurrency_limit);
+        assert_eq!(update.weight, expected.weight);
         assert_eq!(update.group_ids, Some(expected.group_ids));
         assert_eq!(
             update.outbound_proxy,
@@ -418,8 +418,38 @@ async fn templates_preserve_legacy_state_and_apply_explicit_off_and_empty_settin
         let update = updates.last().unwrap();
         assert_eq!(update.turn_state_injection_enabled, state);
         assert_eq!(update.group_ids, Some(vec![]));
-        assert_eq!(update.concurrency_limit, Some(None));
+        assert_eq!(update.concurrency_limit, None);
         assert_eq!(update.outbound_proxy, Some(AccountProxySelection::Direct));
+    }
+}
+
+#[tokio::test]
+async fn template_blanks_do_not_override_individual_scheduling_values() {
+    let account = account_record("openai");
+    let h = Harness::new(vec![account.clone()]).await;
+    let service = h.services.account_templates();
+    for (limit, weight) in [(None, None), (Some(50), None), (None, Some(1))] {
+        let config = serde_json::from_value(serde_json::json!({
+            "name":format!("Scheduling {limit:?} {weight:?}"), "enabled":true,
+            "concurrencyLimit":limit, "weight":weight, "groupIds":[]
+        }))
+        .unwrap();
+        let template = service.save_template(None, config).await.unwrap();
+        service
+            .apply(
+                vec![account.id.clone()],
+                template_selection(&template),
+                &context("apply"),
+            )
+            .await
+            .unwrap();
+        let updates = h.accounts.batch_updates.lock().unwrap();
+        let update = updates.last().unwrap();
+        assert_eq!(
+            update.concurrency_limit.map(|limit| limit.unwrap().get()),
+            limit
+        );
+        assert_eq!(update.weight.map(|weight| weight.get()), weight);
     }
 }
 

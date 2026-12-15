@@ -170,6 +170,7 @@ where
     Router::new()
         .route("/api/admin/relogin", get(list::<S>))
         .route("/api/admin/team-maintenance/detail", post(team_detail::<S>))
+        .route("/api/admin/team-maintenance/desk", post(team_desk::<S>))
         .route(
             "/api/admin/team-maintenance/register",
             post(team_register::<S>),
@@ -923,6 +924,25 @@ struct TeamStartRequest {
     targets: Vec<gateway_admin::model::team_maintenance::TeamTarget>,
     new_account: Option<NewAccountForm>,
     confirm: Option<String>,
+}
+async fn team_desk<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(request): AdminJson<gateway_admin::model::team_desk::DeskRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let result = state
+        .admin_services()
+        .relogin()
+        .team_desk(request, &auth.context().mutation_context())
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(result)),
+    ))
 }
 async fn team_detail<S>(
     _: AdminAuth,

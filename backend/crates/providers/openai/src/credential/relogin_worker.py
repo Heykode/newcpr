@@ -1,19 +1,28 @@
 """Isolated OAuth login worker. One request on stdin, one result on stdout.
 
 Protocol stages follow the supplied ReloginDesktop OAuth implementation.
-Challenges requiring a browser, email or phone are terminal here, never bypassed.
+Email challenges use the configured account inbox; browser and phone challenges
+still require interaction. Login material never enters the public task output.
 """
 
 import base64
 import hashlib
 import json
+import imaplib
+import os
 import re
 import secrets
 import sys
+import ssl
+import stat
 import time
 import uuid
 from datetime import datetime, timezone
 from http.cookiejar import Cookie
+from email import policy as mail_policy
+from email.parser import BytesParser
+from email.utils import getaddresses
+from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 AUTH = "https://auth.openai.com"
@@ -39,6 +48,171 @@ PLAN_ALIASES = {
 
 class LoginError(Exception):
     pass
+
+
+class _MailText(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.ignore = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("head", "style", "script"):
+            self.ignore += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("head", "style", "script"):
+            self.ignore = max(0, self.ignore - 1)
+
+    def handle_data(self, value):
+        if not self.ignore:
+            self.parts.append(value)
+
+
+class LoginMailbox:
+    """Per-flow, read-only inbox cursor. No persistent OTPs or public mail text."""
+
+    @staticmethod
+    def settings(email):
+        path = os.environ.get("CPR_TEAM_MAILBOX_FILE")
+        if not path:
+            return None
+        with open(path, "rb") as source:
+            meta = os.fstat(source.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_mode & 0o077 or meta.st_size > 1048576:
+                raise ValueError("mailbox configuration")
+            raw = source.read(1048577)
+        if len(raw) > 1048576:
+            raise ValueError("mailbox configuration")
+        data = json.loads(raw)
+        if not isinstance(data, dict) or len(data) > 500:
+            raise ValueError("mailbox configuration")
+        matches = [v for k, v in data.items() if k.strip().lower() == email.lower()]
+        if not matches:
+            return None
+        if len(matches) != 1:
+            raise ValueError("mailbox configuration")
+        value = matches[0]
+        if not isinstance(value, dict) or set(value) not in ({"host", "user", "password"}, {"pickup_url"}):
+            raise ValueError("mailbox configuration")
+        if any(not isinstance(v, str) or not v.strip() or any(ord(c) < 32 for c in v)
+               for v in value.values()):
+            raise ValueError("mailbox configuration")
+        return value
+
+    @staticmethod
+    def checked(result):
+        if result[0] != "OK":
+            raise ValueError("mailbox response")
+        return result[1]
+
+    def connect(self):
+        client = imaplib.IMAP4_SSL(self.config["host"], 993,
+                                  ssl_context=ssl.create_default_context(), timeout=8)
+        try:
+            self.checked(client.login(self.config["user"], self.config["password"]))
+            self.checked(client.select("INBOX", readonly=True))
+            return client
+        except Exception:
+            client.shutdown()
+            raise
+
+    def __init__(self, email):
+        self.email = email.lower()
+        self.config = self.settings(email)
+        self.explicit = False
+        self.initialize()
+
+    @classmethod
+    def configured(cls, email, config):
+        mailbox = object.__new__(cls)
+        mailbox.email, mailbox.config, mailbox.explicit = email.lower(), config, True
+        mailbox.initialize()
+        return mailbox
+
+    def initialize(self):
+        self.used = set()
+        self.pickup = None
+        if self.config and 'pickup_url' in self.config:
+            self.pickup = PickupCursor(self.config['pickup_url'], self.email)
+            return
+        if self.config is not None:
+            # Establish the cursor before the authorization request can send mail.
+            with self.connect() as client:
+                self.validity = int(client.response("UIDVALIDITY")[1][0])
+                self.next_uid = int(client.response("UIDNEXT")[1][0])
+                if self.validity < 1 or self.next_uid < 1:
+                    raise ValueError("mailbox cursor")
+
+    @staticmethod
+    def extract(raw, email):
+        if len(raw) >= 262144:
+            return None
+        msg = BytesParser(policy=mail_policy.default).parsebytes(raw)
+        senders = getaddresses(msg.get_all("From", []))
+        if len(senders) != 1 or senders[0][1].lower().rsplit("@", 1)[-1] not in (
+                "openai.com", "tm.openai.com", "email.openai.com", "auth.openai.com"):
+            return None
+        recipients = getaddresses(sum((msg.get_all(k, []) for k in
+                                      ("To", "Cc", "Delivered-To", "X-Original-To")), []))
+        if email.lower() not in {address.lower() for _, address in recipients}:
+            return None
+        part = msg.get_body(preferencelist=("plain", "html"))
+        if not part:
+            return None
+        body = part.get_content()
+        if part.get_content_subtype() == "html":
+            parser = _MailText()
+            parser.feed(body)
+            body = " ".join(parser.parts)
+        content = str(msg.get("Subject", "")) + "\n" + body
+        if re.search(r"password reset|reset your password|重置密码|密码重置", content, re.I):
+            return None
+        if not re.search(r"verification code|one.time (?:code|password)|login code|sign.in code|"
+                         r"security code|验证码|登录码", content, re.I):
+            return None
+        codes = set(re.findall(r"(?<![0-9])[0-9]{6}(?![0-9])", content))
+        return codes.pop() if len(codes) == 1 else None
+
+    def wait(self, deadline):
+        if self.config is None:
+            raise LoginError("email_verification_required")
+        deadline = min(deadline, time.monotonic() + 90)
+        while time.monotonic() < deadline:
+            if not self.explicit and self.settings(self.email) != self.config:
+                raise LoginError("mailbox_changed")
+            if self.pickup is not None:
+                code = self.pickup.poll()
+                if code:
+                    return code
+                time.sleep(min(2, max(0, deadline - time.monotonic())))
+                continue
+            with self.connect() as client:
+                if int(client.response("UIDVALIDITY")[1][0]) != self.validity:
+                    raise LoginError("mailbox_changed")
+                upper = int(client.response("UIDNEXT")[1][0])
+                if upper > self.next_uid:
+                    ids = self.checked(client.uid("SEARCH", None, "UID",
+                                                  f"{self.next_uid}:{upper - 1}"))[0].split()
+                    fresh = {int(v) for v in ids if self.next_uid <= int(v) < upper}
+                    if len(fresh) > 500:
+                        raise LoginError("mailbox_overflow")
+                    for uid in sorted(fresh, reverse=True):
+                        rows = self.checked(client.uid("FETCH", str(uid), "(BODY.PEEK[]<0.262144>)"))
+                        raw = next((row[1] for row in rows if isinstance(row, tuple)), b"")
+                        try:
+                            code = self.extract(raw, self.email)
+                        except (ValueError, TypeError, LookupError, UnicodeError):
+                            code = None
+                        if code and code not in self.used:
+                            if not self.explicit and self.settings(self.email) != self.config:
+                                raise LoginError("mailbox_changed")
+                            self.used.add(code)
+                            self.next_uid = upper
+                            return code
+                    self.next_uid = upper
+            time.sleep(min(2, max(0, deadline - time.monotonic())))
+        raise LoginError("email_verification_timeout")
 
 
 class OAuthLoginRequired(LoginError):
@@ -345,7 +519,21 @@ class Login:
             data.update(page["payload"])
         return data
 
-    def flow(self, url, oauth=False, state=None):
+    def prepare_login_mailbox(self):
+        try:
+            if self.request.get('mailbox_unavailable'):
+                raise ValueError('mailbox unavailable')
+            self.login_mailbox = (LoginMailbox.configured(self.request["email"], self.request['mailbox'])
+                                  if self.request.get('mailbox_managed') else LoginMailbox(self.request["email"]))
+            self.mailbox_error = False
+        except Exception:
+            # Each authorization flow needs its own cursor before it can send mail.
+            self.login_mailbox = None
+            self.mailbox_error = True
+
+    def flow(self, url, oauth=False, state=None, mailbox_prepared=False):
+        if not mailbox_prepared:
+            self.prepare_login_mailbox()
         response = self.fetch("GET", url)
         counts = {}
         password_entry_attempted = False
@@ -449,17 +637,33 @@ class Login:
                 endpoint = "/api/accounts/mfa/verify"
                 payload = {"id": factor, "type": "totp", "code": self.totp.now()}
             elif page_type in ("email_otp_verification", "email_otp_send"):
-                # Adapt li-zane/sub2api-helper af529bdf's initial Web-login
-                # password entry: one navigation in this session, never a retry
-                # around an email check imposed after password/TOTP verification.
-                if (page_type == "email_otp_verification" and not oauth
-                        and not password_entry_attempted and not credentials_submitted
-                        and self.request.get("password")):
-                    password_entry_attempted = password_entry_pending = True
-                    response = self.fetch("GET", AUTH + "/log-in/password",
-                                          headers=password_entry_headers)
-                    continue
-                raise LoginError("email_verification_required")
+                if self.mailbox_error:
+                    raise LoginError("mailbox_unavailable")
+                if self.login_mailbox.config is not None:
+                    if page_type == "email_otp_send":
+                        response = self.fetch("GET", AUTH + "/api/accounts/email-otp/send",
+                                              headers={"Referer": AUTH + "/email-verification"})
+                        continue
+                    try:
+                        code = self.login_mailbox.wait(self.deadline - 5)
+                    except LoginError:
+                        raise
+                    except Exception:
+                        raise LoginError("mailbox_unavailable") from None
+                    credentials_submitted = True
+                    password_entry_pending = False
+                    endpoint = "/api/accounts/email-otp/validate"
+                    payload = {"code": code}
+                else:
+                    # Keep the existing password-first route when no inbox is configured.
+                    if (page_type == "email_otp_verification" and not oauth
+                            and not password_entry_attempted and not credentials_submitted
+                            and self.request.get("password")):
+                        password_entry_attempted = password_entry_pending = True
+                        response = self.fetch("GET", AUTH + "/log-in/password",
+                                              headers=password_entry_headers)
+                        continue
+                    raise LoginError("email_verification_required")
             elif page_type in ("workspace", "workspace_select", "sign_in_with_chatgpt_codex",
                                "sign_in_with_chatgpt_codex_consent", "codex_consent"):
                 choices = data.get("workspaces") or data.get("workspace_choices") or data.get("available_workspaces")
@@ -513,6 +717,7 @@ class Login:
                 "/api/accounts/authorize/continue": "/log-in",
                 "/api/accounts/password/verify": "/log-in/password",
                 "/api/accounts/mfa/verify": "/mfa-challenge",
+                "/api/accounts/email-otp/validate": "/email-verification",
                 "/api/accounts/workspace/select": "/sign-in-with-chatgpt/codex/consent",
                 "/api/accounts/organization/select": "/sign-in-with-chatgpt/codex/organization",
                 "/api/accounts/session/select": "/choose-an-account",
@@ -536,6 +741,7 @@ class Login:
     def fresh_web_login(self):
         self.web_login_performed = True
         self.stage = "web_login"
+        self.prepare_login_mailbox()
         csrf = self.body(self.fetch("GET", WEB + "/api/auth/csrf")).get("csrfToken")
         if not csrf:
             raise LoginError("csrf_missing")
@@ -546,7 +752,7 @@ class Login:
         url = self.body(response).get("url")
         if not url:
             raise LoginError("authorize_missing")
-        self.flow(url)
+        self.flow(url, mailbox_prepared=True)
         self.verify_web_session()
 
     def verify_web_session(self):

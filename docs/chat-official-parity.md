@@ -2,7 +2,9 @@
 
 ## 当前来源与边界
 
-本轮接入官方 `b13f2141f8dff9cd119afb57164a40e6713eadef` 的流式首角色帧修复，见[第十轮合并记录](upstream-v3641-round10-native-parity.md)。首次 v3.57.0 接入来源为 `db22550e6172e7a3537eb53441ae9ce73bc50cd5`，旧 v3.35.1 转换器及验收记录保存在 Git 历史，不能继续作为当前拒绝字段或转换时机的要求。
+官方 `01917fde` 新增 Codex OAuth 上游 WebSocket 的 Chat JSON/SSE 增量续接，见[第十二轮合并记录](upstream-v3641-round12-native-parity.md)。客户端仍须提交完整 `messages`，不能用连接内优化替代客户端历史。
+
+官方 `b13f2141f8dff9cd119afb57164a40e6713eadef` 的流式首角色帧修复见[第十轮合并记录](upstream-v3641-round10-native-parity.md)。首次 v3.57.0 接入来源为 `db22550e6172e7a3537eb53441ae9ce73bc50cd5`，旧 v3.35.1 转换器及验收记录保存在 Git 历史，不能继续作为当前拒绝字段或转换时机的要求。
 
 rc.5 固定目标 `6159837a9005768c891c629f287c6a12c6bd3090` 更新匿名工具结果规则，后续 `66a9e479` 修复工具历史。现行配对与拒绝规则见[Chat 兼容边界](api.md#chat-兼容边界)。
 
@@ -16,6 +18,7 @@ Codex 和 xAI 目标是 Responses，AGY 是 GenAI。纯 Messages 转换 helper �
 | 公共 Chat 校验、工具、结果 | `gateway-protocol/src/chat_completions/`；仅适配本地 usage 字段名和格式 |
 | API 入站 | `gateway-api/src/openai/chat/mod.rs`；鉴权、解压、原始模型及 session_context 进入既有 Core |
 | 选号后转换 | `providers/openai/src/provider/chat.rs`、`providers/xai/src/provider/chat/`、`providers/antigravity/src/provider/chat.rs` |
+| 连接内历史 | OpenAI `provider/mod.rs` 按转换前的协议标记请求；`transport/client_sse.rs` 仅在独占上游 WS 时对出站副本匹配。Chat 与 Responses 不共享历史，未命中则发送完整输入 |
 | 执行和结算 | 本地 ExecutionSession/Redis 准入，保留身份、出口、严格亲和与费用；Excel/托管 State 已退役，没有插件执行器 |
 | 跨尝试身份 | `ResponseExecutionSession` 从 `NewModelRequest.started_at` 传递同一入口时间，三平台复用 `ChatIdentity::from_request`，不以重试时间重建身份 |
 | 流式前导 | 仅 Codex 流式转换器确认单独角色帧。`ProviderStream` 要求原事件可重放、非终态且一对一；`ChatEncoder` 去除重试补发的角色帧，不吞实际输出 |

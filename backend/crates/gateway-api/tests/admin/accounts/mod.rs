@@ -2884,6 +2884,7 @@ mod import_settings {
             ("customName", json!("bad\nname")),
             ("concurrencyLimit", json!(0)),
             ("concurrencyLimit", json!(4_294_967_296_u64)),
+            ("weight", json!(null)),
             ("weight", json!(0)),
             ("weight", json!(101)),
             ("groupIds", json!(["invalid-group"])),
@@ -2903,6 +2904,31 @@ mod import_settings {
             assert_eq!(
                 oauth.validate().expect_err("invalid settings").field(),
                 field
+            );
+        }
+    }
+
+    #[test]
+    fn template_import_and_oauth_preserve_blank_scheduling_only_when_requested() {
+        for weight in [json!(null), json!(1), json!(100), json!(0), json!(101)] {
+            let settings = json!({
+                "enabled": true, "concurrencyLimit": null, "weight": weight,
+                "preserveBlankScheduling": true, "groupIds": []
+            });
+            let import: AccountImportRequest = serde_json::from_value(
+                json!({"provider": "openai", "data": {}, "settings": settings}),
+            )
+            .unwrap();
+            let oauth: CompleteAccountAuthorizationRequest = serde_json::from_value(json!({
+                "provider": "openai", "flowId": "flow-test", "callbackUrl": "code", "settings": settings
+            }))
+            .unwrap();
+            let valid = weight.is_null() || matches!(weight.as_u64(), Some(1..=100));
+            assert_eq!(import.validate().is_ok(), valid);
+            assert_eq!(oauth.validate().is_ok(), valid);
+            assert_eq!(
+                serde_json::to_value(import).unwrap()["settings"]["weight"],
+                weight
             );
         }
     }
@@ -2929,6 +2955,62 @@ mod import_settings {
                 "missing {field}"
             );
         }
+    }
+
+    #[test]
+    fn default_exit_for_new_only_is_round_trippable_and_rejects_conflicting_routes() {
+        let settings = json!({
+            "enabled": true,
+            "concurrencyLimit": null,
+            "weight": 1,
+            "groupIds": [],
+            "defaultExitForNewOnly": true
+        });
+        for provider in ["openai", "xai", "antigravity"] {
+            let import: AccountImportRequest = serde_json::from_value(json!({
+                "provider": provider, "data": {}, "settings": settings
+            }))
+            .unwrap();
+            assert!(import.validate().is_ok());
+            assert_eq!(
+                serde_json::to_value(import).unwrap()["settings"]["defaultExitForNewOnly"],
+                true
+            );
+            let oauth: CompleteAccountAuthorizationRequest = serde_json::from_value(json!({
+                "provider": provider, "flowId": "flow-test", "callbackUrl": "code", "settings": settings
+            }))
+            .unwrap();
+            assert!(oauth.validate().is_ok());
+        }
+
+        for (key, value) in [
+            ("clearOutboundProxy", json!(true)),
+            ("egressMode", json!("unchanged")),
+            ("requestProxySource", json!("account")),
+        ] {
+            let mut conflicting = settings.clone();
+            conflicting[key] = value;
+            let import: AccountImportRequest = serde_json::from_value(json!({
+                "provider": "openai", "data": {}, "settings": conflicting
+            }))
+            .unwrap();
+            assert_eq!(
+                import.validate().unwrap_err().field(),
+                "defaultExitForNewOnly"
+            );
+        }
+
+        let import: AccountImportRequest = serde_json::from_value(json!({
+            "provider": "openai",
+            "data": {},
+            "outboundProxyId": "proxy-selected",
+            "settings": settings
+        }))
+        .unwrap();
+        assert_eq!(
+            import.validate().unwrap_err().field(),
+            "defaultExitForNewOnly"
+        );
     }
 }
 

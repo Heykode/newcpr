@@ -25,5 +25,5 @@ export const accountGroupColumns = defineTableColumns<AccountGroup>([
   { key: 'capacity', label: '容量', kind: 'custom', size: 'md' },
   { key: 'usage', label: '用量', kind: 'custom' },
   { key: 'updatedAtDisplay', label: '更新时间', kind: 'datetime' },
-  { key: 'actions', label: '操作', kind: 'actions', size: 'lg' },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 3 },
 ])

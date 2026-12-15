@@ -161,11 +161,11 @@ const statusBars = computed(() => {
 </script>
 
 <template>
-  <BaseCard as="article" class="w-full xl:min-h-112.5">
+  <BaseCard as="article" class="w-full @min-[68rem]/dashboard:min-h-112.5">
     <div
-      class="grid xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1.28fr)_minmax(280px,0.9fr)] xl:gap-7"
+      class="grid @min-[68rem]/dashboard:grid-cols-[minmax(0,0.9fr)_minmax(0,1.28fr)_minmax(280px,0.9fr)] @min-[68rem]/dashboard:gap-7"
     >
-      <section class="min-w-0 w-full pb-6 xl:h-100.5 xl:pb-0">
+      <section class="min-w-0 w-full pb-6 @min-[68rem]/dashboard:h-100.5 @min-[68rem]/dashboard:pb-0">
         <h2 class="m-0 text-xl leading-[1.15] font-heavy text-cp-text">
           {{ t('dashboard.scheduling.title') }}
         </h2>
@@ -173,8 +173,8 @@ const statusBars = computed(() => {
           {{ t('dashboard.scheduling.description') }}
         </p>
 
-        <div class="mt-6.75 grid gap-4 xl:h-82.5 xl:grid-rows-[122px_90px_minmax(0,1fr)]">
-          <div class="grid h-30.5 content-between rounded-cp-lg bg-cp-fill-alter/70 p-4 xl:h-auto">
+        <div class="mt-6.75 grid gap-4 @min-[68rem]/dashboard:h-82.5 @min-[68rem]/dashboard:grid-rows-[122px_90px_minmax(0,1fr)]">
+          <div class="grid h-30.5 content-between rounded-cp-lg bg-cp-fill-alter/70 p-4 @min-[68rem]/dashboard:h-auto">
             <span class="block h-3.5 text-xs leading-[1.15] font-emphasis text-cp-text-secondary">{{ t('dashboard.scheduling.occupiedSlots') }}</span>
             <div>
               <div class="h-8.5">
@@ -194,7 +194,7 @@ const statusBars = computed(() => {
           </div>
 
           <div
-            class="grid h-22.5 grid-cols-3 gap-4 rounded-cp-lg bg-cp-fill-alter/70 p-4 xl:h-auto"
+            class="grid h-22.5 grid-cols-3 gap-4 rounded-cp-lg bg-cp-fill-alter/70 p-4 @min-[68rem]/dashboard:h-auto"
           >
             <div v-for="stat in scheduleStats" :key="stat.label" class="grid content-between">
               <span class="text-xs leading-[1.15] font-emphasis text-cp-text-secondary">{{ stat.label }}</span>
@@ -206,7 +206,7 @@ const statusBars = computed(() => {
             </div>
           </div>
 
-          <div class="grid h-20.5 content-between rounded-cp-lg bg-cp-fill-alter/70 p-4 xl:h-auto">
+          <div class="grid h-20.5 content-between rounded-cp-lg bg-cp-fill-alter/70 p-4 @min-[68rem]/dashboard:h-auto">
             <span class="text-xs leading-[1.15] font-emphasis text-cp-text-secondary">{{ t('dashboard.scheduling.strategy') }}</span>
             <strong class="block text-[17px] leading-[1.15] font-emphasis text-cp-text">
               {{ strategyLabel }}
@@ -224,27 +224,27 @@ const statusBars = computed(() => {
         </p>
 
         <div
-          class="mt-5 flex w-full flex-col gap-2 overflow-hidden xl:mt-6.75 xl:gap-2.5 xl:@lg:h-82.5"
+          class="mt-5 flex w-full flex-col gap-2 overflow-hidden @min-[68rem]/dashboard:mt-6.75 @min-[68rem]/dashboard:gap-2.5 @min-[68rem]/dashboard:@lg:h-82.5"
         >
           <BaseEmpty
             v-if="accounts.length === 0"
             :title="t('dashboard.activeAccounts.empty')"
             surface="inset"
-            class="min-h-40 place-content-center xl:min-h-82.5"
+            class="min-h-40 place-content-center @min-[68rem]/dashboard:min-h-82.5"
           />
-          <TransitionGroup v-else name="account-usage" tag="div" class="relative flex w-full flex-col gap-2 xl:gap-2.5">
+          <TransitionGroup v-else name="account-usage" tag="div" class="relative flex w-full flex-col gap-2 @min-[68rem]/dashboard:gap-2.5">
             <article
               v-for="account in accounts"
               :key="account.id"
-              class="grid w-full shrink-0 grid-cols-1 gap-3 rounded-xl bg-cp-fill-alter/70 px-3.5 py-3.5 transition-colors xl:@lg:h-18.75 xl:@lg:grid-cols-[minmax(0,1.32fr)_minmax(64px,0.4fr)_minmax(66px,0.42fr)_minmax(96px,0.7fr)] xl:@lg:items-center xl:@lg:gap-3 xl:@lg:px-4 xl:@lg:py-0"
+              class="grid w-full shrink-0 grid-cols-1 gap-3 rounded-xl bg-cp-fill-alter/70 px-3.5 py-3.5 transition-colors @min-[68rem]/dashboard:@lg:h-18.75 @min-[68rem]/dashboard:@lg:grid-cols-[minmax(0,1.32fr)_minmax(64px,0.4fr)_minmax(66px,0.42fr)_minmax(96px,0.7fr)] @min-[68rem]/dashboard:@lg:items-center @min-[68rem]/dashboard:@lg:gap-3 @min-[68rem]/dashboard:@lg:px-4 @min-[68rem]/dashboard:@lg:py-0"
             >
               <DashboardAccountIdentity
                 :account="account"
-                class="min-w-0 xl:@lg:pr-4"
+                class="min-w-0 @min-[68rem]/dashboard:@lg:pr-4"
               />
 
               <span
-                class="grid min-w-0 grid-cols-[minmax(0,0.82fr)_minmax(0,0.64fr)_minmax(104px,1fr)] items-start gap-3 xl:@lg:contents"
+                class="grid min-w-0 grid-cols-[minmax(0,0.82fr)_minmax(0,0.64fr)_minmax(104px,1fr)] items-start gap-3 @min-[68rem]/dashboard:@lg:contents"
               >
                 <span class="grid min-w-0 gap-1">
                   <span class="text-cp-xs leading-none font-bold text-cp-text-quaternary">
@@ -278,7 +278,7 @@ const statusBars = computed(() => {
         </div>
       </section>
 
-      <section class="min-w-0 w-full pt-6 xl:h-100.5 xl:pt-0">
+      <section class="min-w-0 w-full pt-6 @min-[68rem]/dashboard:h-100.5 @min-[68rem]/dashboard:pt-0">
         <header class="flex h-12.5 items-start justify-between">
           <div>
             <h2 class="m-0 text-xl leading-[1.15] font-heavy text-cp-text">

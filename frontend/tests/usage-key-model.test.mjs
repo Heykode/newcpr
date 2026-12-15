@@ -100,7 +100,7 @@ function loadSource(filename) {
         return { defineTableColumns: columns => columns }
       if (name === '@/components/base/BaseIconButton.vue')
         return button
-      if (name === '@/components/base/BaseSelect.vue')
+      if (name === '@/components/base/BaseSelect.vue' || name === '@/components/base/BaseSegmented.vue')
         return select
       if (name === '@/components/base/BaseEmpty.vue')
         return vue.defineComponent({ props: ['title'], setup: props => () => vue.h('p', props.title) })

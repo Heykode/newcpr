@@ -150,11 +150,11 @@ function formatTooltip(params: unknown) {
     as="article"
     :title="t('usage.health.title')"
     :description="description"
-    class="min-h-90 xl:h-full"
+    class="@container/health h-full min-h-90 min-w-0"
   >
     <template #body>
       <div class="grid min-h-66" :class="hasData ? 'gap-3' : 'h-full'">
-        <div v-if="hasData && health" class="grid grid-cols-2 gap-2 rounded-xl bg-cp-fill-quaternary/45 p-2 sm:grid-cols-4">
+        <div v-if="hasData && health" class="grid grid-cols-2 gap-2 rounded-xl bg-cp-fill-quaternary/45 p-2 @min-[26rem]/health:grid-cols-4">
           <div class="grid gap-1 px-2">
             <span class="text-[10px] font-bold text-cp-text-quaternary">{{ t('usage.health.serviceSuccessRate') }}</span>
             <strong class="font-mono text-cp-base font-heavy tabular-nums text-cp-green-text">

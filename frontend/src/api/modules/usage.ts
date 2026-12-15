@@ -270,7 +270,29 @@ export interface RelatedRequest {
   completedAt: string | null
 }
 
+export interface ReplaySample {
+  id: string
+  logicalOutcome: string
+  inputTokens: number | null
+  cachedInputTokens: number | null
+  uncachedInputTokens: number | null
+}
+
+export interface ReplayDiagnosis {
+  failure: ReplaySample
+  reason: string | null
+  recovery: ReplaySample | null
+  verified: boolean
+  before: ReplaySample | null
+  first: ReplaySample | null
+  next: ReplaySample | null
+  accountChanged: boolean | null
+  cacheKeyEqual: boolean | null
+  history: 'equal' | 'instructions' | 'tools' | 'message' | 'tool_result' | 'input' | null
+}
+
 export type UsageRecordDetail = UsageRecord & {
+  replay?: ReplayDiagnosis | null
   trace: RequestTrace | null
   relatedRequests: RelatedRequest[]
   attempts: UsageAttempt[]

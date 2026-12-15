@@ -62,7 +62,7 @@ use crate::credential::{
     RuntimeCodexCookie, SelectCodexCredential, SelectCodexProviderEndpointCredential,
     derive_cache_preference, derive_codex_cyber_policy_session_key,
     derive_codex_endpoint_session_affinity, derive_codex_session_affinity,
-    derive_codex_transport_key, derive_previous_response_id_hash, derive_turn_alias,
+    derive_codex_transport_key, derive_turn_alias,
 };
 use crate::session_transport::CodexSessionTransportRecovery;
 use crate::transport::canonical::{
@@ -78,8 +78,9 @@ use crate::transport::profile::{
     APPCAST_POLL_INTERVAL, CodexDesktopReleaseService, CodexWireProfileState,
 };
 use crate::transport::protocol::responses::{
-    CodexResponsesRequest, PREVIOUS_RESPONSE_NOT_FOUND_CODE, PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE,
-    PreviousResponseScope, ResponseEventSignals, TransportRequirement, transport_requirement,
+    CodexResponsesRequest, HistoryProtocol, PREVIOUS_RESPONSE_NOT_FOUND_CODE,
+    PREVIOUS_RESPONSE_NOT_FOUND_MESSAGE, PreviousResponseScope, ResponseEventSignals,
+    TransportRequirement, transport_requirement,
 };
 use crate::transport::protocol::websocket::WEBSOCKET_CONNECTION_LIMIT_REACHED_CODE;
 use crate::transport::request::{
@@ -557,8 +558,17 @@ impl Provider for CodexProvider {
         let continuation = ContinuationRequestObservation {
             affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
                 .and_then(|affinity| affinity.persistence_hash().map(ToOwned::to_owned)),
+            turn_hash: gateway_protocol::openai::codex_turn_id(
+                request.protocol_payload().body(),
+                request.protocol_payload().context(),
+            )
+            .and_then(|turn| derive_turn_alias(&turn, client_api_key_id))
+            .map(|key| key.expose_to_store().to_owned()),
             previous_response_id_hash: previous_response_id.map(|response_id| {
-                derive_previous_response_id_hash(response_id, client_api_key_id)
+                gateway_core::diagnostics::response_id_hash(
+                    response_id.as_bytes(),
+                    client_api_key_id.as_str(),
+                )
             }),
             requested: previous_response_id.is_some(),
         };
@@ -816,6 +826,9 @@ impl Provider for CodexProvider {
         );
         let mut upstream_request = encode_generate_request(generate, upstream_model.as_str(), None)
             .map_err(map_request_error)?;
+        if is_chat {
+            upstream_request.history_protocol = HistoryProtocol::Chat;
+        }
         upstream_request.quality_probe = generate.quality_probe().cloned();
         quality_probe::initialize(
             &mut upstream_request,

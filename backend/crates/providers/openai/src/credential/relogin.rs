@@ -21,6 +21,8 @@ use tokio::{
 };
 
 const WORKER: &str = concat!(
+    include_str!("../../../../../runtime/mail_pickup.py"),
+    "\n",
     include_str!("team_worker.py"),
     "\n",
     include_str!("relogin_worker.py")
@@ -37,6 +39,9 @@ pub(crate) async fn login(
 ) -> Result<ReloginCredential, ProviderAdminError> {
     let input = serde_json::to_vec(&serde_json::json!({
         "email": request.email,
+        "mailbox": request.mailbox,
+        "mailbox_managed": request.mailbox_managed,
+        "mailbox_unavailable": request.mailbox_unavailable,
         "password": request.password,
         "mfa_secret": request.mfa_secret,
         "workspace_id": request.workspace_id,
@@ -83,7 +88,11 @@ pub(crate) async fn login(
             }
             Some("identity_mismatch" | "plan_mismatch") => "新凭据身份、套餐或工作区不符，未推送",
             Some("email_verification_required") => {
-                "上游仍要求邮箱验证码，请在官方页面完成验证后重试"
+                "登录需要邮箱验证码，请配置该账号的收件邮箱或在官方页面完成验证"
+            }
+            Some("email_verification_timeout") => "等待登录验证码超时，请检查收件邮箱后重试",
+            Some("mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable") => {
+                "登录收件邮箱不可用或配置已变化，请核对后重试"
             }
             Some("interaction_required" | "login_loop") => {
                 "登录需要人工交互或流程已变化，请人工重新授权"
@@ -232,6 +241,9 @@ pub(crate) async fn maintain(
     use gateway_admin::model::relogin_maintenance::*;
     let input = serde_json::to_vec(&serde_json::json!({
         "email": request.login.email, "password": request.login.password,
+        "mailbox": request.login.mailbox,
+        "mailbox_managed": request.login.mailbox_managed,
+        "mailbox_unavailable": request.login.mailbox_unavailable,
         "mfa_secret": request.login.mfa_secret, "workspace_id": request.login.workspace_id,
         "source_ip": request.login.source_ip,
         "proxy": request.login.outbound_proxy.as_ref().map(|proxy| proxy.expose_url()),
@@ -286,7 +298,13 @@ pub(crate) async fn maintain(
             }
             "mfa_factor_missing" => "上游未返回唯一的 TOTP 因子，未执行停用",
             "interaction_required" => "上游要求人工验证，请在官方页面完成",
-            "email_verification_required" => "上游仍要求邮箱验证码，请在官方页面完成验证后重试",
+            "email_verification_required" => {
+                "登录需要邮箱验证码，请配置收件邮箱或在官方页面完成验证"
+            }
+            "email_verification_timeout" => "等待登录验证码超时，请检查收件邮箱后重试",
+            "mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable" => {
+                "登录收件邮箱不可用或配置已变化，请核对后重试"
+            }
             "password_rejected" => "密码验证失败，请检查本地资料",
             "mfa_rejected" => "2FA 验证失败，请检查密钥与服务器时间",
             "rate_limited" => "上游限流，请稍后重试",
@@ -349,13 +367,17 @@ pub(crate) async fn maintain_team(
     use gateway_admin::model::team_maintenance::TeamOutcome;
     let input = serde_json::to_vec(&serde_json::json!({
         "email": request.login.email, "password": request.login.password,
+        "mailbox": request.login.mailbox,
+        "mailbox_managed": request.login.mailbox_managed,
+        "mailbox_unavailable": request.login.mailbox_unavailable,
         "mfa_secret": request.login.mfa_secret, "workspace_id": request.login.workspace_id,
         "source_ip": request.login.source_ip,
         "proxy": request.login.outbound_proxy.as_ref().map(|p| p.expose_url()),
         "web_session": request.login.web_session, "action": "team",
         "team": {"operation": request.operation, "workspaceId": request.workspace_id,
             "email": request.email, "memberId": request.member_id, "seatType": request.seat_type,
-            "sourceWorkspaceId": request.source_workspace_id},
+            "sourceWorkspaceId": request.source_workspace_id,
+            "mutation": request.mutation},
     }))
     .map_err(|_| error("团队维护请求编码失败"))?;
     let payload = run_worker(input).await?;
@@ -400,9 +422,14 @@ pub(crate) async fn maintain_team(
             Some("team_transfer_unconfirmed") => "尚未确认个人空间已合入目标团队，请核实后继续",
             Some("team_pagination_limit") => "成员数量超过查询范围，未将部分结果作为完整列表",
             Some("team_response_invalid") => "上游团队响应格式变化，请稍后核对",
+            Some("team_capacity_unknown") => "实时席位容量不完整，请重新扫描后核对",
+            Some("email_verification_timeout") => "等待登录验证码超时，请检查收件邮箱后重试",
+            Some("mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable") => {
+                "登录收件邮箱不可用或配置已变化，请核对后重试"
+            }
             Some("rate_limited") => "上游限流，请稍后核对执行结果",
             Some("email_verification_required" | "interaction_required") => {
-                "登录需要人工验证，请先处理失效重登"
+                "登录需要本人验证，请完成验证后在账号维护中重试"
             }
             _ => "团队维护未完成，请检查登录状态并核对上游结果",
         }));

@@ -17,16 +17,14 @@ import ProviderFilterSegmented from '@/components/ProviderFilterSegmented.vue'
 import { t } from '@/i18n'
 import DetailedCaptureControl from './components/DetailedCaptureControl.vue'
 import OpsErrorPanel from './components/OpsErrorPanel.vue'
-import UsageErrorDetailModal from './components/UsageErrorDetailModal.vue'
+import UsageDetailModal from './components/UsageDetailModal.vue'
 import UsageFilters from './components/UsageFilters.vue'
 import UsageInsightsGrid from './components/UsageInsightsGrid.vue'
 import UsageQueryFilters from './components/UsageQueryFilters.vue'
-import UsageRecordDetailModal from './components/UsageRecordDetailModal.vue'
 import UsageRecordsTable from './components/UsageRecordsTable.vue'
 import UsageSummaryCards from './components/UsageSummaryCards.vue'
 import { useUsageFilters } from './composables/useUsageFilters'
 import { useUsageRecordColumns } from './composables/useUsageRecordColumns'
-import { useUsageRecordDetail } from './composables/useUsageRecordDetail'
 import { useUsageRecordsTable } from './composables/useUsageRecordsTable'
 import { useUsageTimeRange } from './composables/useUsageTimeRange'
 
@@ -95,12 +93,7 @@ const {
   errorOrigin,
 })
 
-const { showDetailModal, selectedUsageRecord, detailIsError, detailLoading, detailError, handleViewDetail, reloadDetail } = useUsageRecordDetail()
-const fullDetail = shallowRef(false)
-watch([showDetailModal, () => selectedUsageRecord.value?.requestId], () => {
-  fullDetail.value = false
-})
-const errorDetail = computed(() => !fullDetail.value && detailIsError.value)
+const detailModal = useTemplateRef('detailModal')
 
 function applyFilter(value: UsageFilterParams) {
   draft.value = {
@@ -122,19 +115,15 @@ watch(timeRange, () => {
 </script>
 
 <template>
-  <div class="w-full">
-    <BasePageHeader title="使用统计" :description="t('usage.page.description')">
-      <template #actions>
-        <ProviderFilterSegmented
-          v-model="providerQuery"
-          :disabled="refreshingList"
-          class="w-31 shrink-0"
-        />
-      </template>
-    </BasePageHeader>
+  <div class="@container/usage w-full">
+    <BasePageHeader title="使用统计" :description="t('usage.page.description')" />
 
     <BaseCard padding="compact" class="mb-4 overflow-visible!">
-      <UsageQueryFilters v-model="draft" :range="timeRangeParams" :errors="recordView === 'errors'" :error="filterError" />
+      <UsageQueryFilters v-model="draft" :range="timeRangeParams" :errors="recordView === 'errors'" :error="filterError">
+        <template #provider="{ compact }">
+          <ProviderFilterSegmented v-model="providerQuery" :compact="compact" :disabled="refreshingList" class="shrink-0" :class="compact ? '' : 'w-41'" />
+        </template>
+      </UsageQueryFilters>
     </BaseCard>
 
     <UsageSummaryCards :summary="summary.data" :loading="summary.loading" :error="summary.error" />
@@ -218,7 +207,7 @@ watch(timeRange, () => {
                         variant="ghost"
                         size="sm"
                         :label="label"
-                        @click="handleViewDetail(row)"
+                        @click="detailModal?.open(row)"
                       >
                         <Eye class="size-3.5" />
                       </BaseIconButton>
@@ -249,7 +238,6 @@ watch(timeRange, () => {
       </template>
     </BaseCard>
 
-    <UsageErrorDetailModal v-if="errorDetail" v-model="showDetailModal" :record="selectedUsageRecord" :loading="detailLoading" :error="detailError" @retry="reloadDetail" @full-detail="fullDetail = true" />
-    <UsageRecordDetailModal v-else v-model="showDetailModal" :record="selectedUsageRecord" :loading="detailLoading" :error="detailError" @retry="reloadDetail" />
+    <UsageDetailModal ref="detailModal" />
   </div>
 </template>

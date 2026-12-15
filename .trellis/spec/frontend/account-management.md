@@ -8,6 +8,11 @@
 - Compare managed proxy bindings by ID. Disambiguate duplicate names in the list and selectors. A shared test IP does not establish binding identity.
 - Show one maintenance route for a mother. Registration preserves it. Present the old mother proxy for explicit reconciliation only. Batch credential settings distinguish omission, explicit null and a selected proxy ID.
 - Team enrollment defaults to preserving both child routes. Allow returning to preservation after choosing an override. Omit unchanged fields and keep an explicit credential reset distinct from omission.
+- Keep the space desk and original team commands on the same confirmation path. Freeze each personal source and separately confirm a batch transfer or subsequent removal. Drop a checked mother when its selected workspace changes or disappears. Count a shared workspace once and keep unknown capacity distinct from zero.
+- Scope history, reports and reviews to the selected mother and workspace where applicable. Identify active reviews across workspaces even if their original workspace disappears. Abort stale reads and exports. Apply one filter to visible tasks and both exports; never expose controls for a hidden batch. Label manual seat and number confirmations as such.
+- Keep contact groups independent of scheduling groups. Display inbox messages as plain text only. Mailbox configuration stays on the server and deletion affects only local copies.
+- Keep automatic seat recovery separate from manual review records. Show preparation, dwell, switch, removal and release verification explicitly; manual exit is not automatic success. Login preparation concurrency is shared across mothers, not the number of dwelling tasks.
+- Preserve automatic-task selection and confirmation during snapshot polls; clear them on mother/workspace changes. Freeze revisions and task IDs on confirmation. Do not display login codes in the inbox or add public forwarding actions.
 
 ## Overview Codex quality count
 
@@ -116,6 +121,12 @@ unrecovered; it does not represent currently schedulable accounts.
 - The template picker belongs to `AccountSetupFields`, before editable settings,
   not the credential-entry step. Selection copies scheduling/groups and present
   optional model fields; it never replaces account name or purchase metadata.
+- The template list and apply menu show names only. Blank template concurrency
+  and weight stay blank on reopen and prefill. Send `preserveBlankScheduling: true`
+  for a template form with either value null, including OAuth and enrollment.
+  Deselecting the template or reopening a plan without a template reference
+  restores the ordinary weight default if still blank. Single and opted-in bulk
+  edits still clear the override when concurrency is blank.
 - Account and monitoring templates share one responsive first-step row: equal-width
   controls on desktop and stacked controls on narrow screens. A monitoring selection
   is revision-fenced and is applied only after the account commit is known. Credential
@@ -240,6 +251,13 @@ Never infer principal identity from email or erase usage while editing a price.
 - `AccountOutboundField` is shared by editing, bulk editing, onboarding and templates.
   It selects the deployment default, a saved proxy by ID, Mihomo pool
   or IPv6 pool. Request exit selection remains independent from the removed Excel route.
+- Selecting Codex during creation or import starts at the deployment default.
+  An untouched default uses `defaultExitForNewOnly`, so reimport preserves an
+  existing account's route and IPv6 strategy; a genuinely new identity gets an
+  explicit `unchanged` override. A new workspace inherits its existing login
+  identity's route, including an absent IPv6 override. Selecting even the
+  already-visible deployment default is explicit; templates retain their
+  revision-fenced snapshot.
 - Options and the selected proxy show the same endpoint, linked account count
   (including zero) and successful latency. Only show a flag for a matching,
   successfully tested pair of detected exits without failed/conflicting detection.
@@ -256,6 +274,9 @@ Never infer principal identity from email or erase usage while editing a price.
   fields; managed pools only change `requestProxySource`. Direct/saved-proxy selections
   restore the account route and disable OpenAI IPv6 overrides. IPv6/global selections
   clear an old saved proxy explicitly. Hidden draft fields never select another exit.
+- In mixed-provider imports, a compatible `preserve` or legacy template exit remains
+  selected when switching to batch mode. Show credential-maintenance egress for
+  batch setup, but send it only for OpenAI items.
 - IPv6 has fixed/round-robin and reused/fresh connection options. Keep the existing
   global inheritance choice inside the IPv6 secondary selector, serialized as null.
   Legacy top-level `inherit` drafts remain readable without an automatic write.

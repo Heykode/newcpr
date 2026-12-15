@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum TeamAction {
     Refresh,
+    ScanSeats,
     Invite,
     RequestJoin,
     Kick,
@@ -18,6 +19,10 @@ pub enum TeamAction {
 }
 
 impl TeamAction {
+    pub fn reads_directory(self) -> bool {
+        matches!(self, Self::Refresh | Self::ScanSeats)
+    }
+
     pub fn automatic_merge(self) -> bool {
         matches!(self, Self::AutoMerge | Self::AutoMergeRemove)
     }
@@ -29,6 +34,10 @@ pub struct TeamTiming {
     pub interval_seconds: u8,
     pub retry_count: u8,
     pub retry_seconds: u8,
+    pub stop_on_failure: bool,
+    pub after_invite: Option<u8>,
+    pub after_accept: Option<u8>,
+    pub after_merge: Option<u8>,
 }
 
 impl Default for TeamTiming {
@@ -37,6 +46,10 @@ impl Default for TeamTiming {
             interval_seconds: 10,
             retry_count: 2,
             retry_seconds: 3,
+            stop_on_failure: false,
+            after_invite: None,
+            after_accept: None,
+            after_merge: None,
         }
     }
 }
@@ -88,6 +101,10 @@ pub struct TeamMember {
     pub role: String,
     pub seat_type: String,
     pub active: bool,
+    #[serde(default)]
+    pub joined_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub deactivated_at: Option<DateTime<Utc>>,
     pub reclaimable_seat_type: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,8 +130,12 @@ pub struct TeamSnapshot {
     pub workspace_id: String,
     pub name: String,
     pub plan_type: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
     pub checked_at: DateTime<Utc>,
     pub members: Vec<TeamMember>,
+    #[serde(default)]
+    pub held_members: Option<Vec<TeamMember>>,
     #[serde(default)]
     pub members_unavailable: bool,
     #[serde(default)]
@@ -126,7 +147,19 @@ pub struct TeamSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TeamEvent {
+    pub step: TeamStep,
+    pub status: TeamTaskStatus,
+    pub at: DateTime<Utc>,
+    pub elapsed_ms: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TeamItem {
+    #[serde(default)]
+    pub events: Vec<TeamEvent>,
     pub source_workspace_id: Option<String>,
     pub entry_id: Option<String>,
     pub revision: Option<u64>,
@@ -157,6 +190,8 @@ pub struct TeamBatch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamItemView {
+    #[serde(default)]
+    pub events: Vec<TeamEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_workspace_id: Option<String>,
     pub entry_id: Option<String>,
@@ -170,6 +205,7 @@ pub struct TeamItemView {
 impl From<&TeamItem> for TeamItemView {
     fn from(value: &TeamItem) -> Self {
         Self {
+            events: value.events.clone(),
             source_workspace_id: value.source_workspace_id.clone(),
             entry_id: value.entry_id.clone(),
             email: value.email.clone(),
@@ -185,6 +221,8 @@ impl From<&TeamItem> for TeamItemView {
 #[serde(rename_all = "camelCase")]
 pub struct TeamBatchView {
     pub id: String,
+    #[serde(default)]
+    pub timing: TeamTiming,
     pub action: TeamAction,
     pub workspace_id: String,
     pub seat_type: String,
@@ -197,6 +235,7 @@ impl From<&TeamBatch> for TeamBatchView {
     fn from(value: &TeamBatch) -> Self {
         Self {
             id: value.id.clone(),
+            timing: value.timing,
             action: value.action,
             workspace_id: value.workspace_id.clone(),
             seat_type: value.seat_type.clone(),
@@ -209,6 +248,8 @@ impl From<&TeamBatch> for TeamBatchView {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TeamState {
+    #[serde(default)]
+    pub recovery: super::seat_recovery::RecoveryState,
     pub mother: bool,
     #[serde(default)]
     pub proxy_id: Option<String>,
@@ -224,10 +265,17 @@ impl TeamState {
     }
     pub fn view(&self, detail: bool) -> TeamView {
         TeamView {
+            recovery: if detail {
+                self.recovery.clone()
+            } else {
+                Default::default()
+            },
             mother: self.mother,
             proxy_id: self.proxy_id.clone(),
             snapshot_error: self.snapshot_error.clone(),
             summary: self.snapshot.as_ref().map(|s| TeamSummary {
+                plan_type: s.plan_type.clone(),
+                expires_at: s.expires_at,
                 workspace_id: s.workspace_id.clone(),
                 member_count: (!s.members_unavailable).then_some(s.members.len()),
                 seats: s.seats.clone(),
@@ -240,6 +288,7 @@ impl TeamState {
                 } else {
                     TeamBatchView {
                         id: b.id.clone(),
+                        timing: b.timing,
                         action: b.action,
                         workspace_id: b.workspace_id.clone(),
                         seat_type: b.seat_type.clone(),
@@ -261,6 +310,8 @@ impl TeamState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamSummary {
+    pub plan_type: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
     pub workspace_id: String,
     pub member_count: Option<usize>,
     pub seats: Vec<TeamSeat>,
@@ -269,6 +320,7 @@ pub struct TeamSummary {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamView {
+    pub recovery: super::seat_recovery::RecoveryState,
     pub mother: bool,
     pub proxy_id: Option<String>,
     pub snapshot_error: Option<String>,
@@ -302,7 +354,13 @@ pub struct TeamCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TeamOperation {
+    PrepareLogin,
+    RecoverySnapshot,
+    SwitchSeat,
+    RecoveryRemove,
+    RecoveryLeave,
     Snapshot,
+    ScanSeats,
     Inspect,
     Invite,
     RequestJoin,
@@ -315,6 +373,7 @@ pub enum TeamOperation {
 }
 #[derive(Clone)]
 pub struct TeamRequest {
+    pub mutation: Option<(String, String)>,
     pub source_workspace_id: Option<String>,
     pub login: super::relogin::ReloginRequest,
     pub operation: TeamOperation,

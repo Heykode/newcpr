@@ -1,15 +1,25 @@
 /* eslint-disable no-console -- standalone browser regression runner. */
 import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { fixtures, isolateNetwork } from './usage-columns.mjs'
 
+// Empty ZIP with its target in the archive comment. The server tests verify the actual entries.
+function archive(target) {
+  const comment = Buffer.from(JSON.stringify(target))
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054B50)
+  end.writeUInt16LE(comment.length, 20)
+  return Buffer.concat([end, comment])
+}
+
 async function main() {
   const base = new URL(process.env.QA_BASE_URL || 'http://127.0.0.1:5287')
   const output = process.env.QA_OUTPUT_DIR || '/tmp/newcpr-v3280-usage-ui'
   const { chromium } = await import(pathToFileURL(process.env.PLAYWRIGHT_MODULE).href)
-  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL || 'chrome', headless: true })
   const report = { blocked: [], api: [], errors: [], calls: [], widths: [] }
   await mkdir(output, { recursive: true })
   try {
@@ -38,7 +48,7 @@ async function main() {
           result = { tasks: [], policies: [] }
         }
         else if (path === '/api/admin/usage/diagnostics/export') {
-          return route.fulfill({ json: { schemaVersion: 1, target: query, requests: [], gaps: [] } })
+          return route.fulfill({ contentType: 'application/zip', body: archive(query) })
         }
         else {
           return route.fallback()
@@ -70,8 +80,8 @@ async function main() {
       const download = page.waitForEvent('download')
       await dialog.getByRole('button', { name: '导出诊断包', exact: true }).click()
       const artifact = await download
-      const contents = JSON.parse(await readFile(await artifact.path(), 'utf8'))
-      assert.deepEqual(contents.target, { errorId: 'ops_columns_1' })
+      assert.equal(artifact.suggestedFilename(), 'diagnostics-ops_columns_1.zip')
+      assert.deepEqual(await readFile(await artifact.path()), archive({ errorId: 'ops_columns_1' }))
       await page.screenshot({ path: `${output}/orphan-export-${width}.png` })
       await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
       await dialog.waitFor({ state: 'hidden' })
@@ -79,8 +89,8 @@ async function main() {
       const requestDownload = page.waitForEvent('download')
       await page.getByRole('button', { name: '导出诊断包', exact: true }).click()
       const requestArtifact = await requestDownload
-      const requestContents = JSON.parse(await readFile(await requestArtifact.path(), 'utf8'))
-      assert.deepEqual(requestContents.target, { requestId: 'req_columns_2' })
+      assert.equal(requestArtifact.suggestedFilename(), 'diagnostics-req_columns_2.zip')
+      assert.deepEqual(await readFile(await requestArtifact.path()), archive({ requestId: 'req_columns_2' }))
       report.widths.push(width)
       await context.close()
     }

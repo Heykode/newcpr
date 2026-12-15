@@ -34,6 +34,7 @@ pub mod relogin_maintenance;
 pub mod relogin_templates;
 pub mod request_capture;
 pub mod reset_credits;
+pub mod seat_recovery;
 pub mod settings;
 
 /// 按 UTC 整天回溯，未启用按天清理或窗口覆盖全部可表示时间时没有截止点
@@ -49,6 +50,8 @@ pub fn retention_cutoff(
 }
 
 pub mod system;
+pub mod team_desk;
+pub mod team_mail;
 pub mod team_maintenance;
 pub mod user_agent;
 

@@ -96,7 +96,7 @@ pub struct ReloginTemplateConfig {
     )]
     pub excel_403_action: Option<gateway_core::account::Excel403Action>,
     pub concurrency_limit: Option<u32>,
-    pub weight: u16,
+    pub weight: Option<u16>,
     pub group_ids: Vec<String>,
     #[serde(default)]
     pub preserve_outbound_proxy: bool,
@@ -150,9 +150,15 @@ impl ReloginTemplateConfig {
                     AccountConcurrencyLimit::new(value)
                         .ok_or_else(|| AdminError::invalid("账号并发限制必须大于零"))
                 })
+                .transpose()?
+                .map(Some),
+            weight: self
+                .weight
+                .map(|value| {
+                    AccountWeight::new(value)
+                        .ok_or_else(|| AdminError::invalid("权重必须为 1 至 100"))
+                })
                 .transpose()?,
-            weight: AccountWeight::new(self.weight)
-                .ok_or_else(|| AdminError::invalid("权重必须为 1 至 100"))?,
             group_ids: self
                 .group_ids
                 .iter()

@@ -3,6 +3,7 @@
 mod accounts;
 mod dashboard;
 mod ops;
+mod replay;
 mod restored;
 mod search;
 mod usage;

@@ -362,21 +362,13 @@ impl ResponsesWebSocketConnection {
         result
     }
 
-    pub(super) async fn close_policy(
-        &mut self,
-        reason: &'static str,
-        request_id: Option<&Arc<str>>,
-    ) {
-        let context = request_id.map_or_else(
-            || WriteContext::connection(FramePhase::Close),
-            |request_id| WriteContext::request(request_id, FramePhase::Close),
-        );
+    pub(super) async fn close_policy(&mut self, reason: &'static str) {
         self.close(
             CloseFrame {
                 code: close_code::POLICY,
                 reason: reason.into(),
             },
-            context,
+            WriteContext::connection(FramePhase::Close),
             PumpExitReason::ServerClose,
         )
         .await;

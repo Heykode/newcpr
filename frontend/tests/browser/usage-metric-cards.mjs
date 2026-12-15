@@ -58,7 +58,31 @@ async function main() {
           return route.fulfill({ status: 503, json: { code: 503, message: '模拟性能卡失败', data: null } })
         }
         if (metric === 'scheduling') {
-          const data = fixtures().get('/api/admin/usage/insights/overview').performance
+          const data = {
+            ...Object.fromEntries([
+              'latencyP50Ms',
+              'latencyP95Ms',
+              'latencyP99Ms',
+              'firstTokenP50Ms',
+              'firstTokenP95Ms',
+              'firstTokenP99Ms',
+              'admissionDecisionP50Ms',
+              'admissionDecisionP95Ms',
+              'accountSelectionWaitP50Ms',
+              'accountSelectionWaitP95Ms',
+              'outputThroughputP10',
+              'outputThroughputP50',
+              'outputThroughputP90',
+              'capacityUtilization',
+              'capacityUtilizationP95',
+            ].map(key => [key, null])),
+            load: { averageConcurrency: 0, peakConcurrency: 0, admissionDecisionP95Ms: null, accountSelectionWaitP95Ms: null },
+            latencyCoverage: 0,
+            firstTokenCoverage: 0,
+            admissionDecisionCoverage: 0,
+            accountSelectionWaitCoverage: 0,
+            capacityCoverage: 0,
+          }
           data.points = [0, 1].map(index => ({ ...data, points: undefined, bucket: `2026-10-30T0${index}:00:00Z`, label: `0${index}:00`, admissionDecisionP95Ms: index === 0 ? 7 : null }))
           return route.fulfill({ json: { code: 200, message: 'ok', data: { metric, granularity: '1h', data } } })
         }
@@ -80,13 +104,20 @@ async function main() {
       })
       try {
         await page.goto(new URL('/usage', base).href)
+        const health = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '请求健康', exact: true }) })
         const performance = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '响应性能', exact: true }) })
         const cost = page.getByRole('article').filter({ has: page.getByRole('heading', { name: '成本效率', exact: true }) })
         await performance.locator('canvas').first().waitFor()
         await cost.locator('canvas').first().waitFor()
-        await page.getByText('正在加载请求健康数据', { exact: true }).waitFor()
+        await health.getByText('正在加载请求数据', { exact: true }).waitFor()
         assert(!calls.includes('load'), 'initial request must not calculate concurrency')
         releaseHealth()
+        const metrics = performance.getByRole('radiogroup')
+        assert.equal(await metrics.getByRole('radio').count(), 5)
+        if (width === 320) {
+          const spacing = await metrics.getByRole('radio').first().evaluate(button => Number.parseFloat(getComputedStyle(button).paddingLeft))
+          assert.ok(spacing <= 8, `compact performance controls use at most 8px padding, got ${spacing}`)
+        }
         const counts = () => ({ health: calls.filter(x => x === 'health').length, cost: calls.filter(x => ['cost', 'savings', 'cache'].includes(x)).length })
         const before = counts()
         await Promise.all([

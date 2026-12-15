@@ -34,7 +34,7 @@ export const usageRecordColumns: ConfigurableTableColumn<UsageDisplayRecord>[] =
   { key: 'createdAtDisplay', label: '时间', kind: 'datetime', width: 128 },
   { key: 'clientIp', label: 'IP', kind: 'custom', size: '3xl' },
   { key: 'userAgent', label: 'User-Agent', kind: 'custom', size: '4xl' },
-  { key: 'actions', label: '操作', kind: 'actions', size: 'sm', hideable: false },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 1, hideable: false },
 ]
 
 export const opsErrorColumns: ConfigurableTableColumn<OpsErrorRow>[] = [
@@ -50,7 +50,7 @@ export const opsErrorColumns: ConfigurableTableColumn<OpsErrorRow>[] = [
   { key: 'requestId', label: '请求 ID', kind: 'mono', size: '2xl', emptyText: '未记录' },
   { key: 'clientIp', label: 'IP', kind: 'custom', size: '3xl', emptyText: '未记录' },
   { key: 'userAgent', label: 'User-Agent', kind: 'custom', size: '4xl', emptyText: '未记录' },
-  { key: 'actions', label: '操作', kind: 'actions', size: 'sm', hideable: false },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 1, hideable: false },
 ]
 
 export const usageTimeRangeOptions = [

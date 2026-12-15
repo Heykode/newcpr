@@ -340,8 +340,8 @@ async function main() {
 
     await page.getByRole('button', { name: '导入账号', exact: true }).click()
     await dialog.getByRole('radio', { name: 'Codex', exact: true }).click()
-    assert.match(await tunnel().textContent(), /IPv6 地址池/)
-    assert.match(await dialog.getByRole('combobox', { name: 'IPv6 出口策略', exact: true }).textContent(), /跟随全局策略/)
+    assert.match(await tunnel().textContent(), /部署默认出口/)
+    assert.equal(await policy.count(), 0)
     await choose('IPv6 地址池')
     await ipv6('固定 IPv6 · 复用连接')
     await layout('import-ipv6')

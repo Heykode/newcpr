@@ -147,8 +147,8 @@ async fn optional_oauth_names_persist_and_bulk_import_applies_explicit_names() {
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
-        concurrency_limit: None,
-        weight: gateway_core::account::AccountWeight::DEFAULT,
+        concurrency_limit: Some(None),
+        weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         group_ids: vec![],
     };
     let scope = ProviderAccountAdminScope {
@@ -620,8 +620,8 @@ async fn custom_names_and_retired_storage_survive_reimport_rotation_and_credenti
                     enabled: true,
                     turn_state_injection_enabled: None,
                     request_proxy_source: None,
-                    concurrency_limit: None,
-                    weight: gateway_core::account::AccountWeight::DEFAULT,
+                    concurrency_limit: Some(None),
+                    weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                     group_ids: vec![],
                 }),
                 outbound_proxy: None,
@@ -3412,8 +3412,8 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
             enabled: false,
             turn_state_injection_enabled: Some(true),
             request_proxy_source: Default::default(),
-            concurrency_limit: None,
-            weight: gateway_core::account::AccountWeight::new(9).expect("weight"),
+            concurrency_limit: Some(None),
+            weight: gateway_core::account::AccountWeight::new(9),
             group_ids: Vec::new(),
         }),
         pending: PendingAuthorizationMutation::from_storage_v1(serde_json::Value::Object(
@@ -4664,8 +4664,8 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         enabled: false,
         turn_state_injection_enabled: Some(true),
         request_proxy_source: Default::default(),
-        concurrency_limit: Some(AccountConcurrencyLimit::new(3).expect("concurrency")),
-        weight: AccountWeight::new(7).expect("weight"),
+        concurrency_limit: Some(AccountConcurrencyLimit::new(3)),
+        weight: AccountWeight::new(7),
         group_ids: vec![AccountGroupId::new(GROUP_ID).expect("group ID")],
     };
     let result = repository
@@ -4797,8 +4797,8 @@ async fn account_import_state_setting_preserves_omission_and_applies_explicit_va
             enabled: true,
             turn_state_injection_enabled: state,
             request_proxy_source: Default::default(),
-            concurrency_limit: None,
-            weight: gateway_core::account::AccountWeight::DEFAULT,
+            concurrency_limit: Some(None),
+            weight: Some(gateway_core::account::AccountWeight::DEFAULT),
             group_ids: vec![],
         };
         let imported = repository

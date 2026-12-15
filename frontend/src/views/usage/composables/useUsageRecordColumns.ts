@@ -2,6 +2,7 @@ import type { Ref } from 'vue'
 import type { UsageDisplayRecord } from '../utils/records'
 import type { ConfigurableTableColumn } from '@/components/base/BaseTable/useTableColumns'
 import { computed } from 'vue'
+import { actionColumnWidth } from '@/components/base/BaseTable/columns'
 import { useTableColumns } from '@/components/base/BaseTable/useTableColumns'
 import { usageRecordColumns } from '../constants'
 
@@ -16,7 +17,7 @@ export function useUsageRecordColumns(status: Ref<'success' | 'error' | 'all'>, 
     : columns.value, 'usage-records')
   const errors = useTableColumns(() => {
     const time = columns.value.find(column => column.key === 'createdAtDisplay')!
-    const actionWidth = 72
+    const actionWidth = actionColumnWidth(1)
     return [
       {
         key: 'errorMessage',
@@ -28,9 +29,7 @@ export function useUsageRecordColumns(status: Ref<'success' | 'error' | 'all'>, 
         hideable: false,
       },
       time,
-      ...columns.value.filter(column => column.key !== time.key).map(column => column.key === 'actions'
-        ? { ...column, width: actionWidth }
-        : column),
+      ...columns.value.filter(column => column.key !== time.key),
     ] satisfies ConfigurableTableColumn<UsageDisplayRecord>[]
   }, 'usage-error-records')
   return computed(() => status.value === 'error' ? errors : usage)

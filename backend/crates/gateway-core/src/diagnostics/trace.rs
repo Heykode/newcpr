@@ -43,6 +43,7 @@ impl std::fmt::Debug for TraceContext {
 
 struct TraceState {
     request_id: String,
+    turn_hash: Option<String>,
     runtime_logging: bool,
     started_at_ms: u128,
     started: Instant,
@@ -99,18 +100,27 @@ impl TraceContext {
     /// 一个模型请求只创建一次，所有 attempt 共享同一有界时间线。
     #[must_use]
     pub fn new(request_id: &str) -> Self {
-        Self::with_runtime_logging(request_id, true)
+        Self::for_turn(request_id, None)
+    }
+
+    pub(crate) fn for_turn(request_id: &str, turn_hash: Option<String>) -> Self {
+        Self::with_runtime_logging(request_id, true, turn_hash)
     }
 
     /// Internal probes retain their audit timeline without exporting runtime logs or wire dumps.
     pub(crate) fn audit_only(request_id: &str) -> Self {
-        Self::with_runtime_logging(request_id, false)
+        Self::with_runtime_logging(request_id, false, None)
     }
 
-    fn with_runtime_logging(request_id: &str, runtime_logging: bool) -> Self {
+    fn with_runtime_logging(
+        request_id: &str,
+        runtime_logging: bool,
+        turn_hash: Option<String>,
+    ) -> Self {
         Self {
             state: Some(Arc::new(Mutex::new(TraceState {
                 request_id: bounded(request_id, 128),
+                turn_hash,
                 runtime_logging,
                 started_at_ms: SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -545,7 +555,7 @@ impl TraceState {
             .collect::<Vec<_>>();
         events.sort_unstable_by_key(|event| event.sequence);
         json!({
-            "schemaVersion": 1, "requestId": self.request_id,
+            "schemaVersion": 1, "requestId": self.request_id, "turnHash": self.turn_hash,
             "startedAtUnixMs": self.started_at_ms, "totalEvents": self.sequence,
             "droppedEvents": self.dropped_events, "maxEvents": MAX_EVENTS + MAX_EVIDENCE_EVENTS,
             "maxRoutineEvents": MAX_EVENTS, "maxEvidenceEvents": MAX_EVIDENCE_EVENTS,

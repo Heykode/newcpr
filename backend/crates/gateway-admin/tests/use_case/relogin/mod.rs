@@ -36,6 +36,7 @@ mod enrollment_quota;
 mod maintenance;
 mod maintenance_queue;
 mod recovery;
+mod seat_recovery;
 mod team;
 mod workspace;
 
@@ -57,6 +58,18 @@ fn conflict() -> AdminStoreError {
 
 #[async_trait]
 impl ReloginStore for MemoryStore {
+    async fn team_desk(
+        &self,
+        request: gateway_admin::model::team_desk::DeskRequest,
+        _: &gateway_admin::model::MutationContext,
+    ) -> AdminStoreResult<serde_json::Value> {
+        match request {
+            gateway_admin::model::team_desk::DeskRequest::ActiveReviews => {
+                Ok(serde_json::json!([]))
+            }
+            _ => panic!("unexpected team desk call"),
+        }
+    }
     async fn save_profile_route(
         &self,
         entry: &ReloginEntry,
@@ -422,7 +435,7 @@ pub(super) fn template_config() -> ReloginTemplateConfig {
         enabled: false,
         turn_state_injection_enabled: Some(true),
         concurrency_limit: Some(7),
-        weight: 13,
+        weight: Some(13),
         group_ids: vec!["grp_00000000000000000000000000000091".into()],
         outbound_proxy_id: None,
     }
@@ -500,7 +513,7 @@ async fn relogin_templates_validate_and_fence_edits_deletes_and_pushes() {
             .is_err()
     );
     let mut config = template_config();
-    config.weight = 29;
+    config.weight = Some(29);
     let updated = h
         .services
         .account_templates()

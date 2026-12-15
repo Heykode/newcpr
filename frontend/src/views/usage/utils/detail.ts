@@ -12,3 +12,14 @@ export function displayValue(value: unknown) {
 export function fieldValueClass(mono?: boolean) {
   return [fieldValueBaseClass, mono ? 'font-mono tabular-nums' : undefined]
 }
+
+export function attemptOutcomeText(outcome: string) {
+  const labels: Record<string, string> = {
+    succeeded: '成功',
+    failed: '失败',
+    cancelled: '取消',
+    incomplete: '未完成',
+    running: '进行中',
+  }
+  return labels[outcome] ?? outcome
+}
