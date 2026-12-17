@@ -114,6 +114,61 @@ async fn finish_exception_round(
 }
 
 #[tokio::test]
+async fn relogin_probe_does_not_follow_an_account_back_from_another_workspace() {
+    use gateway_admin::ports::relogin::ReloginStore;
+    use gateway_store::postgres::PgReloginStore;
+    let Some(db) = TestDatabase::create("probe_binding").await else {
+        return;
+    };
+    let quality = setup(&db).await;
+    let relogin = PgReloginStore::new(db.pool.clone());
+    let id = "acct_quality_a";
+    let mut monitors = std::collections::BTreeMap::new();
+    let mut cfg = config(id);
+    cfg.detection_mode = QualityDetectionMode::StateProbe;
+    let rule = quality
+        .save(None, None, cfg, Utc::now(), &context())
+        .await
+        .unwrap();
+    for (workspace, probe) in [("original", false), ("other", true), ("original", false)] {
+        sqlx::query("update provider_accounts set upstream_account_id=$2 where id=$1")
+            .bind(id)
+            .bind(workspace)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        monitors.insert(
+            id.to_owned(),
+            gateway_admin::model::accounts::monitor_binding(id, Some(id), Some(workspace)),
+        );
+        if probe {
+            finish_exception_round(&quality, &db, &rule.id, QualityVerdict::Incorrect).await;
+            let run = quality.runs(&rule.id).await.unwrap().remove(0);
+            let detail = quality.detail(&run.id).await.unwrap().unwrap();
+            assert_eq!(detail.status, "incorrect");
+            let view = serde_json::to_value(detail.config.unwrap()).unwrap();
+            assert_eq!(view["detectionMode"], "state_probe");
+            assert!(view.get("_monitorBinding").is_none());
+        }
+        assert_eq!(
+            relogin.enrollment_probes(&monitors).await.unwrap()[id]
+                .last_abnormal_start
+                .is_some(),
+            probe
+        );
+    }
+    finish_exception_round(&quality, &db, &rule.id, QualityVerdict::Incorrect).await;
+    let first = relogin.enrollment_probes(&monitors).await.unwrap()[id].last_abnormal_start;
+    assert!(first.is_some());
+    finish_exception_round(&quality, &db, &rule.id, QualityVerdict::Correct).await;
+    assert_eq!(
+        relogin.enrollment_probes(&monitors).await.unwrap()[id].last_abnormal_start,
+        first
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn quality_initial_activation_is_due_now_but_edits_and_completion_use_the_schedule() {
     let Some(db) = TestDatabase::create("quality_first_activation").await else {
         return;

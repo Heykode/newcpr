@@ -544,12 +544,16 @@ async fn quota_enrollment_rules_reach_the_service_and_reject_internal_trigger_fi
     for path in [
         "/api/admin/relogin/enrollment-plan",
         "/api/admin/relogin/import/plans",
+        "/api/admin/relogin/enrollment-plan/batch",
     ] {
         let mut body = json!({
             "mode": "quota", "quotaRule": {"accountId":"monitor-fixture", "usedPercent":80},
             "newAccount": {"settings":{"enabled":true,"concurrencyLimit":null,"weight":1,"groupIds":[]}}
         });
-        if path.ends_with("import/plans") {
+        if path.ends_with("batch") {
+            body["revisions"] = json!({"entry-fixture":1});
+            body["keepExistingSettings"] = json!(true);
+        } else if path.ends_with("import/plans") {
             body["revisions"] = json!({"entry-fixture":1});
         } else {
             body["id"] = json!("entry-fixture");
@@ -565,6 +569,24 @@ async fn quota_enrollment_rules_reach_the_service_and_reject_internal_trigger_fi
             StatusCode::SERVICE_UNAVAILABLE
         );
         for rule in [
+            json!({"accountId":"monitor-fixture","monitorBinding":"a".repeat(64),"usedPercent":95}),
+            json!({"accountId":"monitor-fixture","conditions":["quality_abnormal","recovery_failed","account_banned","workspace_unavailable"]}),
+            json!({"accountId":"monitor-fixture","usedPercent":95,"conditions":["quality_abnormal"]}),
+        ] {
+            body["quotaRule"] = rule;
+            assert_eq!(
+                request(&fixture, path, Some(body.clone()), true).await.0,
+                StatusCode::SERVICE_UNAVAILABLE
+            );
+        }
+        for rule in [
+            json!({"accountId":"monitor-fixture","monitorBinding":"invalid","usedPercent":95}),
+            json!({"accountId":"monitor-fixture","conditions":["quality_abnormal","quality_abnormal"]}),
+            json!({"accountId":"monitor-fixture","conditions":["weekly_quota"]}),
+            json!({"accountId":"monitor-fixture","conditions":["unknown"]}),
+            json!({"accountId":"monitor-fixture","conditions":[]}),
+            json!({"accountId":"monitor-fixture","conditions":["quality_abnormal"],"reason":"account_banned"}),
+            json!({"accountId":"monitor-fixture","conditions":["quality_abnormal"],"armedAt":"2000-01-01T00:00:00Z"}),
             json!({"accountId":"monitor-fixture","usedPercent":80,"triggeredAt":"2099-01-01T00:00:00Z"}),
             json!({"accountId":"monitor-fixture","usedPercent":80,"userId":"invented"}),
             json!({"accountId":"monitor-fixture","usedPercent":80.5}),

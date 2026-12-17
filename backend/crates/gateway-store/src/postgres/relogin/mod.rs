@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use gateway_admin::model::relogin_templates::{ReloginTemplate, ReloginTemplateConfig};
 use gateway_admin::model::team_maintenance::{TeamTaskStatus, TeamView};
 use gateway_admin::{
-    model::relogin::{MAX_ENTRIES, ReloginEntry, ReloginSettings},
+    model::relogin::{
+        EnrollmentCondition, EnrollmentProbe, MAX_ENTRIES, ReloginEntry, ReloginSettings,
+    },
     ports::{
         relogin::ReloginStore,
         store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
@@ -123,6 +125,45 @@ async fn save_row(
 
 #[async_trait]
 impl ReloginStore for PgReloginStore {
+    async fn enrollment_probes(
+        &self,
+        monitors: &std::collections::BTreeMap<String, String>,
+    ) -> AdminStoreResult<std::collections::BTreeMap<String, EnrollmentProbe>> {
+        let (ids, bindings): (Vec<_>, Vec<_>) = monitors.iter().unzip();
+        // Read conclusive, committed runs, not the latest summary: a subsequent
+        // healthy run between two queue scans must not hide the first failure.
+        let rows = sqlx::query_as::<_, (String, bool, Option<chrono::DateTime<chrono::Utc>>)>(
+            "select q.account_id, q.enabled,
+                (select r.started_at from quality_runs r
+                 where r.rule_id=q.id and r.rule_revision=q.revision and r.account_id=q.account_id
+                   and r.config->>'_monitorBinding'=m.binding
+                   and r.config->>'detectionMode'='state_probe' and r.status='incorrect'
+                   and r.finished_at between r.started_at and now()
+                   and r.action is distinct from 'evidence_invalidated'
+                 order by r.started_at desc limit 1)
+             from quality_rules q
+             join unnest($1::text[], $2::text[]) as m(account_id,binding) on m.account_id=q.account_id
+             where q.config->>'detectionMode'='state_probe'",
+        )
+        .bind(ids)
+        .bind(bindings)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(unavailable)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, enabled, last_abnormal_start)| {
+                (
+                    id,
+                    EnrollmentProbe {
+                        enabled,
+                        last_abnormal_start,
+                    },
+                )
+            })
+            .collect())
+    }
+
     async fn mailbox(
         &self,
         email: &str,
@@ -263,7 +304,7 @@ impl ReloginStore for PgReloginStore {
 
     async fn save_enrollment_plan(
         &self,
-        entry: &ReloginEntry,
+        entry: &mut ReloginEntry,
         expected: u64,
         context: &gateway_admin::model::MutationContext,
     ) -> AdminStoreResult<()> {
@@ -279,6 +320,40 @@ impl ReloginStore for PgReloginStore {
             .bind(&entry.email).fetch_one(&mut *transaction).await.map_err(unavailable)?;
         if present {
             return Err(conflict());
+        }
+        // The egress lock also excludes identity replacements. An immediate
+        // attempt may retain an earlier schedule but does not rebind its monitor.
+        if entry.enrollment.is_none()
+            && let Some(trigger) = entry
+                .enrollment_plan
+                .as_mut()
+                .filter(|plan| plan.state.waiting())
+                .and_then(|plan| plan.quota_trigger.as_mut())
+        {
+            let matched: bool = sqlx::query_scalar(
+                "select exists(select 1 from provider_accounts where id=$1
+                 and provider_kind='openai' and authentication_kind='oauth'
+                 and upstream_user_id is not distinct from $2
+                 and upstream_account_id is not distinct from $3)",
+            )
+            .bind(&trigger.rule.account_id)
+            .bind(&trigger.user_id)
+            .bind(&trigger.workspace_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+            if !matched {
+                return Err(conflict());
+            }
+            if trigger.armed_at.is_none()
+                && trigger
+                    .rule
+                    .conditions
+                    .contains(&EnrollmentCondition::QualityAbnormal)
+            {
+                trigger.armed_at =
+                    Some(super::quality_ops::probe_arming_time(&mut transaction).await?);
+            }
         }
         save_row(&mut transaction, entry, Some(expected), true).await?;
         super::admin_security_audit::insert_admin_audit_event(

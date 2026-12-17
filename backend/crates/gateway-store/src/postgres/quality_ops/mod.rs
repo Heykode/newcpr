@@ -29,6 +29,20 @@ pub struct PgQualityOpsStore {
     pool: PgPool,
 }
 
+const PROBE_ADMISSION_LOCK: i64 = 71632046;
+
+/// Share the short claim fence until the plan commits. A probe either started
+/// before this timestamp or will be admitted after the plan becomes visible.
+pub(super) async fn probe_arming_time(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> AdminStoreResult<DateTime<Utc>> {
+    sqlx::query_scalar("select clock_timestamp() from pg_advisory_xact_lock_shared($1)")
+        .bind(PROBE_ADMISSION_LOCK)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(unavailable)
+}
+
 enum RuleSource<'a> {
     Independent,
     Template(&'a QualityRuleTemplate, bool),
@@ -94,10 +108,11 @@ fn run(row: &sqlx::postgres::PgRow, detail: bool) -> AdminStoreResult<QualityRun
             _ => QualityDetectionMode::Answer,
         },
         config: if detail {
-            Some(
-                serde_json::from_value(row.try_get("config").map_err(unavailable)?)
-                    .map_err(unavailable)?,
-            )
+            let mut config: serde_json::Value = row.try_get("config").map_err(unavailable)?;
+            if let Some(fields) = config.as_object_mut() {
+                fields.remove("_monitorBinding");
+            }
+            Some(serde_json::from_value(config).map_err(unavailable)?)
         } else {
             None
         },
@@ -714,7 +729,8 @@ impl QualityOpsStore for PgQualityOpsStore {
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         lock_configuration(&mut tx).await?;
         // Serialize only the short admission transaction, not model requests.
-        sqlx::query("select pg_advisory_xact_lock(71632046)")
+        sqlx::query("select pg_advisory_xact_lock($1)")
+            .bind(PROBE_ADMISSION_LOCK)
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
@@ -802,12 +818,23 @@ impl QualityOpsStore for PgQualityOpsStore {
         sqlx::query("update quality_rules set pending=false,lease_token=$2,lease_until=now()+interval '5 minutes'
             where id=$1")
             .bind(&rule.id).bind(&lease_token).execute(&mut *tx).await.map_err(unavailable)?;
+        // A pool row can change workspaces and later switch back. Keep the
+        // claimed identity on this run only, outside the public rule config.
+        let mut run_config = serde_json::to_value(&rule.config).map_err(unavailable)?;
+        if rule.config.detection_mode == QualityDetectionMode::StateProbe {
+            run_config["_monitorBinding"] = gateway_admin::model::accounts::monitor_binding(
+                &rule.config.account_id,
+                account_identity.0.as_deref(),
+                account_identity.1.as_deref(),
+            )
+            .into();
+        }
         // A transaction may have waited for configuration/admission locks while
         // quota recovered. Record actual admission, not the earlier transaction time.
         sqlx::query("insert into quality_runs(id,rule_id,rule_revision,account_id,model,config,started_at) values($1,$2,$3,$4,$5,$6,clock_timestamp())")
             .bind(&run_id).bind(&rule.id).bind(rule.revision).bind(&rule.config.account_id)
             .bind(&rule.config.model)
-            .bind(serde_json::to_value(&rule.config).map_err(unavailable)?)
+            .bind(run_config)
             .execute(&mut *tx).await.map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         Ok(Some(QualityClaim {

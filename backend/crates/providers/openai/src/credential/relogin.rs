@@ -76,7 +76,8 @@ pub(crate) async fn login(
                 .with_relogin_stop_reason(reason)
                 .with_relogin_web_session(session));
         }
-        return Err(error(match payload.get("code").and_then(Value::as_str) {
+        let code = payload.get("code").and_then(Value::as_str);
+        let failure = error(match code {
             Some("runtime_missing") => "重登运行环境缺少 curl_cffi 或 pyotp",
             Some("workspace_missing") => "工作区目录未返回原工作区，请核对最新工作区列表",
             Some("session_response_invalid") => "会话响应格式异常，未使用错误响应触发重登",
@@ -104,7 +105,20 @@ pub(crate) async fn login(
             Some("verification_failed" | "invalid_token") => "新凭据未通过验证，未推送",
             _ => "重登网络或上游验证失败，请检查代理或人工重新授权",
         })
-        .with_relogin_web_session(session));
+        .with_relogin_web_session(session);
+        return Err(
+            if matches!(code, Some("password_rejected" | "mfa_rejected"))
+                && payload
+                    .get("authentication_rejected")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                && payload.get("uncertain").and_then(Value::as_bool) == Some(false)
+            {
+                failure.with_authentication_rejected()
+            } else {
+                failure
+            },
+        );
     }
     prepare_credential(provider, request, payload).await
 }

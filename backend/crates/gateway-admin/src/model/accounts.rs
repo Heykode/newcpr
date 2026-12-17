@@ -287,7 +287,23 @@ pub struct AccountRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Opaque comparison value for an account selection, not an authorization token.
+/// Routine credential rotation must not invalidate a workspace selection.
+pub fn monitor_binding(id: &str, user: Option<&str>, workspace: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let identity = serde_json::json!([id, user, workspace]);
+    hex::encode(Sha256::digest(identity.to_string().as_bytes()))
+}
+
 impl AccountRecord {
+    pub fn monitor_binding(&self) -> String {
+        monitor_binding(
+            &self.id,
+            self.upstream_user_id.as_deref(),
+            self.upstream_account_id.as_deref(),
+        )
+    }
+
     /// Keep saved bindings for administration; disabled proxies are direct at runtime.
     #[must_use]
     pub fn effective_outbound_proxy(&self) -> Option<&gateway_core::account::OutboundProxy> {

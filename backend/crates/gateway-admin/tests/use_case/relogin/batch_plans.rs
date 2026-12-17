@@ -218,7 +218,9 @@ async fn batch_quota_cancel_and_immediate_execution_reuse_existing_queue_lifecyc
     let mut cmd = command(&h, &[&a, &b], EnrollmentPlanMode::Quota).await;
     cmd.quota_rule = Some(EnrollmentQuotaRule {
         account_id: account_record("openai").id,
-        used_percent: 85,
+        monitor_binding: None,
+        used_percent: Some(85),
+        conditions: vec![EnrollmentCondition::WorkspaceUnavailable],
     });
     assert!(
         h.services

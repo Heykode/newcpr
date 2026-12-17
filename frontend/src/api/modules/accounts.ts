@@ -281,6 +281,7 @@ export interface Account {
   name: string
   provider: string
   resourceRef: string
+  monitorBinding?: string
   email: string | null
   accountId: string | null
   userId: string | null

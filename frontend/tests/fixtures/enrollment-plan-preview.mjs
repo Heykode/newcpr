@@ -1,5 +1,13 @@
+import { createHash } from 'node:crypto'
+
+export function fixtureBinding(id) {
+  return createHash('sha256').update(JSON.stringify([id, null, null])).digest('hex')
+}
+
 // State belongs only to this loopback demo. No credentials, external requests or background login jobs.
 export function enrollmentExample(library, accounts, groups, templates, settings) {
+  for (const account of accounts)
+    account.monitorBinding = fixtureBinding(account.id)
   const proxies = ['A', 'B', 'C'].map((letter, index) => ({
     id: `fixture-${letter}`,
     name: `代理 ${letter}${index === 2 ? '（不可用）' : ''}`,
@@ -149,6 +157,7 @@ export function enrollmentExample(library, accounts, groups, templates, settings
         qualityTemplate: body.qualityTemplate || null,
         template: body.template || null,
         quotaRule: body.quotaRule || null,
+        quotaMonitorBinding: body.quotaRule?.monitorBinding ?? null,
         quotaTriggeredAt: null,
         quotaAccountLabel: accounts.find(account => account.id === body.quotaRule?.accountId)?.email ?? null,
       })

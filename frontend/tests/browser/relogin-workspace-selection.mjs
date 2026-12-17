@@ -61,7 +61,11 @@ async function main() {
     const request = route.request()
     const path = new URL(request.url()).pathname.replace('/dev', '')
     let data = null
-    if (request.method() === 'POST') {
+    if (request.method() === 'POST' && path === '/api/admin/team-maintenance/desk') {
+      assert.deepEqual(request.postDataJSON(), { action: 'groups' })
+      data = []
+    }
+    else if (request.method() === 'POST') {
       assert.equal(path, '/api/admin/relogin/workspace/resume')
       const body = request.postDataJSON()
       mutations.push({ path, body })
@@ -70,7 +74,7 @@ async function main() {
         return
       }
       const row = rows.find(row => row.id === body.id)
-      assert.equal(body.revision, row.revision)
+      assert.equal(body.revision, row.revision, `workspace ${body.id}: request ${mutations.length} must use the current revision`)
       row.revision += 1
       row.status = 'queued'
       row.workspaceChoices = []

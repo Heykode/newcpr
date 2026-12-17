@@ -139,6 +139,9 @@ pub(super) fn account_view(
         outbound_proxy_summary,
         effective_egress_mode,
         capabilities: AccountCapabilitiesView::for_account(capabilities, &account),
+        monitor_binding: (account.provider_kind.as_str() == "openai"
+            && account.authentication_kind == "oauth")
+            .then(|| account.monitor_binding()),
         quota_settings: account.quota_settings,
         quota_settings_supported: capabilities.quota_settings_supported,
         auto_use_quota_credits: account.auto_use_quota_credits,

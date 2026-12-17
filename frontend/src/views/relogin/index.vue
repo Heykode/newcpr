@@ -367,9 +367,12 @@ watch([entries, () => props.memberEmails], () => {
     selected.value = retained
 })
 
+// The parent's v-model update is not visible to a second click in the same tick.
+let actionPending = false
 async function action(operation: () => Promise<unknown>) {
-  if (busy.value)
+  if (actionPending || busy.value)
     return
+  actionPending = true
   busy.value = true
   failure.value = ''
   try {
@@ -377,6 +380,7 @@ async function action(operation: () => Promise<unknown>) {
   }
   catch (error) { failure.value = errorMessage(error) }
   finally {
+    actionPending = false
     busy.value = false
     if (!disposed)
       await reload()

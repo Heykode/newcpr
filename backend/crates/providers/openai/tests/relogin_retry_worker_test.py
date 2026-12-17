@@ -6,6 +6,39 @@ from relogin_worker_test import login, worker
 
 
 class FailureTests(unittest.TestCase):
+    def test_directory_errors_are_not_confirmed_workspace_denials(self):
+        for error in ("temporary failure", {"code": "timeout"}, {"message": "organization_disabled"}):
+            with self.subTest(error=error):
+                items = [{"id": "team", "error": error}, {"id": "team", "plan_type": "team"}]
+                with self.assertRaisesRegex(worker.LoginError, "^workspace_unknown$"):
+                    worker.select_workspace(items, "team")
+                self.assertFalse(worker.workspace_directory(items)[0]["available"])
+                items.append({"account": {"id": "team", "is_removed": True}})
+                with self.assertRaisesRegex(worker.LoginError, "^workspace_unavailable$"):
+                    worker.select_workspace(items, "team")
+        for code in ("deactivated_workspace", "workspace_deactivated", "organization_disabled"):
+            with self.assertRaisesRegex(worker.LoginError, "^workspace_unavailable$"):
+                worker.select_workspace([{"id": "team", "error": {"code": code}}], "team")
+
+    def test_recovery_evidence_requires_explicit_rejection_and_matching_operation(self):
+        for status, path, code, rejected in [
+            (400, "password", "invalid_username_or_password", True),
+            (400, "mfa", "invalid_mfa_code", True),
+            (401, "password", "token_expired", False),
+            (403, "password", "access_denied", False),
+            (403, "mfa", "invalid_password", False),
+            (429, "password", "invalid_password", False),
+            (503, "password", "invalid_username_or_password", False),
+        ]:
+            with self.subTest(status=status, path=path, code=code):
+                instance = login()
+                instance.session.request = lambda *args, **kwargs: types.SimpleNamespace(
+                    content=b"{}", status_code=status, json=lambda: {"error": {"code": code}},
+                )
+                with self.assertRaises(worker.LoginError) as caught:
+                    instance.fetch("POST", worker.AUTH + f"/api/accounts/{path}/verify")
+                self.assertEqual(isinstance(caught.exception, worker.AuthenticationRejected), rejected)
+
     def test_only_explicit_terminal_codes_stop_login(self):
         for status, code, expected in [
             (403, "account_banned", "account_banned"),

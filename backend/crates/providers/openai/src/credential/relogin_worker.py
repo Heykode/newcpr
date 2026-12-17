@@ -50,6 +50,10 @@ class LoginError(Exception):
     pass
 
 
+class AuthenticationRejected(LoginError):
+    """A structured rejection, not an HTTP status or an endpoint name."""
+
+
 class _MailText(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -242,6 +246,9 @@ def normalize_plan(value):
     return PLAN_ALIASES.get(str(value or "").strip().lower())
 
 
+WORKSPACE_DENIAL_CODES = ("deactivated_workspace", "workspace_deactivated", "organization_disabled")
+
+
 def workspace_directory(accounts):
     """Merge aliases without letting an accessible alias erase an explicit denial."""
     if isinstance(accounts, dict):
@@ -260,22 +267,26 @@ def workspace_directory(accounts):
         identifier = account.get("account_id") or account.get("id") or key
         if not isinstance(identifier, str) or not identifier or identifier == "default":
             continue
-        denied = any(
+        previous = result.get(identifier, {})
+        # An inconclusive directory entry is unsafe to use, but is not proof
+        # that the locked workspace was removed. Keep explicit denials across aliases.
+        denied = previous.get("denied", False) or any(
             obj.get("can_access_with_session") is False or obj.get("can_access") is False
             or obj.get("is_deactivated") is True or obj.get("is_removed") is True
-            or bool(obj.get("error"))
+            or (isinstance(obj.get("error"), dict) and obj["error"].get("code") in WORKSPACE_DENIAL_CODES)
             for obj in (item, account)
         )
+        unknown = any(obj.get("error") for obj in (item, account))
         plan = normalize_plan(account.get("plan_type"))
-        previous = result.get(identifier)
-        if previous and previous["plan"] and plan and previous["plan"] != plan:
+        if previous.get("plan") and plan and previous["plan"] != plan:
             raise LoginError("workspace_plan_unknown")
         name = account.get("name")
         name = "".join(c for c in name if c.isprintable()).strip()[:128] if isinstance(name, str) else ""
         result[identifier] = {
-            "id": identifier, "plan": plan or (previous or {}).get("plan"),
-            "name": name or (previous or {}).get("name", ""),
-            "available": not denied and (previous or {}).get("available", True),
+            "id": identifier, "plan": plan or previous.get("plan"),
+            "name": name or previous.get("name", ""),
+            "denied": denied,
+            "available": not denied and not unknown and previous.get("available", True),
         }
     return list(result.values())
 
@@ -286,8 +297,10 @@ def select_workspace(accounts, preferred=None):
         matches = [item for item in items if item["id"] == preferred]
         if len(matches) != 1:
             raise LoginError("workspace_missing")
-        if not matches[0]["available"]:
+        if matches[0]["denied"]:
             raise LoginError("workspace_unavailable")
+        if not matches[0]["available"]:
+            raise LoginError("workspace_unknown")
         return {"id": matches[0]["id"], "plan": matches[0]["plan"]}
     items = [item for item in items if item["available"]]
     if not items or any(item["plan"] not in PLAN_PRIORITY for item in items):
@@ -471,8 +484,13 @@ class Login:
                 code = error.get("code") if isinstance(error, dict) else body.get("code")
                 if code in ("account_banned", "account_deactivated", "account_disabled", "account_suspended"):
                     raise LoginError("account_banned")
-                if code in ("deactivated_workspace", "workspace_deactivated", "organization_disabled"):
+                if code in WORKSPACE_DENIAL_CODES:
                     raise LoginError("workspace_unavailable")
+                if "password/verify" in path and code in (
+                        "invalid_username_or_password", "invalid_password", "incorrect_password", "invalid_credentials"):
+                    raise AuthenticationRejected("password_rejected")
+                if "mfa/verify" in path and code in ("invalid_totp", "invalid_mfa_code", "incorrect_otp"):
+                    raise AuthenticationRejected("mfa_rejected")
                 if (response.status_code == 401 and urlparse(url).hostname == "chatgpt.com"
                         and path.startswith("/backend-api/accounts/")
                         and code in ("token_revoked", "token_expired")):
@@ -1032,6 +1050,8 @@ def main():
     except LoginError as error:
         result = {"ok": False, "code": str(error), "stage": login.stage if login else "initialization",
                   "uncertain": bool(login and login.effect_started)}
+        if isinstance(error, AuthenticationRejected):
+            result["authentication_rejected"] = True
     except Exception:
         # Exception text may contain credentials, cookies or upstream bodies.
         result = {"ok": False, "code": "transport_failed", "stage": login.stage if login else "initialization",

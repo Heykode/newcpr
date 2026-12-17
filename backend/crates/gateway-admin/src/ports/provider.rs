@@ -105,6 +105,7 @@ pub struct ProviderAdminError {
     message: Option<String>,
     public_message: Option<&'static str>,
     relogin_stop_reason: Option<crate::model::relogin::ReloginStopReason>,
+    authentication_rejected: bool,
     relogin_workspace_choices: Vec<crate::model::relogin::ReloginWorkspaceChoice>,
     relogin_web_session: Option<Box<crate::model::relogin_maintenance::WebSession>>,
 }
@@ -115,6 +116,7 @@ impl PartialEq for ProviderAdminError {
             && self.message == other.message
             && self.public_message == other.public_message
             && self.relogin_stop_reason == other.relogin_stop_reason
+            && self.authentication_rejected == other.authentication_rejected
             && self.relogin_workspace_choices == other.relogin_workspace_choices
             && self.relogin_web_session == other.relogin_web_session
     }
@@ -153,6 +155,7 @@ impl ProviderAdminError {
             message: None,
             public_message: None,
             relogin_stop_reason: None,
+            authentication_rejected: false,
             relogin_workspace_choices: Vec::new(),
             relogin_web_session: None,
         }
@@ -188,6 +191,16 @@ impl ProviderAdminError {
     #[must_use]
     pub const fn relogin_stop_reason(&self) -> Option<crate::model::relogin::ReloginStopReason> {
         self.relogin_stop_reason
+    }
+
+    #[must_use]
+    pub const fn with_authentication_rejected(mut self) -> Self {
+        self.authentication_rejected = true;
+        self
+    }
+
+    pub const fn authentication_rejected(&self) -> bool {
+        self.authentication_rejected
     }
 
     #[must_use]

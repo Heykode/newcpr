@@ -343,6 +343,8 @@ pub enum ReloginPushResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReloginAttempt {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub authentication_rejected: bool,
     #[serde(default)]
     pub operation: Option<super::relogin_maintenance::MaintenanceAction>,
     pub id: String,
@@ -383,6 +385,7 @@ impl ReloginEntry {
             ReloginAttemptSource::Library
         };
         self.last_attempt = Some(ReloginAttempt {
+            authentication_rejected: false,
             operation: self
                 .maintenance
                 .queued_login
@@ -537,12 +540,77 @@ pub enum EnrollmentPlanMode {
     Cancel,
 }
 
-/// Only the administrator-selected account and percentage cross the API boundary.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollmentCondition {
+    WeeklyQuota,
+    QualityAbnormal,
+    RecoveryFailed,
+    AccountBanned,
+    WorkspaceUnavailable,
+}
+
+/// The legacy percentage is itself an opt-in condition, never a default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EnrollmentQuotaRule {
     pub account_id: String,
-    pub used_percent: u8,
+    /// Request-only optimistic check; never use it as the stored identity.
+    #[serde(skip_serializing)]
+    pub monitor_binding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<EnrollmentCondition>,
+}
+
+impl EnrollmentQuotaRule {
+    pub fn validate(&mut self) -> Result<(), &'static str> {
+        if self.monitor_binding.as_ref().is_some_and(|binding| {
+            binding.len() != 64 || !binding.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }) {
+            return Err("监控账号身份校验无效，请重新选择");
+        }
+        if self.used_percent.is_none() && self.conditions.is_empty() {
+            return Err("请至少选择一个触发条件");
+        }
+        if self
+            .used_percent
+            .is_some_and(|value| !(1..=100).contains(&value))
+        {
+            return Err("周额度已使用比例必须为 1 至 100%");
+        }
+        self.conditions.sort_unstable();
+        if self.conditions.contains(&EnrollmentCondition::WeeklyQuota)
+            || self.conditions.windows(2).any(|pair| pair[0] == pair[1])
+        {
+            return Err("触发条件重复或缺少周额度阈值");
+        }
+        Ok(())
+    }
+}
+
+impl<'de> Deserialize<'de> for EnrollmentQuotaRule {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Input {
+            account_id: String,
+            monitor_binding: Option<String>,
+            used_percent: Option<u8>,
+            #[serde(default)]
+            conditions: Vec<EnrollmentCondition>,
+        }
+        let input = Input::deserialize(deserializer)?;
+        let mut rule = Self {
+            account_id: input.account_id,
+            monitor_binding: input.monitor_binding,
+            used_percent: input.used_percent,
+            conditions: input.conditions,
+        };
+        rule.validate().map_err(serde::de::Error::custom)?;
+        Ok(rule)
+    }
 }
 
 /// Stable identity binding; credential rotation alone does not invalidate a rule.
@@ -551,7 +619,27 @@ pub struct EnrollmentQuotaTrigger {
     pub rule: EnrollmentQuotaRule,
     pub user_id: Option<String>,
     pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub armed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub reason: Option<EnrollmentCondition>,
     pub triggered_at: Option<DateTime<Utc>>,
+}
+
+impl EnrollmentQuotaTrigger {
+    pub fn matches_monitor(&self, account: &AccountRecord) -> bool {
+        account.id == self.rule.account_id
+            && account.provider_kind.as_str() == "openai"
+            && account.authentication_kind == "oauth"
+            && account.upstream_user_id == self.user_id
+            && account.upstream_account_id == self.workspace_id
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct EnrollmentProbe {
+    pub enabled: bool,
+    pub last_abnormal_start: Option<DateTime<Utc>>,
 }
 
 impl EnrollmentPlanState {
@@ -582,7 +670,9 @@ pub struct ReloginEnrollmentPlanView {
     pub when: Option<DateTime<Utc>>,
     pub quota_rule: Option<EnrollmentQuotaRule>,
     pub quota_account_label: Option<String>,
+    pub quota_monitor_binding: Option<String>,
     pub quota_triggered_at: Option<DateTime<Utc>>,
+    pub quota_trigger_reason: Option<EnrollmentCondition>,
     pub config: super::relogin_templates::ReloginTemplateConfig,
     pub custom_name: Option<String>,
     pub purchase_cost: Option<super::account_purchase::AccountPurchaseUpdate>,

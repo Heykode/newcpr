@@ -196,7 +196,24 @@ impl DefaultReloginService {
                 "账号已在号池中，请通过账号维护更新凭据",
             ));
         }
+        let confirmed = command
+            .quota_rule
+            .as_ref()
+            .is_some_and(|rule| rule.monitor_binding.is_some());
         let quota_trigger = quota_trigger(command.mode, command.quota_rule, pool)?;
+        // Legacy callers may edit the original rule, but cannot silently adopt
+        // another identity that has taken over the same pool row.
+        if !confirmed
+            && let Some(new) = &quota_trigger
+            && let Some(old) = entry
+                .enrollment_plan
+                .as_ref()
+                .and_then(|plan| plan.quota_trigger.as_ref())
+            && old.rule.account_id == new.rule.account_id
+            && (old.user_id != new.user_id || old.workspace_id != new.workspace_id)
+        {
+            return Err(AdminError::conflict("监控账号身份已变化，请重新选择"));
+        }
         if command.mode == EnrollmentPlanMode::Cancel {
             let plan = entry
                 .enrollment_plan
@@ -270,7 +287,7 @@ impl DefaultReloginService {
             .ok_or_else(|| AdminError::internal("重登资料版本超出范围"))?;
         entry.updated_at = Utc::now();
         self.store()?
-            .save_enrollment_plan(&entry, expected, context)
+            .save_enrollment_plan(&mut entry, expected, context)
             .await
             .map_err(store_error)
     }
@@ -322,9 +339,28 @@ impl DefaultReloginService {
         } else {
             None
         };
+        let quota_trigger = quota_trigger.map(|new| {
+            entry
+                .enrollment_plan
+                .as_ref()
+                .filter(|plan| plan.state.waiting())
+                .and_then(|plan| plan.quota_trigger.as_ref())
+                .filter(|old| {
+                    old.rule == new.rule
+                        && old.user_id == new.user_id
+                        && old.workspace_id == new.workspace_id
+                })
+                .cloned()
+                .unwrap_or(new)
+        });
+        let latched = quota_trigger
+            .as_ref()
+            .is_some_and(|trigger| trigger.triggered_at.is_some());
         entry.enrollment_plan = Some(ReloginEnrollmentPlan {
             state: if mode == EnrollmentPlanMode::Scheduled {
                 EnrollmentPlanState::Scheduled
+            } else if latched {
+                EnrollmentPlanState::QuotaTriggered
             } else if mode == EnrollmentPlanMode::Quota {
                 EnrollmentPlanState::WaitingQuota
             } else {
@@ -337,8 +373,10 @@ impl DefaultReloginService {
         });
         entry.message = if mode == EnrollmentPlanMode::Scheduled {
             "已安排定时入池"
+        } else if latched {
+            "已触发，等待登录入池"
         } else if mode == EnrollmentPlanMode::Quota {
-            "等待周额度达到阈值"
+            "等待触发条件"
         } else {
             "入池设置已保存"
         }
@@ -422,6 +460,10 @@ pub(super) fn view(
     };
     let mut config = plan.enrollment.config.clone();
     config.model_access = plan.enrollment.model_access.clone();
+    let monitor = plan
+        .quota_trigger
+        .as_ref()
+        .and_then(|trigger| pool.iter().find(|account| trigger.matches_monitor(account)));
     Some(ReloginEnrollmentPlanView {
         state,
         when: plan.when,
@@ -429,22 +471,24 @@ pub(super) fn view(
             .quota_trigger
             .as_ref()
             .map(|trigger| trigger.rule.clone()),
-        quota_account_label: plan.quota_trigger.as_ref().and_then(|trigger| {
-            pool.iter()
-                .find(|account| account.id == trigger.rule.account_id)
-                .map(|account| {
-                    account
-                        .custom_name
-                        .as_ref()
-                        .or(account.email.as_ref())
-                        .unwrap_or(&account.name)
-                        .clone()
-                })
+        quota_monitor_binding: monitor.map(AccountRecord::monitor_binding),
+        quota_account_label: monitor.map(|account| {
+            account
+                .custom_name
+                .as_ref()
+                .or(account.email.as_ref())
+                .unwrap_or(&account.name)
+                .clone()
         }),
         quota_triggered_at: plan
             .quota_trigger
             .as_ref()
             .and_then(|trigger| trigger.triggered_at),
+        quota_trigger_reason: plan.quota_trigger.as_ref().and_then(|trigger| {
+            trigger
+                .triggered_at
+                .map(|_| trigger.reason.unwrap_or(EnrollmentCondition::WeeklyQuota))
+        }),
         config,
         custom_name: plan.enrollment.custom_name.clone(),
         purchase_cost: plan.enrollment.purchase_cost.clone(),
@@ -462,14 +506,12 @@ fn quota_trigger(
 ) -> Result<Option<EnrollmentQuotaTrigger>, AdminError> {
     if mode != EnrollmentPlanMode::Quota {
         if rule.is_some() {
-            return Err(AdminError::invalid("仅按额度触发可指定额度规则"));
+            return Err(AdminError::invalid("仅按条件触发可指定触发规则"));
         }
         return Ok(None);
     }
-    let rule = rule.ok_or_else(|| AdminError::invalid("请选择监控账号及周额度阈值"))?;
-    if !(1..=100).contains(&rule.used_percent) {
-        return Err(AdminError::invalid("周额度已使用比例必须为 1 至 100%"));
-    }
+    let mut rule = rule.ok_or_else(|| AdminError::invalid("请选择监控账号及触发条件"))?;
+    rule.validate().map_err(AdminError::invalid)?;
     let account = pool
         .iter()
         .find(|account| {
@@ -478,10 +520,20 @@ fn quota_trigger(
                 && account.authentication_kind == "oauth"
         })
         .ok_or_else(|| AdminError::invalid("请选择号池中的 Codex 账号"))?;
+    if rule
+        .monitor_binding
+        .take()
+        .is_some_and(|binding| binding != account.monitor_binding())
+    {
+        return Err(AdminError::conflict("监控账号身份已变化，请重新选择"));
+    }
     Ok(Some(EnrollmentQuotaTrigger {
         rule,
         user_id: account.upstream_user_id.clone(),
         workspace_id: account.upstream_account_id.clone(),
+        // The store arms each new probe condition at its own save, not batch start.
+        armed_at: None,
+        reason: None,
         triggered_at: None,
     }))
 }
