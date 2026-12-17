@@ -22,7 +22,7 @@ use wiremock::{
 };
 
 use super::contract::{context, create_account, provider_with_base_url};
-use crate::support::{MemoryAccountStore, account_policy};
+use crate::support::{MemoryAccountStore, MemorySessionAffinity, account_policy};
 
 const MODEL: &str = "gpt-live-1-codex";
 const ACCOUNT: &str = "acct_provider_contract";
@@ -82,6 +82,12 @@ fn live_request_with_headers(
 }
 
 async fn bootstrap() -> (Arc<dyn Provider>, Arc<MemoryAccountStore>, MockServer) {
+    bootstrap_with_affinity(Arc::default()).await
+}
+
+async fn bootstrap_with_affinity(
+    affinity: Arc<MemorySessionAffinity>,
+) -> (Arc<dyn Provider>, Arc<MemoryAccountStore>, MockServer) {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, ACCOUNT).await;
     let upstream = MockServer::start().await;
@@ -96,7 +102,10 @@ async fn bootstrap() -> (Arc<dyn Provider>, Arc<MemoryAccountStore>, MockServer)
         .expect(1)
         .mount(&upstream)
         .await;
-    let provider = crate::admin::initialized_test_provider(store.clone(), upstream.uri()).await;
+    let provider =
+        crate::admin::initialized_bundle_with_affinity(store.clone(), upstream.uri(), affinity)
+            .await
+            .core_provider();
     let request = live_request();
     let candidate = request.candidate().clone();
     let mut stream = provider
@@ -127,6 +136,77 @@ async fn live_bootstrap_preserves_model_and_metadata() {
 }
 
 #[tokio::test]
+async fn managed_call_never_falls_back_when_the_pool_is_missing() {
+    use gateway_core::account::RequestProxySource;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ACCOUNT).await;
+    let direct = MockServer::start().await;
+    let provider = crate::admin::initialized_test_provider(store.clone(), direct.uri()).await;
+    for source in [RequestProxySource::Mihomo, RequestProxySource::ProxyPool] {
+        store.set_request_proxy_source(ACCOUNT, source);
+        let error = provider
+            .execute(
+                live_request(),
+                context("req_live_exit", CancellationToken::new()),
+            )
+            .await
+            .err()
+            .expect("missing managed pool must fail before dialing");
+        assert_eq!(
+            error.kind(),
+            gateway_core::error::ProviderErrorKind::Unavailable
+        );
+        assert_eq!(
+            error.send_state(),
+            gateway_core::upstream::UpstreamSendState::NotSent
+        );
+    }
+    assert!(direct.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn live_followups_fail_closed_when_a_managed_pool_is_unavailable() {
+    use gateway_core::account::{OutboundProxy, RequestProxySource};
+    use gateway_core::live::LiveHangupRequest;
+    let (provider, store, _upstream) = bootstrap().await;
+    let fallback = MockServer::start().await;
+    store.set_outbound_proxy(ACCOUNT, OutboundProxy::parse(&fallback.uri()).unwrap());
+    let gateway = provider.live_gateway().unwrap();
+    let key = ClientApiKeyId::new("key_openai_contract").unwrap();
+    let allowed = scope();
+    for source in [RequestProxySource::Mihomo, RequestProxySource::ProxyPool] {
+        store.set_request_proxy_source(ACCOUNT, source);
+        let sideband = gateway
+            .open_sideband(LiveSidebandRequest {
+                session_affinity_ttl: std::time::Duration::from_hours(24),
+                call_id: CALL,
+                client_api_key_id: &key,
+                account_scope: &allowed,
+                style: LiveSidebandStyle::Live,
+                protocol_headers: Vec::new(),
+                subprotocols: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        let hangup = gateway
+            .hangup(LiveHangupRequest {
+                call_id: CALL,
+                client_api_key_id: &key,
+                content_type: None,
+                protocol_headers: Vec::new(),
+                body: Bytes::new(),
+            })
+            .await
+            .unwrap_err();
+        for error in [sideband, hangup] {
+            assert_eq!(error.status(), 503);
+            assert_eq!(error.message(), "account_proxy_manager_unavailable");
+        }
+    }
+    assert!(fallback.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn live_sideband_rejects_revoked_scope_without_claiming_call() {
     let (provider, _store, _upstream) = bootstrap().await;
     let gateway = provider.live_gateway().unwrap();
@@ -139,6 +219,7 @@ async fn live_sideband_rejects_revoked_scope_without_claiming_call() {
     for account_scope in [&absent_account, &absent_account] {
         let error = gateway
             .open_sideband(LiveSidebandRequest {
+                session_affinity_ttl: std::time::Duration::from_hours(24),
                 call_id: CALL,
                 client_api_key_id: &key,
                 account_scope,
@@ -175,6 +256,7 @@ async fn live_sideband_rejects_revoked_model_access_without_claiming_call() {
     for _ in 0..2 {
         let error = gateway
             .open_sideband(LiveSidebandRequest {
+                session_affinity_ttl: std::time::Duration::from_hours(24),
                 call_id: CALL,
                 client_api_key_id: &key,
                 account_scope: &restricted,
@@ -203,6 +285,7 @@ async fn live_sideband_rejects_disabled_account_even_before_scope_refresh() {
     for _ in 0..2 {
         let error = gateway
             .open_sideband(LiveSidebandRequest {
+                session_affinity_ttl: std::time::Duration::from_hours(24),
                 call_id: CALL,
                 client_api_key_id: &key,
                 account_scope: &allowed,
@@ -259,6 +342,7 @@ async fn live_proxy_failures_return_actionable_errors_and_release_the_call_claim
     for _ in 0..2 {
         let error = gateway
             .open_sideband(LiveSidebandRequest {
+                session_affinity_ttl: std::time::Duration::from_hours(24),
                 call_id: CALL,
                 client_api_key_id: &key,
                 account_scope: &allowed,
@@ -436,10 +520,10 @@ fn live_call_should_pin_profile_but_reload_credentials_and_proxy() {
             .build()
             .unwrap()
             .block_on(async {
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(30),
-                    verify_live_call_identity(),
-                )
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    verify_live_call_identity(false).await;
+                    verify_live_call_identity(true).await;
+                })
                 .await
                 .expect("local Live identity verification timed out");
             });
@@ -507,13 +591,19 @@ fn live_call_should_pin_profile_but_reload_credentials_and_proxy() {
 }
 
 #[cfg(target_os = "linux")]
-async fn verify_live_call_identity() {
+async fn verify_live_call_identity(managed: bool) {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use gateway_core::account::{
         CredentialCasOutcome, CredentialCasUpdate, OutboundProxy, ProviderAccountUpdate,
     };
+    use gateway_core::account::{RequestProxySource, ResponsesUpstream};
     use gateway_core::live::LiveHangupRequest;
+    use gateway_core::provider_ports::session_proxy::{
+        SessionProxyError, SessionProxyLease, SessionProxyOutcome, SessionProxyPool,
+    };
     use provider_openai::credential::{CodexCredentialAdmin, ImportCodexOAuthCredential};
     use provider_openai::transport::profile::CodexWireProfile;
+    use std::sync::{Mutex, Weak};
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
     let profile = CodexWireProfile {
@@ -542,7 +632,57 @@ async fn verify_live_call_identity() {
         .expect(1)
         .mount(&upstream)
         .await;
-    let provider = crate::admin::initialized_test_provider(store.clone(), upstream.uri()).await;
+    struct Exit(OutboundProxy);
+    impl SessionProxyLease for Exit {
+        fn proxy(&self) -> &OutboundProxy {
+            &self.0
+        }
+        fn node_id(&self) -> &str {
+            "live-fixture"
+        }
+        fn report(&self, _: SessionProxyOutcome) {}
+    }
+    struct Pool {
+        proxy: Mutex<OutboundProxy>,
+        leases: Mutex<Vec<(String, Weak<Exit>)>>,
+    }
+    impl SessionProxyPool for Pool {
+        fn acquire(
+            &self,
+            source: RequestProxySource,
+            route: ResponsesUpstream,
+            scope: &str,
+            transient: bool,
+        ) -> Result<Arc<dyn SessionProxyLease>, SessionProxyError> {
+            assert_eq!(source, RequestProxySource::Mihomo);
+            assert_eq!(route, ResponsesUpstream::Codex);
+            assert!(!transient);
+            let exit = Arc::new(Exit(self.proxy.lock().unwrap().clone()));
+            self.leases
+                .lock()
+                .unwrap()
+                .push((scope.to_owned(), Arc::downgrade(&exit)));
+            Ok(exit)
+        }
+    }
+    let direct = MockServer::start().await;
+    let pool = Arc::new(Pool {
+        proxy: Mutex::new(OutboundProxy::parse(&upstream.uri()).unwrap()),
+        leases: Mutex::default(),
+    });
+    let provider = if managed {
+        store.set_request_proxy_source(ACCOUNT, RequestProxySource::Mihomo);
+        let mut config = crate::admin::valid_config().config;
+        config.api.base_url = direct.uri();
+        let ports = crate::admin::provider_ports_with_accounts(store.clone())
+            .with_session_proxy_pool(pool.clone());
+        provider_openai::initialize(config, ports)
+            .await
+            .unwrap()
+            .core_provider()
+    } else {
+        crate::admin::initialized_test_provider(store.clone(), upstream.uri()).await
+    };
     let mut stream = provider
         .clone()
         .execute(
@@ -600,11 +740,19 @@ async fn verify_live_call_identity() {
     let gateway = provider.live_gateway().unwrap();
     for iteration in 0..3 {
         // 每次使用不同出口与凭据，断言通话只冻结画像，不冻结账号运行状态
+        let mut secret = crate::support::secret(&format!("rotated-live-{iteration}"));
+        secret.id_token = Some(secrecy::SecretString::from(format!(
+            "e30.{}.synthetic",
+            URL_SAFE_NO_PAD.encode(
+                json!({"https://api.openai.com/auth":{"chatgpt_account_is_fedramp":true}})
+                    .to_string()
+            )
+        )));
         let replacement = CodexCredentialAdmin
             .prepare_import(ImportCodexOAuthCredential {
                 account_id: ACCOUNT.to_owned(),
                 name: ACCOUNT.to_owned(),
-                secret: crate::support::secret(&format!("rotated-live-{iteration}")),
+                secret,
                 verified_account: crate::support::profile(&format!("chatgpt-{ACCOUNT}")),
                 next_refresh_at: None,
                 enabled: true,
@@ -643,11 +791,18 @@ async fn verify_live_call_identity() {
             .await
             .unwrap();
         assert!(matches!(outcome, CredentialCasOutcome::Updated(_)));
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        store.set_outbound_proxy(
-            ACCOUNT,
-            OutboundProxy::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap(),
+        assert_eq!(
+            store.account(ACCOUNT).unwrap().request_proxy_source(),
+            account.request_proxy_source()
         );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy =
+            OutboundProxy::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        if managed {
+            *pool.proxy.lock().unwrap() = proxy;
+        } else {
+            store.set_outbound_proxy(ACCOUNT, proxy);
+        }
         let expected = profile.clone();
         let expected_session = scoped_session.clone();
         let expected_thread = scoped_thread.clone();
@@ -704,10 +859,12 @@ async fn verify_live_call_identity() {
                     .unwrap();
             }
         });
-        let protocol_headers = live_protocol_headers();
+        let mut protocol_headers = live_protocol_headers();
+        protocol_headers.retain(|h| h.name() != "x-openai-fedramp");
         if iteration < 2 {
             let relay = gateway
                 .open_sideband(LiveSidebandRequest {
+                    session_affinity_ttl: std::time::Duration::from_hours(24),
                     call_id: CALL,
                     client_api_key_id: &key_id,
                     account_scope: &current_scope,
@@ -717,7 +874,19 @@ async fn verify_live_call_identity() {
                 })
                 .await
                 .expect("sideband with frozen profile and current credential");
-            drop(relay);
+            if managed {
+                assert!(
+                    pool.leases
+                        .lock()
+                        .unwrap()
+                        .last()
+                        .unwrap()
+                        .1
+                        .upgrade()
+                        .is_some()
+                );
+            }
+            relay.close(None).await;
         } else {
             let outcome = gateway
                 .hangup(LiveHangupRequest {
@@ -747,7 +916,17 @@ async fn verify_live_call_identity() {
             );
         }
         server.await.unwrap();
+        if managed {
+            let leases = pool.leases.lock().unwrap();
+            assert_eq!(leases.len(), iteration + 2);
+            assert!(
+                leases
+                    .iter()
+                    .all(|(scope, lease)| scope == &leases[0].0 && lease.upgrade().is_none())
+            );
+        }
     }
+    assert!(direct.received_requests().await.unwrap().is_empty());
 }
 
 #[cfg(target_os = "linux")]
@@ -817,4 +996,91 @@ async fn read_live_head(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> Str
         head.push(stream.read_u8().await.unwrap());
     }
     String::from_utf8(head).unwrap()
+}
+
+#[tokio::test]
+async fn another_instance_can_reconnect_but_cannot_steal_a_live_claim() {
+    use gateway_core::account::OutboundProxy;
+    use tokio::{io::AsyncWriteExt, net::TcpListener};
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let (origin, store, upstream) = bootstrap_with_affinity(affinity.clone()).await;
+    let peer = crate::admin::initialized_bundle_with_affinity(
+        store.clone(),
+        upstream.uri(),
+        affinity.clone(),
+    )
+    .await
+    .core_provider();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    store.set_outbound_proxy(
+        ACCOUNT,
+        OutboundProxy::parse(&format!("http://{}", proxy.local_addr().unwrap())).unwrap(),
+    );
+    let key = ClientApiKeyId::new("key_openai_contract").unwrap();
+    let scope = scope();
+    let ttl = std::time::Duration::from_hours(3);
+    let open = || LiveSidebandRequest {
+        session_affinity_ttl: ttl,
+        call_id: CALL,
+        client_api_key_id: &key,
+        account_scope: &scope,
+        style: LiveSidebandStyle::Live,
+        protocol_headers: Vec::new(),
+        subprotocols: Vec::new(),
+    };
+    let gateway = origin.live_gateway().unwrap();
+    let other = peer.live_gateway().unwrap();
+    let mut pending = gateway.open_sideband(open());
+    let socket = tokio::select! {
+        result=&mut pending=>panic!("unexpected dial result {result:?}"),
+        result=tokio::time::timeout(std::time::Duration::from_secs(5), proxy.accept())=>result.unwrap().unwrap().0,
+    };
+    assert_eq!(affinity.resource_ttls(), vec![ttl]);
+    assert_eq!(
+        other.open_sideband(open()).await.unwrap_err().kind(),
+        LiveGatewayErrorKind::CallBusy
+    );
+    let wrong = ClientApiKeyId::new("key_other").unwrap();
+    assert_eq!(
+        other
+            .open_sideband(LiveSidebandRequest {
+                client_api_key_id: &wrong,
+                ..open()
+            })
+            .await
+            .unwrap_err()
+            .kind(),
+        LiveGatewayErrorKind::OwnerMismatch
+    );
+    drop(pending);
+    drop(socket);
+    drop(gateway);
+    drop(origin);
+    tokio::task::yield_now().await;
+    let accept = async {
+        let mut socket = proxy.accept().await.unwrap().0;
+        assert!(
+            read_live_head(&mut socket)
+                .await
+                .starts_with("CONNECT api.openai.com:443 ")
+        );
+        socket
+            .write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
+            .await
+            .unwrap();
+    };
+    let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(accept, other.open_sideband(open()))
+    })
+    .await
+    .expect("peer must reach the original account proxy");
+    assert_eq!(
+        result.unwrap_err().kind(),
+        LiveGatewayErrorKind::UpstreamUnavailable
+    );
+    affinity.expire_resources();
+    assert_eq!(
+        other.open_sideband(open()).await.unwrap_err().kind(),
+        LiveGatewayErrorKind::CallNotFound
+    );
 }

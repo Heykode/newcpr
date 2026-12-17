@@ -103,6 +103,7 @@ mod reasoning_replay;
 mod request_alignment;
 mod response_control_lifecycle;
 mod scheduling;
+pub(super) use scheduling::waiting_provider;
 mod search_history;
 mod selection_retry;
 mod streamed_errors;
@@ -258,7 +259,7 @@ fn provider_with_affinity_and_base_url(
     )
 }
 
-fn provider_with_affinity_and_base_url_and_leases(
+pub(super) fn provider_with_affinity_and_base_url_and_leases(
     store: &Arc<MemoryAccountStore>,
     session_affinity: Arc<MemorySessionAffinity>,
     base_url: String,
@@ -578,7 +579,10 @@ fn planned_request_with_fast_policy(
     ProviderRequest::new(operation, plan.candidates()[0].clone())
 }
 
-fn planned_provider_endpoint_request(provider_name: &str, operation: Operation) -> ProviderRequest {
+pub(super) fn planned_provider_endpoint_request(
+    provider_name: &str,
+    operation: Operation,
+) -> ProviderRequest {
     let provider = ProviderKind::new(provider_name).expect("provider");
     let account_scope = Arc::new(FrozenAccountScope::new(
         Arc::new(RuntimeAccountDirectory::new(BTreeMap::from([(
@@ -674,6 +678,22 @@ fn contract_account_scope() -> Arc<FrozenAccountScope> {
 
 pub(super) fn context(request_id: &str, cancellation: CancellationToken) -> AttemptContext {
     context_with_account_scope(request_id, cancellation, contract_account_scope())
+}
+
+pub(super) fn context_for_request(
+    request: RequestAttemptContext,
+    cancellation: CancellationToken,
+) -> AttemptContext {
+    AttemptContext::new(
+        request,
+        NonZeroU32::MIN,
+        SystemTime::now() + Duration::from_secs(30),
+        account_policy(),
+        AccountAttemptContext::new(BTreeSet::new(), None, None)
+            .with_account_scope(contract_account_scope()),
+        None,
+        cancellation,
+    )
 }
 
 fn context_with_account_scope(

@@ -137,6 +137,9 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/openai/backend-api/files` | [视频直传与读取](#视频直传与读取)，创建文件并获取上传地址 |
+| `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 由创建文件的账号确认上传 |
+| `POST` | `/v1/openai/backend-api/ps/mcp` | 发现和调用视频元数据、画面及音频工具 |
 | `POST` | `/v1/images/generations` | 原生图像生成；`stream:true` 支持逐帧 SSE，也接受上游返回的完整 JSON |
 | `POST` | `/v1/images/edits` | JSON 原样转发；multipart 文件转换为现有 JSON 图片输入 |
 | `GET` | `/v1/models` | 当前 Client Key 范围内的公开模型；支持 OpenAI、Codex 和 Messages 三种格式 |
@@ -151,13 +154,65 @@ Messages 入口保留鉴权、协议校验、错误信封和 CORS，但当前 Co
 `/v1/models` 携带 `anthropic-version` 时，列表及详情仅返回 Messages 可执行模型；当前 OAuth-only 组合可返回空列表。分页默认 20，范围 1..1000，支持 after_id/before_id。普通 OpenAI 目录独立。
 Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩盖。
 
+### 视频直传与读取
+
+第三方客户端用同一把 `Authorization: Bearer <Client Key>` 调用三个 JSON 接口。
+网关只选择该 Key 有权使用的 OpenAI OAuth 账号，视频权限由上游决定。
+客户端自行调用工具并按需将结果交给模型。原版 Codex 的工具发现和 `/v1/responses` 输入格式保持不变。
+
+1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（仅 `connector_openai_video_tool`）和 `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请指定 `codex_model`。
+2. 保存 `file_id`，直接向返回的 `upload_url` PUT 视频，带上 `upload_headers`、`x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。上传和下载地址含临时授权，避免写入日志。
+3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常为 `{}`。收到 `status: "retry"` 时稍后再确认。成功后保存最新的 `download_url`。
+4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。网关在本地处理这些控制消息和 `ping`。每次工具调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
+
+获取元数据时使用已确认的文件 ID 和下载地址。结果包含 `source_ref`、时长、尺寸和音轨信息。
+
+```json
+{
+  "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+  "params": {
+    "name": "video_understanding.get_metadata",
+    "arguments": {"path": {"file_id": "file_example", "download_url": "<download_url>"}}
+  }
+}
+```
+
+也可用已确认文件的 `sediment://{file_id}` 提取画面和音频。从 `result.content` 读取文本、图片和音频块。以下示例提取前两秒。
+
+```json
+{
+  "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+  "params": {
+    "name": "video_understanding.video_view",
+    "arguments": {"source_ref": "sediment://file_example", "start": 0, "end": 2, "fps": 1, "modalities": ["frames", "audio"]}
+  }
+}
+```
+
+网关保留业务参数及扩展字段，按 Client Key 隔离线程和会话标识，生成 `params._meta._codex_apps` 并管理上游 MCP 会话。
+文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不额外添加 `version`。选择身份透传时，三个接口都保留客户端已有的身份头。
+
+创建文件时按会话亲和策略选号。确认和读取时重新检查创建 Key、原账号权限与 OAuth 身份。
+开启账号繁忙等待后，确认和读取只等待创建账号。队满或超时不会换号。
+文件确认和工具调用沿用创建时的会话摘要执行工作区匿名化。若隐私规则改写工具名、调用身份、文件引用或网关生成的工具路由，网关在 MCP 握手前拒绝请求。
+归属记录保存在共享 Redis 中，按会话亲和保留时间续期。下载地址只保存 SHA-256 摘要。归属丢失或过期后需重新上传。
+创建、确认和工具调用使用账号的业务出口。使用代理池时，后续操作复用创建时的会话摘要，忽略后续请求提供的新会话标识。
+创建时没有可用会话标识的请求仍使用临时绑定。代理节点失效、切换实例或绑定到期时，公网 IP 可能变化。
+视频文件由客户端直接上传，上传流量不经过网关的账号代理。
+归属无效、文件尚未确认或下载地址不匹配返回 `400 video_file_unavailable`。
+其他连接器、未开放的工具或缺少必要文件引用返回 `400 invalid_video_request`。
+
 ### Live 请求
 
 Live 通话引导继续校验 Key、模型与账号范围并复用既有准入。后续操作绑定原账号和
 创建通话的 Key，复核当前账号权限，使用当前凭据与出口，并保留通话创建时的画像。
+引导、事件连接和挂断均使用账号当前的业务出口。选择 Mihomo 或普通代理池时，沿用引导时的会话摘要，无可信会话时使用临时绑定。代理池不可用时返回 503，不回退到固定代理或直连。
 `GET /v1/realtime?call_id=...` 是 sideband 别名；不带 call ID 的直接连接不受支持。
 Live 引导正文最多 16 MiB，音频本身通过 WebRTC 连接上游，不经本网关中继。
-通话登记保存在当前进程，重启后不能恢复该登记；翻译、独立转写、client secrets、
+通话登记由共用同一 Redis 命名空间的实例共享，按会话亲和保留时间过期。
+同一通话只允许一个活动事件连接。断开后可重连，实例异常退出时需等待原占用租约失效。
+挂断成功或上游报告通话已不存在时清除登记。存储不可用时拒绝访问，不切换账号。
+翻译、独立转写、client secrets、
 旧版 sessions 和 SIP 控制返回 501，不代表支持完整的公共 Realtime API。
 
 Codex 的 review 等子代理请求仍使用 `/v1/responses`，并通过 `x-openai-subagent` 请求头携带子代理类型；

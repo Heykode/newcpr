@@ -42,6 +42,12 @@ impl SessionProxyHold {
 }
 
 impl CodexBackendClient {
+    pub(crate) fn report_session_proxy_websocket_error(&self, error: &CodexWebSocketExchangeError) {
+        if let Some(lease) = &self.session_proxy {
+            SessionProxyHold(lease.clone()).report_websocket_error(error);
+        }
+    }
+
     pub(crate) fn report_session_proxy_completed(&self) {
         if let Some(lease) = &self.session_proxy {
             lease.report(SessionProxyOutcome::Completed);
@@ -53,9 +59,7 @@ impl CodexBackendClient {
             return;
         };
         match error {
-            CodexClientError::WebSocket(error) => {
-                SessionProxyHold(lease.clone()).report_websocket_error(error)
-            }
+            CodexClientError::WebSocket(error) => self.report_session_proxy_websocket_error(error),
             CodexClientError::Http(_) | CodexClientError::HttpJson(_) => {
                 lease.report(SessionProxyOutcome::StreamFailure)
             }

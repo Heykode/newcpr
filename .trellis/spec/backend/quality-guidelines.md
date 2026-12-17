@@ -17,6 +17,19 @@
 - Follow adjacent Rust modules: short Chinese `//!` file descriptions for new
   modules and tests, local comments for reasons and invariants, not change logs.
 
+## Transparent forwarding
+
+- Preserve the original request and response on same-protocol paths, including
+  unknown fields. Read only what the gateway needs to decide. Leave business
+  parameter validation to the upstream.
+- For authentication, isolation, scheduling or a verified protocol difference,
+  explain what would fail under direct forwarding. Change only the affected
+  fragments. Partial inspection alone never justifies rebuilding a message,
+  allowlisting fields, dropping extensions or filling defaults.
+- Compare actual inbound and outbound messages. Account for every rejection,
+  addition, omission and rewrite. Test a valid request or response with unknown
+  fields at the receiving end and check that permissions and isolation still hold.
+
 ## Verify behavior
 
 - Default to the owning package's `tests/main.rs` suite. Keep private unit

@@ -28,6 +28,7 @@ use gateway_core::provider_ports::{
     ProviderStoreError, ProviderWaitLease, ProviderWaitLeaseAcquisition, ProviderWaitLeaseRequest,
     ProviderWaitPromotion,
 };
+use gateway_core::provider_ports::{ProviderResourceStore, ResourceUpdate};
 use gateway_core::routing::ProviderKind;
 use provider_openai::credential::{
     CodexAccountProfile, CodexCredentialAdmin, CodexCredentialRepository, CodexOAuthSecret,
@@ -105,6 +106,23 @@ pub(crate) struct MemoryAccountStore {
 }
 
 impl MemoryAccountStore {
+    pub(crate) fn set_non_oauth_account(&self, id: &str) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        let account = &stored.account;
+        stored.account = ProviderAccount::new(
+            account.id().clone(),
+            account.provider().clone(),
+            id.to_owned(),
+            None,
+            "api_key".to_owned(),
+            account.revision(),
+            None,
+        );
+    }
+
     pub(crate) fn set_http_transport(&self, id: &str) {
         use provider_openai::credential::{
             CodexCredentialCodec, CodexCredentialData, ResponsesTransport,
@@ -189,6 +207,18 @@ impl MemoryAccountStore {
             .get_mut(&ProviderAccountId::new(id).unwrap())
             .unwrap();
         stored.account = stored.account.clone().with_outbound_proxy(Some(proxy));
+    }
+
+    pub(crate) fn set_request_proxy_source(
+        &self,
+        id: &str,
+        source: gateway_core::account::RequestProxySource,
+    ) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored.account.clone().with_request_proxy_source(source);
     }
 
     pub(crate) fn set_request_location(
@@ -1083,6 +1113,7 @@ fn rebuild_account(current: &ProviderAccount, rebuild: AccountRebuild) -> Provid
     .with_turn_state_injection_enabled(current.turn_state_injection_enabled())
     .with_turn_state_binding_revision(current.turn_state_binding_revision())
     .with_outbound_proxy(current.outbound_proxy().cloned())
+    .with_request_proxy_source(current.request_proxy_source())
     .with_request_location(current.request_location().cloned())
     .with_refresh_schedule(rebuild.has_refresh_token, rebuild.next_refresh_at)
 }
@@ -1522,6 +1553,8 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
+    resources: Mutex<BTreeMap<String, TestResource>>,
+
     cursors: Mutex<HashMap<(String, String), u64>>,
     operation_delay: Duration,
     delayed_operation: Option<&'static str>,
@@ -1612,7 +1645,115 @@ impl MemorySessionAffinity {
     }
 }
 
+struct TestResource {
+    value: Vec<u8>,
+    ttl: Duration,
+    token: Option<String>,
+}
+
+impl MemorySessionAffinity {
+    pub(crate) fn resource_ttls(&self) -> Vec<Duration> {
+        self.resources
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| entry.ttl)
+            .collect()
+    }
+
+    pub(crate) fn expire_resources(&self) {
+        self.resources.lock().unwrap().clear();
+    }
+}
+
+impl ProviderResourceStore for MemorySessionAffinity {
+    fn load_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "openai");
+            Ok(self
+                .resources
+                .lock()
+                .unwrap()
+                .get(key.expose_to_store())
+                .map(|entry| entry.value.clone()))
+        })
+    }
+
+    fn update_resource<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+        key: &'a ProviderSessionAffinityKey,
+        update: ResourceUpdate<'a>,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            assert_eq!(provider.as_str(), "openai");
+            let mut resources = self.resources.lock().unwrap();
+            let key = key.expose_to_store();
+            let Some(entry) = resources.get_mut(key) else {
+                if let ResourceUpdate::Create { value, ttl } = update {
+                    resources.insert(
+                        key.to_owned(),
+                        TestResource {
+                            value: value.to_vec(),
+                            ttl,
+                            token: None,
+                        },
+                    );
+                    return Ok(true);
+                }
+                return Ok(false);
+            };
+            match update {
+                ResourceUpdate::Touch { expected, ttl } if expected == entry.value => {
+                    entry.ttl = ttl
+                }
+                ResourceUpdate::Replace { expected, value } if expected == entry.value => {
+                    entry.value = value.to_vec()
+                }
+                ResourceUpdate::Remove { expected } if expected == entry.value => {
+                    resources.remove(key);
+                }
+                ResourceUpdate::Claim {
+                    expected,
+                    ttl,
+                    token,
+                    ..
+                } if expected == entry.value && entry.token.is_none() => {
+                    entry.token = Some(token.to_owned());
+                    entry.ttl = ttl;
+                }
+                ResourceUpdate::Renew {
+                    expected,
+                    ttl,
+                    token,
+                    ..
+                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                    entry.ttl = ttl
+                }
+                ResourceUpdate::Release {
+                    expected,
+                    ttl,
+                    token,
+                } if expected == entry.value && entry.token.as_deref() == Some(token) => {
+                    entry.token = None;
+                    entry.ttl = ttl;
+                }
+                _ => return Ok(false),
+            }
+            Ok(true)
+        })
+    }
+}
+
 impl ProviderSessionAffinityPort for MemorySessionAffinity {
+    fn resources(&self) -> &dyn ProviderResourceStore {
+        self
+    }
+
     fn round_robin_cursor<'a>(
         &'a self,
         provider: &'a ProviderKind,
