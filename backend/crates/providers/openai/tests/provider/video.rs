@@ -617,13 +617,7 @@ async fn video_confirmation_uses_creation_scope_for_workspace_privacy() {
         serde_json::from_slice(calls[1].headers["x-codex-turn-metadata"].as_bytes()).unwrap();
     let workspaces = metadata["workspaces"].as_object().unwrap();
     assert_eq!(workspaces.len(), 1);
-    assert!(
-        workspaces
-            .keys()
-            .next()
-            .unwrap()
-            .starts_with("/home/user/")
-    );
+    assert!(workspaces.keys().next().unwrap().starts_with("/home/user/"));
     assert_eq!(workspaces.values().next().unwrap(), &json!({}));
 }
 
