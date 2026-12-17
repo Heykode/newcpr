@@ -3,13 +3,13 @@ import request from '../request'
 
 export type OutboundUserAgentSelection
   = | { mode: 'default' }
-    | { mode: 'configuration', configuration: ClientProfileConfiguration }
+    | { mode: 'configuration', configuration: ClientProfileConfiguration | { mode: 'passthrough' } }
     | { mode: 'custom', userAgent: string }
     | { mode: 'custom-auto-version', userAgent: string }
 
 export interface OutboundUserAgentSettings {
   mode: 'default' | 'custom' | 'custom-auto-version' | 'configuration'
-  configuration?: ClientProfileConfiguration | null
+  configuration?: ClientProfileConfiguration | { mode: 'passthrough' } | null
   profileOptions?: { presets: { configuration: PresetProfile, automaticAvailable: boolean, reason: string | null, defaults: { originator: string, osType: string, osVersion: string, arch: string, terminal: string } }[], maxVersionLag: number } | null
   profilePreview?: { userAgent: string, versionSource: string, checkedAt: string | null, verifiedAt: string | null, error: string | null, codexVersion: string, desktopVersion: string | null, desktopBuild: string | null } | null
   customUserAgent: string | null

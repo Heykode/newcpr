@@ -6,6 +6,7 @@ import { computed, shallowRef, useAttrs, useTemplateRef, watch } from 'vue'
 import { t } from '@/i18n'
 import { normalizeHexColor } from '@/utils/color'
 import BaseButton from '../BaseButton.vue'
+import { useFormDisabled } from '../BaseForm/composables/useFormDisabled'
 import { useFormField } from '../BaseForm/composables/useFormField'
 
 import BaseInput from '../BaseInput.vue'
@@ -26,13 +27,14 @@ const props = withDefaults(
   {
     validateEvent: true,
     presets: () => [],
-    disabled: false,
+    disabled: undefined,
     label: '选择颜色',
     allowAlpha: false,
   },
 )
 
 const emit = defineEmits<{ confirm: [value: string] }>()
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<string>({ required: true })
@@ -99,6 +101,11 @@ const inputError = computed(() =>
     : undefined,
 )
 
+watch(disabled, (value) => {
+  if (value)
+    open.value = false
+})
+
 watch(open, (isOpen) => {
   if (isOpen)
     resetDraft(normalizedModel.value)
@@ -141,7 +148,7 @@ function updateSaturationBrightness(event: PointerEvent) {
 }
 
 function startSaturationBrightness(event: PointerEvent) {
-  if (props.disabled)
+  if (disabled.value)
     return
   event.preventDefault()
   svPanel.value?.setPointerCapture(event.pointerId)
@@ -159,7 +166,7 @@ function updateHue(event: PointerEvent) {
 }
 
 function startHue(event: PointerEvent) {
-  if (props.disabled)
+  if (disabled.value)
     return
   event.preventDefault()
   hueSlider.value?.setPointerCapture(event.pointerId)
@@ -205,7 +212,7 @@ function updateAlpha(event: PointerEvent) {
 }
 
 function startAlpha(event: PointerEvent) {
-  if (props.disabled)
+  if (disabled.value)
     return
   event.preventDefault()
   alphaSlider.value?.setPointerCapture(event.pointerId)
@@ -269,6 +276,8 @@ function onInputEnter(event: KeyboardEvent) {
 }
 
 function confirm() {
+  if (disabled.value)
+    return
   updateFromInput()
   const normalized = normalizedInputColor()
   if (!normalized)
@@ -289,7 +298,7 @@ function normalizedInputColor() {
 </script>
 
 <template>
-  <BasePopover v-model="open" class="p-0.75" placement="bottom-start" :disabled="props.disabled">
+  <BasePopover v-model="open" class="p-0.75" placement="bottom-start" :disabled="disabled">
     <template #trigger>
       <button
         :id="controlId"
@@ -299,7 +308,7 @@ function normalizedInputColor() {
         :aria-required="ariaRequired"
         type="button"
         class="group inline-flex items-center justify-center rounded-sm border-0 bg-transparent p-0 outline-none transition-opacity duration-150 hover:opacity-90 focus-visible:ring-2 focus-visible:ring-cp-control-outline disabled:cursor-not-allowed disabled:opacity-60"
-        :disabled="props.disabled"
+        :disabled="disabled"
         :aria-label="props.label"
         aria-haspopup="dialog"
         :aria-expanded="open"
@@ -413,7 +422,7 @@ function normalizedInputColor() {
             :aria-label="props.allowAlpha ? 'RGBA 颜色' : 'HEX 颜色'"
             :placeholder="props.allowAlpha ? 'rgba(96, 165, 250, 1)' : '#2563EB'"
             autocomplete="off"
-            :disabled="props.disabled"
+            :disabled="disabled"
             :aria-invalid="Boolean(inputError) || undefined"
             :aria-describedby="inputError ? inputErrorId : undefined"
             @change="updateFromInput"
@@ -428,7 +437,7 @@ function normalizedInputColor() {
             {{ inputError }}
           </p>
         </div>
-        <BaseButton size="md" variant="primary" :disabled="!inputValid" @click="confirm">
+        <BaseButton size="md" variant="primary" :disabled="disabled || !inputValid" @click="confirm">
           {{ t('common.actions.confirm') }}
         </BaseButton>
       </div>

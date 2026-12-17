@@ -251,6 +251,16 @@ export interface AccountConnection {
   credentialRevision: number
 }
 
+export interface AccountProxySummary {
+  name: string
+  enabled: boolean
+  detectedLocation: import('./proxies').OutboundProxyRecord['detectedLocation']
+  lastTestSuccess: boolean | null
+  exitIpv4: string | null
+  exitIpv6: string | null
+  locationStatus: string
+}
+
 export interface Account {
   connection?: AccountConnection
   daybreak?: DaybreakTier[]
@@ -265,10 +275,13 @@ export interface Account {
   customName?: string | null
   outboundProxyId?: string | null
   outboundProxyEndpoint: string | null
+  outboundProxySummary?: AccountProxySummary | null
+  effectiveEgressMode?: string | null
   id: string
   name: string
   provider: string
   resourceRef: string
+  monitorBinding?: string
   email: string | null
   accountId: string | null
   userId: string | null

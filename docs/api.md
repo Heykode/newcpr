@@ -137,7 +137,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/images/generations` | 通过 OpenAI Provider 发起图像生成；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/images/generations` | 原生图像生成；`stream:true` 支持逐帧 SSE，也接受上游返回的完整 JSON |
 | `POST` | `/v1/images/edits` | JSON 原样转发；multipart 文件转换为现有 JSON 图片输入 |
 | `GET` | `/v1/models` | 当前 Client Key 范围内的公开模型；支持 OpenAI、Codex 和 Messages 三种格式 |
 | `GET` | `/v1/models/{model_id}` | 返回 OpenAI 或 Messages 格式的单模型详情 |
@@ -348,7 +348,7 @@ OpenAI 路径保留客户端 Responses wire 语义：请求 body 的未知字段
 只在原始字节之外完成账号选择、鉴权头替换和端点路由，成功与失败响应正文同样保持原始字节。
 `/v1/alpha/search` 使用相同的 OpenAI Provider 原生端点边界：body（包括 `model`）不解析、不映射，
 `x-codex-turn-metadata` 在移除客户端账号身份并按当前 lease 重写 installation ID 后转发；上游账号
-Authorization、Cookie、account ID、originator 和 User-Agent 均由代理安全重建。xAI 原生 Responses 保留原始 SSE，仅旁路提取生命周期、用量和计费；Chat 在 xAI Provider 内从原生事件转换。原生续接失效返回 `previous_response_not_found`，由客户端提交完整历史重发；网关会话只保留账号和 session 元数据，不拼装正文。
+Authorization、Cookie 和 account ID 始终由代理管理。客户端标识默认按所选画像构造，仅显式透传时沿用平台允许的请求头。xAI 原生 Responses 保留原始 SSE，仅旁路提取生命周期、用量和计费；Chat 在 xAI Provider 内从原生事件转换。原生续接失效返回 `previous_response_not_found`，由客户端提交完整历史重发；网关会话只保留账号和 session 元数据，不拼装正文。
 
 原生 OpenAI/xAI 出站会过滤下游代理、CDN、浏览器和 SDK 环境头，保留普通业务头及多值字节。Grok 会话和分组按下游 Client Key 隔离，已知换号清除旧追踪头。
 上游结构化错误的 message/code/type 会透传给客户端，其中内嵌的账号指纹 UUID 已脱敏。模型映射是
@@ -476,7 +476,7 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤；
 - `status`: `normal`、`quota_exhausted`、`rate_limited`、`disabled`、`error`；
 - `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID，不区分大小写）、`status`、`planType`、`usage`、`lastUsedAt`、`reloginCount`、
-  `addedAt`（或 `createdAt`）、`expiresAt`；
+  `groups`、`addedAt`（或 `createdAt`）、`expiresAt`；
 - `sortDirection`: `asc`、`desc`。
 
 账号目录先筛选、排序，再分页。省略排序时按本地创建时间 `addedAt` 降序，时间相同按本地 ID
@@ -484,6 +484,10 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 三项均遵循 `sortDirection`。没有可用名称的账号
 按“未知套餐”归组。`planType` 筛选仍匹配账号保存的原始值；`openai:<原始值>` 匹配同名别名组，
 与 `provider` 取交集，不把额度快照补全值纳入筛选。
+
+`sortBy=groups` 比较各账号按名称排序的小写分组名数组，同名按创建时间和 ID 排序；
+未分组升序在前、降序在后。列表与详情的 `outboundProxySummary` 是绑定代理的名称、启用状态、
+探测结果与地区摘要，不包含认证信息，不代表维护代理或代理池的实时出口。
 
 管理目录状态优先判断启停：`enabled=false` 一律返回 `disabled`（页面显示“暂停”）；
 启用账号再按凭据错误、额度耗尽、限流、额度上限暂停、正常的顺序派生状态。
@@ -1013,7 +1017,7 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 
 `GET/POST /api/admin/settings/openai-user-agent` 读取或保存全局出站选择；
 `POST /api/admin/settings/openai-user-agent/preview` 仅校验并预览，不持久化。
-模式为 `default`、`custom`。`custom` 必须提供完整 Desktop/CLI `userAgent`；
+模式为 `default`、`custom`、`custom-auto-version` 或 `configuration`。`custom` 必须提供完整 Desktop/CLI `userAgent`；
 `default` 使用 CPR 默认并自动更新。TLS/session 统一执行，不接受旧
 `qx-compatible`、`independent` 模式及其选择字段。迁移 0018 先备份并转换已有设置，
 非空完整 UA 自动识别 Desktop/CLI，空字符串拒绝。UA、TLS、会话策略不互相推断。
@@ -1027,6 +1031,13 @@ QX 兼容并不表示 TLS 指纹逐项等价；设备档案和精确 WS 续接�
 旧 `default`、`custom` 和自动同步版本模式继续通过已发布画像生效；读取或解析失败
 会返回错误，不静默切换成另一套客户端身份。OAuth、额度查询及其他 Desktop 专属操作
 继续使用各自的协议画像。
+
+`custom-auto-version` 保留用户环境并自动同步客户端版本。通过 `configuration` 选择
+`{"mode":"passthrough"}` 才开启透传；未设置独立画像的下游密钥继承全局选择。
+支持透传的平台在选项中返回 `passthroughConfiguration`。OpenAI 接受 `User-Agent`、
+`originator`、`version`；xAI 接受 `User-Agent` 与 `x-grok-client-{identifier,version,mode}`；
+Antigravity 接受 `User-Agent` 和 `x-goog-api-client`。没有传入的标识不补造；
+安装身份、认证、账号和出口不从这些头推断。无下游请求的后台操作使用各自协议画像。
 
 ### OpenAI 个人信息
 
@@ -1580,6 +1591,8 @@ OpenAI WS 请求现在按物理连接握手中的 `x-codex-websocket-max-message
 `websocketHttpFallbackEnabled` 已退役：兼容读取历史 boolean/null 值，但不再生效、展示或
 保存。故障后的 HTTP 回退按传输要求、错误分类和恢复预算自动判断；必须使用 WS
 恢复的请求仍不得在失败后回退，与发送前的大请求传输选择不同。
+临时降级至少 5 分钟，更长的上游重试等待优先。期满由新请求重新尝试 WS，正在恢复的请求
+不跨传输反复切换。426 保留会话级禁用，1009 只影响当前请求。
 
 ### WebSocket 正文上传超时
 
@@ -1830,6 +1843,10 @@ request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可�
 `code/type/message/param` 及关闭原因、最后事件，不导出完整原始正文或请求头。
 旧记录缺少或无法解析这些字段时返回未知，不根据错误文案猜测；客户端与上游传输方式分别展示。
 
+用量列表和详情的 `latencyDetails` 可附带 `upstreamApiOverheadMs`、`upstreamEngineMs`、
+`upstreamModelTtftMs`、`upstreamModelGenerationMs`、`upstreamPreVisibleInferenceMs`。
+各项独立取自上游观察，单位毫秒，保留零值，未知时省略，不改变首字延迟和 TPS 的计算。
+
 账号维度诊断的 `authenticationKind`、`accountPlanType` 和历史名称来自同一条最新请求快照；
 其他维度不返回账号属性。请求与错误列表的套餐也读取当时快照，账号改套餐或删除后不会改变。
 追加迁移 `0079_account_plan_snapshots.sql` 之前没有保存的套餐返回 `null`，不拿当前套餐回填历史。
@@ -1916,6 +1933,7 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 | 方法 | 路由 | 主要 query/body | 说明 |
 | --- | --- | --- | --- |
 | `GET` | `/api/admin/system/version` | 无 | 本地构建与已缓存的运行通道摘要，不主动联网 |
+| `GET` | `/api/admin/system/logging` | 无 | 已启用的文件日志通道、队列用量与峰值、拒收及同步指标，不含日志正文 |
 | `GET` | `/api/admin/system/update/detail` | `refresh`、`channel`、`summaryOnly` | 有界查询发布索引；返回 policy、retryAt 和候选版本 |
 | `GET` | `/api/admin/system/update/events` | 无 | SSE 更新事件流 |
 | `POST` | `/api/admin/system/update` | `{ targetVersion, channel }` | 返回 `202` 和 `operationId`，后台执行在线更新 |

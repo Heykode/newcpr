@@ -12,6 +12,7 @@ import { formKey } from './context'
 const props = withDefaults(defineProps<{
   size?: ComponentSize
   model?: object
+  disabled?: boolean
   rules?: FormRules
   labelPosition?: FormLabelPosition
   labelWidth?: string | number
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
   focusOnError?: boolean
   as?: 'form' | 'div'
 }>(), {
+  disabled: undefined,
   labelPosition: 'top',
   labelWidth: 'auto',
   showMessage: true,
@@ -117,6 +119,7 @@ const instance = { validate, validateField, resetFields, clearValidate, scrollTo
 if (props.model || !parentForm) {
   provide(formKey, {
     ...instance,
+    disabled: computed(() => props.disabled ?? parentForm?.disabled.value ?? false),
     model: computed(() => props.model),
     rules: computed(() => props.rules ?? {}),
     labelPosition: computed(() => props.labelPosition),
@@ -140,6 +143,12 @@ if (props.model || !parentForm) {
     getInitialValue: path => initialValues.get(path),
     setInitialValue: (path, value) => initialValues.set(path, cloneDeep(value)),
     emitValidate: (prop, valid, message) => emit('validate', prop, valid, message),
+  })
+}
+else {
+  provide(formKey, {
+    ...parentForm,
+    disabled: computed(() => props.disabled ?? parentForm.disabled.value),
   })
 }
 watch(() => props.rules, () => {

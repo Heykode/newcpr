@@ -174,6 +174,13 @@ async function main() {
               data = proxy ? Object.assign(proxy, { lastTest: result, lastTestAt: new Date().toISOString() }) : result
             }
           }
+          else if (enrollment && request.method === 'POST' && path === '/api/admin/quality-ops/monitoring') {
+            let raw = ''
+            for await (const chunk of request)
+              raw += chunk
+            const { accountIds } = JSON.parse(raw)
+            data = Object.fromEntries(accountIds.filter(id => id === 'acct_sample_2').map(id => [id, { detectionMode: 'state_probe', enabled: false }]))
+          }
           else if (request.method === 'POST' && path === '/api/admin/relogin/settings') {
             let raw = ''
             for await (const chunk of request)

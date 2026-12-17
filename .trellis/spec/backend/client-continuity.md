@@ -41,8 +41,9 @@ Regression coverage lives in `providers/openai/tests/transport/profile_contract.
 ### Unified Profile Supersession (Migration 0018)
 
 The approved unified profile supersedes the independent TLS/session choices and
-no-ALPN policy documented historically below. Live settings are Default/Custom
-UA only; both Desktop and CLI are parsed without selecting transport. Native
+no-ALPN policy documented historically below. Default, custom, automatic-version,
+structured presets and explicit client identity passthrough do not select transport.
+Only client identity headers may pass through, never account or installation identity. Native
 reqwest HTTP advertises h2 then http/1.1; WS retains the original Rustls stack.
 Remove the obsolete QX OpenSSL transport, not its applicable regression coverage.
 QX account/Key session projection is unconditional at its existing owner.
@@ -896,6 +897,7 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   and a standalone `agent` / `codex_git_state` function output with no `call_id`.
   On the HTTP/WS copy, sync existing string/null appServerVersion and appVersion
   from the frozen Responses profile first (null application version for CLI).
+  In passthrough mode retain the supplied versions, including null.
   Then map only sessionId and threadId as correlations, before explicit rules.
   Each pass enforces the 1 MiB limit on its own input and output, so a shorter
   version can leave room for expanded IDs.

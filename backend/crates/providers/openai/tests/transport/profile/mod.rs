@@ -142,6 +142,7 @@ impl ProviderArtifactProfileCachePort for ArtifactProfiles {
 #[test]
 fn wire_profile_should_generate_bundled_core_app_server_user_agent() {
     let profile = CodexWireProfile {
+        passthrough: false,
         raw_user_agent: None,
         installation_seed: None,
         originator: "Codex Desktop".to_owned(),
@@ -414,6 +415,7 @@ fn service(
 
 fn wire_profile() -> CodexWireProfile {
     CodexWireProfile {
+        passthrough: false,
         raw_user_agent: None,
         installation_seed: None,
         originator: "Codex Desktop".to_owned(),

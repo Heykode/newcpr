@@ -54,7 +54,11 @@
       "identityDescription": "Configure the client identity sent upstream",
       "restoreSystemPrompt": "Restore default",
       "systemPrompt": "System prompt",
-      "systemPromptHint": "Replaces client system instructions · Default from {source}"
+      "systemPromptHint": "Replaces client system instructions · Default from {source}",
+      "keep": "Keep",
+      "configuredIdentity": "Set identity",
+      "passthrough": "Pass through",
+      "passthroughHelp": "Forward the client identity and version as received"
     },
     "pricing": {
       "multiplier": "Multiplier",

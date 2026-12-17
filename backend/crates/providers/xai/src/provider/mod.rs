@@ -155,11 +155,11 @@ impl Provider for GrokBuildProvider {
         &self,
         configuration: Option<&gateway_core::account::OpaqueProviderData>,
     ) -> Result<Option<gateway_core::account::OpaqueProviderData>, ProviderError> {
-        use crate::transport::profile::selection::{GrokClientProfileSelection, object};
+        use crate::transport::profile::selection::{RequestProfileSelection, object};
         let Some(configuration) = configuration else {
             return self.resolve_request_profile();
         };
-        GrokClientProfileSelection::parse(configuration)
+        RequestProfileSelection::parse(configuration)
             .and_then(|selection| selection.resolve(&self.wire_profile))
             .and_then(|profile| object(&profile))
             .map(Some)

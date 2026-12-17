@@ -29,9 +29,6 @@ pub(super) fn is_managed_identity_header(name: &str) -> bool {
             | "openai-project"
             | "x-openai-account-routing-override"
             | "x-codex-installation-id"
-            | "originator"
-            | "user-agent"
-            | "version"
             | "x-openai-internal-codex-residency"
             | "x-oai-attestation"
             | "x-oai-is"
@@ -46,10 +43,12 @@ pub fn build_codex_model_headers(
     account_id: Option<&str>,
 ) -> CodexClientResult<HeaderMap> {
     let mut headers = build_codex_profile_headers(profile)?;
-    headers.insert(
-        HeaderName::from_static("version"),
-        HeaderValue::from_str(&profile.codex_version)?,
-    );
+    if !profile.passthrough {
+        headers.insert(
+            HeaderName::from_static("version"),
+            HeaderValue::from_str(&profile.codex_version)?,
+        );
+    }
     headers.insert(AUTHORIZATION, HeaderValue::from_str(authorization)?);
     insert_optional_header(&mut headers, "chatgpt-account-id", account_id)?;
     Ok(headers)
@@ -58,11 +57,13 @@ pub fn build_codex_model_headers(
 /// Core 默认客户端身份，用于模型接口、OAuth refresh 和授权码交换。
 pub fn build_codex_profile_headers(profile: &CodexWireProfile) -> CodexClientResult<HeaderMap> {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("originator"),
-        HeaderValue::from_str(&profile.originator)?,
-    );
-    headers.insert(USER_AGENT, HeaderValue::from_str(&profile.user_agent())?);
+    if !profile.passthrough {
+        headers.insert(
+            HeaderName::from_static("originator"),
+            HeaderValue::from_str(&profile.originator)?,
+        );
+        headers.insert(USER_AGENT, HeaderValue::from_str(&profile.user_agent())?);
+    }
     insert_optional_header(
         &mut headers,
         "x-openai-internal-codex-residency",
@@ -224,21 +225,32 @@ impl CodexBackendClient {
                 Some(&routing_hint),
             );
         }
-        append_passthrough_headers(&mut headers, &request.passthrough_headers);
+        append_passthrough_headers(&mut headers, &request.passthrough_headers, &profile);
         super::qx_application::apply_response_headers(&mut headers, request, context)?;
         Ok(headers)
     }
 }
 
-pub(super) fn is_managed_model_header(name: &HeaderName, fedramp_routing: bool) -> bool {
-    is_managed_identity_header(name.as_str()) || (fedramp_routing && name == "x-openai-fedramp")
+pub(super) fn is_managed_model_header(
+    name: &HeaderName,
+    fedramp_routing: bool,
+    profile: &CodexWireProfile,
+) -> bool {
+    is_managed_identity_header(name.as_str())
+        || (!profile.passthrough
+            && matches!(name.as_str(), "originator" | "user-agent" | "version"))
+        || (fedramp_routing && name == "x-openai-fedramp")
 }
 
-pub(super) fn append_passthrough_headers(headers: &mut HeaderMap, passthrough: &HeaderMap) {
+pub(super) fn append_passthrough_headers(
+    headers: &mut HeaderMap,
+    passthrough: &HeaderMap,
+    profile: &CodexWireProfile,
+) {
     let fedramp_routing = headers.contains_key("x-openai-fedramp");
     for name in passthrough.keys() {
-        // 身份与传输字段只由画像/正文生成；其余协议头保留原始多值字节。
-        if is_managed_model_header(name, fedramp_routing)
+        // 透传画像与业务扩展头保留原始多值字节，账号及传输字段仍由网关生成
+        if is_managed_model_header(name, fedramp_routing, profile)
             || matches!(
                 name.as_str(),
                 "openai-beta"

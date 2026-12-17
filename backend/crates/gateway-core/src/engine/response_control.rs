@@ -15,16 +15,28 @@ pub trait ResponseControlTransport: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResponseControlUnavailable;
 
+/// 当前响应生成期间的中断策略，其他控制消息仍可使用原连接
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InFlightInterruptPolicy {
+    Forward,
+    Reject,
+}
+
+/// 某次已交付响应所属的弱连接快照，重绑后不能把旧消息发送到新连接
 #[derive(Clone)]
-pub struct ResponseControlBinding(Weak<dyn ResponseControlTransport>);
+pub struct ResponseControlBinding {
+    transport: Weak<dyn ResponseControlTransport>,
+    pub interrupt_policy: InFlightInterruptPolicy,
+}
 
 impl ResponseControlBinding {
+    #[must_use]
     pub fn same_binding(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
+        self.transport.ptr_eq(&other.transport) && self.interrupt_policy == other.interrupt_policy
     }
 
     pub async fn send(&self, payload: &str) -> Result<(), ResponseControlUnavailable> {
-        self.0
+        self.transport
             .upgrade()
             .ok_or(ResponseControlUnavailable)?
             .send(payload)
@@ -36,7 +48,7 @@ impl ResponseControlBinding {
 pub struct ResponseControl {
     connection_cancellation: Arc<Mutex<Option<CancellationToken>>>,
     active: Arc<Mutex<Weak<InterruptTarget>>>,
-    target: Arc<Mutex<Option<Weak<dyn ResponseControlTransport>>>>,
+    target: Arc<Mutex<Option<ResponseControlBinding>>>,
 }
 
 impl fmt::Debug for ResponseControl {
@@ -78,16 +90,27 @@ impl ResponseControl {
         self.target
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .cloned()
-            .map(ResponseControlBinding)
+            .clone()
     }
 
+    /// Provider 在请求成功写入上游后绑定；连接 owner 持有强引用并负责撤销
     pub fn bind(&self, transport: &Arc<dyn ResponseControlTransport>) {
+        self.bind_with_policy(transport, InFlightInterruptPolicy::Forward);
+    }
+
+    pub fn bind_with_policy(
+        &self,
+        transport: &Arc<dyn ResponseControlTransport>,
+        interrupt_policy: InFlightInterruptPolicy,
+    ) {
+        let binding = ResponseControlBinding {
+            transport: Arc::downgrade(transport),
+            interrupt_policy,
+        };
         *self
             .target
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(transport));
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(binding);
     }
 
     pub fn clear(&self) {
@@ -97,27 +120,21 @@ impl ResponseControl {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
-    fn transport(&self) -> Option<Arc<dyn ResponseControlTransport>> {
-        self.target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade)
-    }
-
     pub async fn send(&self, payload: &str) -> Result<(), ResponseControlUnavailable> {
-        self.transport()
+        self.binding()
             .ok_or(ResponseControlUnavailable)?
             .send(payload)
             .await
     }
 
+    /// 未绑定时保持等待，供连接空闲循环与客户端输入共同 select
+    /// 已绑定的 owner 销毁时必须报告失效，不能漏掉终态交付前的连接回收
     pub async fn receive(&self) -> Result<String, ResponseControlUnavailable> {
         let Some(binding) = self.binding() else {
             return std::future::pending().await;
         };
         binding
-            .0
+            .transport
             .upgrade()
             .ok_or(ResponseControlUnavailable)?
             .receive()

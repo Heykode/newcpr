@@ -24,6 +24,8 @@ host:
     oauth_recovery: false
     # 将完整请求与响应头、正文写入独立文件；包含凭据，仅排障时开启。
     request_dump: false
+    # 从属于 request_dump。关闭后跳过 HTTP 入口，保留模型与上游转储。
+    request_dump_ingress: true
     # 两个 retention_days 字段兼容旧配置，须为正整数；归档清理由管理端的运行日志策略控制。
     request_dump_retention_days: 1
     file:
@@ -37,6 +39,8 @@ host:
       queue_size_mb: 64
       # 独立线程压缩已关闭分片，需为待压缩的原文件预留磁盘空间
       async_compression: false
+      # 依赖 async_compression。后台同步已关闭分片，会扩大异常断电时的丢失窗口。
+      async_rotation: false
   drain_timeout_seconds: 30
   worker_shutdown_timeout_seconds: 30
 

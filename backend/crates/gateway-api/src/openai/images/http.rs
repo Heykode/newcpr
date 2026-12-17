@@ -1,4 +1,4 @@
-//! Codex Images 非流式 HTTP adapter。
+//! Codex Images 原生 JSON 与 SSE 交付。
 
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 use std::net::SocketAddr;
@@ -124,7 +124,11 @@ async fn handle_image_request(
         Ok(started) => started,
         Err(error) => return gateway_error_response(&error),
     };
-    collect_raw_json_response(started).await
+    if started.stream {
+        super::stream::image_stream_response(started).await
+    } else {
+        collect_raw_json_response(started).await
+    }
 }
 
 fn image_operation(

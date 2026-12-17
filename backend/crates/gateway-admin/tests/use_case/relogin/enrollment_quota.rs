@@ -39,6 +39,467 @@ fn intent() -> ReloginEnrollment {
     ReloginEnrollment::new(settings, None, context("quota-plan-test")).unwrap()
 }
 
+async fn conditions(
+    h: &Harness,
+    id: &str,
+    percent: Option<u8>,
+    conditions: Vec<EnrollmentCondition>,
+) {
+    h.services
+        .relogin()
+        .arrange(
+            EnrollmentPlanCommand {
+                id: id.into(),
+                revision: h.row(id).await.revision,
+                mode: EnrollmentPlanMode::Quota,
+                when: None,
+                enrollment: Some(intent()),
+                template: None,
+                quota_rule: Some(EnrollmentQuotaRule {
+                    account_id: "acct_monitor".into(),
+                    monitor_binding: None,
+                    used_percent: percent,
+                    conditions,
+                }),
+            },
+            &context("condition-plan-test"),
+        )
+        .await
+        .unwrap();
+}
+
+async fn trigger(h: &Harness, id: &str) -> EnrollmentQuotaTrigger {
+    h.row(id)
+        .await
+        .enrollment_plan
+        .unwrap()
+        .quota_trigger
+        .unwrap()
+}
+
+#[tokio::test]
+async fn quality_condition_ignores_old_runs_deduplicates_and_latches_without_weekly_usage() {
+    use EnrollmentCondition::*;
+    let h = Harness::new(vec![monitored()]).await;
+    let a = h.import("a@example.invalid").await;
+    let b = h.import("b@example.invalid").await;
+    h.store.settings.lock().unwrap().paused = true;
+    let old = Utc::now() - Duration::minutes(1);
+    conditions(&h, &a, None, vec![QualityAbnormal]).await;
+    conditions(&h, &b, None, vec![QualityAbnormal, AccountBanned]).await;
+    h.cycle().await;
+    assert!(h.row(&a).await.message.contains("未配置"));
+    assert_eq!(
+        h.store.probe_reads.lock().unwrap().as_slice(),
+        &[vec!["acct_monitor"]]
+    );
+    for (enabled, time) in [
+        (false, old),
+        (true, old),
+        (true, Utc::now() + Duration::hours(1)),
+    ] {
+        h.store.probes.lock().unwrap().insert(
+            "acct_monitor".into(),
+            EnrollmentProbe {
+                enabled,
+                last_abnormal_start: Some(time),
+            },
+        );
+        h.cycle().await;
+        assert_eq!(trigger(&h, &a).await.triggered_at, None);
+        if !enabled {
+            assert!(h.row(&a).await.message.contains("已暂停"));
+        }
+    }
+    h.store.probes.lock().unwrap().insert(
+        "acct_monitor".into(),
+        EnrollmentProbe {
+            enabled: true,
+            last_abnormal_start: Some(Utc::now()),
+        },
+    );
+    h.cycle().await;
+    let original = trigger(&h, &b).await;
+    assert!(original.triggered_at.is_some());
+    assert_eq!(original.reason, Some(QualityAbnormal));
+    assert_eq!(trigger(&h, &a).await.reason, Some(QualityAbnormal));
+    assert!(h.provider.quota_requests().is_empty());
+    assert!(h.provider.relogin_requests.lock().unwrap().is_empty());
+    h.store.probes.lock().unwrap().clear();
+    conditions(&h, &b, None, vec![AccountBanned, QualityAbnormal]).await;
+    assert_eq!(trigger(&h, &b).await.triggered_at, original.triggered_at);
+    assert_eq!(
+        h.row(&b).await.enrollment_plan.unwrap().state,
+        EnrollmentPlanState::QuotaTriggered
+    );
+    conditions(&h, &b, None, vec![AccountBanned]).await;
+    assert_eq!(trigger(&h, &b).await.triggered_at, None);
+    let list = h.services.relogin().list().await.unwrap();
+    let row = list.items.iter().find(|row| row.id == a).unwrap();
+    let view = serde_json::to_value(row.enrollment_plan.as_ref().unwrap()).unwrap();
+    assert_eq!(view["quotaTriggerReason"], "quality_abnormal");
+    assert!(view.get("armedAt").is_none());
+    assert!(view["quotaRule"].get("usedPercent").is_none());
+    h.store.settings.lock().unwrap().paused = false;
+    h.cycle().await;
+    h.cycle().await;
+    assert_eq!(
+        h.accounts.import_settings(),
+        vec![Some(intent().settings().unwrap())]
+    );
+    assert_eq!(trigger(&h, &a).await.reason, Some(QualityAbnormal));
+}
+
+#[tokio::test]
+async fn condition_plan_does_not_treat_pauses_invalid_routes_or_expiry_alone_as_terminal() {
+    use EnrollmentCondition::*;
+    let h = Harness::new(vec![monitored()]).await;
+    let id = h.import("test@example.invalid").await;
+    let legacy = h.import("legacy@example.invalid").await;
+    arrange(&h, &legacy, EnrollmentPlanMode::Quota)
+        .await
+        .unwrap();
+    conditions(
+        &h,
+        &id,
+        Some(95),
+        vec![RecoveryFailed, AccountBanned, WorkspaceUnavailable],
+    )
+    .await;
+    h.provider.set_quota(quota(50.0));
+    h.store.settings.lock().unwrap().paused = true;
+    for (state, reason) in [
+        (CredentialState::Ready, None),
+        (
+            CredentialState::Invalid,
+            Some(AccountErrorReason::CredentialInvalid),
+        ),
+        (
+            CredentialState::Expired,
+            Some(AccountErrorReason::AccessTokenExpired),
+        ),
+        (
+            CredentialState::Expired,
+            Some(AccountErrorReason::CredentialExpired),
+        ),
+    ] {
+        let mut monitor = monitored();
+        monitor.enabled = state != CredentialState::Ready;
+        monitor.credential_state = state;
+        monitor.last_error_reason = reason;
+        h.accounts.set_accounts(vec![monitor]);
+        h.cycle().await;
+        assert_eq!(trigger(&h, &id).await.reason, None);
+    }
+    let mut banned = monitored();
+    banned.credential_state = CredentialState::Banned;
+    banned.last_error_reason = Some(AccountErrorReason::AccountBanned);
+    let mut wrong = banned.clone();
+    wrong.upstream_account_id = Some("different".into());
+    h.accounts.set_accounts(vec![wrong]);
+    h.cycle().await;
+    assert_eq!(trigger(&h, &id).await.reason, None);
+    h.accounts.set_accounts(vec![banned]);
+    h.cycle().await;
+    assert_eq!(trigger(&h, &id).await.reason, Some(AccountBanned));
+    assert_eq!(trigger(&h, &legacy).await.reason, None);
+    assert!(h.store.probe_reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn monitored_recovery_requires_current_target_and_definitive_failure() {
+    use EnrollmentCondition::*;
+    use gateway_admin::ports::provider::ProviderAdminError;
+    for (stop, rejected, expected) in [
+        (
+            Some(ReloginStopReason::AccountBanned),
+            false,
+            Some(AccountBanned),
+        ),
+        (
+            Some(ReloginStopReason::WorkspaceUnavailable),
+            false,
+            Some(WorkspaceUnavailable),
+        ),
+        (None, false, None),
+        (None, true, Some(RecoveryFailed)),
+    ] {
+        let mut monitor = account(true);
+        monitor.id = "acct_monitor".into();
+        monitor.email = Some("monitor@example.invalid".into());
+        let h = Harness::new(vec![monitor.clone()]).await;
+        let original = h.import("monitor@example.invalid").await;
+        let standby = h.import("standby@example.invalid").await;
+        conditions(
+            &h,
+            &standby,
+            None,
+            vec![RecoveryFailed, WorkspaceUnavailable, AccountBanned],
+        )
+        .await;
+        h.store.settings.lock().unwrap().max_retries = u32::from(rejected);
+        let mut error = ProviderAdminError::new(ProviderAdminErrorKind::Unavailable);
+        if let Some(reason) = stop {
+            error = error.with_relogin_stop_reason(reason);
+        } else if rejected {
+            error = error.with_authentication_rejected();
+        }
+        *h.provider.relogin_error.lock().unwrap() = Some(error);
+        h.cycle().await;
+        if rejected {
+            h.cycle().await;
+            assert_eq!(trigger(&h, &standby).await.reason, None, "still retrying");
+            h.store
+                .rows
+                .lock()
+                .unwrap()
+                .get_mut(&original)
+                .unwrap()
+                .next_attempt_at = None;
+            h.cycle().await;
+        }
+        assert_eq!(h.row(&original).await.status, ReloginStatus::Failed);
+        h.store.settings.lock().unwrap().paused = true;
+        let mut replaced = monitor.clone();
+        replaced.credential_revision = revision(2);
+        replaced.turn_state_binding_revision = revision(2);
+        h.accounts.set_accounts(vec![replaced]);
+        // The first observation may already have happened in the settlement cycle.
+        conditions(
+            &h,
+            &standby,
+            Some(95),
+            vec![RecoveryFailed, WorkspaceUnavailable, AccountBanned],
+        )
+        .await;
+        h.cycle().await;
+        assert_eq!(trigger(&h, &standby).await.reason, None);
+        h.accounts.set_accounts(vec![monitor]);
+        h.cycle().await;
+        assert_eq!(trigger(&h, &standby).await.reason, expected);
+        assert_eq!(h.row(&original).await.stop_reason, stop);
+        assert!(h.accounts.import_settings().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn disabled_automatic_recovery_must_not_trigger_on_previous_rejection() {
+    use gateway_admin::ports::provider::ProviderAdminError;
+    let mut monitor = account(true);
+    monitor.id = "acct_monitor".into();
+    monitor.email = Some("monitor@example.invalid".into());
+    let h = Harness::new(vec![monitor]).await;
+    let original = h.import("monitor@example.invalid").await;
+    let standby = h.import("standby@example.invalid").await;
+    h.store.settings.lock().unwrap().max_retries = 0;
+    *h.provider.relogin_error.lock().unwrap() = Some(
+        ProviderAdminError::new(ProviderAdminErrorKind::Unavailable).with_authentication_rejected(),
+    );
+    h.cycle().await;
+    let failed = h.row(&original).await;
+    assert!(failed.last_attempt.unwrap().authentication_rejected);
+    assert_eq!(failed.automatic_attempts, 1);
+    h.services
+        .relogin()
+        .automatic(std::slice::from_ref(&original), false)
+        .await
+        .unwrap();
+    h.store.settings.lock().unwrap().paused = true;
+    conditions(
+        &h,
+        &standby,
+        None,
+        vec![EnrollmentCondition::RecoveryFailed],
+    )
+    .await;
+    h.cycle().await;
+    assert_eq!(trigger(&h, &standby).await.reason, None);
+    assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 1);
+    h.services
+        .relogin()
+        .automatic(std::slice::from_ref(&original), true)
+        .await
+        .unwrap();
+    let set_paused = |paused| {
+        let mut rows = h.store.rows.lock().unwrap();
+        rows.get_mut(&original).unwrap().maintenance.login_paused = paused;
+    };
+    set_paused(true);
+    h.cycle().await;
+    assert_eq!(trigger(&h, &standby).await.reason, None);
+    set_paused(false);
+    h.cycle().await;
+    assert_eq!(
+        trigger(&h, &standby).await.reason,
+        Some(EnrollmentCondition::RecoveryFailed)
+    );
+}
+
+#[tokio::test]
+async fn stale_form_cannot_rebind_an_existing_plan_to_another_workspace() {
+    let h = Harness::new(vec![monitored()]).await;
+    let id = h.import("standby@example.invalid").await;
+    arrange(&h, &id, EnrollmentPlanMode::Quota).await.unwrap();
+    let initial = trigger(&h, &id).await;
+    let revision = h.row(&id).await.revision;
+    let mut replacement = monitored();
+    replacement.upstream_account_id = Some("changed-workspace".into());
+    let new_binding = replacement.monitor_binding();
+    h.accounts.set_accounts(vec![replacement]);
+    assert!(arrange(&h, &id, EnrollmentPlanMode::Quota).await.is_err());
+    assert_eq!(h.row(&id).await.revision, revision);
+    assert_eq!(trigger(&h, &id).await.workspace_id, initial.workspace_id);
+    for (binding, expected) in [(monitored().monitor_binding(), false), (new_binding, true)] {
+        let mut rule = initial.rule.clone();
+        rule.monitor_binding = Some(binding);
+        let result = h
+            .services
+            .relogin()
+            .arrange(
+                EnrollmentPlanCommand {
+                    id: id.clone(),
+                    revision,
+                    mode: EnrollmentPlanMode::Quota,
+                    when: None,
+                    enrollment: Some(intent()),
+                    template: None,
+                    quota_rule: Some(rule),
+                },
+                &context("confirm-monitor"),
+            )
+            .await;
+        assert_eq!(result.is_ok(), expected);
+    }
+    let updated = trigger(&h, &id).await;
+    assert_eq!(updated.workspace_id.as_deref(), Some("changed-workspace"));
+    assert!(updated.rule.monitor_binding.is_none());
+}
+
+#[tokio::test]
+async fn stale_monitor_selection_rejects_both_batch_paths_before_any_save() {
+    let mut replacement = monitored();
+    replacement.upstream_user_id = Some("changed-user".into());
+    let h = Harness::new(vec![replacement]).await;
+    let a = h.import("a@example.invalid").await;
+    let b = h.import("b@example.invalid").await;
+    let revisions = BTreeMap::from([
+        (a.clone(), h.row(&a).await.revision),
+        (b.clone(), h.row(&b).await.revision),
+    ]);
+    let rule = EnrollmentQuotaRule {
+        account_id: "acct_monitor".into(),
+        monitor_binding: Some(monitored().monitor_binding()),
+        used_percent: Some(95),
+        conditions: vec![EnrollmentCondition::QualityAbnormal],
+    };
+    let ctx = context("stale-monitor");
+    let batch = BatchEnrollmentPlanCommand {
+        revisions: revisions.clone(),
+        mode: EnrollmentPlanMode::Quota,
+        when: None,
+        enrollment: Some(intent()),
+        template: None,
+        keep_existing_settings: true,
+        quota_rule: Some(rule.clone()),
+    };
+    let import = ImportedEnrollmentPlanCommand {
+        revisions: revisions.clone(),
+        mode: EnrollmentPlanMode::Quota,
+        when: None,
+        enrollment: intent(),
+        template: None,
+        quota_rule: Some(rule),
+    };
+    assert!(
+        h.services
+            .relogin()
+            .arrange_batch(batch, &ctx)
+            .await
+            .is_err()
+    );
+    assert!(
+        h.services
+            .relogin()
+            .arrange_imports(import, &ctx)
+            .await
+            .is_err()
+    );
+    for (id, revision) in revisions {
+        let row = h.row(&id).await;
+        assert_eq!(row.revision, revision);
+        assert!(row.enrollment_plan.is_none());
+    }
+}
+
+#[tokio::test]
+async fn imported_plans_ignore_probes_started_before_their_own_save() {
+    let h = Harness::new(vec![monitored()]).await;
+    let a = h.import("a@example.invalid").await;
+    let b = h.import("b@example.invalid").await;
+    let revisions = BTreeMap::from([
+        (a.clone(), h.row(&a).await.revision),
+        (b.clone(), h.row(&b).await.revision),
+    ]);
+    let command = ImportedEnrollmentPlanCommand {
+        revisions,
+        mode: EnrollmentPlanMode::Quota,
+        when: None,
+        enrollment: intent(),
+        template: None,
+        quota_rule: Some(EnrollmentQuotaRule {
+            account_id: "acct_monitor".into(),
+            monitor_binding: None,
+            used_percent: None,
+            conditions: vec![EnrollmentCondition::QualityAbnormal],
+        }),
+    };
+    let results = h
+        .services
+        .relogin()
+        .arrange_imports(command, &context("import-arming"))
+        .await
+        .unwrap();
+    assert!(results.iter().all(|result| result.success));
+    let mut rows = [h.row(&a).await, h.row(&b).await];
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let [first, last] = rows;
+    let first_saved = first.updated_at;
+    conditions(
+        &h,
+        &first.id,
+        None,
+        vec![EnrollmentCondition::QualityAbnormal],
+    )
+    .await;
+    assert_eq!(trigger(&h, &first.id).await.armed_at, Some(first_saved));
+    h.store.settings.lock().unwrap().paused = true;
+    h.store.probes.lock().unwrap().insert(
+        "acct_monitor".into(),
+        EnrollmentProbe {
+            enabled: true,
+            last_abnormal_start: Some(first_saved),
+        },
+    );
+    h.cycle().await;
+    assert_eq!(
+        trigger(&h, &first.id).await.reason,
+        Some(EnrollmentCondition::QualityAbnormal)
+    );
+    assert_eq!(trigger(&h, &last.id).await.reason, None);
+    h.store
+        .probes
+        .lock()
+        .unwrap()
+        .get_mut("acct_monitor")
+        .unwrap()
+        .last_abnormal_start = Some(Utc::now());
+    h.cycle().await;
+    assert_eq!(
+        trigger(&h, &last.id).await.reason,
+        Some(EnrollmentCondition::QualityAbnormal)
+    );
+}
+
 async fn arrange(
     h: &Harness,
     id: &str,
@@ -56,7 +517,9 @@ async fn arrange(
                 template: None,
                 quota_rule: (mode == EnrollmentPlanMode::Quota).then(|| EnrollmentQuotaRule {
                     account_id: "acct_monitor".into(),
-                    used_percent: 80,
+                    monitor_binding: None,
+                    used_percent: Some(80),
+                    conditions: vec![],
                 }),
             },
             &context("quota-plan-test"),
@@ -288,7 +751,9 @@ async fn quota_plan_batch_deduplicates_monitor_reads_and_honors_login_concurrenc
                 template: None,
                 quota_rule: Some(EnrollmentQuotaRule {
                     account_id: "acct_monitor".into(),
-                    used_percent: 80,
+                    monitor_binding: None,
+                    used_percent: Some(80),
+                    conditions: vec![],
                 }),
             },
             &context("batch-rule"),
@@ -322,21 +787,27 @@ async fn quota_plan_validates_rule_without_requiring_an_existing_quota_observati
             EnrollmentPlanMode::Quota,
             Some(EnrollmentQuotaRule {
                 account_id: "acct_monitor".into(),
-                used_percent: 0,
+                monitor_binding: None,
+                used_percent: Some(0),
+                conditions: vec![],
             }),
         ),
         (
             EnrollmentPlanMode::Quota,
             Some(EnrollmentQuotaRule {
                 account_id: "acct_missing".into(),
-                used_percent: 80,
+                monitor_binding: None,
+                used_percent: Some(80),
+                conditions: vec![],
             }),
         ),
         (
             EnrollmentPlanMode::Draft,
             Some(EnrollmentQuotaRule {
                 account_id: "acct_monitor".into(),
-                used_percent: 80,
+                monitor_binding: None,
+                used_percent: Some(80),
+                conditions: vec![],
             }),
         ),
     ] {
@@ -442,6 +913,7 @@ async fn quota_plan_public_projection_hides_identity_binding_and_legacy_json_def
         serde_json::json!({"accountId":"acct_monitor","usedPercent":80})
     );
     assert_eq!(plan["quotaAccountLabel"], "monitor@example.invalid");
+    assert_eq!(plan["quotaMonitorBinding"], monitored().monitor_binding());
     for secret in [
         "user_id",
         "workspace_id",

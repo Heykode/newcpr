@@ -93,6 +93,21 @@ impl LiveGateway for Gateway {
     ) -> BoxFuture<'a, Result<LiveRelay, LiveGatewayError>> {
         Box::pin(async move {
             assert!(
+                request
+                    .protocol_headers
+                    .iter()
+                    .any(|header| header.name() == "originator"
+                        && header.value().as_ref() == b"foreign-client")
+            );
+            assert!(request.protocol_headers.iter().all(|header| !matches!(
+                header.name(),
+                "authorization"
+                    | "cookie"
+                    | "connection"
+                    | "sec-websocket-key"
+                    | "x-codex-installation-id"
+            )));
+            assert!(
                 request.account_scope.allows(
                     &gateway_core::account::ProviderAccountId::new("acct_api_test").unwrap()
                 )
@@ -153,6 +168,15 @@ async fn blocked_relay(
         "authorization",
         format!("Bearer {LIVE_KEY}").parse().unwrap(),
     );
+    request
+        .headers_mut()
+        .insert("originator", "foreign-client".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", "synthetic=test".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("x-codex-installation-id", "synthetic".parse().unwrap());
     let (mut socket, _) = connect_async(request).await.unwrap();
     if trace.block_close {
         socket.send(Message::Close(None)).await.unwrap();

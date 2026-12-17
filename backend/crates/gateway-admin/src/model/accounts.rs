@@ -106,6 +106,7 @@ pub enum AccountSortField {
     Status,
     PlanType,
     Usage,
+    Groups,
     LastUsedAt,
     ReloginCount,
     CreatedAt,
@@ -286,7 +287,23 @@ pub struct AccountRecord {
     pub updated_at: DateTime<Utc>,
 }
 
+/// Opaque comparison value for an account selection, not an authorization token.
+/// Routine credential rotation must not invalidate a workspace selection.
+pub fn monitor_binding(id: &str, user: Option<&str>, workspace: Option<&str>) -> String {
+    use sha2::{Digest as _, Sha256};
+    let identity = serde_json::json!([id, user, workspace]);
+    hex::encode(Sha256::digest(identity.to_string().as_bytes()))
+}
+
 impl AccountRecord {
+    pub fn monitor_binding(&self) -> String {
+        monitor_binding(
+            &self.id,
+            self.upstream_user_id.as_deref(),
+            self.upstream_account_id.as_deref(),
+        )
+    }
+
     /// Keep saved bindings for administration; disabled proxies are direct at runtime.
     #[must_use]
     pub fn effective_outbound_proxy(&self) -> Option<&gateway_core::account::OutboundProxy> {
@@ -461,6 +478,8 @@ pub enum AccountTransport {
 /// 同一状态快照下的账号事实与唯一状态投影。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountPageItem {
+    pub outbound_proxy_summary: Option<super::proxies::AccountProxySummary>,
+    pub effective_egress_mode: Option<gateway_core::provider_ports::egress::EgressMode>,
     pub connection: Option<AccountConnection>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,

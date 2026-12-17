@@ -1,4 +1,4 @@
-//! 预设与完整自定义 UA 的统一解析边界，身份配套头由 Provider 所有
+//! 预设、自定义 UA 与透传的统一解析边界，身份配套头由 Provider 所有
 
 use chrono::DateTime;
 use gateway_core::account::OpaqueProviderData;
@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::selection::{ClientProfileError, ClientProfileSelection, VersionMode, object};
+use super::selection::{ClientProfileError, ClientProfileSelection, object};
 use super::{CodexWireProfile, CodexWireProfileState};
 
 pub(super) const USER_AGENT_PRODUCTS: [&str; 4] =
@@ -32,8 +32,12 @@ impl CodexWireProfileState {
             .map_err(ErrorSource::new)?
         {
             Some(configuration) => RequestProfileSelection::parse(&configuration)
-                .and_then(|selection| selection.resolve(self))
+                .and_then(|selection| match selection.selection {
+                    ParsedSelection::Passthrough => Ok(self.default_snapshot()),
+                    _ => selection.resolve(self),
+                })
                 .map_err(ErrorSource::new)?,
+            None if self.snapshot().passthrough => self.default_snapshot(),
             None => self.snapshot(),
         };
         Ok(profile.with_request_settings(&settings))
@@ -51,6 +55,7 @@ pub struct RequestProfileSelection {
 enum ParsedSelection {
     Preset(ClientProfileSelection),
     Custom(ExactIdentity),
+    Passthrough,
 }
 
 impl CodexWireProfile {
@@ -93,6 +98,7 @@ impl CodexWireProfile {
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum SelectionDocument {
+    Passthrough {},
     Custom {
         #[serde(rename = "userAgent")]
         user_agent: String,
@@ -192,13 +198,6 @@ impl RequestProfileSelection {
         }
     }
 
-    pub fn version_mode(&self) -> VersionMode {
-        match &self.selection {
-            ParsedSelection::Preset(selection) => selection.version_mode,
-            ParsedSelection::Custom(_) => VersionMode::Fixed,
-        }
-    }
-
     pub fn parse(document: &OpaqueProviderData) -> Result<Self, ClientProfileError> {
         let inherited = inherited_identity_fields(document)?;
         let mut fields = inherited
@@ -223,6 +222,7 @@ impl RequestProfileSelection {
             match serde_json::from_value(Value::Object(fields))
                 .map_err(|_| ClientProfileError::Invalid)?
             {
+                SelectionDocument::Passthrough {} => ParsedSelection::Passthrough,
                 SelectionDocument::Custom {
                     user_agent,
                     originator,
@@ -249,6 +249,10 @@ impl RequestProfileSelection {
         let mut profile = match &self.selection {
             ParsedSelection::Preset(selection) => selection.resolve(state)?,
             ParsedSelection::Custom(identity) => identity.profile(state),
+            ParsedSelection::Passthrough => CodexWireProfile {
+                passthrough: true,
+                ..state.snapshot()
+            },
         };
         profile
             .installation_seed
@@ -263,6 +267,11 @@ impl RequestProfileSelection {
         let preview = match &self.selection {
             ParsedSelection::Preset(selection) => state.preview_preset_selection(selection)?,
             ParsedSelection::Custom(identity) => identity.preview(state)?,
+            ParsedSelection::Passthrough => object(&json!({
+                "configuration": {"mode": "passthrough"},
+                "versionSource": "passthrough",
+                "userAgent": null,
+            }))?,
         };
         let Some(seed) = &self.installation_seed else {
             return Ok(preview);
@@ -355,6 +364,7 @@ impl ExactIdentity {
             terminal: environment
                 .map(|value| value.terminal.clone())
                 .unwrap_or_default(),
+            passthrough: false,
             raw_user_agent: Some(self.user_agent.clone()),
             installation_seed: None,
             location: deployment.location,

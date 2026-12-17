@@ -159,6 +159,27 @@ function harness(initial = view(), overrides = {}) {
   return { state, requests, previews, messages, poll: () => poll(), stop: () => scope.stop() }
 }
 
+test('passthrough is explicit and never rewrites the legacy automatic draft', async () => {
+  const app = harness(view({ mode: 'custom-auto-version', userAgent: customQx }))
+  try {
+    await app.state.load(true)
+    app.state.changeEditor('passthrough')
+    assert.equal(app.state.custom.value, customQx)
+    app.state.changeEditor('current')
+    assert.equal(app.state.selection.value.mode, 'custom-auto-version')
+    assert.equal(app.state.selection.value.userAgent, customQx)
+    app.state.changeEditor('passthrough')
+    await app.state.save()
+    await app.state.load(true)
+    assert.equal(app.state.editor.value, 'passthrough')
+    assert.deepEqual(app.requests, [{ mode: 'configuration', configuration: { mode: 'passthrough' } }])
+    assert.equal(app.previews.length, 0)
+  }
+  finally {
+    app.stop()
+  }
+})
+
 test('migrated CLI selections preview save and reload their exact pinned UA', async () => {
   for (const selection of [
     { mode: 'custom', userAgent: customQx },

@@ -156,6 +156,9 @@ impl OpenAiService {
                 "OpenAI provider identifier is invalid.",
             )
         })?;
+        let stream = matches!(&operation, gateway_core::operation::Operation::GenerateImage(image)
+            if image.kind() == gateway_core::operation::ImageRequestKind::Generation
+                && gateway_protocol::openai::image_generation_stream(image.payload().body()));
         self.execution
             .start_provider_endpoint(StartProviderExecution {
                 client,
@@ -165,8 +168,12 @@ impl OpenAiService {
                 metadata: ExecutionRequestMetadata {
                     protocol: OPENAI_PROTOCOL.to_owned(),
                     endpoint: endpoint.to_owned(),
-                    transport: ClientTransport::HttpJson,
-                    stream: false,
+                    transport: if stream {
+                        ClientTransport::HttpSse
+                    } else {
+                        ClientTransport::HttpJson
+                    },
+                    stream,
                     client_ip,
                     user_agent,
                     previous_response_id: None,

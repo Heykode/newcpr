@@ -4064,6 +4064,14 @@
     "reason": "Manually rechecked the existing public TOTP vector and complete pending-enrollment persistence test against the prior reviewed module version. Both remain byte-identical; mailbox claim and recovery history regressions changed preceding lines."
   },
   {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin/mod.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1980,
+    "file_sha256": "60b61da2bd98bba15c21708df213c94a88cdd799d4f368cba54838b4f111f5b4",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Manually compared the module diff, the public TOTP vector and its complete persistence test with the reviewed version at line 1882. The test is byte-identical; preceding plan identity and probe regressions moved it by 98 lines."
+  },
+  {
     "path": "backend/crates/providers/openai/tests/relogin_worker_test.py",
     "rule": "gitleaks:generic-api-key",
     "line": 312,

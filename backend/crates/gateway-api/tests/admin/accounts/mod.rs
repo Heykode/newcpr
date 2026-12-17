@@ -198,6 +198,7 @@ mod query {
             ("createdAt", AccountSortField::CreatedAt),
             ("addedAt", AccountSortField::CreatedAt),
             ("planType", AccountSortField::PlanType),
+            ("groups", AccountSortField::Groups),
             ("reloginCount", AccountSortField::ReloginCount),
         ] {
             for (direction, expected) in
@@ -1160,6 +1161,7 @@ mod response {
             let last = (count > 0).then(Utc::now);
             account.account.relogin_count = count;
             account.account.last_relogin_at = last;
+            let binding = account.account.monitor_binding();
             *fixture.account.lock().unwrap() = Some(account);
             for (method, path, is_list) in [
                 (
@@ -1176,6 +1178,7 @@ mod response {
             ] {
                 let value = account_response(&fixture, method, path, is_list).await;
                 assert_eq!(value["reloginCount"], count);
+                assert_eq!(value["monitorBinding"], binding);
                 let actual: Option<chrono::DateTime<Utc>> =
                     serde_json::from_value(value["lastReloginAt"].clone()).unwrap();
                 assert_eq!(
@@ -2086,6 +2089,8 @@ mod response {
         let now = Utc::now();
         let quota = QuotaState::allowed(now.into());
         AccountDirectoryItem {
+            outbound_proxy_summary: None,
+            effective_egress_mode: None,
             connection: None,
             daybreak: Vec::new(),
             schedule_duty: None,

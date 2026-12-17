@@ -42,6 +42,8 @@ mod workspace;
 
 #[derive(Default)]
 pub(super) struct MemoryStore {
+    probes: Mutex<BTreeMap<String, EnrollmentProbe>>,
+    probe_reads: Mutex<Vec<Vec<String>>>,
     templates: Mutex<BTreeMap<String, ReloginTemplate>>,
     pub(super) invalid_template_references: Mutex<bool>,
     rows: Mutex<BTreeMap<String, ReloginEntry>>,
@@ -58,6 +60,17 @@ fn conflict() -> AdminStoreError {
 
 #[async_trait]
 impl ReloginStore for MemoryStore {
+    async fn enrollment_probes(
+        &self,
+        monitors: &BTreeMap<String, String>,
+    ) -> AdminStoreResult<BTreeMap<String, EnrollmentProbe>> {
+        self.probe_reads
+            .lock()
+            .unwrap()
+            .push(monitors.keys().cloned().collect());
+        Ok(self.probes.lock().unwrap().clone())
+    }
+
     async fn team_desk(
         &self,
         request: gateway_admin::model::team_desk::DeskRequest,
@@ -84,10 +97,21 @@ impl ReloginStore for MemoryStore {
 
     async fn save_enrollment_plan(
         &self,
-        entry: &ReloginEntry,
+        entry: &mut ReloginEntry,
         expected: u64,
         _: &gateway_admin::model::MutationContext,
     ) -> AdminStoreResult<()> {
+        if let Some(trigger) = entry
+            .enrollment_plan
+            .as_mut()
+            .and_then(|p| p.quota_trigger.as_mut())
+            && trigger
+                .rule
+                .conditions
+                .contains(&EnrollmentCondition::QualityAbnormal)
+        {
+            trigger.armed_at.get_or_insert(entry.updated_at);
+        }
         self.save(entry, Some(expected)).await
     }
 

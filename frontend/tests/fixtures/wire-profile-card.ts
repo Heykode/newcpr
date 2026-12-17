@@ -49,6 +49,7 @@ const aligned: DashboardWireProfile['release'] = {
   latestBuild: '12111',
 }
 const cases = [
+  { name: 'passthrough', profile: { ...baseline, attributes: [{ key: 'version_policy', label: '版本策略', value: 'passthrough' }] } },
   { name: 'custom-failed', profile: { ...custom, release: failed } },
   { name: 'default-failed', profile: { ...baseline, release: failed } },
   { name: 'custom-aligned', profile: { ...custom, release: aligned } },

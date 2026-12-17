@@ -513,7 +513,7 @@ impl AccountStore for PgAdminAccountStore {
         let item_ids = page
             .accounts
             .iter()
-            .map(|(account, ..)| account.id.clone())
+            .map(|row| row.summary.id.clone())
             .collect::<Vec<_>>();
         let mut groups_by_account = self.account_groups_by_account(&item_ids).await?;
         let mut monitoring =
@@ -523,24 +523,34 @@ impl AccountStore for PgAdminAccountStore {
         let items = page
             .accounts
             .into_iter()
-            .map(|(summary, platform_icon, transport)| {
-                let account_id = summary.id.clone();
-                let (projection, model_cooldowns) =
-                    super::runtime::account_directory_projection(&summary, now.into(), runtime);
-                let mut account = admin_account_record(summary)?;
-                account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
-                account.quality_monitoring = monitoring.remove(&account_id);
-                Ok(AccountPageItem {
-                    connection: account_connection(&account, transport.as_deref()),
-                    model_cooldowns,
-                    platform_icon,
-                    account,
-                    projection,
-                    in_flight: in_flight
-                        .as_ref()
-                        .map(|values| values.get(&account_id).copied().unwrap_or(0)),
-                })
-            })
+            .map(
+                |AdminAccountRow {
+                     summary,
+                     platform_icon,
+                     transport,
+                     outbound_proxy_summary,
+                     effective_egress_mode,
+                 }| {
+                    let account_id = summary.id.clone();
+                    let (projection, model_cooldowns) =
+                        super::runtime::account_directory_projection(&summary, now.into(), runtime);
+                    let mut account = admin_account_record(summary)?;
+                    account.groups = groups_by_account.remove(&account_id).unwrap_or_default();
+                    account.quality_monitoring = monitoring.remove(&account_id);
+                    Ok(AccountPageItem {
+                        connection: account_connection(&account, transport.as_deref()),
+                        model_cooldowns,
+                        platform_icon,
+                        account,
+                        outbound_proxy_summary,
+                        effective_egress_mode,
+                        projection,
+                        in_flight: in_flight
+                            .as_ref()
+                            .map(|values| values.get(&account_id).copied().unwrap_or(0)),
+                    })
+                },
+            )
             .collect::<AdminStoreResult<Vec<_>>>()?;
         Ok(AccountPage {
             config_revision: page.config_revision,
@@ -577,18 +587,25 @@ impl AccountStore for PgAdminAccountStore {
                 .account_monitoring(std::slice::from_ref(&account_id))
                 .await?
                 .remove(&account_id);
-        let platform_icon: Option<String> =
-            sqlx::query_scalar("select platform_icon from provider_accounts where id=$1")
-                .bind(&account_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|error| {
-                    admin_store_error(
-                        ENTITY,
-                        postgres_unavailable("read account icon").with_source(error),
-                    )
-                })?
-                .flatten();
+        let row = sqlx::query(
+            "select a.platform_icon, p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
+                  case when a.provider_kind = 'openai' and a.request_proxy_source = 'account'
+                       then coalesce(e.mode, es.default_mode) end as effective_egress_mode,
+                  p.detected_location_json, coalesce(p.last_location_detection_json->>'status','') as location_status,
+                  coalesce(p.enabled, true) as outbound_proxy_enabled
+             from provider_accounts a
+             left join provider_egress_account_overrides e on e.provider_account_id = a.id
+             left join provider_egress_settings es on es.id = 1
+             left join outbound_proxies p on p.id = $2 where a.id=$1"
+        )
+        .bind(&account_id)
+        .bind(&account.outbound_proxy_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| admin_store_error(ENTITY, postgres_unavailable("read account display").with_source(error)))?;
+        let platform_icon = get(&row, "platform_icon").map_err(|e| admin_store_error(ENTITY, e))?;
+        let outbound_proxy_summary =
+            account_proxy_summary(&row).map_err(|e| admin_store_error(ENTITY, e))?;
         Ok(Some(AccountPageItem {
             connection: account_connection(
                 &account,
@@ -601,6 +618,9 @@ impl AccountStore for PgAdminAccountStore {
             model_cooldowns,
             platform_icon,
             account,
+            outbound_proxy_summary,
+            effective_egress_mode: account_egress_mode(&row)
+                .map_err(|e| admin_store_error(ENTITY, e))?,
             projection,
             in_flight: runtime
                 .in_flight

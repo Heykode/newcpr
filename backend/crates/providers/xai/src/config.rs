@@ -17,6 +17,9 @@ pub struct XaiConfig {
 impl XaiConfig {
     /// 校验 Provider-owned 字段；当前配置不含文件系统路径。
     pub fn resolve_and_validate(&mut self, _source_dir: &Path) -> Result<(), XaiConfigError> {
+        if self.wire_profile.passthrough {
+            return Err(XaiConfigError::InvalidField("xai.wire_profile.passthrough"));
+        }
         self.wire_profile.validate()?;
         self.oauth_config().map(|_| ())
     }
@@ -35,6 +38,9 @@ impl XaiConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct XaiWireProfileConfig {
+    // 请求快照须保留透传选择，启动配置不能用它覆盖后台身份。
+    #[serde(default)]
+    pub passthrough: bool,
     pub client_identifier: String,
     pub client_version: String,
     pub client_mode: String,
@@ -46,6 +52,7 @@ pub struct XaiWireProfileConfig {
 impl Default for XaiWireProfileConfig {
     fn default() -> Self {
         Self {
+            passthrough: false,
             client_identifier: "grok-shell".to_owned(),
             client_version: "1.0.92".to_owned(),
             client_mode: "headless".to_owned(),

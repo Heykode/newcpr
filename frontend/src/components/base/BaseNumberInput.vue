@@ -2,6 +2,7 @@
 import type { ComponentSize } from './controls/types'
 import { Minus, Plus } from '@lucide/vue'
 import { computed, useAttrs } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 
 import BaseIconButton from './BaseIconButton.vue'
@@ -28,18 +29,19 @@ const props = withDefaults(
     max: undefined,
     step: 1,
     unit: undefined,
-    disabled: false,
+    disabled: undefined,
   },
 )
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size, 'sm')
 
 const model = defineModel<number>({ required: true })
 const attrs = useAttrs()
 
 const { rootAttrs, controlAttrs, controlId, invalid, describedBy, ariaRequired, validate } = useFormField(attrs, () => props.validateEvent)
-const canDecrease = computed(() => !props.disabled && (props.min === undefined || model.value > props.min))
-const canIncrease = computed(() => !props.disabled && (props.max === undefined || model.value < props.max))
+const canDecrease = computed(() => !disabled.value && (props.min === undefined || model.value > props.min))
+const canIncrease = computed(() => !disabled.value && (props.max === undefined || model.value < props.max))
 
 function clampValue(value: number) {
   return Math.min(props.max ?? Number.POSITIVE_INFINITY, Math.max(props.min ?? Number.NEGATIVE_INFINITY, value))

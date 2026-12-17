@@ -19,7 +19,13 @@ struct Identity {
     account: ProviderAccountId,
     revision: CredentialRevision,
     proxy: Option<OutboundProxy>,
-    user_agent: String,
+    client: ClientIdentity,
+}
+
+#[derive(PartialEq, Eq)]
+enum ClientIdentity {
+    Profile(String),
+    Passthrough(Vec<bytes::Bytes>),
 }
 
 #[derive(Default)]
@@ -33,12 +39,23 @@ impl ClientPool {
         origin: &Url,
         account: &ProviderAccount,
         profile: &ClientProfile,
+        headers: &[super::headers::RequestHeader],
     ) -> Result<CloudCodeClient, ProviderError> {
         let identity = Identity {
             account: account.id().clone(),
             revision: account.revision(),
             proxy: account.outbound_proxy().cloned(),
-            user_agent: profile.user_agent(),
+            client: if profile.passthrough {
+                ClientIdentity::Passthrough(
+                    headers
+                        .iter()
+                        .filter(|header| header.name().eq_ignore_ascii_case("user-agent"))
+                        .map(|header| header.value().clone())
+                        .collect(),
+                )
+            } else {
+                ClientIdentity::Profile(profile.user_agent())
+            },
         };
         let mut clients = self
             .clients

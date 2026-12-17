@@ -22,9 +22,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use gateway_admin::model::system::{
-    SystemOperationAccepted, SystemOperationKind, SystemUpdateChannel as UpdateChannel,
-    SystemUpdateCheck, SystemUpdateDetail, SystemUpdateEvent, SystemUpdateEventLevel,
-    SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, SystemOperationAccepted, SystemOperationKind,
+    SystemUpdateChannel as UpdateChannel, SystemUpdateCheck, SystemUpdateDetail, SystemUpdateEvent,
+    SystemUpdateEventLevel, SystemUpdateStatus, SystemVersion,
 };
 use gateway_admin::ports::system::{
     SystemOperationError, SystemOperationErrorKind, SystemOperations, SystemUpdateEventStream,
@@ -196,6 +196,7 @@ impl SystemUpdateConfig {
 pub struct ProcessSystemOperations {
     diagnostics: diagnostics::Diagnostics,
     instance_id: String,
+    pub(crate) log_metrics: Arc<dyn Fn() -> Vec<FileLogMetrics> + Send + Sync>,
     cancellation: CancellationToken,
     events: Arc<UpdateEvents>,
     config: Arc<SystemUpdateConfig>,
@@ -214,6 +215,7 @@ impl ProcessSystemOperations {
     pub fn new(cancellation: CancellationToken, config: SystemUpdateConfig) -> Self {
         Self {
             instance_id: uuid::Uuid::new_v4().to_string(),
+            log_metrics: Arc::new(Vec::new),
             cancellation,
             events: Arc::new(UpdateEvents::default()),
             config: Arc::new(config),
@@ -439,6 +441,10 @@ impl ProcessSystemOperations {
 
 #[async_trait]
 impl SystemOperations for ProcessSystemOperations {
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        (self.log_metrics)()
+    }
+
     async fn version(&self) -> Result<SystemVersion, OperationError> {
         let detail = self
             .release_cache

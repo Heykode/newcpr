@@ -10,6 +10,7 @@ fn async_compression_keeps_writing_while_archive_output_is_blocked() {
         config.logging.file.enabled = false;
         config.logging.oauth_recovery = false;
         config.logging.file.async_compression = true;
+        config.logging.file.async_rotation = env::var(CHILD_PROCESS_ENV).unwrap() == "deferred";
         let date = config.timezone.local(chrono::Utc::now()).date_naive();
         let first = directory.join(format!("{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.log"));
         let last = directory.join(format!("{REQUEST_DUMP_LOG_FILE_PREFIX}{date}.4.log"));
@@ -53,7 +54,18 @@ fn async_compression_keeps_writing_while_archive_output_is_blocked() {
             .write(true)
             .open(&fifo)
             .unwrap();
+        let system = bundle.system_operations();
         drop(bundle);
+        let metrics = system.file_log_metrics();
+        let [dump] = &metrics[..] else {
+            panic!("expected only request dumps")
+        };
+        assert_eq!(dump.channel, "request-dump");
+        assert_eq!(dump.rotation.count, 4);
+        // 四次轮转和退出时的活动卷各同步一次，压缩文件不重复计数
+        assert_eq!((dump.sync.count, dump.sync_failures), (5, 0));
+        assert!(dump.sync.max_micros >= dump.sync.last_micros);
+        assert!(dump.rotation.max_micros >= dump.rotation.last_micros);
         fs::remove_dir(archive).unwrap();
         assert!(progressed, "new segment waited for compression");
         assert!(matches!(
@@ -72,27 +84,29 @@ fn async_compression_keeps_writing_while_archive_output_is_blocked() {
         }
         return;
     }
-    let directory = tempfile::tempdir().unwrap();
-    let output = Command::new(env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "logging::writer::async_compression_keeps_writing_while_archive_output_is_blocked",
-            "--nocapture",
-        ])
-        .env(CHILD_PROCESS_ENV, "1")
-        .env(LOG_DIRECTORY_ENV, directory.path())
-        .env("RUST_LOG", "off")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
-    assert_eq!(body.matches("first segment").count(), 1);
-    assert_eq!(body.matches("middle segment").count(), 3);
-    assert_eq!(body.matches("last segment").count(), 1);
+    for mode in ["inline", "deferred"] {
+        let directory = tempfile::tempdir().unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "logging::writer::async_compression_keeps_writing_while_archive_output_is_blocked",
+                "--nocapture",
+            ])
+            .env(CHILD_PROCESS_ENV, mode)
+            .env(LOG_DIRECTORY_ENV, directory.path())
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let body = read_log_file_set(directory.path(), REQUEST_DUMP_LOG_FILE_PREFIX);
+        assert_eq!(body.matches("first segment").count(), 1);
+        assert_eq!(body.matches("middle segment").count(), 3);
+        assert_eq!(body.matches("last segment").count(), 1);
+    }
 }
 
 #[test]

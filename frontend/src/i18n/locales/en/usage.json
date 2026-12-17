@@ -153,7 +153,10 @@
       "requestObservation": "Request observation",
       "transport": "Transport",
       "cancelled": "Cancelled",
-      "mappedModel": "Mapped model · {secondary}"
+      "mappedModel": "Mapped model · {secondary}",
+      "modelTtft": "Model TTFT",
+      "modelGeneration": "Model generation",
+      "preVisibleInference": "Inference before visible output"
     },
     "balanceUnavailable": "Balance unavailable",
     "usage": "Usage",

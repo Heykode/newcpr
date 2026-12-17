@@ -104,14 +104,14 @@ fn json_body_response(
     response
 }
 
-fn invalid_upstream_response() -> Response {
+pub(super) fn invalid_upstream_response() -> Response {
     protocol_error_response(
         StatusCode::BAD_GATEWAY,
         ProtocolErrorBody {
             error: ProtocolError {
                 kind: "server_error",
                 code: "invalid_upstream_response",
-                message: "The gateway could not forward the upstream JSON response.".to_owned(),
+                message: "The gateway could not forward the upstream response.".to_owned(),
                 param: None,
             },
         },
@@ -119,10 +119,10 @@ fn invalid_upstream_response() -> Response {
     .into_response()
 }
 
-fn invalid_upstream_error() -> GatewayError {
+pub(super) fn invalid_upstream_error() -> GatewayError {
     GatewayError::new(
         GatewayErrorKind::UpstreamUnavailable,
-        "The gateway could not forward the upstream JSON response.",
+        "The gateway could not forward the upstream response.",
     )
     .with_client_code("invalid_upstream_response")
 }

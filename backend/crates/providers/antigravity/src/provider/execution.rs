@@ -56,9 +56,6 @@ impl AntigravityProvider {
             .transpose()
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
             .unwrap_or_else(|| crate::profile::default_profile(&self.release));
-        let resource = self
-            .clients
-            .client(&self.origin, &selected.account, &profile)?;
         let metadata = ProviderCallMetadata::new(
             self.kind.clone(),
             model.clone(),
@@ -110,8 +107,15 @@ impl AntigravityProvider {
                 )?;
                 (operation, translator, None)
             };
-        let headers =
-            crate::transport::request_headers(&operation, Vec::new(), selected.account_switch);
+        let headers = crate::transport::request_headers(
+            &operation,
+            Vec::new(),
+            selected.account_switch,
+            profile.passthrough,
+        );
+        let resource = self
+            .clients
+            .client(&self.origin, &selected.account, &profile, &headers)?;
         if operation.protocol() != GENAI_PROTOCOL {
             return Err(unsent(Kind::Unsupported));
         }

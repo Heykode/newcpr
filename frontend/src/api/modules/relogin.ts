@@ -212,9 +212,13 @@ export function updateReloginMaterial(data: { id: string, revision: number, pass
   return request<void>({ url: '/api/admin/relogin/material/update', method: 'POST', data, silent: true })
 }
 
+export type EnrollmentCondition = 'quality_abnormal' | 'recovery_failed' | 'account_banned' | 'workspace_unavailable'
+
 export interface EnrollmentQuotaRule {
   accountId: string
-  usedPercent: number
+  monitorBinding?: string
+  usedPercent?: number
+  conditions?: EnrollmentCondition[]
 }
 
 export interface ReloginEnrollmentPlan {
@@ -222,7 +226,9 @@ export interface ReloginEnrollmentPlan {
   when: string | null
   quotaRule: EnrollmentQuotaRule | null
   quotaTriggeredAt: string | null
+  quotaTriggerReason?: EnrollmentCondition | 'weekly_quota' | null
   quotaAccountLabel: string | null
+  quotaMonitorBinding?: string | null
   config: import('./account-templates').AccountTemplateConfig
   template: AccountTemplateSelection | null
   customName: string | null

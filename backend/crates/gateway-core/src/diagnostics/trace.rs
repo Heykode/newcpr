@@ -108,7 +108,7 @@ impl TraceContext {
     }
 
     /// Internal probes retain their audit timeline without exporting runtime logs or wire dumps.
-    pub(crate) fn audit_only(request_id: &str) -> Self {
+    pub fn audit_only(request_id: &str) -> Self {
         Self::with_runtime_logging(request_id, false, None)
     }
 

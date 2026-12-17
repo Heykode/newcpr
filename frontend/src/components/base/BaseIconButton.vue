@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { LoaderCircle } from '@lucide/vue'
 import { computed } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useComponentSize } from './controls/size'
 
 type IconButtonVariant = 'primary' | 'secondary' | 'success' | 'ghost' | 'link' | 'destructive'
@@ -20,7 +21,7 @@ const props = withDefaults(
     variant: 'ghost',
 
     loading: false,
-    disabled: false,
+    disabled: undefined,
     pressed: undefined,
     type: 'button',
   },
@@ -45,6 +46,7 @@ const variantClasses: Record<IconButtonVariant, string> = {
   destructive: 'bg-transparent text-cp-error-text shadow-none hover:bg-cp-error-container-hover hover:text-cp-error-on-container active:bg-cp-error-container-active active:text-cp-error-on-container',
 }
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size, 'md')
 
 const sizeClasses: Record<IconButtonSize, string> = {

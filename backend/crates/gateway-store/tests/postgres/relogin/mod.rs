@@ -339,10 +339,17 @@ async fn verify_enrollment_plan_persistence(
             gateway_admin::model::relogin::EnrollmentQuotaTrigger {
                 rule: gateway_admin::model::relogin::EnrollmentQuotaRule {
                     account_id: "monitor-fixture".into(),
-                    used_percent: 80,
+                    monitor_binding: None,
+                    used_percent: Some(80),
+                    conditions: vec![
+                        gateway_admin::model::relogin::EnrollmentCondition::QualityAbnormal,
+                    ],
                 },
                 user_id: Some("monitor-user".into()),
                 workspace_id: Some("monitor-workspace".into()),
+                armed_at: (state == EnrollmentPlanState::QuotaTriggered).then(chrono::Utc::now),
+                reason: (state == EnrollmentPlanState::QuotaTriggered)
+                    .then_some(gateway_admin::model::relogin::EnrollmentCondition::QualityAbnormal),
                 triggered_at: (state == EnrollmentPlanState::QuotaTriggered).then(chrono::Utc::now),
             }
         }),
@@ -354,18 +361,56 @@ async fn verify_enrollment_plan_persistence(
     });
     let expected = row.revision;
     row.revision += 1;
+    if state != EnrollmentPlanState::Scheduled {
+        let mut monitor = account("monitor-fixture", "monitor-user");
+        monitor.upstream_account_id = Some("other-workspace".into());
+        PgProviderAccountRepository::new(database.pool.clone())
+            .insert_provider_account(monitor)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .save_enrollment_plan(&mut row, expected, &context)
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .entry(&row.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .enrollment_plan
+                .is_none()
+        );
+        sqlx::query("update provider_accounts set upstream_account_id='monitor-workspace' where id='monitor-fixture'")
+            .execute(&database.pool).await.unwrap();
+    }
     store
-        .save_enrollment_plan(&row, expected, &context)
+        .save_enrollment_plan(&mut row, expected, &context)
         .await
         .unwrap();
     let reopened = PgReloginStore::new(database.pool.clone());
     let restored = reopened.entries().await.unwrap().pop().unwrap();
     let plan = restored.enrollment_plan.unwrap();
     assert_eq!(plan.state, state);
+    if let Some(trigger) = &plan.quota_trigger {
+        assert!(trigger.armed_at.is_some());
+        assert_eq!(
+            trigger.armed_at,
+            row.enrollment_plan
+                .as_ref()
+                .unwrap()
+                .quota_trigger
+                .as_ref()
+                .unwrap()
+                .armed_at
+        );
+    }
     assert_eq!(
         plan.quota_trigger
             .as_ref()
-            .map(|trigger| trigger.rule.used_percent),
+            .and_then(|trigger| trigger.rule.used_percent),
         (state != EnrollmentPlanState::Scheduled).then_some(80)
     );
     assert_eq!(
@@ -386,7 +431,7 @@ async fn verify_enrollment_plan_persistence(
     row.enrollment_plan.as_mut().unwrap().state = EnrollmentPlanState::Draft;
     assert!(
         store
-            .save_enrollment_plan(&row, expected, &context)
+            .save_enrollment_plan(&mut row, expected, &context)
             .await
             .is_err()
     );
@@ -476,6 +521,59 @@ async fn verify_enrollment_plan_persistence(
     assert!(settled.when.is_none());
     // A stale due-worker write cannot resurrect the schedule.
     assert!(reopened.save(&active, Some(active.revision)).await.is_err());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn relogin_enrollment_only_observes_committed_abnormal_probes_from_current_rule() {
+    let Some(database) = TestDatabase::create("enrollment_probe").await else {
+        return;
+    };
+    let store = PgReloginStore::new(database.pool.clone());
+    PgProviderAccountRepository::new(database.pool.clone())
+        .insert_provider_account(account("probe-monitor", "probe-user"))
+        .await
+        .unwrap();
+    let binding =
+        gateway_admin::model::accounts::monitor_binding("probe-monitor", Some("probe-user"), None);
+    let monitors =
+        std::collections::BTreeMap::from([("probe-monitor".to_owned(), binding.clone())]);
+    sqlx::query(
+        r#"insert into quality_rules (id,account_id,revision,config,enabled,next_run_at)
+        values ('rule','probe-monitor',2,'{"detectionMode":"state_probe"}',true,now())"#,
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    for (id, mode, status, revision) in [
+        ("old", "state_probe", "incorrect", 1),
+        ("unbound", "state_probe", "incorrect", 2),
+        ("answer", "answer", "incorrect", 2),
+        ("request", "state_probe", "request_error", 2),
+        ("overload", "state_probe", "overloaded", 2),
+        ("unknown", "state_probe", "unknown", 2),
+        ("good", "state_probe", "correct", 2),
+    ] {
+        sqlx::query("insert into quality_runs(id,rule_id,rule_revision,account_id,model,config,status,finished_at)
+            values ($1,'rule',$2,'probe-monitor','model',jsonb_strip_nulls(jsonb_build_object('detectionMode',$3::text,'_monitorBinding',$5::text)),$4,now())")
+            .bind(id).bind(revision).bind(mode).bind(status).bind((id != "unbound").then_some(&binding))
+            .execute(&database.pool).await.unwrap();
+    }
+    assert!(
+        store.enrollment_probes(&monitors).await.unwrap()["probe-monitor"]
+            .last_abnormal_start
+            .is_none()
+    );
+    sqlx::query("update quality_runs set status='incorrect',started_at=now()-interval '1 minute' where id='overload'")
+        .execute(&database.pool).await.unwrap();
+    let probe = store.enrollment_probes(&monitors).await.unwrap()["probe-monitor"];
+    assert!(probe.enabled && probe.last_abnormal_start.is_some());
+    sqlx::query("update quality_rules set revision=revision+1,enabled=false")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let probe = store.enrollment_probes(&monitors).await.unwrap()["probe-monitor"];
+    assert!(!probe.enabled && probe.last_abnormal_start.is_none());
     database.close().await;
 }
 

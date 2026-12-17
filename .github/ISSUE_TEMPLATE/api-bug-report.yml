@@ -7,7 +7,8 @@ body:
   - type: textarea
     id: description
     attributes:
-      label: 实际结果和预期结果
+      label: 使用场景与问题
+      description: 你想通过接口完成什么任务？期望收到什么结果，实际收到了什么？请区分观察到的现象和推测。
     validations:
       required: true
   - type: input

@@ -465,6 +465,12 @@ async fn proxy_disable_projects_direct_and_reenable_restores_unchanged_accounts(
                 detail.account.outbound_proxy_id.as_deref(),
                 Some(saved.id.as_str())
             );
+            let summary = detail.outbound_proxy_summary.unwrap();
+            assert_eq!(summary.name, saved.name);
+            assert_eq!(summary.enabled, enabled);
+            assert_eq!(summary.last_test_success, Some(true));
+            assert_eq!(summary.exit_ipv4.as_deref(), Some("203.0.113.5"));
+            assert!(summary.exit_ipv6.is_none());
             projected.push(accounts.get_account(&id).await.unwrap().unwrap());
             projected.push(accounts.load_current_credential(&id).await.unwrap().account);
             projected.extend(accounts.list_for_provider(&kind, false).await.unwrap());

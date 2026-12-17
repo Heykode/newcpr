@@ -53,7 +53,7 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
     );
     input.insert(
         0,
-        json!({"role":"user", "content":[{"type":"input_text",
+        json!({"role":"user", "content":[{"type":"input_text", "prompt_cache_breakpoint":{"mode":"explicit"},
             "text":format!("<external_codex_git_state>{context}</external_codex_git_state>")
         }], "internal_chat_message_metadata_passthrough":{
             "turn_id":"source-turn", "content_item_kinds":["additional_content.codex_git_state"]
@@ -84,6 +84,8 @@ fn payload(websocket: bool, window_number: u64) -> ProtocolPayload {
         ("codex_window_id".into(), json!(format!("{THREAD_ID}:{window_number}"))),
         ("opaque_request_headers".into(), json!([
             ["x-client-turn-id",STANDARD.encode("source-turn")],
+            ["user-agent", STANDARD.encode("my-client/4.5")],
+            ["originator", STANDARD.encode("my-origin")],
             ["traceparent",STANDARD.encode("00-11111111111111111111111111111111-2222222222222222-01")],
             ["tracestate",STANDARD.encode("vendor=source")],
             ["Sentry-Trace",STANDARD.encode("source-trace")],
@@ -189,7 +191,7 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
     create_account(&stores[0], "acct_scope_same").await;
     create_account(&stores[1], "acct_scope_new").await;
     let mut captures = Vec::new();
-    for account in [0, 0, 1, 0] {
+    for (account, passthrough) in [(0, false), (0, true), (1, false), (0, false)] {
         for (window_number, websocket) in [(0, false), (0, true), (1, false), (1, true)] {
             let (base_url, capture): (
                 String,
@@ -236,7 +238,14 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                     }),
                 )
             };
-            let mut stream = provider_with_base_url(&stores[account], base_url)
+            let provider = provider_with_base_url(&stores[account], base_url);
+            let selection = passthrough.then(|| {
+                OpaqueProviderData::new(json!({"mode":"passthrough"}).as_object().unwrap().clone())
+            });
+            let profile = provider
+                .resolve_key_request_profile(selection.as_ref())
+                .unwrap();
+            let mut stream = provider
                 .execute(
                     planned_request(
                         "openai",
@@ -245,7 +254,20 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                             window_number,
                         ))),
                     ),
-                    context("req_correlation", CancellationToken::new()),
+                    AttemptContext::new(
+                        RequestAttemptContext::new(
+                            ModelRequestId::new("req_correlation").unwrap(),
+                            ClientApiKeyId::new("key_openai_contract").unwrap(),
+                        )
+                        .with_request_profile(profile.map(Arc::new)),
+                        NonZeroU32::MIN,
+                        SystemTime::now() + Duration::from_secs(30),
+                        account_policy(),
+                        AccountAttemptContext::new(BTreeSet::new(), None, None)
+                            .with_account_scope(contract_account_scope()),
+                        None,
+                        CancellationToken::new(),
+                    ),
                 )
                 .await
                 .unwrap();
@@ -253,6 +275,15 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 event.unwrap();
             }
             let (headers, body) = capture.await;
+            if passthrough {
+                assert_eq!(headers["user-agent"], "my-client/4.5");
+                assert_eq!(headers["originator"], "my-origin");
+                assert!(!headers.contains_key("version"));
+            } else {
+                assert_ne!(headers["user-agent"], "my-client/4.5");
+                assert_ne!(headers["originator"], "my-origin");
+                assert!(headers.contains_key("version"));
+            }
             assert_eq!(
                 headers["traceparent"],
                 "00-11111111111111111111111111111111-2222222222222222-01"
@@ -363,6 +394,11 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 });
             }
             assert_eq!(json!(&input[2..]), expected_history);
+            assert!(
+                input[0]["content"][0]
+                    .get("prompt_cache_breakpoint")
+                    .is_none()
+            );
             let context = input[1]["output"].as_str().unwrap();
             assert_eq!(
                 input[0]["content"][0]["text"],
@@ -386,11 +422,16 @@ async fn account_correlation_preserves_turns_across_transports_and_account_switc
                 assert_eq!(git[desktop], flat[wire]);
             }
             assert_eq!(git["path"], "/workspace/project");
-            assert_eq!(
-                git["appServerVersion"],
-                wire_profile().snapshot().codex_version
-            );
-            assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            if passthrough {
+                assert_eq!(git["appServerVersion"], "previous");
+                assert_eq!(git["appVersion"], Value::Null);
+            } else {
+                assert_eq!(
+                    git["appServerVersion"],
+                    wire_profile().snapshot().codex_version
+                );
+                assert_eq!(git["appVersion"], wire_profile().snapshot().desktop_version);
+            }
             assert_eq!(git["branch"], "main");
             assert_eq!(git["headCommitSha"], "a".repeat(40));
             assert_eq!(git["detached"], false);

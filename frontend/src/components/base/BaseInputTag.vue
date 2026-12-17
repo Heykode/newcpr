@@ -3,6 +3,7 @@ import type { ComponentSize } from './controls/types'
 import { X } from '@lucide/vue'
 import { moveArrayElement, useSortable } from '@vueuse/integrations/useSortable'
 import { computed, nextTick, shallowRef, useAttrs, useTemplateRef } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 import Tag from './BaseTag.vue'
 import { clearButtonClass } from './controls/clear-button'
@@ -29,7 +30,7 @@ const props = withDefaults(defineProps<{
   draggable?: boolean
   trigger?: 'Enter' | 'Space'
   saveOnBlur?: boolean
-}>(), { validateEvent: true, saveOnBlur: true, trigger: 'Enter' })
+}>(), { disabled: undefined, validateEvent: true, saveOnBlur: true, trigger: 'Enter' })
 const emit = defineEmits<{
   change: [tags: string[]]
   addTag: [tag: string]
@@ -40,6 +41,7 @@ const emit = defineEmits<{
   blur: [event: FocusEvent]
 }>()
 defineSlots<{ prefix?: () => unknown, suffix?: () => unknown }>()
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size, 'md')
 
 const model = defineModel<string[]>({ default: () => [] })
@@ -47,7 +49,7 @@ const locale = useLocale()
 const { controlId, invalid, describedBy, required, ariaRequired, rootAttrs, controlAttrs, validate } = useFormField(useAttrs(), () => props.validateEvent)
 const input = useTemplateRef<HTMLInputElement>('input')
 const draft = shallowRef('')
-const editable = computed(() => !props.disabled && !props.readonly)
+const editable = computed(() => !disabled.value && !props.readonly)
 const full = computed(() => props.max !== undefined && model.value.length >= props.max)
 
 const tagSize = computed(() => componentSize.value === 'sm' ? 'sm' : 'md')
@@ -197,7 +199,7 @@ defineExpose({ focus, commit, clear })
         ref="input"
         v-model="draft"
         type="text"
-        class="h-(--field-row) min-w-0 flex-[1_1_5ch] border-0 bg-transparent p-0 text-inherit outline-none placeholder:text-cp-text-quaternary disabled:cursor-not-allowed"
+        class="h-(--field-row) min-w-0 flex-[1_1_5ch] border-0 bg-transparent p-0 text-inherit outline-none placeholder:text-cp-text-quaternary disabled:placeholder:text-cp-text-disabled disabled:cursor-not-allowed"
         :disabled="disabled"
         :readonly="readonly || full"
         :required="required && !model.length"

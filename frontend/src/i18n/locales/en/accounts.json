@@ -248,6 +248,13 @@
       "keepCurrent": "Keep current",
       "keepExisting": "Keep each account's connection settings",
       "deploymentDefault": "Deployment default",
+      "egressUnknown": "Unknown egress policy",
+      "fixedIpv6Reuse": "Fixed IPv6 · reuse connections",
+      "fixedIpv6Fresh": "Fixed IPv6 · new connections",
+      "rotatingIpv6Reuse": "Rotating IPv6 · reuse connections",
+      "rotatingIpv6Fresh": "Rotating IPv6 · new connections",
+      "mihomoPool": "Mihomo session proxy pool",
+      "standardPool": "Standard proxy pool",
       "deploymentDefaultHelp": "Use the server’s proxy settings",
       "disabledSuffix": "(disabled)",
       "testFailed": "(test failed)",
@@ -636,7 +643,8 @@
       "credentialsHaveExpired": "Credentials have expired",
       "invalidCredentials": "Invalid credentials",
       "accountUnavailable": "Account is unavailable or has been banned",
-      "count": "Accounts"
+      "count": "Accounts",
+      "proxy": "Proxy"
     },
     "page": {
       "description": "Account availability, quota, and usage",

@@ -569,6 +569,8 @@ mod provider {
             daybreak: Vec::new(),
             schedule_duty: None,
             model_cooldowns: Vec::new(),
+            outbound_proxy_summary: None,
+            effective_egress_mode: None,
             platform_icon: None,
             capabilities: gateway_admin::model::accounts::ProviderAccountCapabilities {
                 quota_settings_supported: provider == "openai",

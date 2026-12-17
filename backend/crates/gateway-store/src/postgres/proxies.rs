@@ -121,15 +121,9 @@ fn invalid() -> StoreError {
     }
 }
 
-fn record(row: PgRow) -> StoreResult<ProxyRecord> {
-    let count = |name: &str| {
-        u64::try_from(row.try_get::<i64, _>(name).map_err(|_| invalid())?).map_err(|_| invalid())
-    };
-    let success: Option<bool> = row.try_get("last_test_success").map_err(|_| invalid())?;
-    let ip: Option<String> = row.try_get("last_test_ip").map_err(|_| invalid())?;
-    let ipv4: Option<String> = row.try_get("last_test_ipv4").map_err(|_| invalid())?;
-    let ipv6: Option<String> = row.try_get("last_test_ipv6").map_err(|_| invalid())?;
-    let latency: Option<i64> = row.try_get("last_test_latency_ms").map_err(|_| invalid())?;
+pub(super) fn detected_location_from_row(
+    row: &PgRow,
+) -> StoreResult<Option<DetectedProxyLocation>> {
     let detected_location = row
         .try_get::<Option<sqlx::types::Json<DetectedProxyLocation>>, _>("detected_location_json")
         .map_err(|_| invalid())?
@@ -140,6 +134,19 @@ fn record(row: PgRow) -> StoreResult<ProxyRecord> {
     {
         return Err(invalid());
     }
+    Ok(detected_location)
+}
+
+fn record(row: PgRow) -> StoreResult<ProxyRecord> {
+    let count = |name: &str| {
+        u64::try_from(row.try_get::<i64, _>(name).map_err(|_| invalid())?).map_err(|_| invalid())
+    };
+    let success: Option<bool> = row.try_get("last_test_success").map_err(|_| invalid())?;
+    let ip: Option<String> = row.try_get("last_test_ip").map_err(|_| invalid())?;
+    let ipv4: Option<String> = row.try_get("last_test_ipv4").map_err(|_| invalid())?;
+    let ipv6: Option<String> = row.try_get("last_test_ipv6").map_err(|_| invalid())?;
+    let latency: Option<i64> = row.try_get("last_test_latency_ms").map_err(|_| invalid())?;
+    let detected_location = detected_location_from_row(&row)?;
     Ok(ProxyRecord {
         enabled: row.try_get("enabled").map_err(|_| invalid())?,
         auto_location: row.try_get("auto_location").map_err(|_| invalid())?,

@@ -4,6 +4,7 @@ import type { SelectOption, SelectOptionValue, SelectProps, SelectValue } from '
 import type { SelectPositionElements } from './useSelectPosition'
 import { onClickOutside } from '@vueuse/core'
 import { computed, nextTick, ref, useId, watch } from 'vue'
+import { useFormDisabled } from '../BaseForm/composables/useFormDisabled'
 import { isComposingKey } from './keyboard'
 import { useLocale } from './locale'
 import { useComponentSize } from './size'
@@ -23,6 +24,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   callbacks: { change: (value: SelectValue<Multiple, Value>) => void, removeTag: (value: Value) => void },
 ) {
   const { rootRef, triggerRef, popoverRef, listboxRef, scrollbarRef } = elements
+  const disabled = useFormDisabled(props)
   const componentSize = useComponentSize(() => props.size)
   const search = ref('')
   const open = ref(false)
@@ -90,7 +92,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   }
 
   async function openMenu() {
-    if (props.disabled || open.value)
+    if (disabled.value || open.value)
       return
 
     open.value = true
@@ -139,7 +141,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   }
 
   function chooseOption(option: SelectOption<Value>, index: number) {
-    if (props.disabled || isOptionDisabled(option))
+    if (disabled.value || isOptionDisabled(option))
       return
 
     const value = (props.multiple
@@ -165,7 +167,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   }
 
   function removeOption(value: Value) {
-    if (props.disabled || props.options.find(option => option.value === value)?.disabled)
+    if (disabled.value || props.options.find(option => option.value === value)?.disabled)
       return
     const next = selectedValues.value.filter(item => item !== value) as SelectValue<Multiple, Value>
     model.value = next
@@ -185,7 +187,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   }
 
   function handleTriggerKeydown(event: KeyboardEvent) {
-    if (props.disabled || isComposingKey(event))
+    if (disabled.value || isComposingKey(event))
       return
 
     if (event.key === 'ArrowDown') {
@@ -253,14 +255,15 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
     if (open.value && (document.activeElement === document.body || popoverRef.value?.contains(document.activeElement)))
       triggerRef.value?.focus()
   })
-  watch(() => props.disabled, (disabled) => {
-    if (disabled)
+  watch(disabled, (value) => {
+    if (value)
       closeMenu()
   })
 
   onClickOutside(rootRef, closeMenu, { ignore: [popoverRef] })
 
   return {
+    disabled,
     selectId,
     componentSize,
     isOptionDisabled,

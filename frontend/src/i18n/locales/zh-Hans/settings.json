@@ -54,7 +54,11 @@
       "identityDescription": "配置发送给上游的客户端标识",
       "restoreSystemPrompt": "恢复默认",
       "systemPrompt": "系统提示词",
-      "systemPromptHint": "替换客户端系统提示，默认来自 {source}"
+      "systemPromptHint": "替换客户端系统提示，默认来自 {source}",
+      "keep": "保留",
+      "configuredIdentity": "指定身份",
+      "passthrough": "透传",
+      "passthroughHelp": "沿用请求中的客户端标识和版本"
     },
     "pricing": {
       "multiplier": "倍率",

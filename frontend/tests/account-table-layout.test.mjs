@@ -24,8 +24,18 @@ test('table actions stay pinned right, left aligned and sized for every availabl
     assert.equal(column.align, 'left')
   }
 })
-const { accountColumns } = load('../src/views/accounts/constants.ts', {
+const { accountColumns, defaultAccountColumnKeys, readAccountColumnKeys, writeAccountColumnKeys } = load('../src/views/accounts/constants.ts', {
   '@/components/base/BaseTable/columns': table,
+  '@/i18n': { t: key => key },
+})
+
+test('group sort uses the directory key and the optional proxy column survives reload', () => {
+  assert.equal(accountColumns.find(column => column.key === 'groups').sortable, true)
+  assert.ok(!defaultAccountColumnKeys.includes('outboundProxy'))
+  assert.ok(!readAccountColumnKeys('invalid').includes('outboundProxy'))
+  assert.ok(!readAccountColumnKeys('["groups"]').includes('outboundProxy'))
+  const saved = writeAccountColumnKeys(['groups', 'outboundProxy', 'outboundProxy', 'unknown'])
+  assert.deepEqual([...readAccountColumnKeys(saved)], ['groups', 'outboundProxy'])
 })
 
 test('account status and plan columns share centered header and cell alignment', () => {

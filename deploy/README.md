@@ -215,7 +215,6 @@ experimental_bearer_token = "<client-api-key>"
 
 [model_providers.OpenAI.capabilities]
 remote_compaction = "v2"
-cyber_access_programs = true
 
 [model_providers.OpenAI.http_headers]
 # 供客户端识别服务端托管认证，本身不是密钥。
@@ -226,7 +225,6 @@ image_generation = true
 goals = true
 ```
 
-`cyber_access_programs = true` 声明支持转发 Daybreak 选档，不授予账号或模型权限。
 `OpenAI` 是自定义 Provider ID，大小写要与 `model_provider` 一致。合并配置时修改已有表，
 不要重复添加 `[features]` 或 Provider 表。更换模型时也要检查其支持的推理强度。
 密钥以明文保存，文件仅供本人读取，不要提交到 Git。
@@ -388,9 +386,14 @@ OpenAI 主动额度重置卡及其消费结果由上游持有，不写入 Postgr
 升级旧配置时删除 `host.logging.file.max_files`；该字段已移除，旧配置会校验失败而不会继续按数量删日志。
 报文开关仍为 `host.logging.request_dump`，默认关闭；开启时原始报文按块完整写入独立文件，
 数据库请求诊断仍是有界摘要，不能用摘要事件数代替全量报文完整性。
+`host.logging.request_dump_ingress` 默认开启，从属于 `request_dump`。关闭后跳过 HTTP 入口
+转储，保留模型、上游转储及独立授权采集；单独开启此项不会启用报文转储。
 
 `host.logging.file.async_compression` 默认关闭，开启后各通道独立异步归档。写线程切换分片后继续写入，
 重启时补处理已关闭分片。积压的 `.log` 占用额外空间，正常退出等待归档完成。不同实例使用独立目录。
+`host.logging.file.async_rotation` 默认关闭，只能与异步压缩同时开启。启用后由后台同步关闭的
+分片，减少轮转阻塞，但会扩大异常断电时可能丢失的数据窗口。管理员可通过
+`GET /api/admin/system/logging` 查看各通道的队列压力、拒收及同步耗时。
 
 普通日志、恢复日志和请求转储各有独立的非阻塞队列，共用 `host.logging.file` 设置，重启生效。
 `queue_capacity` 默认 4096 条，`queue_size_mb` 默认 64 MiB，均为正整数，包含在写记录。

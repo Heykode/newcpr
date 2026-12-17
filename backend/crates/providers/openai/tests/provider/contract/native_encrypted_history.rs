@@ -79,6 +79,43 @@ async fn run(
 }
 
 #[tokio::test]
+async fn native_encrypted_first_send_does_not_duplicate_large_history() {
+    use futures::FutureExt;
+
+    const SIZE: usize = 1024 * 1024;
+    let server = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let provider = provider_with_base_url_and_retry_budget(&store, server.uri(), 0);
+    let mut original = body();
+    original["input"][1]["content"] = json!("x".repeat(SIZE));
+    let mut plain = original.clone();
+    plain["input"][0]
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("encrypted_content");
+    let mut retained = Vec::new();
+    // 只比较首次 poll 返回时仍持有的分配，不把模拟服务的读写和流结束算进去。
+    for payload in [&plain, &plain, &original] {
+        let mut stream = provider
+            .execute(
+                planned_request("openai", operation(payload, false)),
+                context("req_history_copy", CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        let allocations = allocation_counter::measure(|| {
+            assert!(stream.next().now_or_never().is_none());
+        });
+        retained.push(allocations.bytes_current);
+    }
+    assert!(
+        retained[2] - retained[1] < (SIZE / 2) as i64,
+        "{retained:?}"
+    );
+}
+
+#[tokio::test]
 async fn native_encrypted_http_recovery_is_same_account_once_and_remembers_only_success() {
     for http_status in [200, 400] {
         for fail_again in [false, true] {

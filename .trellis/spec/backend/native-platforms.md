@@ -17,7 +17,9 @@
 
 ## 身份、隐私和调度
 
-- 三平台后台操作读取全局画像，同轮冻结；下游Key覆盖仅用于对应模型请求。OpenAI解析器与前端选项共享recognizedUserAgentPrefixes；未知UA需配套originator/Core version。
+- 三平台后台操作读取全局画像，同轮冻结；全局选择透传时没有入站客户端，后台操作仍使用各自的默认协议画像。下游 Key 覆盖仅用于对应模型请求，未覆盖时继承全局；不迁移既有自定义环境与自动跟版配置。
+- 仅显式透传时，OpenAI 可沿用 `User-Agent`、`originator`、`version`，xAI 可沿用 `User-Agent` 和 `x-grok-client-{identifier,version,mode}`，AGY 可沿用 `User-Agent` 和 `x-goog-api-client`。保留实际多值，缺失不补；认证、账号、安装身份、传输与出口仍归各自所有者。AGY 的 `systemPrompt` 独立于透传选择。
+- OpenAI 解析器与前端选项共享 `recognizedUserAgentPrefixes`；完整自定义中的未知 UA 需配套 originator/Core version。仅 Key 可配置 `installationSeed`，独立和继承预览都需校验并保留该字段；禁止在全局预览或应用时接受 Key 专属字段。
 - 保留持久设备、安装种子、账号出口和精确WS owner。OpenAI使用Redis等待；xAI/Antigravity使用进程内等待加Store原子准入。
 - xAI/Antigravity 的普通请求在仅请求间隔未到时也进入既有账号队列；开关、人数和共享超时预算不变。每次唤醒重查账号资格，实际发送仍须通过 Store 原子并发与间隔准入。队首优先使用本轮 Store 对该账号返回的重试时间，否则按快照的间隔到期时间重查，范围 1–100ms。并发满且无提示时按 100ms 重查；非队首保持晋升通知及既有 500ms 重查。取消立即归还等待位置。
 - 短间隔不使 Preferred 主绑定失格；Strict 普通根请求仅间隔阻塞时仍可选择其他 Ready 账号，并发满时按既有严格等待规则处理。required/native 固定归属不通过队列失败换号绕过；cooldown、失效、停用、模型及权限限制不进入普通容量等待。差异和验证见 `docs/native-request-interval-wait.md`。

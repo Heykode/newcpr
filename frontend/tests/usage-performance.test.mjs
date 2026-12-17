@@ -40,6 +40,20 @@ test('throughput uses the completed upstream response duration without subtracti
   assert.equal(usageLatencyDetails(record()).totalDisplay, '3500ms')
 })
 
+test('model durations keep zero and fractional milliseconds and ignore malformed values', () => {
+  const value = record({ latencyDetails: {
+    upstreamApiOverheadMs: 0,
+    upstreamEngineMs: 50,
+    upstreamModelTtftMs: 11.5,
+    upstreamModelGenerationMs: 23,
+    upstreamPreVisibleInferenceMs: 4,
+  } })
+  const items = usageLatencyDetails(value).transportItems
+  assert.deepEqual(Array.from(items, item => item.value), ['0ms', '50ms', '11.5 ms', '23ms', '4ms'])
+  value.latencyDetails = { upstreamModelTtftMs: -1, upstreamEngineMs: Number.NaN }
+  assert.equal(usageLatencyDetails(value).transportItems.length, 0)
+})
+
 test('fresh input display subtracts both caches without changing raw usage, totals or billing', () => {
   const tokenDetails = Object.freeze({
     inputTokens: 10000,

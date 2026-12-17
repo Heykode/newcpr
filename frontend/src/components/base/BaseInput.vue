@@ -2,6 +2,7 @@
 import type { ComponentSize } from './controls/types'
 import { Eye, EyeOff, X } from '@lucide/vue'
 import { computed, nextTick, shallowRef, useAttrs, useTemplateRef, watch } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 import { clearButtonClass } from './controls/clear-button'
 import { getInputClasses, inputFieldClass } from './controls/input-styles'
@@ -24,7 +25,7 @@ const props = withDefaults(
     validateEvent: true,
     placeholder: '',
     type: 'text',
-    disabled: false,
+    disabled: undefined,
   },
 )
 const emit = defineEmits<{
@@ -39,6 +40,7 @@ defineSlots<{ prefix?: () => unknown, suffix?: () => unknown }>()
 
 const locale = useLocale()
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size, 'md')
 
 const model = defineModel<string>({ default: '' })
@@ -63,8 +65,8 @@ function clear() {
 }
 defineExpose({ focus, blur: () => inputRef.value?.blur(), select: () => inputRef.value?.select(), clear })
 
-const showClear = computed(() => Boolean(props.clearable && model.value && !props.disabled && (attrs.readonly === undefined || attrs.readonly === false)))
-const containerClasses = computed(() => getInputClasses(componentSize.value, props.disabled, invalid.value, { trailing: Boolean(showClear.value || props.showPassword) }))
+const showClear = computed(() => Boolean(props.clearable && model.value && !disabled.value && (attrs.readonly === undefined || attrs.readonly === false)))
+const containerClasses = computed(() => getInputClasses(componentSize.value, disabled.value, invalid.value, { trailing: Boolean(showClear.value || props.showPassword) }))
 
 function updateModel(event: Event) {
   if (composing.value)

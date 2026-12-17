@@ -49,6 +49,9 @@ async function main() {
         }
         assert.equal(await page.locator('[data-case="custom-failed"]').getByText('默认画像检查失败', { exact: true }).count(), 1)
         assert.equal(await page.locator('[data-case="custom-failed"]').getByText('Codex Desktop artifact does not contain exactly one bundled Core', { exact: true }).count(), 1)
+        const pass = page.locator('[data-case="passthrough"]')
+        assert.equal(await pass.getByText('透传', { exact: true }).count(), 1)
+        assert.equal(await pass.getByText('Codex Desktop').count(), 0)
         assert.equal(await page.locator('[data-case="custom-aligned"]').getByText('默认画像制品一致', { exact: true }).count(), 1)
         assert.equal(await page.locator('[data-case="default-failed"]').getByText('检查失败', { exact: true }).count(), 1)
         assert.equal(await page.locator('[data-case="default-aligned"]').getByText('制品一致', { exact: true }).count(), 1)

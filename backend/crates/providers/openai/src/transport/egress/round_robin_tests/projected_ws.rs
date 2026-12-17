@@ -122,7 +122,7 @@ async fn projected_generate_controls_handshake_etag() {
             Duration::from_secs(5),
             policy(&client, &account, "request_body", "$.generate", json!(wire))
                 .create_response_stream_with_pool_account(
-                    &request,
+                    &mut (request).clone(),
                     CodexRequestContext::auxiliary("Bearer synthetic", None, "etag", None),
                     Some(account.id().as_str()),
                 ),
@@ -170,7 +170,7 @@ async fn projected_exclusions_preserve_exact_owner_on_fresh_egress() {
             Duration::from_secs(5),
             policy(&client, account, "request_header", EXCLUDE, json!(value))
                 .create_response_stream_with_pool_account(
-                    &request,
+                    &mut (request).clone(),
                     context,
                     Some(account.id().as_str()),
                 ),

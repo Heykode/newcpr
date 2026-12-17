@@ -42,6 +42,12 @@ async function main() {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
     page.setDefaultTimeout(15000)
     const rows = structuredClone(mobileAccounts)
+    rows[0].capabilities = { ...rows[0].capabilities, quota: true, quotaRefresh: true, quotaForecast: true, quotaCredits: true }
+    for (const window of rows[0].quota.windows)
+      window.localUsage = { totalTokens: 18000, totalTokensDisplay: '18K' }
+    rows[0].outboundProxySummary = { name: 'Fixture egress', enabled: true, lastTestSuccess: null }
+    rows[1].effectiveEgressMode = 'fixed_ipv6_reuse'
+    rows[2].effectiveEgressMode = 'random_ipv6_fresh'
     rows[1].planType = 'sci_plus'
     rows[1].planTypeDisplay = 'Academic Researchers Plus'
     const errors = []
@@ -257,6 +263,7 @@ async function main() {
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 900 })
         const detail = first().getByRole('region', { name: '账号详细统计', exact: true })
+        await detail.locator('dd[data-column-key="outboundProxy"]').getByRole('button', { name: 'Fixture egress', exact: true }).waitFor()
         const cost = detail.locator('dd[data-column-key="purchaseCost"]')
         const cellBox = await cost.boundingBox()
         const valueBox = await cost.locator('[data-account-breakeven]').boundingBox()
@@ -320,6 +327,8 @@ async function main() {
       assert.equal(writes.at(-1).enabled, false)
       const autoStopped = page.locator(`[data-account-card="${rows[2].id}"]`)
       assert.equal(await autoStopped.getByRole('switch').isDisabled(), true)
+      await chooseSort('账号分组')
+      assert.equal(reads.at(-1).sortBy, 'groups')
       await chooseSort('账号')
       await page.waitForFunction(() => !document.querySelector('[data-account-mobile-list][aria-busy="true"]'))
       assert.equal(reads.at(-1).sortBy, 'name')
@@ -346,6 +355,21 @@ async function main() {
       ])
       assert.equal(reads.at(-1).sortDirection, 'desc', 'resetting filters preserves the chosen sort')
       assert.equal(await page.getByRole('button', { name: '清除套餐筛选', exact: true }).count(), 0)
+      await page.setViewportSize({ width: 1440, height: 1000 })
+      await page.locator('th[data-column-key="groups"] button').waitFor()
+      assert.equal(await page.locator('th[data-column-key="outboundProxy"]').count(), 0)
+      await page.getByRole('button', { name: '列显示', exact: true }).click()
+      await page.getByRole('checkbox', { name: '显示代理', exact: true }).press('Space')
+      const proxy = page.locator('td[data-column-key="outboundProxy"]').getByRole('button', { name: 'Fixture egress', exact: true })
+      await proxy.waitFor()
+      for (const [index, label] of [[1, '固定 IPv6 · 复用连接'], [2, '轮询 IPv6 · 新建连接']]) {
+        const cell = page.locator(`tr[data-row-key="${rows[index].id}"] td[data-column-key="outboundProxy"]`)
+        assert.equal(await cell.getByRole('button', { name: label, exact: true }).count(), 1, label)
+      }
+      await page.reload()
+      await proxy.waitFor()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await first().waitFor()
       empty = true
       await page.reload()
       await page.getByText('暂无账号数据', { exact: true }).waitFor()

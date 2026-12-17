@@ -50,6 +50,9 @@ pub use gateway_core::account::RequestLocation as CodexRequestLocation;
 /// 同一个官方 Desktop ZIP 中核验出的 Core、Desktop 版本及构建号原子替换版本字段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexWireProfile {
+    /// 仅模型请求可沿用入站客户端标识，后台操作仍使用平台默认画像
+    #[serde(default)]
+    pub passthrough: bool,
     /// QX CLI 保留原始安全语法；CPR 由配套字段生成。
     pub raw_user_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +90,9 @@ fn stable_cli_version(value: &str) -> Option<semver::Version> {
 
 impl CodexWireProfile {
     pub(crate) fn apply_context_versions(&self, body: &mut Value) {
+        if self.passthrough {
+            return;
+        }
         // CLI 原始 UA 可携带继承的 Desktop 发布资料，不能把它当作实际应用版本。
         let desktop = !self.desktop_version.is_empty()
             && (self.raw_user_agent.is_none() || self.originator == baseline::DESKTOP_ORIGINATOR);
@@ -207,6 +213,7 @@ impl CodexWireProfile {
             return Err(CodexWireProfileError::Incoherent);
         }
         Ok(Self {
+            passthrough: false,
             raw_user_agent: None,
             installation_seed: None,
             originator: originator.to_owned(),

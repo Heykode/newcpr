@@ -57,6 +57,30 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
         .await
         .unwrap();
     }
+    // 分组 ID 与名称顺序相反，最早入库的 z 同时属于两个分组，b 未分组
+    let alpha = format!("grp_{}", "2".repeat(32));
+    let beta = format!("grp_{}", "1".repeat(32));
+    sqlx::query(
+        "insert into account_groups (id, name, color, enabled, created_at, updated_at)
+         values ($1, 'alpha', '#2563EBFF', true, now(), now()),
+                ($2, 'Beta', '#16A34AFF', false, now(), now())",
+    )
+    .bind(&alpha)
+    .bind(&beta)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "insert into account_group_accounts (account_group_id, provider_account_id, created_at)
+         values ($1, 'z', now()), ($2, 'z', now()), ($1, 'y', now()),
+                ($1, 'x', now()), ($2, 'a', now())",
+    )
+    .bind(&alpha)
+    .bind(&beta)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+
     let query = |page, direction: Option<SortDirection>| AccountListQuery {
         page,
         page_size: PageSize::new(2).unwrap(),
@@ -95,6 +119,26 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
             assert_eq!(result.total, 5);
             assert_eq!(result.summary.total, 5);
             assert_eq!(result.items.len(), [2, 2, 1, 0][page as usize - 1]);
+            actual.extend(result.items.into_iter().map(|item| item.account.id));
+        }
+        assert_eq!(actual, expected, "{direction:?}");
+    }
+    for (direction, expected) in [
+        (SortDirection::Asc, ["b", "y", "x", "z", "a"]),
+        (SortDirection::Desc, ["a", "z", "x", "y", "b"]),
+    ] {
+        let mut actual = Vec::new();
+        for page in 1..=3 {
+            let mut page_query = query(page, None);
+            page_query.sort = Some(AccountSort {
+                field: AccountSortField::Groups,
+                direction,
+            });
+            let result = store
+                .list_accounts(page_query, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(result.total, 5);
             actual.extend(result.items.into_iter().map(|item| item.account.id));
         }
         assert_eq!(actual, expected, "{direction:?}");

@@ -641,7 +641,9 @@ Compose 的 `stop_grace_period` 必须覆盖两段预算之和。请求交接不
   可能包含密钥及用户内容，只能在明确的排障范围内使用，不能作为普通日志公开。
   `file.retention_days` 和 `request_dump_retention_days` 保留旧配置校验。实际由管理端运行日志任务按
   固定截止时间清理三类归档，同时检查部署时区的文件日期和修改时间；不按文件数量淘汰。
-  `file.max_file_size_mb` 只控制轮转；已关闭分片压缩成功后才删除原文件。异步归档默认关闭。
+  `request_dump_ingress` 从属于转储开关，默认开启；独立采集不反向启用入口转储。
+  `file.max_file_size_mb` 只控制轮转；已关闭分片压缩成功后才删除原文件。异步归档默认关闭，
+  `file.async_rotation` 要求 `file.async_compression`，只将关闭分片的同步移交后台。
   各文件通道按条数和字节数非阻塞接收，WARN/ERROR 有独立预留，正常关闭时排空并同步。
   `file_logging` 健康探针持续报告本次进程的拒收和写入缺口，
   不将压缩/清理失败伪装成保留完成。容量规划须覆盖完整时间窗口，不能靠提前删窗口内分片解决磁盘不足。

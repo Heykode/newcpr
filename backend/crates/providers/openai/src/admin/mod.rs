@@ -357,6 +357,12 @@ impl ProviderAdmin for OpenAiAdminProvider {
     }
 
     fn default_client_profile(&self) -> Option<gateway_core::account::OpaqueProviderData> {
+        if let crate::transport::profile::CodexWireProfileOverride::Configuration {
+            document, ..
+        } = self.profile.settings_snapshot().mode
+        {
+            return Some(document);
+        }
         let profile = self.profile.snapshot();
         serde_json::json!({"mode": "custom", "userAgent": profile.user_agent(), "originator": profile.originator, "codexVersion": profile.codex_version})
             .as_object().cloned().map(gateway_core::account::OpaqueProviderData::new)
@@ -390,9 +396,11 @@ impl ProviderAdmin for OpenAiAdminProvider {
             provider_admin_error(ProviderAdminErrorKind::Invalid).with_source(error)
         })?;
         let profile = gateway_core::request_profiles::resolve_key_profile(key, global);
-        self.profile.preview_selection(&profile).map_err(|error| {
-            provider_admin_error(ProviderAdminErrorKind::Invalid).with_source(error)
-        })
+        self.profile
+            .preview_key_selection(&profile)
+            .map_err(|error| {
+                provider_admin_error(ProviderAdminErrorKind::Invalid).with_source(error)
+            })
     }
 
     fn outbound_user_agent(
@@ -515,9 +523,16 @@ impl ProviderAdmin for OpenAiAdminProvider {
             _ => None,
         };
         let follows_release = configured.as_ref().is_some_and(|value| {
-            value.version_mode() == crate::transport::profile::selection::VersionMode::Latest
+            value.preset().is_some_and(|p| {
+                p.version_mode == crate::transport::profile::selection::VersionMode::Latest
+            })
         });
         let profile = selection.effective_profile;
+        if profile.passthrough {
+            return Some(DashboardWireProfile::passthrough(
+                self.provider_kind.as_str(),
+            ));
+        }
         let verified = matches!(
             selection.mode,
             crate::transport::profile::CodexWireProfileOverride::Default

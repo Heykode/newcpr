@@ -212,6 +212,7 @@ async fn compact_route_captures_model_context_metadata_and_commits_raw_response_
             ("content-type", "application/json"),
             ("session-id", "root"),
             ("thread-id", "child"),
+            ("user-agent", "compact-integration-test"),
             ("x-codex-turn-metadata", turn_metadata),
         ],
     );

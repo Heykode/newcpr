@@ -205,7 +205,8 @@ impl DefaultReloginService {
                 }
             }
             if !shutdown.is_cancelled() {
-                self.observe_enrollment_quotas(&mut entries, &pool).await?;
+                self.observe_enrollment_conditions(&mut entries, &pool, &settings, shutdown)
+                    .await?;
             }
             if settings.paused || shutdown.is_cancelled() {
                 return Ok(Vec::new());
@@ -689,6 +690,7 @@ impl DefaultReloginService {
                 .map(|_| ());
         }
         let workspace_locked = request.workspace_id.is_some();
+        let mut authentication_rejected = false;
         let outcome = tokio::select! {
             biased;
             () = shutdown.cancelled() => Err((AdminError::conflict("服务正在停止，任务已取消"), None, Vec::new(), None)),
@@ -697,6 +699,7 @@ impl DefaultReloginService {
                 match outcome {
                     Ok(outcome) => outcome.map_err(|error| {
                         let reason = error.relogin_stop_reason();
+                        authentication_rejected = error.authentication_rejected();
                         let choices = error.relogin_workspace_choices().to_vec();
                         let session = error.relogin_web_session().cloned();
                         (map_provider_error(error, "relogin"), reason, choices, session)
@@ -786,6 +789,9 @@ impl DefaultReloginService {
                     current.status = ReloginStatus::Failed;
                     current.message = error.message().to_owned();
                     current.stop_reason = reason;
+                    if let Some(attempt) = current.last_attempt.as_mut() {
+                        attempt.authentication_rejected = authentication_rejected;
+                    }
                 }
             }
         }

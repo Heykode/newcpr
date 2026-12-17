@@ -17,6 +17,19 @@ trait, disable precision, or downgrade below the security-fixed JSON version to
 silence this compile error. Review the complete pinned dependency range and
 rerun HTTP/WS schema compatibility plus workspace checks after changing it.
 
+## 原生请求与图片流
+
+- Codex OAuth 在 HTTP 和 WS 最终发送前，仅去掉 `input` 项及其 `content` / `output`
+  部件中的 `prompt_cache_breakpoint`。保留工具实参、其他扩展、原始历史和加密内容。
+  WS 增量组帧临时移动的字段在成功、失败、取消和 HTTP 回退前都必须还原；
+  断言真实增量、原始顺序以及回退发送的完整输入。
+- WS 重试预算耗尽后冷却至少五分钟，较长的 `Retry-After` 优先。仅新请求可在冷却后重试 WS；
+  426 仍按会话禁用，1009 仍只影响本次请求。控制消息按捕获的连接绑定发送，
+  不支持中断时不能丢弃当前响应或重排排队请求。
+- 仅图像生成的 `stream:true` 走协商交付。按首个原生输出选 JSON 或 SSE，
+  预览不能等到完成才交付；不合成 `[DONE]`。以完整 JSON 或完成帧提供的实际用量计量，
+  不累加预览。缺少完成、截断或显式错误不得记为成功、不得重发；断开需释放执行。
+
 ## Native Error Boundaries
 
 - Follow upstream 958e13c3: administrator-owned errors use actionable Chinese;

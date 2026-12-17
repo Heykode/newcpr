@@ -1182,6 +1182,8 @@ impl AccountStore for UnusedStore {
         Ok(AccountPage {
             config_revision: Revision::new(1).expect("revision"),
             items: vec![AccountPageItem {
+                outbound_proxy_summary: None,
+                effective_egress_mode: None,
                 connection: account.connection,
                 model_cooldowns: account.model_cooldowns,
                 platform_icon: None,
@@ -1216,6 +1218,8 @@ impl AccountStore for UnusedStore {
             .ok_or_else(|| unavailable("account"))?;
         Ok(
             (account.account.id == account_id).then_some(AccountPageItem {
+                outbound_proxy_summary: None,
+                effective_egress_mode: None,
                 connection: account.connection,
                 model_cooldowns: account.model_cooldowns,
                 platform_icon: None,

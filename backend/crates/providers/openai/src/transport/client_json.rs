@@ -1,4 +1,4 @@
-//! Codex 非流式 JSON 上游透明传输。
+//! 独立端点请求和原生 JSON 或 SSE 响应。
 
 use std::time::Instant;
 
@@ -7,9 +7,9 @@ use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
 
 use super::{
     client::{
-        CodexBackendClient, CodexBackendJsonResponse, CodexBackendTransport, CodexClientError,
-        CodexClientResult, CodexClientVisibleUpstreamResponse, CodexRequestContext,
-        CodexTransportMetrics, elapsed_duration_millis, http_version_name,
+        CodexBackendClient, CodexBackendTransport, CodexClientError, CodexClientResult,
+        CodexClientVisibleUpstreamResponse, CodexRequestContext, CodexTransportMetrics,
+        EndpointBody, EndpointResponse, elapsed_duration_millis, http_version_name,
         read_error_response_body, retry_after_seconds,
     },
     diagnostics::CodexUpstreamSendPhase,
@@ -26,11 +26,12 @@ impl CodexBackendClient {
         body: Bytes,
         image_turn_id: Option<&str>,
         passthrough_headers: &HeaderMap,
+        stream: bool,
         context: CodexRequestContext<'_>,
-    ) -> CodexClientResult<CodexBackendJsonResponse> {
+    ) -> CodexClientResult<EndpointResponse> {
         let profile = self.profile.snapshot();
         let mut headers = self.model_request_headers(&profile, context)?;
-        append_passthrough_headers(&mut headers, passthrough_headers);
+        append_passthrough_headers(&mut headers, passthrough_headers, &profile);
         // Standalone endpoints have no proven owner for client continuation identity.
         headers.remove("x-codex-turn-state");
         headers.remove("x-codex-turn-metadata");
@@ -62,7 +63,7 @@ impl CodexBackendClient {
             .trace
             .cloned()
             .unwrap_or_default()
-            .exchange("http_json");
+            .exchange(if stream { "http_sse" } else { "http_json" });
         trace.headers(
             "upstream.request.headers",
             serde_json::json!({
@@ -144,9 +145,20 @@ impl CodexBackendClient {
             });
         }
 
-        let body = response.bytes().await.map_err(CodexClientError::HttpJson)?;
-        trace.capture("upstream.response.body", &body);
-        Ok(CodexBackendJsonResponse {
+        let body = if stream
+            && response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(gateway_protocol::http::is_event_stream)
+        {
+            EndpointBody::Sse(super::client_sse::http_sse_stream(response, trace))
+        } else {
+            let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
+            trace.capture("upstream.response.body", &bytes);
+            EndpointBody::Json(bytes)
+        };
+        Ok(EndpointResponse {
             body,
             set_cookie_headers,
             rate_limit_headers,

@@ -14,6 +14,14 @@ const { countryName, proxyExitLocation } = await import(shared)
 const { locationDetectionMessage, proxyLocationMessage, proxyTestFeedback } = await import(moduleUrl('../src/views/proxies/utils/location.ts', '\'@/utils/proxyLocation\'', JSON.stringify(shared)))
 const location = { country: 'JP', region: 'Tokyo', city: 'Tokyo', timezone: 'Asia/Tokyo' }
 
+test('account proxy summaries require current successful matching exits', () => {
+  const exits = { exitIpv4: '192.0.2.1', exitIpv6: '2001:db8::1' }
+  const summary = { ...exits, lastTestSuccess: true, detectedLocation: { ...exits, location }, locationStatus: 'notRequested' }
+  assert.equal(proxyExitLocation(summary), location)
+  for (const change of [{ exitIpv4: null }, { exitIpv6: null }, { lastTestSuccess: false }, { lastTestSuccess: null }, { locationStatus: 'failed' }, { locationStatus: 'conflict' }])
+    assert.equal(proxyExitLocation({ ...summary, ...change }), null)
+})
+
 test('proxy flags use only a successful detection with both exits still matching', () => {
   const exits = { exitIpv4: '192.0.2.1', exitIpv6: '2001:db8::1' }
   const proxy = { detectedLocation: { ...exits, location }, lastTest: { ...exits, success: true } }

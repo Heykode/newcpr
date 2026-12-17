@@ -569,6 +569,7 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
         now,
     );
     request.upstream_response_ms = Some(700);
+    request.upstream_timing.upstream_model_generation_ms = Some(0.into());
     request.error_kind = Some("continuation_recovery_required".to_owned());
     request.continuation_unavailable_reason = Some("reused_connection_lost".to_owned());
     request.upstream_connection_exit_reason = Some("max_age_expired".to_owned());
@@ -647,6 +648,10 @@ async fn usage_detail_should_keep_attempt_snapshot_contract() {
         "Previous response is unavailable."
     );
     assert_eq!(value["data"]["latencyDetails"]["upstreamResponseMs"], 700);
+    assert_eq!(
+        value["data"]["latencyDetails"]["upstreamModelGenerationMs"],
+        0
+    );
     assert_eq!(
         serde_json::json!({
             "accountId": value["data"]["accountId"],
@@ -1164,6 +1169,7 @@ pub(super) fn usage_record_with_account(
         first_token_ms: None,
         provider_processing_ms: None,
         upstream_response_ms: None,
+        upstream_timing: Default::default(),
         latency_ms: None,
         admission_decision_ms: None,
         account_selection_wait_ms: None,
@@ -1321,6 +1327,7 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
             first_token_ms: Some(20),
             provider_processing_ms: Some(21),
             upstream_response_ms: Some(25),
+            upstream_timing: Default::default(),
             latency_ms: Some(31),
             admission_decision_ms: Some(1),
             account_selection_wait_ms: Some(2),

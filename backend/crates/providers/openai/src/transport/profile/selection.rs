@@ -274,6 +274,7 @@ impl ClientProfileSelection {
                 .terminal
                 .clone()
                 .unwrap_or_else(|| baseline::TERMINAL.to_owned()),
+            passthrough: false,
             raw_user_agent: None,
             installation_seed: None,
             location: deployment.location,
@@ -333,6 +334,13 @@ impl CodexWireProfileState {
         super::identity::RequestProfileSelection::parse_global(configuration)?.preview(self)
     }
 
+    pub(crate) fn preview_key_selection(
+        &self,
+        configuration: &OpaqueProviderData,
+    ) -> Result<OpaqueProviderData, ClientProfileError> {
+        super::identity::RequestProfileSelection::parse(configuration)?.preview(self)
+    }
+
     pub(super) fn preview_preset_selection(
         &self,
         selection: &ClientProfileSelection,
@@ -390,6 +398,7 @@ impl CodexWireProfileState {
         }
         object(&json!({
             "presets": presets,
+            "passthroughConfiguration": {"mode":"passthrough"},
             "maxVersionLag": MAX_VERSION_LAG,
             "recognizedUserAgentPrefixes": super::identity::USER_AGENT_PRODUCTS.map(|product| format!("{product}/")),
         }))

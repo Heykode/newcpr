@@ -413,6 +413,12 @@ async fn ipv6_batch_modes_preserve_identity_and_fixed_bindings_and_support_inher
                 .all(|value| *value == Some(mode))
         );
         assert_eq!(current.fixed_bindings, initial.fixed_bindings);
+        let detail = accounts
+            .load_account("acct_a", Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(detail.effective_egress_mode, Some(mode));
         let after: Vec<serde_json::Value> = sqlx::query_scalar(
             "select to_jsonb(a)-'updated_at' from provider_accounts a order by id",
         )
@@ -444,6 +450,34 @@ async fn ipv6_batch_modes_preserve_identity_and_fixed_bindings_and_support_inher
     let current = load(&egress).await;
     assert!(current.account_overrides.values().all(Option::is_none));
     assert_eq!(current.fixed_bindings, initial.fixed_bindings);
+    egress
+        .replace(
+            replace(&current, EgressMode::RandomIpv6Fresh, pool(true)),
+            &context(),
+        )
+        .await
+        .unwrap();
+    let page = accounts
+        .list_accounts(
+            gateway_admin::model::accounts::AccountListQuery {
+                page: 1,
+                page_size: gateway_admin::model::PageSize::new(10).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: None,
+                plan_type: None,
+                sort: None,
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 2);
+    assert!(page.items.iter().all(|item| {
+        item.effective_egress_mode == Some(EgressMode::RandomIpv6Fresh)
+            && item.outbound_proxy_summary.is_none()
+    }));
     database.close().await;
 }
 

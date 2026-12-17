@@ -1,44 +1,168 @@
-//! Passive subscription observations arm existing enrollment plans, never inference.
+//! Passive observations only. The monitored account never supplies the standby's settings.
 use super::*;
 use crate::model::provider_credentials::{
     ProviderQuota, ProviderQuotaReadRequest, QuotaLocalUsageAttribution,
 };
+use EnrollmentCondition::*;
 use std::collections::BTreeSet;
 
+fn waiting_trigger(entry: &ReloginEntry) -> Option<&EnrollmentQuotaTrigger> {
+    entry
+        .enrollment_plan
+        .as_ref()
+        .filter(|plan| plan.state == EnrollmentPlanState::WaitingQuota)?
+        .quota_trigger
+        .as_ref()
+}
+
+fn failed_recovery(
+    entry: &ReloginEntry,
+    account: &AccountRecord,
+    settings: &ReloginSettings,
+) -> Option<EnrollmentCondition> {
+    let target = entry.attempted_target.as_ref()?;
+    let attempt = entry.last_attempt.as_ref()?;
+    if entry.status != ReloginStatus::Failed
+        || entry.workspace_mode != ReloginWorkspaceMode::Original
+        || entry.synced_at.is_some()
+        || entry.credential.is_some()
+        || entry.maintenance.blocks_login()
+        || !target.matches_account(account)
+        || entry.target.as_ref() != Some(target)
+        || attempt.operation.is_some()
+        || attempt.account_id.as_ref() != Some(&target.account_id)
+        || attempt.workspace_id.as_ref() != Some(&target.workspace_id)
+        || attempt.result != ReloginAttemptResult::Failed
+        || attempt.push_result != ReloginPushResult::NotRequested
+        || attempt.finished_at.is_none()
+    {
+        return None;
+    }
+    match entry.automatic_stop_reason() {
+        Some(ReloginStopReason::AccountBanned) => Some(AccountBanned),
+        Some(ReloginStopReason::WorkspaceUnavailable) => Some(WorkspaceUnavailable),
+        None if worker::needs_relogin(account)
+            && entry.automatic
+            && !entry.maintenance.login_paused
+            && attempt.source == ReloginAttemptSource::Automatic
+            && attempt.authentication_rejected
+            && entry.automatic_attempts > settings.max_retries =>
+        {
+            Some(RecoveryFailed)
+        }
+        None => None,
+    }
+}
+
+fn observed(
+    trigger: &EnrollmentQuotaTrigger,
+    account: &AccountRecord,
+    weekly: Option<f64>,
+    probe: Option<&EnrollmentProbe>,
+    failure: Option<EnrollmentCondition>,
+    now: DateTime<Utc>,
+) -> Option<EnrollmentCondition> {
+    let selected = &trigger.rule.conditions;
+    if selected.contains(&AccountBanned) && account.credential_state == CredentialState::Banned {
+        return Some(AccountBanned);
+    }
+    if let Some(reason) = failure.filter(|reason| selected.contains(reason)) {
+        return Some(reason);
+    }
+    if selected.contains(&QualityAbnormal)
+        && let (Some(start), Some(armed)) =
+            (probe.and_then(|p| p.last_abnormal_start), trigger.armed_at)
+        && start >= armed
+        && start <= now
+    {
+        return Some(QualityAbnormal);
+    }
+    weekly
+        .zip(trigger.rule.used_percent)
+        .filter(|(used, threshold)| *used >= f64::from(*threshold))
+        .map(|_| WeeklyQuota)
+}
+
 impl DefaultReloginService {
-    pub(super) async fn observe_enrollment_quotas(
+    pub(super) async fn observe_enrollment_conditions(
         &self,
         entries: &mut [ReloginEntry],
         pool: &[AccountRecord],
+        settings: &ReloginSettings,
+        shutdown: &CancellationToken,
     ) -> Result<(), AdminError> {
-        let ids: BTreeSet<_> = entries
-            .iter()
-            .filter_map(|entry| {
-                let plan = entry.enrollment_plan.as_ref()?;
-                (plan.state == EnrollmentPlanState::WaitingQuota)
-                    .then_some(plan.quota_trigger.as_ref()?.rule.account_id.as_str())
-            })
-            .collect();
+        let mut ids = BTreeSet::new();
+        let mut weekly_ids = BTreeSet::new();
+        let mut probe_ids = BTreeSet::new();
+        for trigger in entries.iter().filter_map(waiting_trigger) {
+            let rule = &trigger.rule;
+            ids.insert(rule.account_id.as_str());
+            if rule.used_percent.is_some() {
+                weekly_ids.insert(rule.account_id.as_str());
+            }
+            if rule.conditions.contains(&QualityAbnormal) {
+                probe_ids.insert(rule.account_id.as_str());
+            }
+        }
         if ids.is_empty() {
             return Ok(());
         }
-        let requests: Vec<_> = pool
+        let accounts: BTreeMap<_, _> = pool
             .iter()
             .filter(|account| ids.contains(account.id.as_str()))
+            .map(|account| (account.id.as_str(), account))
+            .collect();
+        let failures: BTreeMap<_, _> = entries
+            .iter()
+            .filter_map(|entry| {
+                let account =
+                    *accounts.get(entry.attempted_target.as_ref()?.account_id.as_str())?;
+                Some((
+                    account.id.as_str(),
+                    failed_recovery(entry, account, settings)?,
+                ))
+            })
+            .collect();
+        let requests: Vec<_> = weekly_ids
+            .into_iter()
+            .filter_map(|id| accounts.get(id).copied())
             .map(|account| ProviderQuotaReadRequest {
                 account,
                 rolling_usage: None,
             })
             .collect();
         // OpenAI's read_quotas batches the stored snapshots; no upstream refresh.
-        let observations = self.provider.read_quotas(&requests).await;
+        let observations = if requests.is_empty() {
+            Vec::new()
+        } else {
+            self.provider.read_quotas(&requests).await
+        };
+        // Match runs against the same identity snapshot used to evaluate the plan.
+        let monitors: BTreeMap<_, _> = probe_ids
+            .into_iter()
+            .filter_map(|id| Some((id.to_owned(), accounts.get(id)?.monitor_binding())))
+            .collect();
+        let probes = if monitors.is_empty() {
+            Some(BTreeMap::new())
+        } else {
+            // An unavailable quality store must not block unrelated queue work.
+            self.store()?.enrollment_probes(&monitors).await.ok()
+        };
+        let now = Utc::now();
         let quotas: BTreeMap<_, _> = requests
             .iter()
             .zip(observations)
-            .map(|(request, quota)| (request.account.id.as_str(), (request.account, quota)))
+            .filter_map(|(request, quota)| {
+                Some((
+                    request.account.id.as_str(),
+                    weekly_used_percent(&quota.ok()?, now)?,
+                ))
+            })
             .collect();
-        let now = Utc::now();
         for entry in entries {
+            if shutdown.is_cancelled() {
+                break;
+            }
             // Manual work owns the row's CAS until settlement.
             if entry.status.active()
                 || (entry.status == ReloginStatus::Ready && entry.enrollment.is_some())
@@ -60,30 +184,45 @@ impl DefaultReloginService {
             let Some(trigger) = plan.quota_trigger.as_mut() else {
                 continue;
             };
-            let message = match quotas.get(trigger.rule.account_id.as_str()) {
-                None => "监控账号已移除，请修改额度规则",
-                Some((account, _))
-                    if account.authentication_kind != "oauth"
-                        || account.upstream_user_id != trigger.user_id
-                        || account.upstream_account_id != trigger.workspace_id =>
-                {
-                    "监控账号身份已变化，请重新确认额度规则"
+            let id = trigger.rule.account_id.as_str();
+            let weekly = quotas.get(id).copied();
+            let probe = probes.as_ref().and_then(|map| map.get(id));
+            let message = match accounts.get(id) {
+                None => "监控账号已移除，请重新选择",
+                Some(account) if !trigger.matches_monitor(account) => {
+                    "监控账号身份已变化，请重新确认规则"
                 }
-                Some((_, quota)) => match quota
-                    .as_ref()
-                    .ok()
-                    .and_then(|quota| weekly_used_percent(quota, now))
-                {
-                    None => "等待有效周额度",
-                    Some(percent) if percent < f64::from(trigger.rule.used_percent) => {
-                        "等待周额度达到阈值"
-                    }
-                    Some(_) => {
+                Some(account) => {
+                    if let Some(reason) = observed(
+                        trigger,
+                        account,
+                        weekly,
+                        probe,
+                        failures.get(id).copied(),
+                        now,
+                    ) {
                         plan.state = EnrollmentPlanState::QuotaTriggered;
                         trigger.triggered_at = Some(now);
-                        "周额度已达标，等待登录入池"
+                        trigger.reason = Some(reason);
+                        "已触发，等待登录入池"
+                    } else if trigger.rule.conditions.contains(&QualityAbnormal) && probes.is_none()
+                    {
+                        "状态探针读取失败，等待重试"
+                    } else if trigger.rule.conditions.contains(&QualityAbnormal) && probe.is_none()
+                    {
+                        "监控账号未配置状态探针"
+                    } else if trigger.rule.conditions.contains(&QualityAbnormal)
+                        && probe.is_some_and(|p| !p.enabled)
+                    {
+                        "监控账号的状态探针已暂停"
+                    } else if trigger.rule.used_percent.is_some() && weekly.is_none() {
+                        "等待有效周额度"
+                    } else if trigger.rule.conditions.is_empty() {
+                        "等待周额度达到阈值"
+                    } else {
+                        "等待触发条件"
                     }
-                },
+                }
             };
             // Observation text must not replace an earlier login/push outcome.
             // A failed early attempt may still latch its original quota plan.

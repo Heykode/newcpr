@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
+import { fixtureBinding } from '../fixtures/enrollment-plan-preview.mjs'
 
 async function main() {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright')
@@ -32,7 +33,7 @@ async function main() {
       if (request.method() === 'POST' && request.url().endsWith('/relogin/enrollment-plan/batch'))
         commands.push(request.postDataJSON())
     })
-    await page.goto(`${base}/relogin`)
+    await page.goto(`${base}/team-maintenance`)
     const search = page.getByRole('textbox', { name: '搜索账号名称或邮箱', exact: true })
     const single = page.getByRole('dialog', { name: '安排入池', exact: true })
     const batch = page.getByRole('dialog', { name: /^批量安排 ·/ })
@@ -82,18 +83,24 @@ async function main() {
         await page.setViewportSize({ width, height: 1000 })
         await openPair()
         assert.equal(await nameInput(batch).count(), 0)
-        await batch.getByRole('radio', { name: '按额度触发', exact: true }).click()
+        await batch.getByRole('radio', { name: '按条件触发', exact: true }).click()
         await batch.getByRole('combobox', { name: '监控 Codex 账号', exact: true }).click()
         await page.getByRole('option', { name: /sample-1/ }).click()
         await batch.getByRole('spinbutton', { name: '周额度已使用阈值', exact: true }).fill('85')
+        if (width !== 1440)
+          await batch.getByRole('checkbox', { name: '周额度已用达到' }).locator('..').click()
+        for (const name of ['原工作区不可访问', '账号已封禁', '凭据过期且自动重登失败'])
+          await batch.getByRole('checkbox', { name, exact: true }).locator('..').click()
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
         await page.screenshot({ path: `${output}/batch-${theme}-${width}.png`, fullPage: true })
-        await batch.getByRole('button', { name: '保存额度规则', exact: true }).click()
+        await batch.getByRole('button', { name: '保存触发规则', exact: true }).click()
         await saved()
         assert.equal('newAccount' in commands.at(-1), false)
-        assert.deepEqual(commands.at(-1).quotaRule, { accountId: 'acct_sample_1', usedPercent: 85 })
+        assert.deepEqual(commands.at(-1).quotaRule, { accountId: 'acct_sample_1', monitorBinding: fixtureBinding('acct_sample_1'), ...(width === 1440 ? { usedPercent: 85 } : {}), conditions: ['recovery_failed', 'account_banned', 'workspace_unavailable'] })
         await openPair()
-        assert.equal(await batch.getByRole('radio', { name: '按额度触发', exact: true }).getAttribute('aria-checked'), 'true')
+        assert.equal(await batch.getByRole('radio', { name: '按条件触发', exact: true }).getAttribute('aria-checked'), 'true')
+        assert.equal(await batch.getByRole('checkbox', { name: '周额度已用达到' }).isChecked(), width === 1440)
+        assert.ok(await batch.getByRole('checkbox', { name: '原工作区不可访问' }).isChecked())
         await batch.getByRole('button', { name: '批量取消安排', exact: true }).click()
         await saved()
         assert.equal(commands.at(-1).mode, 'cancel')

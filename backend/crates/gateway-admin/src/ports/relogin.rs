@@ -1,12 +1,17 @@
 //! Storage operations do not interpret the provider-owned credential document.
 
 use super::store::AdminStoreResult;
-use crate::model::relogin::{ReloginEntry, ReloginSettings};
+use crate::model::relogin::{EnrollmentProbe, ReloginEntry, ReloginSettings};
 use crate::model::relogin_templates::{ReloginTemplate, ReloginTemplateConfig};
 use async_trait::async_trait;
 
 #[async_trait]
 pub trait ReloginStore: Send + Sync {
+    async fn enrollment_probes(
+        &self,
+        monitors: &std::collections::BTreeMap<String, String>,
+    ) -> AdminStoreResult<std::collections::BTreeMap<String, EnrollmentProbe>>;
+
     async fn mailbox(
         &self,
         _email: &str,
@@ -36,7 +41,7 @@ pub trait ReloginStore: Send + Sync {
 
     async fn save_enrollment_plan(
         &self,
-        entry: &ReloginEntry,
+        entry: &mut ReloginEntry,
         expected: u64,
         context: &crate::model::MutationContext,
     ) -> AdminStoreResult<()>;

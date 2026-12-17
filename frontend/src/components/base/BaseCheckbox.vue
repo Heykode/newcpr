@@ -2,6 +2,7 @@
 import type { ComponentSize } from './controls/types'
 import { Check, Minus } from '@lucide/vue'
 import { computed, useAttrs, useTemplateRef, watchEffect } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 import { choiceLabelClasses, useComponentSize } from './controls/size'
 
@@ -19,12 +20,13 @@ const props = withDefaults(
   {
     validateEvent: true,
     indeterminate: false,
-    disabled: false,
+    disabled: undefined,
     showLabel: false,
   },
 )
 const emit = defineEmits<{ change: [value: boolean], focus: [event: FocusEvent], blur: [event: FocusEvent] }>()
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<boolean>({ default: false })
@@ -42,7 +44,7 @@ watchEffect(() => {
 const boxClasses = computed(() => [
   'relative inline-flex shrink-0 items-center justify-center rounded-cp-sm border-0 transition-[background-color,box-shadow,color] duration-150 motion-reduce:transition-none',
   { sm: 'size-3.5', md: 'size-4', lg: 'size-5' }[componentSize.value],
-  props.disabled
+  disabled.value
     ? 'bg-cp-bg-container-disabled text-cp-text-disabled'
     : invalid.value
       ? checked.value ? 'bg-cp-error text-cp-white' : 'bg-cp-error-container text-transparent shadow-[inset_0_0_0_1px_var(--cp-color-error)]'

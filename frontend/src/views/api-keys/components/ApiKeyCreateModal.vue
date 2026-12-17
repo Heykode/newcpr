@@ -67,7 +67,7 @@ watch(open, (visible) => {
     v-model="open"
     :title="title"
     tone="info"
-    size="md"
+    size="lg"
     :dismissible="!saving"
     @after-leave="emit('afterLeave')"
   >
@@ -76,24 +76,26 @@ watch(open, (visible) => {
     </template>
 
     <BaseForm class="grid gap-6">
-      <BaseFormItem :error="fieldError('name')" :label="t('common.fields.name')" required>
-        <BaseInput
-          v-model="form.name"
-          :aria-label="t('common.fields.name')"
-          :placeholder="t('keys.editor.namePlaceholder')"
-          :disabled="saving"
-          @blur="touched.name = true"
-        />
-      </BaseFormItem>
+      <div class="grid min-w-0 gap-6 sm:grid-cols-2">
+        <BaseFormItem :error="fieldError('name')" :label="t('common.fields.name')" required>
+          <BaseInput
+            v-model="form.name"
+            :aria-label="t('common.fields.name')"
+            :placeholder="t('keys.editor.namePlaceholder')"
+            :disabled="saving"
+            @blur="touched.name = true"
+          />
+        </BaseFormItem>
 
-      <BaseFormItem :label="t('keys.editor.labelOptional')">
-        <BaseInput
-          v-model="form.label"
-          :aria-label="t('keys.editor.labelOptional')"
-          :placeholder="t('keys.editor.forExampleBackendService')"
-          :disabled="saving"
-        />
-      </BaseFormItem>
+        <BaseFormItem :label="t('keys.editor.labelOptional')">
+          <BaseInput
+            v-model="form.label"
+            :aria-label="t('keys.editor.labelOptional')"
+            :placeholder="t('keys.editor.forExampleBackendService')"
+            :disabled="saving"
+          />
+        </BaseFormItem>
+      </div>
 
       <BaseFormItem :error="fieldError('installationSeed')" :label="t('settings.clientProfile.installationSeed')">
         <template #label-extra>

@@ -28,6 +28,12 @@ async fn upstream_tps_projects_existing_observations_and_rejects_invalid_clocks(
         ..Default::default()
     };
     let mut cases: Vec<(Option<Value>, Option<u64>)> = vec![
+        (
+            Some(
+                json!({"upstreamTimingMetrics":{"upstreamModelTtftMs":0,"upstreamModelGenerationMs":12.75,"upstreamPreVisibleInferenceMs":-1,"upstreamEngineMs":"9","upstreamApiOverheadMs":1e99}}),
+            ),
+            None,
+        ),
         (None, None),
         (Some(json!({})), None),
         (Some(json!({"upstreamTimingMetrics": null})), None),
@@ -88,6 +94,23 @@ async fn upstream_tps_projects_existing_observations_and_rejects_invalid_clocks(
             .await
             .unwrap();
         assert_eq!(admin_detail.request.upstream_response_ms, expected);
+        let metrics = &admin_detail.request.upstream_timing;
+        assert_eq!(&page.items[0].upstream_timing, metrics);
+        assert_eq!(&detail.request.upstream_timing, metrics);
+        if observation
+            .as_ref()
+            .and_then(|o| o.pointer("/upstreamTimingMetrics/upstreamModelTtftMs"))
+            .is_some()
+        {
+            assert_eq!(metrics.upstream_model_ttft_ms, Some(0.into()));
+            assert_eq!(
+                metrics.upstream_model_generation_ms,
+                serde_json::Number::from_f64(12.75)
+            );
+            assert_eq!(metrics.upstream_pre_visible_inference_ms, None);
+            assert_eq!(metrics.upstream_engine_ms, None);
+            assert_eq!(metrics.upstream_api_overhead_ms, None);
+        }
         let summary = store
             .usage_insights_observation(
                 admin_observability::TimeRange::new(range.start, range.end).unwrap(),

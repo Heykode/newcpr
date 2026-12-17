@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { EnrollmentEntry } from '../enrollment-plan'
-import type { ReloginBatchResult } from '@/api/modules/relogin'
+import type { EnrollmentCondition, ReloginBatchResult } from '@/api/modules/relogin'
 import { CalendarClock, Gauge, Play, Save } from '@lucide/vue'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { getQualityTemplates } from '@/api/modules/quality-ops'
@@ -16,6 +16,7 @@ import { formatDateTime } from '@/utils/date'
 import AccountSetupFields from '../../accounts/components/AccountCreateModal/AccountSetupFields.vue'
 import { accountCreateEgress, accountImportQualityTemplate, accountImportSettings, accountProxyError, emptyAccountCreateForm } from '../../accounts/components/AccountCreateModal/model'
 import { prefillAccountTemplate } from '../../accounts/components/AccountCreateModal/template'
+import { sameRule } from '../enrollment-plan'
 import EnrollmentQuotaRuleFields from './EnrollmentQuotaRuleFields.vue'
 import EnrollmentTimePicker from './EnrollmentTimePicker.vue'
 
@@ -27,8 +28,7 @@ const firstPlan = props.batchRows?.[0]?.enrollmentPlan
 const executionPlan = plan ?? (firstPlan && props.batchRows?.every(row =>
   row.enrollmentPlan?.state === firstPlan.state
   && row.enrollmentPlan?.when === firstPlan.when
-  && row.enrollmentPlan?.quotaRule?.accountId === firstPlan.quotaRule?.accountId
-  && row.enrollmentPlan?.quotaRule?.usedPercent === firstPlan.quotaRule?.usedPercent,
+  && sameRule(row.enrollmentPlan?.quotaRule, firstPlan.quotaRule),
 )
   ? firstPlan
   : undefined)
@@ -76,20 +76,24 @@ onMounted(async () => {
 })
 const waitingQuota = executionPlan?.state === 'waiting_quota' || executionPlan?.state === 'quota_triggered'
 const mode = ref<'draft' | 'now' | 'scheduled' | 'quota'>(waitingQuota ? 'quota' : executionPlan?.state === 'scheduled' ? 'scheduled' : 'draft')
-const quotaAccountId = ref(executionPlan?.quotaRule?.accountId)
+const needsReselection = [props.row, ...(props.batchRows ?? [])].some(row => row?.enrollmentPlan?.quotaRule && (!row.enrollmentPlan.quotaAccountLabel || !row.enrollmentPlan.quotaMonitorBinding))
+const quotaAccountId = ref(needsReselection ? undefined : executionPlan?.quotaRule?.accountId)
+const monitorBinding = ref(needsReselection ? undefined : executionPlan?.quotaMonitorBinding ?? undefined)
 const quotaUsedPercent = ref(executionPlan?.quotaRule?.usedPercent ?? 80)
-const modes = [{ value: 'draft', label: '仅保存', icon: Save }, { value: 'now', label: '立即执行', icon: Play }, { value: 'scheduled', label: '定时执行', icon: CalendarClock }, { value: 'quota', label: '按额度触发', icon: Gauge }]
+const weekly = ref(!executionPlan?.quotaRule || executionPlan.quotaRule.usedPercent != null)
+const conditions = ref<EnrollmentCondition[]>([...(executionPlan?.quotaRule?.conditions ?? [])])
+const modes = [{ value: 'draft', label: '仅保存', icon: Save }, { value: 'now', label: '立即执行', icon: Play }, { value: 'scheduled', label: '定时执行', icon: CalendarClock }, { value: 'quota', label: '按条件触发', icon: Gauge }]
 const initialWhen = executionPlan?.state === 'scheduled' && executionPlan.when ? formatDateTime(executionPlan.when).slice(0, 16).replace(' ', 'T') : ''
 const when = ref(initialWhen)
 const fields = ref<InstanceType<typeof AccountSetupFields>>()
 const { groups, loading } = useAccountGroupCatalog()
 const busy = shallowRef(false)
 const error = shallowRef('')
-watch([mode, when, quotaAccountId, quotaUsedPercent], () => {
+watch([mode, when, quotaAccountId, quotaUsedPercent, weekly, conditions], () => {
   error.value = ''
 })
 const proxyError = computed(() => accountProxyError(form.value))
-const submitLabel = computed(() => mode.value === 'quota' ? '保存额度规则' : mode.value === 'scheduled' ? (executionPlan?.state === 'scheduled' ? '保存改期' : '确认定时') : mode.value === 'now' ? '立即执行' : '保存草稿')
+const submitLabel = computed(() => mode.value === 'quota' ? '保存触发规则' : mode.value === 'scheduled' ? (executionPlan?.state === 'scheduled' ? '保存改期' : '确认定时') : mode.value === 'now' ? '立即执行' : '保存草稿')
 
 async function submit(cancel = false) {
   if (busy.value || batchResults.value)
@@ -110,8 +114,14 @@ async function submit(cancel = false) {
       const time = mode.value === 'scheduled' ? new Date(initialWhen === when.value && executionPlan?.when ? executionPlan.when : when.value).getTime() : null
       if (time !== null && (!Number.isFinite(time) || time <= Date.now() || formatDateTime(time).slice(0, 16).replace(' ', 'T') !== when.value))
         throw new Error('请选择晚于现在的执行时间')
-      if (mode.value === 'quota' && (!quotaAccountId.value || !Number.isInteger(quotaUsedPercent.value) || quotaUsedPercent.value < 1 || quotaUsedPercent.value > 100))
-        throw new Error('请选择监控账号，并设置 1 至 100% 的周额度阈值')
+      if (mode.value === 'quota') {
+        if (!quotaAccountId.value || !monitorBinding.value)
+          throw new Error('请选择监控账号')
+        if (!weekly.value && !conditions.value.length)
+          throw new Error('请至少选择一个触发条件')
+        if (weekly.value && (!Number.isInteger(quotaUsedPercent.value) || quotaUsedPercent.value < 1 || quotaUsedPercent.value > 100))
+          throw new Error('周额度阈值必须为 1 至 100%')
+      }
       if (showSettings.value && (proxyError.value || await fields.value?.validate() === false))
         throw new Error(proxyError.value || '请检查账号设置')
       const config = () => ({
@@ -122,7 +132,20 @@ async function submit(cancel = false) {
           qualityTemplate: accountImportQualityTemplate(form.value),
         },
       })
-      const execution = { mode: mode.value, when: time === null ? null : new Date(time).toISOString(), ...(mode.value === 'quota' ? { quotaRule: { accountId: quotaAccountId.value!, usedPercent: quotaUsedPercent.value } } : {}) }
+      const execution = {
+        mode: mode.value,
+        when: time === null ? null : new Date(time).toISOString(),
+        ...(mode.value === 'quota'
+          ? {
+              quotaRule: {
+                accountId: quotaAccountId.value!,
+                monitorBinding: monitorBinding.value!,
+                ...(weekly.value ? { usedPercent: quotaUsedPercent.value } : {}),
+                ...(conditions.value.length ? { conditions: conditions.value } : {}),
+              },
+            }
+          : {}),
+      }
       if (batchRevisions) {
         await submitBatch({ revisions: batchRevisions, ...execution, ...(showSettings.value ? config() : {}), keepExistingSettings: settingsMode.value === 'keep' })
         return
@@ -131,7 +154,7 @@ async function submit(cancel = false) {
         const results = await saveImportedPlans({ revisions: props.revisions, ...execution, ...config() })
         const saved = results.filter(row => row.success).length
         const firstError = results.find(row => !row.success)?.message
-        const action = { draft: '已保存草稿', now: '已加入重登队列', scheduled: '已安排定时入池', quota: '已保存额度触发规则' }[mode.value]
+        const action = { draft: '已保存草稿', now: '已加入重登队列', scheduled: '已安排定时入池', quota: '已保存触发规则' }[mode.value]
         const summary = `${saved} 个账号${action}${firstError ? `，${results.length - saved} 个未安排：${firstError}` : ''}`
         if (firstError)
           toast.warning(summary)
@@ -172,9 +195,10 @@ async function submitBatch(command: Parameters<typeof saveBatchEnrollmentPlans>[
         执行方式
       </h3>
       <div class="min-w-0 overflow-x-auto">
-        <BaseSegmented v-model="mode" class="[&_svg]:hidden sm:[&_svg]:block" label="执行方式" :options="modes" :disabled="busy" size="sm" />
+        <BaseSegmented v-model="mode" class="max-sm:w-full max-sm:[&>button]:px-1 [&_svg]:hidden sm:[&_svg]:block" label="执行方式" :options="modes" :disabled="busy" size="sm" />
       </div>
-      <EnrollmentQuotaRuleFields v-if="mode === 'quota'" v-model:account-id="quotaAccountId" v-model:used-percent="quotaUsedPercent" :initial-label="quotaAccountId === executionPlan?.quotaRule?.accountId ? executionPlan?.quotaAccountLabel ?? undefined : undefined" :disabled="busy" />
+      <EnrollmentQuotaRuleFields v-if="mode === 'quota'" v-model:account-id="quotaAccountId" v-model:monitor-binding="monitorBinding" v-model:used-percent="quotaUsedPercent" v-model:weekly="weekly" v-model:conditions="conditions" :initial-label="quotaAccountId === executionPlan?.quotaRule?.accountId ? executionPlan?.quotaAccountLabel ?? undefined : undefined" :disabled="busy" />
+      <span v-if="mode === 'quota' && needsReselection && !quotaAccountId" class="text-cp-sm text-cp-warning">原监控账号已移除或身份已变化，请重新选择</span>
       <EnrollmentTimePicker v-if="mode === 'scheduled'" v-model="when" :disabled="busy" />
     </section>
     <div v-if="batchRows && !batchResults" class="mb-4 grid gap-2">

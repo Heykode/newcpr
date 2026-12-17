@@ -173,6 +173,7 @@ export function ensureThemeSurfaceContrast(surfaces: ThemeSurfaceMap, background
     colorTextSecondary: ensureContrast(surfaces.colorTextSecondary, backgrounds, 7),
     colorTextTertiary: ensureContrast(surfaces.colorTextTertiary, backgrounds, 5.5),
     colorTextQuaternary: ensureContrast(surfaces.colorTextQuaternary, backgrounds, 4.5),
+    colorTextDisabled: ensureContrast(surfaces.colorTextDisabled, surfaces.colorBgContainerDisabled, 4.5),
   }
 }
 
@@ -411,13 +412,7 @@ function deriveNeutralDarkSurfaceMap(
       mix(background, colorText, 0.08),
     ),
     colorBgTextActive: colorFillSecondary,
-    colorBgContainerDisabled: adaptiveTone(
-      mixColorTone(background, colorText, 0.036, {
-        hueWeight: 0.5,
-        saturationScale: 0.88,
-      }),
-      mix(background, colorText, 0.035),
-    ),
+    colorBgContainerDisabled: mix(background, BLACK, 0.12),
     colorFillSecondary,
     colorFillTertiary,
     colorFillQuaternary,
@@ -485,7 +480,10 @@ function deriveNeutralLightSurfaceMap(
     colorBgMask: withAlpha(colorText, 0.3),
     colorBgTextHover: colorFillTertiary,
     colorBgTextActive: colorFillSecondary,
-    colorBgContainerDisabled: colorFillTertiary,
+    colorBgContainerDisabled: adaptiveTone(
+      mix(colorFillTertiary, colorText, 0.014),
+      colorFillSecondary,
+    ),
     colorFillSecondary,
     colorFillTertiary,
     colorFillQuaternary,

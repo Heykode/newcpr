@@ -21,7 +21,29 @@ async function main() {
   const writes = []
   const agy = { client: 'desktop', platform: 'linux', versionMode: 'latest', clientVersion: null, arch: 'x64', systemPrompt: 'Synthetic saved server instruction' }
   const combination = { name: 'Saved combination', providers: ['openai', 'xai'], matchMode: 'prefix', pattern: 'Old', replacement: 'New' }
-  let settings = { configRevision: 1, openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null }, openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 }, modelMappings: {}, refreshMarginSeconds: 300, refreshConcurrency: 4, maxConcurrentPerAccount: 5, requestIntervalMs: 0, sessionAffinityTtlHours: 24, accountAffinity: 'strict', rotationStrategy: 'smart', usageRetentionDays: 31, opsEventRetentionDays: 30, auditRetentionDays: 90, promptRewriteRules: [combination], providerRequestProfiles: { antigravity: agy }, codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] }, updatedAt: now }
+  const resetWeights = { fiveHour: 0, weekly: 1, monthly: 0, toleranceMinutes: 30 }
+  let settings = {
+    configRevision: 1,
+    quotaResetWindowWeights: resetWeights,
+    quotaResetWindowWeightsDefaults: { ...resetWeights, toleranceMinutes: 0 },
+    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+    openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
+    modelMappings: {},
+    refreshMarginSeconds: 300,
+    refreshConcurrency: 4,
+    maxConcurrentPerAccount: 5,
+    requestIntervalMs: 0,
+    sessionAffinityTtlHours: 24,
+    accountAffinity: 'strict',
+    rotationStrategy: 'smart',
+    usageRetentionDays: 31,
+    opsEventRetentionDays: 30,
+    auditRetentionDays: 90,
+    promptRewriteRules: [combination],
+    providerRequestProfiles: { antigravity: agy },
+    codexPrivacyPolicy: { enabled: false, onError: 'skip_rule', rules: [] },
+    updatedAt: now,
+  }
   const price = { multiplierBps: 10000, bands: { standard: { input: '1', output: '2', cacheRead: '0.1', cacheWrite: '0' } } }
   const pricing = { defaults: { openai: { 'fixture-model': price }, antigravity: { 'fixture-gemini': price } }, synced: {}, overrides: {}, supportedBands: { openai: ['standard', 'fast', 'ultrafast', 'image'], xai: ['standard'], antigravity: ['standard'] }, syncedAt: null, syncedAtDisplay: null }
   let page
@@ -57,6 +79,12 @@ async function main() {
       }
       else if (path === '/api/admin/settings/openai-user-agent') {
         data = { mode: 'default', defaultUserAgent: 'fixture-cli/0.0.0', effectiveUserAgent: 'fixture-cli/0.0.0', effectiveDesktopUserAgent: 'Fixture Desktop/0.0.0', coreVersion: '0.0.0', desktopVersion: '0.0.0', osType: 'Linux', osVersion: 'fixture', arch: 'x64', terminal: 'fixture', verified: false, defaultVerifiedAt: null }
+        if (req.method() === 'POST') {
+          const selection = req.postDataJSON()
+          assert.deepEqual(selection.configuration, { mode: 'passthrough' })
+          settings = { ...settings, configRevision: settings.configRevision + 3, providerRequestProfiles: { ...settings.providerRequestProfiles, openai: selection.configuration } }
+          data = { ...data, ...selection }
+        }
       }
       else if (path === '/api/admin/notifications/channels') {
         data = { smtp: { enabled: false, host: '', port: 465, security: 'tls', username: null, passwordSet: false, fromName: null, fromEmail: null }, bark: { enabled: false, serverUrl: 'https://notifications.example.com', deviceKeySet: false, level: 'active', sound: null, volume: 5, call: false }, lastTest: null, updatedAt: now }
@@ -96,6 +124,12 @@ async function main() {
     await page.goto(`${base}/settings`)
     const scope = page.getByRole('radiogroup', { name: '配置范围', exact: true })
     const identity = page.getByRole('region', { name: '平台客户端身份', exact: true })
+    await identity.getByRole('combobox', { name: 'UA 配置' }).click()
+    await page.getByRole('option', { name: /透传/ }).click()
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/settings/openai-user-agent') && response.request().method() === 'POST'),
+      identity.getByRole('button', { name: '保存设置', exact: true }).click(),
+    ])
     await identity.getByRole('radio', { name: 'Antigravity', exact: true }).click()
     assert.equal(await identity.getByRole('textbox', { name: '系统提示词', exact: true }).count(), 0)
     for (const width of [1440, 390, 320]) {
@@ -143,6 +177,7 @@ async function main() {
       assert.deepEqual(settings.promptRewriteRules.at(-1).providers, [width === 320 ? 'antigravity' : 'openai'])
       assert.deepEqual(settings.promptRewriteRules[0], combination)
       assert.equal(settings.providerRequestProfiles.antigravity.systemPrompt, 'Synthetic saved server instruction')
+      assert.deepEqual(writes.at(-1).quotaResetWindowWeights, resetWeights)
       assert.equal(settings.openaiRequestSettings.residency, null)
       assert.equal(settings.openaiRequestSettings.accountRoutingOverride, width === 390 ? null : 'us_cr')
       assert.deepEqual(settings.openaiWebsocketPool, { enabled: true, maxAgeMs: 66000, fastPathBudgetMs: 432, idleTimeoutMs: 77000, streamIdleTimeoutMs: 0 })

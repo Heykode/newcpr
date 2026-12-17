@@ -834,6 +834,39 @@ test('error protection is opt-in, validates rules, and saves independently from 
   finally { query.stop() }
 })
 
+test('an independent OpenAI save advances only the matching settings draft', async () => {
+  for (const concurrent of [false, true]) {
+    let server = settings()
+    const warnings = []
+    const query = mountSettings(server, message => warnings.push(message), { getSettings: async () => server })
+    try {
+      await query.state.loadSettings()
+      query.state.form.requestIntervalMs = 123
+      server = {
+        ...server,
+        configRevision: 14,
+        updatedAt: '2026-01-01T00:00:00Z',
+        providerRequestProfiles: { openai: { mode: 'passthrough' } },
+        ...(concurrent ? { maxConcurrentPerAccount: 23 } : {}),
+      }
+      query.state.markOpenAiProfileSaved()
+      await query.state.saveSettings()
+      assert.equal(query.state.form.requestIntervalMs, 123)
+      if (concurrent) {
+        assert.equal(query.requests.length, 0)
+        assert.equal(warnings.length, 1)
+        assert.equal(query.state.hasChanges.value, true)
+      }
+      else {
+        assert.equal(query.requests[0].configRevision, 14)
+        assert.equal(query.requests[0].requestIntervalMs, 123)
+        assert(!Object.hasOwn(query.requests[0].providerRequestProfiles, 'openai'))
+      }
+    }
+    finally { query.stop() }
+  }
+})
+
 for (const status of [400, 403, 409, 422]) {
   test(`structured settings rejection ${status} preserves the draft without reloading`, async () => {
     let reads = 0

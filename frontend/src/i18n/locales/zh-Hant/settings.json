@@ -54,7 +54,11 @@
       "identityDescription": "設定傳送給上游的客戶端識別資訊",
       "restoreSystemPrompt": "恢復預設",
       "systemPrompt": "系統提示詞",
-      "systemPromptHint": "取代客戶端系統提示，預設來自 {source}"
+      "systemPromptHint": "取代客戶端系統提示，預設來自 {source}",
+      "keep": "保留",
+      "configuredIdentity": "指定身分",
+      "passthrough": "透傳",
+      "passthroughHelp": "沿用請求中的用戶端識別和版本"
     },
     "pricing": {
       "multiplier": "倍率",
