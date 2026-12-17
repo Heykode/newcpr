@@ -77,15 +77,18 @@ const {
   minCodexCliVersionError,
   hasChanges,
   saveSettings,
+  markOpenAiProfileSaved,
   loadSettings,
 } = useSettingsForm()
 
+const profileCard = useTemplateRef<InstanceType<typeof OutboundUserAgentCard>>('profileCard')
 const settingsForm = useTemplateRef<InstanceType<typeof BaseForm>>('settingsForm')
 const validationModel = computed(() => ({ ...form, modelMappings: mappings.value }))
 const settingsRules = useSettingsFormRules(form)
 async function requestSave() {
   if (await settingsForm.value?.validate().catch(() => false)) {
-    await saveSettings()
+    if (!profileCard.value?.saving)
+      await saveSettings()
     return
   }
   configurationScope.value = 'common'
@@ -153,7 +156,7 @@ watch(
         v-if="section === 'runtime'"
         variant="primary"
         :loading="saving"
-        :disabled="loading"
+        :disabled="loading || profileCard?.saving"
         @click="requestSave"
       >
         <template #icon>
@@ -224,9 +227,9 @@ watch(
         />
 
         <section class="grid min-w-0 gap-4" aria-label="平台客户端身份">
-          <ProviderSelect v-model="provider" class="justify-self-end" :disabled="loading || saving" />
+          <ProviderSelect v-model="provider" class="justify-self-end" :disabled="loading || saving || profileCard?.saving" />
           <AntigravityQueryCard v-if="provider === 'antigravity'" v-model="form.antigravityBackgroundRefresh" :disabled="loading || saving" />
-          <OutboundUserAgentCard v-if="provider === 'openai'" />
+          <OutboundUserAgentCard v-if="provider === 'openai'" ref="profileCard" :disabled="loading || saving" @saved="markOpenAiProfileSaved" />
           <RequestProfileCard v-else v-model="form.providerRequestProfiles" :provider="provider" :active="section === 'runtime' && configurationScope === 'common' && !loading" :disabled="loading || saving" />
         </section>
 

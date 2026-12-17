@@ -31,11 +31,12 @@ pub(crate) fn request_headers(
     operation: &Operation,
     middleware: Vec<RequestHeader>,
     account_switch: bool,
+    passthrough: bool,
 ) -> Vec<RequestHeader> {
     let context = match operation {
         Operation::Generate(request) => request.protocol_payload().context(),
         Operation::CountTokens(request) => request.payload().context(),
-        _ => return middleware,
+        _ => return Vec::new(),
     };
     let mut headers = Vec::new();
     if let Some(entries) = context
@@ -64,6 +65,7 @@ pub(crate) fn request_headers(
         }
     }
     headers.extend(middleware);
+    headers.retain(|header| !managed_header(header.name(), passthrough));
     if account_switch {
         headers.retain(|header| {
             !matches!(
@@ -75,14 +77,17 @@ pub(crate) fn request_headers(
     headers
 }
 
-pub(super) fn managed_header(name: &str) -> bool {
+pub(super) fn managed_header(name: &str, passthrough: bool) -> bool {
     let name = name.to_ascii_lowercase();
+    if matches!(name.as_str(), "user-agent" | "x-goog-api-client") {
+        return !passthrough;
+    }
     is_transport_managed_request_header(&name)
         || matches!(
             name.as_str(),
             "authorization" | "cookie" | "cookie2" | "content-type" | "accept"
-            | "user-agent" | "x-api-key" | "x-goog-api-key" | "x-goog-user-project"
-            | "x-goog-api-client" | "x-goog-ext-525006001-bin"
+            | "x-api-key" | "x-goog-api-key" | "x-goog-user-project"
+            | "x-goog-ext-525006001-bin"
             // 跨协议入口的账号身份不能成为 AGY 账号或客户端身份
             | "chatgpt-account-id" | "chatgpt-project-id" | "openai-organization"
             | "openai-project" | "x-openai-actor-authorization" | "x-codex-installation-id"

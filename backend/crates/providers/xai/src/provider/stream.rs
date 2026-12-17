@@ -124,7 +124,7 @@ pub(super) fn cold_http_sse_stream(
                 headers,
                 body,
                 session.binding().clone(),
-            ).with_request_headers(request_headers, account_switch)
+            ).with_request_headers(request_headers, account_switch, wire_profile.passthrough())
                 .with_trace(context.trace());
             if context.deadline().is_elapsed() {
                 Err(provider_error(

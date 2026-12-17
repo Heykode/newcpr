@@ -28,6 +28,7 @@ fn client(base_url: &str) -> CodexBackendClient {
             os_version: "15.5.0".to_owned(),
             arch: "arm64".to_owned(),
             terminal: "xterm-256color".to_owned(),
+            passthrough: false,
             residency: None,
             account_routing_override: None,
             location: Default::default(),

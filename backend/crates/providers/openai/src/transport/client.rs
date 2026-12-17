@@ -809,6 +809,25 @@ impl<'a> CodexRequestContext<'a> {
         self
     }
 
+    /// 仅在读取请求头的阶段借用会话字段，组帧时可独占请求正文
+    pub(super) fn with_request(self, request: &'a CodexResponsesRequest) -> Self {
+        Self {
+            turn_state: self.turn_state.or(request.turn_state.as_deref()),
+            turn_metadata: self.turn_metadata.or(request.turn_metadata.as_deref()),
+            version: self.version.or(request.version.as_deref()),
+            codex_window_id: self.codex_window_id.or(request.codex_window_id.as_deref()),
+            parent_thread_id: self
+                .parent_thread_id
+                .or(request.parent_thread_id.as_deref()),
+            session_id: self.session_id.or(request.client_session_id.as_deref()),
+            thread_id: self.thread_id.or(request.client_thread_id.as_deref()),
+            client_request_id: self
+                .client_request_id
+                .or(request.client_request_id.as_deref()),
+            ..self
+        }
+    }
+
     #[must_use]
     pub const fn with_trace(mut self, trace: &'a gateway_core::diagnostics::TraceContext) -> Self {
         self.trace = Some(trace);
@@ -926,10 +945,13 @@ pub struct CodexBackendStreamingResponse {
     pub connection_local_continuation: bool,
 }
 
-/// Codex 上游非流式 JSON 响应。
-pub struct CodexBackendJsonResponse {
-    /// 未经解析或重编码的完整响应正文。
-    pub body: Bytes,
+pub(crate) enum EndpointBody {
+    Json(Bytes),
+    Sse(CodexBackendSseStream),
+}
+
+pub(crate) struct EndpointResponse {
+    pub body: EndpointBody,
     /// 上游透传的 `set-cookie` 列表。
     pub set_cookie_headers: Vec<String>,
     /// 上游透传的限流头。
@@ -1421,8 +1443,7 @@ pub(super) async fn read_error_response_body(
 // 请求辅助函数
 // ---------------------------------------------------------------------------
 
-pub(super) fn websocket_upstream_request(request: &CodexResponsesRequest) -> CodexResponsesRequest {
-    let mut request = request.clone();
+pub(super) fn project_websocket_request(request: &mut CodexResponsesRequest) {
     super::request::normalize_generate_upstream_body(request.body_mut());
     // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应。
     if !request.stream() {
@@ -1430,8 +1451,7 @@ pub(super) fn websocket_upstream_request(request: &CodexResponsesRequest) -> Cod
             .body_mut()
             .insert("stream".to_owned(), Value::Bool(true));
     }
-    project_websocket_client_metadata(&mut request);
-    request
+    project_websocket_client_metadata(request);
 }
 
 fn project_websocket_client_metadata(request: &mut CodexResponsesRequest) {

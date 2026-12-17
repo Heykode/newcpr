@@ -25,6 +25,8 @@ import { userAgentClientVersion, withUserAgentClientVersion } from '../composabl
 import { userAgentOsVersion, withUserAgentOsVersion } from '../composables/userAgentOsVersion'
 import ClientProfileFields from './ClientProfileFields.vue'
 
+const props = defineProps<{ disabled?: boolean }>()
+const emit = defineEmits<{ saved: [] }>()
 const settings = ref<OutboundUserAgentSettings | null>(null)
 const preview = ref<OutboundUserAgentSettings | null>(null)
 const useDefault = ref(true)
@@ -32,6 +34,7 @@ const custom = ref('')
 const autoVersion = ref(false)
 const loading = ref(false)
 const saving = ref(false)
+defineExpose({ saving })
 const checking = ref(false)
 const error = ref('')
 let revision = 0
@@ -50,7 +53,7 @@ const displayedInput = computed({
 const editor = ref('current')
 const configuration = ref<ClientProfileConfiguration>({ client: 'desktop', platform: 'macos', versionMode: 'latest' })
 const selection = computed<OutboundUserAgentSelection>(() => editor.value !== 'current'
-  ? { mode: 'configuration', configuration: { ...configuration.value } }
+  ? { mode: 'configuration', configuration: editor.value === 'passthrough' ? { mode: 'passthrough' } : { ...configuration.value } }
   : useDefault.value
     ? { mode: 'default' }
     : { mode: autoVersion.value ? 'custom-auto-version' : 'custom', userAgent: custom.value })
@@ -58,10 +61,11 @@ function changeEditor(value: string | undefined) {
   if (busy.value || !settings.value || value === undefined)
     return
   editor.value = value
+  error.value = ''
   preview.value = null
-  if (value === 'preset')
+  if (value === 'preset' && configuration.value.mode === 'custom')
     configuration.value = { client: 'desktop', platform: 'macos', versionMode: 'latest' }
-  if (value === 'exact')
+  if (value === 'exact' && configuration.value.mode !== 'custom')
     configuration.value = { mode: 'custom', userAgent: settings.value?.effectiveUserAgent ?? '', codexVersion: settings.value?.coreVersion ?? null }
 }
 watch(configuration, () => {
@@ -79,9 +83,13 @@ const osVersion = computed({
 
 function populate(value: OutboundUserAgentSettings) {
   settings.value = value
-  if (value.mode === 'configuration' && value.configuration) {
-    configuration.value = structuredClone(value.configuration)
-    editor.value = value.configuration.mode === 'custom' ? 'exact' : 'preset'
+  const saved = value.mode === 'configuration' ? value.configuration : null
+  if (saved?.mode === 'passthrough') {
+    editor.value = 'passthrough'
+  }
+  else if (saved) {
+    configuration.value = structuredClone(saved)
+    editor.value = saved.mode === 'custom' ? 'exact' : 'preset'
   }
   else {
     editor.value = 'current'
@@ -174,7 +182,7 @@ async function check() {
 }
 
 async function save() {
-  if (busy.value || !validateInput())
+  if (props.disabled || busy.value || !validateInput())
     return
   const current = ++revision
   saving.value = true
@@ -184,6 +192,7 @@ async function save() {
     if (current !== revision)
       return
     populate(value)
+    emit('saved')
     toast.success('出站设置已保存')
   }
   catch (cause: unknown) {
@@ -204,9 +213,9 @@ useIntervalFn(() => void load(false, true), 30_000)
 <template>
   <BaseCard title="OpenAI 出站画像">
     <BaseFormItem label="UA 配置">
-      <BaseSelect aria-label="UA 配置" :model-value="editor" :disabled="busy || !settings" :options="[{ label: '现有配置', value: 'current' }, { label: '官方客户端预设', value: 'preset' }, { label: '完整自定义 UA', value: 'exact' }]" @update:model-value="changeEditor" />
+      <BaseSelect aria-label="UA 配置" :model-value="editor" :disabled="busy || !settings" :options="[{ label: '现有配置', value: 'current' }, { label: '官方客户端预设', value: 'preset' }, { label: '完整自定义 UA', value: 'exact' }, { label: t('settings.clientProfile.passthrough'), value: 'passthrough' }]" @update:model-value="changeEditor" />
     </BaseFormItem>
-    <ClientProfileFields v-if="editor !== 'current'" v-model="configuration" :settings="settings" :preview="preview" :disabled="busy || !settings" />
+    <ClientProfileFields v-if="editor === 'preset' || editor === 'exact'" v-model="configuration" :settings="settings" :preview="preview" :disabled="busy || !settings" />
     <template v-if="editor === 'current'">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <BaseCheckbox
@@ -271,10 +280,10 @@ useIntervalFn(() => void load(false, true), 30_000)
       {{ error }}
     </p>
     <div class="mt-3 flex flex-wrap gap-3">
-      <BaseButton :loading="checking" :disabled="busy || !settings" @click="check">
+      <BaseButton v-if="editor !== 'passthrough'" :loading="checking" :disabled="busy || !settings" @click="check">
         检查格式并预览
       </BaseButton>
-      <BaseButton variant="primary" :loading="saving" :disabled="busy || !settings" @click="save">
+      <BaseButton variant="primary" :loading="saving" :disabled="disabled || busy || !settings" @click="save">
         保存设置
       </BaseButton>
     </div>
@@ -293,7 +302,7 @@ useIntervalFn(() => void load(false, true), 30_000)
         当前实际生效
       </dt>
       <dd class="m-0 break-all font-mono text-cp-text">
-        {{ settings.effectiveUserAgent }}
+        {{ settings.configuration?.mode === 'passthrough' ? t('settings.clientProfile.passthrough') : settings.effectiveUserAgent }}
       </dd>
       <dt class="text-cp-text-secondary">
         配套的桌面辅助请求 UA

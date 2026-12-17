@@ -153,7 +153,10 @@
       "requestObservation": "请求观测",
       "transport": "传输观测",
       "cancelled": "已取消",
-      "mappedModel": "映射模型 · {secondary}"
+      "mappedModel": "映射模型 · {secondary}",
+      "modelTtft": "模型首字",
+      "modelGeneration": "模型生成",
+      "preVisibleInference": "首个可见输出前的推理"
     },
     "balanceUnavailable": "未提供余额",
     "usage": "用量",

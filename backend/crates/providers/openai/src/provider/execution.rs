@@ -1,6 +1,6 @@
 //! OpenAI attempt 的选择、发送与响应流执行。
 
-use gateway_core::metering::{CalculatedCost, Usage};
+use crate::transport::client::{EndpointBody, EndpointResponse};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
 use super::*;
@@ -199,8 +199,14 @@ impl CodexProvider {
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let transport = UpstreamTransport::new(HTTP_JSON_TRANSPORT)
-            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        let stream = request.endpoint_path == CODEX_IMAGE_GENERATIONS_PATH
+            && gateway_protocol::openai::image_generation_stream(&request.body);
+        let transport = UpstreamTransport::new(if stream {
+            HTTP_SSE_TRANSPORT
+        } else {
+            HTTP_JSON_TRANSPORT
+        })
+        .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         let metadata = match request.upstream_model.as_ref() {
             Some(model) => ProviderCallMetadata::new(
                 provider_kind,
@@ -265,6 +271,7 @@ impl CodexProvider {
                     ),
                 );
         let events = cold_json_response_stream(ColdJsonResponse {
+            stream,
             installation_id,
             client,
             response_origin: request.response_origin,
@@ -308,7 +315,6 @@ pub(super) struct ColdResponse {
     pub(super) client: CodexBackendClient,
     pub(super) installation_id: String,
     pub(super) response_origin: Url,
-    pub(super) request: Arc<CodexResponsesRequest>,
     pub(super) upstream_model: UpstreamModelId,
     pub(super) transport_policy: CodexProviderTransport,
     pub(super) context: AttemptContext,
@@ -326,6 +332,7 @@ pub(super) struct ColdResponse {
 }
 
 pub(super) struct ColdJsonResponse {
+    pub(super) stream: bool,
     pub(super) client: CodexBackendClient,
     pub(super) installation_id: String,
     pub(super) response_origin: Url,
@@ -481,7 +488,7 @@ pub(super) enum CodexHandshakeAttemptError {
 
 pub(super) async fn create_response_attempt(
     client: &CodexBackendClient,
-    request: &CodexResponsesRequest,
+    request: &mut CodexResponsesRequest,
     request_context: CodexRequestContext<'_>,
     account_id: &str,
     deadline: Deadline,
@@ -525,7 +532,7 @@ pub(super) async fn create_json_attempt(
     authorization: &SecretString,
     cookie_header: Option<&SecretString>,
     account_selection: CodexAccountSelectionTelemetry<'_>,
-) -> Result<CodexBackendJsonResponse, CodexHandshakeAttemptError> {
+) -> Result<EndpointResponse, CodexHandshakeAttemptError> {
     if request.context.deadline().is_elapsed() {
         return Err(CodexHandshakeAttemptError::Timeout);
     }
@@ -550,6 +557,7 @@ pub(super) async fn create_json_attempt(
             request.body.clone(),
             request.image_turn_id.as_deref(),
             &request.passthrough_headers,
+            request.stream,
             request_context,
         ) => response.map_err(CodexHandshakeAttemptError::Client),
     }
@@ -615,13 +623,15 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             }
         };
 
-        request.client.report_session_proxy_completed();
         let compact_metering = if request.endpoint_path
             == crate::transport::endpoints::CODEX_RESPONSES_COMPACT_PATH
         {
+            let EndpointBody::Json(body) = &response.body else {
+                Err(provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent))?
+            };
             Some(super::compact::compact_response_metering(
                 &request.body,
-                &response.body,
+                body,
                 request.upstream_model.as_ref(),
                 request.context.pricing(),
             )?)
@@ -629,26 +639,32 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             None
         };
         let mut metrics = response.transport_metrics.clone();
-        metrics.first_event_ms = Some(
-            i64::try_from(request.context.timing_started_at().elapsed().as_millis())
-                .unwrap_or(i64::MAX),
-        );
-        if let Some(observation) = codex_response_observation(
-            CodexBackendTransport::HttpJson,
+        let elapsed_ms = || i64::try_from(request.context.timing_started_at().elapsed().as_millis()).unwrap_or(i64::MAX);
+        let transport = match &response.body {
+            EndpointBody::Json(_) => CodexBackendTransport::HttpJson,
+            EndpointBody::Sse(_) => CodexBackendTransport::HttpSse,
+        };
+        let observation = |metrics: &CodexTransportMetrics| codex_response_observation(
+            transport,
             &response.diagnostics,
             &response.response_metadata,
-            &metrics,
+            metrics,
             None,
-            openai_response_timings(&metrics, &response.response_metadata),
-        ) {
-            yield ProviderEvent::observation(observation);
+            openai_response_timings(metrics, &response.response_metadata),
+        );
+        if transport == CodexBackendTransport::HttpJson {
+            metrics.first_event_ms = Some(elapsed_ms());
         }
-        if allows_account_state_mutation {
-            if request.lease.is_diagnostic() {
-                request.selector.record_diagnostic_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
-            } else {
-                request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+        if let Some(snapshot) = observation(&metrics) {
+            yield ProviderEvent::observation(snapshot);
+        }
+        let image_metering = match &response.body {
+            EndpointBody::Json(body) if image_endpoint => {
+                images::json_metering(&request.body, body, &response, request.context.pricing())?
             }
+            _ => None,
+        };
+        if allows_account_state_mutation {
             synchronize_passive_quota_headers(
                 &request.quota,
                 &active_account,
@@ -690,67 +706,63 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
                 yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
             }
         }
-        if image_endpoint
-            && let Some((usage, cost)) = image_response_metering(&request.body, &response.body, request.context.pricing())
-        {
-            yield ProviderEvent::canonical(GatewayEvent::Usage(usage));
-            if let Some(cost) = cost {
-                yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
+        match response.body {
+            EndpointBody::Json(body) => {
+                if let Some((usage, cost)) = image_metering {
+                    yield ProviderEvent::canonical(GatewayEvent::Usage(usage));
+                    if let Some(cost) = cost {
+                        yield ProviderEvent::canonical(GatewayEvent::CalculatedCost(cost));
+                    }
+                }
+                let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, body).map_err(|_| {
+                    provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
+                })?;
+                yield ProviderEvent::wire(wire);
+            }
+            EndpointBody::Sse(body) => {
+                let mut events = images::stream(body, &request.body, &request.context);
+                while let Some(event) = events.next().await {
+                    let event = event?;
+                    if metrics.first_event_ms.is_none() {
+                        metrics.first_event_ms = Some(elapsed_ms());
+                        if let Some(snapshot) = observation(&metrics) {
+                            yield ProviderEvent::observation(snapshot);
+                        }
+                    }
+                    yield event;
+                }
             }
         }
-        let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, response.body).map_err(|_| {
-            provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
-        })?;
-        yield ProviderEvent::wire(wire);
+        request.client.report_session_proxy_completed();
+        if allows_account_state_mutation {
+            if request.lease.is_diagnostic() {
+                request.selector.record_diagnostic_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+            } else {
+                request.selector.record_success(&active_account, request.lease.account().revision(), request.lease.authentication(), request_started_at).await;
+            }
+        }
         yield ProviderEvent::canonical(GatewayEvent::Completed(
             response_meta.with_finish_reason(FinishReason::Stop),
         ));
     })
 }
 
-fn image_response_metering(
-    request_body: &[u8],
-    body: &[u8],
-    prices: &gateway_core::metering::PricingOverrides,
-) -> Option<(Usage, Option<CalculatedCost>)> {
-    // 只保留 usage，跳过通常很大的 base64 图片；原始响应仍按字节透传。
-    #[derive(Deserialize)]
-    struct ImageUsageEnvelope {
-        usage: Option<Value>,
-    }
-
-    let raw = serde_json::from_slice::<ImageUsageEnvelope>(body)
-        .ok()?
-        .usage?;
-    let mut usage = Usage::new();
-    usage.input_tokens = raw.get("input_tokens").and_then(Value::as_u64);
-    usage.output_tokens = raw.get("output_tokens").and_then(Value::as_u64);
-    usage.cached_tokens = raw
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(Value::as_u64);
-    usage.image_input_tokens = raw
-        .pointer("/input_tokens_details/image_tokens")
-        .and_then(Value::as_u64);
-    usage.image_output_tokens = raw
-        .pointer("/output_tokens_details/image_tokens")
-        .and_then(Value::as_u64);
-    // 总量是上游独立报告的事实；图片明细是总输入/输出的子集，不能再次相加。
-    usage.total_tokens = raw.get("total_tokens").and_then(Value::as_u64);
-    let cost = crate::billing::image_calculated_cost(request_body, &raw, prices);
-    (usage != Usage::default()).then_some((usage, cost))
+pub(super) fn cold_response_stream(
+    response: ColdResponse,
+    request: CodexResponsesRequest,
+) -> EventStream {
+    super::encrypted_history::recovering_stream(response, request)
 }
 
-pub(super) fn cold_response_stream(response: ColdResponse) -> EventStream {
-    super::encrypted_history::recovering_stream(response)
-}
-
-pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
+pub(super) fn cold_response_stream_once<'a>(
+    response: ColdResponse,
+    mut body: impl std::borrow::BorrowMut<CodexResponsesRequest> + Send + 'a,
+) -> futures::stream::BoxStream<'a, Result<ProviderEvent, ProviderError>> {
     let ColdResponse {
         installation_id,
         encrypted_history: _,
         client,
         response_origin,
-        request,
         upstream_model,
         transport_policy,
         context,
@@ -767,6 +779,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
         mut session_capture,
     } = response;
     Box::pin(async_stream::try_stream! {
+        let request = body.borrow_mut();
         let cyber_policy_scope = lease.cyber_policy_scope().cloned();
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
@@ -783,7 +796,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
         };
         let mut active_account = lease.account().clone();
         let cookie_header = if request.quality_probe.is_some() {
-            super::quality_probe::cookie_header(&request, &client, lease.account())?
+            super::quality_probe::cookie_header(request, &client, lease.account())?
         } else {
             build_cookie_header(lease.cookies())?
         };
@@ -803,16 +816,15 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
             lease.escape_reason(),
             lease.account_switch(),
         );
-        let request_transport_requirement = transport_requirement(&request);
+        let request_transport_requirement = transport_requirement(request);
         let trace = context.trace();
         // Preserve the start of this transport attempt across streaming and replay.
         // Completion time must not let an old success erase a newer auth failure.
         let request_started_at = SystemTime::now();
         let response = create_response_attempt(
             &client,
-            &request,
+            request,
             codex_request_context(
-                &request,
                 &request_id,
                 &active_account,
                 &installation_id,
@@ -887,7 +899,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                 .await;
                 Err(continuation_recovery_error(
                     failure.error,
-                    &request,
+                    request,
                     ReplayBoundary::BeforeSemanticOutput,
                 ))?;
                 return;
@@ -903,7 +915,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
             Err(failure.error)?;
             return;
         }
-        super::quality_probe::observe(&request, &client, &active_account, &response);
+        super::quality_probe::observe(request, &client, &active_account, &response);
         if let Some(capture) = session_capture.as_mut() {
             capture.oversized_http = response.transport_metrics.decision
                 == Some(CodexTransportDecision::Http2WebSocketMessageTooLarge);
@@ -919,7 +931,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
         }
         let mut observation_state = OpenAiResponseObservationState::from_backend_response(
             &response,
-            &request,
+            request,
             &trace,
         );
         if let Some(observation) = observation_state.observation(None) {
@@ -1101,7 +1113,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                     .await;
                     Err(continuation_recovery_error(
                         failure.error,
-                        &request,
+                        request,
                         ReplayBoundary::from_semantic_output(pre_commit_events.is_committed()),
                     ))?;
                     return;
@@ -1276,7 +1288,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
                 }
                 Err(continuation_recovery_error(
                     failure.error,
-                    &request,
+                    request,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
                 ))?;
                 return;
@@ -1420,7 +1432,7 @@ pub(super) fn cold_response_stream_once(response: ColdResponse) -> EventStream {
             }
             Err(continuation_recovery_error(
                 failure.error,
-                &request,
+                request,
                 ReplayBoundary::from_semantic_output(failure_after_commit),
             ))?;
             return;

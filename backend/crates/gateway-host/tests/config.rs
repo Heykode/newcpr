@@ -207,9 +207,11 @@ fn valid_config() -> HostConfig {
                 queue_capacity: 4096,
                 queue_size_mb: 64,
                 async_compression: false,
+                async_rotation: false,
             },
             oauth_recovery: false,
             request_dump: false,
+            request_dump_ingress: true,
             request_dump_retention_days: 1,
         },
         system_update,
@@ -226,6 +228,7 @@ enabled: false
 directory: logs
 max_file_size_mb: 20
 async_compression: true
+async_rotation: true
 queue_capacity: 8192
 queue_size_mb: 128
 ";
@@ -238,7 +241,15 @@ queue_size_mb: 128
     config.logging.request_dump = true;
     let base = std::path::Path::new("/srv/gateway");
     config.resolve_and_validate(base, base).unwrap();
-    assert!(config.logging.file.async_compression);
+    assert!(config.logging.file.async_compression && config.logging.file.async_rotation);
+    config.logging.file.async_compression = false;
+    assert!(matches!(
+        config.resolve_and_validate(base, base),
+        Err(gateway_host::ConfigError::InvalidField(
+            "host.logging.file.async_rotation"
+        ))
+    ));
+    config.logging.file.async_compression = true;
     assert_eq!(config.logging.file.queue_capacity, 8192);
     assert_eq!(config.logging.file.queue_size_mb, 128);
     for (capacity, size, field) in [

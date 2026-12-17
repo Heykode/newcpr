@@ -58,11 +58,12 @@ impl GrokInferenceRequest {
         mut self,
         incoming: Vec<GrokRequestHeader>,
         account_switch: bool,
+        passthrough: bool,
     ) -> Self {
         let mut replaced = std::collections::HashSet::new();
         for header in incoming
             .into_iter()
-            .filter(|header| !super::headers::managed_header(header.name()))
+            .filter(|header| !super::headers::managed_header(header.name(), passthrough))
         {
             if replaced.insert(header.name().to_ascii_lowercase()) {
                 self.headers
@@ -789,6 +790,7 @@ mod tests {
                 GrokRequestHeader::new("X-Business", bytes::Bytes::from_static(b"\x80second")),
                 GrokRequestHeader::new("x-forwarded-for", bytes::Bytes::from_static(b"192.0.2.1")),
             ],
+            false,
             false,
         );
         transport

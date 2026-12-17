@@ -38,6 +38,7 @@ import AccountImportTasks from './components/AccountImportTasks/index.vue'
 import AccountMobileList from './components/AccountMobileList.vue'
 import AccountOverviewCards from './components/AccountOverviewCards.vue'
 import AccountPlanBadge from './components/AccountPlanBadge.vue'
+import AccountProxyCell from './components/AccountProxyCell.vue'
 import AccountPurchaseCell from './components/AccountPurchaseCell.vue'
 import AccountQualityBatchMenu from './components/AccountQualityBatchMenu.vue'
 import AccountQuotaForecastModal from './components/AccountQuotaForecastModal/index.vue'
@@ -63,7 +64,7 @@ import { useAccountsTable } from './composables/useAccountsTable'
 import { useAccountSwipeSelect } from './composables/useAccountSwipeSelect'
 import { useBatchResetCredits } from './composables/useBatchResetCredits'
 import { useSelectedAccounts } from './composables/useSelectedAccounts'
-import { accountColumnOptions, accountColumns, codexPlanFilterOptions, derivedAccountStatus, readAccountColumnKeys, writeAccountColumnKeys } from './constants'
+import { accountColumnOptions, accountColumns, codexPlanFilterOptions, defaultAccountColumnKeys, derivedAccountStatus, readAccountColumnKeys, writeAccountColumnKeys } from './constants'
 import { accountHasReloginTotp, reloginTotpEmailSet } from './relogin-availability'
 
 const showSchedule = shallowRef(false)
@@ -373,7 +374,7 @@ const {
 
 const visibleColumnKeys = useLocalStorage<string[]>(
   'cpr.accounts.visible-columns',
-  accountColumnOptions.map(column => column.key),
+  [...defaultAccountColumnKeys],
   { serializer: { read: readAccountColumnKeys, write: writeAccountColumnKeys } },
 )
 const usageColumn = accountColumns.find(column => column.key === 'usage')
@@ -660,6 +661,10 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
                   <AccountHealthTimeline :buckets="row.healthTimeline" compact />
                 </template>
               </AccountQuotaSummaryCell>
+            </template>
+
+            <template #outboundProxy="{ row }">
+              <AccountProxyCell :account="row" />
             </template>
 
             <template #groups="{ row }">

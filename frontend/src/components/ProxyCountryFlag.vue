@@ -1,17 +1,11 @@
-<script lang="ts">
-import type { OutboundProxyRecord } from '@/api/modules/proxies'
+<script setup lang="ts">
 import { computed } from 'vue'
+import { countryFlagUrl } from '@/utils/countryFlag'
 import { countryName, proxyExitLocation } from '@/utils/proxyLocation'
 
-const flags = import.meta.glob<string>('/node_modules/circle-flags/flags/??.svg', { eager: true, import: 'default', query: '?url&no-inline' })
-</script>
-
-<script setup lang="ts">
-const props = defineProps<{ proxy: OutboundProxyRecord }>()
+const props = defineProps<{ proxy: Parameters<typeof proxyExitLocation>[0] }>()
 const country = computed(() => proxyExitLocation(props.proxy)?.country)
-const flag = computed(() => country.value && /^[A-Z]{2}$/u.test(country.value)
-  ? flags[`/node_modules/circle-flags/flags/${country.value.toLowerCase()}.svg`]
-  : undefined)
+const flag = computed(() => country.value && countryFlagUrl(country.value))
 </script>
 
 <template>

@@ -198,6 +198,7 @@ mod query {
             ("createdAt", AccountSortField::CreatedAt),
             ("addedAt", AccountSortField::CreatedAt),
             ("planType", AccountSortField::PlanType),
+            ("groups", AccountSortField::Groups),
             ("reloginCount", AccountSortField::ReloginCount),
         ] {
             for (direction, expected) in
@@ -2086,6 +2087,8 @@ mod response {
         let now = Utc::now();
         let quota = QuotaState::allowed(now.into());
         AccountDirectoryItem {
+            outbound_proxy_summary: None,
+            effective_egress_mode: None,
             connection: None,
             daybreak: Vec::new(),
             schedule_duty: None,

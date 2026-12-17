@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ComponentSize } from './controls/types'
 import { computed, useAttrs, useTemplateRef } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 import { choiceLabelClasses, useComponentSize } from './controls/size'
 
@@ -20,7 +21,7 @@ const props = withDefaults(
   }>(),
   {
     validateEvent: true,
-    disabled: false,
+    disabled: undefined,
     showLabel: false,
     activeText: '',
     inactiveText: '',
@@ -30,6 +31,7 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ change: [value: boolean], focus: [event: FocusEvent], blur: [event: FocusEvent] }>()
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<boolean>({ default: false })
@@ -50,7 +52,7 @@ const trackStyle = computed(() => props.width === ''
 const trackClasses = computed(() => [
   { sm: 'h-5 min-w-9 [--thumb:1rem]', md: 'h-6 min-w-11 [--thumb:1.25rem]', lg: 'h-7 min-w-13 [--thumb:1.5rem]' }[componentSize.value],
   'relative inline-flex shrink-0 items-center rounded-full p-0.5 transition-[background-color,box-shadow] duration-180 motion-reduce:transition-none',
-  props.disabled
+  disabled.value
     ? 'bg-cp-bg-container-disabled shadow-none'
     : invalid.value
       ? model.value ? 'bg-cp-error' : 'bg-cp-error-container shadow-[inset_0_0_0_1px_var(--cp-color-error)]'
@@ -60,11 +62,12 @@ const trackClasses = computed(() => [
 ])
 const thumbClasses = computed(() => [
   'absolute top-0.5 z-10 size-(--thumb) rounded-full bg-cp-white shadow-cp-tertiary transition-[left] duration-180 ease-out motion-reduce:transition-none',
+  // WebKit 在非整数缩放下对 cqi 位移重复应用缩放，直接按轨道内边距定位。
   model.value ? 'left-[calc(100%-var(--thumb)-0.125rem)]' : 'left-0.5',
 ])
 const inlineTextClasses = computed(() => [
   'pointer-events-none absolute inset-0 flex min-w-0 select-none items-center justify-center overflow-hidden text-[10px] leading-none font-heavy transition-[padding,color] duration-180 motion-reduce:transition-none',
-  model.value ? 'text-cp-white' : props.disabled ? 'text-cp-text-secondary' : 'text-(--cp-switch-unchecked-color)',
+  model.value ? 'text-cp-white' : disabled.value ? 'text-cp-text-secondary' : 'text-(--cp-switch-unchecked-color)',
   model.value ? 'pr-[calc(var(--thumb)+0.25rem)] pl-1' : 'pr-1 pl-[calc(var(--thumb)+0.25rem)]',
 ])
 const inactiveTextClasses = computed(() => [

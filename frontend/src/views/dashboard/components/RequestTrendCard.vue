@@ -58,7 +58,7 @@ const {
 
     <template #body>
       <div class="grid gap-3.5">
-        <div class="grid min-h-14.25 min-w-0 gap-1.5 rounded-xl bg-cp-fill-quaternary/45 p-1.5 @min-[32rem]/trend:grid-cols-3">
+        <div class="grid min-h-[calc(3*var(--cp-font-size-xl)+4.5rem)] min-w-0 gap-1.5 rounded-xl bg-cp-fill-quaternary/45 p-1.5 @min-[32rem]/trend:min-h-[calc(var(--cp-font-size-xl)+10px+2.125rem)] @min-[32rem]/trend:grid-cols-3">
           <button
             v-for="item in props.summary"
             :key="item.label"

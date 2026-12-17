@@ -994,6 +994,8 @@ impl FakeAccountStore {
             last_error_message: account.last_error_message.clone(),
         };
         AccountPageItem {
+            outbound_proxy_summary: None,
+            effective_egress_mode: None,
             connection: None,
             model_cooldowns: Vec::new(),
             platform_icon: None,

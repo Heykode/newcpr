@@ -497,6 +497,7 @@ pub(crate) fn admin_usage_list_record(
         first_token_ms: record.first_token_ms,
         provider_processing_ms: record.provider_processing_ms,
         upstream_response_ms: record.upstream_response_ms,
+        upstream_timing: record.upstream_timing,
         latency_ms: record.latency_ms,
         admission_decision_ms: record.admission_decision_ms,
         account_selection_wait_ms: record.account_selection_wait_ms,
@@ -598,6 +599,7 @@ pub(crate) fn admin_usage_record(
         first_token_ms: record.first_token_ms,
         provider_processing_ms: record.provider_processing_ms,
         upstream_response_ms: record.upstream_response_ms,
+        upstream_timing: record.upstream_timing,
         latency_ms: record.latency_ms,
         admission_decision_ms: record.admission_decision_ms,
         account_selection_wait_ms: record.account_selection_wait_ms,
@@ -813,6 +815,24 @@ pub(crate) fn admin_ops_error(error: OpsErrorRecord) -> admin_observability::Ops
     }
 }
 
+fn upstream_timing(
+    row: &sqlx::postgres::PgRow,
+) -> StoreResult<admin_observability::UpstreamTiming> {
+    let metrics = get::<Option<serde_json::Value>>(row, "upstream_timing")?;
+    let ms = |key: &str| {
+        let number = metrics.as_ref()?.get(key)?.as_number()?;
+        let value = number.as_f64()?;
+        (value.is_finite() && (0.0..i64::MAX as f64).contains(&value)).then(|| number.clone())
+    };
+    Ok(admin_observability::UpstreamTiming {
+        upstream_api_overhead_ms: ms("upstreamApiOverheadMs"),
+        upstream_engine_ms: ms("upstreamEngineMs"),
+        upstream_model_ttft_ms: ms("upstreamModelTtftMs"),
+        upstream_model_generation_ms: ms("upstreamModelGenerationMs"),
+        upstream_pre_visible_inference_ms: ms("upstreamPreVisibleInferenceMs"),
+    })
+}
+
 pub(crate) fn usage_list_record_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> StoreResult<UsageListRecord> {
@@ -871,6 +891,7 @@ pub(crate) fn usage_list_record_from_row(
         first_token_ms: optional_unsigned(row, "first_token_ms")?,
         provider_processing_ms: optional_unsigned(row, "provider_processing_ms")?,
         upstream_response_ms: optional_unsigned(row, "upstream_response_ms")?,
+        upstream_timing: upstream_timing(row)?,
         latency_ms: optional_unsigned(row, "latency_ms")?,
         admission_decision_ms: optional_unsigned(row, "admission_decision_ms")?,
         account_selection_wait_ms: optional_unsigned(row, "account_selection_wait_ms")?,
@@ -962,6 +983,7 @@ pub(crate) fn usage_record_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<
         first_token_ms: optional_unsigned(row, "first_token_ms")?,
         provider_processing_ms: optional_unsigned(row, "provider_processing_ms")?,
         upstream_response_ms: optional_unsigned(row, "upstream_response_ms")?,
+        upstream_timing: upstream_timing(row)?,
         latency_ms: optional_unsigned(row, "latency_ms")?,
         admission_decision_ms: optional_unsigned(row, "admission_decision_ms")?,
         account_selection_wait_ms: optional_unsigned(row, "account_selection_wait_ms")?,

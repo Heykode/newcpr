@@ -34,6 +34,9 @@ pub(crate) struct ResponseTimingMetrics {
     pub upstream_engine_service_ttft_ms: Option<f64>,
     pub upstream_engine_iapi_tbt_ms: Option<f64>,
     pub upstream_engine_service_tbt_ms: Option<f64>,
+    pub upstream_model_ttft_ms: Option<f64>,
+    pub upstream_model_generation_ms: Option<f64>,
+    pub upstream_pre_visible_inference_ms: Option<f64>,
 }
 
 impl ResponseTimingMetrics {
@@ -89,10 +92,20 @@ impl ResponseTimingMetrics {
                 metrics,
                 "engine_service_tbt_across_engine_calls_ms",
             ),
+            ..Self::default()
         }
     }
 
     pub(crate) fn merge(&mut self, incoming: Self) {
+        if incoming.upstream_model_ttft_ms.is_some() {
+            self.upstream_model_ttft_ms = incoming.upstream_model_ttft_ms;
+        }
+        if incoming.upstream_model_generation_ms.is_some() {
+            self.upstream_model_generation_ms = incoming.upstream_model_generation_ms;
+        }
+        if incoming.upstream_pre_visible_inference_ms.is_some() {
+            self.upstream_pre_visible_inference_ms = incoming.upstream_pre_visible_inference_ms;
+        }
         if incoming.upstream_response_ms.is_some() {
             self.upstream_response_ms = incoming.upstream_response_ms;
         }

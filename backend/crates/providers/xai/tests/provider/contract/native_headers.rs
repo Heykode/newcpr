@@ -2,6 +2,89 @@
 use super::*;
 
 #[tokio::test]
+async fn passthrough_preserves_only_supplied_grok_identity_headers() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use gateway_core::account::OpaqueProviderData;
+
+    let transport =
+        StubInferenceTransport::sequence([InferenceMode::Success, InferenceMode::Success]);
+    let provider = provider(StubSelector::success(), transport.clone()).await;
+    let profile = provider
+        .resolve_key_request_profile(Some(&OpaqueProviderData::new(object(
+            json!({"mode":"passthrough"}),
+        ))))
+        .unwrap()
+        .unwrap();
+    let identity = [
+        ("user-agent", "caller/2.0"),
+        ("x-grok-client-identifier", "caller"),
+        ("x-grok-client-mode", "headless"),
+        ("x-grok-client-version", "2.0"),
+    ];
+    for include in [true, false] {
+        let mut headers = vec![json!([
+            "authorization",
+            STANDARD.encode("Bearer downstream")
+        ])];
+        if include {
+            headers.extend(identity.map(|(k, v)| json!([k, STANDARD.encode(v)])));
+        }
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "openai",
+                object(json!({"model":MODEL,"input":"hello","store":false})),
+            )
+            .unwrap()
+            .with_context(object(json!({"opaque_request_headers":headers}))),
+        ));
+        let attempt = AttemptContext::new(
+            gateway_core::engine::RequestAttemptContext::new(
+                ModelRequestId::new("req_xai_profile").unwrap(),
+                gateway_core::policy::ClientApiKeyId::new("key_xai_contract").unwrap(),
+            )
+            .with_request_profile(Some(Arc::new(profile.clone()))),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(30),
+            selection_policy(),
+            AccountAttemptContext::new(BTreeSet::new(), None, None),
+            None,
+            CancellationToken::new(),
+        );
+        let events = provider
+            .execute(
+                provider_request_with_reasoning_operation("xai", operation),
+                attempt,
+            )
+            .await
+            .unwrap()
+            .collect::<Vec<_>>()
+            .await;
+        assert!(events.iter().all(Result::is_ok));
+    }
+    let sent = transport.requests.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    for (i, req) in sent.iter().enumerate() {
+        let values = |key: &str| {
+            req.headers()
+                .iter()
+                .filter(|h| h.name() == key)
+                .map(|h| h.value().to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values("authorization").len(), 1);
+        assert_ne!(values("authorization")[0], b"Bearer downstream");
+        for (key, value) in identity {
+            let expected = if i == 0 {
+                vec![value.as_bytes().to_vec()]
+            } else {
+                vec![]
+            };
+            assert_eq!(values(key), expected, "{key}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn native_and_chat_filter_downstream_environment_and_preserve_business_context() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let transport =

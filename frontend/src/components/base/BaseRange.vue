@@ -2,6 +2,7 @@
 import type { CSSProperties } from 'vue'
 import type { ComponentSize } from './controls/types'
 import { computed, useAttrs, useTemplateRef } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 import { useComponentSize } from './controls/size'
 
@@ -22,11 +23,12 @@ const props = withDefaults(
     max: 100,
     step: 1,
     unit: undefined,
-    disabled: false,
+    disabled: undefined,
   },
 )
 const emit = defineEmits<{ input: [value: number], change: [value: number], focus: [event: FocusEvent], blur: [event: FocusEvent] }>()
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<number>({ required: true })

@@ -4,6 +4,7 @@ import { ChevronDown, Search, Shapes, X } from '@lucide/vue'
 import { useElementSize, useEventListener } from '@vueuse/core'
 import { computed, nextTick, provide, shallowRef, useAttrs, useTemplateRef, watch } from 'vue'
 import Empty from '../BaseEmpty.vue'
+import { useFormDisabled } from '../BaseForm/composables/useFormDisabled'
 import { useFormField } from '../BaseForm/composables/useFormField'
 import { formFieldKey } from '../BaseForm/context'
 import Input from '../BaseInput.vue'
@@ -17,11 +18,12 @@ import IconPickerGlyph from './components/IconPickerGlyph.vue'
 import IconPickerGrid from './components/IconPickerGrid.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = withDefaults(defineProps<IconPickerProps>(), { validateEvent: true, clearable: false, disabled: false })
+const props = withDefaults(defineProps<IconPickerProps>(), { validateEvent: true, clearable: false, disabled: undefined })
 const emit = defineEmits<IconPickerEmits>()
 const model = defineModel<string>()
 const attrs = useAttrs()
 const locale = useLocale()
+const disabled = useFormDisabled(props)
 const size = useComponentSize(() => props.size)
 const { controlId, invalid, describedBy, ariaRequired, rootAttrs, controlAttrs, validate } = useFormField(attrs, () => props.validateEvent)
 // 搜索与选项是字段内部操作，不另行注册表单控件
@@ -35,7 +37,7 @@ const search = useTemplateRef<InstanceType<typeof Input>>('search')
 const grid = useTemplateRef<InstanceType<typeof IconPickerGrid>>('grid')
 let openingEdge: 'first' | 'last' | undefined
 const selected = computed(() => props.options.find(option => option.value === model.value))
-const canClear = computed(() => props.clearable && model.value !== undefined && !props.disabled)
+const canClear = computed(() => props.clearable && model.value !== undefined && !disabled.value)
 const label = computed(() => selected.value?.label ?? model.value ?? props.placeholder ?? locale.value.iconPicker.placeholder)
 const controlLabel = computed(() => typeof attrs['aria-label'] === 'string' ? attrs['aria-label'] : locale.value.iconPicker.label)
 const results = computed(() => {
@@ -50,13 +52,13 @@ function close() {
   open.value = false
 }
 function show(edge?: 'first' | 'last') {
-  if (props.disabled)
+  if (disabled.value)
     return
   openingEdge = edge
   open.value = true
 }
 function select(value?: string) {
-  if (props.disabled)
+  if (disabled.value)
     return
   model.value = value
   emit('change', value)
@@ -65,7 +67,7 @@ function select(value?: string) {
   focus()
 }
 function clear() {
-  if (props.disabled)
+  if (disabled.value)
     return
   select()
   emit('clear')
@@ -127,8 +129,8 @@ watch(open, async (visible) => {
     void grid.value?.focus(openingEdge)
   else search.value?.focus()
 })
-watch(() => props.disabled, (disabled) => {
-  if (disabled)
+watch(disabled, (value) => {
+  if (value)
     close()
 })
 defineExpose({ focus, blur: () => trigger.value?.blur(), open: () => show(), close, clear })

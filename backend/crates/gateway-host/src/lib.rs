@@ -61,10 +61,9 @@ pub async fn initialize_with_proxy_client_builder<E>(
     // Keep writers and account egress alive until all admitted requests drain.
     let workers = WorkerSupervisor::new(CancellationToken::new());
     let egress_cancellation = CancellationToken::new();
-    let system = Arc::new(ProcessSystemOperations::new(
-        cancellation.clone(),
-        config.system_update.clone(),
-    ));
+    let mut system =
+        ProcessSystemOperations::new(cancellation.clone(), config.system_update.clone());
+    system.log_metrics = log_guard.metrics_source();
     let client_distribution = Arc::new(RgAdguardClientDistribution::new());
     let mihomo = Arc::new(
         mihomo::ManagedMihomo::open(
@@ -82,7 +81,7 @@ pub async fn initialize_with_proxy_client_builder<E>(
         egress_cancellation,
         connections,
         workers,
-        system,
+        system: Arc::new(system),
         client_distribution,
         mihomo,
     })

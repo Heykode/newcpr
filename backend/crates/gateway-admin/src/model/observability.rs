@@ -764,6 +764,21 @@ impl UsageErrorOrigin {
 }
 
 /// 使用记录表格的窄读模型。
+#[derive(Default, Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpstreamTiming {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_api_overhead_ms: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_engine_ms: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_model_ttft_ms: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_model_generation_ms: Option<serde_json::Number>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_pre_visible_inference_ms: Option<serde_json::Number>,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct UsageListRecord {
     pub rate_limit_headers: Option<serde_json::Value>,
@@ -822,6 +837,7 @@ pub struct UsageListRecord {
     pub first_token_ms: Option<u64>,
     pub provider_processing_ms: Option<u64>,
     pub upstream_response_ms: Option<u64>,
+    pub upstream_timing: UpstreamTiming,
     pub latency_ms: Option<u64>,
     pub admission_decision_ms: Option<u64>,
     pub account_selection_wait_ms: Option<u64>,
@@ -931,6 +947,7 @@ pub struct UsageRecord {
     pub first_token_ms: Option<u64>,
     pub provider_processing_ms: Option<u64>,
     pub upstream_response_ms: Option<u64>,
+    pub upstream_timing: UpstreamTiming,
     pub latency_ms: Option<u64>,
     pub admission_decision_ms: Option<u64>,
     pub account_selection_wait_ms: Option<u64>,
@@ -1361,6 +1378,32 @@ pub struct DashboardWireProfile {
     pub attributes: Vec<DashboardWireAttribute>,
     pub verified_at: Option<DateTime<Utc>>,
     pub release: Option<DashboardDesktopRelease>,
+}
+
+impl DashboardWireProfile {
+    /// 入站身份随每次请求变化，仪表盘不展示虚构的版本或上次请求的 UA
+    pub fn passthrough(provider: &str) -> Self {
+        Self {
+            provider: provider.into(),
+            product: String::new(),
+            version: String::new(),
+            build: None,
+            target: DashboardWireTarget {
+                os_type: String::new(),
+                os_version: String::new(),
+                arch: String::new(),
+                terminal: String::new(),
+            },
+            user_agent: String::new(),
+            attributes: vec![DashboardWireAttribute {
+                key: "version_policy",
+                label: "版本策略".into(),
+                value: "passthrough".into(),
+            }],
+            verified_at: None,
+            release: None,
+        }
+    }
 }
 
 /// Provider 画像的差异字段；展示层只显示标签和值，不解释 Provider 语义。

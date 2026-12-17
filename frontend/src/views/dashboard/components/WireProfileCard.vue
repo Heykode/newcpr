@@ -51,6 +51,7 @@ const providerOptions = computed(() =>
 const profile = computed(
   () => props.profiles.find(item => item.provider === activeProvider.value) ?? props.profiles[0] ?? null,
 )
+const passthrough = computed(() => profile.value?.attributes.some(item => item.key === 'version_policy' && item.value === 'passthrough'))
 
 const isCustomProfile = computed(() =>
   profile.value?.provider === 'openai'
@@ -204,7 +205,7 @@ function providerLabel(provider: string) {
 </script>
 
 <template>
-  <BaseCard as="article" title="上游请求身份" class="flex min-h-95 w-full flex-col">
+  <BaseCard as="article" title="上游请求身份" class="@container/profile flex min-h-95 w-full flex-col">
     <template #actions>
       <BaseSegmented
         v-if="providerOptions.length > 1"
@@ -219,10 +220,16 @@ function providerLabel(provider: string) {
     <template #body>
       <BaseEmpty v-if="!profile" :title="t('dashboard.clientIdentity.empty')" surface="inset" class="min-h-71.75 flex-1 place-content-center" />
 
+      <section v-else-if="passthrough" class="grid min-w-0 flex-1 content-center gap-2 rounded-cp-lg bg-cp-fill-alter/70 p-6">
+        <strong class="text-xl text-cp-text">{{ t('settings.clientProfile.passthrough') }}</strong>
+        <p class="m-0 text-cp-sm text-cp-text-secondary">
+          {{ t('settings.clientProfile.passthroughHelp') }}
+        </p>
+      </section>
       <div v-else class="flex flex-1">
         <section
           :aria-label="t('dashboard.clientIdentity.attributes')"
-          class="grid min-w-0 flex-1 content-between gap-6 rounded-cp-lg bg-cp-fill-alter/70 px-5 py-5.5 sm:px-6 sm:py-5"
+          class="grid min-w-0 flex-1 content-between gap-4 rounded-cp-lg bg-cp-fill-alter/70 p-4 @sm/profile:gap-5 @sm/profile:px-6 @sm/profile:py-5"
           :class="
             verifiedLabel || checkedLabel || defaultReleaseStatus
               ? 'sm:grid-rows-[auto_minmax(0,1fr)_auto_auto]'

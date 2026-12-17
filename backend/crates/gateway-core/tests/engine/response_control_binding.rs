@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use futures::{FutureExt, executor::block_on};
 use gateway_core::engine::response_control::{
-    ResponseControl, ResponseControlTransport, ResponseControlUnavailable,
+    InFlightInterruptPolicy, ResponseControl, ResponseControlTransport, ResponseControlUnavailable,
 };
 
 #[derive(Default)]
@@ -89,8 +89,16 @@ fn captured_binding_never_redirects_old_control_to_a_replacement() {
         let binding = control.binding().unwrap();
         let new = Arc::new(Transport::default());
         let new_owner: Arc<dyn ResponseControlTransport> = new.clone();
-        control.bind(&new_owner);
+        assert_eq!(binding.interrupt_policy, InFlightInterruptPolicy::Forward);
+        control.bind_with_policy(&old_owner, InFlightInterruptPolicy::Reject);
         assert!(!binding.same_binding(&control.binding().unwrap()));
+        control.bind_with_policy(&new_owner, InFlightInterruptPolicy::Reject);
+        let replacement = control.binding().unwrap();
+        assert!(!binding.same_binding(&replacement));
+        assert_eq!(
+            replacement.interrupt_policy,
+            InFlightInterruptPolicy::Reject
+        );
         binding.send("old ID").await.unwrap();
         assert_eq!(*old.0.lock().unwrap(), ["old ID"]);
         assert!(new.0.lock().unwrap().is_empty());

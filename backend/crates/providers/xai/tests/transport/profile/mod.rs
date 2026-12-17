@@ -78,6 +78,7 @@ async fn failed_release_refresh_should_keep_last_successful_version() {
 
 fn wire_profile() -> XaiWireProfileState {
     XaiWireProfileState::new(XaiWireProfileConfig {
+        passthrough: false,
         client_identifier: "grok-shell".to_owned(),
         client_version: "0.2.106".to_owned(),
         client_mode: "headless".to_owned(),

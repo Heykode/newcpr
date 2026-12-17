@@ -385,6 +385,7 @@ impl ProviderAdmin for XaiAdminProvider {
     ) -> Result<gateway_core::account::OpaqueProviderData, ProviderAdminError> {
         crate::transport::profile::selection::object(&serde_json::json!({
             "defaults": crate::transport::profile::selection::GrokClientProfileSelection::default(),
+            "passthroughConfiguration": {"mode":"passthrough"},
         }))
         .map_err(|_| provider_error(ProviderAdminErrorKind::Invalid))
     }
@@ -408,7 +409,7 @@ impl ProviderAdmin for XaiAdminProvider {
         &self,
         configuration: &gateway_core::account::OpaqueProviderData,
     ) -> Result<gateway_core::account::OpaqueProviderData, ProviderAdminError> {
-        crate::transport::profile::selection::GrokClientProfileSelection::parse(configuration)
+        crate::transport::profile::selection::RequestProfileSelection::parse(configuration)
             .and_then(|selection| {
                 selection.preview(&self.wire_profile, &self.cli_release.snapshot())
             })
@@ -463,6 +464,47 @@ impl ProviderAdmin for XaiAdminProvider {
             verified_at: Some(profile.verified_at),
             release: Some(release),
         })
+    }
+
+    fn configured_wire_profile(
+        &self,
+        configuration: &gateway_core::account::OpaqueProviderData,
+    ) -> Option<DashboardWireProfile> {
+        use crate::transport::profile::selection::{RequestProfileSelection, VersionMode};
+        let RequestProfileSelection::Grok(selection) =
+            RequestProfileSelection::parse(configuration).ok()?
+        else {
+            return Some(DashboardWireProfile::passthrough("xai"));
+        };
+        let profile = selection.resolve(&self.wire_profile).ok()?;
+        let mut view = self.dashboard_wire_profile()?;
+        view.user_agent = profile.user_agent();
+        view.version = profile.client_version;
+        view.target.os_type = profile.target_os;
+        view.target.arch = profile.target_arch;
+        view.target.terminal = profile.client_mode.clone();
+        view.attributes = vec![
+            DashboardWireAttribute {
+                key: "client_identifier",
+                label: "客户端标识".to_owned(),
+                value: profile.client_identifier,
+            },
+            DashboardWireAttribute {
+                key: "client_mode",
+                label: "运行模式".to_owned(),
+                value: profile.client_mode,
+            },
+            DashboardWireAttribute {
+                key: "token_auth",
+                label: "Token 认证".to_owned(),
+                value: "xai-grok-cli".to_owned(),
+            },
+        ];
+        if selection.version_mode == VersionMode::Fixed {
+            view.release = None;
+            view.verified_at = None;
+        }
+        Some(view)
     }
 
     fn pricing_catalog(&self) -> gateway_admin::model::pricing::ProviderPricingCatalog {

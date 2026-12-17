@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use gateway_core::engine::execution::StartedExecution;
+use gateway_core::engine::response_control::ResponseControl;
 use gateway_core::engine::{CommitRequirement, CoordinatedEvent, EngineError};
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::operation::ProviderSessionState;
@@ -474,9 +475,8 @@ async fn next_active_input(
                             continue;
                         };
                         if !terminal_seen && interrupt.retain(payload) {
-                            tokio::select! {
-                                _ = connection.wait_for_exit() => return ActiveInput::Disconnect,
-                                () = interrupt.forward_pending(control) => {}
+                            if forward_interrupt(connection, interrupt, control, request_id).await == ForwardOutcome::Disconnect {
+                                return ActiveInput::Disconnect;
                             }
                         } else if send_control(connection, control, payload, request_id).await == ForwardOutcome::Disconnect {
                             return ActiveInput::Disconnect;
@@ -617,9 +617,41 @@ async fn send_metadata(
         .is_ok()
 }
 
+async fn forward_interrupt(
+    connection: &mut ResponsesWebSocketConnection,
+    interrupt: &mut super::interrupt::ResponseInterrupt,
+    control: &ResponseControl,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    let reply = tokio::select! {
+        _ = connection.wait_for_exit() => return ForwardOutcome::Disconnect,
+        reply = interrupt.forward_pending(control) => reply,
+    };
+    match reply {
+        Some(message) => send_interrupt_failure(connection, message, request_id).await,
+        None => ForwardOutcome::Continue,
+    }
+}
+
+async fn send_interrupt_failure(
+    connection: &mut ResponsesWebSocketConnection,
+    message: String,
+    request_id: &Arc<str>,
+) -> ForwardOutcome {
+    if connection
+        .send_text(message, WriteContext::request(request_id, FramePhase::Data))
+        .await
+        .is_ok()
+    {
+        ForwardOutcome::Continue
+    } else {
+        ForwardOutcome::Disconnect
+    }
+}
+
 async fn send_messages(
     connection: &mut ResponsesWebSocketConnection,
-    control: &gateway_core::engine::response_control::ResponseControl,
+    control: &ResponseControl,
     interrupt: &mut ResponseInterrupt,
     messages: Vec<String>,
     request_id: &Arc<str>,
@@ -646,9 +678,10 @@ async fn send_messages(
         *first_frame_written = true;
         if let Some(id) = created_id {
             interrupt.observe_created(id, control);
-            tokio::select! {
-                _ = connection.wait_for_exit() => return false,
-                () = interrupt.forward_pending(control) => {}
+            if forward_interrupt(connection, interrupt, control, request_id).await
+                == ForwardOutcome::Disconnect
+            {
+                return false;
             }
         }
     }
@@ -687,7 +720,7 @@ fn log_terminal_write_failure(
 
 pub(super) async fn send_control(
     connection: &mut ResponsesWebSocketConnection,
-    control: &gateway_core::engine::response_control::ResponseControl,
+    control: &ResponseControl,
     payload: &str,
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
@@ -696,15 +729,7 @@ pub(super) async fn send_control(
     if control.binding().is_none()
         && let Some(message) = super::interrupt::ResponseInterrupt::unavailable_event(payload)
     {
-        return if connection
-            .send_text(message, WriteContext::request(request_id, FramePhase::Data))
-            .await
-            .is_ok()
-        {
-            ForwardOutcome::Continue
-        } else {
-            ForwardOutcome::Disconnect
-        };
+        return send_interrupt_failure(connection, message, request_id).await;
     }
     let result = tokio::select! {
         _ = connection.wait_for_exit() => return ForwardOutcome::Disconnect,
@@ -731,7 +756,7 @@ pub(super) async fn send_control(
 
 pub(super) async fn forward_control_event(
     connection: &mut ResponsesWebSocketConnection,
-    control: &gateway_core::engine::response_control::ResponseControl,
+    control: &ResponseControl,
     event: Result<String, gateway_core::engine::response_control::ResponseControlUnavailable>,
 ) -> ForwardOutcome {
     let Ok(payload) = event else {

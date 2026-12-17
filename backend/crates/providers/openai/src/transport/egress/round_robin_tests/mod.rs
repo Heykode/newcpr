@@ -347,7 +347,7 @@ async fn native_ipv6_http_sse_reuses_connections_but_isolates_accounts() {
                     .for_account(account)
                     .unwrap()
                     .create_response_stream_with_pool_account(
-                        &request,
+                        &mut (request).clone(),
                         CodexRequestContext::auxiliary(
                             "Bearer fixture",
                             Some("workspace"),
@@ -396,7 +396,7 @@ async fn payload_recovery_pins_source_and_profile_without_advancing_rotation() {
             CodexRequestContext::auxiliary("Bearer synthetic", Some("workspace"), "repair", None);
         let first = client
             .prepare_response_transport_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 context,
                 Some(accounts[0].id().as_str()),
             )
@@ -417,7 +417,7 @@ async fn payload_recovery_pins_source_and_profile_without_advancing_rotation() {
         let retry = client
             .clone()
             .prepare_response_transport_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 context,
                 Some(accounts[0].id().as_str()),
             )
@@ -428,7 +428,7 @@ async fn payload_recovery_pins_source_and_profile_without_advancing_rotation() {
         assert_eq!(retry.profile.snapshot().user_agent(), profile);
         let next = ordinary
             .prepare_response_transport_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 context,
                 Some(accounts[0].id().as_str()),
             )
@@ -464,7 +464,7 @@ async fn payload_recovery_refuses_invalidated_route_without_selecting_another() 
             CodexRequestContext::auxiliary("Bearer synthetic", Some("workspace"), "repair", None);
         let first = client
             .prepare_response_transport_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 context,
                 Some(accounts[0].id().as_str()),
             )
@@ -485,7 +485,7 @@ async fn payload_recovery_refuses_invalidated_route_without_selecting_another() 
         runtime.reload().await.unwrap();
         let error = client
             .prepare_response_transport_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 context,
                 Some(accounts[0].id().as_str()),
             )
@@ -548,7 +548,7 @@ async fn payload_recovery_preserves_fresh_websocket_pool_identity() {
         let prepared = tokio::time::timeout(
             Duration::from_secs(5),
             client.prepare_response_transport_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 context,
                 Some(accounts[0].id().as_str()),
             ),
@@ -650,7 +650,7 @@ async fn native_http_uses_selected_proxy_and_holds_lease_until_body_drop() {
         .unwrap();
     let response = client
         .create_response_stream_with_pool_account(
-            &managed_proxy_request(true),
+            &mut (managed_proxy_request(true)).clone(),
             CodexRequestContext::auxiliary(
                 "Bearer synthetic",
                 Some("workspace"),
@@ -735,7 +735,7 @@ async fn native_ws_tunnels_through_proxy_reuses_socket_and_releases_idle_lease()
         }
         let response = client
             .create_response_stream_with_pool_account(
-                &request,
+                &mut (request).clone(),
                 CodexRequestContext::auxiliary(
                     "Bearer synthetic",
                     Some("workspace"),

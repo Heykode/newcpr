@@ -67,6 +67,83 @@ const COMPLETED_SESSION_SSE: &str = concat!(
 );
 
 #[tokio::test]
+async fn passthrough_key_previews_keep_seed_without_changing_global_identity() {
+    use gateway_admin::model::user_agent::ProviderUserAgentOverride;
+    let bundle = provider_openai::initialize(valid_config().config, provider_ports())
+        .await
+        .unwrap();
+    let provider = bundle.admin_provider();
+    let doc =
+        |value: serde_json::Value| OpaqueProviderData::new(value.as_object().unwrap().clone());
+    let seed = "3b11bc82-c666-417d-b9ff-2a34fd040385";
+    let global = doc(json!({"mode":"passthrough"}));
+    let initial = provider.default_client_profile().unwrap();
+    assert_eq!(
+        provider
+            .client_profile_options()
+            .unwrap()
+            .expose_to_provider()["passthroughConfiguration"],
+        json!({"mode":"passthrough"})
+    );
+    let mixed = doc(json!({"mode":"passthrough","userAgent":"codex-tui/1.0.0"}));
+    assert!(provider.preview_key_client_profile(&mixed, None).is_err());
+    for (key, parent) in [
+        (
+            doc(json!({"mode":"passthrough","installationSeed":seed})),
+            None,
+        ),
+        (
+            doc(json!({"inherit":{"installationSeed":seed}})),
+            Some(&global),
+        ),
+    ] {
+        provider.validate_key_client_profile(&key).unwrap();
+        assert!(provider.preview_client_profile(&key).is_err());
+        let preview = provider.preview_key_client_profile(&key, parent).unwrap();
+        let data = preview.expose_to_provider();
+        assert_eq!(data["versionSource"], "passthrough");
+        assert_eq!(data["userAgent"], serde_json::Value::Null);
+        assert_eq!(data["configuration"]["installationSeed"], seed);
+    }
+    assert_eq!(
+        provider
+            .default_client_profile()
+            .unwrap()
+            .expose_to_provider(),
+        initial.expose_to_provider()
+    );
+    provider
+        .apply_outbound_user_agent(ProviderUserAgentOverride::Configuration {
+            document: global.clone(),
+        })
+        .unwrap();
+    assert_eq!(
+        provider
+            .default_client_profile()
+            .unwrap()
+            .expose_to_provider(),
+        global.expose_to_provider()
+    );
+    let dashboard = provider.dashboard_wire_profile().unwrap();
+    assert!(
+        dashboard
+            .attributes
+            .iter()
+            .any(|item| item.key == "version_policy" && item.value == "passthrough")
+    );
+    provider
+        .apply_outbound_user_agent(ProviderUserAgentOverride::Default)
+        .unwrap();
+    assert_eq!(
+        provider
+            .default_client_profile()
+            .unwrap()
+            .expose_to_provider(),
+        initial.expose_to_provider()
+    );
+}
+
+#[tokio::test]
 async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
     use gateway_admin::model::user_agent::ProviderUserAgentOverride;
     let bundle = provider_openai::initialize(valid_config().config, provider_ports())

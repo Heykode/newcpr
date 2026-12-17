@@ -178,7 +178,7 @@ const SAVED_ERROR_FACTS: &str = "(select exists (
 
 fn usage_list_record_select() -> String {
     format!(
-    "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name, mr.billing_snapshot_json,
+    "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.provider_observation_json->'upstreamTimingMetrics' as upstream_timing, mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name, mr.billing_snapshot_json,
             mr.error_kind, mr.upstream_status_code, mr.client_status_code,
             facts.has_upstream_error, facts.websocket_close_code, facts.upstream_error_message, mr.retry_after_ms,
             mr.continuation_unavailable_reason, mr.upstream_connection_exit_reason,
@@ -216,7 +216,7 @@ fn usage_list_record_select() -> String {
 
 fn usage_record_detail_select() -> String {
     format!(
-    "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.id, mr.client_api_key_ref, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name,
+    "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.provider_observation_json->'upstreamTimingMetrics' as upstream_timing, mr.id, mr.client_api_key_ref, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name,
             mr.billing_snapshot_json, mr.config_revision,
             mr.routing_scope, mr.routing_group_refs, mr.routing_group_names_snapshot,
             mr.protocol, mr.operation,

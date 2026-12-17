@@ -1363,6 +1363,8 @@ pub struct AccountDirectoryItem {
     pub schedule_duty: Option<gateway_core::account::duty::ScheduleDuty>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,
+    pub outbound_proxy_summary: Option<super::proxies::AccountProxySummary>,
+    pub effective_egress_mode: Option<gateway_core::provider_ports::egress::EgressMode>,
     pub capabilities: super::accounts::ProviderAccountCapabilities,
     pub error_protection: Option<super::accounts::AccountProtectionView>,
     pub turn_state: Option<super::accounts::AccountTurnStateStatus>,

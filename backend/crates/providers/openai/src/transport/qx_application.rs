@@ -105,20 +105,22 @@ pub fn project_response_request(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexResponsesRequest {
-    project_response_copy(request.clone(), context, None)
+    let mut projected = request.clone();
+    project_response_copy(&mut projected, context, None);
+    projected
 }
 
 pub(super) fn project_response_copy(
-    mut projected: CodexResponsesRequest,
+    projected: &mut CodexResponsesRequest,
     context: CodexRequestContext<'_>,
     profile: Option<&CodexWireProfile>,
-) -> CodexResponsesRequest {
+) {
     if projected.identity_seed.is_none() {
-        projected.identity_seed = Some(identity_seed(&projected, context.request_id));
+        projected.identity_seed = Some(identity_seed(projected, context.request_id));
     }
     let mapped = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let mut body = Value::Object(std::mem::take(projected.body_mut()));
-    let scope = correlation_scope(&projected, context).map(|scope| scope.recording(&mapped));
+    let scope = correlation_scope(projected, context).map(|scope| scope.recording(&mapped));
     project_body(&mut body, profile, scope, projected.guardian_role);
     if scope.is_some() {
         projected.correlation_originals = mapped.into_inner();
@@ -127,7 +129,6 @@ pub(super) fn project_response_copy(
         unreachable!("context projection preserves the request object");
     };
     *projected.body_mut() = body;
-    projected
 }
 
 pub(super) fn project_response_body(

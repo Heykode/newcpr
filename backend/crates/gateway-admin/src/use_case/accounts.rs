@@ -702,6 +702,8 @@ impl DefaultAccountsService {
                 }),
             model_cooldowns: stored.model_cooldowns,
             platform_icon: stored.platform_icon,
+            outbound_proxy_summary: stored.outbound_proxy_summary,
+            effective_egress_mode: stored.effective_egress_mode,
             capabilities: provider
                 .account_capabilities(account_id, &stored.account.authentication_kind),
             error_protection: protections.remove(account_id.as_str()).map(Into::into),
@@ -908,6 +910,8 @@ impl AccountsService for DefaultAccountsService {
                     }),
                     model_cooldowns: item.model_cooldowns,
                     platform_icon: item.platform_icon,
+                    outbound_proxy_summary: item.outbound_proxy_summary,
+                    effective_egress_mode: item.effective_egress_mode,
                     capabilities,
                     error_protection: protections.remove(&item.account.id).map(Into::into),
                     codex_quota_overdraft: overdraft,

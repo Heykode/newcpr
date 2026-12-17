@@ -28,9 +28,12 @@ impl XaiWireProfileState {
         let Some(configuration) = policy.load_request_profile(&kind).await? else {
             return Ok(self.snapshot());
         };
-        selection::GrokClientProfileSelection::parse(&configuration)
-            .and_then(|selection| selection.resolve(self))
-            .map_err(Into::into)
+        match selection::RequestProfileSelection::parse(&configuration)? {
+            selection::RequestProfileSelection::Grok(profile) => {
+                profile.resolve(self).map_err(Into::into)
+            }
+            selection::RequestProfileSelection::Passthrough => Ok(self.snapshot()),
+        }
     }
 
     #[must_use]
@@ -74,6 +77,13 @@ impl XaiWireProfileState {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn passthrough(&self) -> bool {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .passthrough
     }
 
     pub(crate) fn update_client_version(&self, version: &str) {

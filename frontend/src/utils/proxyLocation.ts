@@ -1,15 +1,42 @@
+import type { AccountProxySummary } from '@/api/modules/accounts'
 import type { OutboundProxyRecord } from '@/api/modules/proxies'
 import { i18n } from '@/i18n'
 
-export function proxyExitLocation(proxy: Partial<Pick<OutboundProxyRecord, 'detectedLocation' | 'lastTest'>>) {
-  const detected = proxy.detectedLocation
+type ProxyLocationSource = AccountProxySummary | Partial<Pick<OutboundProxyRecord, 'detectedLocation' | 'lastTest'>>
+
+function exitTest(proxy: ProxyLocationSource) {
+  if ('lastTestSuccess' in proxy)
+    return proxy
   const test = proxy.lastTest
-  if (!detected || !test?.success || test.location?.status === 'failed' || test.location?.status === 'conflict')
+  return test && {
+    lastTestSuccess: test.success,
+    locationStatus: test.location?.status,
+    exitIpv4: test.exitIpv4,
+    exitIpv6: test.exitIpv6,
+  }
+}
+
+export function proxyExitLocation(proxy: ProxyLocationSource) {
+  const detected = proxy.detectedLocation
+  const test = exitTest(proxy)
+  if (!detected || !test?.lastTestSuccess || test.locationStatus === 'failed' || test.locationStatus === 'conflict')
     return null
-  // 仅测试连通性也可能换出口，不把历史地区套到新 IP 上。
+  // 未请求解析的测试也可能换出口，旧地区不能套到新的 IP 上
   if (test.exitIpv4 !== detected.exitIpv4 || test.exitIpv6 !== detected.exitIpv6)
     return null
   return detected.location
+}
+
+export function proxyExitUnavailableLabel(proxy: ProxyLocationSource) {
+  const { t } = i18n.global
+  const test = exitTest(proxy)
+  if (test?.lastTestSuccess === false)
+    return t('proxies.region.connectionFailed')
+  if (test?.locationStatus === 'conflict')
+    return t('proxies.region.regionalConflict')
+  if (test?.locationStatus === 'failed')
+    return t('proxies.region.parsingFailed')
+  return t('proxies.region.exitNotRecognized')
 }
 
 export function countryName(code: string): string {

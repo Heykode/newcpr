@@ -211,7 +211,7 @@ function updateCompanion(key: 'originator' | 'codexVersion', value: string) {
       {{ currentPreset.reason }}
     </p>
     <div v-if="!custom" class="grid gap-4 sm:grid-cols-2">
-      <BaseFormItem :label="t('settings.clientProfile.versionLag')" :error="versionLagError">
+      <BaseFormItem :label="t('settings.clientProfile.versionLag')" :error="disabled ? undefined : versionLagError">
         <BaseInput
           v-model="versionLag"
           :aria-label="t('settings.clientProfile.versionLag')"
@@ -263,7 +263,7 @@ function updateCompanion(key: 'originator' | 'codexVersion', value: string) {
         class="font-mono"
       />
       <div v-if="model?.mode === 'custom' && needsCompanionHeaders(model.userAgent, options)" class="grid gap-4 sm:grid-cols-2">
-        <BaseFormItem v-for="field in companionFields" :key="field.key" :label="field.label" required>
+        <BaseFormItem v-for="field in companionFields" :key="field.key" :label="field.label" :required="!disabled">
           <BaseInput
             :model-value="model[field.key] ?? ''"
             :aria-label="field.label"

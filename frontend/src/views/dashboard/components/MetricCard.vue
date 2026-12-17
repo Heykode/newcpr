@@ -118,7 +118,7 @@ const sparklineOption = computed<EChartsOption | null>(() => {
       </div>
     </div>
 
-    <dl class="mt-3 flex min-h-7.5 flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-cp-lg bg-cp-fill-alter/70 px-2 py-1 @xs/metric:px-3">
+    <dl class="mt-3 flex min-h-7.5 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-cp-lg bg-cp-fill-alter/70 px-2 py-0.75 @xs/metric:px-3">
       <div
         v-for="detail in metric.details"
         :key="detail.label"

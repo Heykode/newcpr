@@ -6,6 +6,7 @@ import BaseSkeleton from '@/components/base/BaseSkeleton.vue'
 import TextDetail from '@/components/TextDetail.vue'
 
 defineProps<{
+  passthrough: boolean
   preview?: RequestProfilePreview
   previewing: boolean
   needsVersionInput: boolean
@@ -19,12 +20,15 @@ const { t } = useI18n({ useScope: 'global' })
     {{ t('settings.clientProfile.previewAfterFillingInVersion') }}
   </p>
   <div
-    v-else-if="previewing || preview"
+    v-else-if="passthrough || previewing || preview"
     class="flex min-h-20 min-w-0 flex-col justify-between gap-2 rounded-cp bg-cp-fill-quaternary p-4"
     aria-live="polite"
     :aria-busy="previewing"
   >
-    <template v-if="previewing && !preview">
+    <p v-if="passthrough" class="m-0 text-cp-sm text-cp-text-secondary">
+      {{ t('settings.clientProfile.passthroughHelp') }}
+    </p>
+    <template v-else-if="previewing && !preview">
       <div class="flex h-lh items-center text-cp-sm" role="status" :aria-label="t('settings.clientProfile.resolvingClientIdentity')">
         <BaseSkeleton shape="text" class="w-4/5" aria-hidden="true" />
       </div>

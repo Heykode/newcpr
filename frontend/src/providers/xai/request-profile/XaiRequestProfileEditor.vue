@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ProfileOptions, ProfilePreview, ProfileSelection } from './profile'
+import type { ProfileChoice } from '@/api'
 import type { ProfileEditorProps } from '@/components/request-profile/useProfileEditor'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -10,13 +11,16 @@ import ProfileEditorFrame from '@/components/request-profile/ProfileEditorFrame.
 import { useProfileEditor } from '@/components/request-profile/useProfileEditor'
 
 const props = defineProps<ProfileEditorProps<ProfileSelection>>()
-const model = defineModel<ProfileSelection | null | undefined>({ required: true })
+const model = defineModel<ProfileChoice<ProfileSelection> | null | undefined>({ required: true })
 const { t } = useI18n({ useScope: 'global' })
-const { effective, preview, source, frame, loading } = useProfileEditor<ProfileSelection, ProfileOptions, ProfilePreview>(
+const { fieldSelection, preview, source, frame, fieldsDisabled } = useProfileEditor<ProfileSelection, ProfileOptions, ProfilePreview>(
   'xai',
   model,
   props,
-  selection => selection.versionMode === 'fixed' && !selection.clientVersion,
+  {
+    defaultSelection: options => options.defaults,
+    needsInput: selection => selection.versionMode === 'fixed' && !selection.clientVersion,
+  },
 )
 const fields = computed(() => ([
   {
@@ -38,11 +42,11 @@ const fields = computed(() => ([
 ] as const))
 
 const versionMode = computed({
-  get: () => effective.value?.versionMode ?? 'latest',
+  get: () => fieldSelection.value?.versionMode ?? 'latest',
   set: (value: string) => {
-    if (effective.value) {
+    if (fieldSelection.value) {
       model.value = {
-        ...effective.value,
+        ...fieldSelection.value,
         versionMode: value === 'fixed'
           ? 'fixed'
           : 'latest',
@@ -55,9 +59,9 @@ const versionMode = computed({
 })
 
 function updateField(key: keyof ProfileSelection, value: string) {
-  if (effective.value) {
+  if (fieldSelection.value) {
     model.value = {
-      ...effective.value,
+      ...fieldSelection.value,
       [key]: key === 'clientVersion'
         ? value || null
         : value,
@@ -73,18 +77,18 @@ function updateField(key: keyof ProfileSelection, value: string) {
     </template>
     <div class="grid gap-4 sm:grid-cols-2">
       <BaseFormItem :label="t('settings.clientProfile.clientType')">
-        <BaseInput model-value="Grok CLI" readonly :disabled="disabled || loading" />
+        <BaseInput model-value="Grok CLI" readonly :disabled="fieldsDisabled" />
       </BaseFormItem>
       <BaseFormItem :label="t('settings.clientProfile.versionStrategy')">
-        <BaseSelect v-model="versionMode" class="w-full" :disabled="disabled || loading" :options="[{ label: t('settings.clientProfile.followLatestVersion'), value: 'latest' }, { label: t('settings.clientProfile.customVersion'), value: 'fixed' }]" />
+        <BaseSelect v-model="versionMode" class="w-full" :disabled="fieldsDisabled" :options="[{ label: t('settings.clientProfile.followLatestVersion'), value: 'latest' }, { label: t('settings.clientProfile.customVersion'), value: 'fixed' }]" />
       </BaseFormItem>
     </div>
-    <div v-if="effective?.versionMode === 'fixed'" class="grid gap-4 sm:grid-cols-2">
-      <BaseFormItem :label="t('settings.clientProfile.grokCliVersion')" required>
-        <BaseInput :model-value="effective?.clientVersion ?? ''" :disabled="disabled || loading" :placeholder="t('settings.clientProfile.forExample')" @update:model-value="updateField('clientVersion', $event)" />
+    <div v-if="fieldSelection?.versionMode === 'fixed'" class="grid gap-4 sm:grid-cols-2">
+      <BaseFormItem :label="t('settings.clientProfile.grokCliVersion')" :required="!fieldsDisabled">
+        <BaseInput :model-value="fieldSelection?.clientVersion ?? ''" :disabled="fieldsDisabled" :placeholder="t('settings.clientProfile.forExample')" @update:model-value="updateField('clientVersion', $event)" />
       </BaseFormItem>
-      <BaseFormItem v-for="field in fields" :key="field.key" :label="field.label" required>
-        <BaseInput :model-value="effective?.[field.key]" :disabled="disabled || loading" @update:model-value="updateField(field.key, $event)" />
+      <BaseFormItem v-for="field in fields" :key="field.key" :label="field.label" :required="!fieldsDisabled">
+        <BaseInput :model-value="fieldSelection?.[field.key]" :disabled="fieldsDisabled" @update:model-value="updateField(field.key, $event)" />
       </BaseFormItem>
     </div>
   </ProfileEditorFrame>

@@ -180,9 +180,16 @@ pub struct LoggingConfig {
     /// 将完整请求原文写入独立诊断日志；默认关闭，因为内容包含凭据。
     #[serde(default)]
     pub request_dump: bool,
+    /// 入口转储从属于 request_dump；独立采集任务不受影响。
+    #[serde(default = "default_request_dump_ingress")]
+    pub request_dump_ingress: bool,
     /// 保留旧配置的正数校验，默认 1 天；实际清理由管理端运行日志策略控制。
     #[serde(default = "default_request_dump_retention_days")]
     pub request_dump_retention_days: usize,
+}
+
+fn default_request_dump_ingress() -> bool {
+    true
 }
 
 fn default_file_retention_days() -> usize {
@@ -225,6 +232,11 @@ impl LoggingConfig {
                 "host.logging.file.max_file_size_mb",
             ));
         }
+        if self.file.async_rotation && !self.file.async_compression {
+            return Err(ConfigError::InvalidField(
+                "host.logging.file.async_rotation",
+            ));
+        }
         self.file.queue_limits()?;
         if self.request_dump_retention_days == 0 {
             return Err(ConfigError::InvalidField(
@@ -254,6 +266,9 @@ pub struct FileLoggingConfig {
     /// 由独立线程压缩已关闭的分片
     #[serde(default)]
     pub async_compression: bool,
+    /// 在归档前由独立线程按顺序同步已关闭的原始分片
+    #[serde(default)]
+    pub async_rotation: bool,
 }
 
 impl FileLoggingConfig {

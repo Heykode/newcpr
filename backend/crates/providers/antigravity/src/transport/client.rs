@@ -122,6 +122,7 @@ impl From<bool> for GenerateMode {
 }
 
 pub(crate) struct CloudCodeClient {
+    passthrough: bool,
     client: Client,
     origin: Url,
     system_instruction: Box<RawValue>,
@@ -141,7 +142,7 @@ impl CloudCodeClient {
         proxy: Option<&OutboundProxy>,
         profile: &ClientProfile,
     ) -> Result<Client, ProviderError> {
-        gateway_egress::http_client(proxy)
+        let builder = gateway_egress::http_client(proxy)
             .map_err(|e| unsent(Kind::ProviderInfrastructureUnavailable).with_source(e))?
             // 官方 AGY 使用 HTTP/1.1；显式选择 TLS 后端，避免工作区 feature 合并切到系统 TLS
             .use_rustls_tls()
@@ -150,12 +151,15 @@ impl CloudCodeClient {
             .pool_max_idle_per_host(100)
             .read_timeout(GENERATION_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .user_agent(profile.user_agent())
-            .build()
-            .map_err(|e| {
-                unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
-            })
+            .retry(reqwest::retry::never());
+        let builder = if profile.passthrough {
+            builder
+        } else {
+            builder.user_agent(profile.user_agent())
+        };
+        builder.build().map_err(|e| {
+            unsent(Kind::ProviderInfrastructureUnavailable).with_source(e.without_url())
+        })
     }
 
     pub(super) fn with_client(
@@ -165,6 +169,7 @@ impl CloudCodeClient {
         use_quota_credits: bool,
     ) -> Result<Self, ProviderError> {
         Ok(Self {
+            passthrough: profile.passthrough,
             client,
             origin: origin.clone(),
             use_quota_credits,
@@ -337,7 +342,7 @@ impl CloudCodeClient {
         media: &str,
     ) -> Result<Response, ProviderError> {
         for header in headers {
-            if super::headers::managed_header(header.name()) {
+            if super::headers::managed_header(header.name(), self.passthrough) {
                 continue;
             }
             let name = reqwest::header::HeaderName::from_bytes(header.name().as_bytes())

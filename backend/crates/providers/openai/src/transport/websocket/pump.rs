@@ -3,7 +3,9 @@
 //! 业务消息通过有界队列交付，Ping/Pong 由 pump 消费，不刷新生成期间的消息等待超时
 //! 入站背压暂停读取，仍可接收关闭命令；已观察到的终止先释放 socket，再等待终止消息交付
 
-use gateway_core::engine::response_control::{ResponseControl, ResponseControlTransport};
+use gateway_core::engine::response_control::{
+    InFlightInterruptPolicy, ResponseControl, ResponseControlTransport,
+};
 
 use std::sync::{
     Arc, Mutex,
@@ -429,7 +431,7 @@ impl PumpedWebSocket {
                 compression_threshold: self.compression_threshold,
             });
             let target: Arc<dyn ResponseControlTransport> = transport.clone();
-            control.bind(&target);
+            control.bind_with_policy(&target, InFlightInterruptPolicy::Forward);
             transport
         });
     }

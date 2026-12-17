@@ -2,7 +2,7 @@ import type { ProtectionDraft } from '../components/error-protection/form'
 import type { rotationOptions } from '../constants'
 import type { CodexPrivacyPolicy, PromptRewriteRule, ProviderRequestProfiles } from '@/api'
 import type { AccountAffinity, RequestTuning } from '@/api/modules/settings'
-import { cloneDeep } from 'es-toolkit'
+import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { getSettings, updateSettings } from '@/api'
 import { defaultRequestLocation } from '@/api/modules/proxies'
@@ -34,6 +34,18 @@ function defaultProtection(): ProtectionDraft {
 
 type RotationStrategy = (typeof rotationOptions)[number]['value']
 
+type Settings = Awaited<ReturnType<typeof getSettings>>
+
+// OpenAI 画像由独立接口写入。整页只比较自己可能覆盖的设置，不能用新版本覆盖他人的修改。
+function settingsExceptOpenAiProfile(data: Settings) {
+  return {
+    ...data,
+    configRevision: undefined,
+    updatedAt: undefined,
+    providerRequestProfiles: { ...data.providerRequestProfiles, openai: undefined },
+  }
+}
+
 const requestTuningFallbacks: RequestTuning = {
   smartScheduling: defaultSmartScheduling(),
   maxAccountSwitches: 31,
@@ -62,6 +74,8 @@ export function useSettingsForm() {
   const saving = saveAction.loading
   const error = shallowRef('')
   const configRevision = shallowRef(0)
+  let savedSettings: ReturnType<typeof settingsExceptOpenAiProfile> | undefined
+  let profileSaved = false
   const mappings = ref<Array<{ requestedModel: string, upstreamModel: string }>>([])
   const savedAntigravityRefresh = shallowRef(true)
   const savedProfiles = shallowRef<ProviderRequestProfiles>({})
@@ -145,7 +159,13 @@ export function useSettingsForm() {
     return normalized && !isSemver(normalized) ? t('settings.form.enterStandardSemverForExample') : ''
   }
 
-  function applySettings(data: Awaited<ReturnType<typeof getSettings>>) {
+  function markOpenAiProfileSaved() {
+    profileSaved = true
+  }
+
+  function applySettings(data: Settings) {
+    savedSettings = cloneDeep(settingsExceptOpenAiProfile(data))
+    profileSaved = false
     form.promptRewriteRules = cloneDeep(data.promptRewriteRules ?? [])
     configRevision.value = data.configRevision
     form.antigravityBackgroundRefresh = data.providerSettings?.antigravity?.backgroundRefresh !== false
@@ -378,6 +398,15 @@ export function useSettingsForm() {
       return
     }
     await saveAction.run(async () => {
+      if (profileSaved) {
+        const latest = await getSettings()
+        if (!isEqual(savedSettings, settingsExceptOpenAiProfile(latest))) {
+          toast.warning('其他设置已更新，请刷新后再操作')
+          return
+        }
+        configRevision.value = latest.configRevision
+        profileSaved = false
+      }
       const result = await updateSettings({
         configRevision: configRevision.value,
         providerSettings: form.antigravityBackgroundRefresh === savedAntigravityRefresh.value ? {} : { antigravity: { backgroundRefresh: form.antigravityBackgroundRefresh } },
@@ -419,7 +448,7 @@ export function useSettingsForm() {
     }, {
       onError: (cause) => {
         // 明确拒绝的请求保留草稿，执行结果未知时仍回读设置以同步已提交的版本
-        if (cause instanceof ApiError && cause.status !== 409
+        if (!profileSaved && cause instanceof ApiError && cause.status !== 409
           && (cause.kind !== 'api' || cause.status < 400 || cause.status >= 500)) {
           void loadSettings(true)
         }
@@ -448,6 +477,7 @@ export function useSettingsForm() {
     minCodexDesktopVersionError,
     minCodexCliVersionError,
     saveSettings,
+    markOpenAiProfileSaved,
     loadSettings,
   }
 }

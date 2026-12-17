@@ -248,6 +248,13 @@
       "keepCurrent": "保持当前",
       "keepExisting": "保留各账号的连接设置",
       "deploymentDefault": "部署默认出口",
+      "egressUnknown": "出口策略未知",
+      "fixedIpv6Reuse": "固定 IPv6 · 复用连接",
+      "fixedIpv6Fresh": "固定 IPv6 · 新建连接",
+      "rotatingIpv6Reuse": "轮询 IPv6 · 复用连接",
+      "rotatingIpv6Fresh": "轮询 IPv6 · 新建连接",
+      "mihomoPool": "Mihomo 会话代理池",
+      "standardPool": "普通代理池",
       "deploymentDefaultHelp": "使用网关环境代理，未配置时直连",
       "disabledSuffix": "（已禁用）",
       "testFailed": "（测试失败）",
@@ -635,7 +642,8 @@
       "credentialsHaveExpired": "凭据已过期",
       "invalidCredentials": "凭据无效",
       "accountUnavailable": "账号不可用或已被封禁",
-      "count": "账号数"
+      "count": "账号数",
+      "proxy": "代理"
     },
     "page": {
       "description": "维护账号池，查看可用性、配额与使用状态",

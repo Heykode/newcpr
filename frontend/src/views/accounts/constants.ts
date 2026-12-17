@@ -55,7 +55,8 @@ export const accountColumns = defineTableColumns<AccountRow>([
   { key: 'health', label: '健康', kind: 'custom', size: 'lg' },
   { key: 'usage', label: '用量', kind: 'custom', size: '2xl', sortable: true, grow: 1 },
   { key: 'resetCredits', label: '可用重置', kind: 'custom', size: 'md', align: 'center' },
-  { key: 'groups', label: '账号分组', kind: 'status', size: 'xl' },
+  { key: 'groups', label: '账号分组', kind: 'status', size: 'xl', sortable: true },
+  { key: 'outboundProxy', label: t('accounts.fields.proxy'), kind: 'custom', size: 'sm', align: 'center' },
   {
     key: 'lastUsedAt',
     label: '最后使用',
@@ -103,8 +104,11 @@ export const accountColumnOptions = accountColumns
   .filter(column => !['expander', 'selection', 'actions'].includes(column.key))
   .map(column => ({ key: column.key, label: column.label ?? column.key }))
 
+const allowedKeys: string[] = accountColumnOptions.map(column => column.key)
+export const defaultAccountColumnKeys = allowedKeys.filter(key => key !== 'outboundProxy')
+
 export function readAccountColumnKeys(raw: string): string[] {
-  const defaults = accountColumnOptions.map(column => column.key)
+  const defaults = [...defaultAccountColumnKeys]
   try {
     const stored: unknown = JSON.parse(raw)
     const legacy = Array.isArray(stored)
@@ -118,7 +122,7 @@ export function readAccountColumnKeys(raw: string): string[] {
       return defaults
     const selected = [...new Set(keys
       .map(key => key === 'addedAtDisplay' ? 'addedAt' : key)
-      .filter((key): key is string => typeof key === 'string' && defaults.includes(key)))]
+      .filter((key): key is string => typeof key === 'string' && allowedKeys.includes(key)))]
     if ((legacy || version === 2) && !selected.includes('weight'))
       selected.push('weight')
     if (legacy && !selected.includes('reloginCount'))

@@ -57,11 +57,15 @@ pub(crate) async fn record_ingress(
         &capture_id,
         crate::openai::auth::bearer_client_api_key(request.headers()).ok(),
     );
-    let dump = if capture.is_some()
-        || tracing::enabled!(target: "request_dump", tracing::Level::INFO)
-    {
-        let trace = TraceContext::new(correlation_id.as_deref().unwrap_or(&capture_id))
-            .with_capture(capture);
+    let ingress_logging = tracing::enabled!(target: "request_dump::ingress", tracing::Level::INFO);
+    let dump = if capture.is_some() || ingress_logging {
+        let request_id = correlation_id.as_deref().unwrap_or(&capture_id);
+        let trace = if ingress_logging {
+            TraceContext::new(request_id)
+        } else {
+            TraceContext::audit_only(request_id)
+        }
+        .with_capture(capture);
         trace.dump(
             "ingress.request",
             &serde_json::to_vec(&json!({

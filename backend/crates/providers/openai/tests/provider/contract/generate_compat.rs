@@ -1,6 +1,54 @@
 use super::*;
 
 #[tokio::test]
+async fn cache_breakpoints_are_omitted_only_at_codex_oauth_input_boundaries() {
+    let marker = json!({"mode":"explicit"});
+    let original = json!({
+        "model":"gpt-5.4","stream":true,"store":false,
+        "prompt_cache_options":{"ttl":"1h"},
+        "client_metadata":{"extension":{"prompt_cache_breakpoint":marker}},
+        "tools":[{"type":"function","name":"echo","parameters":{
+            "type":"object","properties":{"prompt_cache_breakpoint":{"type":"boolean"}}
+        }}],
+        "input":[
+            {"role":"user","prompt_cache_breakpoint":marker,"content":[
+                {"type":"input_text","text":"one","prompt_cache_breakpoint":marker},
+                {"type":"input_text","prompt_cache_breakpoint":null,"text":"two",
+                 "extension":{"prompt_cache_breakpoint":marker}}
+            ]},
+            {"type":"function_call","call_id":"call_1","name":"echo","arguments":"{\"prompt_cache_breakpoint\":true}"},
+            {"type":"function_call_output","call_id":"call_1","output":[
+                {"type":"input_text","text":"result","prompt_cache_breakpoint":marker}
+            ]},
+            {"type":"message","role":"user","content":"literal","prompt_cache_breakpoint":marker},
+            {"type":"future_item","output":{"prompt_cache_breakpoint":marker},"content":[null,"literal"]},
+            "opaque"
+        ]
+    });
+    let mut oauth_input = original["input"].clone();
+    for path in ["/0", "/0/content/0", "/0/content/1", "/2/output/0", "/3"] {
+        oauth_input
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("prompt_cache_breakpoint");
+    }
+    for websocket in [false, true] {
+        let sent = capture_downstream_request(original.clone(), websocket, false).await;
+        let expected = &oauth_input;
+        assert_eq!(sent["input"].to_string(), expected.to_string());
+        for path in [
+            "/tools",
+            "/client_metadata/extension",
+            "/prompt_cache_options",
+        ] {
+            assert_eq!(sent.pointer(path), original.pointer(path));
+        }
+    }
+}
+
+#[tokio::test]
 async fn disable_fast_rewrites_only_the_top_level_known_fast_tier() {
     for (disable_fast, requested, expected) in [
         (false, "priority", "priority"),

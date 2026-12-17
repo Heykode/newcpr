@@ -113,7 +113,12 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
             history[0]["content"] = json!("edited");
         }
         let instructions = if turn < 4 { "original" } else { "changed" };
-        let mut body = codex_request_body("model", instructions, history.clone());
+        let mut input = history.clone();
+        input[0]["prompt_cache_breakpoint"] = json!({"type":"auto"});
+        if turn >= 1 {
+            input[3]["prompt_cache_breakpoint"] = json!({"type":"auto"});
+        }
+        let mut body = codex_request_body("model", instructions, input);
         body.insert("client_extension".into(), json!(turn));
         if turn >= 14 {
             body.insert("tools".into(), json!([{"type":"function","name":"other"}]));
@@ -121,16 +126,23 @@ async fn http_history_follows_completed_output_on_its_own_connection() {
         let mut request = CodexResponsesRequest::from_body(body);
         request.client_api_key_id = Some(if turn < 5 { "key-a" } else { "key-b" }.into());
         request.local_conversation_id = Some(if turn < 6 { "session" } else { "other" }.into());
-        let original = request.body().clone();
-        backend
-            .create_response(&request, request_context("req", Some("acct")))
+        let original = serde_json::to_vec(request.body()).unwrap();
+        let response = backend
+            .create_response_stream_with_pool_account(
+                &mut request,
+                request_context("req", Some("acct")),
+                None,
+            )
             .await
             .unwrap();
         assert_eq!(
-            request.body(),
-            &original,
+            serde_json::to_vec(request.body()).unwrap(),
+            original,
             "transport must preserve full input"
         );
+        collect_backend_response(response, Instant::now())
+            .await
+            .unwrap();
         let sent = seen.recv().await.unwrap();
         if matches!(turn, 1 | 2 | 4 | 8 | 9 | 10 | 12 | 15) {
             assert_eq!(sent["previous_response_id"], format!("resp_{}", turn - 1));

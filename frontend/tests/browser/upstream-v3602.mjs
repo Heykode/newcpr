@@ -23,7 +23,7 @@ createApp({render:()=>h('main',{style:'padding:16px;max-width:900px;margin:auto;
  h('div',{'data-time':true},h(Time,{value:'2026-11-29T08:30:00Z'})),
  h('div',{'data-metrics':true,style:'min-width:0'},h(Metrics,{profile:{summary:{totalTextTokens:1234567,peakTokens:987654,longestTaskDurationMs:360000,currentStreakDays:2,longestStreakDays:3}},loading:false})),
  h(Activity,{dailyUsage:[{date,tokens:1234}]}),
- h('div',{'data-preview':true,style:'min-width:0'},h(Preview,{preview:{userAgent:'Synthetic client',error:'Synthetic version lookup failed',versionSource:'official'},previewing:false,needsVersionInput:false})),
+ h('div',{'data-preview':true,style:'min-width:0'},h(Preview,{preview:{userAgent:'Synthetic client',error:'Synthetic version lookup failed',versionSource:'official'},previewing:false,passthrough:false,needsVersionInput:false})),
 ])}).use(i18n).mount('#app')
 `
 

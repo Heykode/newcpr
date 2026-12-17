@@ -867,10 +867,18 @@ impl ProviderAdminRegistry {
     }
 
     /// 返回所有已注册 Provider 的 Dashboard 上游身份画像。
-    pub fn dashboard_wire_profiles(&self) -> Vec<DashboardWireProfile> {
+    pub fn dashboard_wire_profiles(
+        &self,
+        profiles: &crate::model::settings::ProviderRequestProfiles,
+    ) -> Vec<DashboardWireProfile> {
         self.providers
-            .values()
-            .filter_map(|provider| provider.dashboard_wire_profile())
+            .iter()
+            .filter_map(|(kind, provider)| {
+                profiles
+                    .get(kind)
+                    .and_then(|profile| provider.configured_wire_profile(profile))
+                    .or_else(|| provider.dashboard_wire_profile())
+            })
             .collect()
     }
 

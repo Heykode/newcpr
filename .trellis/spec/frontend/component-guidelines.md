@@ -159,6 +159,11 @@ Questions to answer:
 
 ### 输入控件（官方 UI v0.11.0）
 
+- `BaseForm.disabled` 通过 `useFormDisabled` 传给控件。控件缺省值为 `undefined`，
+  显式 `false` 可覆盖父表单。动态禁用时关闭已展开的选择器、颜色与图标弹层，
+  不留下键盘或鼠标提交入口。禁用文字相对禁用容器底色保持可读。
+- `BaseSwitch` 的滑块相对实际轨道定位；明暗、窄屏、非整数缩放及自定义宽度
+  都要核对两端内边距，不能依赖容器查询单位在各浏览器中的取整一致。
 - Input、Textarea、Select、InputTag、NumberInput 共用 `controls/input-styles.ts` 的行高、
   内缩、禁用和错误状态。尺寸接现有 `sm/md/lg`；NumberInput 默认仍为 `sm`。
   输入/标签/选择器的默认宽度放在组件层，让调用方宽度类可以覆盖。

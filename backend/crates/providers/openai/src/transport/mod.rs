@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod client;
 mod client_json;
 mod client_live;
+mod client_projection;
 mod client_sse;
 mod correlation;
 pub mod diagnostics;
@@ -38,11 +39,10 @@ pub use self::{
         CodexModelCatalogSnapshot, parse_codex_model_catalog,
     },
     client::{
-        CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendJsonResponse,
-        CodexBackendSseStream, CodexBackendStreamingResponse, CodexBackendTransport,
-        CodexClientError, CodexClientResult, CodexRateLimitUpdates, CodexRequestContext,
-        CodexResponseMetadataUpdates, CodexTransportDecision, CodexTransportMetrics,
-        build_reqwest_client,
+        CodexAccountSelectionTelemetry, CodexBackendClient, CodexBackendSseStream,
+        CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError, CodexClientResult,
+        CodexRateLimitUpdates, CodexRequestContext, CodexResponseMetadataUpdates,
+        CodexTransportDecision, CodexTransportMetrics, build_reqwest_client,
     },
     client_live::CodexLiveCallResponse,
     diagnostics::{CodexUpstreamDiagnostics, CodexUpstreamSendPhase},

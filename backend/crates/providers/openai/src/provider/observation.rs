@@ -793,7 +793,6 @@ pub(super) const fn accepts_backend_transport(
 }
 
 pub(super) fn codex_request_context<'a>(
-    request: &'a CodexResponsesRequest,
     request_id: &'a str,
     account: &'a ProviderAccount,
     installation_id: &'a str,
@@ -807,16 +806,16 @@ pub(super) fn codex_request_context<'a>(
         authorization: authorization.expose_secret(),
         account_id: account.upstream_account_id(),
         request_id,
-        turn_state: request.turn_state.as_deref(),
-        turn_metadata: request.turn_metadata.as_deref(),
-        version: request.version.as_deref(),
-        codex_window_id: request.codex_window_id.as_deref(),
-        parent_thread_id: request.parent_thread_id.as_deref(),
+        turn_state: None,
+        turn_metadata: None,
+        version: None,
+        codex_window_id: None,
+        parent_thread_id: None,
         cookie_header: cookie_header.map(ExposeSecret::expose_secret),
         installation_id: Some(installation_id),
-        session_id: request.client_session_id.as_deref(),
-        thread_id: request.client_thread_id.as_deref(),
-        client_request_id: request.client_request_id.as_deref(),
+        session_id: None,
+        thread_id: None,
+        client_request_id: None,
         account_selection,
     }
 }

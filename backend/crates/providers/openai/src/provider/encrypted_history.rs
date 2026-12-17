@@ -72,9 +72,8 @@ impl InvalidEncryptedHistory {
     }
 }
 
-fn scope(response: &ColdResponse) -> Option<DigestKey> {
-    let session = response
-        .request
+fn scope(response: &ColdResponse, request: &CodexResponsesRequest) -> Option<DigestKey> {
+    let session = request
         .local_conversation_id
         .as_deref()
         .filter(|value| !value.is_empty())?;
@@ -188,27 +187,29 @@ fn retry_request(
     Some((retry, removed))
 }
 
-pub(super) fn recovering_stream(mut response: ColdResponse) -> EventStream {
-    if !eligible(&response.request)
+pub(super) fn recovering_stream(
+    mut response: ColdResponse,
+    mut request: CodexResponsesRequest,
+) -> EventStream {
+    if !eligible(&request)
         || !matches!(
             response.lease.authentication(),
             crate::credential::CodexRuntimeAuthentication::OAuth(_)
         )
-        || !response
-            .request
+        || !request
             .input()
             .iter()
             .any(|item| encrypted_reasoning(item).is_some())
     {
-        return cold_response_stream_once(response);
+        return cold_response_stream_once(response, request);
     }
     response.client = response.client.with_same_attempt_recovery();
     let cache = response.encrypted_history.clone();
-    let scope = scope(&response);
+    let scope = scope(&response, &request);
     if let Some(scope) = scope {
         let known = cache.known(scope);
         if !known.is_empty() {
-            let mut cleaned = (*response.request).clone();
+            let mut cleaned = request.clone();
             let removed = strip(&mut cleaned, Some(&known));
             if !removed.is_empty() && !cleaned.input().is_empty() {
                 response.context.trace().record(
@@ -217,53 +218,52 @@ pub(super) fn recovering_stream(mut response: ColdResponse) -> EventStream {
                         "phase":"known_invalid_removed", "items":removed.len(),
                     }),
                 );
-                response.request = Arc::new(cleaned);
+                request = cleaned;
             }
         }
     }
     Box::pin(async_stream::try_stream! {
-        let mut retry = response.clone();
-        let mut stream = cold_response_stream_once(response);
-        let mut recovery_used = false;
+        // 首次发送只借用原文，释放组帧和流的借用后才能构造恢复请求。
+        let mut stream = cold_response_stream_once(response.clone(), &mut request);
         let mut client_committed = false;
-        let mut pending_digests: Option<Vec<DigestKey>> = None;
-        while let Some(result) = stream.next().await {
-            match result {
-                Ok(event) => {
+        let error = loop {
+            match stream.next().await {
+                Some(Ok(event)) => {
                     client_committed |= event.has_client_event();
-                    let completed = event
-                        .canonical_facts()
-                        .iter()
-                        .any(|event| matches!(event, GatewayEvent::Completed(meta)
-                            if matches!(meta.finish_reason(), Some(FinishReason::Stop | FinishReason::ToolCall))))
-                        && !super::observation::terminal_response_is_incomplete(std::slice::from_ref(&event));
-                    if completed && let (Some(scope), Some(digests)) = (scope, pending_digests.take()) {
-                        cache.remember(scope, &digests);
-                    }
                     yield event;
                 }
-                Err(error) => {
-                    let explicit_rejection = error.upstream_code().map(OpaqueUpstreamValue::as_str)
-                        == Some("invalid_encrypted_content");
-                    if !client_committed && !recovery_used && explicit_rejection && !retry.context.deadline().is_elapsed()
-                        && !retry.context.cancellation().is_cancelled()
-                        && let Some((request, digests)) = retry_request(&retry.request)
-                    {
-                        drop(stream);
-                        retry.context.trace().record("native.encrypted_history", json!({
-                            "phase":"same_account_retry", "reason":"invalid_encrypted_content",
-                            "attempt":2, "items":digests.len(),
-                        }));
-                        recovery_used = true;
-                        retry.request = Arc::new(request);
-                        pending_digests = Some(digests);
-                        tokio::task::yield_now().await;
-                        stream = cold_response_stream_once(retry.clone());
-                    } else {
-                        Err(error)?;
-                    }
-                }
+                Some(Err(error)) => break error,
+                None => return,
             }
+        };
+        drop(stream);
+        if client_committed
+            || error.upstream_code().map(OpaqueUpstreamValue::as_str) != Some("invalid_encrypted_content")
+            || response.context.deadline().is_elapsed()
+            || response.context.cancellation().is_cancelled()
+        {
+            Err(error)?;
+            return;
+        }
+        let (retry, digests) = retry_request(&request).ok_or(error)?;
+        drop(request);
+        response.context.trace().record("native.encrypted_history", json!({
+            "phase":"same_account_retry", "reason":"invalid_encrypted_content",
+            "attempt":2, "items":digests.len(),
+        }));
+        tokio::task::yield_now().await;
+        let mut stream = cold_response_stream_once(response, retry);
+        let mut pending_scope = scope;
+        while let Some(result) = stream.next().await {
+            let event = result?;
+            if event.canonical_facts().iter().any(|fact| matches!(fact,
+                GatewayEvent::Completed(meta) if matches!(meta.finish_reason(), Some(FinishReason::Stop | FinishReason::ToolCall))))
+                && !super::observation::terminal_response_is_incomplete(std::slice::from_ref(&event))
+                && let Some(scope) = pending_scope.take()
+            {
+                cache.remember(scope, &digests);
+            }
+            yield event;
         }
     })
 }

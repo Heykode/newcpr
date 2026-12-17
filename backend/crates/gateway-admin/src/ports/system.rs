@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use futures::Stream;
 
 use crate::model::system::{
-    SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck, SystemUpdateDetail,
-    SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
+    FileLogMetrics, SystemOperationAccepted, SystemUpdateChannel, SystemUpdateCheck,
+    SystemUpdateDetail, SystemUpdateEvent, SystemUpdateStatus, SystemVersion,
 };
 
 /// Host 系统操作失败类型。
@@ -98,6 +98,11 @@ pub type SystemUpdateEventStream = Pin<Box<dyn Stream<Item = SystemUpdateEvent> 
 /// 版本、自更新、回滚和重启能力；实现唯一归 gateway-host。
 #[async_trait]
 pub trait SystemOperations: Send + Sync {
+    /// 未启用文件日志的宿主没有可报告的通道
+    fn file_log_metrics(&self) -> Vec<FileLogMetrics> {
+        Vec::new()
+    }
+
     async fn version(&self) -> Result<SystemVersion, SystemOperationError>;
 
     async fn update_detail(

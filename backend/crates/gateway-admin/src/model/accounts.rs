@@ -106,6 +106,7 @@ pub enum AccountSortField {
     Status,
     PlanType,
     Usage,
+    Groups,
     LastUsedAt,
     ReloginCount,
     CreatedAt,
@@ -461,6 +462,8 @@ pub enum AccountTransport {
 /// 同一状态快照下的账号事实与唯一状态投影。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountPageItem {
+    pub outbound_proxy_summary: Option<super::proxies::AccountProxySummary>,
+    pub effective_egress_mode: Option<gateway_core::provider_ports::egress::EgressMode>,
     pub connection: Option<AccountConnection>,
     pub model_cooldowns: Vec<gateway_core::provider_ports::ProviderScopedCooldown>,
     pub platform_icon: Option<String>,

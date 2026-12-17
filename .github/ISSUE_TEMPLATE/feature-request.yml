@@ -8,14 +8,14 @@ body:
     id: use-case
     attributes:
       label: 使用场景与当前不便
-      description: 你想完成什么，现在卡在哪一步？
+      description: 请举例说明想完成的任务、当前做法和遇到的不便。
     validations:
       required: true
   - type: textarea
     id: expected-behavior
     attributes:
       label: 期望行为
-      description: 举例说明你希望怎样操作，无需设计技术方案
+      description: 在这个场景下，怎样的结果能解决问题？无需设计技术方案。
     validations:
       required: true
   - type: textarea

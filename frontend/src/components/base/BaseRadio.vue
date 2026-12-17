@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ComponentSize } from './controls/types'
 import { computed, useAttrs, useTemplateRef } from 'vue'
+import { useFormDisabled } from './BaseForm/composables/useFormDisabled'
 import { useFormField } from './BaseForm/composables/useFormField'
 import { choiceLabelClasses, useComponentSize } from './controls/size'
 
@@ -18,7 +19,7 @@ const props = withDefaults(
   }>(),
   {
     validateEvent: true,
-    disabled: false,
+    disabled: undefined,
     showLabel: false,
   },
 )
@@ -28,6 +29,7 @@ defineSlots<{
   default?: () => unknown
 }>()
 
+const disabled = useFormDisabled(props)
 const componentSize = useComponentSize(() => props.size)
 
 const model = defineModel<string | number>({ required: true })
@@ -39,7 +41,7 @@ const checked = computed(() => model.value === props.value)
 const indicatorClasses = computed(() => [
   'relative inline-grid shrink-0 place-items-center rounded-full transition-colors duration-150 motion-reduce:transition-none',
   { sm: 'size-3.5', md: 'size-4', lg: 'size-5' }[componentSize.value],
-  props.disabled
+  disabled.value
     ? 'bg-cp-bg-container-disabled text-cp-text-disabled'
     : invalid.value
       ? checked.value ? 'bg-cp-error text-cp-white' : 'bg-cp-error-container text-transparent shadow-[inset_0_0_0_1px_var(--cp-color-error)]'

@@ -6,9 +6,43 @@ use gateway_admin::{
     ports::{provider::AccountPlan, store::AccountListContext},
 };
 
+use gateway_admin::model::proxies::AccountProxySummary;
+use gateway_core::provider_ports::egress::EgressMode;
+
+pub(crate) struct AdminAccountRow {
+    pub(crate) summary: ProviderAccountSummary,
+    pub(crate) platform_icon: Option<String>,
+    pub(crate) transport: Option<String>,
+    pub(crate) outbound_proxy_summary: Option<AccountProxySummary>,
+    pub(crate) effective_egress_mode: Option<EgressMode>,
+}
+
+pub(super) fn account_egress_mode(row: &sqlx::postgres::PgRow) -> StoreResult<Option<EgressMode>> {
+    get::<Option<String>>(row, "effective_egress_mode")?
+        .map(|mode| EgressMode::parse(&mode).ok_or_else(|| invalid("invalid egress mode")))
+        .transpose()
+}
+
+pub(super) fn account_proxy_summary(
+    row: &sqlx::postgres::PgRow,
+) -> StoreResult<Option<AccountProxySummary>> {
+    let Some(name) = get(row, "proxy_name")? else {
+        return Ok(None);
+    };
+    Ok(Some(AccountProxySummary {
+        name,
+        enabled: get(row, "outbound_proxy_enabled")?,
+        detected_location: super::super::proxies::detected_location_from_row(row)?,
+        last_test_success: get(row, "last_test_success")?,
+        exit_ipv4: get(row, "last_test_ipv4")?,
+        exit_ipv6: get(row, "last_test_ipv6")?,
+        location_status: get(row, "location_status")?,
+    }))
+}
+
 pub(crate) struct AdminAccountPageRows {
     pub(crate) config_revision: AdminRevision,
-    pub(crate) accounts: Vec<(ProviderAccountSummary, Option<String>, Option<String>)>,
+    pub(crate) accounts: Vec<AdminAccountRow>,
     pub(crate) total: u64,
     pub(crate) summary: AccountSummary,
 }
@@ -144,6 +178,13 @@ pub(crate) async fn load_admin_account_page(
         Some(AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt) => {
             "left join unnest($12::text[], $13::bigint[], $14::timestamptz[]) usage(provider_account_ref,total_tokens,last_used_at) on usage.provider_account_ref=a.id"
         }
+        Some(AdminAccountSortField::Groups) => {
+            "left join (
+                select m.provider_account_id, array_agg(lower(g.name) order by lower(g.name)) as label
+                from account_group_accounts m join account_groups g on g.id=m.account_group_id
+                group by m.provider_account_id
+             ) group_values on group_values.provider_account_id=a.id"
+        }
         Some(AdminAccountSortField::PlanType) => {
             "join unnest($12::text[], $18::text[]) plans(id,label) on plans.id=a.id"
         }
@@ -178,9 +219,13 @@ pub(crate) async fn load_admin_account_page(
              cross join (select least((select started_at from model_requests order by started_at, id limit 1), $2::timestamptz) as started_at) earliest
             where id = 1
          )
-         select coalesce((select enabled from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id), true) as outbound_proxy_enabled,
-            coalesce((select max_websocket_connections from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id), 0) as max_websocket_connections,
-            (select case when auto_location then detected_location_json -> 'location' else request_location_json end from outbound_proxies where outbound_proxies.id = a.outbound_proxy_id and enabled) as request_location_json,
+         select p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
+                  case when a.provider_kind = 'openai' and a.request_proxy_source = 'account'
+                       then coalesce(e.mode, es.default_mode) end as effective_egress_mode,
+                  p.detected_location_json, coalesce(p.last_location_detection_json->>'status','') as location_status,
+                  coalesce(p.enabled, true) as outbound_proxy_enabled,
+                coalesce(p.max_websocket_connections, 0) as max_websocket_connections,
+                case when p.enabled then case when p.auto_location then p.detected_location_json -> 'location' else p.request_location_json end end as request_location_json,
                 a.credential_proxy_id, a.outbound_proxy_id, a.outbound_proxy_url, a.id, a.provider_kind, a.name, a.custom_name, a.platform_icon, a.email, a.upstream_user_id,
                 a.upstream_account_id, a.plan_type, a.authentication_kind,
                 a.provider_credentials_json ->> 'transport' as response_transport,
@@ -214,6 +259,9 @@ pub(crate) async fn load_admin_account_page(
                ) ordered
            ) page on true
            left join provider_accounts a on a.id = page.id
+           left join provider_egress_account_overrides e on e.provider_account_id = a.id
+           left join provider_egress_settings es on es.id = 1
+           left join outbound_proxies p on p.id = a.outbound_proxy_id
           order by page.page_position"
     );
     // 动态片段只来自封闭排序枚举；请求值、字段路径和展示名都使用 bind。
@@ -321,9 +369,13 @@ pub(crate) async fn load_admin_account_page(
                 .map(|_| row)
         })
         .map(|row| {
-            let icon = get(&row, "platform_icon")?;
-            let transport = get(&row, "response_transport")?;
-            Ok((account_summary_from_row(row)?, icon, transport))
+            Ok(AdminAccountRow {
+                platform_icon: get(&row, "platform_icon")?,
+                transport: get(&row, "response_transport")?,
+                outbound_proxy_summary: account_proxy_summary(&row)?,
+                effective_egress_mode: account_egress_mode(&row)?,
+                summary: account_summary_from_row(row)?,
+            })
         })
         .collect::<StoreResult<Vec<_>>>()
         .map_err(|error| admin_store_error(ENTITY, error))?;
@@ -376,6 +428,16 @@ fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
         }
         AdminAccountSortField::Status => {
             "case filtered.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
+        }
+        AdminAccountSortField::Groups => {
+            return match sort.direction {
+                AdminSortDirection::Asc => {
+                    "group_values.label asc nulls first, a.created_at asc, a.id asc".to_owned()
+                }
+                AdminSortDirection::Desc => {
+                    "group_values.label desc nulls last, a.created_at desc, a.id desc".to_owned()
+                }
+            };
         }
         AdminAccountSortField::PlanType => {
             return match sort.direction {

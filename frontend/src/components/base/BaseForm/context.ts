@@ -2,6 +2,7 @@ import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { FormInstance, FormItemContext, FormItemProp, FormLabelPosition, FormRules } from './types'
 
 export interface FormContext extends FormInstance {
+  disabled: ComputedRef<boolean>
   model: ComputedRef<object | undefined>
   rules: ComputedRef<FormRules>
   labelPosition: ComputedRef<FormLabelPosition>

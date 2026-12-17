@@ -1732,6 +1732,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite 0.29.0",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",

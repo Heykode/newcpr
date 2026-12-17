@@ -93,10 +93,10 @@ use crate::transport::websocket::{CodexWebSocketExchangeError, PreviousResponseU
 use crate::transport::{
     CODEX_ALPHA_SEARCH_PATH, CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH,
     CODEX_REALTIME_CALLS_PATH, CODEX_RESPONSES_PATH, CodexAccountSelectionTelemetry,
-    CodexBackendClient, CodexBackendJsonResponse, CodexBackendStreamingResponse,
-    CodexBackendTransport, CodexClientError, CodexRateLimitUpdates, CodexRequestContext,
-    CodexResponseMetadata, CodexResponseMetadataUpdates, CodexTransportMetrics,
-    CodexUpstreamDiagnostics, CodexWebSocketPool, endpoint_url,
+    CodexBackendClient, CodexBackendStreamingResponse, CodexBackendTransport, CodexClientError,
+    CodexRateLimitUpdates, CodexRequestContext, CodexResponseMetadata,
+    CodexResponseMetadataUpdates, CodexTransportMetrics, CodexUpstreamDiagnostics,
+    CodexWebSocketPool, endpoint_url,
 };
 
 mod cache_diagnostics;
@@ -106,6 +106,7 @@ mod encrypted_history;
 mod execution;
 mod failure;
 mod guardian;
+mod images;
 mod live;
 mod observation;
 mod quality_probe;
@@ -1267,10 +1268,16 @@ impl Provider for CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        let session_http_fallback = requirement.allows_pre_send_http_fallback()
-            && transport_affinity_key
-                .as_ref()
-                .is_some_and(|key| self.session_transport_recovery.uses_http(key));
+        let session_http_fallback = lease.transport != crate::credential::ResponsesTransport::Http
+            && requested_transport == CodexProviderTransport::PreferWebSocket
+            && requirement.allows_pre_send_http_fallback()
+            && transport_affinity_key.as_ref().is_some_and(|key| {
+                self.session_transport_recovery.uses_http(
+                    key,
+                    context.attempt_index().get() == 1
+                        && context.transport() == AttemptTransport::Default,
+                )
+            });
         let transport = if lease.transport == crate::credential::ResponsesTransport::Http {
             CodexProviderTransport::HttpOnly
         } else if requirement.requires_websocket() {
@@ -1352,12 +1359,11 @@ impl Provider for CodexProvider {
         } else {
             client
         };
-        let events = cold_response_stream(ColdResponse {
+        let response = ColdResponse {
             encrypted_history: self.encrypted_history.clone(),
             installation_id,
             client,
             response_origin: self.responses_url.clone(),
-            request: Arc::new(upstream_request),
             upstream_model: upstream_model.clone(),
             transport_policy: transport,
             context,
@@ -1376,7 +1382,8 @@ impl Provider for CodexProvider {
                 self.stream_max_retries
             },
             session_capture,
-        });
+        };
+        let events = cold_response_stream(response, upstream_request);
         let stream = ProviderStream::new(metadata, events, lease);
         let stream = if let Some(translator) = translator {
             stream.with_native_response_translator(translator)

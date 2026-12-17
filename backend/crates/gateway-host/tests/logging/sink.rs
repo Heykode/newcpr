@@ -49,13 +49,18 @@ fn blocked_file_output_keeps_http_and_sse_responsive_and_reserves_errors() {
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             }).await.unwrap();
+            use futures::{SinkExt as _, StreamExt as _};
             let app = axum::Router::new()
+                .route("/v1/json", axum::routing::get(|| async {
+                    tracing::error!(target: APPLICATION_LOG_TARGET, path="json", "critical_after_congestion");
+                    "ok"
+                }))
                 .route("/admin/test", axum::routing::get(|| async {
-                    tracing::error!(target: APPLICATION_LOG_TARGET, "critical_after_congestion");
+                    tracing::error!(target: APPLICATION_LOG_TARGET, path="admin", "critical_after_congestion");
                     "ok"
                 }))
                 .route("/v1/test", axum::routing::get(|| async {
-                    tracing::error!(target: APPLICATION_LOG_TARGET, "critical_after_congestion");
+                    tracing::error!(target: APPLICATION_LOG_TARGET, path="stream", "critical_after_congestion");
                     axum::response::Sse::new(futures::stream::iter([
                         Ok::<_, std::convert::Infallible>(axum::response::sse::Event::default().data("first")),
                         Ok(axum::response::sse::Event::default().data("last")),
@@ -68,20 +73,40 @@ fn blocked_file_output_keeps_http_and_sse_responsive_and_reserves_errors() {
                 tracing::info!(target: APPLICATION_LOG_TARGET, sequence, "congested regular log");
             }
             let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
-            for path in ["/admin/test", "/v1/test"] {
+            for path in ["/admin/test", "/v1/json", "/v1/test"] {
                 let response = client.get(format!("http://{address}{path}")).send().await.unwrap();
                 assert!(response.status().is_success());
                 let body = response.text().await.unwrap();
-                if path.starts_with("/v1/") {
+                if path == "/v1/test" {
                     assert!(body.contains("first") && body.contains("last"));
                 } else {
                     assert_eq!(body, "ok");
                 }
             }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let websocket_server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                tracing::error!(target: APPLICATION_LOG_TARGET, path="websocket", "critical_after_congestion");
+                socket.send(tokio_tungstenite::tungstenite::Message::Text("frame".into())).await.unwrap();
+            });
+            let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let (mut websocket, _) = tokio_tungstenite::client_async(format!("ws://{address}/"), stream).await.unwrap();
+            assert_eq!(websocket.next().await.unwrap().unwrap().into_text().unwrap(), "frame");
+            websocket_server.await.unwrap();
             let HealthState::Unhealthy(message) = health.check().await else {
                 panic!("queue overflow must be visible");
             };
             assert!(message.contains("0 warnings/errors"), "{message}");
+            let metrics = bundle.system_operations().file_log_metrics();
+            let [app] = &metrics[..] else {panic!("expected only application logs")};
+            assert_eq!(app.regular.items, 8);
+            assert_eq!(app.regular.peak_items, 8);
+            assert!(app.regular.bytes > 0);
+            assert!(app.rejected_items > 0);
+            assert_eq!((app.rejected_bytes, app.rejected_closed), (0, 0));
+            assert_eq!(app.reserve.items, 4);
             server.abort();
             let _ = server.await;
         });
@@ -99,8 +124,11 @@ fn blocked_file_output_keeps_http_and_sse_responsive_and_reserves_errors() {
             body.lines()
                 .filter(|line| line.contains("critical_after_congestion"))
                 .count(),
-            2
+            4
         );
+        for path in ["admin", "json", "stream", "websocket"] {
+            assert_eq!(body.matches(&format!(r#""path":"{path}""#)).count(), 1);
+        }
         for line in body.lines() {
             serde_json::from_str::<serde_json::Value>(line).unwrap();
         }
@@ -139,7 +167,32 @@ fn file_queue_byte_limit_rejects_oversized_records_but_preserves_warnings() {
         tracing::info!(target: APPLICATION_LOG_TARGET, payload, "oversized info");
         tracing::warn!(target: APPLICATION_LOG_TARGET, payload, "reserved warning");
         tracing::info!(target: APPLICATION_LOG_TARGET, "small info");
+        let system = bundle.system_operations();
         drop(bundle);
+        let metrics = system.file_log_metrics();
+        let app = metrics.iter().find(|m| m.channel == "application").unwrap();
+        assert_eq!(app.regular.limit_bytes, 1024 * 1024);
+        assert_eq!(
+            (
+                app.regular.items,
+                app.regular.bytes,
+                app.reserve.items,
+                app.reserve.bytes
+            ),
+            (0, 0, 0, 0)
+        );
+        assert!(app.regular.peak_bytes > 0 && app.regular.peak_bytes < app.regular.limit_bytes);
+        assert!(app.reserve.peak_bytes > app.regular.limit_bytes);
+        assert_eq!(
+            (app.rejected_items, app.rejected_bytes, app.rejected_closed),
+            (0, 1, 0)
+        );
+        let oauth = metrics
+            .iter()
+            .find(|m| m.channel == "oauth-recovery")
+            .unwrap();
+        assert_eq!(oauth.rejected_bytes, 0);
+        assert!(metrics.iter().all(|m| m.channel != "request-dump"));
         let HealthState::Unhealthy(message) = runtime.block_on(health.check()) else {
             panic!("oversized log must register a rejection");
         };
@@ -147,6 +200,14 @@ fn file_queue_byte_limit_rejects_oversized_records_but_preserves_warnings() {
             message.contains("1 rejected records (0 warnings/errors)"),
             "{message}"
         );
+        tracing::info!(target: APPLICATION_LOG_TARGET, "after shutdown");
+        let channels = system.file_log_metrics();
+        let app = channels
+            .iter()
+            .find(|m| m.channel == "application")
+            .unwrap();
+        assert_eq!(app.rejected_closed, 1);
+        assert_eq!((app.regular.items, app.regular.bytes), (0, 0));
         return;
     }
     let directory = tempfile::tempdir().unwrap();

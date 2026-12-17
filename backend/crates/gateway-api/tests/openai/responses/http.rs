@@ -710,6 +710,7 @@ async fn xai_http_should_leave_compaction_trigger_for_the_xai_provider_adapter()
 
 #[tokio::test]
 async fn request_context_should_resolve_forwarded_precedence_and_peer_fallback() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     let peer = "192.0.2.10:443".parse().expect("peer address");
 
     let mut headers = HeaderMap::new();
@@ -731,8 +732,10 @@ async fn request_context_should_resolve_forwarded_precedence_and_peer_fallback()
             operation_kind: OperationKind::Generate,
             input: Some(json!("hello")),
             client_metadata: None,
-            // 客户端 User-Agent 仅用于本地展示
-            protocol_context: None,
+            // 本地展示去除首尾空白，Provider 保留原始字节，但不透传客户端 IP。
+            protocol_context: Some(json!({"opaque_request_headers": [
+                ["user-agent", STANDARD.encode(b" Codex-CLI/1.0 ")]
+            ]})),
             prompt_cache_key: None,
             previous_response_id: None,
         }
