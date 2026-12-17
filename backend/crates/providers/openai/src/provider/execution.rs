@@ -83,7 +83,7 @@ impl CodexProvider {
             context,
             RawJsonEndpointRequest {
                 response_origin,
-                endpoint_path,
+                target: JsonTarget::Native(endpoint_path),
                 body: image.payload().body().clone(),
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(
                     image.payload().context(),
@@ -129,7 +129,7 @@ impl CodexProvider {
             context,
             RawJsonEndpointRequest {
                 response_origin: self.search_url.clone(),
-                endpoint_path: CODEX_ALPHA_SEARCH_PATH,
+                target: JsonTarget::Native(CODEX_ALPHA_SEARCH_PATH),
                 body: search.payload().body().clone(),
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(
                     search.payload().context(),
@@ -143,16 +143,59 @@ impl CodexProvider {
         .await
     }
 
+    pub(super) async fn execute_video(
+        &self,
+        request: &gateway_core::operation::ProviderHttpRequest,
+        context: AttemptContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        let mut video = self
+            .resources
+            .prepare_video(request, context.client_api_key_ref())
+            .await?;
+        let session_affinity = video.affinity(request, context.client_api_key_ref());
+        let response_origin = self
+            .client
+            .video_url(&video.path)
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        self.execute_raw_json_endpoint(
+            context,
+            RawJsonEndpointRequest {
+                response_origin,
+                body: std::mem::take(&mut video.body),
+                target: JsonTarget::Video(Box::new(video)),
+                passthrough_headers: crate::transport::request::decode_passthrough_headers(
+                    request.payload().context(),
+                ),
+                image_turn_id: None,
+                turn_metadata: request
+                    .payload()
+                    .context()
+                    .get("turn_metadata")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                session_affinity,
+                upstream_model: None,
+            },
+        )
+        .await
+    }
+
     pub(super) async fn execute_raw_json_endpoint(
         &self,
         context: AttemptContext,
         mut request: RawJsonEndpointRequest,
     ) -> Result<ProviderStream, ProviderError> {
-        let image_request = crate::transport::endpoints::is_image_path(request.endpoint_path);
-        let search_request = request.endpoint_path == CODEX_ALPHA_SEARCH_PATH;
-        let endpoint_model = (image_request || search_request)
-            .then(|| observation::endpoint_requested_model_body(&request.body))
-            .flatten();
+        let (image_request, search_request, endpoint_model, file_account) = match &request.target {
+            JsonTarget::Native(path) => {
+                let image = crate::transport::endpoints::is_image_path(path);
+                let search = *path == CODEX_ALPHA_SEARCH_PATH;
+                let model = (image || search)
+                    .then(|| observation::endpoint_requested_model_body(&request.body))
+                    .flatten();
+                (image, search, model, None)
+            }
+            JsonTarget::Video(video) => (false, false, video.model.clone(), video.owner()),
+        };
         let selection_started_at = Instant::now();
         let session_affinity = self
             .resolve_turn_affinity(request.session_affinity, &context)
@@ -187,6 +230,8 @@ impl CodexProvider {
                         upstream_model: endpoint_model.as_ref().map(|model| model.as_str()),
                         image_request,
                         search_request,
+                        video_request: matches!(request.target, JsonTarget::Video(_)),
+                        file_account,
                         requires_oauth: false,
                     })
                     .await
@@ -199,8 +244,10 @@ impl CodexProvider {
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let provider_kind = ProviderKind::new(PROVIDER_NAME)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
-        let stream = request.endpoint_path == CODEX_IMAGE_GENERATIONS_PATH
-            && gateway_protocol::openai::image_generation_stream(&request.body);
+        let stream = matches!(
+            request.target,
+            JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH)
+        ) && gateway_protocol::openai::image_generation_stream(&request.body);
         let transport = UpstreamTransport::new(if stream {
             HTTP_SSE_TRANSPORT
         } else {
@@ -238,32 +285,39 @@ impl CodexProvider {
         let mut turn_metadata = request.turn_metadata.as_deref().and_then(|metadata| {
             crate::transport::request::scope_raw_turn_metadata(metadata, &installation_id)
         });
-        let mut body =
-            crate::transport::request::scope_raw_json_to_account(&request.body, &installation_id);
+        let mut body = request.body;
         {
             let identity = crate::transport::qx_application::AccountCorrelation::for_request(
                 Some(context.client_api_key_ref().as_str()),
                 Some(&installation_id),
             )
             .expect("selected account installation identity");
-            body = crate::transport::request::scope_raw_correlations(
-                &body,
-                identity,
-                request.endpoint_path == CODEX_ALPHA_SEARCH_PATH,
-            );
+            if matches!(request.target, JsonTarget::Native(_)) {
+                body =
+                    crate::transport::request::scope_raw_json_to_account(&body, &installation_id);
+                body = crate::transport::request::scope_raw_correlations(
+                    &body,
+                    identity,
+                    search_request,
+                );
+            }
             identity.scope_endpoint_headers(&mut request.passthrough_headers);
             turn_metadata = turn_metadata.and_then(|raw| identity.scope_metadata(&raw));
         }
         let session = session_affinity
             .as_ref()
             .and_then(CodexSessionAffinity::persistence_hash);
+        let exit_session = match &mut request.target {
+            JsonTarget::Native(_) => session,
+            JsonTarget::Video(video) => video.exit_session(session),
+        };
         let client =
-            self.account_exit_client(&context, lease.account(), session)?
+            self.account_exit_client(&context, lease.account(), exit_session)?
                 .with_account_privacy(
                     context.privacy(),
                     context.cancellation().clone(),
                     lease.account(),
-                    session,
+                    exit_session,
                 )
                 .with_fedramp_routing(
                     lease.authentication().oauth().is_some_and(
@@ -275,7 +329,7 @@ impl CodexProvider {
             installation_id,
             client,
             response_origin: request.response_origin,
-            endpoint_path: request.endpoint_path,
+            target: request.target,
             body,
             image_turn_id: request.image_turn_id,
             passthrough_headers: request.passthrough_headers,
@@ -298,9 +352,14 @@ impl CodexProvider {
     }
 }
 
+pub(super) enum JsonTarget {
+    Native(&'static str),
+    Video(Box<video::VideoRequest>),
+}
+
 pub(super) struct RawJsonEndpointRequest {
     pub(super) response_origin: Url,
-    pub(super) endpoint_path: &'static str,
+    pub(super) target: JsonTarget,
     pub(super) body: Bytes,
     pub(super) passthrough_headers: reqwest::header::HeaderMap,
     pub(super) image_turn_id: Option<String>,
@@ -336,7 +395,7 @@ pub(super) struct ColdJsonResponse {
     pub(super) client: CodexBackendClient,
     pub(super) installation_id: String,
     pub(super) response_origin: Url,
-    pub(super) endpoint_path: &'static str,
+    pub(super) target: JsonTarget,
     pub(super) body: Bytes,
     pub(super) passthrough_headers: reqwest::header::HeaderMap,
     pub(super) image_turn_id: Option<String>,
@@ -548,12 +607,24 @@ pub(super) async fn create_json_attempt(
     request_context.cookie_header = cookie_header.map(ExposeSecret::expose_secret);
     request_context.turn_metadata = request.turn_metadata.as_deref();
     request_context.account_selection = account_selection;
+    use crate::transport::JsonEndpoint;
+    let endpoint = match &request.target {
+        JsonTarget::Native(path) => JsonEndpoint::Native(path),
+        JsonTarget::Video(video) => {
+            request_context.trace = None;
+            if video.is_call() {
+                JsonEndpoint::VideoTool(&video.path)
+            } else {
+                JsonEndpoint::VideoFile(&video.path)
+            }
+        }
+    };
     tokio::select! {
         biased;
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),
         _ = request.context.deadline().wait() => Err(CodexHandshakeAttemptError::Timeout),
         response = request.client.post_raw_json(
-            request.endpoint_path,
+            endpoint,
             request.body.clone(),
             request.image_turn_id.as_deref(),
             &request.passthrough_headers,
@@ -563,11 +634,11 @@ pub(super) async fn create_json_attempt(
     }
 }
 
-pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStream {
+pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventStream {
     Box::pin(async_stream::try_stream! {
         let request_started_at = SystemTime::now();
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
-        let image_endpoint = matches!(request.endpoint_path, CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH);
+        let image_endpoint = matches!(request.target, JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH));
         let failure_context = OpenAiFailureContext {
             authentication: request.lease.authentication(),
             client: &request.client,
@@ -597,6 +668,19 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             request.lease.escape_reason(),
             request.lease.account_switch(),
         );
+        if let JsonTarget::Video(video) = &request.target {
+            let ttl = request.context.account_selection_policy().session_affinity_ttl();
+            tokio::select! {
+                biased;
+                _ = request.context.cancellation().cancelled() => Err(provider_error(
+                    ProviderErrorKind::Cancelled, UpstreamSendState::NotSent,
+                )),
+                _ = request.context.deadline().wait() => Err(provider_error(
+                    ProviderErrorKind::Timeout, UpstreamSendState::NotSent,
+                )),
+                result = video.admit(&active_account, ttl) => result,
+            }?;
+        }
         let response = create_json_attempt(
             &request,
             &active_account,
@@ -623,8 +707,7 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
             }
         };
 
-        let compact_metering = if request.endpoint_path
-            == crate::transport::endpoints::CODEX_RESPONSES_COMPACT_PATH
+        let compact_metering = if matches!(request.target, JsonTarget::Native(crate::transport::endpoints::CODEX_RESPONSES_COMPACT_PATH))
         {
             let EndpointBody::Json(body) = &response.body else {
                 Err(provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent))?
@@ -654,6 +737,14 @@ pub(super) fn cold_json_response_stream(request: ColdJsonResponse) -> EventStrea
         );
         if transport == CodexBackendTransport::HttpJson {
             metrics.first_event_ms = Some(elapsed_ms());
+        }
+        if let (JsonTarget::Video(video), EndpointBody::Json(body)) = (&mut request.target, &response.body) {
+            video.observe(
+                &active_account,
+                request.context.client_api_key_ref(),
+                request.context.account_selection_policy().session_affinity_ttl(),
+                body,
+            ).await?;
         }
         if let Some(snapshot) = observation(&metrics) {
             yield ProviderEvent::observation(snapshot);

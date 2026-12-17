@@ -188,7 +188,10 @@ impl CodexCredentialSelector {
             .select_waiting_inner(request, cyber_policy_key, universe)
             .await;
         result.map_err(|source| {
-            if pinned {
+            if request.file_account.is_some() {
+                // 文件不能跨号重放，也不能向客户端请求重放对话历史。
+                CredentialSelectionError::SessionBound(Box::new(source))
+            } else if pinned {
                 let owner_lost = matches!(source, CredentialSelectionError::NoEligibleCredential);
                 CredentialSelectionError::PinnedAccount {
                     source: Box::new(source),
@@ -314,19 +317,7 @@ impl CodexCredentialSelector {
             | ContinuationAttempt::ReplayAny
             | ContinuationAttempt::RotateForClientReplay(_) => None,
         };
-        if request
-            .attempt
-            .required_account()
-            .zip(continuation.as_ref())
-            .is_some_and(|(required, owner)| required != owner)
-        {
-            return Err(CredentialSelectionError::NoEligibleCredential);
-        }
-        let mut pinned = request
-            .attempt
-            .required_account()
-            .cloned()
-            .or_else(|| continuation.clone());
+        let mut pinned = request.pinned_account(continuation.as_ref())?;
         let explicitly_pinned = pinned.is_some();
         let mut affinity = control
             .run(async {

@@ -12,6 +12,9 @@ use sha2::{Digest, Sha256};
 use crate::transport::protocol::responses::CodexResponsesRequest;
 use crate::transport::request::{derive_conversation_anchor, message_text_parts};
 
+// 绑定失败会阻止发送，预算容纳短暂调度抖动；可丢失的策略排除记录保持独立预算
+pub(crate) const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
+
 const CLIENT_CACHE_PREFERENCE: &str = "client-cache-preference";
 const CONTENT_PREFERENCE: &str = "content-preference";
 
@@ -383,6 +386,19 @@ pub(crate) fn derive_codex_compact_session_affinity(
         .or_else(|| endpoint_scheduling_hint_affinity(&body, payload.context(), client_api_key_id))
 }
 
+pub(crate) fn derive_video_session_affinity(
+    context: &Map<String, Value>,
+    thread: Option<&str>,
+    key: &ClientApiKeyId,
+) -> Option<CodexSessionAffinity> {
+    let mut body = Map::new();
+    if let Some(id) = thread {
+        body.insert("thread_id".into(), Value::String(id.to_owned()));
+    }
+    endpoint_explicit_session_affinity(&body, context, key, "session_id")
+        .or_else(|| root_session_affinity(thread, key))
+}
+
 pub(crate) fn derive_live_session_affinity(
     request: &gateway_core::operation::ProviderHttpRequest,
     client_api_key_id: &ClientApiKeyId,
@@ -615,7 +631,7 @@ fn derive_account_affinity_anchor(
         .or_else(|| derive_conversation_anchor(request))
 }
 
-fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderSessionAffinityKey> {
+pub(crate) fn opaque_affinity_key(domain: &str, value: &str) -> Option<ProviderSessionAffinityKey> {
     let mut hasher = Sha256::new();
     hasher.update(b"codex-session-affinity-v1\0");
     hasher.update(domain.as_bytes());

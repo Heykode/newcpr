@@ -1078,6 +1078,10 @@ pub(super) fn map_client_error(
             ProviderErrorKind::Timeout,
             UpstreamSendState::Sent,
         )),
+        CodexClientError::VideoProtocol => MappedProviderFailure::plain(
+            provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
+                .with_retry_prohibited(),
+        ),
         CodexClientError::InvalidSse(_) => MappedProviderFailure::plain(provider_error(
             ProviderErrorKind::Protocol,
             UpstreamSendState::Sent,
@@ -1334,6 +1338,11 @@ pub(super) fn client_diagnostic(
             "receive",
             "receive_idle_timeout",
             format!("OpenAI HTTP response event idle timeout after {timeout:?}"),
+        ),
+        CodexClientError::VideoProtocol => (
+            "decode",
+            "invalid_video_mcp",
+            "Invalid video MCP response".to_owned(),
         ),
         CodexClientError::InvalidSse(_) => (
             "decode",

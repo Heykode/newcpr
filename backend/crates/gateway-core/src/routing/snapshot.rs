@@ -1026,6 +1026,11 @@ pub struct RuntimeSnapshot {
 }
 
 impl RuntimeSnapshot {
+    #[must_use]
+    pub fn session_affinity_ttl(&self) -> std::time::Duration {
+        self.account_selection_policy.session_affinity_ttl()
+    }
+
     fn with_compiled_prompt_rewrite(
         mut self,
         rules: Arc<[crate::settings::prompt_rewrite::PromptRewriteRule]>,

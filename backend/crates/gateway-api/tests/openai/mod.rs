@@ -13,6 +13,7 @@ mod responses;
 mod router;
 mod search;
 mod session;
+mod video;
 
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;

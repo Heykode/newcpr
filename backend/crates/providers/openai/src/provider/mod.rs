@@ -111,8 +111,11 @@ mod live;
 mod observation;
 mod quality_probe;
 mod request_proxy;
+mod resources;
+mod video;
 mod workers;
-pub(crate) use live::{CodexLiveGateway, CodexLiveRegistry};
+pub(crate) use live::CodexLiveGateway;
+use resources::ResourceBindings;
 
 use execution::*;
 #[doc(hidden)]
@@ -162,7 +165,7 @@ pub struct CodexProvider {
     request_tuning: Option<gateway_core::runtime::RequestTuningHandle>,
     session_proxy_pool:
         Option<Arc<dyn gateway_core::provider_ports::session_proxy::SessionProxyPool>>,
-    live_registry: Arc<CodexLiveRegistry>,
+    resources: ResourceBindings,
     live_gateway: Option<Arc<CodexLiveGateway>>,
 }
 
@@ -282,6 +285,7 @@ impl CodexProvider {
             .with_timezone(timezone);
         Ok(Self {
             session_proxy_pool: None,
+            resources: ResourceBindings::new(&selector),
             selector,
             catalog,
             quota,
@@ -299,7 +303,6 @@ impl CodexProvider {
             encrypted_history: encrypted_history::InvalidEncryptedHistory::default(),
             stream_max_retries: _stream_max_retries,
             request_tuning: None,
-            live_registry: Arc::new(CodexLiveRegistry::default()),
             live_gateway: None,
         })
     }
@@ -314,13 +317,14 @@ impl CodexProvider {
         self
     }
 
-    /// 绑定 Live 语音支持：call 注册表 + 账号级 sideband 网关。
+    /// 绑定 Live 语音的共享归属与账号级 sideband 网关
     /// 需要凭据仓库句柄；未绑定时不暴露 sideband 与 hangup 能力。
     pub(crate) fn with_live_support(mut self, repository: CodexCredentialRepository) -> Self {
         let gateway = Arc::new(CodexLiveGateway::new(
-            Arc::clone(&self.live_registry),
+            self.resources.clone(),
             repository,
             self.client.clone(),
+            self.session_proxy_pool.clone(),
         ));
         self.live_gateway = Some(gateway);
         self
@@ -665,6 +669,12 @@ impl Provider for CodexProvider {
             return self.execute_compact(compact, candidate, context).await;
         }
         if let Operation::ProviderHttp(request) = request.operation() {
+            if matches!(
+                request.endpoint(),
+                "video-files" | "video-uploaded" | "video-mcp"
+            ) {
+                return self.execute_video(request, context).await;
+            }
             return self
                 .execute_live_call(request.clone(), candidate.upstream_model(), context)
                 .await;

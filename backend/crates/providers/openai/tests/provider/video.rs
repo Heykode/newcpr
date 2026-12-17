@@ -1,0 +1,1125 @@
+//! 视频直传的账号绑定、工具限制、上传确认和交付测试
+
+use std::sync::Arc;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use bytes::Bytes;
+use futures::StreamExt;
+use gateway_core::{
+    account::{OpaqueProviderData, ProviderAccountId, ProviderAccountStore as _},
+    engine::{
+        AttemptContext, ModelRequestId, RequestAttemptContext,
+        provider::{Provider, ProviderRequest},
+    },
+    error::{ProviderError, ProviderErrorKind},
+    lifecycle::CancellationToken,
+    operation::{Operation, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload},
+    policy::ClientApiKeyId,
+    routing::ProviderKind,
+};
+use provider_openai::CodexProvider;
+use serde_json::{Value, json};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_partial_json, header, method, path},
+};
+
+use super::contract::{
+    context_for_request, create_account, planned_provider_endpoint_request,
+    provider_with_affinity_and_base_url_and_leases, provider_with_base_url,
+};
+use crate::support::{MemoryAccountStore, MemorySessionAffinity, TestLeaseCoordinator};
+
+const FIRST: &str = "acct_provider_contract";
+const SECOND: &str = "acct_scope_new";
+const KEY: &str = "key_video";
+const FILE: &str = "file_test";
+
+fn attempt(key: &str, cancel: CancellationToken) -> AttemptContext {
+    context_for_request(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_video_test").unwrap(),
+            ClientApiKeyId::new(key).unwrap(),
+        ),
+        cancel,
+    )
+}
+
+fn profiled_attempt(provider: &CodexProvider, config: Value) -> AttemptContext {
+    let config = OpaqueProviderData::new(config.as_object().unwrap().clone());
+    let profile = provider
+        .resolve_key_request_profile(Some(&config))
+        .unwrap()
+        .unwrap();
+    context_for_request(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_profile").unwrap(),
+            ClientApiKeyId::new(KEY).unwrap(),
+        )
+        .with_request_profile(Some(Arc::new(profile))),
+        CancellationToken::new(),
+    )
+}
+
+const INCOMING: &[(&str, &str)] = &[
+    ("user-agent", "codex-mcp-client/0.174.0"),
+    ("originator", "external"),
+    ("version", "0.176.0"),
+    ("x-client-extension", "one"),
+    ("x-client-extension", "two"),
+    ("authorization", "Bearer downstream"),
+    ("cookie", "downstream=1"),
+    ("chatgpt-account-id", "other"),
+    ("x-codex-installation-id", "foreign"),
+    ("mcp-session-id", "foreign"),
+    ("mcp-protocol-version", "foreign"),
+    ("last-event-id", "foreign"),
+    ("x-openai-product-sku", "foreign"),
+    ("x-codex-turn-state", "foreign"),
+    ("x-cpr-route", "foreign"),
+    ("thread-id", "client-thread"),
+];
+
+fn check_forwarded_headers(req: &wiremock::Request) {
+    let headers = &req.headers;
+    assert_eq!(headers["authorization"], format!("Bearer at-{FIRST}"));
+    assert_eq!(headers["chatgpt-account-id"], format!("chatgpt-{FIRST}"));
+    for name in [
+        "cookie",
+        "x-codex-installation-id",
+        "mcp-session-id",
+        "last-event-id",
+        "x-codex-turn-state",
+        "x-cpr-route",
+    ] {
+        assert!(!headers.contains_key(name), "{name}");
+    }
+    assert_ne!(headers["thread-id"], "client-thread");
+    assert_eq!(
+        headers
+            .get_all("x-client-extension")
+            .iter()
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+}
+
+fn request(endpoint: &str, body: Value) -> ProviderRequest {
+    raw_request(endpoint, Bytes::from(body.to_string()))
+}
+
+fn raw_request(endpoint: &str, body: Bytes) -> ProviderRequest {
+    raw_request_with_headers(endpoint, body, &[])
+}
+
+fn raw_request_with_headers(
+    endpoint: &str,
+    body: Bytes,
+    headers: &[(&str, &str)],
+) -> ProviderRequest {
+    let mut context = serde_json::Map::new();
+    if let Some((_, metadata)) = headers
+        .iter()
+        .find(|(name, _)| *name == "x-codex-turn-metadata")
+    {
+        context.insert("turn_metadata".into(), json!(metadata));
+    }
+    if !headers.is_empty() {
+        context.insert(
+            "opaque_request_headers".into(),
+            headers
+                .iter()
+                .map(|(name, value)| json!([name, STANDARD.encode(value)]))
+                .collect(),
+        );
+    }
+    if endpoint == "video-uploaded" {
+        context.insert("file_id".to_owned(), json!(FILE));
+    }
+    context.insert(
+        "session_id".to_owned(),
+        json!(if endpoint == "video-files" {
+            "session-owner"
+        } else {
+            "session-other"
+        }),
+    );
+    let payload = RawHttpPayload::new("openai", body)
+        .unwrap()
+        .with_context(context);
+    planned_provider_endpoint_request(
+        "openai",
+        Operation::ProviderHttp(
+            ProviderHttpRequest::new(
+                endpoint,
+                ProviderHttpMethod::Post,
+                None,
+                Vec::new(),
+                payload,
+            )
+            .unwrap(),
+        ),
+    )
+}
+
+fn create() -> ProviderRequest {
+    request(
+        "video-files",
+        json!({"use_case":"codex","file_name":"clip.mp4","file_size":100,"codex_model":"gpt-6.3-astra"}),
+    )
+}
+
+fn confirm() -> ProviderRequest {
+    request("video-uploaded", json!({}))
+}
+
+fn call(name: &str, arguments: Value) -> ProviderRequest {
+    request(
+        "video-mcp",
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":name,"arguments":arguments,"_meta":{"_codex_apps":{"resource_uri":"/other/tool"}}
+        }}),
+    )
+}
+
+fn view() -> ProviderRequest {
+    call(
+        "video_understanding.video_view",
+        json!({"source_ref":"sediment://file_test","modalities":["frames","audio"]}),
+    )
+}
+
+async fn send(
+    provider: &dyn Provider,
+    request: ProviderRequest,
+    key: &str,
+) -> Result<Value, ProviderError> {
+    send_with_context(provider, request, attempt(key, CancellationToken::new())).await
+}
+
+async fn send_with_context(
+    provider: &dyn Provider,
+    request: ProviderRequest,
+    context: AttemptContext,
+) -> Result<Value, ProviderError> {
+    let mut stream = provider.execute(request, context).await?;
+    let mut response = None;
+    while let Some(event) = stream.next().await {
+        if let Some(bytes) = event?
+            .into_parts()
+            .1
+            .and_then(|wire| wire.into_raw_json_body())
+        {
+            response = Some(serde_json::from_slice(&bytes).unwrap());
+        }
+    }
+    Ok(response.expect("JSON response"))
+}
+
+async fn setup(
+    leases: Arc<TestLeaseCoordinator>,
+) -> (CodexProvider, Arc<MemoryAccountStore>, MockServer) {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    let upstream = MockServer::start().await;
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::new(MemorySessionAffinity::default()),
+        upstream.uri(),
+        leases,
+    );
+    let created = json!({
+        "file_id":FILE, "upload_url":"https://storage.test/blob",
+        "upload_headers":{"x-version":"1"}
+    });
+    Mock::given(method("POST"))
+        .and(path("/files"))
+        .and(header("authorization", format!("Bearer at-{FIRST}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(created))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let response = send(&provider, create(), KEY).await.unwrap();
+    assert_eq!(response["upload_headers"]["x-version"], "1");
+    create_account(&store, SECOND).await;
+    (provider, store, upstream)
+}
+
+#[tokio::test]
+async fn confirmed_file_follows_one_account_and_limits_mcp_to_its_owner() {
+    let (provider, store, upstream) = setup(Arc::default()).await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_test/uploaded"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status":"retry"})))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_test/uploaded"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"status":"success","download_url":"https://storage.test/file"}),
+            ),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    assert!(send(&provider, confirm(), "key_other").await.is_err());
+    assert_eq!(
+        send(&provider, confirm(), KEY).await.unwrap()["status"],
+        "retry"
+    );
+    assert!(send(&provider, view(), KEY).await.is_err());
+    assert_eq!(
+        send(&provider, confirm(), KEY).await.unwrap()["status"],
+        "success"
+    );
+    assert!(send(&provider, view(), "key_other").await.is_err());
+    for blocked in [
+        call(
+            "video_understanding.get_metadata",
+            json!({"path":{"file_id":FILE,"download_url":"https://other.test/file"}}),
+        ),
+        call(
+            "unrelated.tool",
+            json!({"source_ref":"sediment://file_test"}),
+        ),
+        call(
+            "video_understanding.video_view",
+            json!({"source_ref":"sediment://file_other"}),
+        ),
+        request("video-mcp", json!([{"method":"tools/call"}])),
+    ] {
+        assert_eq!(
+            send(&provider, blocked, KEY).await.unwrap_err().kind(),
+            ProviderErrorKind::InvalidRequest
+        );
+    }
+    mount_view(&upstream).await;
+    assert_eq!(
+        send(&provider, view(), KEY).await.unwrap(),
+        json!({"jsonrpc":"2.0","id":7,"result":{"content":[]}})
+    );
+    store
+        .set_enabled(&ProviderAccountId::new(FIRST).unwrap(), false)
+        .await
+        .unwrap();
+    assert!(send(&provider, view(), KEY).await.is_err());
+    verify_video_calls(&upstream).await;
+}
+
+async fn mount_view(upstream: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(body_partial_json(json!({"method":"initialize"})))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("mcp-session-id", "session-a")
+                .set_body_json(
+                    json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}),
+                ),
+        )
+        .expect(1)
+        .mount(upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(body_partial_json(
+            json!({"method":"notifications/initialized"}),
+        ))
+        .and(header("mcp-session-id", "session-a"))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(upstream)
+        .await;
+    let tool = json!({
+        "method":"tools/call",
+        "params":{
+            "name":"video_understanding.video_view",
+            "arguments":{"source_ref":"sediment://file_test","modalities":["frames","audio"]},
+            "_meta":{"_codex_apps":{
+                "resource_uri":"/connector_openai_video_tool/implicit_link::connector_openai_video_tool/video_view"
+            }}
+        }
+    });
+    let sse = concat!(
+        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n",
+        // 服务端请求与客户端请求可使用相同的 ID
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"url\",\"message\":\"Confirm\",\"url\":\"https://example.test/confirm\",\"elicitationId\":\"confirm\"}}\n\n",
+        "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[]}}\n\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(header("mcp-session-id", "session-a"))
+        .and(body_partial_json(
+            json!({"jsonrpc":"2.0","id":7,"result":{"action":"cancel"}}),
+        ))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(header("mcp-session-id", "session-a"))
+        .and(header("mcp-protocol-version", "2025-06-18"))
+        .and(body_partial_json(tool))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .expect(1)
+        .mount(upstream)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/ps/mcp"))
+        .and(header("mcp-session-id", "session-a"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(upstream)
+        .await;
+}
+
+async fn verify_video_calls(upstream: &MockServer) {
+    let calls = upstream.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 8);
+    let init = calls[3].body_json::<Value>().unwrap();
+    let info = &init["params"]["clientInfo"];
+    assert_eq!(info["name"], "codex-mcp-client");
+    assert_eq!(info["title"], "Codex");
+    assert_eq!(
+        init["params"]["capabilities"],
+        json!({"elicitation":{"form":{},"url":{}}})
+    );
+    for req in calls {
+        assert!(!req.headers.contains_key("version"));
+        assert!(!req.headers.contains_key("x-codex-installation-id"));
+        if req.url.path() == "/ps/mcp" {
+            assert_eq!(
+                req.headers["user-agent"],
+                format!("codex-mcp-client/{}", info["version"].as_str().unwrap())
+            );
+            assert_eq!(req.headers["x-openai-product-sku"], "codex");
+            assert!(req.headers.contains_key("originator"));
+        } else {
+            assert!(!req.headers.contains_key("user-agent"));
+            assert!(!req.headers.contains_key("originator"));
+        }
+        assert_eq!(req.headers["authorization"], format!("Bearer at-{FIRST}"));
+        assert_eq!(
+            req.headers["chatgpt-account-id"],
+            format!("chatgpt-{FIRST}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn queued_confirmation_and_tool_wait_for_the_creator_only() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    const OWNER: &str = "acct_scope_old";
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, OWNER).await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    leases.capacity.enabled.store(true, Ordering::SeqCst);
+    let upstream = MockServer::start().await;
+    let provider = super::contract::waiting_provider(&store, leases.clone(), upstream.uri());
+    for (url, body) in [
+        (
+            "/files",
+            json!({"file_id":FILE,"upload_url":"https://storage.test/blob"}),
+        ),
+        (
+            "/files/file_test/uploaded",
+            json!({"status":"success","download_url":"https://storage.test/file"}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(url))
+            .and(header("authorization", format!("Bearer at-{OWNER}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+    }
+    let waiting = || {
+        attempt(KEY, CancellationToken::new()).with_request_tuning(
+            gateway_core::routing::RequestTuning {
+                account_busy_wait_enabled: true,
+                switch_account_on_queue_failure: true,
+                account_concurrency_wait_timeout_seconds: 1,
+                ..Default::default()
+            },
+        )
+    };
+    send_with_context(&provider, create(), waiting())
+        .await
+        .unwrap();
+    create_account(&store, SECOND).await;
+    for (index, request) in [confirm(), view()].into_iter().enumerate() {
+        leases.capacity.set_load(OWNER, 1);
+        let context = waiting();
+        let cancellation = context.cancellation().clone();
+        let selected = provider.execute(request, context);
+        tokio::pin!(selected);
+        tokio::select! {
+            result = &mut selected => panic!("file owner was busy: {:?}", result.err()),
+            queued = tokio::time::timeout(Duration::from_secs(3), async {
+                while leases.capacity.waiting.load(Ordering::SeqCst) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }) => queued.unwrap(),
+        }
+        assert_eq!(upstream.received_requests().await.unwrap().len(), index + 1);
+        if index == 0 {
+            leases.capacity.set_load(OWNER, 0);
+            let mut stream = tokio::time::timeout(Duration::from_secs(3), selected)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(stream.metadata().provider_account_id().as_str(), OWNER);
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
+        } else {
+            cancellation.cancel();
+            assert_eq!(
+                selected.await.err().unwrap().kind(),
+                ProviderErrorKind::Cancelled
+            );
+        }
+        assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 0);
+    }
+    for (full, expected) in [
+        (true, ProviderErrorKind::ConcurrencyQueueFull),
+        (false, ProviderErrorKind::ConcurrencyQueueTimeout),
+    ] {
+        leases.capacity.full.store(full, Ordering::SeqCst);
+        let err = tokio::time::timeout(Duration::from_secs(4), provider.execute(view(), waiting()))
+            .await
+            .unwrap()
+            .err()
+            .expect("no transfer to idle account");
+        assert_eq!(err.kind(), expected);
+        assert_eq!(
+            err.send_state(),
+            gateway_core::upstream::UpstreamSendState::NotSent
+        );
+        assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn file_confirmation_never_uses_spare_capacity_on_another_account() {
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    let (provider, _, upstream) = setup(leases.clone()).await;
+    leases
+        .busy_accounts
+        .lock()
+        .unwrap()
+        .insert(ProviderAccountId::new(FIRST).unwrap());
+    let result = provider
+        .execute(confirm(), attempt(KEY, CancellationToken::new()))
+        .await;
+    assert!(result.is_err());
+    leases.busy_accounts.lock().unwrap().clear();
+    let cancel = CancellationToken::new();
+    let mut stream = provider
+        .execute(confirm(), attempt(KEY, cancel.clone()))
+        .await
+        .unwrap();
+    assert_eq!(stream.metadata().provider_account_id().as_str(), FIRST);
+    cancel.cancel();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap_err().kind(),
+        ProviderErrorKind::Cancelled
+    );
+    drop(stream);
+    let stream = provider
+        .execute(confirm(), attempt(KEY, CancellationToken::new()))
+        .await
+        .unwrap();
+    assert_eq!(stream.metadata().provider_account_id().as_str(), FIRST);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn video_creation_observes_session_binding_and_scopes_thread_identity() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    let upstream = MockServer::start().await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity_and_base_url_and_leases(
+        &store,
+        affinity.clone(),
+        upstream.uri(),
+        Arc::default(),
+    );
+    let prepared = provider
+        .execute(create(), attempt(KEY, CancellationToken::new()))
+        .await
+        .unwrap();
+    drop(prepared);
+    let root = affinity.lookup_keys()[0].clone();
+    create_account(&store, SECOND).await;
+    affinity.seed_binding(
+        &ProviderKind::new("openai").unwrap(),
+        &root,
+        ProviderAccountId::new(SECOND).unwrap(),
+    );
+    Mock::given(method("POST"))
+        .and(path("/files"))
+        .and(header("authorization", format!("Bearer at-{SECOND}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "file_id":FILE, "upload_url":"https://storage.test/blob"
+        })))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let original = r#"{ "file_name":"clip.mp4", "use_case":"codex", "file_size":10,
+        "codex_thread_id":"child-thread", "codex_model":"gpt-6.3-astra",
+        "extension":{"id": "child-thread", "other":1.00} }"#;
+    let child = raw_request("video-files", Bytes::from_static(original.as_bytes()));
+    send(&provider, child, KEY).await.unwrap();
+    assert!(affinity.lookup_keys().iter().all(|key| key == &root));
+    let calls = upstream.received_requests().await.unwrap();
+    let body: Value = calls[0].body_json().unwrap();
+    let scoped = body["codex_thread_id"].as_str().unwrap();
+    assert!(!scoped.is_empty() && scoped != "child-thread");
+    assert_eq!(
+        calls[0].body,
+        original.replacen("child-thread", scoped, 1).as_bytes()
+    );
+}
+
+#[tokio::test]
+async fn video_confirmation_uses_creation_scope_for_workspace_privacy() {
+    use crate::transport::privacy::{policy, workspace_rule};
+    let (provider, _, upstream) = setup(Arc::default()).await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_test/uploaded"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status":"retry"})))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let request = raw_request_with_headers(
+        "video-uploaded",
+        Bytes::from_static(b"{}"),
+        &[(
+            "x-codex-turn-metadata",
+            r#"{"workspaces":{"/home/example/project":{"has_changes":true}}}"#,
+        )],
+    );
+    let context = privacy_attempt(policy(vec![workspace_rule("user")]));
+    send_with_context(&provider, request, context)
+        .await
+        .unwrap();
+    let calls = upstream.received_requests().await.unwrap();
+    let metadata: Value =
+        serde_json::from_slice(calls[1].headers["x-codex-turn-metadata"].as_bytes()).unwrap();
+    let workspaces = metadata["workspaces"].as_object().unwrap();
+    assert_eq!(workspaces.len(), 1);
+    assert!(
+        workspaces
+            .keys()
+            .next()
+            .unwrap()
+            .starts_with("/home/user/")
+    );
+    assert_eq!(workspaces.values().next().unwrap(), &json!({}));
+}
+
+fn privacy_attempt(policy: gateway_core::settings::privacy::CodexPrivacyPolicy) -> AttemptContext {
+    context_for_request(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_video_privacy").unwrap(),
+            ClientApiKeyId::new(KEY).unwrap(),
+        )
+        .with_privacy(Some(
+            provider_openai::transport::privacy::compile(&policy).unwrap(),
+        )),
+        CancellationToken::new(),
+    )
+}
+
+#[tokio::test]
+async fn video_tool_applies_privacy_before_handshake_and_protects_file_binding() {
+    use crate::transport::privacy::{policy, rule, workspace_rule};
+    use gateway_core::settings::privacy::{PrivacyAction, PrivacyScope};
+    let (provider, _, upstream) = setup(Arc::default()).await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_test/uploaded"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"status":"success","download_url":"https://storage.test/file"}),
+            ),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    send(&provider, confirm(), KEY).await.unwrap();
+    mount_view(&upstream).await;
+    let mut rules = workspace_rule("user");
+    for (scope, selector) in [
+        (PrivacyScope::RequestHeader, "x-private-test"),
+        (PrivacyScope::RequestBody, "$.params.arguments.private_note"),
+    ] {
+        rules
+            .steps
+            .extend(rule(scope, selector, PrivacyAction::RemoveField).steps);
+    }
+    let request = raw_request_with_headers("video-mcp", Bytes::from(json!({
+        "jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":"video_understanding.video_view","arguments":{
+                "source_ref":"sediment://file_test","modalities":["frames","audio"],"private_note":"remove","extension":42
+            }
+        }
+    }).to_string()), &[("x-private-test","remove"),("x-codex-turn-metadata",r#"{"workspaces":{"/home/example/project":{}}}"#)]);
+    send_with_context(&provider, request, privacy_attempt(policy(vec![rules])))
+        .await
+        .unwrap();
+    let calls = upstream.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 7);
+    for req in &calls[2..] {
+        assert!(!req.headers.contains_key("x-private-test"));
+        assert!(
+            req.headers["x-codex-turn-metadata"]
+                .to_str()
+                .unwrap()
+                .contains("/home/user/")
+        );
+    }
+    let tool = calls[4].body_json::<Value>().unwrap();
+    assert!(tool["params"]["arguments"].get("private_note").is_none());
+    assert_eq!(tool["params"]["arguments"]["extension"], 42);
+    for selector in [
+        "$.params.name",
+        "$.params.arguments.source_ref",
+        "$.params._meta._codex_apps",
+    ] {
+        let rules = policy(vec![rule(
+            PrivacyScope::RequestBody,
+            selector,
+            PrivacyAction::RemoveField,
+        )]);
+        let err = send_with_context(&provider, view(), privacy_attempt(rules))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ProviderErrorKind::InvalidRequest);
+        assert_eq!(
+            err.send_state(),
+            gateway_core::upstream::UpstreamSendState::NotSent
+        );
+    }
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 7);
+}
+
+#[tokio::test]
+async fn video_confirmation_reuses_the_creation_session_for_managed_egress() {
+    use gateway_core::account::{OutboundProxy, RequestProxySource, ResponsesUpstream};
+    use gateway_core::provider_ports::session_proxy::{
+        SessionProxyError, SessionProxyLease, SessionProxyOutcome, SessionProxyPool,
+    };
+    use provider_openai::credential::{CodexCredentialAdmin, ImportCodexOAuthCredential};
+    use std::sync::Mutex;
+
+    struct Lease(OutboundProxy);
+    impl SessionProxyLease for Lease {
+        fn proxy(&self) -> &OutboundProxy {
+            &self.0
+        }
+        fn node_id(&self) -> &str {
+            "video-fixture"
+        }
+        fn report(&self, _: SessionProxyOutcome) {}
+    }
+    struct Pool {
+        proxy: OutboundProxy,
+        scopes: Mutex<Vec<(String, bool)>>,
+    }
+    impl SessionProxyPool for Pool {
+        fn acquire(
+            &self,
+            source: RequestProxySource,
+            route: ResponsesUpstream,
+            scope: &str,
+            transient: bool,
+        ) -> Result<Arc<dyn SessionProxyLease>, SessionProxyError> {
+            assert_eq!(source, RequestProxySource::ProxyPool);
+            assert_eq!(route, ResponsesUpstream::Codex);
+            self.scopes
+                .lock()
+                .unwrap()
+                .push((scope.to_owned(), transient));
+            Ok(Arc::new(Lease(self.proxy.clone())))
+        }
+    }
+    let proxy = MockServer::start().await;
+    let direct = MockServer::start().await;
+    let pool = Arc::new(Pool {
+        proxy: OutboundProxy::parse(&proxy.uri()).unwrap(),
+        scopes: Mutex::default(),
+    });
+    let store = Arc::new(MemoryAccountStore::default());
+    let mut account = CodexCredentialAdmin
+        .prepare_import(ImportCodexOAuthCredential {
+            account_id: FIRST.to_owned(),
+            name: FIRST.to_owned(),
+            secret: crate::support::secret("video-test"),
+            verified_account: crate::support::profile("video-workspace"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .unwrap();
+    account.account = account
+        .account
+        .with_request_proxy_source(RequestProxySource::ProxyPool);
+    store.create_account(account).await.unwrap();
+    let mut config = crate::admin::valid_config().config;
+    config.api.base_url = direct.uri();
+    let ports =
+        crate::admin::provider_ports_with_accounts(store).with_session_proxy_pool(pool.clone());
+    let provider = provider_openai::initialize(config, ports)
+        .await
+        .unwrap()
+        .core_provider();
+    for (url, body) in [
+        (
+            "/files",
+            json!({"file_id":FILE,"upload_url":"https://storage.test/blob"}),
+        ),
+        (
+            "/files/file_test/uploaded",
+            json!({"status":"success","download_url":"https://storage.test/file"}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(url))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&proxy)
+            .await;
+    }
+    send(provider.as_ref(), create(), KEY).await.unwrap();
+    send(provider.as_ref(), confirm(), KEY).await.unwrap();
+    mount_view(&proxy).await;
+    send(provider.as_ref(), view(), KEY).await.unwrap();
+    let calls = proxy.received_requests().await.unwrap();
+    assert_eq!(calls.len(), 7);
+    assert_eq!(calls.last().unwrap().method.as_str(), "DELETE");
+    assert!(
+        calls
+            .iter()
+            .all(|request| request.headers["authorization"] == "Bearer video-test")
+    );
+    assert!(direct.received_requests().await.unwrap().is_empty());
+    let scopes = pool.scopes.lock().unwrap();
+    assert_eq!(scopes.len(), 3);
+    assert!(!scopes[0].1);
+    assert_eq!(scopes[1], scopes[0]);
+    assert_eq!(scopes[2], scopes[0]);
+}
+
+#[tokio::test]
+async fn api_key_accounts_cannot_create_video_files() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let upstream = MockServer::start().await;
+    create_account(&store, FIRST).await;
+    store.set_non_oauth_account(FIRST);
+    let provider = provider_with_base_url(&store, upstream.uri());
+    assert_eq!(
+        send(&provider, create(), KEY).await.unwrap_err().kind(),
+        ProviderErrorKind::NoEligibleAccount
+    );
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn file_binding_survives_provider_recreation_and_expiry_blocks_late_confirmation() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    let upstream = MockServer::start().await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let instance = || {
+        provider_with_affinity_and_base_url_and_leases(
+            &store,
+            affinity.clone(),
+            upstream.uri(),
+            Arc::default(),
+        )
+    };
+    Mock::given(method("POST"))
+        .and(path("/files"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"file_id":FILE,"upload_url":"https://storage.test/blob"})),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_test/uploaded"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"status":"success","download_url":"https://storage.test/file"}),
+            ),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let ttl = attempt(KEY, CancellationToken::new())
+        .account_selection_policy()
+        .session_affinity_ttl();
+    send(&instance(), create(), KEY).await.unwrap();
+    assert_eq!(affinity.resource_ttls(), vec![ttl]);
+    send(&instance(), confirm(), KEY).await.unwrap();
+    let provider = instance();
+    let mut pending = provider
+        .execute(confirm(), attempt(KEY, CancellationToken::new()))
+        .await
+        .unwrap();
+    let prepared = provider
+        .execute(view(), attempt(KEY, CancellationToken::new()))
+        .await
+        .unwrap();
+    drop(prepared);
+    affinity.expire_resources();
+    assert_eq!(
+        pending.next().await.unwrap().unwrap_err().kind(),
+        ProviderErrorKind::InvalidRequest
+    );
+    assert!(send(&provider, view(), KEY).await.is_err());
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn duplicate_file_id_cannot_change_ownership_or_return_an_upload_url() {
+    let accounts = Arc::new(MemoryAccountStore::default());
+    create_account(&accounts, FIRST).await;
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "file_id":FILE,"upload_url":"https://storage.test/blob"
+        })))
+        .expect(2)
+        .mount(&upstream)
+        .await;
+    let provider = provider_with_base_url(&accounts, upstream.uri());
+    send(&provider, create(), KEY).await.unwrap();
+
+    let other = "key_video_other";
+    let mut stream = provider
+        .execute(create(), attempt(other, CancellationToken::new()))
+        .await
+        .unwrap();
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(
+        error.kind(),
+        ProviderErrorKind::ProviderInfrastructureUnavailable
+    );
+    assert_eq!(
+        error.send_state(),
+        gateway_core::upstream::UpstreamSendState::Sent
+    );
+    drop(stream);
+    assert_eq!(
+        send(&provider, confirm(), other).await.unwrap_err().kind(),
+        ProviderErrorKind::InvalidRequest
+    );
+    let _original = provider
+        .execute(confirm(), attempt(KEY, CancellationToken::new()))
+        .await
+        .unwrap();
+    upstream.verify().await;
+}
+
+#[tokio::test]
+async fn file_endpoints_preserve_business_fields_and_enforce_connector_scope() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    let upstream = MockServer::start().await;
+    let provider = provider_with_base_url(&store, upstream.uri());
+    let create = br#"{ "file_name": "v.mp4", "file_size": 536870913, "use_case":"codex",
+        "codex_model":"gpt-6.3-astra","extension":{"precision":1.00, "items":[null,true]} }"#;
+    let confirm = br#"{ "extension": {"value":"keep", "items":[3,2,1]} }"#;
+    for (field, value) in [
+        ("codex_connector_id", "other_connector"),
+        ("codex_action_name", "other_tool"),
+    ] {
+        let mut body = json!({"file_name":"clip.mp4","file_size":100,"use_case":"codex"});
+        body[field] = json!(value);
+        assert_eq!(
+            send(&provider, request("video-files", body), KEY)
+                .await
+                .unwrap_err()
+                .kind(),
+            ProviderErrorKind::InvalidRequest
+        );
+    }
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    let created = json!({"file_id":FILE,"upload_url":"https://storage.test/blob","extension":1});
+    let confirmed =
+        json!({"status":"success","download_url":"https://storage.test/file","extension":[false]});
+    for (endpoint, url, wire, response) in [
+        ("video-files", "/files", create.as_slice(), created),
+        (
+            "video-uploaded",
+            "/files/file_test/uploaded",
+            confirm.as_slice(),
+            confirmed,
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(url))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&response))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+        assert_eq!(
+            send_with_context(
+                &provider,
+                raw_request_with_headers(endpoint, Bytes::from_static(wire), INCOMING),
+                profiled_attempt(&provider, json!({"mode":"passthrough"}))
+            )
+            .await
+            .unwrap(),
+            response
+        );
+    }
+    let calls = upstream.received_requests().await.unwrap();
+    assert_eq!(calls[0].body, create);
+    assert_eq!(calls[1].body, confirm);
+    for req in calls {
+        check_forwarded_headers(&req);
+        assert!(!req.headers.contains_key("mcp-protocol-version"));
+        assert!(!req.headers.contains_key("x-openai-product-sku"));
+        assert_eq!(req.headers["user-agent"], "codex-mcp-client/0.174.0");
+        assert_eq!(req.headers["originator"], "external");
+        assert_eq!(req.headers["version"], "0.176.0");
+    }
+}
+
+#[tokio::test]
+async fn video_tools_preserve_extensions_without_trusting_client_routing() {
+    let (provider, _, upstream) = setup(Arc::default()).await;
+    Mock::given(method("POST"))
+        .and(path("/files/file_test/uploaded"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"status":"success","download_url":"https://storage.test/file"}),
+            ),
+        )
+        .mount(&upstream)
+        .await;
+    send(&provider, confirm(), KEY).await.unwrap();
+    for (rpc, response) in [
+        (
+            "initialize",
+            ResponseTemplate::new(200).set_body_json(
+                json!({"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18"}}),
+            ),
+        ),
+        ("notifications/initialized", ResponseTemplate::new(202)),
+        (
+            "tools/call",
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":7,"result":{"extension":"kept"}})),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path("/ps/mcp"))
+            .and(body_partial_json(json!({"method":rpc})))
+            .respond_with(response)
+            .expect(2)
+            .mount(&upstream)
+            .await;
+    }
+    // 分别覆盖补入和替换 _meta，其他内容需逐字节保留
+    let metadata = r#"{ "jsonrpc":"2.0","id":7,"method":"tools/call","extension":true,
+        "params":{ "name":"video_understanding.get_metadata",
+        "arguments":{ "path":{"file_id":"file_test","download_url":"https://storage.test/file","extra":"\u0041"}, "extra":true },"extra":1.00 }}"#;
+    let view = r#"{ "jsonrpc":"2.0","id":7,"method":"tools/call","extension":true,
+        "params":{"name":"video_understanding.video_view",
+        "_meta":{"progressToken":"p","threadId":"0194ca1b-74b0-7311-a712-6a373c1a37de","windowId":"0194ca1b-74b0-7311-a712-6a373c1a37de:2","_codex_apps":{"resource_uri":"/wrong","call_id":"client-call"}},
+        "arguments":{"source_ref":"sediment://file_test", "extra":[null,1.00,"\u0061"]} }}"#;
+    // 拒绝有歧义的路由字段，避免网关和上游引用不同资源
+    let ambiguous = view.replace(
+        r#""source_ref":"#,
+        r#""source_ref":"sediment://file_other","source_ref":"#,
+    );
+    assert_eq!(
+        send(&provider, raw_request("video-mcp", ambiguous.into()), KEY)
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderErrorKind::InvalidRequest
+    );
+    for (tool, wire, config, version, originator) in [
+        (
+            "get_metadata",
+            metadata,
+            json!({"mode":"custom","userAgent":"custom-agent","originator":"custom","codexVersion":"0.177.0"}),
+            "0.177.0",
+            "custom",
+        ),
+        (
+            "video_view",
+            view,
+            json!({"mode":"passthrough"}),
+            "0.174.0",
+            "external",
+        ),
+    ] {
+        let passthrough = config["mode"] == "passthrough";
+        let request =
+            raw_request_with_headers("video-mcp", Bytes::from_static(wire.as_bytes()), INCOMING);
+        let reply = send_with_context(&provider, request, profiled_attempt(&provider, config))
+            .await
+            .unwrap();
+        assert_eq!(reply["result"]["extension"], "kept");
+        let calls = upstream.received_requests().await.unwrap();
+        let rpc = &calls[calls.len() - 3..];
+        let init = rpc[0].body_json::<Value>().unwrap();
+        assert_eq!(init["params"]["clientInfo"]["version"], version);
+        assert!(!rpc[0].headers.contains_key("mcp-protocol-version"));
+        assert_eq!(rpc[2].headers["mcp-protocol-version"], "2025-06-18");
+        for req in rpc {
+            check_forwarded_headers(req);
+            assert_eq!(
+                req.headers["user-agent"],
+                format!("codex-mcp-client/{version}")
+            );
+            assert_eq!(req.headers["originator"], originator);
+            assert_eq!(req.headers["x-openai-product-sku"], "codex");
+            assert_eq!(
+                req.headers.get("version").map(|v| v.to_str().unwrap()),
+                passthrough.then_some("0.176.0")
+            );
+        }
+        let raw = std::str::from_utf8(&calls.last().unwrap().body).unwrap();
+        let actual: Value = serde_json::from_str(raw).unwrap();
+        let meta = &actual["params"]["_meta"];
+        assert_eq!(
+            meta["_codex_apps"]["resource_uri"],
+            format!(
+                "/connector_openai_video_tool/implicit_link::connector_openai_video_tool/{tool}"
+            )
+        );
+        assert_ne!(
+            meta["_codex_apps"]["call_id"].as_str().unwrap(),
+            "client-call"
+        );
+        let original: Value = serde_json::from_str(wire).unwrap();
+        if let Some(input_meta) = original["params"].get("_meta") {
+            assert_eq!(meta["progressToken"], "p");
+            let scoped = meta["threadId"].as_str().unwrap();
+            assert_ne!(scoped, input_meta["threadId"]);
+            assert_eq!(meta["windowId"], format!("{scoped}:2"));
+            assert_eq!(
+                raw.replace(&meta.to_string(), &input_meta.to_string()),
+                wire
+            );
+        } else {
+            assert_eq!(raw.replace(&format!(r#","_meta":{meta}"#), ""), wire);
+        }
+    }
+}

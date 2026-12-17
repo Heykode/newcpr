@@ -28,7 +28,7 @@ use secrecy::ExposeSecret;
 use thiserror::Error;
 use url::Url;
 
-use super::affinity::{CODEX_ROOT_SESSION_TTL, CodexSessionAffinity};
+use super::affinity::{CODEX_ROOT_SESSION_TTL, CodexSessionAffinity, SESSION_AFFINITY_TIMEOUT};
 use super::catalog::{CatalogContent, CodexCredentialCatalogService};
 use super::cookie::CodexCookiePolicy;
 use super::quota::CodexCredentialQuotaService;
@@ -51,8 +51,6 @@ mod projection;
 pub use capacity_wait::AccountWaitFailure;
 
 const MAX_ACCOUNT_SNAPSHOT_RETRIES: usize = 3;
-// Binding must succeed before sending; tolerate brief storage jitter separately from policy hints.
-const SESSION_AFFINITY_TIMEOUT: Duration = Duration::from_millis(500);
 const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
 const CYBER_POLICY_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
 
@@ -110,6 +108,8 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
     pub upstream_model: Option<&'a str>,
     pub image_request: bool,
     pub search_request: bool,
+    pub video_request: bool,
+    pub file_account: Option<&'a ProviderAccountId>,
     /// 本端点只接受 OAuth 凭据时排除 API Key 账号，避免混合池选中后必然失败。
     pub requires_oauth: bool,
 }
@@ -129,6 +129,8 @@ struct CredentialSelectionInput<'a> {
         Mutex<HashMap<ProviderAccountId, (CredentialRevision, super::ResponsesTransport)>>,
     image_request: bool,
     search_request: bool,
+    video_request: bool,
+    file_account: Option<&'a ProviderAccountId>,
     requires_oauth: bool,
     request_url: &'a Url,
     attempt: &'a AttemptContext,
@@ -140,6 +142,27 @@ struct CredentialSelectionInput<'a> {
 }
 
 impl CredentialSelectionInput<'_> {
+    // 普通选号和等待重扫必须遵守相同的固定账号约束。文件归属不代表续接会话。
+    fn pinned_account(
+        &self,
+        continuation: Option<&ProviderAccountId>,
+    ) -> Result<Option<ProviderAccountId>, CredentialSelectionError> {
+        let mut owners = [
+            self.attempt.required_account(),
+            continuation,
+            self.file_account,
+        ]
+        .into_iter()
+        .flatten();
+        let Some(first) = owners.next() else {
+            return Ok(None);
+        };
+        if owners.any(|owner| owner != first) {
+            return Err(CredentialSelectionError::NoEligibleCredential);
+        }
+        Ok(Some(first.clone()))
+    }
+
     fn is_cache_preference(&self) -> bool {
         self.session_affinity_observation
             .is_some_and(CodexSessionAffinity::is_cache_preference)
@@ -403,6 +426,10 @@ struct AffinityTelemetry {
 }
 
 impl CodexCredentialSelector {
+    pub(crate) fn affinity_store(&self) -> (ProviderKind, Arc<dyn ProviderSessionAffinityPort>) {
+        (self.provider_kind.clone(), self.session_affinity.clone())
+    }
+
     #[must_use]
     // 选择器显式持有各能力边界，避免把 Provider 私有服务重新包装成通用容器。
     #[expect(clippy::too_many_arguments)]
@@ -463,7 +490,7 @@ impl CodexCredentialSelector {
             && (request.attempt.is_diagnostic_required_account()
                 || request.attempt.account_scope().is_some_and(|scope| {
                     match (
-                        request.image_request || request.search_request,
+                        request.image_request || request.search_request || request.video_request,
                         request.upstream_model,
                     ) {
                         (_, Some(model)) => scope.allows_model(account.id(), model),
@@ -514,6 +541,8 @@ impl CodexCredentialSelector {
             transport_by_revision: Mutex::default(),
             image_request: false,
             search_request: false,
+            video_request: false,
+            file_account: None,
             requires_oauth: false,
             request_url: request.request_url,
             attempt: request.attempt,
@@ -542,6 +571,8 @@ impl CodexCredentialSelector {
             transport_by_revision: Mutex::default(),
             image_request: request.image_request,
             search_request: request.search_request,
+            video_request: request.video_request,
+            file_account: request.file_account,
             requires_oauth: request.requires_oauth,
             request_url: request.request_url,
             attempt: request.attempt,
@@ -572,6 +603,7 @@ impl CodexCredentialSelector {
                     reason @ (AccountWaitFailure::QueueFull | AccountWaitFailure::Timeout),
                 )) if !request.follows_root()
                     && request.attempt.required_account().is_none()
+                    && request.file_account.is_none()
                     && matches!(
                         request.attempt.continuation_attempt(),
                         ContinuationAttempt::None
@@ -923,15 +955,7 @@ impl CodexCredentialSelector {
             | ContinuationAttempt::ReplayAny
             | ContinuationAttempt::RotateForClientReplay(_) => None,
         };
-        let required_account = request.attempt.required_account().cloned();
-        if required_account
-            .as_ref()
-            .zip(continuation_account.as_ref())
-            .is_some_and(|(required, continuation)| required != continuation)
-        {
-            return Err(CredentialSelectionError::NoEligibleCredential);
-        }
-        let mut pinned_account = required_account.or_else(|| continuation_account.clone());
+        let mut pinned_account = request.pinned_account(continuation_account.as_ref())?;
         let mut affinity = if diagnostic {
             AffinitySelection::default()
         } else {

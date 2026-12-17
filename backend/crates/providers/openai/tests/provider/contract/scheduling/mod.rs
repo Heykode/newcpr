@@ -835,7 +835,7 @@ async fn scheduling_hint_cannot_move_a_live_websocket_continuation_to_another_ac
     assert_eq!(bound(&affinity, &hint_key).await.as_str(), "acct_scope_new");
 }
 
-fn waiting_provider(
+pub(in crate::provider) fn waiting_provider(
     store: &Arc<MemoryAccountStore>,
     leases: Arc<TestLeaseCoordinator>,
     base_url: String,

@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use bytes::Bytes;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderValue, USER_AGENT};
 
 use super::{
     client::{
@@ -18,11 +18,18 @@ use super::{
     response_meta,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum JsonEndpoint<'a> {
+    Native(&'a str),
+    VideoFile(&'a str),
+    VideoTool(&'a str),
+}
+
 impl CodexBackendClient {
     /// 向固定 Provider 端点发送一次原始 JSON；请求与成功响应正文均不经过 serde。
     pub(crate) async fn post_raw_json(
         &self,
-        endpoint_path: &'static str,
+        endpoint: JsonEndpoint<'_>,
         body: Bytes,
         image_turn_id: Option<&str>,
         passthrough_headers: &HeaderMap,
@@ -31,6 +38,22 @@ impl CodexBackendClient {
     ) -> CodexClientResult<EndpointResponse> {
         let profile = self.profile.snapshot();
         let mut headers = self.model_request_headers(&profile, context)?;
+        let endpoint_path = match endpoint {
+            JsonEndpoint::Native(path) => path,
+            JsonEndpoint::VideoFile(path) => {
+                for name in ["version", "user-agent", "originator"] {
+                    headers.remove(name);
+                }
+                path
+            }
+            JsonEndpoint::VideoTool(path) => {
+                headers.remove("version");
+                if !profile.passthrough {
+                    headers.insert(USER_AGENT, super::client_video::mcp_user_agent(&profile)?);
+                }
+                path
+            }
+        };
         append_passthrough_headers(&mut headers, passthrough_headers, &profile);
         // Standalone endpoints have no proven owner for client continuation identity.
         headers.remove("x-codex-turn-state");
@@ -43,6 +66,7 @@ impl CodexBackendClient {
             context.turn_metadata,
         );
 
+        let url = endpoint_url(&self.base_url, endpoint_path);
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -51,6 +75,9 @@ impl CodexBackendClient {
             if value == original {
                 body
             } else {
+                if matches!(endpoint, JsonEndpoint::VideoTool(_)) {
+                    super::client_video::check_tool_identity(&original, &value)?;
+                }
                 Bytes::from(
                     serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?,
                 )
@@ -58,6 +85,12 @@ impl CodexBackendClient {
         } else {
             body
         };
+        if !matches!(endpoint, JsonEndpoint::Native(_)) {
+            super::client_video::clear_video_transport_headers(&mut headers);
+            if matches!(endpoint, JsonEndpoint::VideoTool(_)) {
+                return self.call_video_tool(&url, body, headers, &profile).await;
+            }
+        }
 
         let trace = context
             .trace
@@ -77,10 +110,7 @@ impl CodexBackendClient {
         let headers_started_at = Instant::now();
         let response = self
             .send_profiled(&profile, true, |client| {
-                client
-                    .post(endpoint_url(&self.base_url, endpoint_path))
-                    .headers(headers)
-                    .body(body)
+                client.post(url).headers(headers).body(body)
             })
             .await?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
@@ -102,7 +132,6 @@ impl CodexBackendClient {
         let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
         let rate_limit_observed_at = std::time::SystemTime::now();
         let response_metadata = response_meta::response_metadata(response.headers());
-        let retry_after_seconds = retry_after_seconds(response.headers(), None);
         let transport_metrics = CodexTransportMetrics {
             upstream_headers_ms: Some(upstream_headers_ms),
             http_version: Some(http_version),
@@ -110,39 +139,7 @@ impl CodexBackendClient {
         };
 
         if !status.is_success() {
-            let content_type = response
-                .headers()
-                .get(CONTENT_TYPE)
-                .map(|value| value.as_bytes().to_vec());
-            let client_headers = response_meta::client_headers(response.headers());
-            let raw_body = read_error_response_body(response).await.map_err(|source| {
-                CodexClientError::ErrorBodyRead {
-                    source,
-                    status,
-                    diagnostics: Box::new(diagnostics.clone()),
-                    transport: CodexBackendTransport::HttpJson,
-                    transport_metrics: Box::new(transport_metrics.clone()),
-                }
-            })?;
-            trace.capture("upstream.error.body", &raw_body);
-            let error_body = String::from_utf8_lossy(&raw_body).into_owned();
-            return Err(CodexClientError::Upstream {
-                status,
-                body: error_body,
-                client_response: Some(Box::new(CodexClientVisibleUpstreamResponse::new(
-                    status,
-                    content_type,
-                    client_headers,
-                    raw_body,
-                ))),
-                retry_after_seconds,
-                diagnostics: Box::new(diagnostics),
-                set_cookie_headers,
-                rate_limit_headers,
-                transport: CodexBackendTransport::HttpJson,
-                transport_metrics: Box::new(transport_metrics),
-                send_phase: CodexUpstreamSendPhase::AfterPayload,
-            });
+            return Err(http_json_upstream_error(response, transport_metrics, Some(&trace)).await);
         }
 
         let body = if stream
@@ -167,5 +164,55 @@ impl CodexBackendClient {
             response_metadata,
             transport_metrics,
         })
+    }
+}
+
+pub(super) async fn http_json_upstream_error(
+    response: reqwest::Response,
+    transport_metrics: CodexTransportMetrics,
+    trace: Option<&gateway_core::diagnostics::TraceContext>,
+) -> CodexClientError {
+    let status = response.status();
+    let diagnostics = response_meta::diagnostics(Some(status.as_u16()), response.headers());
+    let set_cookie_headers = response_meta::set_cookie_headers(response.headers());
+    let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
+    let retry_after_seconds = retry_after_seconds(response.headers(), None);
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .map(|value| value.as_bytes().to_vec());
+    let client_headers = response_meta::client_headers(response.headers());
+    let raw_body = match read_error_response_body(response).await {
+        Ok(body) => body,
+        Err(source) => {
+            return CodexClientError::ErrorBodyRead {
+                source,
+                status,
+                diagnostics: Box::new(diagnostics.clone()),
+                transport: CodexBackendTransport::HttpJson,
+                transport_metrics: Box::new(transport_metrics.clone()),
+            };
+        }
+    };
+    if let Some(trace) = trace {
+        trace.capture("upstream.error.body", &raw_body);
+    }
+    let error_body = String::from_utf8_lossy(&raw_body).into_owned();
+    CodexClientError::Upstream {
+        status,
+        body: error_body,
+        client_response: Some(Box::new(CodexClientVisibleUpstreamResponse::new(
+            status,
+            content_type,
+            client_headers,
+            raw_body,
+        ))),
+        retry_after_seconds,
+        diagnostics: Box::new(diagnostics),
+        set_cookie_headers,
+        rate_limit_headers,
+        transport: CodexBackendTransport::HttpJson,
+        transport_metrics: Box::new(transport_metrics),
+        send_phase: CodexUpstreamSendPhase::AfterPayload,
     }
 }

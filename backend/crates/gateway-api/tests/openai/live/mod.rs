@@ -22,21 +22,21 @@ use super::api_router;
 use super::authenticated_client;
 use super::models::ModelsExecution;
 
-const LIVE_KEY: &str = "sk_live_test";
+pub(super) const LIVE_KEY: &str = "sk_live_test";
 
 /// 捕获 start_provider_endpoint 请求的执行器；语音引导路径的行为断言入口。
 #[derive(Clone, Default)]
-struct LiveCapture {
+pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
 }
 
 impl LiveCapture {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
 
-    fn operation(&self) -> Option<(Operation, ExecutionRequestMetadata)> {
+    pub(super) fn operation(&self) -> Option<(Operation, ExecutionRequestMetadata)> {
         let captured = self.captured.lock().expect("capture").take()?;
         Some((captured.operation, captured.metadata))
     }

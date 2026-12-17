@@ -31,7 +31,7 @@ impl CodexProvider {
             context,
             RawJsonEndpointRequest {
                 response_origin: self.compact_url.clone(),
-                endpoint_path: CODEX_RESPONSES_COMPACT_PATH,
+                target: super::execution::JsonTarget::Native(CODEX_RESPONSES_COMPACT_PATH),
                 body,
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(
                     compact.payload().context(),

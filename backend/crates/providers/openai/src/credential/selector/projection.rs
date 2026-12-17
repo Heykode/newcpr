@@ -57,6 +57,7 @@ impl CodexCredentialSelector {
                     allow_codex_quota_overdraft: request.attempt.codex_quota_overdraft_eligible(),
                     image_request: request.image_request,
                     search_request: request.search_request,
+                    video_request: request.video_request,
                     requires_oauth: request.requires_oauth,
                 })
             }

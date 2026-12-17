@@ -1,6 +1,8 @@
 //! Client Key scoped outbound correlations; background and Live retain installation scope.
 //! Local scheduling and opaque response/call IDs stay original.
 
+use bytes::Bytes;
+use gateway_core::policy::ClientApiKeyId;
 use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
@@ -237,5 +239,53 @@ impl<'a> AccountCorrelation<'a> {
             }
             changed
         });
+    }
+}
+
+pub(crate) fn scope_file_thread(
+    body: &Bytes,
+    raw: &serde_json::value::RawValue,
+    original: &str,
+    key: &ClientApiKeyId,
+) -> Bytes {
+    let identity = AccountCorrelation::for_request(Some(key.as_str()), None).expect("client key");
+    replace_body_fragment(
+        body,
+        raw.get(),
+        &format!("\"{}\"", identity.derive(original)),
+    )
+}
+
+// raw 必须借用自 body，按位置替换，避免误改内容相同的其他字段
+pub(crate) fn replace_body_fragment(body: &[u8], raw: &str, replacement: &str) -> Bytes {
+    let offset = raw.as_ptr() as usize - body.as_ptr() as usize;
+    let mut scoped = Vec::with_capacity(body.len() - raw.len() + replacement.len());
+    scoped.extend_from_slice(&body[..offset]);
+    scoped.extend_from_slice(replacement.as_bytes());
+    scoped.extend_from_slice(&body[offset + raw.len()..]);
+    scoped.into()
+}
+
+pub(crate) fn scope_mcp_metadata(meta: &mut Map<String, Value>, key: &ClientApiKeyId) {
+    let identity = AccountCorrelation::for_request(Some(key.as_str()), None).expect("client key");
+    for (name, field) in [
+        ("threadId", "threadId"),
+        ("sessionId", "sessionId"),
+        ("windowId", "window_id"),
+    ] {
+        if let Some(Value::String(value)) = meta.get_mut(name)
+            && let Some(scoped) = identity.field(field, value)
+        {
+            *value = scoped;
+        }
+    }
+    match meta.get_mut("x-codex-turn-metadata") {
+        Some(Value::Object(turn)) => identity.scope_fields(turn, None),
+        Some(Value::String(turn)) => {
+            if let Some(scoped) = identity.scope_metadata(turn) {
+                *turn = scoped;
+            }
+        }
+        _ => {}
     }
 }
