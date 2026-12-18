@@ -446,7 +446,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
 </script>
 
 <template>
-  <div class="flex min-h-0 w-full flex-col xl:h-page xl:flex-none!">
+  <div class="@container/page flex min-h-0 w-full flex-col" :class="{ 'h-page min-h-min! flex-none!': !isMobile }">
     <p v-if="reloginActionError" role="alert" class="shrink-0 text-cp-sm text-cp-error">
       {{ reloginActionError }}
     </p>
@@ -533,8 +533,8 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
     <AccountOverviewCards :summary="accountSummary" :groups="groups" :groups-loading="groupsLoading" />
 
     <BaseCard
-      class="mt-4 flex flex-col xl:min-h-80 xl:flex-1"
-      :class="isMobile ? 'overflow-visible! rounded-none! border-0! bg-transparent! p-0! shadow-none!' : undefined"
+      class="mt-4 flex min-h-min flex-col"
+      :class="isMobile ? 'overflow-visible! rounded-none! border-0! bg-transparent! p-0! shadow-none!' : 'flex-1 basis-0'"
     >
       <template #header>
         <div class="flex items-center justify-between gap-3">
@@ -546,11 +546,11 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       </template>
 
       <template #body>
-        <div ref="tableArea" class="flex min-h-0 flex-col max-[22.5rem]:-mx-4 xl:h-full">
+        <div ref="tableArea" class="flex min-h-0 flex-col max-[22.5rem]:-mx-4" :class="{ 'h-full': !isMobile }">
           <component
             :is="isMobile ? AccountMobileList : BaseTable"
             ref="accountTable"
-            :class="[isMobile ? undefined : 'account-table h-100! min-h-100 flex-none [--cp-table-row-height:72px] xl:h-auto! xl:min-h-0 xl:flex-1', { 'select-none': isDragging }]"
+            :class="[isMobile ? undefined : 'account-table min-h-100 flex-1 [--cp-table-row-height:72px] contain-size @lg/page:min-h-48', { 'select-none': isDragging }]"
             v-bind="isMobile ? { hasTotp: hasReloginTotp } : {}"
             column-layout="content"
             :columns="tableColumns"

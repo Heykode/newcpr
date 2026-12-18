@@ -34,6 +34,7 @@ use gateway_admin::model::provider_credentials::{
     ProviderSubscription, QuotaLocalUsageAttribution,
 };
 use gateway_admin::model::quota_forecast_sampling::QuotaForecastObservation;
+use gateway_admin::ports::provider::PrivacyPolicyAdmin;
 use gateway_admin::ports::provider::{ProviderAdmin, ProviderAdminError, ProviderAdminErrorKind};
 use gateway_core::account::{
     CredentialCasUpdateParts, CredentialRevision, LoadedCredential, NewProviderAccount,
@@ -49,6 +50,10 @@ use gateway_core::provider_ports::{
     ProviderStoreErrorKind,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
+use gateway_core::settings::privacy::{
+    CodexPrivacyPolicy, CompiledPrivacyPolicy, PrivacyError, PrivacyPolicyCompiler,
+    PrivacyPreviewRequest, PrivacyPreviewResult,
+};
 use gateway_core::time::DeploymentTimeZone;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -168,6 +173,27 @@ impl OpenAiAdminProvider {
     }
 }
 
+#[derive(Debug)]
+struct CodexPrivacy;
+
+impl PrivacyPolicyCompiler for CodexPrivacy {
+    fn compile(
+        &self,
+        policy: &CodexPrivacyPolicy,
+    ) -> Result<Arc<dyn CompiledPrivacyPolicy>, PrivacyError> {
+        crate::transport::privacy::compile(policy)
+    }
+}
+
+impl PrivacyPolicyAdmin for CodexPrivacy {
+    fn preview(
+        &self,
+        request: PrivacyPreviewRequest,
+    ) -> Result<PrivacyPreviewResult, PrivacyError> {
+        crate::transport::privacy::preview(request)
+    }
+}
+
 #[async_trait]
 impl ProviderAdmin for OpenAiAdminProvider {
     fn compare_replay(&self, before: &ReplayAttempt, first: &ReplayAttempt) -> ReplayComparison {
@@ -183,24 +209,12 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .is_some_and(crate::credential::response_used_quota_credits)
     }
 
-    fn compile_privacy_policy(
-        &self,
-        policy: &gateway_core::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn gateway_core::settings::privacy::CompiledPrivacyPolicy>,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        crate::transport::privacy::compile(policy)
+    fn privacy_policy(&self) -> Option<Arc<dyn PrivacyPolicyAdmin>> {
+        Some(Arc::new(CodexPrivacy))
     }
 
-    fn preview_privacy_policy(
-        &self,
-        request: gateway_core::settings::privacy::PrivacyPreviewRequest,
-    ) -> Result<
-        gateway_core::settings::privacy::PrivacyPreviewResult,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        crate::transport::privacy::preview(request)
+    fn supports_installation_seed(&self) -> bool {
+        true
     }
 
     fn relogin_egress_state(

@@ -1,7 +1,10 @@
 use gateway_core::diagnostics::{StreamCapture, TraceContext, diagnostic_json};
 
 use std::{
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -13,7 +16,7 @@ use gateway_protocol::openai::{
 };
 use reqwest::{
     Client, Response as ReqwestResponse,
-    header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderMap, HeaderValue, TRANSFER_ENCODING},
 };
 use sha2::{Digest, Sha256};
 use tokio_tungstenite::tungstenite::handshake::client::generate_key;
@@ -45,6 +48,7 @@ use crate::transport::{
 };
 
 use super::client::*;
+use super::client_projection::{BodyProjection, WebSocketProjection};
 
 impl CodexBackendClient {
     /// 构造客户端。
@@ -97,7 +101,7 @@ impl CodexBackendClient {
     /// 发送 Responses SSE 请求并返回 live SSE 流（HTTP SSE fallback）。
     pub(crate) async fn create_response_stream_http_sse(
         &self,
-        upstream_request: &CodexResponsesRequest,
+        upstream_request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
         let mut response = self
@@ -115,7 +119,7 @@ impl CodexBackendClient {
 
     async fn send_response_http_sse(
         &self,
-        upstream_request: &CodexResponsesRequest,
+        upstream_request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
         if let (Some(pool), Some(connection_id)) = (
@@ -127,59 +131,68 @@ impl CodexBackendClient {
             pool.release_downstream_connections(connection_id).await;
         }
         let profile = self.profile.snapshot();
-        let mut headers = self.request_headers_for_http_response(upstream_request, context)?;
-        // 身份投影先完成，再按最终 JSON 大小决定是否使用 zstd。
-        // Codex 上游只交付 SSE；即使下游请求 `stream: false`，也要上游流式执行，
-        // 再由 API 层收集 canonical events 并返回完整 JSON。不能把下游的传输偏好
-        // 直接透传给 Codex，否则上游会以 400 拒绝非流式请求。
-        let mut body = upstream_request.body().clone();
-        normalize_generate_upstream_body(&mut body);
-        body.insert("stream".to_owned(), serde_json::Value::Bool(true));
-        body.entry("store")
-            .or_insert(serde_json::Value::Bool(false));
+        let mut headers = self.request_headers_for_http_response(
+            upstream_request,
+            context.with_request(upstream_request),
+        )?;
         let endpoint = endpoint_url(&self.base_url, CODEX_RESPONSES_PATH);
         if let Some(affinity) = &self.routing_affinity {
             affinity.apply(&endpoint, &mut headers);
         }
-        let mut upstream_body = serde_json::Value::Object(body);
-        super::qx_application::project_response_body(
-            &mut upstream_body,
-            upstream_request,
-            context,
-            &profile,
-        );
-        self.apply_privacy(&mut upstream_body, &mut headers)?;
-        let upstream_body = upstream_body.as_object_mut().ok_or_else(|| {
-            CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
-                rule_index: 0,
-                reason: "请求正文必须是对象",
-            })
-        })?;
-        crate::compat::normalize_codex_outbound_input(upstream_body, None);
-        let body =
-            serde_json::to_vec(upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
-        let trace = context
-            .trace
-            .cloned()
-            .unwrap_or_default()
-            .exchange("http_sse");
-        trace.headers(
-            "upstream.request.headers",
-            serde_json::json!({
-                "method": "POST",
-                "endpoint": CODEX_RESPONSES_PATH,
-            }),
-            headers
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_bytes())),
-        );
-        super::evidence::record_request(
-            &trace,
-            "provider.request.outbound",
-            upstream_body,
-            "http_sse",
-            Some(&headers),
-        );
+        // 在异步压缩与发送前归还借用字段，重试只读取原始请求。
+        let (body, trace) = {
+            let mut projection = BodyProjection::new(upstream_request, self.privacy.is_some());
+            let serde_json::Value::Object(body) = &mut projection.body else {
+                unreachable!("a Responses request starts as an object");
+            };
+            normalize_generate_upstream_body(body);
+            // 下游非流式响应由 API 层收集，Codex 上游始终要求 SSE。
+            body.insert("stream".to_owned(), serde_json::Value::Bool(true));
+            body.entry("store")
+                .or_insert(serde_json::Value::Bool(false));
+            super::qx_application::project_response_body(
+                &mut projection.body,
+                projection.original,
+                context,
+                &profile,
+            );
+            self.apply_privacy(&mut projection.body, &mut headers)?;
+            let upstream_body = projection.body.as_object_mut().ok_or_else(|| {
+                CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
+                    rule_index: 0,
+                    reason: "请求正文必须是对象",
+                })
+            })?;
+            crate::compat::normalize_codex_outbound_input(
+                upstream_body,
+                projection.original_items.as_mut(),
+            );
+            let encoded =
+                serde_json::to_vec(upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
+            let trace = context
+                .trace
+                .cloned()
+                .unwrap_or_default()
+                .exchange("http_sse");
+            trace.headers(
+                "upstream.request.headers",
+                serde_json::json!({
+                    "method": "POST",
+                    "endpoint": CODEX_RESPONSES_PATH,
+                }),
+                headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_bytes())),
+            );
+            super::evidence::record_request(
+                &trace,
+                "provider.request.outbound",
+                upstream_body,
+                "http_sse",
+                Some(&headers),
+            );
+            (encoded, trace)
+        };
         trace.capture("upstream.request.body", &body);
         let compressed = !upstream_request
             .oauth_guardian_role()
@@ -271,12 +284,18 @@ impl CodexBackendClient {
         }
 
         let rate_limit_updates = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let final_chunk = response
+            .headers()
+            .get(TRANSFER_ENCODING)
+            .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"chunked"))
+            .then(HttpFinalChunk::default);
         let body = observe_http_sse_rate_limits(
-            http_sse_stream(response, trace),
+            http_sse_stream(response, trace, final_chunk.clone()),
             Arc::clone(&rate_limit_updates),
         );
         Ok(CodexBackendStreamingResponse {
             routing_affinity: None,
+            final_chunk,
             body,
             transport: CodexBackendTransport::HttpSse,
             websocket_connection_id: None,
@@ -307,7 +326,7 @@ impl CodexBackendClient {
         let prepared = self
             .prepare_response_transport_with_pool_account(request, context, pool_account_id)
             .await?;
-        self.create_response_stream_with_prepared(request, context.with_request(request), prepared)
+        self.create_response_stream_with_prepared(request, context, prepared)
             .await
     }
 
@@ -387,13 +406,15 @@ impl CodexBackendClient {
         }
 
         // Preserve the original seed for the subsequent opening-header projection too.
-        let mut projection = super::client_projection::WebSocketProjection::new(
+        let WebSocketProjection {
+            projection,
+            frame: websocket_request,
+        } = &mut WebSocketProjection::new(
             request,
             self.privacy.is_some() || websocket_audit_dir().is_some(),
         );
         let request = &*projection.original;
         let context = context.with_request(request);
-        let websocket_request = &mut projection.frame;
         project_websocket_request(websocket_request);
         super::qx_application::project_response_copy(
             websocket_request,
@@ -513,9 +534,11 @@ impl CodexBackendClient {
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
-            socket.prepare_http_history(
+            socket.prepare_continuation(
                 can_reduce_history.then_some(websocket_request),
                 &mut projection.prefix,
+                requirement == TransportRequirement::ExactWebSocketContinuation
+                    && request.defer_failed_continuation,
             );
         }
         crate::compat::normalize_codex_outbound_input(
@@ -592,7 +615,7 @@ impl CodexBackendClient {
                 return Err(CodexClientError::WebSocketEncode(error));
             }
         };
-        let websocket_create = websocket_create.with_payload(payload);
+        let websocket_create = websocket_create.with_payload(payload.into());
         super::evidence::record_request(
             &context.trace.cloned().unwrap_or_default(),
             "provider.request.outbound",
@@ -789,7 +812,7 @@ impl CodexBackendClient {
 
     async fn http_stream_with_metrics(
         &self,
-        request: &CodexResponsesRequest,
+        request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         metrics: CodexTransportMetrics,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
@@ -803,7 +826,7 @@ impl CodexBackendClient {
     #[doc(hidden)]
     pub(crate) async fn create_response_stream_with_prepared(
         &self,
-        request: &CodexResponsesRequest,
+        request: &mut CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         prepared: PreparedResponseTransport,
     ) -> CodexClientResult<CodexBackendStreamingResponse> {
@@ -846,8 +869,9 @@ impl CodexBackendClient {
                     request: websocket_request,
                     prepared,
                 } = *route;
+                let payload_bytes = websocket_request.payload_text().len();
                 let exchange = execute_prepared_response_create_request_stream(
-                    &websocket_request,
+                    websocket_request,
                     prepared,
                     context.response_control.cloned(),
                     context
@@ -867,7 +891,7 @@ impl CodexBackendClient {
                         context.trace.cloned().unwrap_or_default().record(
                             "transport.fallback", serde_json::json!({
                                 "to": "http_sse", "reason": "websocket_message_too_large", "closeCode": 1009,
-                                "requirement": requirement.as_str(), "payloadBytes": websocket_request.payload_text().len(),
+                                "requirement": requirement.as_str(), "payloadBytes": payload_bytes,
                             }),
                         );
                         let mut metrics = metrics;
@@ -898,6 +922,7 @@ impl CodexBackendClient {
                     }));
                 }
                 Ok(CodexBackendStreamingResponse {
+                    final_chunk: None,
                     routing_affinity: exchange.routing_affinity,
                     body: Box::pin(
                         exchange
@@ -1132,30 +1157,70 @@ fn websocket_connection_profile(headers: &HeaderMap) -> String {
     format!("qx-session-v2\0{identity}\0{session}\0{thread}\0{opening}")
 }
 
+/// 收到成功终态后才允许补读，取消和失败仍直接丢弃响应体
+#[derive(Clone, Default)]
+pub(crate) struct HttpFinalChunk(Arc<AtomicBool>);
+
+impl HttpFinalChunk {
+    // 完成事件可能早于 HTTP 结束块，交付事件前就要交还响应体，以免依赖下游继续轮询
+    pub(crate) fn finish(&self, body: &mut CodexBackendSseStream) {
+        self.0.store(true, Ordering::Relaxed);
+        *body = Box::pin(futures::stream::empty());
+    }
+}
+
+struct HttpSseBody {
+    stream: CodexBackendSseStream,
+    final_chunk: Option<HttpFinalChunk>,
+}
+
+impl Drop for HttpSseBody {
+    fn drop(&mut self) {
+        if !self
+            .final_chunk
+            .as_ref()
+            .is_some_and(|signal| signal.0.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        // 只补读原始响应体，不把迟到的数据送入事件解析、额度更新和诊断采集
+        let mut stream = std::mem::replace(&mut self.stream, Box::pin(futures::stream::empty()));
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout_at(deadline, async {
+                // Codex 允许结束块前再出现一个 [DONE]，分片共享同一份字节预算
+                let mut remaining = b"data: [DONE]\r\n\r\n".len();
+                while let Some(Ok(bytes)) = stream.next().await {
+                    if bytes.is_empty() || bytes.len() > remaining {
+                        break;
+                    }
+                    remaining -= bytes.len();
+                }
+            })
+            .await;
+        });
+    }
+}
+
 pub(super) fn http_sse_stream(
     response: ReqwestResponse,
     trace: TraceContext,
+    final_chunk: Option<HttpFinalChunk>,
 ) -> CodexBackendSseStream {
-    let stream: CodexBackendSseStream =
-        Box::pin(response.bytes_stream().map_err(CodexClientError::Http));
-    let stream: CodexBackendSseStream =
-        Box::pin(futures::stream::unfold(Some(stream), |stream| async move {
-            let mut stream = stream?;
-            match tokio::time::timeout(UPSTREAM_STREAM_IDLE_TIMEOUT, stream.next()).await {
-                Ok(Some(chunk)) => Some((chunk, Some(stream))),
-                Ok(None) => None,
-                Err(_) => Some((
-                    Err(CodexClientError::StreamIdleTimeout {
-                        timeout: UPSTREAM_STREAM_IDLE_TIMEOUT,
-                    }),
-                    None,
-                )),
-            }
-        }));
     Box::pin(async_stream::stream! {
-        let mut stream = stream;
+        let mut body = HttpSseBody {
+            stream: Box::pin(response.bytes_stream().map_err(CodexClientError::Http)),
+            final_chunk,
+        };
         let mut capture = StreamCapture::new(trace.clone());
-        while let Some(chunk) = stream.next().await {
+        loop {
+            let chunk = match tokio::time::timeout(UPSTREAM_STREAM_IDLE_TIMEOUT, body.stream.next()).await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(_) => Err(CodexClientError::StreamIdleTimeout {
+                    timeout: UPSTREAM_STREAM_IDLE_TIMEOUT,
+                }),
+            };
             match &chunk {
                 Ok(bytes) => capture.push(bytes),
                 Err(error) => trace.record("upstream.read.failed", diagnostic_json(&serde_json::json!({"error": error.to_string()}))),

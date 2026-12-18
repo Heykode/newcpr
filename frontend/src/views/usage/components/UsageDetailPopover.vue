@@ -33,7 +33,7 @@ defineProps<{
     </template>
 
     <div class="grid w-60 gap-2 p-3 text-cp-sm leading-none">
-      <p class="m-0 font-heavy text-cp-text">
+      <p class="font-heavy text-cp-text">
         {{ title }}
       </p>
       <slot />

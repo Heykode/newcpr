@@ -1,4 +1,21 @@
 //! Codex 头部规则在公共 HTTP 传输边界上保留本地下游身份隔离。
+pub(crate) const INSTALLATION_ID_HEADER: &str = "x-codex-installation-id";
+
+/// 下游的托管认证标记、账号与设备完整性信息只属于客户端这一侧
+pub(crate) fn is_private_request_header(name: &str) -> bool {
+    matches!(
+        name,
+        "x-openai-actor-authorization"
+            | "chatgpt-account-id"
+            | "chatgpt-project-id"
+            | "openai-organization"
+            | "openai-project"
+            | "x-oai-attestation"
+            | "x-oai-is"
+            | "x-oai-is-update"
+    )
+}
+
 pub use crate::http::parse_retry_after_seconds;
 
 /// 本地反代元数据与调度提示不作为上游业务扩展头。
@@ -27,7 +44,7 @@ pub fn is_private_response_header(name: &str) -> bool {
         "openai-project",
         "x-openai-organization",
         "x-openai-project",
-        "x-codex-installation-id",
+        INSTALLATION_ID_HEADER,
         "x-codex-turn-metadata",
     ]
     .iter()

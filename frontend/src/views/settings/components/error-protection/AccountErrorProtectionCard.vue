@@ -122,13 +122,13 @@ function removeRule(id: string) {
                   </ZIconButton>
                 </template>
                 <div :id="helpId" class="grid max-w-80 gap-2 px-3 py-2 text-cp-sm leading-relaxed text-cp-text-secondary">
-                  <p class="m-0">
+                  <p>
                     {{ t('settings.errorProtection.matchingHelp') }}
                   </p>
-                  <p class="m-0">
+                  <p>
                     {{ t('settings.errorProtection.missingHelp') }}
                   </p>
-                  <p class="m-0">
+                  <p>
                     {{ t('settings.errorProtection.limitsHelp') }}
                   </p>
                 </div>

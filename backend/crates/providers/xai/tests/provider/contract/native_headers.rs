@@ -112,6 +112,8 @@ async fn native_and_chat_filter_downstream_environment_and_preserve_business_con
     let mut input_headers: Vec<(&str, &[u8])> = vec![
         ("Authorization", b"Bearer downstream-key"),
         ("x-api-key", b"downstream-key"),
+        ("x-goog-api-key", b"downstream-google"),
+        ("x-codex-installation-id", b"downstream-installation"),
         ("cookie", b"downstream-cookie"),
         ("x-grok-user-id", b"downstream-user"),
         ("x-grok-client-version", b"0.0.0"),
@@ -196,7 +198,13 @@ async fn native_and_chat_filter_downstream_environment_and_preserve_business_con
         assert_ne!(headers["x-grok-client-version"], "0.0.0");
         assert_eq!(headers["x-xai-token-auth"], "xai-grok-cli");
         assert_eq!(headers["x-grok-model-override"], MODEL);
-        for name in ["cookie", "x-api-key", "accept-encoding"] {
+        for name in [
+            "cookie",
+            "x-api-key",
+            "x-goog-api-key",
+            "x-codex-installation-id",
+            "accept-encoding",
+        ] {
             assert!(!headers.contains_key(name));
         }
         for (name, _) in downstream_environment_headers {

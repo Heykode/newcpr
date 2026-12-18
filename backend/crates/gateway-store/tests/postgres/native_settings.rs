@@ -289,6 +289,8 @@ async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_aud
             refresh_margin_seconds: s.refresh_margin_seconds,
             refresh_concurrency: s.refresh_concurrency,
             max_concurrent_per_account: s.max_concurrent_per_account,
+            overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: None,
             openai_request_settings: s.openai_request_settings,
             openai_websocket_pool: s.openai_websocket_pool,
@@ -425,6 +427,9 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
     let revision = expected_settings["config_revision"].as_u64().unwrap() + 1;
     expected_settings["config_revision"] = json!(revision);
     expected_settings["settings_revision"] = json!(revision);
+    // 0125 只补齐过载动作和间隔，不推进原有设置修订号。
+    expected_settings["overload_wait_action"] = json!("switch_account");
+    expected_settings["overload_retry_delays_seconds"] = json!([30, 60, 120]);
     let updated_at = |row: &Value| {
         chrono::DateTime::parse_from_rfc3339(row["updated_at"].as_str().unwrap()).unwrap()
     };

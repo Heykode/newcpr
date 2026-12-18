@@ -150,6 +150,7 @@ async fn installation_seed_is_optional_and_validated_only_for_key_profiles() {
         .await
         .unwrap();
     let provider = bundle.admin_provider();
+    assert!(provider.supports_installation_seed());
     let id = "3B11BC82-C666-417D-B9FF-2A34FD040385";
     for (value, valid) in [
         (json!(id), true),
@@ -3265,7 +3266,11 @@ mod errors {
     async fn manual_refresh_classifies_deactivation_and_401_rejection_without_leaking_details() {
         for (status, kind, message) in [
             (400, Kind::Invalid, "Codex 账号已被停用，请检查账号状态"),
-            (401, Kind::Invalid, "刷新令牌已失效，请重新授权"),
+            (
+                401,
+                Kind::BadGateway,
+                "OpenAI 拒绝了令牌刷新，请检查账号授权状态",
+            ),
         ] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
@@ -3318,10 +3323,15 @@ mod errors {
             (
                 401,
                 "token_expired",
-                Kind::Invalid,
+                Kind::BadGateway,
                 "刷新令牌不可用，请重新授权",
             ),
-            (401, "unknown", Kind::Invalid, "刷新令牌已失效，请重新授权"),
+            (
+                401,
+                "unknown",
+                Kind::BadGateway,
+                "OpenAI 拒绝了令牌刷新，请检查账号授权状态",
+            ),
             (
                 400,
                 "refresh_token_reused",
@@ -3809,6 +3819,48 @@ async fn oauth_connection_failures_preserve_safe_diagnostics_and_release_the_cla
         let values = pending.values.lock().unwrap();
         assert!(values.values().next().unwrap().3.is_none());
     }
+}
+
+#[tokio::test]
+async fn registered_privacy_compiler_and_preview_apply_the_same_policy() {
+    use crate::transport::privacy::{policy, rule};
+    use gateway_admin::ports::provider::ProviderAdminRegistry;
+    use gateway_core::settings::privacy::{PrivacyAction, PrivacyPreviewRequest, PrivacyScope};
+
+    let bundle = provider_openai::initialize(valid_config().config, provider_ports())
+        .await
+        .unwrap();
+    let registry = ProviderAdminRegistry::new([bundle.admin_provider()]).unwrap();
+    let policy = policy(vec![rule(
+        PrivacyScope::RequestBody,
+        "$.private",
+        PrivacyAction::RemoveField,
+    )]);
+    let mut body = json!({"private": "sample", "keep": true});
+    let compiled = registry
+        .privacy_compiler()
+        .unwrap()
+        .compile(&policy)
+        .unwrap();
+    let preview = bundle
+        .admin_provider()
+        .privacy_policy()
+        .unwrap()
+        .preview(PrivacyPreviewRequest {
+            policy,
+            body: body.clone(),
+            headers: Default::default(),
+            turn_metadata: None,
+        })
+        .unwrap();
+    let outcomes = compiled
+        .apply(&mut body, &mut Default::default(), &mut None, None, &|| {
+            false
+        })
+        .unwrap();
+    assert_eq!(body, json!({"keep": true}));
+    assert_eq!(body, preview.body);
+    assert_eq!(outcomes, preview.outcomes);
 }
 
 #[tokio::test]

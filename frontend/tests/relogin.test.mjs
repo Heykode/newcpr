@@ -14,7 +14,30 @@ function load(path, dependencies = {}) {
   return exports
 }
 const { importPreview } = load('../src/views/relogin/import-preview.ts')
-const { processingStatus, recoveryCountdown, retryProgress, credentialLabel, poolPresentation, matchesPool, workspaceChoices, shortWorkspace, reloginPlanDisplay, reloginPlanOptions } = load('../src/views/relogin/presentation.ts')
+const { processingStatus, recoveryCountdown, retryProgress, credentialLabel, poolPresentation, matchesPool, workspaceChoices, shortWorkspace, reloginDisplayName, reloginPlanDisplay, reloginPlanOptions } = load('../src/views/relogin/presentation.ts')
+
+test('maintenance names follow saved enrollment settings only before joining the pool', () => {
+  const row = { email: 'pending@example.invalid', poolStatus: 'absent', poolAccountIds: [] }
+  assert.equal(reloginDisplayName(row), row.email)
+  for (const state of ['draft', 'scheduled', 'waiting_quota', 'queued', 'running', 'failed']) {
+    row.enrollmentPlan = { state, customName: '  备用账号  ' }
+    assert.equal(reloginDisplayName(row), '备用账号')
+  }
+  row.enrollmentPlan.customName = '   '
+  assert.equal(reloginDisplayName(row), row.email)
+  row.displayName = '原名称'
+  row.enrollmentPlan.customName = null
+  assert.equal(reloginDisplayName(row), '原名称')
+  row.enrollmentPlan.customName = '新安排名称'
+  assert.equal(reloginDisplayName(row), '新安排名称')
+
+  row.poolAccountIds = ['pool-one']
+  row.poolStatus = 'synced'
+  row.displayName = '池内名称'
+  assert.equal(reloginDisplayName(row), '池内名称')
+  row.displayName = null
+  assert.equal(reloginDisplayName(row), row.email)
+})
 
 test('relogin plans use provider labels and group aliases without changing raw values', () => {
   const rows = [

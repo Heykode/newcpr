@@ -13,6 +13,10 @@ async function main() {
   const originalUa = 'codex_cli_rs/0.146.0 (Linux 6.8.0; x86_64) unknown'
   let settings = {
     configRevision: 1,
+    quotaResetWindowWeights: { fiveHour: 0, weekly: 1, monthly: 0, toleranceMinutes: 30 },
+    quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 1, monthly: 0, toleranceMinutes: 0 },
+    overloadWaitAction: 'switch_account',
+    overloadRetryDelaysSeconds: [30, 60, 120],
     openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
     openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     modelMappings: {},
@@ -47,6 +51,7 @@ async function main() {
   const errors = []
   const writes = []
   const unexpected = []
+  let pendingSave
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
     page.on('pageerror', error => errors.push(error.message))
@@ -64,11 +69,16 @@ async function main() {
         const body = request.postDataJSON()
         assert.equal(body.configRevision, settings.configRevision)
         writes.push(body)
-        settings = { ...body, configRevision: settings.configRevision + 1, updatedAt: now }
+        if (pendingSave)
+          await pendingSave.promise
+        settings = { ...settings, ...body, configRevision: settings.configRevision + 1, updatedAt: now }
         data = settings
       }
       else if (path === '/api/admin/settings/admin-api-key') {
         data = { exists: false }
+      }
+      else if (path === '/api/admin/settings/pricing') {
+        data = { defaults: {}, synced: {}, overrides: {}, supportedBands: {}, syncedAt: null, syncedAtDisplay: null }
       }
       else if (path === '/api/admin/settings/openai-user-agent') {
         if (request.method() === 'POST') {
@@ -118,7 +128,7 @@ async function main() {
     assert.equal(writes[0].openaiGuardianReservedConcurrency, 3)
     const os = page.getByRole('textbox', { name: 'OpenAI 出站系统版本', exact: true })
     await os.fill('6.12.8')
-    await page.getByRole('button', { name: '保存设置', exact: true }).click()
+    await page.getByRole('region', { name: '平台客户端身份', exact: true }).getByRole('button', { name: '保存设置', exact: true }).click()
     await page.getByText('出站设置已保存', { exact: true }).waitFor()
     assert.equal(writes[1].userAgent, originalUa.replace('6.8.0', '6.12.8'))
     assert.equal(writes[1].mode, 'custom')
@@ -135,15 +145,54 @@ async function main() {
     const retryAfter = page.getByRole('spinbutton', { name: '上游建议等待上限（秒）', exact: true })
     assert.equal(await retryAfter.inputValue(), '240')
     await retryAfter.fill('400')
-    const retrySaved = page.waitForResponse(response => response.url().endsWith('/api/admin/settings/update'))
-    await page.getByRole('button', { name: '保存全部设置', exact: true }).click()
-    await retrySaved
+    const sameAccount = page.getByRole('radio', { name: '同账号重试', exact: true })
+    const returnError = page.getByRole('radio', { name: '返回错误', exact: true })
+    const switchAccount = page.getByRole('radio', { name: '尝试换号', exact: true })
+    const delays = page.getByRole('textbox', { name: '过载时同账号重试间隔', exact: true })
+    const save = page.getByRole('button', { name: '保存全部设置', exact: true })
+    assert.equal(await switchAccount.getAttribute('aria-checked'), 'true')
+    assert(await delays.isEnabled())
+    await sameAccount.click()
+    await delays.fill('1.5')
+    await delays.press('Enter')
+    await returnError.click()
+    await save.click()
+    await page.getByText('重试间隔只能填写非负整数秒', { exact: true }).waitFor()
+    assert.equal(writes.length, 2)
+    assert(await delays.isEnabled())
+    await delays.press('Backspace')
+    await delays.fill('0')
+    await delays.press('Enter')
+    pendingSave = Promise.withResolvers()
+    const saving = page.waitForRequest(request => request.url().endsWith('/api/admin/settings/update'))
+    try {
+      await save.click()
+      await saving
+      for (const control of [sameAccount, returnError, switchAccount, delays, retryAfter])
+        assert(await control.isDisabled())
+    }
+    finally {
+      pendingSave.resolve()
+      pendingSave = undefined
+    }
+    await save.waitFor()
+    assert.equal(settings.overloadWaitAction, 'return_error')
+    assert.deepEqual(settings.overloadRetryDelaysSeconds, [30, 60, 120, 0])
     assert.equal(settings.requestTuning.maxRetryAfterSeconds, 400)
+    assert(await delays.isEnabled())
+    await sameAccount.click()
+    const retrySaved = page.waitForResponse(response => response.url().endsWith('/api/admin/settings/update'))
+    await save.click()
+    await retrySaved
+    assert.equal(settings.overloadWaitAction, 'retry_same_account')
+    assert.deepEqual(settings.overloadRetryDelaysSeconds, [30, 60, 120, 0])
     await page.reload()
     await ttl.waitFor()
     await page.waitForFunction(input => input.value !== '', await ttl.elementHandle())
     await page.getByRole('button', { name: '共享重试与原生连接高级参数', exact: true }).click()
     assert.equal(await retryAfter.inputValue(), '400')
+    assert.equal(await sameAccount.getAttribute('aria-checked'), 'true')
+    assert(await delays.isEnabled())
     for (const [name, width, height] of [['desktop', 1440, 1000], ['mobile', 390, 844]]) {
       await page.setViewportSize({ width, height })
       await affinity.getByRole('radio', { name: '严格', exact: true }).click()

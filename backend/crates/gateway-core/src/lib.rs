@@ -193,10 +193,12 @@ pub async fn initialize_with_request_tuning(
     )
     .await
     .map_err(|_| CoreError::AdmissionRecoveryUnavailable)?;
-    let compiler = Arc::new(
-        RuntimeSnapshotCompiler::new(Arc::clone(&ports.snapshots), Arc::new(providers.clone()))
-            .with_privacy_compiler(Arc::new(providers.clone())),
-    );
+    let mut compiler =
+        RuntimeSnapshotCompiler::new(Arc::clone(&ports.snapshots), Arc::new(providers.clone()));
+    if let Some(privacy) = providers.privacy_compiler.clone() {
+        compiler = compiler.with_privacy_compiler(privacy);
+    }
+    let compiler = Arc::new(compiler);
     let initial = compiler
         .compile()
         .await

@@ -25,6 +25,7 @@ use crate::routing::{
     UpstreamModelId,
 };
 pub use crate::routing::{ProviderCatalogGeneration, ProviderModelCapabilities};
+use crate::settings::privacy::PrivacyPolicyCompiler;
 use crate::upstream::OpaqueUpstreamValue;
 use crate::upstream::{UpstreamSendState, UpstreamTransport};
 
@@ -717,20 +718,6 @@ impl fmt::Debug for ProviderRequest {
 /// 新的 attempt 再次调用。
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// Provider 解释自己的隐私规则，Core 仅冻结编译结果
-    fn compile_privacy_policy(
-        &self,
-        _policy: &crate::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>,
-        crate::settings::privacy::PrivacyError,
-    > {
-        Err(crate::settings::privacy::PrivacyError {
-            rule_index: 0,
-            reason: "Provider 不支持隐私策略",
-        })
-    }
-
     /// 返回编译期注册名称。
     fn name(&self) -> &'static str;
 
@@ -900,6 +887,7 @@ impl ProviderRegistryBuilder {
     pub fn build(self) -> ProviderRegistry {
         ProviderRegistry {
             providers: Arc::new(self.providers),
+            privacy_compiler: None,
         }
     }
 }
@@ -908,6 +896,7 @@ impl ProviderRegistryBuilder {
 #[derive(Clone, Default)]
 pub struct ProviderRegistry {
     providers: Arc<BTreeMap<ProviderKind, Arc<dyn Provider>>>,
+    pub(crate) privacy_compiler: Option<Arc<dyn PrivacyPolicyCompiler>>,
 }
 
 impl ProviderRegistry {
@@ -926,6 +915,16 @@ impl ProviderRegistry {
     #[must_use]
     pub const fn builder() -> ProviderRegistryBuilder {
         ProviderRegistryBuilder::new()
+    }
+
+    /// 由组合根注入与管理端保存和预览共用的编译端口
+    #[must_use]
+    pub fn with_privacy_compiler(
+        mut self,
+        compiler: Option<Arc<dyn PrivacyPolicyCompiler>>,
+    ) -> Self {
+        self.privacy_compiler = compiler;
+        self
     }
 
     /// 按 Provider 名称查询 adapter。
@@ -1007,26 +1006,6 @@ fn native_response_protocol_error() -> ProviderError {
         crate::upstream::UpstreamSendState::Sent,
     )
     .redact_sensitive_context("invalid native response translation")
-}
-
-impl crate::settings::privacy::PrivacyPolicyCompiler for ProviderRegistry {
-    fn compile(
-        &self,
-        policy: &crate::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>,
-        crate::settings::privacy::PrivacyError,
-    > {
-        self.providers
-            .iter()
-            .find(|(kind, _)| kind.as_str() == "openai")
-            .ok_or(crate::settings::privacy::PrivacyError {
-                rule_index: 0,
-                reason: "OpenAI Provider 不可用",
-            })?
-            .1
-            .compile_privacy_policy(policy)
-    }
 }
 
 impl fmt::Debug for ProviderRegistry {

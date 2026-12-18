@@ -1332,6 +1332,15 @@ async fn expired_native_catalog_keeps_exclusions_until_a_successful_refresh() {
 
 #[tokio::test]
 async fn turn_rate_limit_is_model_scoped_across_http_sse_and_websocket() {
+    check_rate_limit_scope("turn_rate_limit_exceeded").await;
+}
+
+#[tokio::test]
+async fn tool_rate_limit_never_cools_an_account_or_model_across_http_sse_and_websocket() {
+    check_rate_limit_scope("tool_rate_limit_exceeded").await;
+}
+
+async fn check_rate_limit_scope(code: &'static str) {
     use gateway_core::provider_ports::{ProviderCooldownPort as _, ProviderCooldownScope};
     for transport in ["http", "sse", "websocket"] {
         for retry_seconds in [None, Some(7)] {
@@ -1350,7 +1359,7 @@ async fn turn_rate_limit_is_model_scoped_across_http_sse_and_websocket() {
             );
             let server = tokio::spawn(async move {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let mut error = json!({"code":"turn_rate_limit_exceeded","type":"rate_limit_error","message":"Retry this turn later."});
+                let mut error = json!({"code":code,"type":"rate_limit_error","message":"Retry this turn later."});
                 if transport != "http"
                     && let Some(seconds) = retry_seconds
                 {
@@ -1409,7 +1418,7 @@ async fn turn_rate_limit_is_model_scoped_across_http_sse_and_websocket() {
                         return error;
                     }
                 }
-                panic!("expected turn limit");
+                panic!("expected {code}");
             })
             .await
             .unwrap();
@@ -1420,11 +1429,17 @@ async fn turn_rate_limit_is_model_scoped_across_http_sse_and_websocket() {
             assert!(cooldowns.read(account.id()).await.unwrap().is_none());
             let scope =
                 ProviderCooldownScope::upstream_model(UpstreamModelId::new("gpt-6-astra").unwrap());
-            let cooldown = cooldowns
-                .read_scoped(account.id(), &scope)
-                .await
-                .unwrap()
-                .expect("model cooldown");
+            let cooldown = cooldowns.read_scoped(account.id(), &scope).await.unwrap();
+            if code == "tool_rate_limit_exceeded" {
+                assert_eq!(error.upstream_code().map(|v| v.as_str()), Some(code));
+                assert!(!provider_openai::openai_failure_affects_account_score(
+                    &error
+                ));
+                assert!(cooldown.is_none(), "tool limit must not disable the model");
+                server.await.unwrap();
+                continue;
+            }
+            let cooldown = cooldown.expect("model cooldown");
             assert_eq!(cooldown.credential_revision(), account.revision());
             assert_eq!(cooldown.rate_limited_until(), Some(cooldown.until()));
             let remaining = cooldown.until().duration_since(SystemTime::now()).unwrap();

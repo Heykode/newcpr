@@ -90,6 +90,8 @@ fn update_body() -> Value {
     body["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
     body["accountAffinity"] = json!("strict");
     body["sessionAffinityTtlHours"] = json!(24);
+    body["overloadWaitAction"] = json!("switch_account");
+    body["overloadRetryDelaysSeconds"] = json!([30, 60, 120]);
     body["openaiGuardianReservedConcurrency"] = json!(0);
     body["accountWarmupEnabled"] = json!(false);
     body["accountWarmupCron"] = json!("0 8 * * *");
@@ -356,6 +358,38 @@ fn settings_request_should_reject_non_semver_client_min() {
 }
 
 #[test]
+fn overload_settings_require_a_known_action_and_ordered_unsigned_seconds() {
+    for key in ["overloadWaitAction", "overloadRetryDelaysSeconds"] {
+        let mut body = update_body();
+        body.as_object_mut().unwrap().remove(key);
+        assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body).is_err());
+    }
+    for (key, value) in [
+        ("overloadWaitAction", json!("unknown")),
+        ("overloadRetryDelaysSeconds", json!([-1])),
+        ("overloadRetryDelaysSeconds", json!([1.2])),
+        ("overloadRetryDelaysSeconds", json!([4294967296_u64])),
+        ("overloadRetryDelaysSeconds", Value::Null),
+    ] {
+        let mut body = update_body();
+        body[key] = value;
+        assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(body).is_err());
+    }
+    for delays in [vec![], vec![5, 0, 5, u32::MAX]] {
+        let mut body = update_body();
+        body["overloadWaitAction"] = json!("retry_same_account");
+        body["overloadRetryDelaysSeconds"] = json!(delays);
+        let parsed: UpdateRuntimeSettingsRequest = serde_json::from_value(body).unwrap();
+        parsed.validate().unwrap();
+        assert_eq!(
+            parsed.overload_wait_action,
+            gateway_core::settings::OverloadWaitAction::RetrySameAccount
+        );
+        assert_eq!(parsed.overload_retry_delays_seconds, delays);
+    }
+}
+
+#[test]
 fn settings_request_should_reject_unbounded_request_tuning() {
     let mut body = update_body();
     body["requestTuning"]["maxRequestAttempts"] = json!(33);
@@ -469,6 +503,8 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
         refresh_margin_seconds: 1800,
         refresh_concurrency: 4,
         max_concurrent_per_account: 5,
+        overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+        overload_retry_delays_seconds: vec![30, 60, 120],
         openai_guardian_reserved_concurrency: 0,
         account_warmup_enabled: false,
         account_warmup_cron: "0 8 * * *".to_owned(),
@@ -570,6 +606,8 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     expected["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
     expected["accountAffinity"] = json!("strict");
     expected["sessionAffinityTtlHours"] = json!(24);
+    expected["overloadWaitAction"] = json!("switch_account");
+    expected["overloadRetryDelaysSeconds"] = json!([30, 60, 120]);
     expected["openaiGuardianReservedConcurrency"] = json!(0);
     expected["accountWarmupEnabled"] = json!(false);
     expected["accountWarmupCron"] = json!("0 8 * * *");
@@ -641,6 +679,8 @@ fn settings_request_and_response_fields_should_stay_in_lockstep() {
         refresh_margin_seconds: request.refresh_margin_seconds,
         refresh_concurrency: u32::try_from(request.refresh_concurrency).expect("u32"),
         max_concurrent_per_account: u32::try_from(request.max_concurrent_per_account).expect("u32"),
+        overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+        overload_retry_delays_seconds: vec![30, 60, 120],
         openai_guardian_reserved_concurrency: 0,
         account_warmup_enabled: false,
         account_warmup_cron: "0 8 * * *".to_owned(),

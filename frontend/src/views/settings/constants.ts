@@ -52,3 +52,7 @@ export const settingsLimits = {
 export function validSetting(value: number, bounds: { min: number, max: number }) {
   return Number.isSafeInteger(value) && value >= bounds.min && value <= bounds.max
 }
+
+export function validOverloadDelays(delays: string[]) {
+  return delays.every(delay => /^\d+$/u.test(delay) && validSetting(Number(delay), settingsLimits.maxRetryAfterSeconds))
+}

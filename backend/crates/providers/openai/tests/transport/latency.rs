@@ -265,18 +265,40 @@ async fn record_websocket_origin_failures(
     }
 }
 
-#[tokio::test(start_paused = true)]
+async fn stall_websocket_opening(listener: &TcpListener) -> TcpStream {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let opening = read_http_request(&mut socket).await;
+    assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
+
+    // 真实握手到达后再推进建连预算，避免虚拟时钟抢在回环 I/O 前触发回退。
+    tokio::time::pause();
+    tokio::time::advance(CodexWebSocketPoolConfig::default().fast_path_budget).await;
+    tokio::time::resume();
+    socket
+}
+
+#[tokio::test]
 async fn cold_websocket_should_fall_back_without_recording_a_successful_connect() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut stalled_websocket, _) = listener.accept().await.unwrap();
-        let opening = read_http_request(&mut stalled_websocket).await;
-        assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
+        let _stalled_websocket = stall_websocket_opening(&listener).await;
 
         let (mut http, _) = listener.accept().await.unwrap();
-        let request = read_http_request(&mut http).await;
-        assert!(request.starts_with("POST /codex/responses HTTP/1.1"));
+        let request = read_http_request_with_body(&mut http).await;
+        assert!(request.starts_with(b"POST /codex/responses HTTP/1.1"));
+        let separator = request
+            .windows(4)
+            .position(|part| part == b"\r\n\r\n")
+            .unwrap();
+        let body = zstd::stream::decode_all(&request[separator + 4..]).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["instructions"], "be brief");
+        assert_eq!(body["input"], json!([]));
+        assert!(
+            body.pointer("/client_metadata/x-codex-ws-stream-request-start-ms")
+                .is_none()
+        );
         write_completed_sse_response(&mut http).await;
     });
     let pool = Arc::new(CodexWebSocketPool::default());
@@ -1020,9 +1042,7 @@ async fn pool_shutdown_should_cancel_and_join_a_background_websocket_opening() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut stalled_websocket, _) = listener.accept().await.unwrap();
-        let opening = read_http_request(&mut stalled_websocket).await;
-        assert!(opening.starts_with("GET /codex/responses HTTP/1.1"));
+        let mut stalled_websocket = stall_websocket_opening(&listener).await;
 
         let (mut http, _) = listener.accept().await.unwrap();
         let request = read_http_request(&mut http).await;

@@ -7,8 +7,6 @@ pub const OPENAI_PROTOCOL: &str = "openai";
 pub const VIDEO_METADATA_TOOL: &str = "video_understanding.get_metadata";
 /// 已确认文件的音轨与画面读取工具
 pub const VIDEO_VIEW_TOOL: &str = "video_understanding.video_view";
-/// 视频 MCP 使用的协议版本
-pub const VIDEO_MCP_VERSION: &str = "2025-06-18";
 
 /// 只读取原生图像生成的流式开关，其他字段和校验仍交给上游
 #[must_use]
@@ -37,6 +35,7 @@ pub mod codex;
 /// OpenAI/Codex 事件语义、用量与限流字段编解码。
 pub mod events;
 mod headers;
+pub mod mcp;
 /// Shared pure-JSON recovery for buffered Responses and Chat delivery.
 pub mod output_recovery;
 mod scheduling;
@@ -51,6 +50,7 @@ pub use codex::{
     codex_turn_id, context_turn_metadata, observed_turn_metadata, turn_metadata_session_id,
     turn_metadata_thread_id, turn_metadata_turn_id,
 };
+pub(crate) use headers::{INSTALLATION_ID_HEADER, is_private_request_header};
 pub use headers::{
     is_private_response_header, is_transport_managed_request_header, parse_retry_after_seconds,
 };

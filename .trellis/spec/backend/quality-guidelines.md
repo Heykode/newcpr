@@ -17,6 +17,24 @@
 - Follow adjacent Rust modules: short Chinese `//!` file descriptions for new
   modules and tests, local comments for reasons and invariants, not change logs.
 
+## Upstream version and transport checks
+
+- Trace each client entry to the actual SDK, lockfile revision, enabled features
+  and resolved dependency graph. Prefer the same dependency when applicable.
+  Record why reuse is blocked before replacing it. Check patch releases and
+  reversions between the previous baseline and the target.
+- Identify the producer, availability, priority and fallback of protocol fields.
+  Fixtures, gateway build metadata and individual deployment preferences are not
+  upstream facts. Document values synthesized before an upstream response exists.
+- Compare equivalent inputs against the same isolated loopback service when
+  available. Check HTTP pooling, TLS, HTTP/2, proxy and DNS boundaries; WS
+  handshake, warmup, first frame, heartbeat and recovery; stream delivery,
+  termination, cancellation and cleanup. Check encoding in both directions,
+  serialization, trimmed fields, history deltas, retry budgets and replay safety.
+- Exercise cross-layer state through creation, persistence, readback and use.
+  A seeded intermediate fixture proves only its downstream behavior. Verify
+  renamed cases still run, check affected callers and state untested boundaries.
+
 ## Transparent forwarding
 
 - Preserve the original request and response on same-protocol paths, including

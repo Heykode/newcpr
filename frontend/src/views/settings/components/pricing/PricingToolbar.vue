@@ -78,10 +78,10 @@ const syncTime = computed(() => props.syncedAtDisplay ?? t('settings.pricing.not
               </BaseIconButton>
             </template>
             <div :id="syncInfoId" class="grid w-64 gap-2 p-3 text-cp-xs leading-relaxed text-cp-text-secondary">
-              <p class="m-0">
+              <p>
                 {{ t('settings.pricing.sourceHelp') }}
               </p>
-              <p class="m-0 text-cp-text-tertiary">
+              <p class="text-cp-text-tertiary">
                 {{ t('settings.pricing.lastSynced', { syncTime }) }}
               </p>
             </div>

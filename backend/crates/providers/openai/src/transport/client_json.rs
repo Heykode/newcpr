@@ -19,10 +19,16 @@ use super::{
 };
 
 #[derive(Clone, Copy)]
+pub(crate) enum VideoMcp<'a> {
+    Discover(&'a gateway_protocol::openai::mcp::Discovery),
+    Call(&'a serde_json::Value),
+}
+
+#[derive(Clone, Copy)]
 pub(crate) enum JsonEndpoint<'a> {
     Native(&'a str),
     VideoFile(&'a str),
-    VideoTool(&'a str),
+    VideoMcp(&'a str, VideoMcp<'a>),
 }
 
 impl CodexBackendClient {
@@ -46,7 +52,7 @@ impl CodexBackendClient {
                 }
                 path
             }
-            JsonEndpoint::VideoTool(path) => {
+            JsonEndpoint::VideoMcp(path, _) => {
                 headers.remove("version");
                 if !profile.passthrough {
                     headers.insert(USER_AGENT, super::client_video::mcp_user_agent(&profile)?);
@@ -75,7 +81,7 @@ impl CodexBackendClient {
             if value == original {
                 body
             } else {
-                if matches!(endpoint, JsonEndpoint::VideoTool(_)) {
+                if matches!(endpoint, JsonEndpoint::VideoMcp(_, VideoMcp::Call(_))) {
                     super::client_video::check_tool_identity(&original, &value)?;
                 }
                 Bytes::from(
@@ -87,8 +93,8 @@ impl CodexBackendClient {
         };
         if !matches!(endpoint, JsonEndpoint::Native(_)) {
             super::client_video::clear_video_transport_headers(&mut headers);
-            if matches!(endpoint, JsonEndpoint::VideoTool(_)) {
-                return self.call_video_tool(&url, body, headers, &profile).await;
+            if let JsonEndpoint::VideoMcp(_, request) = endpoint {
+                return self.video_mcp(&url, request, body, headers, &profile).await;
             }
         }
 
@@ -109,9 +115,12 @@ impl CodexBackendClient {
         trace.capture("upstream.request.body", &body);
         let headers_started_at = Instant::now();
         let response = self
-            .send_profiled(&profile, true, |client| {
-                client.post(url).headers(headers).body(body)
-            })
+            .send_profiled_http(
+                &profile,
+                true,
+                matches!(endpoint, JsonEndpoint::Native(_)),
+                |client| client.post(url).headers(headers).body(body),
+            )
             .await?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_owned();
@@ -149,7 +158,7 @@ impl CodexBackendClient {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(gateway_protocol::http::is_event_stream)
         {
-            EndpointBody::Sse(super::client_sse::http_sse_stream(response, trace))
+            EndpointBody::Sse(super::client_sse::http_sse_stream(response, trace, None))
         } else {
             let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
             trace.capture("upstream.response.body", &bytes);

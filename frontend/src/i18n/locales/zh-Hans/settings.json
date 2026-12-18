@@ -334,12 +334,41 @@
       "retryAfter": {
         "seconds": "上游建议等待上限（秒）",
         "label": "上游重试等待上限",
-        "waitLimit": "默认 240 秒，仅限制单次 Retry-After 等待，不限制请求总时长",
-        "zeroLimit": "设为 0 时，任何大于 0 秒的等待都算超限",
-        "switchConditions": "超过上限时跳过这次等待。允许换号的请求可尝试其他账号，否则返回错误。"
+        "waitLimit": "默认 240 秒，上游建议的单次等待等于上限时仍按建议等待",
+        "zeroLimit": "设为 0 时，上游建议等待超过 0 秒就算超限",
+        "switchConditions": "超限时，过载请求按所选方式处理，其他错误沿用各自的规则",
+        "help": "仅限制上游建议的单次等待",
+        "helpTitle": "上游重试等待说明",
+        "independent": "手动重试间隔和请求总时长不受此上限影响"
       },
       "queueFailureAttempt": "只尝试换号一次，不再排队",
-      "queueFailureRestrictions": "指定账号、需要原账号续写或必须跟随主会话的请求不能自行换号"
+      "queueFailureRestrictions": "指定账号、需要原账号续写或必须跟随主会话的请求不能自行换号",
+      "overload": {
+        "label": "上游过载等待超限后",
+        "help": "建议等待超过上限时生效",
+        "helpTitle": "过载等待超限处理说明",
+        "scope": "仅对支持此策略的平台生效，且上游因过载建议的等待时间须超过上限",
+        "returnHelp": "网关立即返回错误，保留上游建议的等待时间，不重试也不换号",
+        "switchHelp": "网关跳过等待，尝试换用其他账号，无法换号时返回错误",
+        "retryHelp": "网关按间隔重试当前账号，间隔留空、次数用完或上游禁止同账号重试时尝试换号",
+        "retry": "同账号重试",
+        "delays": "过载时同账号重试间隔",
+        "delaysHelp": "按顺序等待，间隔不够时沿用最后一项",
+        "delaysTitle": "同账号重试间隔说明",
+        "conditionsTitle": "生效条件",
+        "delayScope": "选择「同账号重试」后，仅在上游过载且建议等待时间超过上限时生效",
+        "delayAdvice": "未超限时按建议等待，未提供有效建议时沿用原有重试规则",
+        "intervalsTitle": "间隔填写",
+        "delayOrder": "每项填非负整数秒，可重复，填 0 立即重试",
+        "delayCount": "按顺序使用，间隔不足时重复最后一项，多填不会增加重试次数",
+        "delayExample": "例如重试 3 次，填 2、5，依次等待 2、5、5 秒",
+        "delaySuccess": "网关在原请求内等待并重试，成功后不会向客户端转发上次失败的等待建议",
+        "stopTitle": "停止重试",
+        "delayEmpty": "留空、次数用完或上游禁止同账号重试时尝试换号，无法换号时返回错误",
+        "delayStop": "仅重试可安全重发的请求，取消或超时会停止等待",
+        "delaysInactive": "选择「同账号重试」后生效",
+        "placeholder": "输入秒数后按回车"
+      }
     },
     "modelMapping": "模型映射",
     "routing": {
@@ -720,7 +749,8 @@
       "protectionSettingsRequired": "请完整填写错误保护参数",
       "invalidProtectionSettings": "失败阈值应为 2～1000，计数有效期为 60～3600 秒，冷却时长为 300～604800 秒",
       "invalidWarmupCron": "请输入有效的 Cron 表达式",
-      "warmupCronTooLong": "总长度不能超过 255 字节"
+      "warmupCronTooLong": "总长度不能超过 255 字节",
+      "invalidOverloadRetryDelays": "重试间隔只能填写非负整数秒"
     },
     "page": {
       "tabs": {

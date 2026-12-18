@@ -121,7 +121,13 @@ pub(super) fn project_response_copy(
     let mapped = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let mut body = Value::Object(std::mem::take(projected.body_mut()));
     let scope = correlation_scope(projected, context).map(|scope| scope.recording(&mapped));
-    project_body(&mut body, profile, scope, projected.guardian_role);
+    project_body(
+        &mut body,
+        profile,
+        scope,
+        projected.guardian_role,
+        projected.omit_session_ids,
+    );
     if scope.is_some() {
         projected.correlation_originals = mapped.into_inner();
     }
@@ -142,6 +148,7 @@ pub(super) fn project_response_body(
         Some(profile),
         correlation_scope(request, context),
         request.guardian_role,
+        request.omit_session_ids,
     );
 }
 
@@ -150,13 +157,14 @@ fn project_body(
     profile: Option<&CodexWireProfile>,
     scope: Option<AccountCorrelation<'_>>,
     guardian: Option<CodexGuardianRole>,
+    omit_session_ids: bool,
 ) {
     // Each pass enforces the snapshot byte limit. Sync versions before expanding short IDs.
     if let Some(profile) = profile {
-        profile.apply_context_versions(body);
+        profile.apply_response_identity(body);
     }
     let Some(scope) = scope else { return };
-    scope.scope_input(body);
+    scope.scope_input(body, omit_session_ids);
     let Some(body) = body.as_object_mut() else {
         return;
     };
@@ -217,6 +225,15 @@ pub fn apply_response_headers(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexClientResult<()> {
+    if request.omit_session_ids {
+        // 兼容头不能从本地续接锚点重建旧会话。保留已筛选的独立请求 ID 或网关回退值。
+        headers.remove("session_id");
+        headers.remove("conversation_id");
+        if let Some(scope) = correlation_scope(request, context) {
+            scope.scope_endpoint_headers(headers);
+        }
+        return Ok(());
+    }
     let conversation = protocol_value(request.client_conversation_id.as_deref());
     let ids = wire_identity(request, context);
     let session = ids

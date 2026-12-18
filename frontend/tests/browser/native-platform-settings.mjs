@@ -146,6 +146,28 @@ async function main() {
       await savedDialog.waitFor({ state: 'hidden' })
       await page.getByRole('region', { name: '提示词改写', exact: true }).getByRole('button', { name: '添加规则', exact: true }).click()
       let ruleDialog = page.getByRole('dialog', { name: '添加规则', exact: true })
+      if (width === 320) {
+        await page.setViewportSize({ width, height: 480 })
+        const help = ruleDialog.getByRole('button', { name: '匹配方式说明', exact: true })
+        await help.focus()
+        await help.press('Enter')
+        const explanation = page.getByText('逐字匹配开头', { exact: false }).locator('../..')
+        await explanation.waitFor()
+        for (const height of [480, 360]) {
+          await page.setViewportSize({ width, height })
+          const bounds = await explanation.evaluate((el) => {
+            el.scrollTop = el.scrollHeight
+            return { height: el.clientHeight, content: el.scrollHeight, offset: el.scrollTop }
+          })
+          assert.ok(bounds.height > 0 && bounds.height <= height * 0.65 + 1, JSON.stringify(bounds))
+          assert.ok(bounds.offset + bounds.height >= bounds.content - 1, JSON.stringify(bounds))
+          if (height === 360)
+            assert.ok(bounds.offset > 0, 'short-screen fixture exercises scrolling')
+        }
+        await help.press('Escape')
+        await explanation.waitFor({ state: 'hidden' })
+        await page.setViewportSize({ width, height: 1000 })
+      }
       await ruleDialog.getByRole('textbox', { name: '规则名称', exact: true }).fill(`Fixture ${width}`)
       await ruleDialog.getByRole('radio', { name: width === 320 ? 'Antigravity' : 'Codex', exact: true }).click()
       await ruleDialog.getByRole('textbox', { name: '匹配前缀', exact: true }).fill('Old')

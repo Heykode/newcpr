@@ -851,6 +851,7 @@ impl SettingsStore for UnavailableStore {
 }
 
 struct UnavailableProvider {
+    installation_seed: bool,
     pricing_policy: gateway_admin::ports::pricing::PricingSourcePolicy,
     pricing_bands: &'static [&'static str],
     pricing_references: BTreeMap<String, (String, String)>,
@@ -863,6 +864,7 @@ impl UnavailableProvider {
     fn new(kind: &str) -> Self {
         Self {
             kind: ProviderKind::new(kind).expect("provider kind"),
+            installation_seed: false,
             pricing_policy: Default::default(),
             pricing_bands: &["standard"],
             pricing_references: BTreeMap::new(),
@@ -872,8 +874,41 @@ impl UnavailableProvider {
     }
 }
 
+#[test]
+fn duplicate_installation_seed_owners_are_rejected_even_with_distinct_provider_kinds() {
+    let providers = ["first", "second"].map(|kind| {
+        let mut provider = UnavailableProvider::new(kind);
+        provider.installation_seed = true;
+        Arc::new(provider) as Arc<dyn ProviderAdmin>
+    });
+    let result = gateway_admin::ports::provider::ProviderAdminRegistry::new(providers);
+    assert!(matches!(result, Err(error) if error.kind() == ProviderAdminErrorKind::Conflict));
+}
+
 #[async_trait]
 impl ProviderAdmin for UnavailableProvider {
+    fn supports_installation_seed(&self) -> bool {
+        self.installation_seed
+    }
+
+    fn merge_batch_key_profile(
+        &self,
+        current: Option<&gateway_core::account::OpaqueProviderData>,
+        update: Option<&Option<gateway_core::account::OpaqueProviderData>>,
+        seed: Option<uuid::Uuid>,
+    ) -> Result<Option<gateway_core::account::OpaqueProviderData>, ProviderAdminError> {
+        let selection = update.map_or(current, Option::as_ref).cloned();
+        let Some(seed) = seed else {
+            return Ok(selection);
+        };
+        assert!(self.installation_seed);
+        let mut fields = selection
+            .map(gateway_core::account::OpaqueProviderData::into_inner)
+            .unwrap_or_default();
+        fields.insert("fixtureSeed".into(), seed.to_string().into());
+        Ok(Some(gateway_core::account::OpaqueProviderData::new(fields)))
+    }
+
     fn supported_pricing_bands(&self) -> &'static [&'static str] {
         self.pricing_bands
     }
@@ -1024,7 +1059,7 @@ pub(super) fn dashboard_profile_provider() -> Arc<dyn ProviderAdmin> {
                 error: None,
             }),
         }),
-        calculated_billing: None,
+        ..UnavailableProvider::new("openai")
     })
 }
 
@@ -1059,6 +1094,7 @@ pub(super) fn calculated_billing_provider() -> Arc<dyn ProviderAdmin> {
                 multiplier_percent: 125,
             },
         ),
+        ..UnavailableProvider::new("openai")
     })
 }
 

@@ -265,6 +265,7 @@ pub(crate) fn derive_messages_session_affinity(
 pub(crate) fn derive_chat_session_affinity(
     payload: &gateway_core::operation::ProtocolPayload,
     client_api_key_id: &ClientApiKeyId,
+    allow_preference: bool,
 ) -> Option<CodexSessionAffinity> {
     if payload.protocol() != gateway_protocol::chat_completions::CHAT_PROTOCOL {
         return None;
@@ -281,6 +282,9 @@ pub(crate) fn derive_chat_session_affinity(
         )?
     } else {
         let hint = gateway_protocol::openai::OpenAiSchedulingSessionHint::from_context(context)?;
+        if !allow_preference && hint.is_generation_preference() {
+            return None;
+        }
         scheduling_hint_affinity(&hint, client_api_key_id)?
     };
     let thread = gateway_protocol::openai::codex_account_thread_id(body, context);

@@ -857,7 +857,7 @@ async fn generic_invalid_grant_should_remain_transient_like_official_codex() {
 }
 
 #[tokio::test]
-async fn unauthorized_should_be_terminal_with_upstream_details() {
+async fn ambiguous_unauthorized_should_defer_with_upstream_details() {
     let body = r#"{
         "error": {
             "message": "Invalid refresh token.",
@@ -868,8 +868,8 @@ async fn unauthorized_should_be_terminal_with_upstream_details() {
     }"#;
     let failure = refresh_failure(401, body).await;
 
-    let RefreshFailure::InvalidGrant { message, upstream } = failure else {
-        panic!("every refresh endpoint 401 must be terminal");
+    let RefreshFailure::Transport { message, upstream } = failure else {
+        panic!("ambiguous 401 should retain the bounded recovery window");
     };
     assert_eq!(message.as_deref(), Some("Invalid refresh token."));
     let upstream = upstream.expect("complete upstream failure");
@@ -940,17 +940,25 @@ async fn token_revoked_text_without_invalid_grant_should_remain_temporary() {
 }
 
 #[tokio::test]
-async fn recognized_refresh_code_should_be_permanent_on_non_unauthorized_status() {
-    for status in [500, 502, 503, 429] {
-        let failure = refresh_failure(
-            status,
-            r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#,
-        )
-        .await;
-        assert!(
-            matches!(failure, RefreshFailure::InvalidGrant { .. }),
-            "official refresh code must take precedence for status {status}"
-        );
+async fn recognized_refresh_codes_should_take_precedence_over_http_status() {
+    let expired =
+        r#"{"error":{"code":"refresh_token_expired","message":"Refresh token expired."}}"#;
+    for (status, body) in [
+        (401, expired),
+        (401, r#"{"error":"refresh_token_reused"}"#),
+        (401, r#"{"code":"refresh_token_invalidated"}"#),
+        (429, expired),
+        (500, expired),
+        (502, expired),
+        (503, expired),
+    ] {
+        let failure = refresh_failure(status, body).await;
+        let RefreshFailure::InvalidGrant { upstream, .. } = failure else {
+            panic!("explicit refresh-token rejection must be terminal for HTTP {status}");
+        };
+        let upstream = upstream.expect("complete upstream failure");
+        assert_eq!(upstream.status(), status);
+        assert_eq!(upstream.body(), body);
     }
 }
 

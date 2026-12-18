@@ -56,6 +56,7 @@ function mountTest(storage, options = {}) {
           queueMicrotask(() => deliver({ type: 'test_complete', success: true }))
       }),
     },
+    '@/providers/antigravity/accounts': loadModule(new URL('../src/providers/antigravity/accounts.ts', import.meta.url), {}),
     '@/components/base/BaseToast': { toast: { success: () => {}, error: assert.fail } },
     '@/utils/async': { errorMessage: error => error.message },
     '@/utils/date': { formatDateTime: () => 'now', formatTime: () => 'now' },

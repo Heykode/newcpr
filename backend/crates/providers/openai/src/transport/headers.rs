@@ -15,25 +15,27 @@ use super::profile::CodexWireProfile;
 use super::protocol::responses::CodexResponsesRequest;
 use super::request::generate_upstream_service_tier;
 
+impl CodexResponsesRequest {
+    /// Chat 转换与预热不消费这些字段，原生 Responses 则由调用方决定是否省略
+    pub(crate) fn apply_response_exclusion_defaults(&mut self) {
+        self.passthrough_headers
+            .entry("x-codex-exclude")
+            .or_insert(HeaderValue::from_static("tools,usage.attribution"));
+        self.passthrough_headers
+            .entry("x-codex-exclude-stream-fields")
+            .or_insert(HeaderValue::from_static(
+                "delta.sequence_number,reasoning.added.encrypted_content",
+            ));
+    }
+}
+
+/// 地域和账号路由由 OpenAI 运行设置接管
 pub(super) fn is_managed_identity_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization"
-            | "x-api-key"
-            | "x-openai-actor-authorization"
-            | "cookie"
-            | "cookie2"
-            | "chatgpt-account-id"
-            | "chatgpt-project-id"
-            | "openai-organization"
-            | "openai-project"
-            | "x-openai-account-routing-override"
-            | "x-codex-installation-id"
-            | "x-openai-internal-codex-residency"
-            | "x-oai-attestation"
-            | "x-oai-is"
-            | "x-oai-is-update"
-    )
+    gateway_protocol::request::is_client_identity_header(name)
+        || matches!(
+            name,
+            "x-openai-internal-codex-residency" | "x-openai-account-routing-override"
+        )
 }
 
 /// 构造 Codex Core 为模型请求设置的稳定身份请求头。

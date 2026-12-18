@@ -3,7 +3,7 @@ import type { FormRule, FormRules } from '@/components/base/BaseForm/types'
 import { computed } from 'vue'
 import { t } from '@/i18n'
 import { protectionRulesError, trimProtectionText } from '../components/error-protection/form'
-import { settingsLimits } from '../constants'
+import { settingsLimits, validOverloadDelays } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
 
 type SettingsForm = ReturnType<typeof useSettingsForm>['form']
@@ -35,6 +35,11 @@ export function useSettingsFormRules(form: SettingsForm) {
     'requestTuning.maxAccountSwitches': integer(settingsLimits.maxAccountSwitches, t('settings.form.invalidSwitchLimit')),
     'requestTuning.maxRequestAttempts': integer(settingsLimits.maxRequestAttempts, t('settings.form.invalidRequestAttempts')),
     'requestTuning.maxRetryAfterSeconds': integer(settingsLimits.maxRetryAfterSeconds),
+    'overloadRetryDelaysSeconds': {
+      validator: (_rule, delays: string[]) => validOverloadDelays(delays),
+      message: t('settings.form.invalidOverloadRetryDelays'),
+      trigger: ['blur', 'change'],
+    },
     'accountWarmupCron': [
       {
         validator: (_rule, expressions: string[]) => validWarmupExpressions(expressions, form.accountWarmupEnabled),

@@ -50,6 +50,8 @@ pub struct RuntimeSettingsView {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u64,
     pub max_concurrent_per_account: u64,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u64,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
@@ -111,6 +113,8 @@ pub struct UpdateRuntimeSettingsRequest {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u64,
     pub max_concurrent_per_account: u64,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: Option<u64>,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
@@ -323,6 +327,8 @@ impl UpdateRuntimeSettingsRequest {
                 .map_err(|_| WireValidationError::new("settingsRefreshConcurrencyOverflow"))?,
             max_concurrent_per_account: u32::try_from(self.max_concurrent_per_account)
                 .map_err(|_| WireValidationError::new("settingsMaxConcurrencyOverflow"))?,
+            overload_wait_action: self.overload_wait_action,
+            overload_retry_delays_seconds: self.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: self
                 .openai_guardian_reserved_concurrency
                 .map(u32::try_from)
@@ -385,6 +391,8 @@ impl From<RuntimeSettings> for RuntimeSettingsView {
             refresh_margin_seconds: settings.refresh_margin_seconds,
             refresh_concurrency: u64::from(settings.refresh_concurrency),
             max_concurrent_per_account: u64::from(settings.max_concurrent_per_account),
+            overload_wait_action: settings.overload_wait_action,
+            overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: u64::from(
                 settings.openai_guardian_reserved_concurrency,
             ),

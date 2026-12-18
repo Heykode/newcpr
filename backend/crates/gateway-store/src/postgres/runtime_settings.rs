@@ -38,6 +38,8 @@ pub struct RuntimeSettings {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
@@ -126,6 +128,8 @@ pub struct RuntimeSettingsUpdate {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
     pub openai_request_settings: gateway_core::settings::OpenAiRequestSettings,
     pub openai_websocket_pool: gateway_core::settings::OpenAiWebSocketPoolSettings,
@@ -305,7 +309,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
                     rotation_strategy, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                     audit_retention_days, min_codex_desktop_version,
                     min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
-                    openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
+                    overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
                     account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity
              from runtime_settings where id = 1",
         )
@@ -471,7 +475,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 rotation_strategy, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                 audit_retention_days, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
-                openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
+                overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
                 account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity
          from runtime_settings where id = 1",
     )
@@ -573,6 +577,8 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                  codex_privacy_policy_json = coalesce($31, codex_privacy_policy_json),
                  prompt_rewrite_rules_json = coalesce($32, prompt_rewrite_rules_json),
                  provider_settings_json = provider_settings_json || $33::jsonb,
+                 overload_wait_action = $34,
+                 overload_retry_delays_seconds = $35,
                  updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -614,6 +620,8 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(update.prompt_rewrite_rules.as_ref().map(sqlx::types::Json))
     .bind(sqlx::types::Json(update.provider_settings.iter()
         .map(|(kind, value)| (kind.as_str(), value.expose_to_provider())).collect::<BTreeMap<_, _>>()))
+    .bind(update.overload_wait_action.as_str())
+    .bind(update.overload_retry_delays_seconds.iter().copied().map(i64::from).collect::<Vec<_>>())
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| postgres_unavailable("update runtime settings in transaction").with_source(error))?
@@ -729,6 +737,8 @@ struct RuntimeSettingsRow {
     min_codex_cli_version: Option<String>,
     request_tuning_json: Option<sqlx::types::Json<RequestTuningOverrides>>,
     updated_at: DateTime<Utc>,
+    overload_wait_action: String,
+    overload_retry_delays_seconds: Vec<i64>,
     openai_guardian_reserved_concurrency: i64,
     account_warmup_enabled: bool,
     account_warmup_cron: String,
@@ -792,6 +802,18 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
         request_tuning: row
             .request_tuning_json
             .map_or_else(RequestTuningOverrides::default, |value| value.0),
+        overload_wait_action: gateway_core::settings::OverloadWaitAction::parse(
+            &row.overload_wait_action,
+        )
+        .ok_or_else(|| StoreError::InvalidData {
+            entity: "runtime settings",
+            message: "invalid overload wait action".to_owned(),
+        })?,
+        overload_retry_delays_seconds: row
+            .overload_retry_delays_seconds
+            .into_iter()
+            .map(to_u32)
+            .collect::<StoreResult<_>>()?,
         openai_guardian_reserved_concurrency: to_u32(row.openai_guardian_reserved_concurrency)?,
         account_warmup_enabled: row.account_warmup_enabled,
         account_warmup_cron: row.account_warmup_cron,
@@ -960,6 +982,14 @@ pub(super) fn changed_settings(
         (
             before.max_concurrent_per_account != saved.max_concurrent_per_account,
             "max_concurrent_per_account",
+        ),
+        (
+            before.overload_wait_action != saved.overload_wait_action,
+            "overload_wait_action",
+        ),
+        (
+            before.overload_retry_delays_seconds != saved.overload_retry_delays_seconds,
+            "overload_retry_delays_seconds",
         ),
         (
             before.openai_guardian_reserved_concurrency

@@ -395,7 +395,7 @@ pub async fn initialize(
     initialize_with_timezone(
         config,
         store,
-        providers,
+        ProviderAdminRegistry::new(providers).map_err(map_provider_registry_error)?,
         snapshot,
         published_snapshot,
         probes,
@@ -412,7 +412,7 @@ pub async fn initialize(
 pub async fn initialize_with_timezone(
     mut config: AdminConfig,
     store: AdminStorePorts,
-    providers: Vec<Arc<dyn ProviderAdmin>>,
+    registry: ProviderAdminRegistry,
     snapshot: Arc<dyn SnapshotControl>,
     published_snapshot: gateway_core::runtime::RuntimeSnapshotHandle,
     probes: (Arc<dyn AccountProbe>, Arc<dyn ports::proxy::ProxyProbe>),
@@ -429,11 +429,7 @@ pub async fn initialize_with_timezone(
     config
         .resolve_and_validate(Path::new("."))
         .map_err(|error| AdminError::invalid(error.to_string()))?;
-    let provider_kinds = providers
-        .iter()
-        .map(|provider| provider.provider_kind().clone())
-        .collect();
-    let registry = ProviderAdminRegistry::new(providers).map_err(map_provider_registry_error)?;
+    let provider_kinds = registry.provider_kinds().collect();
     let openai = registry
         .require(&provider_kind(OPENAI_PROVIDER_KIND)?)
         .map_err(map_provider_registry_error)?;

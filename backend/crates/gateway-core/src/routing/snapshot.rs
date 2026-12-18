@@ -35,6 +35,8 @@ pub struct SnapshotSettingsFacts {
     account_error_protection: crate::account::AccountErrorProtection,
     responses_max_decompressed_body_bytes: u64,
     request_location: Option<crate::account::RequestLocation>,
+    overload_wait_action: crate::settings::OverloadWaitAction,
+    overload_retry_delays_seconds: Arc<[u32]>,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     max_concurrent_per_account: u32,
@@ -174,6 +176,8 @@ impl SnapshotSettingsFacts {
             codex_quota_overdraft_enabled: false,
             codex_quota_overdraft_probe_model: "gpt-6-astra".to_owned(),
             request_location: None,
+            overload_wait_action: crate::settings::OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: Arc::from([30, 60, 120]),
             openai_request_settings: Default::default(),
             openai_websocket_pool: Default::default(),
             request_interval_ms,
@@ -192,6 +196,17 @@ impl SnapshotSettingsFacts {
                 "gpt-5.6-terra".to_owned(),
             ],
         }
+    }
+
+    #[must_use]
+    pub fn with_overload_retry(
+        mut self,
+        action: crate::settings::OverloadWaitAction,
+        delays_seconds: Vec<u32>,
+    ) -> Self {
+        self.overload_wait_action = action;
+        self.overload_retry_delays_seconds = delays_seconds.into();
+        self
     }
 
     #[must_use]
@@ -963,6 +978,10 @@ async fn compile_runtime_snapshot(
     .map_err(|_| RuntimeSnapshotCompileError::InvalidData)
     .map(|snapshot| {
         snapshot
+            .with_overload_retry(
+                facts.settings.overload_wait_action,
+                facts.settings.overload_retry_delays_seconds,
+            )
             .with_responses_max_decompressed_body_bytes(decompressed_body_limit)
             .with_model_mappings(model_mappings)
             .with_account_directory(account_directory)
@@ -1005,6 +1024,8 @@ pub struct RuntimeSnapshot {
     codex_quota_overdraft_probe_model: UpstreamModelId,
     responses_max_decompressed_body_bytes: std::num::NonZeroUsize,
     request_location: Option<crate::account::RequestLocation>,
+    overload_wait_action: crate::settings::OverloadWaitAction,
+    overload_retry_delays_seconds: Arc<[u32]>,
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     revision: ConfigRevision,
@@ -1026,6 +1047,17 @@ pub struct RuntimeSnapshot {
 }
 
 impl RuntimeSnapshot {
+    #[must_use]
+    pub fn with_overload_retry(
+        mut self,
+        action: crate::settings::OverloadWaitAction,
+        delays: Arc<[u32]>,
+    ) -> Self {
+        self.overload_wait_action = action;
+        self.overload_retry_delays_seconds = delays;
+        self
+    }
+
     #[must_use]
     pub fn session_affinity_ttl(&self) -> std::time::Duration {
         self.account_selection_policy.session_affinity_ttl()
@@ -1255,6 +1287,8 @@ impl RuntimeSnapshot {
             .expect("positive default limit"),
             revision,
             request_location: None,
+            overload_wait_action: crate::settings::OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: Arc::from([30, 60, 120]),
             openai_request_settings: Default::default(),
             openai_websocket_pool: Default::default(),
             account_selection_policy,
@@ -2388,6 +2422,8 @@ impl RuntimeSnapshot {
             account_selection_policy: self.account_selection_policy,
             operation: operation.kind(),
             max_attempts: self.request_tuning.max_attempts(),
+            overload_wait_action: self.overload_wait_action,
+            overload_retry_delays_seconds: Arc::clone(&self.overload_retry_delays_seconds),
             request_tuning: self.request_tuning,
             request_location: self.request_location.clone(),
             openai_request_settings: self.openai_request_settings.clone(),
@@ -2485,6 +2521,8 @@ impl RuntimeSnapshot {
             account_selection_policy: self.account_selection_policy,
             operation: operation.kind(),
             max_attempts: self.request_tuning.max_attempts(),
+            overload_wait_action: self.overload_wait_action,
+            overload_retry_delays_seconds: Arc::clone(&self.overload_retry_delays_seconds),
             request_tuning: self.request_tuning,
             request_location: self.request_location.clone(),
             openai_request_settings: self.openai_request_settings.clone(),

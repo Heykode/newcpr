@@ -11,6 +11,7 @@ use gateway_protocol::openai::{
     OpenAiSchedulingSessionHint, X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER,
     X_OPENAI_MEMGEN_REQUEST_HEADER, is_transport_managed_request_header,
 };
+use gateway_protocol::request::is_client_credential_header;
 use serde_json::{Map, Value};
 
 use super::error::RequestDecodeError;
@@ -59,6 +60,8 @@ impl OpenAiRequestHeaders {
     /// 提取 OpenAI/Codex 连接级请求头上下文。
     #[must_use]
     pub fn from_headers(headers: &HeaderMap) -> Self {
+        let identity =
+            |name: &str| header_string(headers, name).filter(|value| !value.trim().is_empty());
         Self {
             guardian: header_string(headers, "x-codex-guardian"),
             ambiguous_guardian_headers: [
@@ -77,11 +80,9 @@ impl OpenAiRequestHeaders {
             codex_window_id: header_string(headers, "x-codex-window-id"),
             parent_thread_id: header_string(headers, "x-codex-parent-thread-id"),
             downstream_websocket_connection_id: None,
-            conversation_id: header_string(headers, "conversation-id")
-                .or_else(|| header_string(headers, "conversation_id")),
-            session_id: header_string(headers, "session-id")
-                .or_else(|| header_string(headers, "session_id")),
-            thread_id: header_string(headers, "thread-id"),
+            conversation_id: identity("conversation-id").or_else(|| identity("conversation_id")),
+            session_id: identity("session-id").or_else(|| identity("session_id")),
+            thread_id: identity("thread-id"),
             scheduling_session_hint: scheduling_session_hint(headers),
             client_request_id: header_string(headers, "x-client-request-id"),
             responses_lite: header_string(headers, X_OPENAI_INTERNAL_CODEX_RESPONSES_LITE_HEADER),
@@ -681,33 +682,15 @@ fn passthrough_header_name(name: &str, connection_headers: &[String], live: bool
         return false;
     }
 
-    !matches!(
-        name,
-        // 下游鉴权和账号 cookie 绝不能成为上游账号身份。
-        "authorization"
-            | "x-api-key"
-            | "x-goog-api-key"
-            // Codex 的服务端托管认证标记只用于客户端能力判断，不代表上游身份。
-            | "x-openai-actor-authorization"
-            | "cookie"
-            | "cookie2"
-            | "chatgpt-account-id"
-            | "chatgpt-project-id"
-            | "openai-organization"
-            | "openai-project"
-            | "x-openai-account-routing-override"
-            // installation ID 始终由当前 lease 重建。
-            | "x-codex-installation-id"
-            // 设备 attestation/integrity 头只能由官方客户端或网关自身生成，
-            // 客户端注入的 x-oai-attestation / X-OAI-IS 不得透传上游。
-            | "x-oai-attestation"
-            | "x-oai-is"
-            | "x-oai-is-update"
-            // Preserve locally observed environment and parsed session semantics, not raw aliases.
-            | "origin"
-            | "referer"
-            | "session_id"
-    )
+    !is_client_credential_header(name)
+        && !matches!(
+            name,
+            "x-openai-account-routing-override"
+                | "x-codex-installation-id"
+                | "origin"
+                | "referer"
+                | "session_id"
+        )
 }
 
 fn required_non_empty_string<'a>(

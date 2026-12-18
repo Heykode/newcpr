@@ -294,10 +294,10 @@ watch(search, () => {
             </BaseIconButton>
           </template>
           <div :id="catalogHelpId" role="tooltip" class="max-w-72 space-y-2 px-3 py-2 text-cp-sm leading-relaxed text-cp-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('accounts.modelAccess.catalogObservedAtHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('accounts.modelAccess.catalogDescription') }}
             </p>
           </div>

@@ -343,16 +343,6 @@ impl fmt::Debug for CodexProvider {
 
 #[async_trait]
 impl Provider for CodexProvider {
-    fn compile_privacy_policy(
-        &self,
-        policy: &gateway_core::settings::privacy::CodexPrivacyPolicy,
-    ) -> Result<
-        Arc<dyn gateway_core::settings::privacy::CompiledPrivacyPolicy>,
-        gateway_core::settings::privacy::PrivacyError,
-    > {
-        crate::transport::privacy::compile(policy)
-    }
-
     fn direct_account_model(
         &self,
         model: &gateway_core::routing::PublicModelId,
@@ -531,6 +521,7 @@ impl Provider for CodexProvider {
                     affinity_hash: crate::credential::derive_chat_session_affinity(
                         request.protocol_payload(),
                         client_api_key_id,
+                        true,
                     )
                     .and_then(|affinity| affinity.persistence_hash().map(ToOwned::to_owned)),
                     ..Default::default()
@@ -696,9 +687,15 @@ impl Provider for CodexProvider {
                 .body()
                 .get("instructions")
                 .is_none_or(Value::is_null);
+        let direct_model = candidate.requires_direct_authentication();
+        let allow_preference = context.account_selection_policy().account_affinity()
+            != gateway_core::account::AccountAffinity::Relaxed
+            && context.continuation_attempt() == ContinuationAttempt::None
+            && !direct_model;
         let chat_affinity = crate::credential::derive_chat_session_affinity(
             generate.protocol_payload(),
             context.client_api_key_ref(),
+            allow_preference,
         )
         .map(|affinity| {
             affinity.with_policy(context.account_selection_policy().account_affinity())
@@ -810,7 +807,6 @@ impl Provider for CodexProvider {
             PreviousResponseScope::ExternalUnknown
         };
         let continuation_requested = generate.native_continuation_requested();
-        let direct_model = candidate.requires_direct_authentication();
         if continuation_requested
             && !guardian::continuation_model_matches(
                 previous_session
@@ -839,6 +835,7 @@ impl Provider for CodexProvider {
             .map_err(map_request_error)?;
         if is_chat {
             upstream_request.history_protocol = HistoryProtocol::Chat;
+            upstream_request.apply_response_exclusion_defaults();
         }
         upstream_request.quality_probe = generate.quality_probe().cloned();
         quality_probe::initialize(
@@ -883,9 +880,16 @@ impl Provider for CodexProvider {
                         context.request_id().as_str(),
                     ))
                 });
+        let guardian = direct_model || upstream_request.guardian_parent_thread_id().is_some();
+        let header_preference = upstream_request
+            .scheduling_session_hint
+            .as_ref()
+            .is_some_and(|hint| hint.is_generation_preference());
         if previous_session.is_some()
             || context.continuation_attempt() != ContinuationAttempt::None
             || continuation_requested
+            || (header_preference
+                && (!allow_preference || guardian || upstream_request.client_account_follow_only))
         {
             // Ordinary retries acquire an account_state_owner too; retain their routing key.
             // Only restored/native continuation identity takes precedence over local hints.
@@ -904,13 +908,16 @@ impl Provider for CodexProvider {
             .then(|| derive_codex_session_affinity(&upstream_request, context.client_api_key_ref()))
             .flatten()
             .map(|affinity| {
-                let turn_alias = affinity.key().and_then(|_| {
-                    gateway_protocol::openai::codex_turn_id(
-                        generate.protocol_payload().body(),
-                        generate.protocol_payload().context(),
-                    )
-                    .and_then(|turn| derive_turn_alias(&turn, context.client_api_key_ref()))
-                });
+                let turn_alias = affinity
+                    .key()
+                    .filter(|_| !header_preference || affinity.session_id_present())
+                    .and_then(|_| {
+                        gateway_protocol::openai::codex_turn_id(
+                            generate.protocol_payload().body(),
+                            generate.protocol_payload().context(),
+                        )
+                        .and_then(|turn| derive_turn_alias(&turn, context.client_api_key_ref()))
+                    });
                 affinity
                     .with_turn_alias(turn_alias)
                     .with_policy(context.account_selection_policy().account_affinity())
@@ -927,16 +934,13 @@ impl Provider for CodexProvider {
         };
         let cyber_policy_session_key =
             derive_codex_cyber_policy_session_key(&upstream_request, context.client_api_key_ref());
-        let guardian = direct_model || upstream_request.guardian_parent_thread_id().is_some();
         let cache_preference = (!is_chat
             && session_affinity
                 .as_ref()
                 .and_then(CodexSessionAffinity::key)
                 .is_none()
             && previous_session.is_none()
-            && context.account_selection_policy().account_affinity()
-                != gateway_core::account::AccountAffinity::Relaxed
-            && context.continuation_attempt() == ContinuationAttempt::None
+            && allow_preference
             && !continuation_requested
             && !guardian)
             .then(|| derive_cache_preference(&upstream_request, context.client_api_key_ref()))
@@ -956,7 +960,7 @@ impl Provider for CodexProvider {
                     && !context.freeze_provider_route(
                         gateway_core::account::ResponsesUpstream::Codex.as_str(),
                     ))
-                || (trigger == ClientReplayTrigger::UpstreamCapacity
+                || (trigger == ClientReplayTrigger::RetryAfterExceeded
                     && context.account_selection_policy().account_affinity()
                         == gateway_core::account::AccountAffinity::Relaxed))
         {

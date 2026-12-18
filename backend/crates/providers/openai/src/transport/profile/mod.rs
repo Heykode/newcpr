@@ -89,9 +89,15 @@ fn stable_cli_version(value: &str) -> Option<semver::Version> {
 }
 
 impl CodexWireProfile {
-    pub(crate) fn apply_context_versions(&self, body: &mut Value) {
+    pub(crate) fn apply_response_identity(&self, body: &mut Value) {
         if self.passthrough {
             return;
+        }
+        if let Some(Value::String(originator)) = body
+            .get_mut("client_metadata")
+            .and_then(|metadata| metadata.get_mut("originator"))
+        {
+            originator.clone_from(&self.originator);
         }
         // CLI 原始 UA 可携带继承的 Desktop 发布资料，不能把它当作实际应用版本。
         let desktop = !self.desktop_version.is_empty()

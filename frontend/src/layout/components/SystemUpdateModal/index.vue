@@ -384,7 +384,7 @@ watch(
             </BaseButton>
           </span>
         </template>
-        <p class="m-0 max-w-64 px-3 py-2 text-cp-sm text-cp-text-secondary">
+        <p class="max-w-64 px-3 py-2 text-cp-sm text-cp-text-secondary">
           {{ t('systemUpdate.restart.unsupported') }}
         </p>
       </BasePopover>

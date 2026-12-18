@@ -570,6 +570,8 @@ impl SettingsStore for MemorySettingsStore {
             refresh_margin_seconds: command.refresh_margin_seconds,
             refresh_concurrency: command.refresh_concurrency,
             max_concurrent_per_account: command.max_concurrent_per_account,
+            overload_wait_action: command.overload_wait_action,
+            overload_retry_delays_seconds: command.overload_retry_delays_seconds,
             openai_guardian_reserved_concurrency: command
                 .openai_guardian_reserved_concurrency
                 .unwrap_or(settings.openai_guardian_reserved_concurrency),
@@ -2012,6 +2014,8 @@ fn test_runtime_settings() -> RuntimeSettings {
         refresh_margin_seconds: 3_600,
         refresh_concurrency: 2,
         max_concurrent_per_account: 3,
+        overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+        overload_retry_delays_seconds: vec![30, 60, 120],
         openai_guardian_reserved_concurrency: 0,
         account_warmup_enabled: false,
         account_warmup_cron: "0 8 * * *".to_owned(),

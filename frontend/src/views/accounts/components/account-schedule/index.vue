@@ -324,7 +324,7 @@ function confirmAction() {
                 </BaseIconButton>
               </template>
               <div class="grid max-h-[min(32rem,65dvh)] w-104 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto overscroll-contain p-4 text-cp-xs leading-relaxed">
-                <p class="m-0 text-cp-text-secondary">
+                <p class="text-cp-text-secondary">
                   {{ t('accounts.schedule.guide.intro') }}
                 </p>
                 <dl class="m-0 grid gap-2">
@@ -337,12 +337,12 @@ function confirmAction() {
                     </dd>
                   </div>
                 </dl>
-                <div v-if="total">
+                <div v-if="total" class="grid gap-2">
                   <b>{{ t('accounts.schedule.viewGaps') }}</b>
-                  <p class="m-0 text-cp-text-secondary">
+                  <p class="text-cp-text-secondary">
                     {{ gaps.length ? gaps.map(g => `${describeTime(g.start)} – ${describeTime(g.end)}`).join('、') : t('accounts.schedule.noGaps') }}
                   </p>
-                  <p v-if="gaps.length" class="m-0 text-cp-text-secondary">
+                  <p v-if="gaps.length" class="text-cp-text-secondary">
                     {{ t('accounts.schedule.gapHelp') }}
                   </p>
                 </div>

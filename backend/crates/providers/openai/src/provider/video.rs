@@ -1,12 +1,13 @@
 //! 直传视频的文件归属、可调用工具和上游参数边界
 
+use crate::transport::{JsonEndpoint, VideoMcp};
 use gateway_core::{
     operation::{ProviderHttpMethod, ProviderHttpRequest},
     policy::ClientApiKeyId,
     provider_ports::ResourceUpdate,
     routing::PublicModelId,
 };
-use gateway_protocol::openai::{VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL};
+use gateway_protocol::openai::{VIDEO_METADATA_TOOL, VIDEO_VIEW_TOOL, mcp};
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
@@ -25,15 +26,6 @@ struct FileContext<'a> {
     codex_model: Option<String>,
     #[serde(borrow)]
     codex_thread_id: Option<&'a RawValue>,
-}
-
-#[derive(Deserialize)]
-struct ToolCall<'a> {
-    jsonrpc: String,
-    method: String,
-    id: Value,
-    #[serde(borrow)]
-    params: &'a RawValue,
 }
 
 #[derive(Deserialize)]
@@ -91,7 +83,11 @@ enum Action {
         exit_session: Option<String>,
     },
     Confirm(FileOwner),
-    Call(FileOwner),
+    Discover(mcp::Discovery),
+    Call {
+        owner: FileOwner,
+        id: Value,
+    },
 }
 
 pub(super) struct VideoRequest {
@@ -212,9 +208,17 @@ impl ResourceBindings {
                 )
             }
             "video-mcp" => {
-                let (owner, wire) = self.tool_call(body, key).await?;
-                let model = owner.record.data.model()?;
-                (Action::Call(owner), "/ps/mcp".to_owned(), model, wire)
+                let (action, model, wire) = match mcp::client_request(body).ok_or_else(invalid)? {
+                    mcp::ClientRequest::Discover(request) => {
+                        (Action::Discover(request), None, body.clone())
+                    }
+                    mcp::ClientRequest::Call { id, params } => {
+                        let (owner, wire) = self.tool_call(body, params, key).await?;
+                        let model = owner.record.data.model()?;
+                        (Action::Call { owner, id }, model, wire)
+                    }
+                };
+                (action, "/ps/mcp".to_owned(), model, wire)
             }
             _ => return Err(invalid()),
         };
@@ -230,16 +234,9 @@ impl ResourceBindings {
     async fn tool_call(
         &self,
         body: &Bytes,
+        params: &str,
         key: &ClientApiKeyId,
     ) -> Result<(FileOwner, Bytes), ProviderError> {
-        let call: ToolCall<'_> = serde_json::from_slice(body).map_err(|_| invalid())?;
-        if call.jsonrpc != "2.0"
-            || call.method != "tools/call"
-            || !(call.id.is_string() || call.id.is_i64() || call.id.is_u64())
-        {
-            return Err(invalid());
-        }
-        let params = call.params.get();
         let tool: ToolParams<'_> = serde_json::from_str(params).map_err(|_| invalid())?;
         let args = tool.arguments.get();
         let (name, id, expected_hash) = match tool.name.as_str() {
@@ -292,8 +289,8 @@ impl ResourceBindings {
 impl VideoRequest {
     pub(super) fn owner(&self) -> Option<&gateway_core::account::ProviderAccountId> {
         match &self.action {
-            Action::Create { .. } => None,
-            Action::Confirm(owner) | Action::Call(owner) => Some(&owner.account),
+            Action::Create { .. } | Action::Discover(_) => None,
+            Action::Confirm(owner) | Action::Call { owner, .. } => Some(&owner.account),
         }
     }
 
@@ -311,11 +308,12 @@ impl VideoRequest {
     // 出口和工作区化名沿用创建时的会话摘要，不让新会话头改变文件归属或参与选号。
     pub(super) fn exit_session(&mut self, session: Option<&str>) -> Option<&str> {
         match &mut self.action {
+            Action::Discover(_) => None,
             Action::Create { exit_session, .. } => {
                 *exit_session = session.map(str::to_owned);
                 exit_session.as_deref()
             }
-            Action::Confirm(owner) | Action::Call(owner) => {
+            Action::Confirm(owner) | Action::Call { owner, .. } => {
                 owner.record.data.exit_session.as_deref()
             }
         }
@@ -329,7 +327,7 @@ impl VideoRequest {
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH {
             return Err(unavailable());
         }
-        let (Action::Confirm(owner) | Action::Call(owner)) = &self.action else {
+        let (Action::Confirm(owner) | Action::Call { owner, .. }) = &self.action else {
             return Ok(());
         };
         if !owner.matches(account) {
@@ -350,8 +348,14 @@ impl VideoRequest {
         Ok(())
     }
 
-    pub(super) fn is_call(&self) -> bool {
-        matches!(self.action, Action::Call(_))
+    pub(super) fn endpoint(&self) -> JsonEndpoint<'_> {
+        match &self.action {
+            Action::Discover(request) => {
+                JsonEndpoint::VideoMcp(&self.path, VideoMcp::Discover(request))
+            }
+            Action::Call { id, .. } => JsonEndpoint::VideoMcp(&self.path, VideoMcp::Call(id)),
+            Action::Create { .. } | Action::Confirm(_) => JsonEndpoint::VideoFile(&self.path),
+        }
     }
 
     pub(super) async fn observe(
@@ -407,7 +411,7 @@ impl VideoRequest {
                     }
                 }
             }
-            Action::Call(_) => {}
+            Action::Call { .. } | Action::Discover(_) => {}
         }
         Ok(())
     }

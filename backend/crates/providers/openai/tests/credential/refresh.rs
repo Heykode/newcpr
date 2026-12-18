@@ -939,75 +939,82 @@ async fn scheduled_refresh_persists_the_original_upstream_error_message() {
 
 #[tokio::test]
 async fn scheduled_refresh_persists_retryable_message_inside_the_two_hour_window() {
-    let store = Arc::new(MemoryAccountStore::default());
-    let policy = MutableRuntimePolicy::new(Duration::from_secs(5 * 60));
-    let upstream_message = "Upstream refresh endpoint is unavailable.";
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/oauth/token"))
-        .respond_with(ResponseTemplate::new(503).set_body_json(serde_json::json!({
-            "error": {
-                "message": upstream_message,
-                "type": "server_error",
-                "code": "temporarily_unavailable"
-            }
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let service = CodexCredentialRefreshService::new(
-        store.repository(),
-        Arc::new(OpenAiTokenClient::new(
-            reqwest::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("test HTTP client"),
-            TokenClientConfig {
-                client_id: "test-public-client".to_owned(),
-                token_endpoint: format!("{}/oauth/token", server.uri()),
-            },
-            provider_openai::OpenAiConfig::default().wire_profile_state(),
-        )),
-        Arc::new(RefreshLeases::default()),
-        Arc::new(RefreshCredentialState),
-        policy,
-    );
-    let account_id = "acct_retryable_unavailable";
-    let expires_at = SystemTime::now()
-        .checked_sub(Duration::from_secs(30 * 60))
-        .expect("expired access token");
-    seed_refreshable_account(&store, account_id, expires_at, None).await;
+    for (status, code) in [
+        (503, "temporarily_unavailable"),
+        (401, "invalid_refresh_token"),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let policy = MutableRuntimePolicy::new(Duration::from_secs(5 * 60));
+        let upstream_message = "Upstream refresh endpoint is unavailable.";
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(serde_json::json!({
+                    "error": {
+                        "message": upstream_message,
+                        "type": "server_error",
+                        "code": code
+                    }
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let service = CodexCredentialRefreshService::new(
+            store.repository(),
+            Arc::new(OpenAiTokenClient::new(
+                reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .expect("test HTTP client"),
+                TokenClientConfig {
+                    client_id: "test-public-client".to_owned(),
+                    token_endpoint: format!("{}/oauth/token", server.uri()),
+                },
+                provider_openai::OpenAiConfig::default().wire_profile_state(),
+            )),
+            Arc::new(RefreshLeases::default()),
+            Arc::new(RefreshCredentialState),
+            policy,
+        );
+        let account_id = "acct_retryable_unavailable";
+        let expires_at = SystemTime::now()
+            .checked_sub(Duration::from_secs(30 * 60))
+            .expect("expired access token");
+        seed_refreshable_account(&store, account_id, expires_at, None).await;
 
-    let outcomes = service.refresh_due().await.expect("refresh cycle");
+        let outcomes = service.refresh_due().await.expect("refresh cycle");
 
-    assert!(matches!(
-        outcomes.as_slice(),
-        [CodexCredentialRefreshOutcome::Transient {
-            account_id: deferred_account_id,
-        }] if deferred_account_id == account_id
-    ));
-    let account = store.account(account_id).expect("deferred account");
-    assert_eq!(account.credential_state(), CredentialState::Ready);
-    assert_eq!(
-        account.last_error_reason(),
-        Some(AccountErrorReason::AccessTokenExpired)
-    );
-    assert_eq!(account.last_error_message(), Some(upstream_message));
-    let retry_at = account.next_refresh_at().expect("next refresh attempt");
-    assert!(retry_at > SystemTime::now());
-    assert!(
-        retry_at
-            <= expires_at
-                .checked_add(Duration::from_secs(2 * 60 * 60))
-                .expect("recovery deadline")
-    );
-    let projection = account.status_projection(SystemTime::now(), None);
-    assert_eq!(projection.status, AccountStatus::Error);
-    assert_eq!(projection.error_message.as_deref(), Some(upstream_message));
+        assert!(matches!(
+            outcomes.as_slice(),
+            [CodexCredentialRefreshOutcome::Transient {
+                account_id: deferred_account_id,
+            }] if deferred_account_id == account_id
+        ));
+        let account = store.account(account_id).expect("deferred account");
+        assert_eq!(account.credential_state(), CredentialState::Ready);
+        assert_eq!(
+            account.last_error_reason(),
+            Some(AccountErrorReason::AccessTokenExpired)
+        );
+        assert_eq!(account.last_error_message(), Some(upstream_message));
+        let retry_at = account.next_refresh_at().expect("next refresh attempt");
+        assert!(retry_at > SystemTime::now());
+        assert!(
+            retry_at
+                <= expires_at
+                    .checked_add(Duration::from_secs(2 * 60 * 60))
+                    .expect("recovery deadline")
+        );
+        let projection = account.status_projection(SystemTime::now(), None);
+        assert_eq!(projection.status, AccountStatus::Error);
+        assert_eq!(projection.error_message.as_deref(), Some(upstream_message));
+    }
 }
 
 #[tokio::test]
-async fn scheduled_refresh_marks_unauthorized_refresh_terminal_immediately() {
+async fn scheduled_refresh_marks_explicit_expiration_terminal_immediately() {
     let store = Arc::new(MemoryAccountStore::default());
     let policy = MutableRuntimePolicy::new(Duration::from_secs(5 * 60));
     let upstream_message = "Invalid refresh token.";
@@ -1018,7 +1025,7 @@ async fn scheduled_refresh_marks_unauthorized_refresh_terminal_immediately() {
             "error": {
                 "message": upstream_message,
                 "type": "invalid_request_error",
-                "code": "invalid_refresh_token"
+                "code": "refresh_token_expired"
             }
         })))
         .expect(1)

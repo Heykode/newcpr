@@ -10,7 +10,8 @@ export function reloginPlanOptions(rows: ReloginEntry[]) {
 }
 
 export function reloginDisplayName(row: ReloginEntry) {
-  return row.displayName?.trim() || row.email
+  const plannedName = row.poolAccountIds.length === 0 ? row.enrollmentPlan?.customName?.trim() : undefined
+  return plannedName || row.displayName?.trim() || row.email
 }
 
 export const statusLabels: Record<ReloginStatus, string> = {

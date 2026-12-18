@@ -135,19 +135,19 @@ function handleExplanationKeydown(event: KeyboardEvent) {
             <h4 class="m-0 font-heavy text-cp-text">
               {{ t('accounts.quotaForecast.forReferenceOnly') }}
             </h4>
-            <p class="m-0">
+            <p>
               Token 总量为本周期已记录用量加预计剩余，剩余量按本周期内近期用量估算。
             </p>
-            <p class="m-0">
+            <p>
               根据已记录用量估算，漏记或失败请求的消耗可能使结果偏低；结果会随使用的模型和方式变化，并非官方承诺额度。
             </p>
-            <p v-if="forecast?.lowSample" class="m-0">
+            <p v-if="forecast?.lowSample">
               目前数据还较少，结果可能有较大波动。
             </p>
-            <p v-if="forecast?.extrapolated" class="m-0">
+            <p v-if="forecast?.extrapolated">
               本页预测为折算值，剩余量仍按{{ forecast.source?.label ?? '当前周期' }}计算。
             </p>
-            <p class="m-0">
+            <p>
               剩余量以数据更新时间为准；等价费用不是实际账单或账户余额。
             </p>
           </section>

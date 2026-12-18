@@ -68,11 +68,15 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
             .await
             .unwrap();
     let prompt_rules = serde_json::json!([{"name":"Backup fixture","providers":["openai"],"matchMode":"prefix","pattern":"Original","replacement":"Rewritten"}]);
-    sqlx::query("update runtime_settings set prompt_rewrite_rules_json=$1 where id=1")
-        .bind(&prompt_rules)
-        .execute(&db.pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "update runtime_settings set prompt_rewrite_rules_json=$1,
+            overload_wait_action='retry_same_account',
+            overload_retry_delays_seconds=ARRAY[5,0,5,4294967295]::bigint[] where id=1",
+    )
+    .bind(&prompt_rules)
+    .execute(&db.pool)
+    .await
+    .unwrap();
     sqlx::query("update provider_accounts set platform_icon='Adobe' where id='acct_observe'")
         .execute(&db.pool)
         .await
@@ -203,6 +207,15 @@ async fn business_backup_restore_preserves_ledgers_and_global_usage_without_deta
                 .await
                 .unwrap();
         assert_eq!(restored_rules, prompt_rules);
+        let (action, delays): (String, Vec<i64>) = sqlx::query_as(
+            "select overload_wait_action, overload_retry_delays_seconds
+             from runtime_settings where id=1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(action, "retry_same_account");
+        assert_eq!(delays, [5, 0, 5, i64::from(u32::MAX)]);
         assert_eq!(restored_request, openai_request);
         assert_eq!(restored_pool, openai_pool);
         assert!(

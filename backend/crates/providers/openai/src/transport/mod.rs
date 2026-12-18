@@ -3,9 +3,10 @@
 pub mod canonical;
 pub mod catalog;
 pub mod client;
+mod client_encoding;
 mod client_json;
 mod client_video;
-pub(crate) use client_json::JsonEndpoint;
+pub(crate) use client_json::{JsonEndpoint, VideoMcp};
 mod client_live;
 mod client_projection;
 mod client_sse;

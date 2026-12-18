@@ -108,6 +108,30 @@ fn scheduling_hint_invalid_and_repeated_headers_fall_through_without_forwarding(
 }
 
 #[test]
+fn blank_native_headers_do_not_mask_the_next_session_source() {
+    let mut headers = HeaderMap::new();
+    for name in ["session-id", "conversation-id", "thread-id", "x-session-id"] {
+        headers.insert(name, HeaderValue::from_static("  "));
+    }
+    headers.insert("session_id", HeaderValue::from_static("native"));
+    headers.insert("conversation_id", HeaderValue::from_static("conversation"));
+    headers.insert("x-conversation-id", HeaderValue::from_static("fallback"));
+    let decoded =
+        decode_request_with_headers(br#"{"model":"model-a","input":"hello"}"#, &headers).unwrap();
+    let context = openai_protocol_context(&decoded);
+    assert_eq!(context["session_id"], "native");
+    assert_eq!(context["conversation_id"], "conversation");
+    assert!(!context.contains_key("thread_id"));
+    assert_eq!(
+        OpenAiSchedulingSessionHint::from_context(context)
+            .unwrap()
+            .id(),
+        "fallback"
+    );
+    assert_no_forwarded_hint_headers(context);
+}
+
+#[test]
 fn scheduling_hint_does_not_change_standard_identity_or_body_metadata_priority() {
     let body = json!({
         "model":"model-a","input":"hello","session_id":"body-session","thread_id":"body-thread",

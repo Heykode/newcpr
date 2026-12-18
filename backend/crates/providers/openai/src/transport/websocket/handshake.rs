@@ -94,7 +94,7 @@ impl CodexWebSocketConnection {
     ) -> Result<CodexWebSocketRequest, serde_json::Error> {
         Ok(
             Self::response_create_opening(base_url, websocket_key, business_headers, request)
-                .with_payload(websocket_response_create_payload_text(request)?),
+                .with_payload(websocket_response_create_payload_text(request)?.into()),
         )
     }
 

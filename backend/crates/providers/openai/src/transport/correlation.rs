@@ -226,8 +226,16 @@ impl<'a> AccountCorrelation<'a> {
         }
     }
 
-    pub(super) fn scope_input(self, body: &mut Value) {
+    pub(super) fn scope_input(self, body: &mut Value, omit_session_ids: bool) {
         crate::automatic_context::map_git_contexts(body, |git| {
+            if omit_session_ids {
+                return git.as_object_mut().map_or(0, |object| {
+                    let before = object.len();
+                    object.remove("sessionId");
+                    object.remove("threadId");
+                    before - object.len()
+                });
+            }
             let mut changed = 0;
             for name in ["sessionId", "threadId"] {
                 if let Some(Value::String(raw)) = git.get_mut(name)

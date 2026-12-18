@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_admin::model::settings::RequestTuningOverrides;
+use gateway_core::settings::OverloadWaitAction;
 use gateway_store::postgres::{
     AdminAuditActorKind, AdminAuditEvent, ControlPlaneReplacement, ControlPlaneRepository,
     PgControlPlaneRepository, PgRuntimeSettingsRepository, PgRuntimeSnapshotRepository,
@@ -795,6 +796,8 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
         refresh_margin_seconds,
         refresh_concurrency: 2,
         max_concurrent_per_account: 3,
+        overload_wait_action: OverloadWaitAction::SwitchAccount,
+        overload_retry_delays_seconds: vec![30, 60, 120],
         openai_guardian_reserved_concurrency: 0,
         account_warmup_enabled: false,
         account_warmup_cron: "0 3 * * *".to_owned(),
@@ -1851,6 +1854,71 @@ async fn retention_upgrade_preserves_saved_values_and_reconciles_short_cleanup_w
         );
         db.close().await;
     }
+}
+
+#[tokio::test]
+async fn overload_migration_preserves_existing_settings_and_round_trips_ordered_delays() {
+    let Some(db) =
+        TestDatabase::create_with_migrator("overload", &settings_migrator_through(124)).await
+    else {
+        return;
+    };
+    sqlx::query("update runtime_settings set max_concurrent_per_account=37, request_tuning_json='{\"maxRetryAfterSeconds\":412}' where id=1")
+        .execute(&db.pool).await.unwrap();
+    let before: Value = sqlx::query_scalar("select to_jsonb(s) from runtime_settings s where id=1")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    settings_migrator_through(125).run(&db.pool).await.unwrap();
+    let after: Value = sqlx::query_scalar("select to_jsonb(s) - 'overload_wait_action' - 'overload_retry_delays_seconds' from runtime_settings s where id=1")
+        .fetch_one(&db.pool).await.unwrap();
+    assert_eq!(before, after);
+    let repository = PgRuntimeSettingsRepository::new(db.pool.clone());
+    let saved = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(
+        saved.overload_wait_action,
+        OverloadWaitAction::SwitchAccount
+    );
+    assert_eq!(saved.overload_retry_delays_seconds, [30, 60, 120]);
+    for (action, delays) in [
+        (
+            OverloadWaitAction::RetrySameAccount,
+            vec![5, 0, 5, u32::MAX],
+        ),
+        (OverloadWaitAction::ReturnError, vec![]),
+    ] {
+        let mut update = settings_with_margin(300);
+        update.overload_wait_action = action;
+        update.overload_retry_delays_seconds = delays.clone();
+        update.request_tuning.max_retry_after_seconds = Some(412);
+        repository.update_runtime_settings(update).await.unwrap();
+        let saved = repository.load_runtime_settings().await.unwrap();
+        let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
+            .load_runtime_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(saved.overload_wait_action, action);
+        assert_eq!(saved.overload_retry_delays_seconds, delays);
+        assert_eq!(snapshot.settings.overload_wait_action, action);
+        assert_eq!(snapshot.settings.overload_retry_delays_seconds, delays);
+        assert_eq!(
+            snapshot.settings.request_tuning.max_retry_after_seconds,
+            Some(412)
+        );
+    }
+    for invalid in [vec![Some(-1_i64)], vec![None], vec![Some(4_294_967_296)]] {
+        let error =
+            sqlx::query("update runtime_settings set overload_retry_delays_seconds=$1 where id=1")
+                .bind(invalid)
+                .execute(&db.pool)
+                .await
+                .unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("23514")
+        );
+    }
+    db.close().await;
 }
 
 fn settings_migrator_through(version: i64) -> sqlx::migrate::Migrator {
