@@ -826,6 +826,18 @@ CPR_EGRESS_DOCKER_TEST=1 python3 -m unittest discover \
 按默认流程备份，只有明确要求免备份时才加 `--skip-backup`。保留旧镜像，迁移失败须人工恢复，
 不直接降级镜像、不删除迁移记录。
 
+## v3.73.0 过载等待策略升级
+
+从 v3.72.0 的 `0124` 基线升级时使用 `--migration-plan v3.73.0`。只新增
+`0125_overload_retry.sql`，同时更新冻结清单和迁移目录说明。迁移为 `runtime_settings`
+增加 `overload_wait_action`（默认 `switch_account`）和 `overload_retry_delays_seconds`
+（默认 30、60、120 秒），不修改已有等待上限、账号、代理或调度配置。
+
+前后端需配套更新，升级后刷新已打开的管理页。全量保存设置须包含 `overloadWaitAction`
+和 `overloadRetryDelaysSeconds`。切换前后核对数据库归属、迁移摘要、应用健康、出口及
+受保护服务，保持原有 IPv6 策略。仅在明确要求免备份时使用 `--skip-backup`。保留旧镜像，
+迁移后失败需人工恢复，不直接切回旧镜像或删除迁移记录。
+
 ## v3.62.0 迁移目录文档更新
 
 从 v3.61.2 升级使用 `--migration-plan v3.62.0`。本次仅修改迁移目录的
