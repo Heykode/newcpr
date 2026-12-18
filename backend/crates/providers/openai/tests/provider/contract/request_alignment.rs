@@ -222,8 +222,24 @@ async fn capture(
         }
         None => assert!(body.get("prompt_cache_key").is_none()),
     }
-    for name in ["authorization", "chatgpt-account-id", "session_id"] {
+    for name in ["authorization", "chatgpt-account-id", "x-client-request-id"] {
         assert!(!headers[name].is_empty(), "{name}");
+    }
+    if same_account {
+        for name in ["session-id", "thread-id", "x-codex-window-id"] {
+            assert!(!headers[name].is_empty(), "{name}");
+        }
+        assert_eq!(headers["session_id"], headers["session-id"]);
+    } else {
+        for name in [
+            "session-id",
+            "session_id",
+            "thread-id",
+            "conversation_id",
+            "x-codex-window-id",
+        ] {
+            assert!(!headers.contains_key(name), "{name}");
+        }
     }
     assert_eq!(
         headers["x-codex-installation-id"].to_str().unwrap(),

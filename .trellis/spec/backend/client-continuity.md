@@ -46,7 +46,8 @@ structured presets and explicit client identity passthrough do not select transp
 Only client identity headers may pass through, never account or installation identity. Native
 reqwest HTTP advertises h2 then http/1.1; WS retains the original Rustls stack.
 Remove the obsolete QX OpenSSL transport, not its applicable regression coverage.
-QX account/Key session projection is unconditional at its existing owner.
+The shared session projection owns both normal mapping and the explicit
+Responses account-switch omission in section 17. Neither is a UA setting.
 Scheduling, device persistence, seeds, exact continuations and replay boundaries
 remain authoritative. Native reqwest retries are disabled explicitly.
 
@@ -856,7 +857,8 @@ Correct: use the pump's recorded reason while preserving transport recovery rule
 Follow upstream `26a0ea235e3c` at the outbound-copy boundary. Normal model
 requests derive identifiers from the trusted Client Key ID and the original
 anchor using `codex-client-key-correlation-v1\0`, key, `\0`, anchor and SHA-256.
-Changing the selected account or its installation does not change that mapping.
+Changing the selected account or its installation does not change the mapping
+of identifiers retained on the wire.
 Requests without a caller Key (such as background warmup), and fixed-account Live use
 `codex-account-correlation-v1\0`, installation, `\0`, anchor instead. Diagnostic Provider requests retain their authoritative internal Key and continuation ownership. No plaintext
 API secret is used. Preserve genuine UUIDv7 timestamps and local original IDs.
@@ -864,7 +866,16 @@ Scheduling receives the original request; credentials, device identity, connecti
 pool ownership, TLS and egress remain account-scoped. Cross-account continuation
 cleanup still runs, including the reviewed local object-metadata cleanup.
 
-- Equal original session/thread/parent/cache references use the same mapping.
+- Per `ee26bd93`, only `RequestAccountScope::Different` omits session, thread
+  and window IDs on the current Responses send. Cover HTTP and WS headers,
+  protocol metadata (including encoded and WS copies), automatic Desktop Git
+  contexts and `ws_request_header_oai_client_session`. Never rebuild omitted
+  headers from frozen local seeds, compatible aliases or prompt cache keys.
+  Drop request IDs reusing these values; retain independent IDs or map the
+  current gateway request ID. Keep parent references, context window, explicit
+  cache keys and original routing anchors. Test A to B to B: only the middle
+  request omits IDs. An unknown prior owner is not a switch.
+- Equal retained session/thread/parent/cache references use the same mapping.
   Include `prediction_source_thread_id` and `guardian_classifier_source_thread_id`
   in this domain, including encoded metadata; preserve `prediction_source_turn_id`
   like other turn references.
@@ -885,9 +896,9 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   The private `correlation_originals` map stores mapped-to-original identifier
   strings only, allowing repeat projections and account changes without rehashing
   an earlier outbound value. Never serialize it or retain complete input payloads.
-- Official v3.39.1 reverses the earlier trace cleanup: preserve traceparent,
+- Except on explicit Responses account switches, preserve traceparent,
   tracestate, sentry-trace, baggage, their WS metadata copies and repeated headers.
-  Preserve x-openai-fedramp as a business header. Keep deployment residency and
+  Apply the same exception to client-supplied x-openai-fedramp. Keep deployment residency and
   account routing authoritative, including omission/null versus explicit empty.
   Apply across API decoding, Provider filtering, JSON span editing, final HTTP/WS
   projection and Live. Trace-only changes keep existing socket/cache identity;
@@ -898,7 +909,8 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   On the HTTP/WS copy, sync existing string/null appServerVersion and appVersion
   from the frozen Responses profile first (null application version for CLI).
   In passthrough mode retain the supplied versions, including null.
-  Then map only sessionId and threadId as correlations, before explicit rules.
+  Then map only sessionId and threadId as correlations, or remove them on
+  explicit account switches, before explicit rules.
   Each pass enforces the 1 MiB limit on its own input and output, so a shorter
   version can leave room for expanded IDs.
   Leave turnId, workspace paths and other content intact by default. Historical

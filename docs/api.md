@@ -306,12 +306,19 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 另外过滤下游 `x-stainless-*`、`sec-ch-ua*`、`sec-fetch-*`、`Origin` 和 `Referer`；
 这些字段描述的是下游 SDK、浏览器和页面环境，不作为网关出站身份继承。
 先提取 `session_id` 的会话语义，再丢弃其原样透传值；同时存在时仍以 `session-id` 为先。
-最终会话、线程、窗口和显式缓存键按可信 Client Key ID 与客户端原始标识稳定映射，包括 QX 兼容别名；同 Key 换号仍保持这些标识，不同 Key 隔离。
+出站保留的会话、线程、窗口和显式缓存键按可信 Client Key ID 与客户端原始标识稳定映射，不同 Key 隔离。
+Responses 明确换号时，仅本次 HTTP/WS 出站省略 `session_id`、`thread_id`、`window_id`、`codexWindowId`
+及对应的 `session-id`、`thread-id`、`x-codex-window-id` 请求头，不从本地锚点补发 `session_id`、`conversation_id` 兼容头。
+清理覆盖正文、`client_metadata`、对象或字符串形式的轮次元数据、`ws_request_header_*` 副本及
+`ws_request_header_oai_client_session`。复用这些会话、线程或窗口编号的 `x-client-request-id` 一并移除，
+没有独立值时请求头使用本次网关请求 ID 的映射值。保留独立请求 ID、正文 `conversation_id`、父线程引用和 `context_window_id` 的映射。
+同账号或归属未知时不做这项清理，换号后再次由新账号处理的请求恢复正常映射。
+即使 `prompt_cache_key` 与会话编号同值也保留其映射，未提供时不补造；不影响本地选号和历史匹配。
 安装编号继续使用选中账号的持久设备及 Key 安装种子。无 Client Key 的后台请求和 Live 按安装身份映射会话；原生 response ID、连接及账号状态仍遵守原有续接归属。
 未知业务头不受上述下游环境头过滤影响，原始入站头仍供本地鉴权、CORS 和观测读取。
-按官方 v3.39.1 保留 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 及对应
+除 Responses 明确换号时清理外，保留 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 及对应
 `ws_request_header_*` 副本，包含重复头、client metadata 和对象/字符串 turn metadata。
-`x-openai-fedramp` 按业务头透传；地域及账号路由头仍以部署配置为准。
+`x-openai-fedramp` 同样在明确换号时清理客户端值；地域及账号路由头仍以部署配置为准。
 按官方 `ad7ed6ba`，已认证 Responses HTTP/WS 使用经过账号/Key 隔离的有效非空
 `x-codex-installation-id`，配置的 Responses 上游同样适用。Guardian sampler 不补该头；
 模型目录与独立 Images/JSON、Live 不发送安装头，也不接受下游伪造值。
@@ -329,7 +336,7 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 角色、前缀或来源不符、UUID 无效时仍按普通键整体映射，不因角色头或模型名推断关联。
 
 常规 Responses 的 HTTP 和 WS 出站副本先按本次画像同步自动 Git 快照的 `appServerVersion`、`appVersion`，
-再映射 `sessionId`、`threadId`，最后应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
+再映射 `sessionId`、`threadId`（明确换号时改为移除这两个字段），最后应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
 只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
 完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
 `fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。
@@ -1775,7 +1782,8 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 `skip_rule` 撤销同一规则在所有副本上的修改，包括前面完成的路径匿名化；`reject_request` 拒绝请求。
 
 `$.workspace_kind`、`$.prediction_source_thread_id` 和 `$.prediction_source_turn_id` 属于 `turn_metadata`。
-WS 正文会话字段用 `request_body` 的 `$.client_metadata.ws_request_header_oai_client_session` 匹配；
+Responses 明确换号时自动清理 `ws_request_header_oai_client_session`，不依赖隐私规则。
+如需每次都清理，WS 正文会话字段用 `request_body` 的 `$.client_metadata.ws_request_header_oai_client_session` 匹配；
 自定义轮次元数据若也带同名字段，需要另配 `turn_metadata` 的 `$.ws_request_header_oai_client_session`。
 
 价目档位由各平台声明，参考价格不会增加可用模型。图片缓存价与文本缓存价分别记录并用于费用推算；

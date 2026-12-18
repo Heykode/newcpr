@@ -3,6 +3,9 @@
 use super::*;
 
 const SELECTED_ACCOUNT: &str = "acct_scope_same";
+const CLIENT_SESSION_KEY: &str = "ws_request_header_oai_client_session";
+const CLIENT_SESSION: &str =
+    r#"{"client_session_id":"example-session","client_session_start_ts":1760000000000}"#;
 const CLIENT_ACCOUNT_HEADERS: &[(&str, &[&str])] = &[
     (
         "traceparent",
@@ -16,6 +19,12 @@ const CLIENT_ACCOUNT_HEADERS: &[(&str, &[&str])] = &[
 
 fn client_account_metadata() -> Map<String, Value> {
     let mut metadata = Map::new();
+    metadata.insert(CLIENT_SESSION_KEY.into(), json!(CLIENT_SESSION));
+    metadata.insert("ws_request_header_thread-id".into(), json!("source-thread"));
+    metadata.insert(
+        "ws_request_header_x-client-request-id".into(),
+        json!("source-thread"),
+    );
     for (name, values) in CLIENT_ACCOUNT_HEADERS {
         metadata.insert((*name).to_owned(), json!(values[0]));
         metadata.insert(format!("ws_request_header_{name}"), json!(values[0]));
@@ -34,6 +43,8 @@ pub(super) fn isolation_history() -> Value {
                     "name":"lookup", "arguments":{},
                     "tool_result_metadata": {
                         "openai/resource_access":{"resource_coverage":"complete", "resources":[]},
+                        (CLIENT_SESSION_KEY):"tool-business-extension",
+                        "session_id":"tool-business-extension",
                         "parent_response_id":"tool-business-extension"
                     }
                 }]
@@ -53,7 +64,15 @@ fn isolation_payload() -> ProtocolPayload {
     let mut body = json!({
         "model": "gpt-5.4",
         "input": isolation_history(),
+        "session_id": "source-session",
+        "thread_id": "source-thread",
+        "codexWindowId": "source-window",
         "client_metadata": {
+            "session_id": "source-session",
+            "thread_id": "source-thread",
+            "window_id": "source-window",
+            "x-client-request-id": "source-thread",
+            "x-codex-window-id": "source-window",
             "parent_response_id": "resp_parent_old",
             "guardian_credits_requested": "true",
             "x-codex-turn-metadata": Value::Object(frame_metadata).to_string(),
@@ -77,6 +96,12 @@ fn isolation_payload() -> ProtocolPayload {
             STANDARD.encode("us_cr")
         ]),
         json!(["x-codex-guardian", STANDARD.encode("true")]),
+        json!(["session-id", STANDARD.encode("source-session")]),
+        json!(["session_id", STANDARD.encode("source-session")]),
+        json!(["conversation_id", STANDARD.encode("source-thread")]),
+        json!(["thread-id", STANDARD.encode("source-thread")]),
+        json!(["x-client-request-id", STANDARD.encode("source-thread")]),
+        json!(["x-codex-window-id", STANDARD.encode("source-window")]),
         json!(["x-business-extension", STANDARD.encode("first")]),
         json!(["x-business-extension", STANDARD.encode("second")]),
     ];
@@ -93,6 +118,7 @@ fn isolation_payload() -> ProtocolPayload {
                 json!(true),
             ),
             ("opaque_request_headers".to_owned(), json!(headers)),
+            ("client_request_id".to_owned(), json!("source-thread")),
             (
                 "turn_metadata".to_owned(),
                 json!(Value::Object(turn_metadata).to_string()),
@@ -114,6 +140,46 @@ fn assert_isolated_request(
 ) {
     assert!(!headers.contains_key("x-openai-account-routing-override"));
     let switched = owner.is_some_and(|owner| owner != SELECTED_ACCOUNT);
+    for (header, key, alias) in [
+        ("session-id", "session_id", "session_id"),
+        ("thread-id", "thread_id", "thread_id"),
+        ("x-codex-window-id", "window_id", "codexWindowId"),
+    ] {
+        let value = headers.get(header).map(|v| v.to_str().unwrap());
+        assert_eq!(value.is_some(), !switched, "{header}, owner={owner:?}");
+        assert_eq!(body.get(alias), value.map(Value::from).as_ref());
+        assert_eq!(body["client_metadata"].get(key), body.get(alias));
+    }
+    assert_eq!(headers.get("session_id"), headers.get("session-id"));
+    assert_eq!(
+        body["client_metadata"].get("x-codex-window-id"),
+        body.get("codexWindowId")
+    );
+    assert_eq!(
+        body["client_metadata"].get("x-client-request-id"),
+        body.get("thread_id")
+    );
+    if switched {
+        assert!(!headers.contains_key("conversation_id"));
+        assert!(uuid::Uuid::parse_str(headers["x-client-request-id"].to_str().unwrap()).is_ok());
+    } else {
+        assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
+    }
+    for metadata in [body, &body["client_metadata"]] {
+        assert_eq!(
+            metadata.get(CLIENT_SESSION_KEY),
+            (!switched).then(|| json!(CLIENT_SESSION)).as_ref()
+        );
+        for name in [
+            "ws_request_header_thread-id",
+            "ws_request_header_x-client-request-id",
+        ] {
+            assert_eq!(
+                metadata.get(name),
+                (!switched).then(|| json!("source-thread")).as_ref()
+            );
+        }
+    }
     for (name, values) in CLIENT_ACCOUNT_HEADERS {
         let actual: Vec<_> = headers
             .get_all(*name)
@@ -236,42 +302,47 @@ async fn http_scopes_client_headers_and_guardian_parent_reference_to_the_account
 #[tokio::test]
 async fn websocket_scopes_client_headers_and_guardian_parent_reference_to_the_account() {
     for owner in [Some(SELECTED_ACCOUNT), Some("acct_scope_old"), None] {
-        let store = Arc::new(MemoryAccountStore::default());
-        create_account(&store, SELECTED_ACCOUNT).await;
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut headers = None;
-            let mut socket =
-                crate::transport::accept_codex_test_websocket_with(socket, |request, _| {
-                    headers = Some(request.headers().clone());
-                })
-                .await;
-            let message = socket.next().await.unwrap().unwrap();
-            let body: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-            socket.send(Message::Text(json!({
+        let (headers, body) = capture_scoped_websocket_request(isolation_payload(), owner).await;
+        assert_isolated_request(&headers, &body, owner);
+    }
+}
+
+pub(super) async fn capture_scoped_websocket_request(
+    payload: ProtocolPayload,
+    owner: Option<&str>,
+) -> (reqwest::header::HeaderMap, Value) {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, SELECTED_ACCOUNT).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut headers = None;
+        let mut socket =
+            crate::transport::accept_codex_test_websocket_with(socket, |request, _| {
+                headers = Some(request.headers().clone());
+            })
+            .await;
+        let message = socket.next().await.unwrap().unwrap();
+        let body: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        socket.send(Message::Text(json!({
                 "type": "response.completed",
                 "response": {"id":"resp_isolation", "model":"gpt-5.4", "status":"completed", "output":[]}
             }).to_string().into())).await.unwrap();
-            (headers.unwrap(), body)
-        });
-        let mut stream = provider_with_base_url(&store, base_url)
-            .execute(
-                planned_request(
-                    "openai",
-                    Operation::Generate(
-                        GenerateRequest::from_protocol_payload(isolation_payload()),
-                    ),
-                ),
-                isolation_context(owner),
-            )
-            .await
-            .unwrap();
-        while let Some(event) = stream.next().await {
-            event.unwrap();
-        }
-        let (headers, body) = server.await.unwrap();
-        assert_isolated_request(&headers, &body, owner);
+        (headers.unwrap(), body)
+    });
+    let mut stream = provider_with_base_url(&store, base_url)
+        .execute(
+            planned_request(
+                "openai",
+                Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+            ),
+            isolation_context(owner),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
     }
+    server.await.unwrap()
 }

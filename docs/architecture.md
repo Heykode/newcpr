@@ -779,7 +779,9 @@ Codex 异步压缩配置与帮助布局沿上述现有调用链接入；不新�
 
 Responses 的流式交付在普通、错误和终态的背压等待中响应下游取消和 pool shutdown。
 成功终态先保存续接/归还 socket，失败先丢弃，再交付终态；本地代理会话 hold 同步释放。
-Responses、Images、Search 和 compact 的会话/缓存标识在出站副本按可信 Client Key 映射，同 Key 同原始会话换号保持稳定；账号设备身份、连接池和原生续接所有权仍独立隔离。后台和 Live 使用安装身份域。
+Responses、Images、Search 和 compact 的会话/缓存标识在出站副本按可信 Client Key 映射。
+Responses 明确换号时，仅本次出站省略会话、线程和窗口编号，不从本地保存的锚点重建兼容头。
+选号、历史匹配和显式缓存键映射不变；账号设备身份、连接池和原生续接所有权仍独立隔离。后台和 Live 使用安装身份域。
 关联映射保留 UUIDv7 时间和合法窗口结构，显式缓存键不强制等于线程，
 缺失键不补造；已认证 Responses HTTP/WS 发送有效的账号/下游 Key 隔离安装标识头，Guardian sampler 不新增该头。模型目录、独立 JSON/Images 和 Live 不发送安装标识头；下游同名头不能覆盖账号身份。
 

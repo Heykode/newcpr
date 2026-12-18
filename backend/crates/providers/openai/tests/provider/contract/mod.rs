@@ -5022,6 +5022,8 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
             "authorization": "client-extension-value",
             "conversation": "upstream-account-handle",
             "conversation_id": "client-correlation",
+            "session_id": "client-session",
+            "x-client-request-id": "client-correlation",
             "installation_id": "client-installation",
             "client_metadata": ["future", "shape"],
             "future_field": {"keep": true}
@@ -5042,7 +5044,10 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
     assert_ne!(projected, "client-correlation");
     assert!(uuid::Uuid::parse_str(projected).is_ok());
     assert!(body.get("prompt_cache_key").is_none());
-    assert_eq!(request.headers["thread-id"], projected);
+    assert!(!request.headers.contains_key("thread-id"));
+    assert!(!request.headers.contains_key("conversation_id"));
+    assert_eq!(body["x-client-request-id"], projected);
+    assert_eq!(request.headers["x-client-request-id"], projected);
     assert_eq!(
         body.get("client_metadata"),
         Some(&json!(["future", "shape"]))
@@ -5997,7 +6002,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(CAPTURE_COMPLETED_SSE),
         )
-        .expect(1)
+        .expect(3)
         .mount(&server)
         .await;
     let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
@@ -6014,11 +6019,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             ("model".to_owned(), json!("gpt-5.4")),
             ("input".to_owned(), json!("first request")),
             ("session_id".to_owned(), json!(session_id)),
+            ("prompt_cache_key".to_owned(), json!(session_id)),
         ]),
     )
     .expect("OpenAI payload")
     .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
-    let first = provider
+    let mut first = provider
         .execute(
             planned_request(
                 "openai",
@@ -6028,14 +6034,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
         )
         .await
         .expect("prepare first affinity request");
-    drop(first);
+    while let Some(event) = first.next().await {
+        event.expect("first affinity response");
+    }
     let affinity_keys = affinity.lookup_keys();
-    assert_eq!(affinity_keys.len(), 1);
-    affinity.seed_binding(
-        &ProviderKind::new("openai").expect("provider"),
-        &affinity_keys[0],
-        ProviderAccountId::new(first_account_id).expect("first account id"),
-    );
+    assert!(!affinity_keys.is_empty());
+    assert!(affinity_keys.iter().all(|key| key == &affinity_keys[0]));
     assert_eq!(affinity.binding_count(), 1);
 
     create_account(&store, second_account_id).await;
@@ -6068,6 +6072,11 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             ("model".to_owned(), json!("gpt-5.4")),
             ("input".to_owned(), json!("second request")),
             ("session_id".to_owned(), json!(session_id)),
+            ("prompt_cache_key".to_owned(), json!(session_id)),
+            (
+                "client_metadata".to_owned(),
+                json!({"ws_request_header_oai_client_session":"old-client-session"}),
+            ),
         ]),
     )
     .expect("OpenAI payload")
@@ -6079,42 +6088,73 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             json!("state-created-by-exhausted-account"),
         ),
     ]));
-    let mut second = provider
-        .execute(
-            planned_request(
-                "openai",
-                Operation::Generate(GenerateRequest::from_protocol_payload(second_payload)),
-            ),
-            context("req_affinity_switch_second", CancellationToken::new()),
-        )
-        .await
-        .expect("prepare switched affinity request");
-    while let Some(event) = second.next().await {
-        event.expect("switched affinity response");
+    for request_id in ["req_affinity_switch_second", "req_affinity_switch_third"] {
+        let mut stream = provider
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(
+                        second_payload.clone(),
+                    )),
+                ),
+                context(request_id, CancellationToken::new()),
+            )
+            .await
+            .expect("prepare affinity request");
+        while let Some(event) = stream.next().await {
+            event.expect("affinity response");
+        }
     }
 
     let requests = server
         .received_requests()
         .await
         .expect("captured affinity requests");
-    assert_eq!(requests.len(), 1);
-    let second_request = &requests[0];
+    assert_eq!(requests.len(), 3);
+    let first_body = captured_request_body(&requests[0]);
+    assert_ne!(first_body["session_id"], session_id);
+    assert!(uuid::Uuid::parse_str(first_body["session_id"].as_str().unwrap()).is_ok());
+    assert_eq!(first_body["prompt_cache_key"], first_body["session_id"]);
+    let second_request = &requests[1];
+    let body = captured_request_body(second_request);
     assert_eq!(
-        captured_request_body(second_request).get("input"),
+        body.get("input"),
         Some(&json!([{
             "type": "message",
             "role": "user",
             "content": [{"type": "input_text", "text": "second request"}]
         }]))
     );
+    assert!(
+        body["client_metadata"]
+            .get("ws_request_header_oai_client_session")
+            .is_none()
+    );
+    assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+    assert!(body.get("session_id").is_none());
+    assert!(!second_request.headers.contains_key("session-id"));
+    assert_ne!(
+        second_request.headers["x-client-request-id"],
+        first_body["session_id"].as_str().unwrap()
+    );
     assert!(captured_header_values(second_request, "x-codex-turn-state").is_empty());
     let expected_account_id = format!("chatgpt-{second_account_id}");
+    for request in &requests[1..] {
+        assert_eq!(request.headers["chatgpt-account-id"], expected_account_id);
+    }
+    let third_body = captured_request_body(&requests[2]);
+    assert_eq!(third_body["session_id"], first_body["session_id"]);
     assert_eq!(
-        second_request
-            .headers
-            .get("chatgpt-account-id")
-            .and_then(|value| value.to_str().ok()),
-        Some(expected_account_id.as_str())
+        requests[2].headers["session-id"],
+        first_body["session_id"].as_str().unwrap()
+    );
+    assert_eq!(
+        third_body["prompt_cache_key"],
+        first_body["prompt_cache_key"]
+    );
+    assert_eq!(
+        third_body["client_metadata"]["ws_request_header_oai_client_session"],
+        "old-client-session"
     );
 }
 

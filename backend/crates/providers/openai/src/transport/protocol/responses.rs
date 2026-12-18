@@ -179,6 +179,8 @@ pub struct CodexResponsesRequest {
     /// API 边界保存、Provider 逐条恢复的普通客户端请求头。
     pub(crate) passthrough_headers: HeaderMap,
     pub(crate) guardian_role: Option<CodexGuardianRole>,
+    /// 仅明确换号的这次出站省略会话标识，本地选号和历史仍使用原始锚点。
+    pub(crate) omit_session_ids: bool,
     /// 是否由客户端显式提供了 prompt cache key。
     pub explicit_prompt_cache_key: bool,
     /// 客户端会话 ID。
@@ -738,6 +740,7 @@ impl CodexResponsesRequest {
             body,
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
+            omit_session_ids: false,
             explicit_prompt_cache_key: false,
             client_conversation_id: None,
             client_session_id: None,
