@@ -3,6 +3,8 @@
 use std::fmt;
 use std::net::Ipv6Addr;
 
+use tungstenite::Utf8Bytes;
+
 use crate::transport::protocol::responses::{
     CodexResponsesRequest, TransportRequirement, transport_requirement,
 };
@@ -35,7 +37,7 @@ impl Eq for CodexWebSocketConnection {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexWebSocketRequest {
     pub(crate) opening: ResponseCreateOpening,
-    pub(super) payload_text: String,
+    pub(super) payload_text: Utf8Bytes,
 }
 
 /// 建连只读取路由和续接要求，推理帧在连接就绪后编码
@@ -136,7 +138,7 @@ impl CodexWebSocketRequest {
 }
 
 impl ResponseCreateOpening {
-    pub(crate) fn with_payload(self, payload_text: String) -> CodexWebSocketRequest {
+    pub(crate) fn with_payload(self, payload_text: Utf8Bytes) -> CodexWebSocketRequest {
         CodexWebSocketRequest {
             opening: self,
             payload_text,
