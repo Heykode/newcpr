@@ -1681,6 +1681,8 @@ impl SettingsStore for StaticSettingsStore {
             refresh_margin_seconds: 300,
             refresh_concurrency: 2,
             max_concurrent_per_account: 1,
+            overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+            overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: 0,
             account_warmup_enabled: false,
             account_warmup_cron: "0 8 * * *".to_owned(),

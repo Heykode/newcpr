@@ -160,14 +160,14 @@ async function confirm() {
                 <CircleAlert class="size-3.5" aria-hidden="true" />
               </BaseIconButton>
             </template>
-            <div class="max-w-80 space-y-3 px-3 py-2 text-cp-sm leading-relaxed text-cp-text-secondary">
-              <div>
+            <div class="max-h-[65dvh] max-w-80 space-y-3 overflow-y-auto overscroll-contain px-3 py-2 text-cp-sm leading-relaxed text-cp-text-secondary">
+              <div class="space-y-2">
                 <p class="font-medium text-cp-text">
                   {{ t('settings.promptRewrite.prefixMode') }}
                 </p>
                 <p>{{ t('settings.promptRewrite.prefixHelp') }}</p>
               </div>
-              <div>
+              <div class="space-y-2">
                 <p class="font-medium text-cp-text">
                   {{ t('settings.promptRewrite.regexMode') }}
                 </p>
@@ -175,7 +175,7 @@ async function confirm() {
                 <p>{{ t('settings.promptRewrite.captureHelp') }}</p>
                 <p>{{ t('settings.promptRewrite.regexLimits') }}</p>
               </div>
-              <div>
+              <div class="space-y-2">
                 <p>{{ t('settings.promptRewrite.replacementHelp') }}</p>
                 <p>{{ t('settings.promptRewrite.testHelp') }}</p>
               </div>

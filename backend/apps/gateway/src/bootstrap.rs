@@ -116,11 +116,20 @@ pub async fn run() -> Result<(), BootstrapError> {
     )
     .await?;
     host.report_startup_ready("Antigravity Provider");
+    let admin_registry = gateway_admin::ports::provider::ProviderAdminRegistry::new([
+        openai.admin_provider(),
+        xai.admin_provider(),
+        antigravity.admin.clone(),
+    ])
+    .map_err(|error| {
+        gateway_admin::model::AdminError::internal("invalid provider registry").with_source(error)
+    })?;
     let providers = ProviderRegistry::new([
         openai.core_provider(),
         xai.core_provider(),
         antigravity.core.clone(),
-    ])?;
+    ])?
+    .with_privacy_compiler(admin_registry.privacy_compiler());
     let mut core =
         gateway_core::initialize_with_request_tuning(store.core_ports(), providers, request_tuning)
             .await?;
@@ -128,11 +137,7 @@ pub async fn run() -> Result<(), BootstrapError> {
     let mut admin = gateway_admin::initialize_with_timezone(
         admin,
         store.admin_ports(),
-        vec![
-            openai.admin_provider(),
-            xai.admin_provider(),
-            antigravity.admin.clone(),
-        ],
+        admin_registry.clone(),
         core.snapshot_control(),
         core.snapshot_handle(),
         (
@@ -163,23 +168,9 @@ pub async fn run() -> Result<(), BootstrapError> {
     host.report_startup_ready("API");
 
     let mut plan = store.take_worker_contributions();
-    plan.push(
-        store.request_analytics_worker(std::sync::Arc::new(
-            gateway_admin::ProviderUsageBillingProjector::new(
-                gateway_admin::ports::provider::ProviderAdminRegistry::new([
-                    openai.admin_provider(),
-                    xai.admin_provider(),
-                    antigravity.admin.clone(),
-                ])
-                .map_err(|error| {
-                    gateway_admin::model::AdminError::internal(
-                        "invalid analytics provider registry",
-                    )
-                    .with_source(error)
-                })?,
-            ),
-        ))?,
-    );
+    plan.push(store.request_analytics_worker(std::sync::Arc::new(
+        gateway_admin::ProviderUsageBillingProjector::new(admin_registry),
+    ))?);
     plan.extend(core.take_worker_contributions());
     plan.extend(openai.take_worker_contributions());
     plan.extend(xai.take_worker_contributions());

@@ -47,6 +47,7 @@ const PERSISTABLE_UPSTREAM_CODES: &[&str] = &[
     "token_invalid",
     "token_invalidated",
     "token_revoked",
+    "tool_rate_limit_exceeded",
     "unauthorized",
     "unsupported",
     "unsupported_feature",
@@ -85,6 +86,8 @@ pub enum CodexFailureCategory {
     RateLimited,
     /// Request-scoped turn limit; never infer an account cooldown.
     TurnRateLimited,
+    /// 工具级限流只影响当前工具调用，不据此推导账号或模型冷却
+    ToolRateLimited,
     /// 上游 API 支出已达上限，本次请求终止，作用范围由原始错误码标识
     SpendLimitExceeded,
     QuotaExhausted,
@@ -498,6 +501,9 @@ fn classify_upstream_failure(
     }
     if code == "turn_rate_limit_exceeded" {
         return CodexFailureCategory::TurnRateLimited;
+    }
+    if code == "tool_rate_limit_exceeded" {
+        return CodexFailureCategory::ToolRateLimited;
     }
     if matches!(status, None | Some(StatusCode::TOO_MANY_REQUESTS))
         && matches!(

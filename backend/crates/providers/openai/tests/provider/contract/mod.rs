@@ -65,6 +65,102 @@ use crate::support::{
 };
 use crate::transport::accept_codex_test_websocket;
 
+#[tokio::test]
+async fn search_tool_rate_limit_passes_through_without_cooling_down_account() {
+    use gateway_core::provider_ports::ProviderCooldownPort as _;
+    let store = Arc::new(MemoryAccountStore::default());
+    let account_id = "acct_provider_contract";
+    create_account(&store, account_id).await;
+    let cooldowns = Arc::new(MemoryCooldownPort::new());
+    let server = MockServer::start().await;
+    let body = json!({
+        "error": {
+            "message": "You've exceeded the rate limit for the 'web_search_image' tool. Please try again after 60.3943 seconds.",
+            "type": "rate_limit_error",
+            "param": "tools",
+            "code": "tool_rate_limit_exceeded"
+        }
+    });
+    Mock::given(method("POST"))
+        .and(path("/codex/alpha/search"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(&body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (provider, _, _) = provider_services_with_cooldowns(
+        &store,
+        Arc::default(),
+        server.uri(),
+        Arc::default(),
+        u32::try_from(DEFAULT_STREAM_MAX_RETRIES).unwrap(),
+        wire_profile(),
+        Arc::clone(&cooldowns),
+    );
+    let search_req = planned_provider_endpoint_request(
+        "openai",
+        Operation::Search(StandaloneSearchRequest::from_raw_json(
+            RawJsonPayload::new(
+                "openai",
+                Bytes::from_static(
+                    br#"{"model":"gpt-6.3-astra","commands":{"image_query":[{"q":"ref"}]}}"#,
+                ),
+            )
+            .unwrap(),
+        )),
+    );
+    let mut stream = provider
+        .execute(
+            search_req,
+            context("req_search_tool_429", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let error = loop {
+        match stream.next().await {
+            Some(Ok(_)) => {}
+            Some(Err(error)) => break error,
+            None => panic!("expected tool rate limit error"),
+        }
+    };
+    assert_eq!(error.kind(), ProviderErrorKind::RateLimited);
+    assert_eq!(
+        error.upstream_code().map(|code| code.as_str()),
+        Some("tool_rate_limit_exceeded")
+    );
+    assert!(error.retry_after().is_none());
+    assert!(!error.replay_is_safe());
+    assert!(error.retry_is_prohibited());
+    assert!(!provider_openai::openai_failure_affects_account_score(
+        &error
+    ));
+    let response = error.client_visible_upstream_response().unwrap();
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.body().as_ref(), body.to_string().as_bytes());
+    let account = store.account(account_id).unwrap();
+    assert_eq!(account.credential_state(), CredentialState::Ready);
+    assert!(cooldowns.read(account.id()).await.unwrap().is_none());
+
+    // 紧随其后的正常对话请求必须能立即复用同一账号，不被 60 秒冷却拦下
+    let mut follow_up = provider
+        .execute(
+            planned_request("openai", http_generate_operation()),
+            context("req_after_search_tool_429", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = follow_up.next().await {
+        event.unwrap();
+    }
+}
+
 const OFFICIAL_FIXTURE: &[u8] =
     include_bytes!("../../transport/fixtures/official_models_snapshot.json");
 
@@ -338,7 +434,30 @@ fn provider_services_with_profile(
     Arc<CodexCredentialQuotaService>,
     Arc<CodexCredentialCatalogService>,
 ) {
-    let cooldowns = Arc::new(MemoryCooldownPort::new());
+    provider_services_with_cooldowns(
+        store,
+        session_affinity,
+        base_url,
+        leases,
+        stream_max_retries,
+        profile,
+        Arc::new(MemoryCooldownPort::new()),
+    )
+}
+
+fn provider_services_with_cooldowns(
+    store: &Arc<MemoryAccountStore>,
+    session_affinity: Arc<MemorySessionAffinity>,
+    base_url: String,
+    leases: Arc<TestLeaseCoordinator>,
+    stream_max_retries: u32,
+    profile: CodexWireProfileState,
+    cooldowns: Arc<MemoryCooldownPort>,
+) -> (
+    CodexProvider,
+    Arc<CodexCredentialQuotaService>,
+    Arc<CodexCredentialCatalogService>,
+) {
     let http = reqwest::Client::builder()
         .no_proxy()
         .build()
@@ -1390,14 +1509,15 @@ async fn read_http_request(stream: &mut TcpStream) {
 }
 
 async fn write_http_chunk(stream: &mut TcpStream, body: &str) {
+    write_http_chunk_bytes(stream, body.as_bytes()).await;
+}
+
+async fn write_http_chunk_bytes(stream: &mut TcpStream, body: &[u8]) {
     stream
         .write_all(format!("{:X}\r\n", body.len()).as_bytes())
         .await
         .expect("write HTTP chunk size");
-    stream
-        .write_all(body.as_bytes())
-        .await
-        .expect("write HTTP chunk body");
+    stream.write_all(body).await.expect("write HTTP chunk body");
     stream
         .write_all(b"\r\n")
         .await
@@ -6819,7 +6939,7 @@ async fn capacity_http_and_websocket_opening_rejections_use_bounded_business_ret
             assert!(error.replay_is_safe());
             assert!(
                 matches!(error.pre_delivery_retry(), Some(PreDeliveryRetry::SameAccountTransientRetry {
-                initial_delay, max_delay, jitter, policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount
+                initial_delay, max_delay, jitter, policy: gateway_core::error::TransientRetryPolicy::RetryThenRotateAccount, on_limit: gateway_core::error::RetryAfterLimitPolicy::UseOverloadAction
             }) if initial_delay == Duration::from_millis(500) && max_delay == Duration::from_secs(8) && jitter.is_zero())
             );
             assert!(provider_openai::openai_failure_affects_account_score(
@@ -9565,7 +9685,7 @@ async fn client_replay_rotation_without_session_identity_does_not_select_or_send
     create_account(&store, "acct_provider_contract").await;
     let server = MockServer::start().await;
     for trigger in [
-        ClientReplayTrigger::UpstreamCapacity,
+        ClientReplayTrigger::RetryAfterExceeded,
         ClientReplayTrigger::AccountQueueTimeout,
     ] {
         let error = provider_with_base_url(&store, server.uri())

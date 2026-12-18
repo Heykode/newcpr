@@ -95,6 +95,8 @@ async fn settings_should_reject_invalid_margin_or_probe_concurrency_before_store
                     refresh_margin_seconds,
                     refresh_concurrency: 1,
                     max_concurrent_per_account: 1,
+                    overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
+                    overload_retry_delays_seconds: vec![30, 60, 120],
                     openai_guardian_reserved_concurrency: None,
                     account_warmup_enabled: None,
                     account_warmup_cron: None,
@@ -182,6 +184,9 @@ async fn settings_should_reject_invalid_account_busy_wait_before_store_call() {
                         refresh_margin_seconds: 3600,
                         refresh_concurrency: 1,
                         max_concurrent_per_account: 1,
+                        overload_wait_action:
+                            gateway_core::settings::OverloadWaitAction::SwitchAccount,
+                        overload_retry_delays_seconds: vec![30, 60, 120],
                         openai_guardian_reserved_concurrency: None,
                         account_warmup_enabled: None,
                         account_warmup_cron: None,

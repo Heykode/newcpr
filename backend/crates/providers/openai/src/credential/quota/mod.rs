@@ -149,6 +149,11 @@ async fn consume_warmup_sse(
         }
         let events = decoder.push(&chunk).map_err(|_| "invalid_sse")?;
         observe_warmup_events(events, &mut terminal);
+        if terminal == WarmupTerminal::Completed
+            && let Some(final_chunk) = &response.final_chunk
+        {
+            final_chunk.finish(&mut response.body);
+        }
         if terminal != WarmupTerminal::Missing {
             break;
         }
@@ -964,7 +969,8 @@ impl CodexCredentialQuotaService {
             serde_json::json!({"x-codex-installation-id": credential.installation_id}),
         );
 
-        let upstream_request = CodexResponsesRequest::from_body(body);
+        let mut upstream_request = CodexResponsesRequest::from_body(body);
+        upstream_request.apply_response_exclusion_defaults();
         let request_id = format!("warmup_{}", Uuid::now_v7().simple());
         let client_for_account = match self.warmup_client(client, account, &request_id) {
             Ok(c) => c,

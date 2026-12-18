@@ -174,6 +174,14 @@ async fn warmup_uses_selected_pool_preserves_identity_and_releases_lease() {
                 wire_profile().snapshot().user_agent()
             );
             assert_eq!(
+                request.headers["x-codex-exclude"],
+                "tools,usage.attribution"
+            );
+            assert_eq!(
+                request.headers["x-codex-exclude-stream-fields"],
+                "delta.sequence_number,reasoning.added.encrypted_content"
+            );
+            assert_eq!(
                 request.headers["x-codex-installation-id"],
                 credential.installation_id
             );

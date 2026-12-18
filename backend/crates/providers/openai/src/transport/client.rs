@@ -917,6 +917,7 @@ pub type CodexResponseMetadataUpdates = CodexWebSocketResponseMetadataUpdates;
 
 /// Codex Responses 上游 live SSE 响应。
 pub struct CodexBackendStreamingResponse {
+    pub(crate) final_chunk: Option<super::client_sse::HttpFinalChunk>,
     pub(crate) routing_affinity: Option<super::routing_affinity::ChatGptRoutingAffinity>,
     /// 上游 SSE 字节流。
     pub body: CodexBackendSseStream,
@@ -1243,6 +1244,19 @@ impl CodexBackendClient {
     where
         F: FnOnce(Client) -> reqwest::RequestBuilder + Send,
     {
+        self.send_profiled_http(profile, json, true, build).await
+    }
+
+    pub(super) async fn send_profiled_http<F>(
+        &self,
+        profile: &super::profile::CodexWireProfile,
+        json: bool,
+        negotiate_compression: bool,
+        build: F,
+    ) -> CodexClientResult<ReqwestResponse>
+    where
+        F: FnOnce(Client) -> reqwest::RequestBuilder + Send,
+    {
         let remaining = self
             .connection_budget
             .as_ref()
@@ -1257,9 +1271,12 @@ impl CodexBackendClient {
         if connect_timeout.is_zero() {
             return Err(CodexClientError::ConnectionBudgetExhausted);
         }
-        let response = build(self.request_client(profile, connect_timeout)?)
-            .send()
-            .await;
+        let request = build(self.request_client(profile, connect_timeout)?);
+        let response = if negotiate_compression {
+            super::client_encoding::send(request).await
+        } else {
+            request.send().await
+        };
         if (response.is_ok() || response.as_ref().is_err_and(|error| !error.is_connect()))
             && let Some(budget) = &self.connection_budget
         {

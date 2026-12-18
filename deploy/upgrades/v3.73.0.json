@@ -1,0 +1,13 @@
+{
+  "from_version": "3.72.0",
+  "to_version": "3.73.0",
+  "from_migrations_tree": "2c42bf2af80873f4ed8260bc130d2835839d2d5e",
+  "to_migrations_tree": "2ad0a381a0a400ae8883e4904f9a14c658aa459f",
+  "added": [
+    "0125_overload_retry.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}

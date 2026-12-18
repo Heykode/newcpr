@@ -198,6 +198,8 @@ watch(
           v-model:openai-guardian-reserved-concurrency="openaiGuardianReservedConcurrencyValue"
           v-model:refresh-margin-seconds="refreshMarginSecondsValue"
           v-model:refresh-concurrency="refreshConcurrencyValue"
+          v-model:overload-wait-action="form.overloadWaitAction"
+          v-model:overload-retry-delays-seconds="form.overloadRetryDelaysSeconds"
           v-model:request-tuning="form.requestTuning"
           :units="unitFields"
           :disabled="loading || saving"

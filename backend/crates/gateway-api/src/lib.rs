@@ -211,8 +211,8 @@ pub fn initialize_with_timezone(
                 .allow_headers([
                     axum::http::header::AUTHORIZATION,
                     axum::http::header::CONTENT_TYPE,
-                    HeaderName::from_static("x-api-key"),
-                    HeaderName::from_static("x-goog-api-key"),
+                    HeaderName::from_static(gateway_protocol::anthropic::API_KEY_HEADER),
+                    HeaderName::from_static(gateway_protocol::genai::API_KEY_HEADER),
                     HeaderName::from_static("anthropic-version"),
                     HeaderName::from_static("anthropic-beta"),
                     request_id_header.clone(),

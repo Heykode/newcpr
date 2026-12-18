@@ -43,6 +43,8 @@ pub struct SnapshotRuntimeSettings {
     pub min_codex_desktop_version: Option<String>,
     pub min_codex_cli_version: Option<String>,
     pub request_tuning: RequestTuningOverrides,
+    pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
+    pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
 }
 
@@ -212,6 +214,10 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 data.settings.request_tuning,
                 data.settings.openai_websocket_pool,
             ))
+            .with_overload_retry(
+                data.settings.overload_wait_action,
+                data.settings.overload_retry_delays_seconds,
+            )
             .with_openai_guardian_reserved_concurrency(
                 data.settings.openai_guardian_reserved_concurrency,
             )
@@ -396,6 +402,8 @@ async fn load_settings(
         min_codex_cli_version: Option<String>,
         request_tuning_json: Option<sqlx::types::Json<RequestTuningOverrides>>,
         responses_max_decompressed_body_bytes: i64,
+        overload_wait_action: String,
+        overload_retry_delays_seconds: Vec<i64>,
         openai_guardian_reserved_concurrency: i64,
         session_affinity_ttl_hours: i64,
         account_affinity: String,
@@ -409,7 +417,7 @@ async fn load_settings(
                 model_mappings_json, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json,
                 responses_max_decompressed_body_bytes,
-                openai_guardian_reserved_concurrency, session_affinity_ttl_hours, account_affinity,
+                overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, session_affinity_ttl_hours, account_affinity,
                 codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model
          from runtime_settings where id = 1",
     )
@@ -452,6 +460,18 @@ async fn load_settings(
             responses_max_decompressed_body_bytes: to_u64(
                 row.responses_max_decompressed_body_bytes,
             )?,
+            overload_wait_action: gateway_core::settings::OverloadWaitAction::parse(
+                &row.overload_wait_action,
+            )
+            .ok_or_else(|| StoreError::InvalidData {
+                entity: "runtime settings",
+                message: "invalid overload wait action".to_owned(),
+            })?,
+            overload_retry_delays_seconds: row
+                .overload_retry_delays_seconds
+                .into_iter()
+                .map(to_u32)
+                .collect::<StoreResult<_>>()?,
             openai_guardian_reserved_concurrency: to_u32(row.openai_guardian_reserved_concurrency)?,
         },
     ))

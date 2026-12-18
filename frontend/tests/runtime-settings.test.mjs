@@ -110,6 +110,42 @@ test('Retry-After limit defaults to 240 and saves zero and custom values without
   finally { query.stop() }
 })
 
+test('overload action and ordered delays round trip independently of retry and queue limits', async () => {
+  const warnings = []
+  const query = mountSettings(settings(), message => warnings.push(message))
+  try {
+    await query.state.loadSettings()
+    const { form } = query.state
+    assert.equal(form.overloadWaitAction, 'switch_account')
+    assert.deepEqual(Array.from(form.overloadRetryDelaysSeconds), ['30', '60', '120'])
+    const delays = [10, 0, 10, 4294967295]
+    form.overloadRetryDelaysSeconds = delays.map(String)
+    for (const action of ['retry_same_account', 'return_error', 'switch_account', 'retry_same_account']) {
+      form.overloadWaitAction = action
+      await query.state.saveSettings()
+      const saved = query.requests.at(-1)
+      assert.equal(saved.overloadWaitAction, action)
+      assert.deepEqual(saved.overloadRetryDelaysSeconds, delays)
+      assert.equal(saved.requestTuning.maxRetryAfterSeconds, 240)
+      await query.state.loadSettings()
+      assert.deepEqual(Array.from(form.overloadRetryDelaysSeconds), delays.map(String))
+    }
+    form.overloadRetryDelaysSeconds = []
+    await query.state.saveSettings()
+    assert.deepEqual(query.requests.at(-1).overloadRetryDelaysSeconds, [])
+    await query.state.loadSettings()
+    assert.equal(form.overloadRetryDelaysSeconds.length, 0)
+    const count = query.requests.length
+    for (const value of ['', '1.2', '-1', '4294967296', '1e2']) {
+      form.overloadRetryDelaysSeconds = ['0', value]
+      await query.state.saveSettings()
+      assert.equal(query.requests.length, count)
+    }
+    assert.equal(warnings.length, 5)
+  }
+  finally { query.stop() }
+})
+
 test('runtime display units preserve saved bytes and milliseconds without a global Fast field', async () => {
   const initial = settings()
   initial.requestIntervalMs = 50

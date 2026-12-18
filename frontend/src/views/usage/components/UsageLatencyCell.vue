@@ -61,7 +61,7 @@ const latencyTones = {
         v-if="latencyDetails.transportItems.length"
         class="grid gap-1.5 border-t border-cp-split pt-2 text-cp-text-secondary"
       >
-        <p class="m-0 font-heavy text-cp-text">
+        <p class="font-heavy text-cp-text">
           {{ t('usage.status.transport') }}
         </p>
         <div

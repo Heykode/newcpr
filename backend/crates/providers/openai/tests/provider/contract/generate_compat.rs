@@ -498,7 +498,7 @@ pub(super) async fn capture_downstream_request(
     };
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_provider_contract").await;
-    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+    let mut request = GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object("openai", original.as_object().unwrap().clone())
             .unwrap()
             .with_context(Map::from_iter([
@@ -508,7 +508,22 @@ pub(super) async fn capture_downstream_request(
                     json!(if lite { "true" } else { "false" }),
                 ),
             ])),
-    ));
+    );
+    if original.get("generate") == Some(&Value::Bool(false)) {
+        // 这里的轻量 Provider 不带运行时会话服务，预热须提供连接池的会话归属。
+        request = request.with_provider_session_state(
+            ProviderSessionState::new(
+                "openai",
+                Map::from_iter([
+                    ("account_id".to_owned(), json!("acct_provider_contract")),
+                    ("conversation_id".to_owned(), json!("warmup-compatibility")),
+                    ("continuation_scope".to_owned(), json!("persisted")),
+                ]),
+            )
+            .unwrap(),
+        );
+    }
+    let operation = Operation::Generate(request);
     let provider = provider_with_base_url(&store, base_url);
     let mut stream = provider
         .execute(

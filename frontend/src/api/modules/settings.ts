@@ -5,6 +5,8 @@ import type { CodexPrivacyPolicy } from './settings/privacy'
 import type { AccountErrorProtection } from './settings/protection'
 import request from '../request'
 
+export type OverloadWaitAction = 'return_error' | 'switch_account' | 'retry_same_account'
+
 export type RotationStrategy = 'smart' | 'quota_reset_priority' | 'round_robin' | 'sticky'
 
 export interface ResetWindowWeights { fiveHour: number, weekly: number, monthly: number }
@@ -119,6 +121,8 @@ export interface RuntimeSettings {
   refreshMarginSeconds: number
   refreshConcurrency: number
   maxConcurrentPerAccount: number
+  overloadWaitAction: OverloadWaitAction
+  overloadRetryDelaysSeconds: number[]
   openaiGuardianReservedConcurrency: number
   accountWarmupEnabled: boolean
   accountWarmupCron: string

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { RuntimeUnitFields } from '../composables/useRuntimeUnits'
-import type { RequestTuning } from '@/api/modules/settings'
+import type { OverloadWaitAction, RequestTuning } from '@/api/modules/settings'
 import { ChevronDown, Gauge, LocateFixed, Timer, Zap } from '@lucide/vue'
 import { computed, onScopeDispose, ref } from 'vue'
 import { defaultRequestLocation, probeDirectLocation } from '@/api/modules/proxies'
@@ -9,6 +9,7 @@ import BaseCard from '@/components/base/BaseCard.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseForm from '@/components/base/BaseForm/index.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
+import BaseInputTag from '@/components/base/BaseInputTag.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import HelpPopover from '@/components/HelpPopover.vue'
@@ -24,6 +25,25 @@ const refreshConcurrency = defineModel<string>('refreshConcurrency', { required:
 const sessionAffinityTtlHours = defineModel<string>('sessionAffinityTtlHours', { required: true })
 const accountAffinity = defineModel<string>('accountAffinity', { required: true })
 const requestTuning = defineModel<RequestTuning>('requestTuning', { required: true })
+const overloadWaitAction = defineModel<OverloadWaitAction>('overloadWaitAction', { required: true })
+const overloadRetryDelaysSeconds = defineModel<string[]>('overloadRetryDelaysSeconds', { required: true })
+const overloadOptions = computed(() => [
+  {
+    value: 'return_error',
+    label: t('settings.concurrency.returnError'),
+    description: t('settings.concurrency.overload.returnHelp'),
+  },
+  {
+    value: 'switch_account',
+    label: t('settings.concurrency.trySwitch'),
+    description: t('settings.concurrency.overload.switchHelp'),
+  },
+  {
+    value: 'retry_same_account',
+    label: t('settings.concurrency.overload.retry'),
+    description: t('settings.concurrency.overload.retryHelp'),
+  },
+])
 const advancedOpen = ref(false)
 const location = computed({
   get: () => requestTuning.value.openaiRequestLocation ?? defaultRequestLocation(),
@@ -319,7 +339,7 @@ const tuningValues = {
         <ChevronDown class="size-4 shrink-0 motion-safe:transition-transform" :class="{ 'rotate-180': advancedOpen }" />
       </button>
 
-      <BaseForm v-if="advancedOpen" class="mt-4 max-w-6xl sm:grid-cols-2">
+      <BaseForm v-if="advancedOpen" :disabled="disabled" class="mt-4 max-w-6xl sm:grid-cols-2">
         <h3 class="m-0 text-sm font-medium text-cp-text-secondary sm:col-span-2">
           {{ t('settings.concurrency.retryGroup') }}
         </h3>
@@ -346,9 +366,31 @@ const tuningValues = {
         </BaseFormItem>
         <BaseFormItem prop="requestTuning.maxRetryAfterSeconds" :label="t('settings.concurrency.retryAfter.seconds')">
           <template #label-extra>
-            <HelpPopover :label="t('settings.concurrency.retryAfter.label')" :content="[t('settings.concurrency.retryAfter.waitLimit'), t('settings.concurrency.retryAfter.zeroLimit'), t('settings.concurrency.retryAfter.switchConditions')].join('\n\n')" />
+            <HelpPopover :label="t('settings.concurrency.retryAfter.label')" :content="[t('settings.concurrency.retryAfter.waitLimit'), t('settings.concurrency.retryAfter.independent'), t('settings.concurrency.retryAfter.zeroLimit'), t('settings.concurrency.retryAfter.switchConditions')].join('\n\n')" />
           </template>
           <BaseInput v-model="tuningValues.maxRetryAfterSeconds.value" :aria-label="t('settings.concurrency.retryAfter.seconds')" type="number" v-bind="settingsLimits.maxRetryAfterSeconds" step="1" />
+        </BaseFormItem>
+        <BaseFormItem :label="t('settings.concurrency.overload.label')" class="min-w-0">
+          <template #label-extra>
+            <HelpPopover wide :label="t('settings.concurrency.overload.helpTitle')" :content="[t('settings.concurrency.overload.scope'), ...overloadOptions.map(option => `${option.label}: ${option.description}`)].join('\n\n')" />
+          </template>
+          <BaseSegmented v-model="overloadWaitAction" :label="t('settings.concurrency.overload.label')" :options="overloadOptions" size="sm" />
+        </BaseFormItem>
+        <BaseFormItem prop="overloadRetryDelaysSeconds" :label="t('settings.concurrency.overload.delays')" class="min-w-0">
+          <template #label-extra>
+            <HelpPopover wide :label="t('settings.concurrency.overload.delaysTitle')" :content="[t('settings.concurrency.overload.delayScope'), t('settings.concurrency.overload.delayAdvice'), t('settings.concurrency.overload.delayOrder'), t('settings.concurrency.overload.delayCount'), t('settings.concurrency.overload.delayExample'), t('settings.concurrency.overload.delayEmpty'), t('settings.concurrency.overload.delayStop')].join('\n\n')" />
+          </template>
+          <BaseInputTag
+            v-model="overloadRetryDelaysSeconds"
+            :aria-label="t('settings.concurrency.overload.delays')"
+            :placeholder="t('settings.concurrency.overload.placeholder')"
+            inputmode="numeric"
+            draggable clearable collapse-tags collapse-tags-tooltip
+          >
+            <template #suffix>
+              {{ t('settings.units.seconds') }}
+            </template>
+          </BaseInputTag>
         </BaseFormItem>
         <h3 class="mb-0 mt-3 text-sm font-medium text-cp-text-secondary sm:col-span-2">
           原生 Codex 上游连接

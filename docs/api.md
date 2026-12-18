@@ -163,7 +163,7 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（仅 `connector_openai_video_tool`）和 `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请指定 `codex_model`。
 2. 保存 `file_id`，直接向返回的 `upload_url` PUT 视频，带上 `upload_headers`、`x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。上传和下载地址含临时授权，避免写入日志。
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常为 `{}`。收到 `status: "retry"` 时稍后再确认。成功后保存最新的 `download_url`。
-4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。网关在本地处理这些控制消息和 `ping`。每次工具调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
+4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。仅通知和 `ping` 在本地处理。初始化返回上游协商的版本和服务信息；工具发现沿同一上游会话读取分页，仅返回支持的视频工具及其参数定义。每次调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
 
 获取元数据时使用已确认的文件 ID 和下载地址。结果包含 `source_ref`、时长、尺寸和音轨信息。
 
@@ -409,6 +409,12 @@ Authorization、Cookie 和 account ID 始终由代理管理。客户端标识默
 上游结构化错误的 message/code/type 会透传给客户端，其中内嵌的账号指纹 UUID 已脱敏。模型映射是
 全局精确映射，未命中时模型名原样交给候选 Provider；分组只限定账号集合，不参与模型改名。
 
+OpenAI 的 Responses HTTP 请求协商 `zstd,gzip` 并流式解压；WebSocket 帧另行协商。
+Chat 转换和预热默认请求省略 `tools,usage.attribution` 与 `delta.sequence_number,reasoning.added.encrypted_content`，
+显式传入的 `x-codex-exclude`、`x-codex-exclude-stream-fields` 分别优先。原生 Responses 不主动裁剪。
+非透传画像只同步已有字符串 `client_metadata.originator`，不新增或替换其他类型的值。
+`tool_rate_limit_exceeded` 是工具级限流，保留上游错误，不据此冷却账号或模型。
+
 OpenAI 明确返回 `server_is_overloaded`、`slow_down` 或模型容量不足错误时，代理在允许安全重放且
 尚未交付输出的前提下，按 `requestTuning.maxSameAccountRetries` 在同账号退避（默认额外 3 次），
 耗尽后才考虑通过现有调度换号。普通可重试的 `503 server_error` 共用本账号次数，但耗尽后返回最后错误，
@@ -423,7 +429,12 @@ OpenAI 明确返回 `server_is_overloaded`、`slow_down` 或模型容量不足�
 `Retry-After` / `retry-after-ms`，不自行生成等待头；保留关联 ID、其他字段及内部原始诊断。
 安全换号后的客户端完整重发指令也保留原失败的等待提示，已有恢复响应头优先，原 HTTP 头其次，
 最后读取原流事件及响应正文中的等待头。
-原生续接在有效输出前安全遇到容量拒绝，建议等待超过 `maxRetryAfterSeconds`，且有持久会话绑定、
+只有明确支持过载处理的容量拒绝且建议等待严格超过 `requestTuning.maxRetryAfterSeconds`（默认 240 秒），
+才应用 `overloadWaitAction`。`return_error` 返回原错误，不迁移绑定；`retry_same_account`
+按 `overloadRetryDelaysSeconds` 重试，沿用现有同账号次数、总尝试和截止时间。原生精确续接只在原连接
+上重试最后一次成功的响应 ID，失败轮次不会成为新起点。重试成功不下发失败轮次的等待头。
+默认 `switch_account` 或同账号重试不可用时，仍须满足换号条件。
+原生续接在有效输出前可安全换号，且有持久会话绑定、
 替代账号及换号预算时，先迁移绑定，再返回 `previous_response_not_found` 要求客户端携带完整历史。
 当前增量输入及原账号的 `previous_response_id` 不发送到新账号；不满足条件则保留当前错误。
 
@@ -1040,7 +1051,8 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 - 成功额度观测会 revision-fenced 写入 quota；明确 `Allowed` 投影为 `normal`，明确耗尽投影为
   `quota_exhausted`。额度观测不会清除凭据过期、无效或封禁事实；这些事实统一投影为 `error`，并由
   `errorReason` 区分。额度接口的 401/403 也不足以判定 refresh token 永久失效，credential 终态只由
-  OAuth refresh 的明确永久错误写入。
+  OAuth refresh 的明确永久错误写入。`refresh_token_expired`、`refresh_token_reused`、
+  `refresh_token_invalidated` 即便随 401 返回也立即失效；其他刷新 401 保留有界恢复，不凭文案封禁账号。
 - Responses 的响应头、`codex.rate_limits` 和 SSE/WS 错误事件中的额度白名单字段合并进同一 quota 快照，
   保留原始采集时间；迟到的旧样本不覆盖新快照，仅有套餐或 credits 元数据时不刷新旧额度窗口的年龄。
   失败或纯观察不能恢复账号可用，也不从新增错误头学习套餐、Cookie 或 State；OAuth 推理成功只解除冷却；
@@ -1462,6 +1474,8 @@ codexPrivacyPolicy
 promptRewriteRules
 openaiRequestSettings
 openaiWebsocketPool
+overloadWaitAction
+overloadRetryDelaysSeconds
 requestIntervalMs
 rotationStrategy
 quotaResetWindowWeights
@@ -1479,7 +1493,10 @@ requestTuning
 从 v3.55.2 起，该字段投影独立的设置编辑版本；修改价目、轮换管理 Key 或修改其他路由资源不会使设置草稿误冲突。真实运行设置变更仍推进编辑版本并拒绝过期草稿。
 缺少版本号的旧页面或脚本需要重新读取设置并携带该字段，不能以服务端当前值代填绕过保护。
 
-全量保存必须包含 `openaiRequestSettings` 与 `openaiWebsocketPool`；旧页面须刷新。
+全量保存必须包含 `openaiRequestSettings`、`openaiWebsocketPool`、`overloadWaitAction`
+和 `overloadRetryDelaysSeconds`；旧页面须刷新。后两项是顶层字段，策略为 `switch_account`（默认）、
+`return_error` 或 `retry_same_account`。间隔默认 `[30,60,120]`，每项为 0 至 4294967295 的整数秒；
+按顺序使用，允许重复，0 表示立即重试，间隔不足时沿用最后一项。空数组不做超限同号重试。
 请求组包含 requestCountry、oauthGuardianReviewModel、residency（默认 null）与 accountRoutingOverride（默认 null）。两种头覆盖接受 null 显式清空，新请求和后台操作读取保存值。
 连接池组包含 enabled、maxAgeMs（默认 3300000）、fastPathBudgetMs（默认 800，1..15000）、idleTimeoutMs（默认 300000，非零）、streamIdleTimeoutMs（默认 300000，0 表示传输默认）。已创建连接保留创建时寿命；在线修改不重建共享池。每账号有效并发只限制同时建连，成功/失败/取消释放，普通请求并发独立不变。
 旧 YAML 及旧数据库 tuning 在首次启动一次导入，之后数据库权威。enabled=false 保留，不提供全局 maxConnecting 覆盖账号上限。
@@ -1550,7 +1567,14 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 三者均先检查账号权限、模型、凭据、额度与容量。严格模式旧 native owner 与当前绑定冲突时要求
 客户端完整重放；其他精确续接沿独立 owner 约束执行，不能以亲和设置绕过发送安全边界。
 排队期间可跨账号的请求每 500ms 检查整个候选池；固定归属和已进入严格并发等待的绑定只等待原账号。
-无显式会话的 Responses 请求按客户端显式 `prompt_cache_key`，否则按模型、instructions、
+普通 Chat 和 Responses 优先使用有效的原生会话，空白的 `session-id` 不遮挡 `session_id`。
+缺少原生会话时，本地提示按 `x-session-affinity`、`x-session-id`、`x-opencode-session`、
+`x-conversation-id`、`x-qx-affinity-codex-session`、`x-qx-affinity-claude-session` 顺序读取。
+重复或无效的来源跳过。同一 Client Key、头名和值在两种接口共享绑定，不同来源分开。
+其中 `x-session-id` 和 `x-conversation-id` 仅在 `strict`、`preferred` 普通生成选号时使用，
+不覆盖原生续接、不创建 Responses 轮次别名，也不生成缓存键。提示头不随生成请求转发。
+Live 的同名通话引用不受影响。
+没有可用会话或提示的 Responses 请求按客户端显式 `prompt_cache_key`，否则按模型、instructions、
 开头 system/developer 消息及首条 user 文本派生客户端 Key 隔离的选号偏好。后续对话、工具及图片 URL 不参与。
 该偏好服从 `strict`/`preferred`；`relaxed` 不读写。Preferred 下仅此偏好存储故障可放弃偏好继续正常选号，
 Strict 或真实会话存储故障仍拒绝发送，CAS 竞争仍需重选。内容偏好不创建真实会话、turn 别名或续接 owner。

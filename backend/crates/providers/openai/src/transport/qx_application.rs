@@ -153,7 +153,7 @@ fn project_body(
 ) {
     // Each pass enforces the snapshot byte limit. Sync versions before expanding short IDs.
     if let Some(profile) = profile {
-        profile.apply_context_versions(body);
+        profile.apply_response_identity(body);
     }
     let Some(scope) = scope else { return };
     scope.scope_input(body);

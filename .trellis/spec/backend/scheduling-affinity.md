@@ -51,6 +51,14 @@ do not replace transport identity, account authorization or billing contracts.
   An existing exact continuation still belongs to its original account/socket.
 - Existing diagnostic affinity hashes may reflect the new routing key.
   They do not authenticate a user or select a native response owner.
+- For native Chat and Responses, `x-session-id` and `x-conversation-id` are
+  generation preferences (upstream `068ba6a`). Ignore blank native header values
+  before trying the underscore spelling. Keep explicit sessions first, and
+  do not use these preferences for Relaxed, Guardian or native continuation
+  selection. A preference alone cannot claim a Responses turn alias.
+  Keep the six-source order, non-forwarding, migration and fail-closed store
+  contract. Do not classify all supplementary bindings as optional cache keys.
+  Live's `x-session-id` remains a separate call reference.
 - Do not add tools, mutable instruction suffixes or structured media URLs to
   the shared content fallback under this contract.
 

@@ -131,6 +131,7 @@ async fn server_error_503_stream_recovery_requires_replayable_events() {
                         max_delay,
                         jitter,
                         policy: TransientRetryPolicy::RetryThenReturnError,
+                        on_limit: gateway_core::error::RetryAfterLimitPolicy::Exhaust,
                     }) if initial_delay == Duration::from_millis(500)
                         && max_delay == Duration::from_secs(2)
                         && jitter >= Duration::from_millis(50)

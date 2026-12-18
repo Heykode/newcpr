@@ -86,7 +86,7 @@ const presentation = computed(() =>
         </span>
 
         <div class="min-w-0 flex-1">
-          <p class="m-0 text-cp-xs leading-none font-heavy tracking-[0.08em] text-cp-text-tertiary">
+          <p class="text-cp-xs leading-none font-heavy tracking-[0.08em] text-cp-text-tertiary">
             {{ t('accounts.status.accountStatus') }}
           </p>
           <h3 class="mt-1.5 mb-0 text-cp-lg leading-5 font-heavy text-cp-text text-balance">
@@ -103,7 +103,7 @@ const presentation = computed(() =>
       </header>
 
       <div class="grid gap-3 px-4 py-3 text-cp-sm leading-5">
-        <p v-if="presentation.description" class="m-0 text-pretty font-emphasis text-cp-text-secondary">
+        <p v-if="presentation.description" class="text-pretty font-emphasis text-cp-text-secondary">
           {{ presentation.description }}
         </p>
 
@@ -150,11 +150,11 @@ const presentation = computed(() =>
           </span>
         </div>
 
-        <div class="rounded-cp bg-cp-fill-quaternary px-3 py-2.5">
-          <p class="m-0 text-cp-xs leading-none font-heavy text-cp-text-tertiary">
+        <div class="space-y-2 rounded-cp bg-cp-fill-quaternary px-3 py-2.5">
+          <p class="text-cp-xs leading-none font-heavy text-cp-text-tertiary">
             {{ t('accounts.status.recommendedAction') }}
           </p>
-          <p class="mt-1.5 mb-0 text-pretty font-emphasis text-cp-text">
+          <p class="text-pretty font-emphasis text-cp-text">
             {{ presentation.recoveryHint }}
           </p>
         </div>

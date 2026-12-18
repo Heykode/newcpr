@@ -65,19 +65,38 @@ async fn selection_keys(
 
 #[tokio::test]
 async fn chat_preserves_explicit_account_affinity_before_target_conversion() {
+    use gateway_core::account::AccountAffinity;
     let accounts = Arc::new(MemoryAccountStore::default());
     create_account(&accounts, "acct_scope_old").await;
     let bindings = Arc::new(MemorySessionAffinity::default());
     let server = MockServer::start().await;
     let provider =
         provider_with_affinity_and_base_url(&accounts, Arc::clone(&bindings), server.uri());
-    for explicit_session in [false, true] {
-        let mut protocol_context = hint_context("x-session-id", "chat-root");
+    for (source, explicit_session) in [
+        ("x-session-id", false),
+        ("x-conversation-id", false),
+        ("x-session-id", true),
+        ("x-conversation-id", true),
+    ] {
+        let mut protocol_context = hint_context(source, "chat-root");
         if explicit_session {
             protocol_context.insert("session_id".into(), json!("explicit-chat-root"));
         }
-        let native = generation(json!({"input":"hello"}), protocol_context.clone());
+        let native = generation(
+            json!({"input":"hello","client_metadata":{"turn_id":"chat-turn"}}),
+            protocol_context.clone(),
+        );
         let expected = affinity(&provider, &native, "key_openai_contract").unwrap();
+        if explicit_session {
+            let root = generation(
+                json!({"input":"hello"}),
+                Map::from_iter([("session_id".into(), json!("explicit-chat-root"))]),
+            );
+            assert_eq!(
+                affinity(&provider, &root, "key_openai_contract").as_ref(),
+                Some(&expected)
+            );
+        }
         let chat = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object(
                 gateway_protocol::chat_completions::CHAT_PROTOCOL,
@@ -89,18 +108,30 @@ async fn chat_preserves_explicit_account_affinity_before_target_conversion() {
             .unwrap()
             .with_context(protocol_context),
         ));
-        let lookups = selection_keys(
-            &provider,
-            &bindings,
-            chat.clone(),
-            context("req_chat_affinity", CancellationToken::new()),
-        )
-        .await;
-        assert_eq!(
-            lookups.first(),
-            Some(&expected),
-            "Chat must use the existing account binding"
-        );
+        for operation in [&chat, &native] {
+            for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
+                let attempt = context_with_policy(
+                    "req_chat_affinity",
+                    CancellationToken::new(),
+                    contract_account_scope(),
+                    account_policy().with_account_affinity(mode),
+                );
+                let lookups =
+                    selection_keys(&provider, &bindings, operation.clone(), attempt).await;
+                assert_eq!(lookups.first(), Some(&expected), "{source} {mode:?}");
+            }
+            if !explicit_session {
+                let lookups = selection_keys(
+                    &provider,
+                    &bindings,
+                    operation.clone(),
+                    relaxed_context("req_relaxed_header", CancellationToken::new()),
+                )
+                .await;
+                assert!(lookups.is_empty(), "{source} must not bind in relaxed mode");
+                assert_eq!(bindings.alias_count(), 0, "hints must not own turns");
+            }
+        }
         assert_eq!(
             affinity(&provider, &chat, "key_openai_contract"),
             Some(expected)

@@ -280,8 +280,12 @@ impl BatchUpdateClientKeys {
             || self.requests_per_minute.is_some()
             || self.daily_limit_usd.is_some()
             || self.weekly_limit_usd.is_some()
-            || !self.request_profile_override_updates.is_empty()
-            || self.installation_seed.is_some()
+            || self.has_profile_updates()
+    }
+
+    #[must_use]
+    pub fn has_profile_updates(&self) -> bool {
+        !self.request_profile_override_updates.is_empty() || self.installation_seed.is_some()
     }
 }
 

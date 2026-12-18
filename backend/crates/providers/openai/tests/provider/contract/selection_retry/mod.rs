@@ -2,18 +2,159 @@
 
 use super::*;
 use async_trait::async_trait;
+use futures::future::BoxFuture;
+use gateway_core::engine::admission::{
+    ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
+    ClientAdmissionRequest, ClientAdmissionRestoreResult,
+};
+use gateway_core::engine::continuation::{NativeContinuationPort, NativeContinuationStoreError};
+use gateway_core::engine::execution::{ClientApiKeyUsageSink, DefaultExecutionService};
+use gateway_core::engine::execution::{
+    ProviderCircuitDecision, ProviderCircuitError, ProviderCircuitPort,
+};
 use gateway_core::engine::provider::ProviderRegistry;
 use gateway_core::engine::{
     AttemptCoordinator, AttemptRecord, EngineError, ExecutionStore, GatewayEngine,
     IntermediateFailure, ModelRequestFinalization, NewModelRequest, RecoveryReport,
 };
 use gateway_core::error::StoreError;
+use gateway_core::policy::{ClientPolicy, PlaintextClientApiKey, RateLimits};
 use gateway_core::routing::AccountRoutingSnapshot;
+use gateway_core::runtime::RuntimeSnapshotHandle;
 use tokio::net::TcpSocket;
 
 mod connection;
 
 struct NoopExecutionStore;
+
+impl ProviderCircuitPort for NoopExecutionStore {
+    fn decision<'a>(
+        &'a self,
+        _: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<ProviderCircuitDecision, ProviderCircuitError>> {
+        Box::pin(async { Ok(ProviderCircuitDecision::Allow) })
+    }
+    fn observe_failure<'a>(
+        &'a self,
+        _: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<(), ProviderCircuitError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn observe_success<'a>(
+        &'a self,
+        _: &'a ProviderKind,
+    ) -> BoxFuture<'a, Result<(), ProviderCircuitError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[derive(Default)]
+struct MemoryContinuations(Mutex<BTreeMap<PreviousResponseId, NativeContinuationPin>>);
+
+impl NativeContinuationPort for MemoryContinuations {
+    fn resolve<'a>(
+        &'a self,
+        key: &'a ClientApiKeyId,
+        previous: &'a PreviousResponseId,
+    ) -> BoxFuture<'a, Result<Option<NativeContinuationPin>, NativeContinuationStoreError>> {
+        Box::pin(async move {
+            let pins = self.0.lock().unwrap();
+            Ok(pins
+                .get(previous)
+                .filter(|pin| pin.matches_client(key))
+                .cloned())
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        pin: NativeContinuationPin,
+    ) -> BoxFuture<'a, Result<(), NativeContinuationStoreError>> {
+        Box::pin(async move {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(pin.previous_response_id().clone(), pin);
+            Ok(())
+        })
+    }
+}
+
+impl ClientAdmissionPort for NoopExecutionStore {
+    fn abandon(&self, _: &ClientApiKeyId, _: &ModelRequestId) {}
+
+    fn admit(
+        &self,
+        _: ClientAdmissionRequest,
+    ) -> BoxFuture<'_, Result<ClientAdmissionDecision, ClientAdmissionError>> {
+        Box::pin(async { Ok(ClientAdmissionDecision::Granted) })
+    }
+
+    fn release<'a>(
+        &'a self,
+        _: &'a ClientApiKeyId,
+        _: &'a ModelRequestId,
+    ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn restore(
+        &self,
+        _: ClientAdmissionRecovery,
+    ) -> BoxFuture<'_, Result<ClientAdmissionRestoreResult, ClientAdmissionError>> {
+        Box::pin(async { Ok(ClientAdmissionRestoreResult::default()) })
+    }
+}
+
+impl ClientApiKeyUsageSink for NoopExecutionStore {
+    fn record_used(&self, _: &ClientApiKeyId) {}
+}
+
+pub(super) fn continuation_service(
+    provider: Arc<dyn gateway_core::engine::provider::Provider>,
+) -> DefaultExecutionService {
+    let client = ClientPolicy::new(
+        ClientApiKeyId::new("key_openai_contract").unwrap(),
+        PlaintextClientApiKey::new("sk_openai_contract").unwrap(),
+        contract_account_scope(),
+        true,
+        RateLimits::unlimited(),
+    );
+    let kind = ProviderKind::new("openai").unwrap();
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        account_policy(),
+        vec![kind.clone()],
+        vec![ProviderModel::new(
+            kind,
+            UpstreamModelId::new("gpt-5.4").unwrap(),
+            ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(32_000))
+                .with_upstream_feature_validation(),
+        )],
+        vec![client],
+    )
+    .unwrap();
+    let snapshot = snapshot
+        .with_request_tuning(gateway_core::routing::RequestTuning {
+            max_account_switches: 0,
+            max_same_account_retries: 2,
+            max_retry_after_seconds: 240,
+            ..Default::default()
+        })
+        .with_overload_retry(
+            gateway_core::settings::OverloadWaitAction::RetrySameAccount,
+            Arc::from([1]),
+        );
+    DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(snapshot),
+        Arc::new(NoopExecutionStore),
+        ProviderRegistry::new([provider]).unwrap(),
+        Arc::new(NoopExecutionStore),
+        Arc::new(NoopExecutionStore),
+        Arc::new(MemoryContinuations::default()),
+        Arc::new(NoopExecutionStore),
+    )
+}
 
 #[tokio::test]
 async fn none_effort_is_recomputed_after_core_rotates_the_selected_account() {

@@ -1,7 +1,7 @@
 import type { ProtectionDraft } from '../components/error-protection/form'
 import type { rotationOptions } from '../constants'
 import type { CodexPrivacyPolicy, PromptRewriteRule, ProviderRequestProfiles } from '@/api'
-import type { AccountAffinity, RequestTuning } from '@/api/modules/settings'
+import type { AccountAffinity, OverloadWaitAction, RequestTuning } from '@/api/modules/settings'
 import { cloneDeep, isEqual } from 'es-toolkit'
 import { computed, reactive, ref, shallowRef } from 'vue'
 import { getSettings, updateSettings } from '@/api'
@@ -16,7 +16,7 @@ import { t } from '@/i18n'
 import { errorMessage } from '@/utils/async'
 import { normalizeRequestLocation, requestLocationError } from '@/utils/location'
 import { cloneProtectionRules, protectionSettingsError, trimProtectionText } from '../components/error-protection/form'
-import { settingsLimits, validSetting } from '../constants'
+import { settingsLimits, validOverloadDelays, validSetting } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
 import { useRuntimeUnits } from './useRuntimeUnits'
 
@@ -92,6 +92,8 @@ export function useSettingsForm() {
     refreshMarginSeconds: null as number | null,
     refreshConcurrency: null as number | null,
     maxConcurrentPerAccount: null as number | null,
+    overloadWaitAction: 'switch_account' as OverloadWaitAction,
+    overloadRetryDelaysSeconds: [] as string[],
     openaiGuardianReservedConcurrency: null as number | null,
     accountWarmupEnabled: false,
     accountWarmupCron: [] as string[],
@@ -181,6 +183,8 @@ export function useSettingsForm() {
     form.refreshMarginSeconds = data.refreshMarginSeconds
     form.refreshConcurrency = data.refreshConcurrency
     form.maxConcurrentPerAccount = data.maxConcurrentPerAccount
+    form.overloadWaitAction = data.overloadWaitAction ?? 'switch_account'
+    form.overloadRetryDelaysSeconds = (data.overloadRetryDelaysSeconds ?? [30, 60, 120]).map(String)
     form.openaiGuardianReservedConcurrency = data.openaiGuardianReservedConcurrency ?? 0
     form.accountWarmupEnabled = data.accountWarmupEnabled ?? false
     form.accountWarmupCron = data.accountWarmupCron ? data.accountWarmupCron.split(';') : []
@@ -335,6 +339,10 @@ export function useSettingsForm() {
       toast.warning('请填写有效数值，换算后须为整数的字节数或毫秒数')
       return
     }
+    if (!validOverloadDelays(form.overloadRetryDelaysSeconds)) {
+      toast.warning(t('settings.form.invalidOverloadRetryDelays'))
+      return
+    }
     const tuning = form.requestTuning
     if (!validSetting(tuning.maxSameAccountRetries, settingsLimits.maxSameAccountRetries)) {
       toast.warning(t('settings.form.invalidSameAccountRetries'))
@@ -420,6 +428,8 @@ export function useSettingsForm() {
         refreshMarginSeconds,
         refreshConcurrency,
         maxConcurrentPerAccount,
+        overloadWaitAction: form.overloadWaitAction,
+        overloadRetryDelaysSeconds: Array.from(form.overloadRetryDelaysSeconds, Number),
         openaiGuardianReservedConcurrency,
         accountWarmupEnabled: form.accountWarmupEnabled,
         accountWarmupCron: form.accountWarmupCron.join(';'),

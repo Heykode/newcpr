@@ -26,13 +26,13 @@ const infoId = useId()
       </BaseIconButton>
     </template>
     <div :id="infoId" class="grid w-72 gap-2 p-3 text-cp-xs leading-relaxed text-cp-text-secondary">
-      <p class="m-0 font-emphasis text-cp-text">
+      <p class="font-emphasis text-cp-text">
         {{ t('settings.pricing.unitPriceUnitUsdMTokens') }}
       </p>
-      <p class="m-0">
+      <p>
         {{ t('settings.pricing.priorityHelp') }}
       </p>
-      <p class="m-0">
+      <p>
         {{ t('settings.pricing.tableHelp') }}
       </p>
     </div>

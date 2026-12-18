@@ -919,19 +919,14 @@ fn classify_refresh_failure(status: StatusCode, body: &[u8]) -> RefreshFailure {
             upstream: upstream(),
         };
     }
-    // 与官方 Codex 一致：刷新端点的任意 401 都表示凭据被拒绝，立即终态。
-    // 429/5xx/超时/畸形响应仍走瞬态恢复，不在这里扩大终态范围。
-    if status == StatusCode::UNAUTHORIZED {
-        return RefreshFailure::InvalidGrant {
-            message,
-            upstream: upstream(),
-        };
-    }
-    if message.as_deref().is_some_and(|message| {
-        message
-            .to_ascii_lowercase()
-            .contains("account has been deactivated")
-    }) {
+    // 其余 401 保留有界退避，避免仅凭授权失败文案将账号误判为停用
+    if status != StatusCode::UNAUTHORIZED
+        && message.as_deref().is_some_and(|message| {
+            message
+                .to_ascii_lowercase()
+                .contains("account has been deactivated")
+        })
+    {
         return RefreshFailure::Banned {
             message,
             upstream: upstream(),

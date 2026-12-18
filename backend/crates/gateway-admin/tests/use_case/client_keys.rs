@@ -13,10 +13,13 @@ use gateway_admin::{
     ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult, ClientKeyStore},
 };
 
-struct UnusedClientKeyStore;
+#[derive(Default)]
+struct TestClientKeyStore {
+    profiles: std::sync::Mutex<gateway_admin::model::client_keys::ProviderRequestProfileOverrides>,
+}
 
 #[async_trait]
-impl ClientKeyStore for UnusedClientKeyStore {
+impl ClientKeyStore for TestClientKeyStore {
     async fn budget_reference_accounts(
         &self,
         _: &gateway_core::policy::ClientApiKeyId,
@@ -54,10 +57,11 @@ impl ClientKeyStore for UnusedClientKeyStore {
     async fn batch_update_client_keys(
         &self,
         _: gateway_admin::model::client_keys::BatchUpdateClientKeys,
-        _: gateway_admin::ports::store::BatchClientKeyProfileMerger,
+        merge: gateway_admin::ports::store::BatchClientKeyProfileMerger,
         _: &gateway_admin::model::MutationContext,
     ) -> AdminStoreResult<gateway_admin::model::Revision> {
-        Err(unused())
+        merge(&mut self.profiles.lock().unwrap())?;
+        Ok(Revision::new(2).unwrap())
     }
 
     async fn reset_client_key_budget(
@@ -129,7 +133,7 @@ impl ClientKeyStore for UnusedClientKeyStore {
 #[tokio::test]
 async fn client_key_cursor_should_reject_value_that_does_not_match_sort() {
     let services = super::AdminHarness::new()
-        .client_keys(std::sync::Arc::new(UnusedClientKeyStore))
+        .client_keys(std::sync::Arc::new(TestClientKeyStore::default()))
         .build()
         .await;
     let sort = ClientKeySort {
@@ -157,7 +161,7 @@ async fn client_key_cursor_should_reject_value_that_does_not_match_sort() {
 #[tokio::test]
 async fn client_key_list_should_forward_the_full_nonzero_u16_page_size() {
     let services = super::AdminHarness::new()
-        .client_keys(std::sync::Arc::new(UnusedClientKeyStore))
+        .client_keys(std::sync::Arc::new(TestClientKeyStore::default()))
         .build()
         .await;
     let page = services
@@ -248,6 +252,69 @@ fn budget_alignment_accepts_only_current_account_wide_day_and_week_windows() {
             ClientKeyBudgetReference::from_current_window(outside_current_window, now).is_none()
         );
     }
+}
+
+#[tokio::test]
+async fn batch_seed_only_updates_its_registered_owner_even_with_openai_present() {
+    use gateway_admin::model::client_keys::BatchUpdateClientKeys;
+    use gateway_core::{account::OpaqueProviderData, routing::ProviderKind};
+    use std::sync::Arc;
+
+    let store = Arc::new(TestClientKeyStore::default());
+    let owner = ProviderKind::new("fixture").unwrap();
+    let other = ProviderKind::new("openai").unwrap();
+    let existing = OpaqueProviderData::new(
+        [("keep".to_owned(), serde_json::json!(true))]
+            .into_iter()
+            .collect(),
+    );
+    *store.profiles.lock().unwrap() = [
+        (owner.clone(), existing.clone()),
+        (other.clone(), existing.clone()),
+    ]
+    .into();
+    let seed = uuid::Uuid::new_v4();
+    let command = BatchUpdateClientKeys {
+        ids: vec![ClientApiKeyId::new("key_a").unwrap()],
+        installation_seed: Some(seed),
+        ..Default::default()
+    };
+    let context = MutationContext {
+        actor: gateway_admin::model::MutationActor::System,
+        request_id: "profile-update".into(),
+    };
+    let unsupported = super::AdminHarness::new()
+        .client_keys(store.clone())
+        .build()
+        .await;
+    assert!(
+        unsupported
+            .client_keys()
+            .batch_update(&context, command.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(store.profiles.lock().unwrap()[&owner], existing);
+    let services = super::AdminHarness::new()
+        .client_keys(store.clone())
+        .provider(Arc::new(super::UnavailableProvider {
+            installation_seed: true,
+            ..super::UnavailableProvider::new("fixture")
+        }))
+        .build()
+        .await;
+    services
+        .client_keys()
+        .batch_update(&context, command)
+        .await
+        .unwrap();
+    let profiles = store.profiles.lock().unwrap();
+    assert_eq!(profiles[&other], existing);
+    assert_eq!(profiles[&owner].expose_to_provider()["keep"], true);
+    assert_eq!(
+        profiles[&owner].expose_to_provider()["fixtureSeed"],
+        seed.to_string()
+    );
 }
 
 #[tokio::test]

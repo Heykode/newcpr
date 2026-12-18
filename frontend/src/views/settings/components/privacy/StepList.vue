@@ -123,13 +123,13 @@ function moveWithKeyboard(index: number, offset: -1 | 1) {
             </BaseIconButton>
           </template>
           <div class="max-w-72 space-y-2 p-3 text-cp-sm text-cp-text-secondary">
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.executionOrderHelp') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.eachStepCanSetScopeFieldsAnd') }}
             </p>
-            <p class="m-0">
+            <p>
               {{ t('settings.privacy.steps.failureHelp') }}
             </p>
           </div>

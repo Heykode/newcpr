@@ -166,6 +166,8 @@ impl SettingsStore for AdminSettingsStoreAdapter {
                 max_concurrent_per_account: command.max_concurrent_per_account,
                 openai_request_settings: command.openai_request_settings,
                 openai_websocket_pool: command.openai_websocket_pool,
+                overload_wait_action: command.overload_wait_action,
+                overload_retry_delays_seconds: command.overload_retry_delays_seconds,
                 openai_guardian_reserved_concurrency: command
                     .openai_guardian_reserved_concurrency
                     .unwrap_or(current.settings.openai_guardian_reserved_concurrency),
@@ -323,6 +325,8 @@ pub(crate) fn admin_runtime_settings(
         refresh_margin_seconds: settings.refresh_margin_seconds,
         refresh_concurrency: settings.refresh_concurrency,
         max_concurrent_per_account: settings.max_concurrent_per_account,
+        overload_wait_action: settings.overload_wait_action,
+        overload_retry_delays_seconds: settings.overload_retry_delays_seconds,
         openai_guardian_reserved_concurrency: settings.openai_guardian_reserved_concurrency,
         account_warmup_enabled: settings.account_warmup_enabled,
         account_warmup_cron: settings.account_warmup_cron,

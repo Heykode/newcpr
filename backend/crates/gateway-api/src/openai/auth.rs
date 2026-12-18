@@ -126,14 +126,18 @@ pub(crate) fn authenticate_messages_client(
     service: &OpenAiService,
     headers: &HeaderMap,
 ) -> Result<AuthenticatedClient, ClientAccessError> {
-    authenticate_with_key_header(service, headers, "x-api-key")
+    authenticate_with_key_header(
+        service,
+        headers,
+        gateway_protocol::anthropic::API_KEY_HEADER,
+    )
 }
 
 pub(crate) fn authenticate_genai_client(
     service: &OpenAiService,
     headers: &HeaderMap,
 ) -> Result<AuthenticatedClient, ClientAccessError> {
-    authenticate_with_key_header(service, headers, "x-goog-api-key")
+    authenticate_with_key_header(service, headers, gateway_protocol::genai::API_KEY_HEADER)
 }
 
 fn authenticate_with_key_header(

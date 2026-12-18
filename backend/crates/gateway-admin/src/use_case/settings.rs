@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use gateway_core::policy::CodexClientVersion;
 use gateway_core::routing::UpstreamModelId;
 use gateway_core::runtime::SnapshotControl;
+use gateway_core::settings::privacy::PrivacyError;
 use rand_core::{OsRng, RngCore as _};
 
 use crate::{
@@ -105,6 +106,14 @@ pub(crate) struct DefaultSettingsService {
 }
 
 impl DefaultSettingsService {
+    fn privacy_policy(
+        &self,
+    ) -> Result<&dyn crate::ports::provider::PrivacyPolicyAdmin, AdminError> {
+        self.providers
+            .privacy_policy()
+            .map_err(|error| super::map_provider_error(error, "provider registry"))
+    }
+
     fn registered_provider(
         &self,
         provider: &str,
@@ -132,21 +141,23 @@ impl DefaultSettingsService {
     }
 }
 
+fn privacy_error(error: PrivacyError) -> AdminError {
+    AdminError::invalid(format!(
+        "第 {} 条规则：{}",
+        error.rule_index + 1,
+        error.reason
+    ))
+}
+
 #[async_trait]
 impl SettingsService for DefaultSettingsService {
     async fn preview_privacy_policy(
         &self,
         request: gateway_core::settings::privacy::PrivacyPreviewRequest,
     ) -> Result<gateway_core::settings::privacy::PrivacyPreviewResult, AdminError> {
-        self.registered_provider("openai")?
-            .preview_privacy_policy(request)
-            .map_err(|error| {
-                AdminError::invalid(format!(
-                    "第 {} 条规则：{}",
-                    error.rule_index + 1,
-                    error.reason
-                ))
-            })
+        self.privacy_policy()?
+            .preview(request)
+            .map_err(privacy_error)
     }
 
     async fn preview_pricing_sync(
@@ -387,15 +398,9 @@ impl SettingsService for DefaultSettingsService {
         if let Some(policy) = &command.codex_privacy_policy
             && policy != &Default::default()
         {
-            self.registered_provider("openai")?
-                .compile_privacy_policy(policy)
-                .map_err(|error| {
-                    AdminError::invalid(format!(
-                        "第 {} 条规则：{}",
-                        error.rule_index + 1,
-                        error.reason
-                    ))
-                })?;
+            self.privacy_policy()?
+                .compile(policy)
+                .map_err(privacy_error)?;
         }
         if let Some(location) = command.request_tuning.openai_request_location.as_mut() {
             location.region = location.region.trim().to_owned();

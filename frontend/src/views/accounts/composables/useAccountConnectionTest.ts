@@ -8,6 +8,7 @@ import { getAccountModels, refreshAccountModels } from '@/api'
 import { streamAccountConnectionTest } from '@/api/modules/account-connection-test'
 import { toast } from '@/components/base/BaseToast'
 import { t } from '@/i18n'
+import { upstreamTestFailure as antigravityFailure } from '@/providers/antigravity/accounts'
 import { errorMessage } from '@/utils/async'
 import { formatDateTime, formatTime } from '@/utils/date'
 
@@ -152,13 +153,9 @@ function parseConnectionTestEvent(raw: string): ConnectionTestEvent | null {
 
 function connectionTestFailureText(event: ConnectionTestFailureEvent, provider?: string) {
   if (provider === 'antigravity' && event.source === 'upstream') {
-    if (event.upstreamStatus === 401)
-      return t('accounts.connectionTest.errors.googleCredentials')
-    if (event.upstreamStatus === 403) {
-      return event.providerErrorCode === 'VALIDATION_REQUIRED'
-        ? t('accounts.connectionTest.errors.googleVerification')
-        : t('accounts.connectionTest.errors.googleAccessDenied')
-    }
+    const message = antigravityFailure(event.upstreamStatus, event.providerErrorCode)
+    if (message)
+      return message
   }
   if (event.source === 'provider' && event.sendState === 'not_sent') {
     switch (event.proxyHint) {

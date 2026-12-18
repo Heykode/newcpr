@@ -472,7 +472,7 @@ async fn continuation_full_client_replay_selects_another_account() {
                 CancellationToken::new(),
             )
             .with_continuation_attempt(ContinuationAttempt::RotateForClientReplay(
-                ClientReplayTrigger::UpstreamCapacity,
+                ClientReplayTrigger::RetryAfterExceeded,
             ));
             error = provider
                 .execute(

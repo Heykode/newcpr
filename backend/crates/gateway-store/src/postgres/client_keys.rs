@@ -1340,8 +1340,7 @@ pub(super) async fn batch_update_client_keys_in_transaction(
         .iter()
         .map(|id| id.as_str().to_owned())
         .collect();
-    let update_profiles =
-        !command.request_profile_override_updates.is_empty() || command.installation_seed.is_some();
+    let update_profiles = command.has_profile_updates();
     for chunk in ids.chunks(if update_profiles {
         16
     } else {

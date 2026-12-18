@@ -4086,5 +4086,53 @@
     "file_sha256": "732cb6d78b91f3fd98e79fc3b9ca648dbd6b217edc3784279b90f7c15a4e0a62",
     "line_sha256": "47e73e43e21ddf5e79f265d16deb345c7d52a1cf04c0683c90e5d50b4e49aee3",
     "reason": "Manually rechecked the unchanged synthetic authenticated URL and complete URL allowlist rejection test. It performs no network request; loading the shared mailbox helper shifted its line by two."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 72,
+    "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
+    "line_sha256": "e08f3e5adfbd37e055a284d9e81db7a0ca0b59c809eb7c60cd2f91ebc8cb95f9",
+    "reason": "Re-reviewed the unchanged unsigned token in the loopback authorization form fixture after editing refresh rejection tests."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 379,
+    "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
+    "line_sha256": "866aaa0977c3b9fa9b43fe03981074ea2d58b2b0eefb046ffd37628fb4fe5f05",
+    "reason": "Re-reviewed the unchanged selected proxy mock response; its synthetic token matches the previously reviewed line."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 414,
+    "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
+    "line_sha256": "9de12eaf8ba8b0e4858b4328471402834f850fcf52eeb8962f910183467f1026",
+    "reason": "Re-reviewed the global profile loopback response with the unchanged unsigned test JWT."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 535,
+    "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
+    "line_sha256": "61848d28dd41e959f480609bf1437a9575194a9527f3a563c1fcb2fd8448783d",
+    "reason": "Re-reviewed the unchanged unsigned sample in the bounded OAuth response parser test."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1014,
+    "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
+    "line_sha256": "9de12eaf8ba8b0e4858b4328471402834f850fcf52eeb8962f910183467f1026",
+    "reason": "Re-reviewed the identity and release fixture: the unsigned mock response moved eight lines after adding refresh cases."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1137,
+    "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
+    "line_sha256": "0687455bdea32f92962fb6aa227f580ad48963e49425a576c2bcaf4f98c3a944",
+    "reason": "Re-reviewed the background routing mock server: the same unsigned test response moved eight lines after adding refresh cases."
   }
 ]

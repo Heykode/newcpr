@@ -913,6 +913,8 @@ impl ProviderCandidate {
 pub struct RoutingPlan {
     prompt_rewrite: Arc<crate::settings::prompt_rewrite::CompiledPromptRewrite>,
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
+    pub(crate) overload_wait_action: crate::settings::OverloadWaitAction,
+    overload_retry_delays_seconds: Arc<[u32]>,
     pricing: Arc<crate::metering::PricingOverrides>,
     account_error_protection: Arc<crate::account::CompiledAccountErrorProtection>,
     codex_quota_overdraft_enabled: bool,
@@ -1000,6 +1002,19 @@ impl RoutingPlan {
         self.request_tuning
     }
 
+    /// 按同账号已用次数取值，间隔用完后沿用最后一项
+    pub(crate) fn overload_retry_delay(&self, retries_used: u32) -> Option<std::time::Duration> {
+        if self.overload_wait_action != crate::settings::OverloadWaitAction::RetrySameAccount {
+            return None;
+        }
+        let delays = &self.overload_retry_delays_seconds;
+        let seconds = delays
+            .get(retries_used as usize)
+            .or_else(|| delays.last())?;
+        Some(std::time::Duration::from_secs(u64::from(*seconds)))
+    }
+
+    /// 本次请求接受的单次 Retry-After 等待上限
     #[must_use]
     pub const fn max_retry_after(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.request_tuning.max_retry_after_seconds as u64)

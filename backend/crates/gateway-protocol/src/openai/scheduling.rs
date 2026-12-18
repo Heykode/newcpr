@@ -52,6 +52,12 @@ impl OpenAiSchedulingSessionHint {
         self.source
     }
 
+    /// Header fallbacks for ordinary Chat and Responses selection, not native sessions.
+    #[must_use]
+    pub fn is_generation_preference(&self) -> bool {
+        matches!(self.source, "x-session-id" | "x-conversation-id")
+    }
+
     /// Return the normalized scheduling identifier.
     #[must_use]
     pub fn id(&self) -> &str {

@@ -1751,11 +1751,16 @@ pub(super) fn map_upstream_failure(
                 TransientRetryPolicy::RetryThenReturnError,
             )
         };
-        error = error.with_transient_retry_policy(
+        error = error.with_transient_retry_and_limit_policy(
             Duration::from_millis(500),
             max_delay,
             jitter,
             policy,
+            if capacity_unavailable {
+                gateway_core::error::RetryAfterLimitPolicy::UseOverloadAction
+            } else {
+                gateway_core::error::RetryAfterLimitPolicy::Exhaust
+            },
         );
     }
     if failure.no_more_retry {
@@ -1858,6 +1863,9 @@ fn upstream_failure_summary(
         CodexFailureCategory::TurnRateLimited => {
             (ProviderErrorKind::RateLimited, "当前账号的模型请求频率受限")
         }
+        CodexFailureCategory::ToolRateLimited => {
+            (ProviderErrorKind::RateLimited, "上游工具请求频率受限")
+        }
         CodexFailureCategory::CloudflareChallenge => {
             (ProviderErrorKind::Unavailable, "Cloudflare 要求验证请求")
         }
@@ -1932,6 +1940,7 @@ fn account_failure(failure: &CodexUpstreamFailure) -> Option<CodexAccountFailure
         }
         CodexFailureCategory::ModelUnsupported
         | CodexFailureCategory::TurnRateLimited
+        | CodexFailureCategory::ToolRateLimited
         | CodexFailureCategory::InvalidRequest
         | CodexFailureCategory::PermissionDenied
         | CodexFailureCategory::Timeout

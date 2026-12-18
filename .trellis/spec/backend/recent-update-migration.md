@@ -43,9 +43,10 @@ jobs, cost accounting, log cleanup and existing template catalog.
 - Background refresh adds a stable per-account offset within the configured
   margin. Request-time refresh retains the configured margin. Quota observation
   jitter is separate from token refresh and account eligibility.
-- Refresh-endpoint 401 and explicit terminal RT errors invalidate the credential;
-  429, 5xx and transport failures retain bounded transient recovery. Do not apply
-  the refresh classification to ordinary model or quota endpoint responses.
+- On refresh, `refresh_token_expired`, `refresh_token_reused` and
+  `refresh_token_invalidated` are terminal even on HTTP 401. A 401 without one
+  of these codes is not proof of revocation or a ban; keep bounded recovery.
+  Do not apply refresh classification to model or quota endpoint responses.
 - Model-endpoint 401 (including structured token_revoked) does not prove RT
   revocation. For OAuth with RT and a known future expiry, conditionally expire
   the sent AT and request one refresh. A newly rotated AT rejected before its

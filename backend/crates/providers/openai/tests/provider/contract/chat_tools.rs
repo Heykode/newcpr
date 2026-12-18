@@ -69,10 +69,17 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
                 {"role":"user","content":"continue"}
             ]
         });
+        let mut request_context = Map::from_iter([("use_websocket".into(), json!(false))]);
+        if streaming {
+            request_context.insert(
+                "opaque_request_headers".into(),
+                json!([["x-codex-exclude", STANDARD.encode("tools")]]),
+            );
+        }
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
             ProtocolPayload::json_object("chat_completions", body.as_object().unwrap().clone())
                 .unwrap()
-                .with_context(Map::from_iter([("use_websocket".into(), json!(false))])),
+                .with_context(request_context),
         ));
         let stream = provider_with_base_url(&store, server.uri())
             .execute(
@@ -95,6 +102,20 @@ async fn chat_tool_aliases_preserve_pairing_names_and_account_boundaries() {
             "raw input"
         );
         let requests = server.received_requests().await.unwrap();
+        let headers = &requests[0].headers;
+        assert_eq!(headers.get_all("x-codex-exclude").iter().count(), 1);
+        assert_eq!(
+            headers["x-codex-exclude"],
+            if streaming {
+                "tools"
+            } else {
+                "tools,usage.attribution"
+            }
+        );
+        assert_eq!(
+            headers["x-codex-exclude-stream-fields"],
+            "delta.sequence_number,reasoning.added.encrypted_content"
+        );
         let sent = captured_request_body(&requests[0]);
         assert_eq!(sent["input"].as_array().unwrap().len(), 8);
         for (index, output) in [(3, "first"), (4, "second"), (5, "third")] {
@@ -389,7 +410,23 @@ async fn chat_history_stays_separate_from_responses_on_the_same_socket() {
             body = gateway_protocol::chat_completions::responses::convert_request(&body).unwrap();
             body.insert("stream".into(), json!(true));
         }
-        let payload = ProtocolPayload::json_object(protocol, body).unwrap();
+        let mut payload = ProtocolPayload::json_object(protocol, body).unwrap();
+        if protocol == "openai" {
+            // 排除字段属于握手隔离键。显式匹配 Chat 默认值，才能在同一连接上验证历史隔离。
+            payload = payload.with_context(Map::from_iter([(
+                "opaque_request_headers".into(),
+                json!([
+                    [
+                        "x-codex-exclude",
+                        STANDARD.encode("tools,usage.attribution")
+                    ],
+                    [
+                        "x-codex-exclude-stream-fields",
+                        STANDARD.encode("delta.sequence_number,reasoning.added.encrypted_content")
+                    ]
+                ]),
+            )]));
+        }
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
         timeout(Duration::from_secs(10), async {
             let mut stream = bundle
