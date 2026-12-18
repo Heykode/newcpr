@@ -60,6 +60,9 @@ async function main() {
     await nameInput(single).fill('Preserved account')
     await single.getByRole('button', { name: '保存草稿', exact: true }).click()
     await single.waitFor({ state: 'hidden' })
+    const firstName = page.locator('[data-team-entry="new-one"]')
+    await firstName.getByText('Preserved account', { exact: true }).waitFor()
+    await page.getByText('new-one@example.invalid', { exact: true }).waitFor()
     await openPair()
     await batch.getByText('下方设置仅用于尚未保存入池设置的账号。', { exact: true }).waitFor()
     await nameInput(batch).fill('New account default')
@@ -68,7 +71,8 @@ async function main() {
     assert.equal(commands.at(-1).keepExistingSettings, true)
     assert.equal(Object.keys(commands.at(-1).revisions).length, 2)
     for (const [id, expected] of [['new-one', 'Preserved account'], ['verify', 'New account default']]) {
-      await search.fill(id)
+      await search.fill(expected.toLowerCase())
+      await page.locator(`[data-team-entry="${id}"]`).getByText(expected, { exact: true }).waitFor()
       await page.getByRole('button', { name: '查看安排', exact: true }).click()
       assert.equal(await nameInput(single).inputValue(), expected)
       await single.getByRole('button', { name: '关闭', exact: true }).last().click()
@@ -81,6 +85,9 @@ async function main() {
         await page.getByRole('button', { name: theme === 'dark' ? '切换暗黑模式' : '切换浅色模式', exact: true }).click()
       for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 1000 })
+        await search.fill('new-one@example.invalid')
+        await firstName.getByText('Preserved account', { exact: true }).waitFor()
+        await page.getByText('new-one@example.invalid', { exact: true }).waitFor()
         await openPair()
         assert.equal(await nameInput(batch).count(), 0)
         await batch.getByRole('radio', { name: '按条件触发', exact: true }).click()
@@ -116,6 +123,8 @@ async function main() {
     await saved()
     assert.equal(commands.at(-1).keepExistingSettings, false)
     assert.equal(commands.at(-1).newAccount.settings.customName, 'Explicit batch name')
+    await search.fill('new-one')
+    await firstName.getByText('Explicit batch name', { exact: true }).waitFor()
     // Switching back to preservation ignores invalid values in the hidden form.
     await openPair()
     await batch.getByRole('combobox', { name: '入池设置', exact: true }).click()
