@@ -6,18 +6,6 @@ const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(wh
 
 /// 输入 matching 提供分组键、指标输入列及 is_completed_usage
 /// 精确分位数在整个结果组内计算，不把局部分位数合并成新的分位数
-pub(super) fn push_fact_aggregation(query: &mut QueryBuilder<Postgres>) {
-    push_fact_aggregation_selected(
-        query,
-        false,
-        true,
-        DistributionRead::Full,
-        None,
-        None,
-        false,
-    );
-}
-
 pub(super) fn push_fact_aggregation_selected(
     query: &mut QueryBuilder<Postgres>,
     exact_percentiles: bool,
@@ -113,7 +101,7 @@ pub(super) fn push_fact_aggregation_selected(
     }
 }
 
-fn push_fact_statistics_by_currency(
+pub(super) fn push_fact_statistics_by_currency(
     query: &mut QueryBuilder<Postgres>,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
@@ -392,17 +380,18 @@ fn push_summary_aggregation_from(
             .push(", samples as (select output_bucket,name,d.key as metric,d.value from ")
             .push(source)
             .push(" cross join lateral jsonb_each(distributions) d");
-        if let Some(names) = distribution_names {
-            query
-                .push(" where d.key=any(")
-                .push_bind(
-                    names
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect::<Vec<_>>(),
-                )
-                .push("::text[])");
-        }
+        // 完整读取也只合并现用指标，保留容量分布及其均值所需的总和。
+        let active = sample_expressions().map(|(name, _)| name);
+        let names = distribution_names.unwrap_or(&active);
+        query
+            .push(" where d.key=any(")
+            .push_bind(
+                names
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+            .push("::text[])");
         query.push("), sample_stats as (select output_bucket,name,metric,sum((value->>'count')::numeric) as count,sum((value->>'sum')::double precision) as sum,min((value->>'minimum')::double precision) as minimum,max((value->>'maximum')::double precision) as maximum,sum((value->>'zero')::numeric) as zero");
         if matches!(distribution_read, DistributionRead::Full) {
             query.push(",array_agg(value->'bins') as bins from samples group by output_bucket,name,metric), merged_distributions as (select s.output_bucket,s.name,jsonb_object_agg(s.metric,jsonb_build_object('count',s.count,'sum',s.sum,'minimum',s.minimum,'maximum',s.maximum,'zero',s.zero,'bins',coalesce(b.bins,'{}'::jsonb))) as distributions from sample_stats s cross join lateral(select jsonb_object_agg(key,count) as bins from(select b.key,sum(b.value::numeric) as count from unnest(s.bins) input(value) cross join lateral jsonb_each_text(input.value) b group by b.key) merged)b group by s.output_bucket,s.name)");

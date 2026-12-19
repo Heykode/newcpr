@@ -9,10 +9,8 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
-import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
-import AccountIdentityCell from './AccountIdentityCell.vue'
-import AccountPlanBadge from './AccountPlanBadge.vue'
+import AccountIdentityCard from './AccountIdentityCard.vue'
 import AccountPurchaseFields from './AccountPurchaseFields.vue'
 import AccountSettingsFields from './AccountSettingsFields.vue'
 
@@ -66,22 +64,7 @@ async function requestSave() {
     :dismissible="!saving"
   >
     <div v-if="account" class="grid gap-5">
-      <div
-        class="flex flex-wrap items-center justify-between gap-4 rounded-cp bg-cp-fill-quaternary px-4 py-3.5"
-      >
-        <AccountIdentityCell
-          class="min-w-0 flex-1"
-          :account="account"
-          size="lg"
-        />
-        <div class="flex shrink-0 items-center gap-3">
-          <AccountPlanBadge :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
-          <ProviderIconGroup
-            :platform-icon="account.platformIcon" :provider="account.provider"
-            :authentication-kind="account.authenticationKind"
-          />
-        </div>
-      </div>
+      <AccountIdentityCard :account="account" />
 
       <BaseFormItem v-if="account.provider === 'openai' && account.authenticationKind === 'oauth'" :label="t('accounts.editor.transportLabel')">
         <BaseSegmented v-if="account.connection" v-model="selectedTransport" class="w-40" :label="t('accounts.editor.transportLabel')" :options="transportOptions" :disabled="saving" />

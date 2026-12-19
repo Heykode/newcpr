@@ -932,7 +932,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       @confirm="handleDelete"
       @after-leave="!showSingleDeleteModal && (pendingDeleteAccount = null)"
     >
-      <p class="m-0">
+      <p class="m-0 wrap-anywhere">
         确定要删除
         {{
           pendingDeleteAccount?.customName?.trim()

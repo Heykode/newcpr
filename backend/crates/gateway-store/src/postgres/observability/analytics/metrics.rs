@@ -310,8 +310,8 @@ impl MetricState {
         }
         Ok(())
     }
-    fn histogram(&self, name: &str) -> Histogram {
-        self.distributions.get(name).cloned().unwrap_or_default()
+    fn sample_count(&self, name: &str) -> u64 {
+        self.distributions.get(name).map_or(0, |h| h.count)
     }
     pub fn percentile(&self, name: &str, fraction: f64) -> Option<f64> {
         if let Some(percentiles) = &self.exact_percentiles {
@@ -320,7 +320,7 @@ impl MetricState {
                 .position(|value| (*value - fraction).abs() < f64::EPSILON)?;
             return percentiles.get(name)?.get(index).copied().flatten();
         }
-        self.histogram(name).percentile(fraction)
+        self.distributions.get(name)?.percentile(fraction)
     }
     fn percentiles(&self, name: &str) -> StoreResult<LatencyPercentiles> {
         let percentile = |fraction| {
@@ -348,9 +348,8 @@ impl MetricState {
     }
 
     pub fn request_metrics(&self) -> StoreResult<RequestMetrics> {
-        let latency = self.histogram("latency_ms");
-        let first = self.histogram("first_token_ms");
-        let capacity = self.histogram("capacity");
+        let latency = self.distributions.get("latency_ms");
+        let capacity = self.distributions.get("capacity").filter(|h| h.count > 0);
         Ok(RequestMetrics {
             request_count: self.count("request_count"),
             success_count: self.count("success_count"),
@@ -368,16 +367,16 @@ impl MetricState {
             cache_hit_request_count: self.count("cache_hit_request_count"),
             capacity_sample_count: self.count("capacity_sample_count"),
             first_token_latency_sum: self.count("first_token_ms_sum"),
-            first_token_latency_count: first.count,
+            first_token_latency_count: self.sample_count("first_token_ms"),
             latency_sum: self.count("latency_ms_sum"),
-            latency_count: latency.count,
-            max_latency_ms: latency.maximum.map(|value| value as u64),
-            min_latency_ms: latency.minimum.map(|value| value as u64),
+            latency_count: latency.map_or(0, |h| h.count),
+            max_latency_ms: latency.and_then(|h| h.maximum).map(|value| value as u64),
+            min_latency_ms: latency.and_then(|h| h.minimum).map(|value| value as u64),
             latency_percentiles: self.percentiles("latency_ms")?,
             first_token_latency_percentiles: self.percentiles("first_token_ms")?,
-            admission_decision_count: self.histogram("admission_decision_ms").count,
+            admission_decision_count: self.sample_count("admission_decision_ms"),
             admission_decision_percentiles: self.percentiles("admission_decision_ms")?,
-            account_selection_wait_count: self.histogram("account_selection_wait_ms").count,
+            account_selection_wait_count: self.sample_count("account_selection_wait_ms"),
             account_selection_wait_percentiles: self.percentiles("account_selection_wait_ms")?,
             output_throughput_p10: self
                 .percentile("throughput", 0.1)
@@ -388,8 +387,8 @@ impl MetricState {
             output_throughput_p90: self
                 .percentile("throughput", 0.9)
                 .map(|value| value.round() as u64),
-            capacity_utilization_avg_basis_points: (capacity.count > 0)
-                .then(|| (capacity.sum / capacity.count as f64).round() as u64),
+            capacity_utilization_avg_basis_points: capacity
+                .map(|h| (h.sum / h.count as f64).round() as u64),
             capacity_utilization_p95_basis_points: self
                 .percentile("capacity", 0.95)
                 .map(|value| value.round() as u64),

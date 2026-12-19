@@ -1221,6 +1221,20 @@ PostgreSQL 或 Redis。管理端只在用户打开弹窗或点击刷新时调用
 创建和更新支持 `fastMode: "default" | "enabled" | "disabled" | "ultrafast"`，分别为跟随客户端、
 开启 Fast、关闭和 Ultrafast。多分组优先级为关闭、Fast、Ultrafast、默认。
 只合并当前 Key 已绑定、仍启用、且同时授权实际所选账号与上游模型的分组；未绑定 Key 的其他分组、停用分组或拒绝该模型的分组不参与。无绑定分组的全账号 Key 保持默认。换号用同一请求快照按新账号重新计算，Fast/Ultrafast 仍以实际账号模型目录能力为准。
+
+| 分组档位 | OpenAI Responses 顶层 `service_tier` |
+| --- | --- |
+| `default` | 跟随客户端。 |
+| `disabled` | 将 `priority`、`fast`、`ultrafast` 改为 `default`，保留其他值。 |
+| `enabled` | 模型支持 `priority` 时强制使用该档位，否则不覆盖。 |
+| `ultrafast` | 优先强制使用模型支持的 `ultrafast`。不支持时，仅在请求未携带该字段且模型支持 `priority` 时补上 `priority`。显式 `null`、`default` 等均算已携带。 |
+
+上述 Ultrafast 回退只适用于原生 Responses。Codex Chat 转换时会省略 `auto`、`default`
+和 `null`，与未指定档位一样，不因此补上 `priority`。Chat 仍保留分组强制 Fast、
+关闭 Fast 和模型支持时强制 Ultrafast 的行为。
+
+HTTP 和每轮 WebSocket 请求都按实际所选账号及映射后的模型判断，费用估算以实际发送的档位为准。
+
 旧 `disableFast` 字段继续兼容：创建时旧字段为 true 保留关闭意图；更新时显式
 `fastMode` 优先，否则旧 true/false 映射为关闭/默认，两字段均省略则保留原设置。
 
@@ -2161,6 +2175,8 @@ AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex �
 
 默认热点诊断中，同名模型合并成一行，`providers` 返回当前筛选范围实际出现的平台集合；账号项附当前 `platformIcon`，历史名称、套餐与认证不由当前图标回填。
 本地 Key × 模型分页继续使用原始记录路径，不展示平台列；其他维度不接受分页参数，模型/账号诊断使用维护聚合。
+Dashboard、用量汇总及热点诊断的平均延迟只计算有效用量中有延迟记录的样本，包含零毫秒。
+结果舍去不足一毫秒的部分，无样本时返回 `null`；不改变 P95 的计算口径。
 
 ### 通道版本查询
 

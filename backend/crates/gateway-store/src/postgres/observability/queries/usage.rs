@@ -702,7 +702,7 @@ pub(crate) async fn usage_diagnostics(
                   coalesce(sum(attempt_count), 0)::bigint as attempt_count,
                   coalesce(sum(total_tokens) filter (where is_completed_usage), 0)::bigint
                     as total_tokens,
-                  round(avg(latency_ms) filter (where is_completed_usage))::bigint
+                  trunc(avg(latency_ms) filter (where is_completed_usage))::bigint
                     as average_latency_ms,
                   round(percentile_cont(0.95) within group (order by latency_ms)
                     filter (where is_completed_usage))::bigint

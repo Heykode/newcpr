@@ -1084,25 +1084,26 @@ impl CodexResponsesRequest {
     }
 }
 
+/// 只有原生 Responses 缺少档位时才回退；Chat 转换会移除 auto、default 和 null。
 pub(crate) fn fast_policy_tier(
     mode: gateway_core::account::FastMode,
-    current: Option<&str>,
+    current: Option<&Value>,
+    is_chat: bool,
     advertises: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
     use gateway_core::account::FastMode;
-    let target = match mode {
-        FastMode::Enabled if advertises("priority") => "priority",
-        FastMode::Ultrafast if advertises("ultrafast") => "ultrafast",
-        FastMode::Disabled
-            if current.is_some_and(|tier| {
-                ["priority", "fast", "ultrafast"]
-                    .iter()
-                    .any(|name| tier.trim().eq_ignore_ascii_case(name))
-            }) =>
+    let target = match (mode, current) {
+        (FastMode::Ultrafast, _) if advertises("ultrafast") => "ultrafast",
+        (FastMode::Ultrafast, None) if !is_chat && advertises("priority") => "priority",
+        (FastMode::Enabled, _) if advertises("priority") => "priority",
+        (FastMode::Disabled, Some(Value::String(tier)))
+            if ["priority", "fast", "ultrafast"]
+                .iter()
+                .any(|name| tier.trim().eq_ignore_ascii_case(name)) =>
         {
             "default"
         }
         _ => return None,
     };
-    (current != Some(target)).then_some(target)
+    (current.and_then(Value::as_str) != Some(target)).then_some(target)
 }
