@@ -30,6 +30,14 @@ rerun HTTP/WS schema compatibility plus workspace checks after changing it.
   预览不能等到完成才交付；不合成 `[DONE]`。以完整 JSON 或完成帧提供的实际用量计量，
   不累加预览。缺少完成、截断或显式错误不得记为成功、不得重发；断开需释放执行。
 
+## 视频 MCP 工具发现
+
+- `tools/list` 只合并同一上游会话中允许的视频工具，按名称去重，保留每个工具的
+  `inputSchema` 和 `_meta`，包括 `connector_id`、`openai/fileParams` 及扩展字段。
+  分页游标和页面级 `_meta` 不下发，重复游标仍触发协议错误。发现不改变文件归属。
+- 用跨页重复工具、无关工具、含扩展的参数定义验证完整返回值，同时检查下游原始请求 ID、
+  上游分页游标及会话一致性。不能把工具级元数据与 `tools/call` 的调用身份混用。
+
 ## Native Error Boundaries
 
 - Follow upstream 958e13c3: administrator-owned errors use actionable Chinese;

@@ -163,7 +163,11 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（仅 `connector_openai_video_tool`）和 `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请指定 `codex_model`。
 2. 保存 `file_id`，直接向返回的 `upload_url` PUT 视频，带上 `upload_headers`、`x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。上传和下载地址含临时授权，避免写入日志。
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常为 `{}`。收到 `status: "retry"` 时稍后再确认。成功后保存最新的 `download_url`。
-4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。仅通知和 `ping` 在本地处理。初始化返回上游协商的版本和服务信息；工具发现沿同一上游会话读取分页，仅返回支持的视频工具及其参数定义。每次调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
+4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。仅通知和 `ping` 在本地处理。初始化返回上游协商的版本和服务信息。每次调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
+
+`tools/list` 在同一上游会话内合并分页，仅返回上游提供的 `video_understanding.get_metadata` 和
+`video_understanding.video_view`。保留各工具的参数定义和 `_meta`（包括连接器、文件参数等），
+不返回分页游标或页面级 `_meta`。发现工具不绑定文件，调用时仍使用文件所属账号。
 
 获取元数据时使用已确认的文件 ID 和下载地址。结果包含 `source_ref`、时长、尺寸和音轨信息。
 
@@ -1934,7 +1938,8 @@ request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可�
 同一条件用于明细、分页总数和顶部统计；按账号 ID 多选及通用搜索仍独立生效。
 
 请求健康统计使用最终结果：服务错误数为服务失败与未完成之和；有效样本为成功、服务失败与未完成。
-调用方 4xx 只从最终失败记录计入，取消请求（包括取消时的 499）单独统计；中间重试不增加最终失败数。
+调用方 4xx 只从最终失败记录计入，取消请求（包括取消时的 408、499）单独统计；中间重试不增加最终失败数。
+账号额度窗口和滚动用量的模型成功率使用同一口径。历史汇总按终态区分时，取消行上的 4xx 不抵扣服务失败。
 `successRate`、`errorRate` 无有效样本时返回 `null`，图表保留空值，不显示为零或百分之百。
 诊断的 `errorCount` 包含未完成；取消与未完成分列。费用与 Token 继续使用既有成功用量口径。
 历史备份中已聚合且缺少原始结果的信息无法反推，恢复时保留其已有事实。
