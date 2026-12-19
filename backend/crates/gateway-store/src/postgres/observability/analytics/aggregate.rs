@@ -3,21 +3,11 @@
 use super::*;
 
 const PROVIDER_SET: &str = "coalesce(array_agg(distinct provider_kind) filter(where provider_kind <> ''), '{}'::text[]) as providers,";
+pub(super) const CALLER_ERROR_COUNT_SQL: &str =
+    "count(*) filter(where outcome='failed' and client_status_code between 400 and 499)";
 
 /// 输入 matching 提供分组键、指标输入列及 is_completed_usage
 /// 精确分位数在整个结果组内计算，不把局部分位数合并成新的分位数
-pub(super) fn push_fact_aggregation(query: &mut QueryBuilder<Postgres>) {
-    push_fact_aggregation_selected(
-        query,
-        false,
-        true,
-        DistributionRead::Full,
-        None,
-        None,
-        false,
-    );
-}
-
 pub(super) fn push_fact_aggregation_selected(
     query: &mut QueryBuilder<Postgres>,
     exact_percentiles: bool,
@@ -113,7 +103,7 @@ pub(super) fn push_fact_aggregation_selected(
     }
 }
 
-fn push_fact_statistics_by_currency(
+pub(super) fn push_fact_statistics_by_currency(
     query: &mut QueryBuilder<Postgres>,
     counter_names: Option<&[&str]>,
     distribution_names: Option<&[&str]>,
@@ -143,7 +133,7 @@ fn counter_expressions() -> Vec<(String, String)> {
     let mut counters = vec![
         ("request_count".to_owned(), "count(*)".to_owned()),
         ("completed_request_count".to_owned(), "count(*) filter(where is_completed_usage)".to_owned()),
-        ("caller_error_count".to_owned(), "count(*) filter(where outcome='failed' and client_status_code between 400 and 499)".to_owned()),
+        ("caller_error_count".to_owned(), CALLER_ERROR_COUNT_SQL.to_owned()),
         ("attempt_count".to_owned(), "coalesce(sum(attempt_count),0)".to_owned()),
         ("retry_count".to_owned(), "coalesce(sum(greatest(attempt_count-1,0)),0)".to_owned()),
         ("retried_request_count".to_owned(), "count(*) filter(where attempt_count>1)".to_owned()),
@@ -337,6 +327,15 @@ pub(super) fn push_summary_aggregation(
     );
 }
 
+// 按终态分行的历史桶可能误计取消请求的 4xx；按币种分组的事实已过滤，无需再次筛选。
+pub(super) fn summary_counter_sql(name: &str, grouped_by_outcome: bool) -> String {
+    if grouped_by_outcome && name == "caller_error_count" {
+        "coalesce(sum(metric.caller_error_count) filter(where outcome='failed'),0)".to_owned()
+    } else {
+        format!("coalesce(sum(metric.{name}),0)")
+    }
+}
+
 // 来源只由本模块提供静态 CTE 名称，互斥时间桶和互斥币种分组共用合并规则
 fn push_summary_aggregation_from(
     query: &mut QueryBuilder<Postgres>,
@@ -352,14 +351,7 @@ fn push_summary_aggregation_from(
     let counters = selected_counter_expressions(counter_names)
         .into_iter()
         .map(|(name, _)| {
-            // 汇总按终态分行，取消请求的 499 不属于调用方失败
-            // 直接筛选已有桶计数，历史统计无需重建
-            let expression = if source == "matching" && name == "caller_error_count" {
-                "coalesce(sum(metric.caller_error_count) filter(where outcome='failed'),0)"
-                    .to_owned()
-            } else {
-                format!("coalesce(sum(metric.{name}),0)")
-            };
+            let expression = summary_counter_sql(&name, source == "matching");
             (name, expression)
         })
         .collect::<Vec<_>>();
@@ -392,17 +384,18 @@ fn push_summary_aggregation_from(
             .push(", samples as (select output_bucket,name,d.key as metric,d.value from ")
             .push(source)
             .push(" cross join lateral jsonb_each(distributions) d");
-        if let Some(names) = distribution_names {
-            query
-                .push(" where d.key=any(")
-                .push_bind(
-                    names
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect::<Vec<_>>(),
-                )
-                .push("::text[])");
-        }
+        // 完整读取也只合并现用指标，保留容量分布及其均值所需的总和。
+        let active = sample_expressions().map(|(name, _)| name);
+        let names = distribution_names.unwrap_or(&active);
+        query
+            .push(" where d.key=any(")
+            .push_bind(
+                names
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>(),
+            )
+            .push("::text[])");
         query.push("), sample_stats as (select output_bucket,name,metric,sum((value->>'count')::numeric) as count,sum((value->>'sum')::double precision) as sum,min((value->>'minimum')::double precision) as minimum,max((value->>'maximum')::double precision) as maximum,sum((value->>'zero')::numeric) as zero");
         if matches!(distribution_read, DistributionRead::Full) {
             query.push(",array_agg(value->'bins') as bins from samples group by output_bucket,name,metric), merged_distributions as (select s.output_bucket,s.name,jsonb_object_agg(s.metric,jsonb_build_object('count',s.count,'sum',s.sum,'minimum',s.minimum,'maximum',s.maximum,'zero',s.zero,'bins',coalesce(b.bins,'{}'::jsonb))) as distributions from sample_stats s cross join lateral(select jsonb_object_agg(key,count) as bins from(select b.key,sum(b.value::numeric) as count from unnest(s.bins) input(value) cross join lateral jsonb_each_text(input.value) b group by b.key) merged)b group by s.output_bucket,s.name)");

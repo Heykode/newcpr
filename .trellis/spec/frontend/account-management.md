@@ -360,6 +360,10 @@ Never infer principal identity from email or erase usage while editing a price.
   Use ordinary escaped text and truncation; full names remain available in account
   editing and secondary identity details. Do not change avatar
   identity, sort semantics, credential documents or email-based relogin matching.
+- Edit and reauthorization share `AccountIdentityCard`. Keep the actual account
+  copy action in the reauthorization slot. On narrow screens, wrap the plan and
+  icons before squeezing out the title, including in the connection test. A
+  continuous custom name must wrap in the single-account deletion confirmation.
 - Single editing records the opened custom-name baseline and sends a name only
   when changed. Editing other settings must not replay a stale name from a refreshed
   account list. Explicit null/blank clears; imports omit blank names.

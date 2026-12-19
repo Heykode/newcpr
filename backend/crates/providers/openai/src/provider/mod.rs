@@ -1048,7 +1048,8 @@ impl Provider for CodexProvider {
                 candidate
                     .account_scope()
                     .fast_mode_for_account(lease.account().id(), upstream_model.as_str()),
-                upstream_request.service_tier(),
+                upstream_request.body().get("service_tier"),
+                is_chat,
                 |tier| lease.advertises_tier(upstream_model, tier),
             )
         {

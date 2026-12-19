@@ -25,6 +25,23 @@ async function assertGroupBounds(trigger, maxRows) {
     assert.ok(layout.rows <= maxRows, 'desktop group summary uses at most two rows')
 }
 
+async function assertIdentityLayout(dialog, account, width) {
+  const title = dialog.getByText(account.customName, { exact: true })
+  const plan = dialog.getByText(account.planTypeDisplay, { exact: true })
+  await title.waitFor()
+  await plan.waitFor()
+  const nameBox = await title.boundingBox()
+  const planBox = await plan.boundingBox()
+  const bounds = await dialog.boundingBox()
+  assert.ok(nameBox.width > 60, `account name remains readable at ${width}`)
+  assert.ok(planBox.x + planBox.width <= bounds.x + bounds.width, `plan fits at ${width}`)
+  assert.ok(await plan.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `plan text fits at ${width}`)
+  if (width === 320)
+    assert.ok(planBox.y >= nameBox.y + nameBox.height - 1, 'long plan wraps below the account name')
+  else
+    assert.ok(planBox.x >= nameBox.x + nameBox.width - 1, 'desktop identity and plan share a row')
+}
+
 async function main() {
   const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright')
   const output = process.env.QA_OUTPUT_DIR || '/tmp/cpr-mobile-accounts'
@@ -40,6 +57,7 @@ async function main() {
     const base = `http://127.0.0.1:${server.httpServer.address().port}`
     browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined })
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' })
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base })
     page.setDefaultTimeout(15000)
     const rows = structuredClone(mobileAccounts)
     rows[0].capabilities = { ...rows[0].capabilities, quota: true, quotaRefresh: true, quotaForecast: true, quotaCredits: true }
@@ -94,6 +112,10 @@ async function main() {
       }
       if (path === '/api/admin/auth/refresh')
         return fulfill(route, { authenticated: true })
+      if (path === '/api/admin/accounts/oauth/start' && request.method() === 'POST') {
+        assert.equal(request.postDataJSON().accountId, rows[0].id)
+        return fulfill(route, { flowId: 'fixture', authorizationUrl: `${base}/fixture`, expiresAt: new Date(Date.now() + 60000).toISOString() })
+      }
       if (['/api/admin/relogin/accounts/query', '/api/admin/accounts/reset-credits/cache'].includes(path))
         return fulfill(route, [])
       if (request.method() !== 'GET') {
@@ -108,6 +130,7 @@ async function main() {
         case '/api/admin/proxies': return fulfill(route, { items: [], page: { page: 1, pageSize: 200, total: 0, totalPages: 0 } })
         case '/api/admin/account-templates':
         case '/api/admin/accounts/import-tasks': return fulfill(route, { items: [] })
+        case '/api/admin/accounts/models': return fulfill(route, { models: [{ id: 'fixture', label: 'Fixture' }] })
         case '/api/admin/accounts/reset-credits/batches': return fulfill(route, [])
         case '/api/admin/relogin': return fulfill(route, {
           items: [{ email: rows[0].email, hasTotp: true }],
@@ -374,6 +397,43 @@ async function main() {
       }
       await page.reload()
       await proxy.waitFor()
+      const account = rows[0]
+      account.customName = 'LongAccountName'.repeat(8)
+      account.planType = 'sci_plus'
+      account.planTypeDisplay = 'Academic Researchers Plus'
+      account.capabilities.reauthorize = true
+      await page.reload()
+      const dialog = page.getByRole('dialog')
+      for (const width of [1440, 320]) {
+        await page.setViewportSize({ width, height: 900 })
+        const row = width === 320 ? first() : page.locator(`tr[data-row-key="${account.id}"]`)
+        await row.getByRole('button', { name: '编辑账号', exact: true }).click()
+        await assertIdentityLayout(dialog, account, width)
+        await dialog.getByRole('button', { name: '取消未保存更改' }).click()
+        await dialog.waitFor({ state: 'hidden' })
+        for (const name of ['重新授权', '测试连接']) {
+          await row.getByRole('button', { name: '更多操作', exact: true }).click()
+          await page.getByRole('menuitem', { name, exact: true }).click()
+          await assertIdentityLayout(dialog, account, width)
+          if (name === '重新授权') {
+            await page.evaluate(() => navigator.clipboard.writeText(''))
+            await dialog.getByRole('button', { name: '复制账号', exact: true }).click()
+            await page.waitForFunction(async () => (await navigator.clipboard.readText()).length > 0)
+            assert.equal(await page.evaluate(() => navigator.clipboard.readText()), account.email)
+          }
+          await page.keyboard.press('Escape')
+          await dialog.waitFor({ state: 'hidden' })
+        }
+        await row.getByRole('button', { name: '删除账号', exact: true }).click()
+        const confirm = page.getByRole('alertdialog')
+        const prompt = confirm.locator('p').filter({ hasText: account.customName })
+        await prompt.waitFor()
+        assert.ok(await prompt.evaluate(el => el.scrollWidth <= el.clientWidth + 1
+          && el.getBoundingClientRect().right <= window.innerWidth), `delete name wraps at ${width}`)
+        await confirm.getByRole('checkbox', { name: '同步删除 2FA' }).waitFor({ state: 'attached' })
+        await confirm.getByRole('button', { name: '取消', exact: true }).click()
+        await confirm.waitFor({ state: 'hidden' })
+      }
       await page.setViewportSize({ width: 390, height: 844 })
       await first().waitFor()
       empty = true

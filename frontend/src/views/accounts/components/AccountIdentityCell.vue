@@ -121,7 +121,7 @@ const avatarToneClass = computed(() => {
       </span>
     </span>
     <div class="min-w-0 flex-1" :class="{ contents: mobile }" data-swipe-select-ignore>
-      <div class="flex min-w-0 items-center gap-2" :class="mobile ? 'col-start-2 row-start-1 min-h-8' : undefined">
+      <div class="flex min-w-0 items-center gap-x-2 gap-y-1" :class="{ 'col-start-2 row-start-1 min-h-8': mobile, 'max-sm:flex-wrap': showPlan }">
         <span class="min-w-0 truncate text-cp font-heavy text-cp-text">
           {{ displayTitle }}
         </span>
@@ -135,11 +135,11 @@ const avatarToneClass = computed(() => {
         </BasePopover>
         <span
           v-if="metaPosition === 'title' && (showPlan || $slots.meta)"
-          class="inline-flex shrink-0 items-center justify-end"
+          class="inline-flex max-w-full shrink-0 items-center justify-end"
           :class="metaGapClass"
         >
           <slot name="meta" />
-          <AccountPlanBadge v-if="showPlan" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
+          <AccountPlanBadge v-if="showPlan" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" wrap />
         </span>
       </div>
       <div v-if="mobile" class="col-start-3 row-start-1">

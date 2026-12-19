@@ -290,6 +290,36 @@ async fn incremental_deletions_repair_extrema_last_usage_and_zero_currency_prese
             .unwrap(),
         gateway_core::metering::Decimal::ZERO
     );
+    // 只补录容量也要更新统计；随后把最大延迟移入已有桶，首字时间改为零。
+    sqlx::query("update model_requests set capacity_used_slots=3,capacity_total_slots=4 where id='extrema_2'")
+        .execute(&database.pool).await.unwrap();
+    drain_analytics(&database.pool).await;
+    sqlx::query("update model_requests set latency_ms=2,first_token_ms=0 where id='extrema_3'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drain_analytics(&database.pool).await;
+    let summaries: Vec<serde_json::Value> = sqlx::query_scalar(
+        "select distributions from request_analytics_15m where collection='global'
+         union all select distributions from request_analytics_1h where collection='global'",
+    )
+    .fetch_all(&database.pool)
+    .await
+    .unwrap();
+    assert_eq!(summaries.len(), 2);
+    for summary in summaries {
+        assert_eq!(summary["latency_ms"]["bins"], serde_json::json!({"16": 2}));
+        assert_eq!(summary["latency_ms"]["maximum"].as_f64(), Some(2.0));
+        assert_eq!(
+            summary["first_token_ms"]["bins"],
+            serde_json::json!({"16": 1})
+        );
+        assert_eq!(summary["first_token_ms"]["zero"], 1);
+        assert_eq!(summary["first_token_ms"]["minimum"].as_f64(), Some(0.0));
+        assert_eq!(summary["capacity"]["count"], 1);
+        assert_eq!(summary["capacity"]["sum"].as_f64(), Some(7500.0));
+        assert_eq!(summary["capacity"]["bins"], serde_json::json!({"205": 1}));
+    }
     sqlx::query("update model_requests set cost_source='unavailable',cost_currency=null,cost_amount=null where id='extrema_2'")
         .execute(&database.pool).await.unwrap();
     drain_analytics(&database.pool).await;
@@ -314,6 +344,58 @@ async fn incremental_deletions_repair_extrema_last_usage_and_zero_currency_prese
     assert_eq!(actual.requests.request_count, 2);
     assert_eq!(actual.requests.total_tokens, 240);
     assert!(actual.attempts.costs.is_empty());
+    database.close().await;
+}
+
+#[tokio::test]
+async fn inconsistent_histogram_repair_keeps_the_pending_change_for_retry() {
+    let Some(database) = TestDatabase::create("analytics_repair_rollback").await else {
+        return;
+    };
+    let pool = &database.pool;
+    seed(pool, "repair_first", hour(), &[]).await;
+    seed(pool, "repair_last", hour() + TimeDelta::minutes(1), &[]).await;
+    drain_analytics(pool).await;
+    sqlx::query(
+        "update request_analytics_15m set distributions=jsonb_set(
+             distributions,'{latency_ms,count}','3') where collection='global'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("delete from model_requests where id='repair_last'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let worker = PgRequestAnalyticsRepository::new(pool.clone(), observability_query_budget());
+    let error = worker.maintain(10).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("inconsistent analytics histogram samples"),
+        "{error}"
+    );
+    let pending: (i64, i64) = sqlx::query_as(
+        "select (select count(*) from request_analytics_facts),
+                (select count(*) from request_analytics_pending_requests)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(pending, (2, 1));
+    sqlx::query(
+        "update request_analytics_15m set distributions=jsonb_set(
+             distributions,'{latency_ms,count}','2') where collection='global'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    drain_analytics(pool).await;
+    let remaining: i64 = sqlx::query_scalar("select count(*) from request_analytics_facts")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 1);
     database.close().await;
 }
 

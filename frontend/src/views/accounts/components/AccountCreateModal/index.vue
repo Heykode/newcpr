@@ -11,15 +11,13 @@ import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { toast } from '@/components/base/BaseToast'
-import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { useCopyText } from '@/composables/useCopyText'
 import { t } from '@/i18n'
 import { normalizeAccountName } from '@/utils/account-name'
 import { errorMessage } from '@/utils/async'
 import { enrollmentPreview, enrollmentSettings, previewPlanCommand } from '@/views/relogin/enrollment-plan'
 import { accountModelAccessError } from '../../utils/modelAccess'
-import AccountIdentityCell from '../AccountIdentityCell.vue'
-import AccountPlanBadge from '../AccountPlanBadge.vue'
+import AccountIdentityCard from '../AccountIdentityCard.vue'
 import GoogleProfileCredentials from '../GoogleProfileCredentials.vue'
 import AccountImportFields from './AccountImportFields.vue'
 import AccountOAuthFields from './AccountOAuthFields.vue'
@@ -129,37 +127,17 @@ async function importExample() {
     </template>
 
     <div class="grid gap-4">
-      <div
-        v-if="reauthorizing && account"
-        class="flex flex-wrap items-center justify-between gap-4 rounded-cp bg-cp-fill-quaternary px-4 py-3.5"
-      >
-        <AccountIdentityCell
-          class="min-w-0 flex-1"
-          :account="account"
-          size="lg"
-        />
-        <div class="flex shrink-0 items-center gap-3">
-          <AccountPlanBadge
-            :authentication-kind="account.authenticationKind"
-            :plan-type="account.planType"
-            :plan-type-display="account.planTypeDisplay"
-            size="sm"
-          />
-          <ProviderIconGroup
-            :platform-icon="account.platformIcon" :provider="account.provider"
-            :authentication-kind="account.authenticationKind"
-          />
-          <BaseIconButton
-            variant="secondary"
-            size="sm"
-            :label="t('accounts.onboarding.copyAccount')"
-            :disabled="busy || !accountCopyValue"
-            @click="copyWithToast(accountCopyValue, { successText: '账号已复制' })"
-          >
-            <Copy class="size-3.5" />
-          </BaseIconButton>
-        </div>
-      </div>
+      <AccountIdentityCard v-if="reauthorizing && account" :account="account">
+        <BaseIconButton
+          variant="secondary"
+          size="sm"
+          :label="t('accounts.onboarding.copyAccount')"
+          :disabled="busy || !accountCopyValue"
+          @click="copyWithToast(accountCopyValue, { successText: '账号已复制' })"
+        >
+          <Copy class="size-3.5" />
+        </BaseIconButton>
+      </AccountIdentityCard>
 
       <AccountSetupFields
         v-if="view.configuring"

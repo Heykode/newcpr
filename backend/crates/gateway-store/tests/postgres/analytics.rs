@@ -2,8 +2,8 @@
 use super::{TestDatabase, drain_analytics, observability_query_budget, observability_repository};
 use chrono::{DateTime, TimeDelta, Utc};
 use gateway_store::postgres::{
-    DiagnosticDimension, ObservabilityRange, ObservabilityRepository, PgRequestAnalyticsRepository,
-    UsageRecordFilter,
+    DiagnosticDimension, DiagnosticPageQuery, ObservabilityRange, ObservabilityRepository,
+    PgRequestAnalyticsRepository, UsageRecordFilter,
 };
 
 pub(super) async fn seed(pool: &sqlx::PgPool, id: &str, start: DateTime<Utc>, groups: &[&str]) {
@@ -689,6 +689,17 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
         transport: Some("http_sse".into()),
         ..filter.clone()
     };
+    let diagnostic_paths = [
+        (DiagnosticDimension::Provider, None),
+        (DiagnosticDimension::KeyModel, None),
+        (
+            DiagnosticDimension::KeyModel,
+            Some(DiagnosticPageQuery {
+                current_page: 1,
+                page_size: 1,
+            }),
+        ),
+    ];
     for (range, filter, approximate) in [
         (full, filter.clone(), true),
         (edges, filter.clone(), true),
@@ -707,6 +718,16 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
             (summary.requests.latency_sum, summary.requests.latency_count),
             (404, 3)
         );
+        let mut averages = Vec::new();
+        for (dimension, page) in diagnostic_paths {
+            let diagnostics = repo
+                .usage_diagnostics(range, filter.clone(), dimension, page)
+                .await
+                .unwrap();
+            assert_eq!(diagnostics.items.len(), 1);
+            averages.push(diagnostics.items[0].average_latency_ms);
+        }
+        assert_eq!(averages, [Some(134); 3]);
         assert_eq!(summary.requests.total_tokens, 480);
         assert_eq!(summary.attempts.attempt_count, 5);
         assert_eq!(summary.attempts.cost_coverage.provider_reported_count, 3);
@@ -761,6 +782,16 @@ async fn usage_summary_preserves_counts_latency_samples_and_costs_across_read_pa
         assert_eq!(summary.requests.request_count, request_count);
         assert_eq!(summary.requests.latency_count, latency_count);
         assert_eq!(summary.requests.latency_sum, 0);
+        for (dimension, page) in diagnostic_paths {
+            let diagnostics = repo
+                .usage_diagnostics(range, exact_filter.clone(), dimension, page)
+                .await
+                .unwrap();
+            assert_eq!(diagnostics.items.len() as u64, request_count);
+            if let Some(item) = diagnostics.items.first() {
+                assert_eq!(item.average_latency_ms, (latency_count == 1).then_some(0));
+            }
+        }
     }
 
     database.close().await;

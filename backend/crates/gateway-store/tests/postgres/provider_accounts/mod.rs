@@ -17,6 +17,7 @@ mod platform_icons;
 mod quota_forecast;
 mod quota_reauthorization;
 mod state_retention;
+mod usage_projection;
 
 use chrono::{TimeDelta, Utc};
 use gateway_admin::{
@@ -488,11 +489,11 @@ async fn model_success_rates_preserve_usage_across_window_and_rolling_reads() {
         ("health_retry", "mixed", "succeeded", 200),
         ("health_failed", "mixed", "failed", 502),
         ("health_incomplete", "mixed", "incomplete", 200),
-        ("health_cancelled", "mixed", "cancelled", 200),
+        ("health_cancelled", "mixed", "cancelled", 408),
         ("health_caller", "mixed", "failed", 400),
         ("health_recovered", "mixed", "failed", 502),
         ("health_only_failed", "failed-only", "failed", 502),
-        ("health_only_cancelled", "no-sample", "cancelled", 200),
+        ("health_only_cancelled", "no-sample", "cancelled", 499),
         ("health_only_caller", "no-sample", "failed", 400),
     ]
     .into_iter()
@@ -539,6 +540,7 @@ async fn model_success_rates_preserve_usage_across_window_and_rolling_reads() {
     ];
     let store = admin_account_store(&database.pool);
     let source = store.load_account_usage_by_windows(&windows).await.unwrap();
+    assert_eq!(source.len(), windows.len());
     for result in &source {
         let usage = &result.usage;
         assert_eq!((usage.request_count, usage.total_tokens), (2, Some(22)));
@@ -552,6 +554,8 @@ async fn model_success_rates_preserve_usage_across_window_and_rolling_reads() {
         assert_eq!(mixed.health.success_rate(), Some(50.0));
         assert_eq!(mixed.health.success_requests, 2);
         assert_eq!(mixed.health.failed_requests, 1);
+        assert_eq!(mixed.health.cancelled_requests, 1);
+        assert_eq!(mixed.health.caller_error_requests, 1);
         assert_eq!(mixed.health.incomplete_requests, 1);
         let failed = usage
             .models
@@ -567,11 +571,25 @@ async fn model_success_rates_preserve_usage_across_window_and_rolling_reads() {
             .find(|model| model.model == "no-sample")
             .unwrap();
         assert_eq!(excluded.health.success_rate(), None);
+        assert_eq!(excluded.health.cancelled_requests, 1);
+        assert_eq!(excluded.health.caller_error_requests, 1);
     }
+    super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        source
+    );
+    // 保留旧桶中取消的 408、499 误计，继续验证滚动读取及后续终态变更和删除。
+    seed_legacy_cancelled_caller_errors(&database.pool, 2).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        source
+    );
     let rolling = store
         .load_account_usage(windows[0].range, &["acct_health".to_owned()])
         .await
         .unwrap();
+    assert_eq!(rolling[0].models.len(), source[0].usage.models.len());
     for model in &rolling[0].models {
         assert_eq!(
             model.health,
@@ -585,6 +603,48 @@ async fn model_success_rates_preserve_usage_across_window_and_rolling_reads() {
         );
     }
 
+    // 待处理的终态变更也要同步撤销或补回用量、费用和最近使用时间。
+    sqlx::query("update model_requests set outcome='failed',client_status_code=502 where id in ('health_success','health_retry')")
+        .execute(&database.pool).await.unwrap();
+    sqlx::query("update model_requests set outcome='succeeded',client_status_code=200 where id='health_only_failed'")
+        .execute(&database.pool).await.unwrap();
+    sqlx::query("delete from model_requests where id='health_failed'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let pending = store.load_account_usage_by_windows(&windows).await.unwrap();
+    assert_eq!(pending.len(), windows.len());
+    for result in &pending {
+        assert_eq!(
+            (result.usage.request_count, result.usage.total_tokens),
+            (1, Some(11))
+        );
+        assert_eq!(result.usage.costs[0].amount.as_str(), "2.5");
+        let mixed = result
+            .usage
+            .models
+            .iter()
+            .find(|model| model.model == "mixed")
+            .unwrap();
+        assert_eq!(mixed.health.success_rate(), Some(0.0));
+        assert_eq!(mixed.health.failed_requests, 2);
+        assert_eq!(mixed.health.cancelled_requests, 1);
+        assert_eq!(mixed.health.caller_error_requests, 1);
+        assert_eq!(mixed.last_used_at, None);
+        assert!(mixed.costs.is_empty());
+        let recovered = result
+            .usage
+            .models
+            .iter()
+            .find(|model| model.model == "failed-only")
+            .unwrap();
+        assert_eq!(recovered.health.success_rate(), Some(100.0));
+    }
+    super::drain_analytics(&database.pool).await;
+    assert_eq!(
+        store.load_account_usage_by_windows(&windows).await.unwrap(),
+        pending
+    );
     database.close().await;
 }
 
@@ -4500,6 +4560,21 @@ async fn seed_model_request(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+async fn seed_legacy_cancelled_caller_errors(pool: &sqlx::PgPool, expected_rows: u64) {
+    for table in ["request_analytics_1h", "request_analytics_15m"] {
+        let sql = format!(
+            "update {table} set counts=jsonb_set(counts,'{{caller_error_count}}','1')
+             where collection='account_model' and outcome='cancelled'
+             and coalesce(counts->>'caller_error_count','0')='0'"
+        );
+        let updated = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(updated.rows_affected(), expected_rows, "{table}");
+    }
 }
 
 async fn current_revision(pool: &sqlx::PgPool) -> u64 {
