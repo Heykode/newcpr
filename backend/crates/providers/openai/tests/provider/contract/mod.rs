@@ -5145,7 +5145,7 @@ async fn cross_account_body_and_header_use_the_selected_account_identity() {
 }
 
 #[tokio::test]
-async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
+async fn cross_account_full_replay_only_omits_unreferenced_encrypted_reasoning() {
     let transcript = json!([
         {
             "type": "reasoning",
@@ -5153,6 +5153,12 @@ async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
             "encrypted_content": "reasoning-ciphertext",
             "summary": []
         },
+        {"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"plain"}]},
+        {"type":"reasoning","summary":[],"encrypted_content":""},
+        {"type":"reasoning","id":"rs_linked","summary":[],"encrypted_content":"linked"},
+        {"type":"item_reference","id":"rs_linked"},
+        {"type":"reasoning","id":"rs_implicit","summary":[],"encrypted_content":"linked"},
+        {"id":"rs_implicit"},
         {
             "type": "compaction",
             "id": "compaction-item-id",
@@ -5188,7 +5194,10 @@ async fn cross_account_full_replay_should_preserve_the_complete_transcript() {
     .await;
     let body: Value = captured_request_body(&request);
 
-    assert_eq!(body.get("input"), Some(&transcript));
+    // 本地明文兼容先把可无损转换的 reasoning_text 移入 summary，换号不应丢失正文。
+    let mut expected = transcript.as_array().unwrap()[1..].to_vec();
+    expected[0] = json!({"type":"reasoning","summary":[{"type":"summary_text","text":"plain"}]});
+    assert_eq!(body["input"], Value::Array(expected));
 }
 
 #[tokio::test]
@@ -6070,7 +6079,14 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
         "openai",
         Map::from_iter([
             ("model".to_owned(), json!("gpt-5.4")),
-            ("input".to_owned(), json!("second request")),
+            (
+                "input".to_owned(),
+                json!([
+                    {"type":"reasoning","summary":[],"encrypted_content":"first-cipher"},
+                    {"role":"user","content":"second request","prompt_cache_breakpoint":true},
+                    {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
+                ]),
+            ),
             ("session_id".to_owned(), json!(session_id)),
             ("prompt_cache_key".to_owned(), json!(session_id)),
             (
@@ -6119,11 +6135,7 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     let body = captured_request_body(second_request);
     assert_eq!(
         body.get("input"),
-        Some(&json!([{
-            "type": "message",
-            "role": "user",
-            "content": [{"type": "input_text", "text": "second request"}]
-        }]))
+        Some(&json!([{"role":"user","content":"second request"}]))
     );
     assert!(
         body["client_metadata"]
@@ -6143,6 +6155,14 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
         assert_eq!(request.headers["chatgpt-account-id"], expected_account_id);
     }
     let third_body = captured_request_body(&requests[2]);
+    assert_eq!(
+        third_body["input"],
+        json!([
+            {"type":"reasoning","summary":[],"encrypted_content":"first-cipher"},
+            {"role":"user","content":"second request"},
+            {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
+        ])
+    );
     assert_eq!(third_body["session_id"], first_body["session_id"]);
     assert_eq!(
         requests[2].headers["session-id"],

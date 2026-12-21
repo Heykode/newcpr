@@ -160,6 +160,13 @@ pub(crate) enum HistoryProtocol {
     Chat,
 }
 
+/// 仅用于换号后本地匹配，不写入出站请求。
+#[derive(Clone, Default)]
+pub(crate) struct AccountSwitch {
+    pub(crate) turn_ids: Vec<(usize, String, String)>,
+    pub(crate) window_id: Option<String>,
+}
+
 /// Codex Responses 上游请求体。
 ///
 /// 发往上游的 Responses 请求。`body` 持有客户端原始 JSON object，逐字段（含顺序、
@@ -180,7 +187,7 @@ pub struct CodexResponsesRequest {
     pub(crate) passthrough_headers: HeaderMap,
     pub(crate) guardian_role: Option<CodexGuardianRole>,
     /// 仅明确换号的这次出站省略会话标识，本地选号和历史仍使用原始锚点。
-    pub(crate) omit_session_ids: bool,
+    pub(crate) account_switch: Option<AccountSwitch>,
     /// 是否由客户端显式提供了 prompt cache key。
     pub explicit_prompt_cache_key: bool,
     /// 客户端会话 ID。
@@ -209,6 +216,7 @@ pub struct CodexResponsesRequest {
     /// 已鉴权客户端 API key 的稳定 ID，用于事实归因和连接历史续接隔离。
     pub client_api_key_id: Option<String>,
     pub(crate) history_protocol: HistoryProtocol,
+    pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
     /// Original protocol anchors retained across wire projections and owned continuations.
     pub(crate) identity_seed: Option<crate::transport::qx_application::CodexIdentitySeed>,
     pub(crate) correlation_originals: std::collections::BTreeMap<String, String>,
@@ -740,7 +748,7 @@ impl CodexResponsesRequest {
             body,
             passthrough_headers: HeaderMap::new(),
             guardian_role: None,
-            omit_session_ids: false,
+            account_switch: None,
             explicit_prompt_cache_key: false,
             client_conversation_id: None,
             client_session_id: None,
@@ -758,6 +766,7 @@ impl CodexResponsesRequest {
             history_protocol: HistoryProtocol::Responses,
             identity_seed: None,
             correlation_originals: std::collections::BTreeMap::new(),
+            string_digests: std::sync::Weak::new(),
             use_websocket: false,
             force_http_sse: false,
             turn_state: None,

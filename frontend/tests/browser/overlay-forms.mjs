@@ -102,7 +102,8 @@ async function main() {
                 return route.fulfill({ contentType: 'text/html', body: '<div id="app"></div><script type="module" src="/qa.js"></script>' })
               return route.continue()
             })
-            await page.goto(`${base}/qa`)
+            // Cold Vite dependency optimization can outlast the interaction timeout.
+            await page.goto(`${base}/qa`, { timeout: 60000 })
             const button = name => page.getByRole('button', { name, exact: true })
             assert.equal(await page.getByText('关', { exact: true }).evaluate(el => getComputedStyle(el).color), 'rgb(18, 52, 86)')
             await checkChoiceColors(page)

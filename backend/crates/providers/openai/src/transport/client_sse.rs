@@ -29,7 +29,8 @@ use crate::transport::{
     profile::CodexWireProfileState,
     protocol::{
         responses::{
-            CodexResponsesRequest, HistoryProtocol, TransportRequirement, transport_requirement,
+            AccountSwitch, CodexResponsesRequest, HistoryProtocol, TransportRequirement,
+            transport_requirement,
         },
         websocket::{
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
@@ -165,7 +166,8 @@ impl CodexBackendClient {
             })?;
             crate::compat::normalize_codex_outbound_input(
                 upstream_body,
-                projection.original_items.as_mut(),
+                projection.original.account_switch.is_some(),
+                projection.input_edits.as_mut(),
             );
             let encoded =
                 serde_json::to_vec(upstream_body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -416,10 +418,15 @@ impl CodexBackendClient {
         let request = &*projection.original;
         let context = context.with_request(request);
         project_websocket_request(websocket_request);
+        let can_reduce_history = requirement == TransportRequirement::NewChain
+            && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
+            && !request.websocket_frame
+            && request.downstream_websocket_connection_id.is_none();
         super::qx_application::project_response_copy(
             websocket_request,
             context,
             Some(&self.profile.snapshot()),
+            can_reduce_history,
         );
         let mut headers =
             self.request_headers_for_websocket_response(websocket_request, context)?;
@@ -470,11 +477,17 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        let mut connection_profile = websocket_connection_profile(&headers);
+        let mut connection_profile = websocket_connection_profile(&headers, request, context);
         append_privacy_connection_profile(
             &mut connection_profile,
             &headers,
             original_headers.as_ref(),
+            request.account_switch.as_ref().zip(
+                super::correlation::AccountCorrelation::for_request(
+                    request.client_api_key_id.as_deref(),
+                    context.installation_id,
+                ),
+            ),
         );
         let pool_key = self.websocket_pool_key(
             request,
@@ -529,10 +542,6 @@ impl CodexBackendClient {
             self.connection_budget.clone(),
         )
         .await;
-        let can_reduce_history = requirement == TransportRequirement::NewChain
-            && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
-            && !request.websocket_frame
-            && request.downstream_websocket_connection_id.is_none();
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
             socket.prepare_continuation(
                 can_reduce_history.then_some(websocket_request),
@@ -541,9 +550,13 @@ impl CodexBackendClient {
                     && request.defer_failed_continuation,
             );
         }
+        if can_reduce_history && request.account_switch.is_some() {
+            super::correlation::omit_git_session_ids(websocket_request.body_mut());
+        }
         crate::compat::normalize_codex_outbound_input(
             websocket_request.body_mut(),
-            projection.original_items.as_mut(),
+            request.account_switch.is_some(),
+            projection.input_edits.as_mut(),
         );
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
@@ -734,7 +747,7 @@ impl CodexBackendClient {
             return Ok(());
         }
         let headers = self.request_headers_for_websocket_response(request, context)?;
-        let profile_key = websocket_connection_profile(&headers);
+        let profile_key = websocket_connection_profile(&headers, request, context);
         let opening_headers: Vec<_> = headers
             .iter()
             .filter_map(|(name, value)| {
@@ -1089,7 +1102,12 @@ fn is_websocket_lifecycle_prelude(frame: &[u8]) -> bool {
         })
 }
 
-fn websocket_connection_profile(headers: &HeaderMap) -> String {
+fn websocket_connection_profile(
+    headers: &HeaderMap,
+    request: &CodexResponsesRequest,
+    context: CodexRequestContext<'_>,
+) -> String {
+    let switched = super::qx_application::switched_opening_identity(request, context);
     let identity = [
         "originator",
         "user-agent",
@@ -1114,10 +1132,12 @@ fn websocket_connection_profile(headers: &HeaderMap) -> String {
     let session = headers
         .get("session-id")
         .and_then(|value| value.to_str().ok())
+        .or_else(|| switched.as_ref().map(|ids| ids[0].as_str()))
         .unwrap_or_default();
     let thread = headers
         .get("thread-id")
         .and_then(|value| value.to_str().ok())
+        .or_else(|| switched.as_ref().map(|ids| ids[1].as_str()))
         .unwrap_or_default();
     // A renewed Token may retain State, but a new chain must authenticate again.
     // Keep secrets out of the pool key/Debug; exact owners still resolve normally.
@@ -1145,6 +1165,7 @@ fn websocket_connection_profile(headers: &HeaderMap) -> String {
     let window = headers
         .get("x-codex-window-id")
         .and_then(|value| value.to_str().ok())
+        .or_else(|| switched.as_ref().map(|ids| ids[2].as_str()))
         .unwrap_or_default()
         .trim();
     // Do not retain the new opening attributes in the pool key's Debug output.
@@ -1314,6 +1335,7 @@ fn append_privacy_connection_profile(
     profile: &mut String,
     headers: &HeaderMap,
     original_headers: Option<&HeaderMap>,
+    switched: Option<(&AccountSwitch, super::correlation::AccountCorrelation<'_>)>,
 ) {
     if let Some(original) = original_headers {
         use sha2::{Digest, Sha256};
@@ -1337,8 +1359,18 @@ fn append_privacy_connection_profile(
             digest.update(name.as_bytes());
             digest.update(headers.get_all(name).iter().count().to_le_bytes());
             for value in headers.get_all(name) {
-                digest.update(value.len().to_le_bytes());
-                digest.update(value.as_bytes());
+                let metadata = if name == "x-codex-turn-metadata"
+                    && let Some((switch, scope)) = switched
+                {
+                    super::correlation::switched_turn_metadata_profile(value, switch, scope)
+                } else {
+                    None
+                };
+                let bytes = metadata
+                    .as_ref()
+                    .map_or_else(|| value.as_bytes(), |s| s.as_bytes());
+                digest.update(bytes.len().to_le_bytes());
+                digest.update(bytes);
             }
         }
         // 改写后的握手头必须参与池身份，避免复用仍携带旧隐私值的连接

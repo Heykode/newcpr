@@ -2,6 +2,7 @@
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::operation::Operation;
+use gateway_protocol::http::is_downstream_environment_request_header;
 use gateway_protocol::openai::is_transport_managed_request_header;
 use serde_json::Value;
 
@@ -77,18 +78,36 @@ pub(crate) fn request_headers(
     headers
 }
 
+fn oauth_private_header(name: &str) -> bool {
+    is_downstream_environment_request_header(name)
+        || name.starts_with("x-goog-authenticated-")
+        || matches!(
+            name,
+            "api-key"
+                | "apikey"
+                | "x-serverless-authorization"
+                | "x-goog-iap-jwt-assertion"
+                | "x-goog-authuser"
+                | "x-goog-quota-user"
+                | "x-http-session-id"
+                | "x-session-id"
+        )
+}
+
 pub(super) fn managed_header(name: &str, passthrough: bool) -> bool {
     let name = name.to_ascii_lowercase();
     if matches!(name.as_str(), "user-agent" | "x-goog-api-client") {
         return !passthrough;
     }
     is_transport_managed_request_header(&name)
+        || oauth_private_header(&name)
         || gateway_protocol::request::is_client_identity_header(&name)
         || matches!(
             name.as_str(),
             "content-type"
                 | "accept"
                 | "x-goog-user-project"
+                | "x-aicode-account-track"
                 | "x-goog-ext-525006001-bin"
                 | "originator"
                 | "version"

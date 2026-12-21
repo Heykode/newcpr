@@ -10,6 +10,7 @@ import Scrollbar from './BaseScrollbar.vue'
 import { clearButtonClass } from './controls/clear-button'
 import { getInputClasses, inputFieldClass } from './controls/input-styles'
 import { useLocale } from './controls/locale'
+import { activateOverlay, deactivateOverlay } from './controls/overlay-owner'
 import SelectTags from './controls/SelectTags.vue'
 import { useSelect } from './controls/useSelect'
 
@@ -235,6 +236,9 @@ defineExpose({ focus: () => triggerRef.value?.focus(), blur: () => triggerRef.va
     <Teleport to="body">
       <Transition
         name="cp-slide-fade"
+        @before-leave="deactivateOverlay"
+        @before-enter="activateOverlay"
+        @leave-cancelled="activateOverlay"
       >
         <div
           v-if="open"

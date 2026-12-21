@@ -225,29 +225,63 @@ impl<'a> AccountCorrelation<'a> {
             headers.insert("x-codex-turn-metadata", value);
         }
     }
+}
 
-    pub(super) fn scope_input(self, body: &mut Value, omit_session_ids: bool) {
-        crate::automatic_context::map_git_contexts(body, |git| {
-            if omit_session_ids {
-                return git.as_object_mut().map_or(0, |object| {
-                    let before = object.len();
-                    object.remove("sessionId");
-                    object.remove("threadId");
-                    before - object.len()
-                });
-            }
-            let mut changed = 0;
-            for name in ["sessionId", "threadId"] {
-                if let Some(Value::String(raw)) = git.get_mut(name)
-                    && let Some(mapped) = self.field(name, raw)
-                {
-                    *raw = mapped;
-                    changed += 1;
-                }
-            }
-            changed
-        });
+pub(super) fn switched_turn_metadata_profile(
+    value: &HeaderValue,
+    switch: &super::protocol::responses::AccountSwitch,
+    scope: AccountCorrelation<'_>,
+) -> Option<String> {
+    if switch.turn_ids.is_empty() {
+        return None;
     }
+    let mut metadata = serde_json::from_slice::<Map<String, Value>>(value.as_bytes()).ok()?;
+    for (index, name, id) in &switch.turn_ids {
+        if !metadata.contains_key(name) {
+            let id = if id.is_empty() {
+                String::new()
+            } else {
+                scope.field(name, id)?
+            };
+            metadata.shift_insert(
+                (*index).min(metadata.len()),
+                name.clone(),
+                Value::String(id),
+            );
+        }
+    }
+    super::request::encode_turn_metadata(&metadata)
+}
+
+pub(super) fn omit_git_session_ids(fields: &mut Map<String, Value>) {
+    let mut body = Value::Object(std::mem::take(fields));
+    scope_git_context(&mut body, None);
+    if let Value::Object(restored) = body {
+        *fields = restored;
+    }
+}
+
+pub(super) fn scope_git_context(body: &mut Value, scope: Option<AccountCorrelation<'_>>) {
+    crate::automatic_context::map_git_contexts(body, |git| {
+        let Some(scope) = scope else {
+            return git.as_object_mut().map_or(0, |object| {
+                let before = object.len();
+                object.remove("sessionId");
+                object.remove("threadId");
+                before - object.len()
+            });
+        };
+        let mut changed = 0;
+        for name in ["sessionId", "threadId"] {
+            if let Some(Value::String(raw)) = git.get_mut(name)
+                && let Some(mapped) = scope.field(name, raw)
+            {
+                *raw = mapped;
+                changed += 1;
+            }
+        }
+        changed
+    });
 }
 
 pub(crate) fn scope_file_thread(

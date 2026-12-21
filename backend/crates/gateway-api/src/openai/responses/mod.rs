@@ -2,6 +2,7 @@
 
 mod error;
 mod http;
+mod ingress;
 mod keepalive;
 mod request;
 mod response;

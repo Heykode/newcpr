@@ -90,6 +90,7 @@
 - openaiRequestSettings 的国家策略默认 default（发送 null）；迁移只把旧 follow_location 改为 default、旧 us 驻留改为 null，保留其他国家/驻留/路由和 Guardian 配置，并推进设置修订号。
 - openaiRequestSettings 保存国家策略、OAuth Guardian 开关、residency（默认 null）和 accountRoutingOverride。null 显式清空；请求和后台任务冻结当轮保存值，HTTP/WS/后台 OAuth 都应用。
 - openaiWebsocketPool 保存 enabled、maxAgeMs、fastPathBudgetMs、idleTimeoutMs、streamIdleTimeoutMs。流式 idle=0 使用传输默认；设置更新不重建共享池，连接寿命在创建时冻结。
+- fastPathBudgetMs 是允许 HTTP 回退时的连续无进展时限。建连排队计入首次等待；TCP 连通或实际读取代理、TLS、Upgrade 数据才刷新空闲时限。同一 opening 的等待者共享进展，停滞后不能重新计时。保留 15 秒总上限、连接预算、已发送保护和强制 WS 归属。
 - 本地每账号有效并发只限制同时 opening；成功、失败、取消释放。存活 busy/idle/closing 不占 opening；不新增抢先回收不匹配 idle 的行为，物理出口容量继续生效。普通请求并发独立且不变。
 - 首次升级只导入一次旧 YAML；旧数据库寿命/流式超时覆盖优先。之后数据库为权威，Core 初始化必须在首个请求前发布池设置，不能等后台刷新才生效。
 - AGY observed_plan 进入 AttemptRecord 和 PostgreSQL usage/ops 历史。None 代表未观测，显式未知不借用当前账号套餐；新旧历史不可用当前可变显示名重写。

@@ -15,6 +15,7 @@ path = "tests/main.rs"
 # 与 Codex 0.179.0 的 MCP SDK 固定到同一提交，仅复用协议和版本协商，HTTP 出口由 Provider 持有
 rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", rev = "3a03a8418e431cea9329c0956e4f680c99e6047b", version = "=3.14.0", default-features = false, features = ["client"] }
 base64 = "0.23.0"
+bytes = "1.11.1"
 http = "1.4.0"
 httpdate = "1.0.3"
 memchr = "2.8.3"

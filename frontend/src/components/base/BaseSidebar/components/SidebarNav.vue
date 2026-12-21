@@ -121,6 +121,14 @@ function select(index: string) {
 }
 
 function activate(item: SidebarItem) {
+  if (item.disabled)
+    return
+  if (props.collapse && item.children?.length === 1) {
+    const child = item.children[0]
+    if (child && !child.disabled)
+      select(child.index)
+    return
+  }
   if (item.children?.length && !props.collapse) {
     if (isExpanded(item))
       close(item.index)
@@ -154,12 +162,14 @@ defineExpose({ open, close, updateActiveIndex })
         <div v-for="(item, index) in items" :key="item.index" class="grid min-w-0">
           <SidebarEntry
             :item="item"
+            :disabled="collapse && item.children?.length === 1 && item.children[0]?.disabled"
             :active="isActive(item)"
             :collapsed="collapse"
-            :expandable="Boolean(item.children?.length)"
+            :expandable="Boolean(item.children?.length) && !(collapse && item.children?.length === 1)"
             :expanded="isExpanded(item)"
             :controls="`${submenuId}-${index}`"
             @activate="activate(item)"
+            @select="select"
           />
           <div
             v-if="item.children?.length"

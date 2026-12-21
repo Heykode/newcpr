@@ -75,9 +75,9 @@ async function main() {
       const motion = await leaving.evaluate((mask) => {
         const outer = getComputedStyle(mask)
         const inner = getComputedStyle(mask.querySelector('.cp-modal-panel'))
-        return [outer.transitionProperty, outer.transitionDuration, inner.transitionDuration, outer.transitionTimingFunction === inner.transitionTimingFunction]
+        return [outer.transitionProperty, inner.transitionProperty, outer.transitionDuration, inner.transitionDuration, outer.transitionTimingFunction === inner.transitionTimingFunction, mask.inert]
       })
-      assert.deepEqual(motion, ['background-color, backdrop-filter', '0.2s', '0.2s', true])
+      assert.deepEqual(motion, ['opacity', 'transform', '0.2s', '0.2s', true, true])
       assert.equal(await leaving.getByLabel('名称', { exact: true }).inputValue(), 'exit-frame-name')
       assert.equal(await leaving.getByRole('heading').textContent(), '编辑 API Key')
       await page.screenshot({ path: `${output}/exit-frame-${width}.png` })

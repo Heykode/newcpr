@@ -4222,5 +4222,13 @@
     "file_sha256": "67ce0706897aee5f11696a745ecda579306a2718e2a11d8f5c8bee0820bf3b43",
     "line_sha256": "3f38fe650b6ee1a2a780c28e6a85fc7f3944ed5a6d440efba94da0db6a8757b5",
     "reason": "Re-reviewed the location-routing fixture's same synthetic authentication. Both requests are handled by the local mock proxy, not an external provider."
+  },
+  {
+    "path": "backend/crates/providers/antigravity/tests/profile/artifact.rs",
+    "rule": "non-example-ip",
+    "line": 141,
+    "file_sha256": "0f694775e81dc034e48eb649fe98fe64bd148d4b889e42ab40f5a041fed580d1",
+    "line_sha256": "82748d73b28f5672950cab759ddc9564c5bb35e9f0347d2d66361086be90f7fd",
+    "reason": "Reviewed the synthetic CLI binary marker. A four-part version must not match a three-part version suffix. The fixture is not a network address."
   }
 ]

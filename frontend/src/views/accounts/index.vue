@@ -70,6 +70,7 @@ import { accountHasReloginTotp, reloginTotpEmailSet } from './relogin-availabili
 const showSchedule = shallowRef(false)
 const selectedIds = ref<Set<string>>(new Set())
 const isMobile = useMediaQuery('(max-width: 767px)')
+const AccountDesktopTable = BaseTable<AccountRow>
 const applyingTemplate = shallowRef(false)
 const applyingQualityTemplate = shallowRef(false)
 const forecastAccount = ref<AccountRow | null>(null)
@@ -560,7 +561,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       <template #body>
         <div ref="tableArea" class="flex min-h-0 flex-col max-[22.5rem]:-mx-4" :class="{ 'h-full': !isMobile }">
           <component
-            :is="isMobile ? AccountMobileList : BaseTable"
+            :is="isMobile ? AccountMobileList : AccountDesktopTable"
             ref="accountTable"
             :class="[isMobile ? undefined : 'account-table min-h-100 flex-1 [--cp-table-row-height:72px] contain-size @lg/page:min-h-48', { 'select-none': isDragging }]"
             v-bind="isMobile ? { hasTotp: hasReloginTotp } : {}"

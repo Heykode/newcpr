@@ -111,10 +111,10 @@ watch(
         </div>
         <span class="inline-flex shrink-0 items-center gap-2 text-cp-xs text-cp-text-secondary"><i class="size-1.5 rounded-full bg-cp-success" />{{ t('navigation.online') }}</span>
       </header>
-      <!-- The opaque background belongs to the actual scrolling layer. -->
-      <BaseScrollbar ref="pageScrollbarRef" class="min-h-0 flex-1 [&>div:first-child]:bg-cp-bg-layout">
-        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)" :class="{ 'relative isolate': themeStore.activeFestival }">
-          <FestivalScene v-if="themeStore.activeFestival" :festival="themeStore.activeFestival" />
+      <!-- 节日场景固定在滚动层后方，其他日期仍让滚动层绘制不透明底色。 -->
+      <FestivalScene v-if="themeStore.activeFestival" :festival="themeStore.activeFestival" />
+      <BaseScrollbar ref="pageScrollbarRef" class="min-h-0 flex-1" :class="{ '[&>div:first-child]:bg-cp-bg-layout': !themeStore.activeFestival }">
+        <div class="page-content flex min-h-full min-w-0 flex-col p-(--page-padding)">
           <RouterView v-slot="{ Component }">
             <component :is="Component" class="min-h-0 flex-1" />
           </RouterView>

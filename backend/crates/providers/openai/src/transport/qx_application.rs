@@ -100,13 +100,29 @@ fn wire_identity(
     })
 }
 
+/// Only for pool matching. Never put the omitted identifiers back in the handshake.
+pub(super) fn switched_opening_identity(
+    request: &CodexResponsesRequest,
+    context: CodexRequestContext<'_>,
+) -> Option<[String; 3]> {
+    let switch = request.account_switch.as_ref()?;
+    let ids = wire_identity(
+        request,
+        CodexRequestContext {
+            codex_window_id: context.codex_window_id.or(switch.window_id.as_deref()),
+            ..context
+        },
+    )?;
+    Some([ids.session, ids.thread, ids.window])
+}
+
 /// Project only the outbound copy; account selection and continuation anchors remain original.
 pub fn project_response_request(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexResponsesRequest {
     let mut projected = request.clone();
-    project_response_copy(&mut projected, context, None);
+    project_response_copy(&mut projected, context, None, false);
     projected
 }
 
@@ -114,6 +130,7 @@ pub(super) fn project_response_copy(
     projected: &mut CodexResponsesRequest,
     context: CodexRequestContext<'_>,
     profile: Option<&CodexWireProfile>,
+    match_history: bool,
 ) {
     if projected.identity_seed.is_none() {
         projected.identity_seed = Some(identity_seed(projected, context.request_id));
@@ -126,7 +143,7 @@ pub(super) fn project_response_copy(
         profile,
         scope,
         projected.guardian_role,
-        projected.omit_session_ids,
+        projected.account_switch.is_some() && !match_history,
     );
     if scope.is_some() {
         projected.correlation_originals = mapped.into_inner();
@@ -148,7 +165,7 @@ pub(super) fn project_response_body(
         Some(profile),
         correlation_scope(request, context),
         request.guardian_role,
-        request.omit_session_ids,
+        request.account_switch.is_some(),
     );
 }
 
@@ -163,8 +180,10 @@ fn project_body(
     if let Some(profile) = profile {
         profile.apply_response_identity(body);
     }
+    if scope.is_some() || omit_session_ids {
+        super::correlation::scope_git_context(body, scope.filter(|_| !omit_session_ids));
+    }
     let Some(scope) = scope else { return };
-    scope.scope_input(body, omit_session_ids);
     let Some(body) = body.as_object_mut() else {
         return;
     };
@@ -225,7 +244,7 @@ pub fn apply_response_headers(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexClientResult<()> {
-    if request.omit_session_ids {
+    if request.account_switch.is_some() {
         // 兼容头不能从本地续接锚点重建旧会话。保留已筛选的独立请求 ID 或网关回退值。
         headers.remove("session_id");
         headers.remove("conversation_id");

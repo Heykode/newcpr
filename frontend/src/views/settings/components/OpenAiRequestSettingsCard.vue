@@ -50,7 +50,7 @@ const fields = poolKeys.map(key => ({
         <template #label-extra>
           <HelpPopover :label="t(`settings.websocketPool.${field.key}`)" :content="t(`settings.websocketPool.${field.key}Help`)" />
         </template>
-        <BaseInput v-model="field.value.value" :aria-label="t(`settings.websocketPool.${field.key}`)" type="number" v-bind="settingsLimits[field.key]" step="1" :disabled="disabled" />
+        <BaseInput v-model="field.value.value" :aria-label="t(`settings.websocketPool.${field.key}`)" type="number" class="w-full text-left" v-bind="settingsLimits[field.key]" step="1" :disabled="disabled" />
       </BaseFormItem>
     </div>
   </BaseCard>

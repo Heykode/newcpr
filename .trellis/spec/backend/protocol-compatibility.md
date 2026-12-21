@@ -19,6 +19,10 @@ rerun HTTP/WS schema compatibility plus workspace checks after changing it.
 
 ## 原生请求与图片流
 
+- Responses HTTP 先鉴权再读取正文。分块 zstd 的所有帧共用鉴权快照的解压上限，
+  每帧回溯窗口仍独立限制为 64 MiB。收包与解压计时可以重叠。历史匹配只在完整字节
+  一致时复用上传摘要；改写或索引失效时重新计算，不得改变历史匹配。首个 `next_event`
+  等待任务持有索引，心跳不提前释放；首次读取结束或取消即释放，不移交给交付流或连接池。
 - Codex OAuth 在 HTTP 和 WS 最终发送前，仅去掉 `input` 项及其 `content` / `output`
   部件中的 `prompt_cache_breakpoint`。保留工具实参、其他扩展、原始历史和加密内容。
   WS 增量组帧临时移动的字段在成功、失败、取消和 HTTP 回退前都必须还原；
@@ -460,7 +464,12 @@ events, then use the existing encoder and single execution finalization.
 - Convert string input during encoding on a copy, before account selection.
   The existing string/list content-anchor equivalence must keep routing,
   session and cache identity unchanged. Preserve the original protocol payload.
-- Preserve call_id links, references, encrypted history, compaction and unknown shapes.
+- Preserve call_id links, references, compaction and unknown shapes. Keep the full
+  encrypted history locally. Only the explicitly switched Codex outbound copy omits
+  unreferenced reasoning items with nonblank string ciphertext. Do not omit linked
+  items (including ID-only references), other ciphertext, or later same-account history.
+  Match the privacy-projected WS prefix before filtering the tail. Never restore
+  omitted identifiers to the handshake. Reproject HTTP fallback from the original.
   On the selected OAuth send copy, omit an `item_` message ID only when it is
   unreferenced and has complete inline plain-text content. Preserve references,
   encrypted/tool/unknown content and other IDs. Do not rewrite `item_` to `msg_`,
@@ -476,7 +485,7 @@ events, then use the existing encoder and single execution finalization.
   Preserve order/text; do not overwrite existing summaries or drop unknown fields.
   Only missing/null/empty ciphertext permits this conversion. An unreferenced `rs_`
   ID is removed in stateless mode to avoid an impossible store lookup; explicit
-  store=true retains it. Never alter the encrypted reasoning ID or ciphertext.
+  store=true retains it. This conversion never alters encrypted IDs or ciphertext.
 - Ordinary requests create client_metadata["x-codex-installation-id"]. Guardian
   sampler only replaces an existing installation key and never creates it. Replace
   existing installation_id/installationId aliases but never create missing aliases.
@@ -584,6 +593,12 @@ events, then use the existing encoder and single execution finalization.
 
 ## Antigravity GenAI 与 Chat
 
+- For personal OAuth, filter downstream environment, account and session headers
+  even in passthrough mode. Only native generation with valid CLI labels can derive
+  request and session identifiers. Preserve explicit session fields. Count, search
+  and translated Chat must not acquire native CLI trajectory identifiers.
+- Only the two known Gemini Team tier IDs get a fallback label. Prefer the actual
+  description and tolerate quota groups without buckets.
 - AGY accepts native GenAI and Chat; Responses/Messages compatibility is retired by approved scope.
 - Platform system text is prepended to client system parts without losing metadata. Generation and
   countTokens share this rule. Do not replace client global/project/tool instructions wholesale.

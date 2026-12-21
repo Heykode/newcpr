@@ -6,6 +6,7 @@ import { clamp } from 'es-toolkit'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useAttrs, useId, watch } from 'vue'
 import { fitFloatingPanel, supportsAnchorPosition, useFloatingPositionUpdates } from './controls/floating-position'
 import { useEscapeLayer } from './controls/keyboard'
+import { activateOverlay, deactivateOverlay, useOverlayOwner } from './controls/overlay-owner'
 
 type PopoverTrigger = 'click' | 'hover' | 'hover-click'
 type PopoverSide = 'top' | 'right' | 'bottom' | 'left'
@@ -35,6 +36,7 @@ const props = withDefaults(
     disabled?: boolean
     /** 包含 hover 的触发方式打开弹窗的延迟（毫秒）；click 触发不生效。 */
     hoverDelay?: number
+    hoverCloseDelay?: number
     enterable?: boolean
     role?: 'tooltip' | 'dialog'
     anchorElement?: HTMLElement | null
@@ -54,6 +56,7 @@ const props = withDefaults(
     showArrow: true,
     disabled: false,
     hoverDelay: 400,
+    hoverCloseDelay: 90,
     anchorElement: null,
     hoverElement: null,
     animatePosition: false,
@@ -65,6 +68,7 @@ const emit = defineEmits<{ closed: [] }>()
 const panelId = `cp-popover-${useId()}`
 let previouslyFocused: HTMLElement | null = null
 const open = defineModel<boolean>({ default: false })
+const owner = useOverlayOwner(closePopover)
 const attrs = useAttrs()
 
 const rootRef = ref<HTMLElement | null>(null)
@@ -301,7 +305,7 @@ defineExpose({
 })
 
 async function openPopover() {
-  if (props.disabled || open.value)
+  if (props.disabled || open.value || owner?.value === false)
     return
 
   clearHoverOpenTimer()
@@ -385,8 +389,13 @@ function handleHoverLeave() {
 
   clearHoverOpenTimer()
   clearHoverCloseTimer()
-  hoverCloseTimer.value = window.setTimeout(closePopover, 90)
+  hoverCloseTimer.value = window.setTimeout(closePopover, props.hoverCloseDelay)
 }
+
+watch(() => props.disabled, (disabled) => {
+  if (disabled)
+    closePopover()
+})
 
 whenever(open, async () => {
   await nextTick()
@@ -455,6 +464,7 @@ function restoreFocus() {
 }
 
 function freezeLeavePosition(element: Element) {
+  deactivateOverlay(element)
   if (!(element instanceof HTMLElement))
     return
   const rect = element.getBoundingClientRect()
@@ -471,6 +481,7 @@ function freezeLeavePosition(element: Element) {
   })
 }
 function restorePosition(element: Element) {
+  activateOverlay(element)
   if (!(element instanceof HTMLElement))
     return
   const style = leavingStyle.get(element)

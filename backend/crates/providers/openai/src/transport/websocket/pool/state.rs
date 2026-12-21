@@ -405,7 +405,7 @@ impl WebSocketPoolSlot {
 pub(super) struct WebSocketPoolConnecting {
     pub(super) max_age: Duration,
     pub(super) id: Uuid,
-    pub(super) started_at: Instant,
+    pub(super) progress: super::super::progress::OpeningProgress,
     pub(super) outcome: watch::Sender<WebSocketPoolConnectOutcome>,
     pub(super) cancellation: CancellationToken,
 }
