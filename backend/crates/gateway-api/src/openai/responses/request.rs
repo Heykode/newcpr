@@ -332,7 +332,7 @@ impl fmt::Debug for ResponsesRequestMetadata {
 /// 一次成功解码的 Responses 请求。
 #[derive(Clone, PartialEq)]
 pub struct DecodedResponsesRequest {
-    operation: Operation,
+    pub(super) operation: Operation,
     metadata: ResponsesRequestMetadata,
 }
 
@@ -430,9 +430,15 @@ pub(in crate::openai) fn decode_request_with_headers_limit(
         decompress_ms = started.elapsed().as_millis(),
         decoded_bytes = decompressed.as_ref().ok().map(|body| body.len()),
         accepted = decompressed.is_ok(), "HTTP request body decompressed");
-    let body = decompressed?;
+    decode_decompressed(&decompressed?, headers)
+}
+
+pub(super) fn decode_decompressed(
+    body: &[u8],
+    headers: &HeaderMap,
+) -> Result<DecodedResponsesRequest, RequestDecodeError> {
     let started = std::time::Instant::now();
-    let decoded = decode_request_inner(&body, &OpenAiRequestHeaders::from_headers(headers));
+    let decoded = decode_request_inner(body, &OpenAiRequestHeaders::from_headers(headers));
     tracing::info!(target: "request_trace", stage = "http.body.decoded",
         decode_ms = started.elapsed().as_millis(), accepted = decoded.is_ok(),
         "HTTP request body decoded");
@@ -440,7 +446,7 @@ pub(in crate::openai) fn decode_request_with_headers_limit(
 }
 
 /// zstd 回溯窗口独立于输出上限，调大管理设置不能放大解码器内部分配。
-const MAX_ZSTD_WINDOW_LOG: u32 = 26;
+pub(super) const MAX_ZSTD_WINDOW_LOG: u32 = 26;
 
 /// 按 `Content-Encoding` 解压下游请求体。
 ///

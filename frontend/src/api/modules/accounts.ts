@@ -871,6 +871,9 @@ export function updateAccount(data: AccountUpdateParam, options: RequestOptions 
   })
 }
 
+export const MAX_ACCOUNT_BATCH_UPDATE = 1000
+export const MAX_ACCOUNT_DELETE_EXPORT = 200
+
 export function batchUpdateAccounts(data: AccountBatchUpdateParam, options: RequestOptions = {}) {
   return request<AccountBatchUpdateResponse>({
     url: '/api/admin/accounts/batch-update',

@@ -21,6 +21,9 @@
       "disableProxy": "Disable proxy",
       "enableProxy": "Enable proxy",
       "deleteProxy": "Delete proxy",
+      "deleteSummary": "Deleted {removed} of {total} proxies",
+      "previewFailed": "Could not verify proxy bindings. Refresh and try again.",
+      "refreshFailed": "List refresh failed. Refresh to verify the result.",
       "testInProgress": "A proxy test is running, wait for it to finish",
       "testFailed": "Proxy test failed",
       "connectedWithDetails": "{name}: connected, {message}",
@@ -156,7 +159,9 @@
       "disable": "Disable “{name}”?",
       "disableDescription": "New requests from linked accounts will use the deployment default, proxy settings and bindings are kept and resume when reenabled",
       "delete": "Delete “{name}”?",
-      "deleteDescription": "Linked accounts will be unlinked and new requests will use the deployment default"
+      "deleteMany": "Delete the {count} selected proxies?",
+      "deleteDescription": "This removes {business} request bindings. New requests will use the deployment default. The {maintenance} dedicated maintenance bindings will remain, but maintenance will stop until you change their routes.",
+      "deletePending": "Another {count} pending profiles need new routes."
     },
     "assignment": {
       "title": "Assign accounts",

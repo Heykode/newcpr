@@ -8,9 +8,9 @@ use axum::{
 use gateway_admin::model::{
     PageSize, Revision,
     proxies::{
-        DetectedProxyLocation, NewProxy, ProxyAccountListQuery, ProxyBatchResult, ProxyListQuery,
-        ProxyLocationDetection, ProxyMutation, ProxyRecord, ProxyTestResult, ProxyTestTargets,
-        TestProxy, UpdateProxy,
+        DeleteProxy, DetectedProxyLocation, NewProxy, ProxyAccountListQuery, ProxyBatchResult,
+        ProxyListQuery, ProxyLocationDetection, ProxyMutation, ProxyRecord, ProxyTestResult,
+        ProxyTestTargets, TestProxy, UpdateProxy,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -73,18 +73,27 @@ struct UpdateRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct IdRequest {
-    id: String,
-    revision: u64,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TestRequest {
     id: String,
     revision: u64,
     #[serde(default)]
     detect_location: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DeleteRequest {
+    id: String,
+    revision: u64,
+    #[serde(default, deserialize_with = "binding_snapshot")]
+    binding_snapshot: Option<String>,
+}
+
+// 旧客户端允许省略快照；显式 null 不能降级为无保护删除。
+fn binding_snapshot<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -241,6 +250,10 @@ where
         .route("/api/admin/proxies/create-batch", post(create_batch::<S>))
         .route("/api/admin/proxies/test-batch", post(test_batch::<S>))
         .route("/api/admin/proxies/update", post(update::<S>))
+        .route(
+            "/api/admin/proxies/delete-preview",
+            post(preview_delete::<S>),
+        )
         .route("/api/admin/proxies/delete", post(delete::<S>))
         .route("/api/admin/proxies/test", post(test::<S>))
         .route("/api/admin/proxies/probe", post(probe::<S>))
@@ -338,27 +351,13 @@ async fn test_batch<S>(
 where
     S: AdminSessionState + Send + Sync,
 {
-    if !(1..=100).contains(&values.len()) {
-        return Err(AdminError::bad_request("一次需要提交 1 至 100 条代理"));
-    }
-    let commands = values
-        .into_iter()
-        .map(|value| {
-            let request: TestRequest = serde_json::from_value(value)
-                .map_err(|_| gateway_admin::model::AdminError::invalid("代理参数格式不正确"))?;
-            let revision = if request.revision <= i64::MAX as u64 {
-                Revision::new(request.revision).ok()
-            } else {
-                None
-            }
-            .ok_or_else(|| gateway_admin::model::AdminError::invalid("代理版本不合法"))?;
-            Ok(TestProxy {
-                id: request.id,
-                revision,
-                detect_location: request.detect_location,
-            })
+    let commands = decode_targets(values, |request: TestRequest| {
+        Ok(TestProxy {
+            id: request.id,
+            revision: batch_revision(request.revision)?,
+            detect_location: request.detect_location,
         })
-        .collect();
+    })?;
     let result = state
         .admin_services()
         .proxies()
@@ -366,6 +365,41 @@ where
         .await
         .map_err(map_error)?;
     Ok(batch_response(result, ProxyView::from))
+}
+
+fn batch_revision(value: u64) -> Result<Revision, gateway_admin::model::AdminError> {
+    revision(value).map_err(|_| gateway_admin::model::AdminError::invalid("代理版本不合法"))
+}
+
+fn decode_targets<T: serde::de::DeserializeOwned, C>(
+    requests: Vec<serde_json::Value>,
+    command: impl Fn(T) -> Result<C, gateway_admin::model::AdminError>,
+) -> Result<Vec<Result<C, gateway_admin::model::AdminError>>, AdminError> {
+    if !(1..=100).contains(&requests.len()) {
+        return Err(AdminError::bad_request("一次需要提交 1 至 100 条代理"));
+    }
+    // 缺少版本或带有多余字段的项也不能掩盖重复 ID。
+    let mut ids = std::collections::HashSet::with_capacity(requests.len());
+    for request in &requests {
+        if let Some(id) = request.get("id").and_then(serde_json::Value::as_str)
+            && !ids.insert(id)
+        {
+            return Err(AdminError::bad_request("批量操作不能包含重复代理"));
+        }
+    }
+    Ok(requests
+        .into_iter()
+        .map(|value| {
+            if !value.is_object() {
+                return Err(gateway_admin::model::AdminError::invalid(
+                    "代理参数格式不正确",
+                ));
+            }
+            let request = serde_json::from_value(value)
+                .map_err(|_| gateway_admin::model::AdminError::invalid("代理参数格式不正确"))?;
+            command(request)
+        })
+        .collect())
 }
 
 async fn probe_direct<S>(
@@ -600,27 +634,50 @@ where
     ))
 }
 
-async fn delete<S>(
-    auth: AdminAuth,
+async fn preview_delete<S>(
+    _: AdminAuth,
     State(state): State<S>,
-    AdminJson(request): AdminJson<IdRequest>,
+    AdminJson(ids): AdminJson<Vec<String>>,
 ) -> Result<impl IntoResponse, AdminError>
 where
     S: AdminSessionState + Send + Sync,
 {
-    let result = state
+    let preview = state
         .admin_services()
         .proxies()
-        .delete(
-            &request.id,
-            revision(request.revision)?,
-            &auth.context().mutation_context(),
-        )
+        .preview_delete(ids)
         .await
         .map_err(map_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(serde_json::json!({"configRevision": result.get()})),
+        AdminEnvelope::ok(preview),
+    ))
+}
+
+async fn delete<S>(
+    auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(requests): AdminJson<Vec<serde_json::Value>>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let commands = decode_targets(requests, |request: DeleteRequest| {
+        Ok(DeleteProxy {
+            id: request.id,
+            revision: batch_revision(request.revision)?,
+            binding_snapshot: request.binding_snapshot,
+        })
+    })?;
+    let results = state
+        .admin_services()
+        .proxies()
+        .delete_batch(commands, &auth.context().mutation_context())
+        .await
+        .map_err(map_error)?;
+    Ok(batch_response(
+        results,
+        |revision| serde_json::json!({"configRevision": revision.get()}),
     ))
 }
 

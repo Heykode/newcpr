@@ -59,7 +59,8 @@ async function main() {
     }))
     await page.route('**/dev/api/admin/accounts/delete', (route) => {
       deletions.push(route.request().postDataJSON())
-      return fulfill(route, { accountIds: deletions.at(-1).accountIds, configRevision: 1 })
+      const { accountIds } = deletions.at(-1)
+      return fulfill(route, { accountIds, deletedCount: accountIds.length })
     })
     await page.route('**/dev/api/admin/quality-ops/**', async (route) => {
       const path = new URL(route.request().url()).pathname.split('/quality-ops/')[1]
@@ -158,7 +159,8 @@ async function main() {
     await page.waitForFunction(() => document.querySelector('button[aria-label="质量检测"]')?.disabled)
     assert.equal(await page.getByRole('button', { name: '监测模板', exact: true }).isDisabled(), true)
     await page.getByRole('button', { name: '批量操作', exact: true }).click()
-    assert.equal(await page.getByRole('button', { name: '删除 (3)', exact: true }).isDisabled(), true)
+    assert.equal(await page.getByRole('menuitem', { name: '删除 (3)', exact: true }).isDisabled(), true)
+    assert.equal(await page.getByRole('menuitem', { name: '暂停调度', exact: true }).isDisabled(), true)
     await page.keyboard.press('Escape')
     await row(0).getByRole('button', { name: '更多操作', exact: true }).click()
     assert.equal(await menu.getByRole('menuitem', { name: /质量检测开关/ }).isDisabled(), true)
@@ -272,7 +274,7 @@ async function main() {
       }
       const removeSelected = async () => {
         await page.getByRole('button', { name: '批量操作', exact: true }).click()
-        await page.getByRole('button', { name: '删除 (2)', exact: true }).click()
+        await page.getByRole('menuitem', { name: '删除 (2)', exact: true }).click()
       }
       await removeSelected()
       const batch = page.getByRole('alertdialog', { name: '确认删除', exact: true })

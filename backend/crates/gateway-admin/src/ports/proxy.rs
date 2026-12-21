@@ -5,9 +5,9 @@ use super::store::AdminStoreResult;
 use crate::model::{
     MutationContext, Revision,
     proxies::{
-        ImportProxyBinding, NewProxy, ProxyAccountListQuery, ProxyAccountPage, ProxyListQuery,
-        ProxyMutation, ProxyPage, ProxyRecord, ProxyTestResult, ProxyTestTargets,
-        TargetProbeResult, UpdateProxy,
+        DeleteProxy, ImportProxyBinding, NewProxy, ProxyAccountListQuery, ProxyAccountPage,
+        ProxyDeletePreview, ProxyListQuery, ProxyMutation, ProxyPage, ProxyRecord, ProxyTestResult,
+        ProxyTestTargets, TargetProbeResult, UpdateProxy,
     },
 };
 
@@ -52,12 +52,28 @@ pub trait ProxyStore: Send + Sync {
         command: UpdateProxy,
         context: &MutationContext,
     ) -> AdminStoreResult<ProxyMutation>;
+    async fn preview_delete(&self, ids: &[String]) -> AdminStoreResult<ProxyDeletePreview>;
+    async fn delete_checked(
+        &self,
+        command: &DeleteProxy,
+        context: &MutationContext,
+    ) -> AdminStoreResult<Revision>;
     async fn delete(
         &self,
         id: &str,
         revision: Revision,
         context: &MutationContext,
-    ) -> AdminStoreResult<Revision>;
+    ) -> AdminStoreResult<Revision> {
+        self.delete_checked(
+            &DeleteProxy {
+                id: id.to_owned(),
+                revision,
+                binding_snapshot: None,
+            },
+            context,
+        )
+        .await
+    }
     async fn record_test(
         &self,
         id: &str,

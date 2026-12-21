@@ -75,7 +75,7 @@ function saveTheme(event: MouseEvent) {
 </script>
 
 <template>
-  <div class="@container flex min-h-0 min-w-0 w-full flex-col">
+  <div class="@container/editor flex min-h-0 min-w-0 w-full flex-col">
     <BasePageHeader :title="t('navigation.appearance')">
       <template #description>
         <span class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -92,7 +92,7 @@ function saveTheme(event: MouseEvent) {
 
       <template #actions>
         <div class="flex max-w-[100cqw] flex-wrap items-center justify-end gap-2">
-          <BaseButton size="sm" class="md:hidden" @click="mobilePreviewOpen = !mobilePreviewOpen">
+          <BaseButton size="sm" class="@min-[760px]/editor:hidden" @click="mobilePreviewOpen = !mobilePreviewOpen">
             <template #icon>
               <Pencil v-if="mobilePreviewOpen" class="size-3.5" />
               <Eye v-else class="size-3.5" />
@@ -127,12 +127,12 @@ function saveTheme(event: MouseEvent) {
       :aria-label="t('appearance.settings.themeEditor')"
     >
       <div
-        class="theme-workbench-body grid min-h-180 gap-3 xl:min-h-0 xl:flex-1 xl:overflow-hidden xl:grid-cols-[370px_minmax(0,1fr)]"
+        class="theme-workbench-body grid min-h-180 gap-3 @min-[760px]/editor:grid-cols-[370px_minmax(0,1fr)] xl:min-h-0 xl:flex-1 xl:overflow-hidden"
       >
         <BaseCard
           as="aside"
           padding="none"
-          class="h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3 py-3 md:grid"
+          class="h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] gap-3 py-3 @min-[760px]/editor:grid"
           :class="mobilePreviewOpen ? 'hidden' : 'grid'"
           :aria-label="t('appearance.settings.themeTokenEditingPanel')"
         >
@@ -188,7 +188,7 @@ function saveTheme(event: MouseEvent) {
           </BaseScrollbar>
         </BaseCard>
 
-        <div class="min-h-0 md:block" :class="mobilePreviewOpen ? 'block' : 'hidden'">
+        <div class="min-h-0 min-w-0 @min-[760px]/editor:block" :class="mobilePreviewOpen ? 'block' : 'hidden'">
           <ThemeEditorPreview v-model="preview" class="h-full" :theme="previewTheme" :festival="activeFestival" :style="previewStyle" />
         </div>
       </div>

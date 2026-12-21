@@ -24,7 +24,18 @@ fn metadata(window_number: u64) -> Value {
         "sentry-trace":"source-trace", "baggage":"sentry-environment=synthetic"})
 }
 
-fn desktop_git_state(context: &str) -> Value {
+pub(super) fn desktop_git_context() -> String {
+    let git = json!({
+        "sessionId":SESSION_ID, "threadId":THREAD_ID, "clientUserMessageId":"source-turn",
+        "appVersion":"previous", "appServerVersion":"previous", "path":"/workspace/project",
+        "branch":"main", "headCommitSha":"a".repeat(40), "detached":false
+    });
+    format!(
+        r#"<environment_context><git source="app" trust="untrusted">{git}</git></environment_context>"#
+    )
+}
+
+pub(super) fn desktop_git_state(context: &str) -> Value {
     let document = roxmltree::Document::parse(context).unwrap();
     let git = document
         .descendants()

@@ -126,6 +126,8 @@ const updateButtonLabel = computed(() => hasUpdate.value
 <template>
   <BaseSidebar
     ref="sidebar"
+    width="251px"
+    collapse-width="88px"
     class="z-20"
     :class="mobile ? 'flex' : 'hidden min-[961px]:flex'"
     :items="navItems"
@@ -166,31 +168,36 @@ const updateButtonLabel = computed(() => hasUpdate.value
       </span>
     </template>
     <template #footer>
-      <div
-        :class="isCollapsed ? 'grid gap-1' : 'flex min-h-11 flex-wrap items-center justify-between gap-2'"
-      >
+      <div class="sidebar-actions relative rounded-cp-lg bg-cp-fill-quaternary" :class="{ 'is-collapsed': isCollapsed, 'has-update': hasUpdate }">
         <span
-          v-if="!isCollapsed"
-          class="inline-flex h-6 items-center gap-1.5 text-cp-xs text-cp-text-secondary"
+          :aria-hidden="isCollapsed || undefined"
+          class="sidebar-status absolute inset-s-2 top-1/2 inline-flex h-6 -translate-y-1/2 items-center gap-1.5 text-cp-xs text-cp-text-secondary motion-safe:transition-opacity"
+          :class="{ 'opacity-0': isCollapsed }"
         >
           <i class="size-1.5 rounded-full bg-cp-success" />
-          {{ t('navigation.online') }}
+          <span class="truncate">{{ t('navigation.online') }}</span>
         </span>
 
-        <div :class="isCollapsed ? 'grid justify-items-center gap-1' : 'flex shrink-0 items-center gap-1 [&_button]:max-w-8'">
+        <div class="sidebar-buttons">
           <BaseIconButton
-            v-if="isCollapsed && hasUpdate"
+            v-if="hasUpdate"
+            style="--step: 5"
+            :inert="!isCollapsed"
+            :class="{ invisible: !isCollapsed }"
             variant="success"
             size="md"
             :label="updateButtonLabel"
+            :title="updateButtonLabel"
             @click="openSystemUpdate"
           >
             <ArrowUpCircle :size="19" />
           </BaseIconButton>
 
           <BaseIconButton
+            style="--step: 4"
             :size="isCollapsed ? 'md' : 'sm'"
             :label="t('auth.signOut')"
+            :title="t('auth.signOut')"
             variant="destructive"
             :disabled="authStore.loading || !authStore.isAuthenticated"
             @click="handleLogout"
@@ -199,20 +206,22 @@ const updateButtonLabel = computed(() => hasUpdate.value
           </BaseIconButton>
 
           <BaseIconButton
+            style="--step: 3"
             :size="isCollapsed ? 'md' : 'sm'"
             :label="themeToggleLabel"
+            :title="themeToggleLabel"
             @click="toggleTheme($event)"
           >
             <Sun v-if="effectiveTheme === 'dark'" :size="isCollapsed ? 19 : 18" />
             <Moon v-else :size="isCollapsed ? 19 : 18" />
           </BaseIconButton>
 
-          <AppLanguageMenu />
-          <BaseIconButton :size="isCollapsed ? 'md' : 'sm'" label="关于" @click="emit('openAbout')">
+          <AppLanguageMenu style="--step: 2" />
+          <BaseIconButton style="--step: 1" :size="isCollapsed ? 'md' : 'sm'" label="关于" title="关于" @click="emit('openAbout')">
             <Info :size="18" />
           </BaseIconButton>
 
-          <BaseIconButton v-if="mobile" size="sm" :label="t('navigation.sidebar.close')" @click="emit('close')">
+          <BaseIconButton v-if="mobile" size="sm" :label="t('navigation.sidebar.close')" :title="t('navigation.sidebar.close')" @click="emit('close')">
             <PanelLeftClose :size="18" />
           </BaseIconButton>
 
@@ -221,6 +230,7 @@ const updateButtonLabel = computed(() => hasUpdate.value
             :size="isCollapsed ? 'md' : 'sm'"
             data-sidebar-toggle
             :label="isCollapsed ? t('navigation.sidebar.expand') : t('navigation.sidebar.collapse')"
+            :title="isCollapsed ? t('navigation.sidebar.expand') : t('navigation.sidebar.collapse')"
             @click="emit('toggle')"
           >
             <PanelLeftOpen v-if="isCollapsed" :size="19" />
@@ -231,3 +241,62 @@ const updateButtonLabel = computed(() => hasUpdate.value
     </template>
   </BaseSidebar>
 </template>
+
+<style scoped>
+.sidebar-actions {
+  --action-size: clamp(32px, var(--cp-control-height), 48px);
+  --stride: calc(var(--action-size) + 4px);
+  height: 44px;
+  padding: 6px 4px;
+}
+
+.sidebar-status {
+  max-width: calc(100% - 176px);
+}
+
+.sidebar-buttons {
+  display: grid;
+  place-items: end;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100%;
+}
+
+.sidebar-buttons > * {
+  grid-area: 1 / 1;
+  position: relative;
+  inset-inline-end: calc(33px * var(--step, 0));
+  bottom: 0;
+  width: 32px;
+  height: 32px;
+}
+
+.is-collapsed {
+  height: calc(5 * var(--stride) + 4px);
+  padding: 4px;
+}
+
+.is-collapsed.has-update {
+  height: calc(6 * var(--stride) + 4px);
+}
+
+.is-collapsed .sidebar-buttons > * {
+  inset-inline-end: 0;
+  bottom: calc(var(--stride) * var(--step, 0));
+  width: var(--action-size);
+  height: var(--action-size);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-actions {
+    transition:
+      height 340ms var(--cp-ease-enter),
+      padding 340ms var(--cp-ease-enter);
+  }
+
+  .sidebar-buttons > * {
+    transition-property: inset-inline-end, bottom, width, height, color, background-color;
+    transition-duration: 340ms, 340ms, 340ms, 340ms, 150ms, 150ms;
+    transition-timing-function: var(--cp-ease-enter);
+  }
+}
+</style>

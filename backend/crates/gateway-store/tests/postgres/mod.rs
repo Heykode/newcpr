@@ -36,6 +36,7 @@ mod outbound_user_agent;
 mod pricing;
 mod provider_accounts;
 mod proxies;
+mod proxies_delete;
 mod proxy_test_locks;
 mod quality_ops;
 mod query_budget;

@@ -68,6 +68,7 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
           v-model:search="searchQuery"
           :batch-deleting="batchDeleting"
           :selected-count="selectedIds.size"
+          @clear-selected="selectedIds = new Set()"
           @create="openCreate"
           @delete-selected="showBatchDeleteModal = true"
         />
@@ -100,10 +101,10 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
             </template>
             <template #identity="{ row }">
               <div class="grid min-w-0 gap-1">
-                <strong class="truncate text-cp text-cp-text">
+                <strong data-overflow-tooltip class="truncate text-cp text-cp-text">
                   {{ row.name }}
                 </strong>
-                <span class="truncate text-cp-xs font-emphasis text-cp-text-quaternary">
+                <span data-overflow-tooltip class="truncate text-cp-xs font-emphasis text-cp-text-quaternary">
                   {{ row.description || '未填写描述' }}
                 </span>
               </div>

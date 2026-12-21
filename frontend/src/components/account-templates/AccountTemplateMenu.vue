@@ -85,7 +85,7 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <BasePopover v-model="open" class="w-auto max-w-full" :disabled="disabled || applying">
+  <BasePopover v-model="open" class="w-auto max-w-full" :disabled="disabled || (applying && !open)">
     <template #trigger>
       <BaseButton class="whitespace-nowrap" :disabled="disabled" :loading="applying" aria-label="账号模板">
         <LayoutTemplate class="size-4" />

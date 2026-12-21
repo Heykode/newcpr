@@ -1,32 +1,24 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import BaseSelect from '@/components/base/BaseSelect.vue'
+import { ref, watch } from 'vue'
+import BaseInput from '@/components/base/BaseInput.vue'
 import { t } from '@/i18n'
 
 const props = defineProps<{ label: string, nextDay?: boolean, disabled?: boolean, displayTime?: string }>()
 const time = defineModel<string>({ required: true })
-function options(count: number) {
-  return Array.from({ length: count }, (_, n) => {
-    const value = String(n).padStart(2, '0')
-    return { value, label: value }
-  })
+const draft = ref('')
+function resetDraft() {
+  draft.value = props.displayTime ?? time.value
 }
-const hours = options(24)
-const minutes = options(60)
-const hour = computed({
-  get: () => (props.displayTime ?? time.value).slice(0, 2),
-  set: (value: string | undefined) => {
-    if (value)
-      time.value = value + time.value.slice(2)
-  },
-})
-const minute = computed({
-  get: () => (props.displayTime ?? time.value).slice(3),
-  set: (value: string | undefined) => {
-    if (value)
-      time.value = time.value.slice(0, 3) + value
-  },
-})
+watch([time, () => props.displayTime, () => props.disabled], resetDraft, { immediate: true })
+
+function updateTime(value: string) {
+  if (props.disabled)
+    return
+  // 允许键盘分段输入，临时空值不写入班次，失焦时恢复最近一次有效时间。
+  draft.value = value
+  if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value))
+    time.value = value
+}
 </script>
 
 <template>
@@ -34,10 +26,9 @@ const minute = computed({
     <legend class="mb-1.5 p-0 text-cp-sm font-semibold">
       {{ props.label }}<span v-if="nextDay" class="ml-1 text-cp-xs text-cp-primary">{{ t('accounts.schedule.nextDay') }}</span>
     </legend>
-    <div class="grid grid-cols-[minmax(0,1fr)_0.5rem_minmax(0,1fr)] items-center gap-1 font-mono tabular-nums">
-      <BaseSelect v-model="hour" :disabled="disabled" :options="hours" size="sm" :aria-label="label + t('accounts.schedule.hours')" />
-      <span aria-hidden="true" class="text-cp-text-secondary">:</span>
-      <BaseSelect v-model="minute" :disabled="disabled" :options="minutes" size="sm" :aria-label="label + t('accounts.schedule.minutes')" />
-    </div>
+    <BaseInput
+      type="time" step="60" size="sm" class="w-full tabular-nums" :model-value="draft"
+      :disabled="disabled" :aria-label="label" @update:model-value="updateTime" @blur="resetDraft"
+    />
   </fieldset>
 </template>

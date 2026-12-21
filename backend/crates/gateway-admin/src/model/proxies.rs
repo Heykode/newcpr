@@ -181,6 +181,21 @@ pub enum ProxyBatchResult<T> {
     Skipped,
 }
 
+#[derive(Debug)]
+pub struct DeleteProxy {
+    pub id: String,
+    pub revision: Revision,
+    pub binding_snapshot: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProxyDeletePreview {
+    pub business: u64,
+    pub maintenance: u64,
+    pub pending: u64,
+    pub snapshots: std::collections::BTreeMap<String, String>,
+}
+
 pub struct TestProxy {
     pub id: String,
     pub revision: Revision,

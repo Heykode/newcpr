@@ -44,10 +44,7 @@ type ProxyClientBuilder =
 
 impl Default for HttpProxyProbe {
     fn default() -> Self {
-        Self::new_dual(
-            "https://api.ipify.org?format=json",
-            "https://api6.ipify.org?format=json",
-        )
+        Self::new_dual("https://ipv4.icanhazip.com/", "https://ipv6.icanhazip.com/")
     }
 }
 
@@ -131,13 +128,10 @@ impl HttpProxyProbe {
             );
         }
         let body = read_probe_body(response).await?;
-        #[derive(Deserialize)]
-        struct Response {
-            ip: IpAddr,
-        }
-        serde_json::from_slice::<Response>(&body)
-            .map(|response| response.ip)
-            .map_err(|_| "出口检测响应不合法")
+        std::str::from_utf8(&body)
+            .ok()
+            .and_then(|text| text.trim_ascii().parse::<IpAddr>().ok())
+            .ok_or("出口检测响应不合法")
     }
 }
 

@@ -151,6 +151,34 @@ export function useAccountsQuery() {
     void query.reloadFromStart()
   }
 
+  async function refreshScheduling(accountIds: string[], enabled: boolean): Promise<'refreshed' | 'filtered' | 'superseded' | 'failed'> {
+    if (disposed)
+      return 'superseded'
+    // 翻页期间控件已指向新页，但行数据仍属于上一页，不能据此取消跨页勾选。
+    const page = query.page.value
+    const pageSize = query.pageSize.value
+    const key = currentQueryKey(page, pageSize)
+    const checkMembership = statusQuery.value && loadedQueryKey === key && accountIds.length === 1
+      && query.items.value.some(row => row.id === accountIds[0])
+    // 只同步已确认写入的开关，状态、分组、筛选结果和统计均以后端回读为准。
+    const updated = new Set(accountIds)
+    query.items.value = query.items.value.map(row => updated.has(row.id) ? { ...row, enabled } : row)
+    let failed = false
+    const accepted = await query.execute({
+      silent: true,
+      onFailure: () => { failed = true },
+    })
+    if (!accepted || disposed)
+      return failed && !disposed ? 'failed' : 'superseded'
+    // 末页变空时会自动回退；同一筛选下接受的回退结果仍属于本次回读。
+    if (checkMembership && currentQueryKey(page, pageSize) === key
+      && loadedQueryKey === currentQueryKey(query.page.value, query.pageSize.value)
+      && !query.items.value.some(row => row.id === accountIds[0])) {
+      return 'filtered'
+    }
+    return 'refreshed'
+  }
+
   async function replaceAccount(updated: AccountRow, options: { authoritative?: boolean, previous?: AccountRow } = {}) {
     if (disposed)
       return true
@@ -212,6 +240,7 @@ export function useAccountsQuery() {
     loadAccounts: query.execute,
     refreshAccounts,
     refreshAccountsSilently: () => query.execute({ silent: true }),
+    refreshScheduling,
     searchQuery,
     providerQuery,
     statusQuery,

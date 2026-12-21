@@ -7,6 +7,7 @@ import { t } from '@/i18n'
 import BaseIconButton from '../BaseIconButton.vue'
 import BaseScrollbar from '../BaseScrollbar.vue'
 import { useEscapeLayer } from '../controls/keyboard'
+import { provideOverlayOwner } from '../controls/overlay-owner'
 import { lockBodyScroll, unlockBodyScroll } from './bodyScrollLock'
 import { useModalDrag } from './useModalDrag'
 
@@ -41,6 +42,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{ afterLeave: [] }>()
 const open = defineModel<boolean>({ default: false })
+provideOverlayOwner(open)
 const rendered = shallowRef(false)
 let entered = false
 const panel = useTemplateRef<HTMLElement>('panel')

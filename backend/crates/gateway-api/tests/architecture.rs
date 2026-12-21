@@ -105,6 +105,7 @@ fn source_tree_should_match_frozen_machine_manifest() {
         "src/openai/endpoint.rs",
         "src/openai/responses/error.rs",
         "src/openai/responses/http.rs",
+        "src/openai/responses/ingress.rs",
         "src/openai/responses/keepalive.rs",
         "src/openai/responses/mod.rs",
         "src/openai/responses/request.rs",

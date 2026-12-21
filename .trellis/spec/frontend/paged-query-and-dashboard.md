@@ -1,5 +1,8 @@
 # 分页状态与仪表盘比较
 
+- 请求健康时间线刷新时，以 `time` 在新快照中重新定位已打开的浮窗并替换详情；
+  时段消失、无请求或变为未来时段时关闭并清除高亮、波动和位移动画。
+
 ## 范围
 
 管理端分页失败回退、弹窗异步请求生命周期及部署时区的昨日比较。
@@ -7,7 +10,9 @@
 
 ## 接口
 
-- `usePagedQuery.execute({ page?, pageSize?, silent?, background? })` 返回是否接受本次结果。
+- `usePagedQuery.execute({ page?, pageSize?, silent?, background?, onFailure? })` 返回是否接受本次结果。
+  可选的 `onFailure` 只在当前读取失败时触发，包括末页越界后的回退读取；
+  被新请求取代或显式失效时不触发。静默读可用它区分真正失败和被取代。
 - `reloadFromStart()` 清空旧筛选的数据和总数，以已确认的每页数量查询第一页。
 - `useStablePagedQuery.reset()` 取消请求，清掉数据、总数和错误，并将目标页、确认页一起重置到第一页；不主动查询。
 - `ObservabilityStore::dashboard_card_metrics(TimeRange)` 独立读取五项卡片计数。

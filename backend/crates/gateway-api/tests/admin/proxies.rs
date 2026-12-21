@@ -282,13 +282,40 @@ impl ProxyStore for MemoryProxies {
             record: record.clone(),
         })
     }
-    async fn delete(
+    async fn preview_delete(&self, ids: &[String]) -> AdminStoreResult<ProxyDeletePreview> {
+        Ok(ProxyDeletePreview {
+            business: 1,
+            maintenance: 2,
+            pending: 3,
+            snapshots: ids.iter().map(|id| (id.clone(), "a".repeat(64))).collect(),
+        })
+    }
+    async fn delete_checked(
         &self,
-        _: &str,
-        _: Revision,
+        command: &DeleteProxy,
         _: &MutationContext,
     ) -> AdminStoreResult<Revision> {
-        self.0.lock().unwrap().take().ok_or_else(missing)?;
+        if let Some(snapshot) = &command.binding_snapshot
+            && snapshot != &"a".repeat(64)
+        {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                "proxy bindings",
+                "changed",
+            ));
+        }
+        let mut stored = self.0.lock().unwrap();
+        if !stored
+            .as_ref()
+            .is_some_and(|record| record.id == command.id && record.revision == command.revision)
+        {
+            return Err(AdminStoreError::new(
+                AdminStoreErrorKind::Conflict,
+                "proxy",
+                "stale proxy",
+            ));
+        }
+        stored.take();
         Ok(Revision::new(3).unwrap())
     }
     async fn record_test(
@@ -583,16 +610,126 @@ async fn proxy_routes_save_reload_test_rename_and_delete_without_exposing_creden
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = request(
+    let (status, deleted) = request(
         &fixture,
         "/api/admin/proxies/delete",
-        Some(json!({"id": "proxy_test", "revision": 2})),
+        Some(json!([{"id": "proxy_test", "revision": 2}])),
         true,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        deleted["data"],
+        json!([{"status":"succeeded","data":{"configRevision":3}}])
+    );
     let (_, listed) = request(&fixture, "/api/admin/proxies", None, true).await;
     assert_eq!(listed["data"]["page"]["total"], 0);
+}
+
+#[tokio::test]
+async fn proxy_delete_rejects_duplicate_targets_and_preserves_partial_results() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let (status, _) = request(
+        &fixture,
+        "/api/admin/proxies/create",
+        Some(json!({"name":"Keep", "proxyUrl":"http://keep.example:8080"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let delete = "/api/admin/proxies/delete";
+    let target = json!({"id":"proxy_test","revision":1});
+    assert_eq!(
+        request(&fixture, delete, Some(json!([target.clone()])), false)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for path in [delete, "/api/admin/proxies/test-batch"] {
+        assert_eq!(
+            request(&fixture, path, Some(target.clone()), true).await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        for invalid in [
+            json!([]),
+            json!(vec![Value::Null; 101]),
+            json!([target.clone(), target.clone()]),
+            json!([target.clone(), {"id":"proxy_test"}]),
+            json!([target.clone(), {"id":"proxy_test","revision":1,"extra":true}]),
+        ] {
+            assert_eq!(
+                request(&fixture, path, Some(invalid), true).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+    let (status, response) = request(
+        &fixture,
+        delete,
+        Some(json!([
+            {"id":"proxy_test","revision":2}, {"id":"invalid","revision":0},
+            {"id":"","revision":1}, ["proxy_test", 1], {"id":"missing","revision":1}
+        ])),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = response["data"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    for (item, expected) in items.iter().zip([409, 400, 400, 400, 409]) {
+        assert_eq!(item["status"], "failed");
+        assert_eq!(item["httpStatus"], expected);
+    }
+    let (_, response) = request(&fixture, delete, Some(json!([null, target])), true).await;
+    assert_eq!(response["data"][0]["httpStatus"], 400);
+    assert_eq!(response["data"][1]["status"], "succeeded");
+}
+
+#[tokio::test]
+async fn proxy_delete_preview_checks_auth_and_preserves_binding_conflicts() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let preview = "/api/admin/proxies/delete-preview";
+    let ids = json!(["proxy_test"]);
+    assert_eq!(
+        request(&fixture, preview, Some(ids.clone()), false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in [json!([]), json!([""]), json!(["same", "same"])] {
+        assert_eq!(
+            request(&fixture, preview, Some(invalid), true).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let (status, _) = request(
+        &fixture,
+        "/api/admin/proxies/create",
+        Some(json!({"name":"Preview", "proxyUrl":"http://preview.example:8080"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, response) = request(&fixture, preview, Some(ids), true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        response["data"],
+        json!({"business":1,"maintenance":2,"pending":3,"snapshots":{"proxy_test":"a".repeat(64)}})
+    );
+    let delete = "/api/admin/proxies/delete";
+    for (snapshot, expected) in [
+        (Value::Null, 400),
+        (json!(""), 400),
+        (json!("b".repeat(64)), 409),
+    ] {
+        let target = json!({"id":"proxy_test","revision":1,"bindingSnapshot":snapshot});
+        let (_, response) = request(&fixture, delete, Some(json!([target])), true).await;
+        assert_eq!(response["data"][0]["httpStatus"], expected);
+    }
+    let snapshot = &response["data"]["snapshots"]["proxy_test"];
+    let target = json!({"id":"proxy_test","revision":1,"bindingSnapshot":snapshot});
+    let (_, deleted) = request(&fixture, delete, Some(json!([target])), true).await;
+    assert_eq!(deleted["data"][0]["status"], "succeeded");
 }
 
 #[tokio::test]

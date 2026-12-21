@@ -1,10 +1,10 @@
 import type { OutboundProxyRecord, ProxyBatchResult } from '@/api'
 import { countBy } from 'es-toolkit'
 import { computed } from 'vue'
+import { MAX_PROXY_BATCH_SIZE } from '@/api'
 import { ApiError } from '@/api/request'
 import { t } from '@/i18n'
 
-export const MAX_BATCH_CREATE = 100
 export const MAX_BATCH_INPUT_BYTES = 512 * 1024
 export const proxyProtocolOptions = [
   { label: 'HTTP', value: 'http' },
@@ -161,8 +161,8 @@ export function parseProxyBatch(text: string, prefix: string, protocol: string):
 export function proxyBatchInputError(text: string, count: number): string {
   if (new TextEncoder().encode(text).length > MAX_BATCH_INPUT_BYTES)
     return t('proxies.batchTest.proxyListCannotExceedKib')
-  if (count > MAX_BATCH_CREATE)
-    return t('proxies.batchTest.addUpToProxiesAtTime', { value: MAX_BATCH_CREATE })
+  if (count > MAX_PROXY_BATCH_SIZE)
+    return t('proxies.batchTest.addUpToProxiesAtTime', { value: MAX_PROXY_BATCH_SIZE })
   return ''
 }
 

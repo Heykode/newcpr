@@ -96,6 +96,13 @@ async function main() {
           summary: { total: matches.length, normal: 3, error: 1, rateLimited: 1, disabled: 1, quotaExhausted: 0 },
         })
       }
+      if (path === '/api/admin/accounts/batch-update' && request.method() === 'POST') {
+        const body = request.postDataJSON()
+        writes.push(body)
+        for (const row of rows.filter(row => body.accountIds.includes(row.id)))
+          row.enabled = body.enabled
+        return fulfill(route, { accountIds: body.accountIds, configRevision: writes.length })
+      }
       if (path === '/api/admin/accounts/update' && request.method() === 'POST') {
         const body = request.postDataJSON()
         writes.push(body)
@@ -143,6 +150,15 @@ async function main() {
       }
     })
     const first = () => page.locator(`[data-account-card="${rows[0].id}"]`)
+    // 在一次完整轮询后测量交互请求数，避免把后台定时刷新计作用户动作。
+    async function waitForListPoll() {
+      const response = await page.waitForResponse((result) => {
+        const url = new URL(result.url())
+        return url.pathname === '/dev/api/admin/accounts' && url.searchParams.get('page') === '1'
+      })
+      assert.equal(await response.finished(), null)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    }
     const check = row => row.getByRole('checkbox', { name: '选择账号', exact: true }).locator('..').click()
     const selectAll = () => page.getByRole('checkbox', { name: '选择当前页账号', exact: true }).locator('..').click()
     const chooseSort = async (name) => {
@@ -231,6 +247,7 @@ async function main() {
       }
       await page.setViewportSize({ width: 390, height: 844 })
       const healthButtons = first().locator('[data-account-mobile-health]').getByRole('button')
+      await waitForListPoll()
       const readsBeforeHealth = reads.length
       for (const [index, expected] of [[0, '100%'], [1, '90%'], [2, '60%'], [3, '暂无样本']]) {
         await healthButtons.nth(index).click()
@@ -274,7 +291,7 @@ async function main() {
       await check(page.locator(`[data-account-card="${rows[3].id}"]`))
       await page.getByText('已选 4', { exact: true }).waitFor()
       await page.getByRole('button', { name: '批量操作', exact: true }).click()
-      await page.getByRole('button', { name: '编辑 (4)', exact: true }).click()
+      await page.getByRole('menuitem', { name: '编辑 (4)', exact: true }).click()
       const batchDialog = page.getByRole('dialog')
       await batchDialog.getByText('已选择 4 个账号', { exact: true }).waitFor()
       await batchDialog.getByRole('button', { name: '取消', exact: true }).click()
@@ -305,6 +322,7 @@ async function main() {
         }))
         assert.ok(layout.fits, `expanded detail overflow ${width}: ${JSON.stringify(layout.overflow)}`)
       }
+      await waitForListPoll()
       const selectedBefore = await first().getByRole('checkbox').isChecked()
       const readCount = reads.length
       await first().getByRole('button', { name: '刷新额度', exact: true }).click()
@@ -349,12 +367,17 @@ async function main() {
       assert.equal(await first().getByRole('checkbox').isChecked(), true, 'actions never toggle selection')
       const switchControl = first().getByRole('switch')
       await Promise.all([
-        page.waitForResponse(response => response.url().includes('/api/admin/accounts/update') && response.request().method() === 'POST'),
+        page.waitForResponse(response => response.url().includes('/api/admin/accounts/batch-update') && response.request().method() === 'POST'),
         switchControl.locator('..').click(),
       ])
       await page.waitForFunction(() => document.querySelector('[data-account-card] input[role="switch"]')?.checked === false)
-      assert.equal(writes.at(-1).enabled, false)
+      assert.deepEqual(writes.at(-1), { accountIds: [rows[0].id], enabled: false })
       const autoStopped = page.locator(`[data-account-card="${rows[2].id}"]`)
+      assert.equal(await autoStopped.getByRole('switch').isDisabled(), true)
+      await page.getByRole('button', { name: '批量操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '启用调度', exact: true }).click()
+      await page.getByRole('button', { name: '批量操作', exact: true }).waitFor({ state: 'hidden' })
+      assert.deepEqual(writes.at(-1), { accountIds: rows.slice(0, 4).map(row => row.id), enabled: true })
       assert.equal(await autoStopped.getByRole('switch').isDisabled(), true)
       await chooseSort('账号分组')
       assert.equal(reads.at(-1).sortBy, 'groups')

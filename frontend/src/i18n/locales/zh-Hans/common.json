@@ -1,5 +1,12 @@
 {
   "common": {
+    "batch": {
+      "actions": "批量操作",
+      "selected": "已选 {count} 项",
+      "clear": "清除选择",
+      "edit": "批量编辑",
+      "delete": "删除选中"
+    },
     "errors": {
       "canceled": "请求已取消",
       "timeout": "请求超时",

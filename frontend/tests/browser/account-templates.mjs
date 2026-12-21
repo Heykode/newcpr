@@ -117,17 +117,33 @@ async function main() {
     assert.equal(applications[2].template.revision, 2)
 
     const applyPattern = '**/api/admin/accounts/apply-template'
-    await page.route(applyPattern, route => route.fulfill({
-      status: 409,
-      contentType: 'application/json',
-      body: JSON.stringify({ code: 409, message: '模板已修改，请重新选择', data: null }),
-    }))
+    const conflict = Promise.withResolvers()
+    await page.route(applyPattern, async (route) => {
+      await conflict.promise
+      await route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: 409, message: '模板已修改，请重新选择', data: null }),
+      })
+    })
     await openMenu()
-    await apply().click()
-    await menu.getByRole('alert').getByText('模板已修改，请重新选择', { exact: true }).waitFor()
+    try {
+      await Promise.all([page.waitForRequest(applyPattern), apply().click()])
+      assert.equal(await menu.isVisible(), true, 'keep the menu open during application')
+      assert.equal(await apply().isDisabled(), true)
+      assert.equal(await menu.getByRole('button', { name: '刷新账号模板' }).isDisabled(), true)
+    }
+    finally { conflict.resolve() }
+    const alert = menu.getByRole('alert')
+    await alert.waitFor()
+    assert.equal((await alert.textContent()).trim(), '模板已修改，请重新选择')
     assert.equal(await menu.isVisible(), true)
+    assert.equal(await apply().isEnabled(), true)
     await page.unroute(applyPattern)
-    await page.keyboard.press('Escape')
+    await menu.getByRole('button', { name: '刷新账号模板' }).click()
+    await apply().click()
+    await menu.waitFor({ state: 'hidden' })
+    assert.equal(applications.length, 5, 'only a manual retry may submit again')
 
     // Keep selection across pages; the menu must send IDs absent from the current page.
     const accountsPattern = '**/api/admin/accounts?*'

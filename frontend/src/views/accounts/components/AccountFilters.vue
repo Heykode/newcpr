@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { AccountGroup } from '@/api'
-import { Download, MoreHorizontal, Pencil, RotateCcw, Search, Settings2, Trash2, Upload, X } from '@lucide/vue'
+import { Download, Pause, Pencil, Play, RotateCcw, Search, Settings2, Trash2, Upload, X } from '@lucide/vue'
 import { computed, watch } from 'vue'
+import { MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
@@ -11,6 +12,7 @@ import BaseInput from '@/components/base/BaseInput.vue'
 import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
+import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import ProviderFilterSegmented from '@/components/ProviderFilterSegmented.vue'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/utils/providers'
@@ -22,6 +24,7 @@ const props = defineProps<{
   batchDeleting: boolean
   exportingAccounts: boolean
   templateApplying?: boolean
+  schedulingSelected?: boolean
   groups: AccountGroup[]
   groupsLoading: boolean
   planOptions: { label: string, value: string }[]
@@ -34,10 +37,14 @@ const emit = defineEmits<{
   exportSelected: []
   create: []
   editSelected: []
+  setScheduling: [enabled: boolean]
+  clearSelected: []
   toggleColumn: [key: string]
 }>()
 
 const search = defineModel<string>('search', { required: true })
+const batchBusy = computed(() => props.templateApplying || props.batchDeleting || props.exportingAccounts || props.schedulingSelected)
+const exceedsLimit = computed(() => props.selectedCount > MAX_ACCOUNT_BATCH_UPDATE)
 const status = defineModel<string>('status', { required: true })
 const provider = defineModel<string>('provider', { required: true })
 const group = defineModel<string>('group', { required: true })
@@ -122,7 +129,7 @@ function resetFilters() {
       role="group"
       aria-label="账号操作"
     >
-      <span class="mr-auto text-cp-xs text-cp-text-secondary" aria-live="polite">{{ selectedCount ? `已选择 ${selectedCount} 个账号` : '账号工具' }}</span>
+      <span class="mr-auto" />
       <BasePopover v-if="!hideColumns" placement="bottom-start">
         <template #trigger>
           <BaseButton variant="secondary" size="sm" title="列显示设置">
@@ -139,35 +146,47 @@ function resetFilters() {
       <slot name="account-templates" />
       <div v-if="selectedCount || templateApplying" class="flex items-center gap-2">
         <slot name="batch-tools" />
-        <BasePopover v-if="selectedCount > 0" placement="bottom-end">
-          <template #trigger="{ open }">
-            <BaseIconButton label="批量操作" variant="ghost" :aria-expanded="open">
-              <MoreHorizontal class="size-4.5" />
-            </BaseIconButton>
-          </template>
-          <template #default="{ close }">
-            <div class="w-44 p-1">
-              <BaseMenuItem :disabled="templateApplying" @click="(close(), emit('editSelected'))">
-                <template #icon>
-                  <Pencil class="size-3.5" />
-                </template>
-                {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
-              </BaseMenuItem>
-              <BaseMenuItem :loading="exportingAccounts" @click="(close(), emit('exportSelected'))">
-                <template #icon>
-                  <Download class="size-3.5" />
-                </template>
-                导出选中 ({{ selectedCount }})
-              </BaseMenuItem>
-              <BaseMenuItem tone="destructive" :disabled="templateApplying" :loading="batchDeleting" @click="(close(), emit('deleteSelected'))">
-                <template #icon>
-                  <Trash2 class="size-3.5" />
-                </template>
-                {{ t('accounts.filters.deleteSelected', { count: selectedCount }) }}
-              </BaseMenuItem>
-            </div>
-          </template>
-        </BasePopover>
+        <BatchActionMenu :count="selectedCount" :loading="schedulingSelected">
+          <p v-if="exceedsLimit" class="px-3 py-1 text-cp-xs text-cp-warning-text">
+            {{ t('accounts.filters.updateLimit', { count: MAX_ACCOUNT_BATCH_UPDATE }) }}
+          </p>
+          <BaseMenuItem :disabled="batchBusy || exceedsLimit" @click="emit('setScheduling', true)">
+            <template #icon>
+              <Play class="size-3.5 text-cp-success" />
+            </template>
+            {{ t('accounts.filters.enableScheduling') }}
+          </BaseMenuItem>
+          <BaseMenuItem :disabled="batchBusy || exceedsLimit" @click="emit('setScheduling', false)">
+            <template #icon>
+              <Pause class="size-3.5 text-cp-warning" />
+            </template>
+            {{ t('accounts.filters.pauseScheduling') }}
+          </BaseMenuItem>
+          <BaseMenuItem :disabled="batchBusy || exceedsLimit" @click="emit('editSelected')">
+            <template #icon>
+              <Pencil class="size-3.5" />
+            </template>
+            {{ t('accounts.filters.editSelected', { count: selectedCount }) }}
+          </BaseMenuItem>
+          <BaseMenuItem :disabled="batchBusy" :loading="exportingAccounts" @click="emit('exportSelected')">
+            <template #icon>
+              <Download class="size-3.5" />
+            </template>
+            {{ t('accounts.filters.exportSelected', { count: selectedCount }) }}
+          </BaseMenuItem>
+          <BaseMenuItem :disabled="batchBusy" @click="emit('clearSelected')">
+            <template #icon>
+              <X class="size-3.5" />
+            </template>
+            {{ t('common.batch.clear') }}
+          </BaseMenuItem>
+          <BaseMenuItem tone="destructive" :disabled="batchBusy" :loading="batchDeleting" @click="emit('deleteSelected')">
+            <template #icon>
+              <Trash2 class="size-3.5" />
+            </template>
+            {{ t('accounts.filters.deleteSelected', { count: selectedCount }) }}
+          </BaseMenuItem>
+        </BatchActionMenu>
       </div>
       <BaseButton
         variant="primary"

@@ -292,12 +292,17 @@ multipart `/v1/images/edits` 在鉴权后解析 `image`、`image[]` 或 `image[�
 
 ### 入站与传输
 
-Responses HTTP 的 request_trace 分别记录收包、鉴权、解压、解码与执行准备耗时，不改动鉴权顺序。收包时间包含 extractor 开销，不能作为纯网络上传时间。响应请求 ID 按 x-request-id、x-oai-request-id、x-openai-request-id、x-ms-request-id 顺序选择合法非空值；最终错误头优先于旧 opening 身份，x-gateway-request-id 继续标识网关请求。
+Responses HTTP 先鉴权，成功后才读取正文。`request_trace` 的收包时间从请求进入网关开始计算，
+包含鉴权和分块接收期间的处理时间，与分块 zstd 解压时间有重叠，不能把各阶段直接相加。
+分块接收未压缩或 zstd 正文时可预计算长字符串摘要。仅无 `previous_response_id` 的流式请求
+可在历史匹配时复用摘要，且必须核对完整字节；未命中或内容已改写时重新计算。
+响应请求 ID 按 x-request-id、x-oai-request-id、x-openai-request-id、x-ms-request-id 顺序选择合法非空值；最终错误头优先于旧 opening 身份，x-gateway-request-id 继续标识网关请求。
 
 `POST /v1/responses`、Chat 和 compact 在鉴权后按 `Content-Encoding` 解压，再解析 JSON；支持单一 `gzip`、
 `deflate`（zlib 封装）和 `zstd`，缺省、空值或 `identity` 直接使用原始正文。gzip 多成员与 zstd
-多帧连续解码，整体展开结果最多 64 MiB，超限在继续展开前返回 `400 request_too_large`；zstd
-回溯窗口同样最多 64 MiB，不能满足该限制的帧按解码失败处理。这个限制保护入站解压资源，不是
+多帧连续解码，所有成员或帧共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB，
+最高可配置为 256 MiB），超限返回 `400 request_too_large`。zstd 回溯窗口独立限制为 64 MiB，
+不能满足该限制的帧按解码失败处理。这个限制保护入站解压资源，不是
 模型上下文或 Token 上限，也不新增未压缩正文的长度限制。
 不支持的编码、逗号分隔的叠加编码和重复 `Content-Encoding` 头返回
 `400 unsupported_content_encoding`；压缩正文损坏、截断或解压后不是合法 JSON 返回
@@ -317,6 +322,8 @@ Responses 明确换号时，仅本次 HTTP/WS 出站省略 `session_id`、`threa
 `ws_request_header_oai_client_session`。复用这些会话、线程或窗口编号的 `x-client-request-id` 一并移除，
 没有独立值时请求头使用本次网关请求 ID 的映射值。保留独立请求 ID、正文 `conversation_id`、父线程引用和 `context_window_id` 的映射。
 同账号或归属未知时不做这项清理，换号后再次由新账号处理的请求恢复正常映射。
+换号首包只从出站副本移除 `encrypted_content` 为非空白字符串且未被引用的 `reasoning` 项。
+显式 `item_reference`、仅含 ID 的引用、压缩历史及工具密文仍保留。下一次同账号请求不再过滤。
 即使 `prompt_cache_key` 与会话编号同值也保留其映射，未提供时不补造；不影响本地选号和历史匹配。
 安装编号继续使用选中账号的持久设备及 Key 安装种子。无 Client Key 的后台请求和 Live 按安装身份映射会话；原生 response ID、连接及账号状态仍遵守原有续接归属。
 未知业务头不受上述下游环境头过滤影响，原始入站头仍供本地鉴权、CORS 和观测读取。
@@ -340,7 +347,8 @@ Responses 明确换号时，仅本次 HTTP/WS 出站省略 `session_id`、`threa
 角色、前缀或来源不符、UUID 无效时仍按普通键整体映射，不因角色头或模型名推断关联。
 
 常规 Responses 的 HTTP 和 WS 出站副本先按本次画像同步自动 Git 快照的 `appServerVersion`、`appVersion`，
-再映射 `sessionId`、`threadId`（明确换号时改为移除这两个字段），最后应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
+再映射 `sessionId`、`threadId`，应用显式隐私规则。明确换号时，HTTP 及非增量 WS 在隐私规则前省略这两个字段；
+支持增量的 WS 先按完整的隐私处理结果匹配历史，再从出站尾部移除。两次投影各自遵守 1 MiB 限制。
 只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
 完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
 `fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。
@@ -357,7 +365,8 @@ HTTP/SSE 与 WebSocket 共用此规则，发送阶段不再重复转换角色。
 
 选定 OAuth 账号并完成身份范围处理后，只对 `input` 数组内显式 `type: "reasoning"`
 项移除顶层 `status`；有非空字符串 `encrypted_content` 时，同时移除非空数组 `content`。
-保留 ID、summary、加密内容、仅含明文的历史、未知类型及嵌套字段。不因此增加重试、
+明文 `reasoning_text` 在可无损转换且没有现有摘要时转为 `summary_text`。
+除上述明确换号过滤外，保留加密内容、未知类型及嵌套字段。不因此增加重试、
 更改账号选择、缓存键或允许跨账号复用密文。流内明确 `invalid_prompt` 归类为请求错误，
 不作为账号不可用或容量累计冻结的依据。
 
@@ -514,8 +523,8 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号仅启用；已启用账号显式清除本地错误/额度/cooldown，不访问上游 |
 | `POST` | `/api/admin/accounts/rotate` | OpenAI rotation 字段 | 手工替换 OpenAI OAuth token |
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
-| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次事务统一更新所选账号的调度字段、完整分组集合与可选代理 |
-| `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
+| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, weight?, groupIds?, outboundProxyId?, ... }` | 1 至 1000 个不重复的账号，至少指定一项更改；同一事务只更新指定字段 |
+| `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds, deleteRelogin? }` | 每次删除同平台 1–200 个账号；管理页分平台串行分批，失败停止，保留未确认成功的勾选 |
 | `POST` | `/api/admin/accounts/schedules/query` | `{ scope, page, pageSize, revision?, search?, groupId?, targets?, clear?, summaryMinute?, includeSummary? }` | 查询排班目录、草稿投影及覆盖统计 |
 | `POST` | `/api/admin/accounts/schedules/update` | `{ revision, policy?, targets, clear? }` | 按配置版本原子保存排班，返回新版本 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游 |
@@ -546,6 +555,11 @@ OpenAI 后台目录发现保留 15 秒总预算；失败按账号、凭据版本
 Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当前已发送失败不因记录冷却而透明重放。
 后续选号因模型限流无可用账号时提供重试提示；HTTP 的 Retry-After 向上取整为秒，WS 同时保留可用的错误头。
 严格绑定、固定账号及根/子线程归属继续生效，不能为回避冷却跨越账号授权范围。
+
+账号列表的单行调度开关和跨页批量启停均用 `POST /api/admin/accounts/batch-update`
+的 `{ accountIds, enabled }` 最小补丁，不回写列表中的并发、权重、分组或出口。
+显式调度操作按管理员意图处理，不清除账号健康错误或额度限制。
+批量成功仅取消本次提交的勾选；失败保留勾选。
 
 账号列表支持以下稳定值：
 
@@ -682,7 +696,26 @@ All endpoints require admin authentication and redact proxy credentials from res
 | `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, proxyUrl? }` | `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/test` | `{ id, revision }` | 最新代理记录 / Proxy record with test result |
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 探测指定代理；空 URL 默认强制直连，`useDeploymentProxy:true` 则探测部署默认出口，两者不能同时指定 |
-| `POST` | `/api/admin/proxies/delete` | `{ id, revision }` | `{ configRevision }` |
+| `POST` | `/api/admin/proxies/delete-preview` | 非空且不重复的代理 ID 字符串数组 | `{ business, maintenance, pending, snapshots }` |
+| `POST` | `/api/admin/proxies/delete` | `[{ id, revision, bindingSnapshot? }, ...]` | 与输入顺序一致的逐项结果，成功项含 `data.configRevision` |
+
+管理页先冻结名称和代理版本，再一次预览全部勾选项。`business` 和 `maintenance` 分角色统计绑定，
+`pending` 按未入池资料跨目标去重。`snapshots` 按代理 ID 返回关联摘要，不含账号或资料明细。
+删除时把对应摘要作为 `bindingSnapshot` 原样提交；事务内核对关联，数量相同但对象或角色变化也返回单项 409，
+须重新预览确认。显式 `null`、空串或错误格式为单项 400。兼容只传 `id`、`revision` 的脚本，
+但省略快照时只检查代理版本，不校验关联是否变化。
+
+删除单个代理也须提交单元素数组。旧版对象请求返回 422；空数组、超过 100 项或重复 ID
+返回 400，整批不执行。重复 ID 检查先于单项解析，缺少版本或带多余字段不能掩盖重复。
+受理后返回 HTTP 200，须逐项检查 `data` 数组：
+
+- `{"status":"succeeded","data":{"configRevision":12}}`：已提交。
+- `{"status":"failed","httpStatus":409,"code":40901,"message":"..."}`：单项失败。
+  参数错误、冲突等不阻断其他有效项；服务不可用等严重错误停止执行后续项。
+- `{"status":"skipped"}`：前序异常，未执行。
+
+管理端按确认时的版本每 100 项分批，成功项取消勾选，失败和未执行项保留。
+响应不完整或请求结果未知时停止后续批次，刷新核对，不自动重放。
 
 `record` 包含 `id`、`name`、`enabled`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、
 `lastTestAt`、`lastTest: { success, latencyMs, exitIp, message }`、`createdAt`、`updatedAt`。
@@ -691,7 +724,11 @@ All endpoints require admin authentication and redact proxy credentials from res
 
 代理默认启用。省略 `enabled` 保留当前状态；禁用保留连接配置和账号绑定，原本使用该代理的
 后续请求改为部署默认出口，且不再使用该代理的地区/时区。重新启用恢复原绑定。禁用代理不可用于新绑定或新授权。
-删除代理在同一事务中解除所有关联账号绑定并写入审计，保留账号凭据、身份和调度参数。
+每条删除独立检查导入锁和代理版本，在同一事务中解除业务代理绑定并写入审计，
+保留账号凭据、身份和调度参数。每批只发布最后一次成功提交的配置版本。
+独立维护绑定不会因禁用或删除而回退到默认出口；维护中断，需重新启用原代理或改绑。
+未入池资料引用已删除代理时也需重新配置。列表的 `businessAccountCount`、
+`maintenanceAccountCount` 和 `pendingProfileCount` 仅代表单个代理，同一账号可同时有两种绑定。
 NewCPR 的托管代理来源保持独立：普通代理池在后台目录刷新后排除禁用节点，不改变正在执行的租约，
 也不改变 Mihomo 来源或 IPv6 配置。
 
@@ -709,8 +746,10 @@ Tests persist only when the requested revision still matches. Connectivity failu
 `lastTest.success=false`; stale revisions and duplicate URLs return 409.
 The test concurrency limit returns 429.
 
-测试固定经代理访问双栈端点 `https://api64.ipify.org?format=json`，超时 15 秒，每进程最多同时测试 4 条。
-返回本次连接实际使用的 IPv4 或 IPv6 出口地址，不分别验证两种地址族，也不代表上游账号可用。
+默认经所选出口并行探测 `https://ipv4.icanhazip.com/` 和 `https://ipv6.icanhazip.com/`，
+各响应限 1024 字节，只解析去除首尾 ASCII 空白后的一条 IP 地址。探测整体上限 15 秒，
+每进程最多同时测试 4 条。`exitIpv4`、`exitIpv6` 分别返回实际可用地址；单栈成功也算连通，
+双栈成功时 `exitIp` 和耗时采用 IPv4 结果。位置查询仍是可选的独立步骤。
 探测器复用 OpenAI 的证书信任配置：优先读取非空的 `CODEX_CA_CERTIFICATE`，
 其次读取 `SSL_CERT_FILE`，并保留系统根证书；证书配置错误不会回退为不验证证书。
 出口测试通过不表示 Provider 账号权限或额度可用；账号可用性使用账号连接测试。
@@ -720,8 +759,8 @@ The test concurrency limit returns 429.
 避免已轮换的凭据因代理状态变化而丢失。完成导入或请求取消后自动释放保护。
 OAuth 等待回调期间不持有保护；提交仍拒绝已删除、连接配置改变或测试失败的代理。
 
-Tests reach `https://api.ipify.org?format=json` through the configured proxy, with a 15-second timeout
-and four concurrent tests per process. Provider access still requires the account connection test.
+Exit tests use the dedicated IPv4 and IPv6 icanhazip endpoints in parallel. One valid address
+is enough for connectivity. Provider access still requires the account connection test.
 Imports accept a top-level `outboundProxyId` as the default exit before token exchange; explicit per-account
 settings in the document take precedence. Credential imports reserve their selected proxy until commit;
 concurrent proxy mutations return 409. OAuth commits still reject a deleted, changed or failed proxy.
@@ -902,7 +941,7 @@ OpenAI OAuth 账号白名单精确包含映射后的上游 ID 时，允许请求
 
 运行设置的 `turnStateInjectionEnabled`、账号的 `turnStateInjectionEnabled` 和
 `turnStateModels` 模型范围共同决定是否启用。关闭停止注入及采集，不删除已有缓存或延长计时。
-账号开关用 `POST /api/admin/accounts/batch-update` 的最小补丁修改，不携带其他调度字段。
+账号级 State 字段为 `turnStateInjectionEnabled`，与调度字段 `enabled` 相互独立。
 
 运行设置的 `turnStateProbeProxyId` 选择探测出口：`null` 使用 IPv6 池，字符串引用
 代理管理中已测试成功的代理 ID，不复制代理 URL 或凭据。更新请求省略此字段保留原选择，
@@ -1230,10 +1269,10 @@ PostgreSQL 或 Redis。管理端只在用户打开弹窗或点击刷新时调用
 | --- | --- |
 | `default` | 跟随客户端。 |
 | `disabled` | 将 `priority`、`fast`、`ultrafast` 改为 `default`，保留其他值。 |
-| `enabled` | 模型支持 `priority` 时强制使用该档位，否则不覆盖。 |
-| `ultrafast` | 优先强制使用模型支持的 `ultrafast`。不支持时，仅在请求未携带该字段且模型支持 `priority` 时补上 `priority`。显式 `null`、`default` 等均算已携带。 |
+| `enabled` | 支持 `priority` 时强制使用，否则已有字段改为 `default`，缺失字段不补。 |
+| `ultrafast` | 依次强制使用模型支持的 `ultrafast`、`priority`，即使原值为 `null`、`default` 或 `flex`。两档均不支持时已有字段改为 `default`，缺失字段不补。 |
 
-上述 Ultrafast 回退只适用于原生 Responses。Codex Chat 转换时会省略 `auto`、`default`
+上述快速档逐级回退只适用于原生 Responses。Codex Chat 转换时会省略 `auto`、`default`
 和 `null`，与未指定档位一样，不因此补上 `priority`。Chat 仍保留分组强制 Fast、
 关闭 Fast 和模型支持时强制 Ultrafast 的行为。
 
@@ -1445,6 +1484,11 @@ AGY 生成、计数、目录及额度共用结构化错误分类，保留状态�
 
 AGY 画像启动恢复有效制品缓存，每小时核对已使用平台的发布包版本与 CL，CLI 同时验证 SHA-512。版本和 CL 核验后一起生效，失败保留当前画像；无可用证据时使用内置版本并省略 CL。固定版本只使用与同一制品匹配的 CL。顶层 hasFingerprintSet/has_fingerprint_set 不向 OAuth 生成请求发送，工具参数中的同名字段保留。
 
+AGY CLI 内置版本和默认提示词来源为 1.6.1。CLI 的 `loadCodeAssist` 携带 `metadata.ideType=ANTIGRAVITY`，
+Desktop 仍发送空元数据。原生生成有完整合法的 CLI 轨迹标签时派生 `requestId`，仅缺少 `sessionId`
+和 `session_id` 时补会话；不作用于计数、独立搜索或 Chat。透传不转发下游环境、反代鉴权、账号选择和本地会话头。
+套餐描述优先使用上游值，缺失时仅对两个已知 Gemini Team 档位显示 `Team Standard` 或 `Team Premium`。
+
 AGY 支持原生 GenAI 与 Chat；原生 Responses/Messages 转换已退役。原生 GenAI 生成和计数仍前置画像系统提示词；普通 Chat 转换只发送调用方系统指令及其改写结果，独立搜索保留专用提示词。客户端全局/项目规则、工具说明和元数据继续保留。
 Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同名调用和结果各一个时可沿用一侧已有 ID；同名并行调用与结果数量相等且全部缺 ID 时，按同名出现顺序生成稳定且避碰撞的配对。数量不等、同名并行混有 ID、冲突和畸形不猜测配对；保留参数、结果、签名与未知字段的原始 JSON 字节。Gemini、Chat、独立搜索和计数不进入补齐。
 生成请求根据已知原生封套识别 Claude/Gemini 签名来源，只清理已识别的异家族思考历史；同家族、未知格式和计数保持原样。导入 Gemini 的工具历史中，各轮首个工具调用缺少签名时使用 `skip_thought_signature_validator`。原生响应签名不改写；格式识别不证明签名真伪或跨账号可用，未知旧历史仍可能需要客户端新建会话。
@@ -1524,6 +1568,9 @@ requestTuning
 按顺序使用，允许重复，0 表示立即重试，间隔不足时沿用最后一项。空数组不做超限同号重试。
 请求组包含 requestCountry、oauthGuardianReviewModel、residency（默认 null）与 accountRoutingOverride（默认 null）。两种头覆盖接受 null 显式清空，新请求和后台操作读取保存值。
 连接池组包含 enabled、maxAgeMs（默认 3300000）、fastPathBudgetMs（默认 800，1..15000）、idleTimeoutMs（默认 300000，非零）、streamIdleTimeoutMs（默认 300000，0 表示传输默认）。已创建连接保留创建时寿命；在线修改不重建共享池。每账号有效并发只限制同时建连，成功/失败/取消释放，普通请求并发独立不变。
+`fastPathBudgetMs` 以连续无进展计时。TCP 连通、实际收到代理、TLS 或 WS 握手数据后重新计时。
+共享建连沿用已有进展；停滞到期后，仅允许回退且尚未发送业务请求的调用改用 HTTP/SSE。
+后台建连可继续，但不能重置已耗尽的前台等待。仍受 15 秒建连上限和剩余连接预算限制。
 旧 YAML 及旧数据库 tuning 在首次启动一次导入，之后数据库权威。enabled=false 保留，不提供全局 maxConnecting 覆盖账号上限。
 Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号优先使用 `codex-auto-review`，不覆盖显式模型映射或已确认的续接模型。
 国家策略为 `{"mode":"default"}`（默认，发送 null）、`{"mode":"follow_location"}`（代理位置优先于已启用全局位置，无位置发送 null）、`{"mode":"passthrough"}`（保留原字段）或 `{"mode":"custom","country":"JP"}`（两个大写 ASCII 字母）。策略仅用于 Codex OAuth 账号，在实际选号后应用于原生 HTTP/WS 正文的顶层 `request_country`。透传保留客户端显式 null 或字段缺失，不改写 `client_metadata` 中的同名字段。时区和搜索位置覆盖独立处理；本地没有上游 API Key 账号运行路径。

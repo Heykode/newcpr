@@ -19,6 +19,7 @@ pub mod request;
 mod capabilities;
 pub mod genai;
 pub mod peer;
+mod string_digests;
 
 /// Shared HTTP transport boundaries.
 pub mod http;

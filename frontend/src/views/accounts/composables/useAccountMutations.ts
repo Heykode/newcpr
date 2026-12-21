@@ -1,16 +1,20 @@
 import type { Ref } from 'vue'
+import type { useAccountsQuery } from './useAccountsQuery'
 import type { AccountImportTask, getAccounts } from '@/api'
 import type { RequestOptions } from '@/api/request'
 import dayjs from 'dayjs'
-import { onScopeDispose, ref, watch } from 'vue'
+import { chunk } from 'es-toolkit'
+import { computed, onScopeDispose, ref, shallowReactive, watch } from 'vue'
 import {
+  batchUpdateAccounts,
   deleteAccounts,
   exportAccounts,
   getAccountModelCatalog,
+  MAX_ACCOUNT_BATCH_UPDATE,
+  MAX_ACCOUNT_DELETE_EXPORT,
   recoverAccount,
   refreshAccount,
   refreshAccountQuota,
-  updateAccount,
 } from '@/api'
 import { toast } from '@/components/base/BaseToast'
 import { useAsyncAction } from '@/composables/useAsyncAction'
@@ -29,6 +33,7 @@ export function useAccountMutations(options: {
   selectedAccountsById: ReadonlyMap<string, AccountRow>
   getSelectedAccounts: () => AccountRow[]
   reload: (options?: RequestOptions) => Promise<unknown>
+  refreshScheduling: ReturnType<typeof useAccountsQuery>['refreshScheduling']
   replaceAccount: (account: AccountRow, options?: { authoritative?: boolean, previous?: AccountRow }) => Promise<boolean>
   onImportTaskCreated: (task: AccountImportTask) => void
 }) {
@@ -59,12 +64,15 @@ export function useAccountMutations(options: {
   const exportingAccountsAction = useAsyncAction()
   const exportingModelCatalogs = useIdSet<string>()
   const catalogDownloads = new Map<string, AbortController>()
+  let disposed = false
   onScopeDispose(() => {
+    disposed = true
     for (const controller of catalogDownloads.values())
       controller.abort()
     catalogDownloads.clear()
   })
-  const togglingAccountIds = useIdSet<string>()
+  const togglingAccountIds = shallowReactive(new Set<string>())
+  const schedulingSelected = computed(() => [...togglingAccountIds].some(id => options.selectedIds.value.has(id)))
   const recoveringAccountIds = recoveringAccounts.ids
   const refreshingAccountIds = refreshingAccounts.ids
   const refreshingQuotaAccountIds = refreshingQuotaAccounts.ids
@@ -76,6 +84,13 @@ export function useAccountMutations(options: {
     if (open && !busy)
       deletingCount.value = count
   }, { flush: 'sync' })
+
+  function removeFromSelection(ids: string[]) {
+    const remaining = new Set(options.selectedIds.value)
+    for (const id of ids)
+      remaining.delete(id)
+    options.selectedIds.value = remaining
+  }
 
   function requestDeleteAccount(account: AccountRow) {
     deleteRelogin.value = false
@@ -91,9 +106,7 @@ export function useAccountMutations(options: {
     await deletingAccountAction.run(
       async () => {
         await deleteAccountBatch([account], deleteRelogin.value)
-        const remaining = new Set(options.selectedIds.value)
-        remaining.delete(account.id)
-        options.selectedIds.value = remaining
+        removeFromSelection([account.id])
         showSingleDeleteModal.value = false
         toast.success('账号已删除')
         void loadAccounts().catch(() => undefined)
@@ -111,13 +124,13 @@ export function useAccountMutations(options: {
       async () => {
         const selected = getSelectedAccounts()
         for (const accounts of accountDeletionGroups(selected)) {
+          if (disposed)
+            return
           await deleteAccountBatch(accounts, removeRelogin, { silent: true })
+          if (disposed)
+            return
           deletedCount += accounts.length
-          const deletedIds = new Set(accounts.map(account => account.id))
-          const remaining = new Set(options.selectedIds.value)
-          for (const accountId of deletedIds)
-            remaining.delete(accountId)
-          options.selectedIds.value = remaining
+          removeFromSelection(accounts.map(account => account.id))
         }
         showDeleteModal.value = false
         toast.success(`已删除 ${deletedCount} 个账号`)
@@ -126,10 +139,12 @@ export function useAccountMutations(options: {
       {
         errorText: false,
         onError: (error) => {
+          if (disposed)
+            return
           void loadAccounts({ silent: true }).catch(() => undefined)
           toast.error(
             deletedCount > 0
-              ? `已删除 ${deletedCount} 个账号，其余未删除：${errorMessage(error, '操作失败')}`
+              ? `已删除 ${deletedCount} 个账号，后续操作已停止，请核对剩余账号：${errorMessage(error, '操作失败')}`
               : errorMessage(error, '批量删除失败'),
           )
         },
@@ -151,6 +166,10 @@ export function useAccountMutations(options: {
   }
 
   function canExportSelection(ids: string[]) {
+    if (ids.length > MAX_ACCOUNT_DELETE_EXPORT) {
+      toast.warning(t('accounts.actions.exportLimit', { count: MAX_ACCOUNT_DELETE_EXPORT }))
+      return false
+    }
     for (const id of ids) {
       const account = selectedAccountsById.get(id)
       if (!account || !account.capabilities?.credentialExport) {
@@ -254,36 +273,44 @@ export function useAccountMutations(options: {
           return
         const result = await withMinimumDuration(() => refreshAccountQuota({ accountId }))
         const remainsVisible = await options.replaceAccount(result.account, { authoritative: true, previous })
-        if (!remainsVisible) {
-          const selectedIds = new Set(options.selectedIds.value)
-          selectedIds.delete(accountId)
-          options.selectedIds.value = selectedIds
-        }
+        if (!remainsVisible)
+          removeFromSelection([accountId])
         toast.success('额度已刷新')
       }
       catch {}
     })
   }
 
-  async function handleToggleEnabled(account: AccountRow, enabled: boolean) {
-    await togglingAccountIds.run(account.id, async () => {
-      try {
-        await updateAccount({
-          accountId: account.id,
-          enabled,
-          concurrencyLimit: account.concurrencyLimit,
-          weight: account.weight,
-          groupIds: account.groups.map(group => group.id),
-        })
-        const remainsVisible = await options.replaceAccount({ ...account, enabled })
-        if (!remainsVisible) {
-          const selectedIds = new Set(options.selectedIds.value)
-          selectedIds.delete(account.id)
-          options.selectedIds.value = selectedIds
-        }
+  async function handleToggleEnabled(target: AccountRow | 'selected', enabled: boolean) {
+    if (batchDeleting.value || deletingAccount.value || (target !== 'selected' && target.enabled && target.status === 'error'))
+      return
+    const accountIds = target === 'selected' ? [...options.selectedIds.value] : [target.id]
+    if (!accountIds.length || accountIds.length > MAX_ACCOUNT_BATCH_UPDATE || accountIds.some(id => togglingAccountIds.has(id)))
+      return
+    for (const id of accountIds)
+      togglingAccountIds.add(id)
+    try {
+      await batchUpdateAccounts({ accountIds, enabled })
+      if (disposed)
+        return
+      if (target === 'selected')
+        removeFromSelection(accountIds)
+      const refreshed = await options.refreshScheduling(accountIds, enabled)
+      if (disposed)
+        return
+      if (refreshed === 'failed') {
+        toast.warning(t('accounts.actions.schedulingRefreshFailed'))
+        return
       }
-      catch {}
-    })
+      if (target !== 'selected' && refreshed === 'filtered')
+        removeFromSelection(accountIds)
+      toast.success(t(enabled ? 'accounts.actions.schedulingIsEnabled' : 'accounts.actions.schedulingIsDisabled', { count: accountIds.length }))
+    }
+    catch {}
+    finally {
+      for (const id of accountIds)
+        togglingAccountIds.delete(id)
+    }
   }
 
   async function handleRecover(accountId: string) {
@@ -292,11 +319,8 @@ export function useAccountMutations(options: {
         const previous = options.accounts.value.find(account => account.id === accountId)
         const result = await withMinimumDuration(() => recoverAccount({ accountId }))
         const remainsVisible = await options.replaceAccount(result.account, { authoritative: true, previous })
-        if (!remainsVisible) {
-          const selectedIds = new Set(options.selectedIds.value)
-          selectedIds.delete(accountId)
-          options.selectedIds.value = selectedIds
-        }
+        if (!remainsVisible)
+          removeFromSelection([accountId])
         toast.success('账号状态已恢复')
       }
       catch {}
@@ -313,11 +337,14 @@ export function useAccountMutations(options: {
       accountIds: accounts.map(account => account.id),
     }
     const result = await deleteAccounts(payload, options)
-    if (!result)
-      throw new Error(`不支持的 Provider：${account.provider}`)
+    const confirmed = new Set(Array.isArray(result?.accountIds) ? result.accountIds : [])
+    if (result?.deletedCount !== accounts.length || result.accountIds?.length !== accounts.length
+      || payload.accountIds.some(id => !confirmed.has(id))) {
+      throw new Error(t('accounts.actions.deletionResultUnknown'))
+    }
   }
 
-  function accountDeletionGroups(accounts: AccountRow[]) {
+  function* accountDeletionGroups(accounts: AccountRow[]) {
     const groups = new Map<string, AccountRow[]>()
     for (const account of accounts) {
       const key = account.provider
@@ -327,7 +354,8 @@ export function useAccountMutations(options: {
       else
         groups.set(key, [account])
     }
-    return groups.values()
+    for (const group of groups.values())
+      yield* chunk(group, MAX_ACCOUNT_DELETE_EXPORT)
   }
 
   return {
@@ -346,7 +374,8 @@ export function useAccountMutations(options: {
     batchDeleting,
     exportingAccounts,
     exportingModelCatalogIds: exportingModelCatalogs.ids,
-    togglingAccountIds: togglingAccountIds.ids,
+    togglingAccountIds,
+    schedulingSelected,
     requestDeleteAccount,
     handleDelete,
     handleBatchDelete,

@@ -21,6 +21,9 @@
       "disableProxy": "禁用代理",
       "enableProxy": "啓用代理",
       "deleteProxy": "刪除代理",
+      "deleteSummary": "已刪除 {removed}/{total} 個代理",
+      "previewFailed": "無法核對代理關聯，請重新整理後再試",
+      "refreshFailed": "列表重新整理失敗，請重新整理核對",
       "testInProgress": "代理正在測試，請等待當前測試結束",
       "testFailed": "代理測試失敗",
       "connectedWithDetails": "{name}：連接成功，{message}",
@@ -156,7 +159,9 @@
       "disable": "確定禁用“{name}”嗎？",
       "disableDescription": "關聯賬號的新請求將使用部署預設出口，代理配置和綁定會保留，重新啓用後恢復使用",
       "delete": "確定刪除“{name}”嗎？",
-      "deleteDescription": "將自動解除關聯賬號，關聯賬號的新請求將使用部署預設出口"
+      "deleteMany": "確定刪除所選的 {count} 個代理嗎？",
+      "deleteDescription": "將解除 {business} 個業務綁定，新請求改用部署預設出口。保留 {maintenance} 個獨立維護綁定，相關維護將中斷，需重新設定出口。",
+      "deletePending": "另有 {count} 份未入池資料需重新設定出口。"
     },
     "assignment": {
       "title": "分配賬號",

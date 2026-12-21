@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::{
+    GenerateMode,
     json::{Edit, Fields, edit_fields, edit_object},
     unsent,
 };
@@ -13,21 +14,89 @@ mod mixed_tools;
 mod schema;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BodyMode {
+enum BodyMode {
     Generate,
     NativeGemini,
     Count,
 }
 
+// AGY 使用 FNV-1a 64 位有符号十进制串，Chat 从隔离后的会话键派生
+pub(crate) fn upstream_session_id(session: &str) -> String {
+    let hash = session.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    (hash as i64).to_string()
+}
+
+pub(super) struct PreparedRequest {
+    pub(super) request_id: Option<String>,
+    pub(super) body: Box<RawValue>,
+}
+
+// agy 1.6.1 Gateway 保留了轨迹标签，个人 OAuth 还用它们关联同一轮的请求和会话
+fn cli_agent_ids(fields: &Fields<'_>) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Labels<'a> {
+        trajectory_source: &'a str,
+        cascade_id: &'a str,
+        trajectory_id: &'a str,
+        last_step_index: &'a str,
+    }
+    let mut labels = fields.0.iter().filter(|(name, _)| name == "labels");
+    let (_, raw) = labels.next()?;
+    if labels.next().is_some() {
+        return None;
+    }
+    let labels: Labels<'_> = serde_json::from_str(raw.get()).ok()?;
+    let cascade = labels.cascade_id;
+    let trajectory = labels.trajectory_id;
+    if labels.trajectory_source != "CORTEX_TRAJECTORY_SOURCE_CLI"
+        || [cascade, trajectory]
+            .iter()
+            .any(|id| id.len() != 36 || uuid::Uuid::try_parse(id).is_err())
+    {
+        return None;
+    }
+    let step = labels.last_step_index.parse::<u32>().ok()?.checked_add(1)?;
+    let timestamp = chrono::Utc::now().timestamp_millis();
+    Some((
+        format!("agent/{cascade}/{timestamp}/{trajectory}/{step}"),
+        upstream_session_id(cascade),
+    ))
+}
+
 pub(super) fn request_body(
     body: &[u8],
     instruction: Option<&RawValue>,
-    mode: BodyMode,
-    model: Option<&str>,
-) -> Result<Box<RawValue>, ProviderError> {
-    let rewrite = || {
+    generation: Option<(GenerateMode, &str)>,
+) -> Result<PreparedRequest, ProviderError> {
+    let rewrite = || -> Result<_, serde_json::Error> {
         let raw: &RawValue = serde_json::from_slice(body)?;
         let fields: Fields = serde_json::from_str(raw.get())?;
+        let native = matches!(
+            generation,
+            Some((GenerateMode::Json | GenerateMode::Stream, _))
+        );
+        let (request_id, session) = if native {
+            cli_agent_ids(&fields).unzip()
+        } else {
+            (None, None)
+        };
+        let model = generation.map(|(_, model)| model);
+        let mode = match model {
+            Some(name) if native && name.starts_with("gemini-") => BodyMode::NativeGemini,
+            Some(_) => BodyMode::Generate,
+            None => BodyMode::Count,
+        };
+        let session = session
+            .filter(|_| {
+                !fields
+                    .0
+                    .iter()
+                    .any(|(name, _)| matches!(name.as_str(), "sessionId" | "session_id"))
+            })
+            .map(|id| serde_json::value::to_raw_value(&id))
+            .transpose()?;
         let mut mixed = match mode {
             BodyMode::NativeGemini => mixed_tools::reconcile(&fields)?,
             _ => None,
@@ -45,7 +114,7 @@ pub(super) fn request_body(
         let instruction = instruction
             .map(|prompt| prepend_system_prompt(&fields, prompt))
             .transpose()?;
-        edit_fields(
+        let body = edit_fields(
             raw,
             fields,
             |name, value| {
@@ -107,8 +176,11 @@ pub(super) fn request_body(
             },
             instruction
                 .as_deref()
-                .map(|value| ("systemInstruction", value)),
-        )
+                .map(|value| ("systemInstruction", value))
+                .into_iter()
+                .chain(session.as_deref().map(|value| ("sessionId", value))),
+        )?;
+        Ok(PreparedRequest { request_id, body })
     };
     rewrite().map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))
 }

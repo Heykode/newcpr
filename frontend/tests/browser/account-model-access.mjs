@@ -259,7 +259,7 @@ async function main() {
       assert.equal(await checkbox.isChecked(), true)
     }
     await page.getByRole('button', { name: '批量操作', exact: true }).click()
-    await page.getByRole('button', { name: '编辑 (2)', exact: true }).click()
+    await page.getByRole('menuitem', { name: '编辑 (2)', exact: true }).click()
     assert.equal(await dialog.getByRole('radio', { name: '白名单', exact: true }).isDisabled(), true)
     await dialog.getByRole('checkbox', { name: '应用模型限制更改', exact: true }).locator('..').click()
     await dialog.getByRole('radio', { name: '黑名单', exact: true }).click()

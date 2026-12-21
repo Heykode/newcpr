@@ -14,6 +14,7 @@ pub(crate) use failure::{
 };
 pub(crate) use headers::request_headers;
 pub(crate) use pool::ClientPool;
+pub(crate) use request::upstream_session_id;
 pub(crate) use response::{ResponseContext, events};
 pub(crate) mod account;
 

@@ -7,6 +7,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { useFormDisabled } from '../BaseForm/composables/useFormDisabled'
 import { isComposingKey } from './keyboard'
 import { useLocale } from './locale'
+import { useOverlayOwner } from './overlay-owner'
 import { useComponentSize } from './size'
 import { useSelectPosition } from './useSelectPosition'
 
@@ -28,6 +29,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   const componentSize = useComponentSize(() => props.size)
   const search = ref('')
   const open = ref(false)
+  const owner = useOverlayOwner(closeMenu)
   const activeIndex = ref(-1)
   const selectId = `cp-select-${useId()}`
   const {
@@ -92,7 +94,7 @@ export function useSelect<Multiple extends boolean, Value extends SelectOptionVa
   }
 
   async function openMenu() {
-    if (disabled.value || open.value)
+    if (disabled.value || open.value || owner?.value === false)
       return
 
     open.value = true

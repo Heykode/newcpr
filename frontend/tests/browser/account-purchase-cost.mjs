@@ -141,7 +141,7 @@ async function main() {
     for (const index of [0, 1])
       await row(index).getByRole('checkbox', { name: '选择账号', exact: true }).locator('..').click()
     await page.getByRole('button', { name: '批量操作', exact: true }).click()
-    await page.getByRole('button', { name: '编辑 (2)', exact: true }).click()
+    await page.getByRole('menuitem', { name: '编辑 (2)', exact: true }).click()
     assert.equal(await amount().isDisabled(), true)
     assert.equal(await sale().isDisabled(), true)
     await dialog.getByRole('checkbox', { name: '修改所选账号成本', exact: true }).locator('..').click()

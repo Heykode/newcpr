@@ -4,6 +4,7 @@ use gateway_protocol::anthropic::ANTHROPIC_PROTOCOL;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::{
@@ -22,6 +23,7 @@ use gateway_core::engine::{CommitRequirement, EngineError};
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::event::{ProviderEvent, ProviderResponseHeader};
 use gateway_core::lifecycle::ConnectionGuard;
+use gateway_protocol::request::StringDigests;
 
 use crate::ApiState;
 use crate::openai::router::IngressStarted;
@@ -34,7 +36,7 @@ use crate::openai::{
     },
 };
 
-use super::{ResponseEncodeError, request::decode_request_with_headers_limit};
+use super::{ResponseEncodeError, ingress, request::decode_decompressed};
 
 const SSE_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
@@ -45,27 +47,8 @@ pub(crate) async fn responses(
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     ingress_started: Option<Extension<IngressStarted>>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
-    // Bytes extractor 已读完传输正文；此时尚未认证、解压或解析 JSON
-    let mut encodings = headers.get_all(axum::http::header::CONTENT_ENCODING).iter();
-    let encoding = match (encodings.next(), encodings.next()) {
-        (None, _) => "identity",
-        (Some(value), None) => value
-            .to_str()
-            .ok()
-            .and_then(|value| {
-                ["identity", "gzip", "deflate", "zstd"]
-                    .into_iter()
-                    .find(|known| known.eq_ignore_ascii_case(value.trim()))
-            })
-            .unwrap_or("other"),
-        _ => "other",
-    };
-    tracing::info!(target: "request_trace", stage = "http.body.received",
-        receive_ms = ingress_started.map(|Extension(start)| start.0.elapsed().as_millis()),
-        encoded_bytes = body.len(), content_encoding = encoding,
-        "HTTP request body received");
     let service = state.openai();
     let started = Instant::now();
     let authentication = authenticate_client(service, &headers);
@@ -76,16 +59,35 @@ pub(crate) async fn responses(
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };
-    let decoded = match decode_request_with_headers_limit(
-        &body,
+    let (mut decoded, body, digests) = match ingress::receive(
+        body,
         &headers,
         client.snapshot().responses_max_decompressed_body_bytes(),
-    ) {
+        ingress_started.map(|Extension(start)| start.0),
+    )
+    .await
+    .and_then(|received| {
+        decode_decompressed(&received.body, &headers)
+            .map(|decoded| (decoded, received.wire, received.digests))
+    }) {
         Ok(decoded) => decoded,
         Err(error) => {
             return protocol_error_response(StatusCode::BAD_REQUEST, error.protocol_body());
         }
     };
+    let digests = digests.filter(|_| {
+        decoded.metadata().stream()
+            && decoded
+                .metadata()
+                .continuation()
+                .previous_response_id()
+                .is_none()
+    });
+    if let (Some(index), gateway_core::operation::Operation::Generate(request)) =
+        (&digests, &mut decoded.operation)
+    {
+        request.set_string_digests(index);
+    }
     let (client_ip, user_agent) = request_client_context(
         &headers,
         connect_info.map(|Extension(ConnectInfo(address))| address),
@@ -131,8 +133,9 @@ pub(crate) async fn responses(
         stream, session, ..
     } = started;
     let response = if stream {
-        stream_execution_response(session, connection_guard).await
+        stream_responses(session, connection_guard, digests).await
     } else {
+        drop(digests);
         drop(connection_guard);
         collect_execution_response(session).await
     };
@@ -341,7 +344,22 @@ pub async fn stream_execution_response(
     session: Box<dyn ExecutionSession>,
     connection_guard: Option<Box<dyn ConnectionGuard>>,
 ) -> Response {
-    stream_execution_response_as(session, connection_guard, HttpResponseFormat::Responses).await
+    stream_responses(session, connection_guard, None).await
+}
+
+async fn stream_responses(
+    session: Box<dyn ExecutionSession>,
+    connection_guard: Option<Box<dyn ConnectionGuard>>,
+    digests: Option<Arc<StringDigests>>,
+) -> Response {
+    let commit = session.response_commit();
+    let first = stream_execution_response_inner(
+        session,
+        connection_guard,
+        HttpResponseFormat::Responses,
+        digests,
+    );
+    super::keepalive::response(first, commit).await
 }
 
 pub(in crate::openai) async fn stream_execution_response_as(
@@ -349,20 +367,23 @@ pub(in crate::openai) async fn stream_execution_response_as(
     connection_guard: Option<Box<dyn ConnectionGuard>>,
     format: HttpResponseFormat,
 ) -> Response {
+    if matches!(format, HttpResponseFormat::Responses) {
+        return stream_execution_response(session, connection_guard).await;
+    }
     let commit = session.response_commit();
     if matches!(
         format,
         HttpResponseFormat::GenAi | HttpResponseFormat::GenAiTokenCount
     ) {
         crate::openai::genai::project_error_response(
-            stream_execution_response_inner(session, connection_guard, format).await,
+            stream_execution_response_inner(session, connection_guard, format, None).await,
         )
         .await
     } else if format.is_messages() {
         super::keepalive::response_with_protocol(
             async move {
                 crate::openai::messages::project_error_response(
-                    stream_execution_response_inner(session, connection_guard, format).await,
+                    stream_execution_response_inner(session, connection_guard, format, None).await,
                 )
                 .await
             },
@@ -371,15 +392,9 @@ pub(in crate::openai) async fn stream_execution_response_as(
             Bytes::new(),
         )
         .await
-    } else if matches!(format, HttpResponseFormat::Responses) {
-        super::keepalive::response(
-            stream_execution_response_inner(session, connection_guard, format),
-            commit,
-        )
-        .await
     } else {
         super::keepalive::response_with_encoder(
-            stream_execution_response_inner(session, connection_guard, format),
+            stream_execution_response_inner(session, connection_guard, format, None),
             commit,
             Some(crate::openai::chat::chat_error_frame),
         )
@@ -391,6 +406,7 @@ async fn stream_execution_response_inner(
     session: Box<dyn ExecutionSession>,
     connection_guard: Option<Box<dyn ConnectionGuard>>,
     format: HttpResponseFormat,
+    mut digests: Option<Arc<StringDigests>>,
 ) -> Response {
     let mut execution = PendingExecution::new(session);
     let mut encoder = HttpResponseEncoder::new(&format);
@@ -398,7 +414,10 @@ async fn stream_execution_response_inner(
         let Some(session) = execution.session_mut() else {
             return internal_gateway_response("gateway response session is unavailable");
         };
-        let first = match session.next_event().await {
+        // 首次选路和历史匹配在 next_event 内发生，心跳可能先于这一步返回。
+        let event = session.next_event().await;
+        drop(digests.take());
+        let first = match event {
             Ok(Some(event)) => event,
             Ok(None) => {
                 let error = GatewayError::new(

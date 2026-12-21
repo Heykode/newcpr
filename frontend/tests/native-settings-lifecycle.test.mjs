@@ -110,6 +110,33 @@ test('pricing scope disposal aborts reads and provider changes fence synchroniza
   finally { h.stop() }
 })
 
+test('pricing sync keeps cross-page selections only for models still in the active filter', async () => {
+  const h = harness('pricing')
+  try {
+    const load = h.mount()
+    h.calls[0].resolve({ ...catalog('old'), synced: { openai: { a: {}, b: {}, c: {}, d: {} } } })
+    await load
+    h.state.source.value = 'synced'
+    h.state.pageSize.value = 1
+    await flush()
+    h.state.togglePage(true)
+    h.state.toggle('b', true)
+    h.state.toggle('c', true)
+    h.state.toggle('d', true)
+    const preview = h.state.startSync()
+    h.calls.at(-1).resolve({ prices: {}, skipped: [] })
+    await preview
+    const syncing = h.state.confirmSync({ openai: ['a', 'c'] })
+    h.calls.at(-1).resolve({ saved: true })
+    await flush()
+    assert.equal(h.calls.at(-1).name, 'getPricing')
+    h.calls.at(-1).resolve({ ...catalog('new'), synced: { openai: { a: {}, c: {} } }, overrides: { openai: { b: {} } } })
+    await syncing
+    assert.deepEqual([...h.state.selected.value], ['a', 'c'])
+  }
+  finally { h.stop() }
+})
+
 test('pricing writes freeze targets and cannot reopen or refresh a disposed page', async () => {
   const h = harness('pricing')
   try {

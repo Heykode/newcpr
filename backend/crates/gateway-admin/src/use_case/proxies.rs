@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use futures::{StreamExt, stream};
+use futures::{Future, StreamExt, stream};
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind, runtime::SnapshotControl};
 use tokio::sync::Semaphore;
 
@@ -40,21 +40,7 @@ pub trait ProxiesService: Send + Sync {
         context: &MutationContext,
     ) -> Result<Vec<ProxyBatchResult<ProxyMutation>>, AdminError> {
         validate_batch_size(commands.len())?;
-        let mut stopped = false;
-        let mut results = Vec::with_capacity(commands.len());
-        for command in commands {
-            if stopped {
-                results.push(ProxyBatchResult::Skipped);
-                continue;
-            }
-            let result = match command {
-                Ok(command) => self.create(command, context).await,
-                Err(error) => Err(error),
-            };
-            stopped = result.as_ref().is_err_and(batch_should_stop);
-            results.push(ProxyBatchResult::Completed(result));
-        }
-        Ok(results)
+        Ok(run_mutations(commands, |command| self.create(command, context)).await)
     }
 
     async fn test_batch(
@@ -63,15 +49,7 @@ pub trait ProxiesService: Send + Sync {
         context: &MutationContext,
     ) -> Result<Vec<ProxyBatchResult<ProxyRecord>>, AdminError> {
         use std::sync::atomic::{AtomicBool, Ordering};
-        validate_batch_size(commands.len())?;
-        let mut ids = std::collections::HashSet::new();
-        if commands
-            .iter()
-            .filter_map(|command| command.as_ref().ok())
-            .any(|command| !ids.insert(&command.id))
-        {
-            return Err(AdminError::invalid("批量测试不能包含重复代理"));
-        }
+        validate_batch_targets(&commands, |command| &command.id)?;
         let stopped = AtomicBool::new(false);
         Ok(stream::iter(commands)
             .map(|command| {
@@ -127,12 +105,12 @@ pub trait ProxiesService: Send + Sync {
         command: UpdateProxy,
         context: &MutationContext,
     ) -> Result<ProxyMutation, AdminError>;
-    async fn delete(
+    async fn preview_delete(&self, ids: Vec<String>) -> Result<ProxyDeletePreview, AdminError>;
+    async fn delete_batch(
         &self,
-        id: &str,
-        revision: Revision,
+        commands: Vec<Result<DeleteProxy, AdminError>>,
         context: &MutationContext,
-    ) -> Result<Revision, AdminError>;
+    ) -> Result<Vec<ProxyBatchResult<Revision>>, AdminError>;
     async fn test(
         &self,
         id: &str,
@@ -155,11 +133,55 @@ pub(crate) struct DefaultProxiesService {
     test_slots: Semaphore,
 }
 
+fn validate_proxy_id(id: &str) -> Result<(), AdminError> {
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return Err(AdminError::invalid("代理 ID 不合法"));
+    }
+    Ok(())
+}
+
 fn validate_batch_size(size: usize) -> Result<(), AdminError> {
     if !(1..=100).contains(&size) {
         return Err(AdminError::invalid("一次需要提交 1 至 100 条代理"));
     }
     Ok(())
+}
+
+fn validate_batch_targets<T>(
+    commands: &[Result<T, AdminError>],
+    id: impl Fn(&T) -> &str,
+) -> Result<(), AdminError> {
+    validate_batch_size(commands.len())?;
+    let mut ids = std::collections::HashSet::with_capacity(commands.len());
+    if commands
+        .iter()
+        .filter_map(|command| command.as_ref().ok())
+        .any(|command| !ids.insert(id(command)))
+    {
+        return Err(AdminError::invalid("批量操作不能包含重复代理"));
+    }
+    Ok(())
+}
+
+async fn run_mutations<C, T, F: Future<Output = Result<T, AdminError>>>(
+    commands: Vec<Result<C, AdminError>>,
+    apply: impl Fn(C) -> F,
+) -> Vec<ProxyBatchResult<T>> {
+    let mut results = Vec::with_capacity(commands.len());
+    let mut stopped = false;
+    for command in commands {
+        if stopped {
+            results.push(ProxyBatchResult::Skipped);
+            continue;
+        }
+        let result = match command {
+            Ok(command) => apply(command).await,
+            Err(error) => Err(error),
+        };
+        stopped = result.as_ref().is_err_and(batch_should_stop);
+        results.push(ProxyBatchResult::Completed(result));
+    }
+    results
 }
 
 fn batch_should_stop(error: &AdminError) -> bool {
@@ -291,9 +313,7 @@ impl ProxiesService for DefaultProxiesService {
         account_id: &str,
         context: &MutationContext,
     ) -> Result<Revision, AdminError> {
-        if proxy_id.is_empty() || proxy_id.len() > 128 || proxy_id.chars().any(char::is_control) {
-            return Err(AdminError::invalid("代理 ID 不合法"));
-        }
+        validate_proxy_id(proxy_id)?;
         let account_id = ProviderAccountId::new(account_id.to_owned())
             .map_err(|_| AdminError::invalid("账号 ID 不合法"))?;
         let revision = self
@@ -429,19 +449,58 @@ impl ProxiesService for DefaultProxiesService {
         Ok(result)
     }
 
-    async fn delete(
-        &self,
-        id: &str,
-        revision: Revision,
-        context: &MutationContext,
-    ) -> Result<Revision, AdminError> {
-        let result = self
-            .store
-            .delete(id, revision, context)
+    async fn preview_delete(&self, ids: Vec<String>) -> Result<ProxyDeletePreview, AdminError> {
+        if ids.is_empty() {
+            return Err(AdminError::invalid("请选择要删除的代理"));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        for id in &ids {
+            validate_proxy_id(id)?;
+            if !seen.insert(id) {
+                return Err(AdminError::invalid("批量操作不能包含重复代理"));
+            }
+        }
+        self.store
+            .preview_delete(&ids)
             .await
-            .map_err(|error| map_store_error(error, "proxy"))?;
-        publish_committed(self.snapshot.as_ref(), result).await?;
-        Ok(result)
+            .map_err(|error| map_store_error(error, "proxy"))
+    }
+
+    async fn delete_batch(
+        &self,
+        commands: Vec<Result<DeleteProxy, AdminError>>,
+        context: &MutationContext,
+    ) -> Result<Vec<ProxyBatchResult<Revision>>, AdminError> {
+        validate_batch_targets(&commands, |command| &command.id)?;
+        let results = run_mutations(commands, |command| async move {
+            validate_proxy_id(&command.id)?;
+            if let Some(snapshot) = &command.binding_snapshot
+                && (snapshot.len() != 64 || !snapshot.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            {
+                return Err(AdminError::invalid("代理关联快照不合法"));
+            }
+            self.store
+                .delete_checked(&command, context)
+                .await
+                .map_err(|error| {
+                    if error.kind() == AdminStoreErrorKind::Conflict
+                        && error.resource() == "proxy bindings"
+                    {
+                        AdminError::conflict("代理关联已变化，请重新确认删除")
+                    } else {
+                        map_store_error(error, "proxy")
+                    }
+                })
+        })
+        .await;
+        // 每项独立提交，后续失败也要发布最后一次成功的版本。
+        if let Some(revision) = results.iter().rev().find_map(|result| match result {
+            ProxyBatchResult::Completed(Ok(revision)) => Some(*revision),
+            _ => None,
+        }) {
+            publish_committed(self.snapshot.as_ref(), revision).await?;
+        }
+        Ok(results)
     }
 
     async fn test(

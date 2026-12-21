@@ -118,10 +118,15 @@ async function main() {
     await page.locator('[data-theme-preview-board] h1').waitFor()
     const styleCount = await page.locator('[data-theme-preview-shadow-host]').evaluate(host => host.shadowRoot.querySelector('style[data-theme-preview-styles]').textContent.length)
     assert.ok(styleCount > 1000, 'lazy preview keeps application styles in the shadow tree')
-    for (const width of [1440, 390]) {
+    for (const width of [1440, 1120, 820, 390]) {
       await page.setViewportSize({ width, height: 1000 })
-      if (width < 768)
-        await page.getByRole('button', { name: '预览', exact: true }).click()
+      const narrow = await page.locator('.theme-workbench').evaluate(el => el.clientWidth < 760)
+      const open = page.getByRole('button', { name: '预览', exact: true })
+      assert.equal(await open.isVisible(), narrow)
+      if (narrow)
+        await open.click()
+      else
+        assert.equal(await page.locator('.theme-workbench-body > aside').evaluate(el => el.offsetWidth), 370)
       await page.evaluate(() => document.fonts.ready)
       await page.waitForFunction(() => {
         const stage = document.querySelector('[data-theme-preview-stage]')
@@ -131,6 +136,8 @@ async function main() {
       await page.locator('[data-theme-preview-board] h1').waitFor({ state: 'visible' })
       await page.screenshot({ path: `${output}/theme-${width}.png`, fullPage: true })
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
+      if (narrow)
+        await page.getByRole('button', { name: '编辑', exact: true }).click()
     }
     const stored = { themeMode: 'light', themePreset: 'default', themeColor: 'relay-blue', customThemeColor: '#5983F4', themeCustomization: {} }
     await page.setViewportSize({ width: 1440, height: 1000 })

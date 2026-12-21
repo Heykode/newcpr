@@ -88,8 +88,8 @@ Token 刷新和未提供政策的导入必须保留名单；旧模板也不得�
 子代理/生图按各自权限拒绝优先合并；管理员诊断、质量运维及无模型端点保留已有豁免。
 Fast 多组优先级为 Disabled > Enabled > Ultrafast > Default；以真正选中账号的模型目录
 判断支持档位，不能仅用规划阶段展示信息替代账号能力。编辑器提供图片模型快捷项。
-Ultrafast 优先采用目录声明的 `ultrafast`；仅当不支持该档、支持 `priority` 且原生
-Responses 请求顶层没有 `service_tier` 时回退到 `priority`。显式 `null` 或非字符串
-不算缺失。以转换前的协议区分 Chat，不能因转换移除 `auto`、`default` 或 `null`
+原生 Responses 的 Ultrafast 依次强制采用目录声明的 `ultrafast`、`priority`，Enabled
+只强制采用 `priority`。无可用快速档时把已有顶层 `service_tier` 改为 `default`；
+显式 `null` 或非字符串也覆盖，缺失则不补。以转换前的协议区分 Chat，不能因转换移除 `auto`、`default` 或 `null`
 就触发回退。Chat 保留原有的 Enabled、Disabled 及模型支持时强制 Ultrafast 的行为。
 每次选号和每轮 WS 请求单独计算；观测、路由提示和费用以实际出站请求为准。

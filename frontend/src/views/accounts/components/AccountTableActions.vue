@@ -12,6 +12,7 @@ defineProps<{
   account: AccountRow
   comfortable?: boolean
   deleting: boolean
+  scheduling?: boolean
   recovering: boolean
   refreshing: boolean
   togglingQuality?: boolean
@@ -41,6 +42,7 @@ const emit = defineEmits<{
       :size="comfortable ? 'md' : 'sm'"
       :class="comfortable ? 'size-8!' : undefined"
       :label="t('accounts.editor.title')"
+      :disabled="scheduling"
       @click.stop="emit('edit', account)"
     >
       <Pencil class="size-3.5 text-cp-link" />
@@ -51,13 +53,13 @@ const emit = defineEmits<{
       :size="comfortable ? 'md' : 'sm'"
       :class="comfortable ? 'size-8!' : undefined"
       :label="t('accounts.actions.deleteAccount')"
-      :disabled="deleting"
+      :disabled="deleting || scheduling"
       @click.stop="emit('delete', account)"
     >
       <Trash2 class="size-3.5 text-cp-error" />
     </BaseIconButton>
 
-    <RowActionMenu :label="t('accounts.actions.moreActions')" menu-class="w-40 p-1.5" :size="comfortable ? 'md' : 'sm'" :button-class="comfortable ? 'size-8!' : undefined">
+    <RowActionMenu :label="t('accounts.actions.moreActions')" :disabled="scheduling" menu-class="w-40 p-1.5" :size="comfortable ? 'md' : 'sm'" :button-class="comfortable ? 'size-8!' : undefined">
       <BaseMenuItem
         :loading="testing"
         :disabled="testing"

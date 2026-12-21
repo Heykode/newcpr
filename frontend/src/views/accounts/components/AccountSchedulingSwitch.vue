@@ -7,6 +7,7 @@ const props = defineProps<{
   enabled: boolean
   status: AccountStatus
   loading?: boolean
+  disabled?: boolean
 }>()
 const emit = defineEmits<{ change: [enabled: boolean] }>()
 const automaticallyStopped = computed(() => props.enabled && props.status === 'error')
@@ -15,7 +16,7 @@ const label = computed(() => automaticallyStopped.value
   : props.enabled ? '暂停账号调度' : '启用账号调度')
 
 function change(enabled: boolean) {
-  if (!props.loading && !automaticallyStopped.value)
+  if (!props.loading && !props.disabled && !automaticallyStopped.value)
     emit('change', enabled)
 }
 </script>
@@ -25,7 +26,7 @@ function change(enabled: boolean) {
     <BaseSwitch
       :model-value="enabled && !automaticallyStopped"
       :label="label"
-      :disabled="loading || automaticallyStopped"
+      :disabled="disabled || loading || automaticallyStopped"
       @update:model-value="change"
     />
     <span v-if="automaticallyStopped" class="whitespace-nowrap text-[10px] text-cp-text-secondary">自动停调</span>

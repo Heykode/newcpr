@@ -22,9 +22,30 @@ Questions to answer:
 
 ## Component Structure
 
-<!-- Standard structure of a component file -->
+Check the public entry and actual consumers before changing a shared component.
+Keep primitive controls in `src/components/base`, cross-view compositions such as
+`BatchActionMenu` in `src/components`, and business-specific state in its view.
+Prefer slots and host wrappers to adding domain flags to a base control.
+Keep simple controls in one file. For a component directory, use its existing
+entry, local `types.ts` and `context.ts` as needed; keep private components,
+composables and pure utilities under their owner. Move only reused logic to
+shared modules. Update imports, consumers, examples and interaction tests together.
+Check prop types, defaults, keyboard handling, busy states and theme overrides.
 
-(To be filled by the team)
+For each changed public component or subcomponent, map the intended behavior to
+its reference, user action and expected result. Check model updates, event order
+and payloads, slots, exposed methods, imports and rendered styles. Distinguish
+unsupported APIs from unverified ones. Exercise a minimal default instance and
+the actual host view, including empty/disabled options, keyboard and pointer,
+interrupted transitions, scrolling and narrow layouts. A teleported panel
+must stop accepting input when its owner closes; verify focus on return.
+For shared changes record the tested callers and remaining differences.
+
+Selection uses stable business IDs across pages. The header checkbox reflects
+only selectable rows on this page. Announce the total count separately from
+the menu label. Use `BaseDropdown` with `BaseMenuItem` for keyboard navigation.
+Keep a frozen target snapshot for destructive actions; never replay unknown
+results or infer success from the batch HTTP status.
 
 ---
 
@@ -144,7 +165,7 @@ Questions to answer:
 - 预设底色仅参与表面派生，不写回 seed；背景字段显示实际容器底色。显式确认 `colorBgBase` 即使与通用底色相同也保留，只有重置才恢复自动派生。
   单选和复选的普通选中及半选标记使用 `text-cp-text-light-solid`，不能借用主按钮文字色；检查正常、禁用、错误态的实际颜色。
   输入标签、分段轨道与输入框分别覆盖，透明度按真实 Token 白名单判断，账号分组显式启用透明度。
-- `BaseModal` 遮罩只过渡背景与滤镜，面板继承时长及缓动。保留离场清理、焦点和滚动锁；减少动效时长归零，减少透明度时禁用遮罩模糊。
+- `BaseModal` 外层只过渡 `opacity`，面板只过渡 `transform` 并继承时长和缓动，不叠加两次淡出。保留离场清理、焦点和滚动锁；减少动效时长归零，减少透明度时禁用遮罩模糊。
 - `useFestival` 只根据本地圣诞与北京时间春节自动生效；登录链接只预览挂饰，状态不持久化。隐藏暂停，恢复可见重新计算，减少动效只显示静态标识。
 - 本地 CSS Token 与直接覆盖键仍为 `--cp-*`。移植官方无前缀 Token 消费者时，
   同步调整过滤、预览和显示；派生变量列表不得因错误前缀变成空白。
@@ -153,6 +174,8 @@ Questions to answer:
   手机点击菜单先收起遮罩和焦点锁，再等待 route guard，避免离页确认框被遮挡。
 - `BasePopover` 的 `enterable=false` 禁止鼠标驻留，不抹掉键盘 focusin 和离开清理；
   `role` 只接受 tooltip/dialog。折叠侧栏使用 tooltip，分组 Popover 保留触屏点击。
+- 折叠多子项侧栏支持键盘直接进入已打开或未打开的浮层，跳过禁用项，退出时恢复父项的导航顺序。
+  账号模板应用中禁用重复提交，不能把等待状态当成整个浮层被禁用；失败保留菜单和就近错误，成功才自动关闭。
 - 浏览器验收包含五预设、两材质、明暗、旧存储/保存刷新、自定义覆盖、被取消的导航、
   手机焦点与真实多分组几何布局。复用 `theme-preview.mjs` 和 `upstream-v3330.mjs`，
   单次场景扩展放仓库外；仅类型通过不能证明遮挡和重叠不存在。
@@ -209,6 +232,9 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Local BaseTable uses sticky th backgrounds, not the upstream thead pseudo-element.
   Do not replace the local library merely to copy a submodule bump. Check actual
   WebKit and Chromium scrolling, fixed columns and expanded rows before parity claims.
+  Use `data-overflow-tooltip` on the truncated text node in custom slots, not a
+  whole composite cell or a control with its own details. Show only actual
+  overflow after 350ms; leaving, ancestor scroll and Escape cancel pending opens.
 
 
 ### v3.58.0 公共组件与客户端配置
@@ -220,6 +246,9 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Key 有效期用浏览器时区的 datetime-local 编辑到秒。未改有效期的更新省略 `validity`；只改一端时，另一端原样保留服务端的 RFC3339 值，避免丢失回拨小时或亚秒精度。按实际时间校验；两个边界同时清空才恢复长期，7/30 天从本地零点按日历日计算。状态、详情、表单及有效期错误提示使用当前语言。批量编辑仍只更新用户勾选的字段，不以默认 false 覆盖混合值。
 - 三平台配置共用 clientConfig 与 CC Switch helper；Codex 保留 auth.json 兼容载荷，Grok Build 为 Responses，Antigravity 为 GenAI。无独立用量服务时 usageEnabled 必须保持 false。
 - 代理目标默认只测试打开菜单的行，仅当该行属于多个勾选项时才显示可选的批测及数量。批测最多并发 2，取消必须中止排队且忽略迟到结果；409 要求重新读目标版本。保存与结果不能更新常规出口诊断。
+- 普通代理仅同一搜索允许跨页选择；搜索变化立即清空勾选并废弃旧预览，防抖和读页中不允许选择旧行。
+  批量新增不依赖列表选择，搜索和列表刷新时仍可打开，批测、删除预览或提交期间禁用。
+  单条和批量删除均冻结目标及版本，确认前统一读取去重计数及每项关联快照。预览异常不执行删除；确认后每 100 条串行提交，保留失败和跳过的目标。
 
 
 ### Shared controls from UI v0.14.0

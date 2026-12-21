@@ -6,8 +6,10 @@ import BaseButton from '@/components/base/BaseButton.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 
 import BaseInput from '@/components/base/BaseInput.vue'
+import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
+import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import ProviderSelect from '@/components/ProviderSelect.vue'
 import { sourceLabels } from './model'
 
@@ -49,27 +51,27 @@ const syncTime = computed(() => props.syncedAtDisplay ?? t('settings.pricing.not
         />
       </div>
       <BaseSelect v-model="source" class="w-32" :aria-label="t('settings.pricing.priceSource')" :options="[{ label: t('settings.pricing.allSources'), value: 'all' }, { label: sourceLabels.custom, value: 'custom' }, { label: sourceLabels.synced, value: 'synced' }, { label: sourceLabels.builtin, value: 'builtin' }]" />
-      <div v-if="selectedCount" class="ml-auto flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto" role="group" :aria-label="t('settings.pricing.batchOperation')">
-        <span class="inline-flex h-cp-control w-full items-center gap-1 whitespace-nowrap text-cp text-cp-text-secondary sm:mr-1 sm:w-auto" aria-live="polite">
-          {{ t('settings.pricing.selectedCountLabel') }} <span class="font-mono tabular-nums">{{ selectedCount }}</span> {{ t('settings.pricing.item') }}
-        </span>
-        <BaseButton :disabled="disabled || selectedCount > 500" @click="$emit('setMultiplier')">
-          <template #icon>
-            <Percent class="size-4" />
-          </template>
-          {{ t('settings.pricing.setMultiplier') }}
-        </BaseButton>
-        <BaseButton :disabled="disabled || selectedCount > 500" @click="$emit('reset')">
-          <template #icon>
-            <RotateCcw class="size-4" />
-          </template>
-          {{ t('settings.pricing.clearOverwrite') }}
-        </BaseButton>
-        <BaseIconButton :label="t('settings.pricing.deselect')" variant="ghost" :disabled="disabled" @click="$emit('clear')">
-          <X class="size-4" />
-        </BaseIconButton>
-      </div>
-      <div v-else class="ml-auto flex items-center gap-2">
+      <div class="ml-auto flex flex-wrap items-center gap-2">
+        <BatchActionMenu :count="selectedCount" :loading="saving">
+          <BaseMenuItem :disabled="disabled || selectedCount > 500" @click="$emit('setMultiplier')">
+            <template #icon>
+              <Percent class="size-4" />
+            </template>
+            {{ t('settings.pricing.setMultiplier') }}
+          </BaseMenuItem>
+          <BaseMenuItem :disabled="disabled || selectedCount > 500" @click="$emit('reset')">
+            <template #icon>
+              <RotateCcw class="size-4" />
+            </template>
+            {{ t('settings.pricing.clearOverwrite') }}
+          </BaseMenuItem>
+          <BaseMenuItem :disabled="disabled" @click="$emit('clear')">
+            <template #icon>
+              <X class="size-4" />
+            </template>
+            {{ t('settings.pricing.deselect') }}
+          </BaseMenuItem>
+        </BatchActionMenu>
         <div class="flex items-center gap-1">
           <BasePopover v-model="syncInfoOpen" placement="bottom-end" trigger="hover-click">
             <template #trigger>

@@ -291,7 +291,7 @@ function deletion(t, deleteAccounts) {
   })
   const { useAccountMutations } = load('../src/views/accounts/composables/useAccountMutations.ts', {
     vue,
-    '@/api': { deleteAccounts },
+    '@/api': { deleteAccounts, MAX_ACCOUNT_DELETE_EXPORT: 200 },
     '@/components/base/BaseToast': { toast },
     '@/composables/useIdSet': idSet,
     '@/composables/useAsyncAction': asyncAction,
@@ -313,7 +313,7 @@ test('delete checkbox resets per opening and freezes batch choice across provide
     requests.push(structuredClone(data))
     if (requests.length === 1)
       await first.promise
-    return {}
+    return { accountIds: data.accountIds, deletedCount: data.accountIds.length }
   })
   state.requestDeleteAccount(accounts.value[0])
   assert.equal(state.deleteRelogin.value, false)
@@ -341,7 +341,7 @@ test('partial deletion keeps only failed accounts selected and reports exact suc
   const { state, selectedIds, errors } = deletion(t, async (data) => {
     if (data.provider === 'xai')
       throw new Error('fixture failure')
-    return {}
+    return { accountIds: data.accountIds, deletedCount: data.accountIds.length }
   })
   state.showDeleteModal.value = true
   await state.handleBatchDelete()
