@@ -19,6 +19,8 @@ export interface PagedQueryExecution {
   pageSize?: number
   silent?: boolean
   background?: boolean
+  /** 包括末页回退失败；被新查询取代或取消时不调用。 */
+  onFailure?: () => void
 }
 
 export function usePagedQuery<Result extends PageResult>(options: {
@@ -76,8 +78,10 @@ export function usePagedQuery<Result extends PageResult>(options: {
       return true
     }
     catch (cause: unknown) {
-      if (request.isCurrent(requestId))
+      if (request.isCurrent(requestId)) {
         restorePagination()
+        execution.onFailure?.()
+      }
       request.fail(requestId, cause, background)
       return false
     }

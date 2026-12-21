@@ -3,7 +3,7 @@ import type { OutboundProxyRecord } from '@/api'
 import { LockKeyhole, Pencil, Plus, Power, RefreshCw, Search, Trash2, Users, Wifi, X } from '@lucide/vue'
 import { watchDebounced } from '@vueuse/core'
 import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
-import { createProxy, deleteProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
+import { createProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
 import { defaultRequestLocation, testProxyBatch } from '@/api/modules/proxies'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
@@ -17,6 +17,7 @@ import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination
 import { defineTableColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { toast } from '@/components/base/BaseToast'
+import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import ProxyCountryFlag from '@/components/ProxyCountryFlag.vue'
 import RowActionMenu from '@/components/RowActionMenu.vue'
 import TextDetail from '@/components/TextDetail.vue'
@@ -31,9 +32,11 @@ import ProxyBatchResults from './components/ProxyBatchResults.vue'
 import ProxyFormModal from './components/ProxyFormModal.vue'
 import ProxyTargetDialog from './components/ProxyTargetDialog.vue'
 import { useProxyBatchTesting } from './composables/useProxyBatchTesting'
+import { useProxyDeletion } from './composables/useProxyDeletion'
 import { proxyLocationMessage, proxyTestFeedback } from './utils/location'
 
 const search = shallowRef('')
+const searchPending = shallowRef(false)
 const activeTab = shallowRef('regular')
 const tabs = [{ id: 'regular', label: '普通代理' }, { id: 'subscriptions', label: '订阅管理' }, { id: 'dynamic', label: '动态代理' }, { id: 'nodes', label: '节点管理' }, { id: 'kernel', label: '内核与规则' }]
 const query = usePagedQuery({
@@ -60,10 +63,6 @@ const editing = shallowRef<OutboundProxyRecord | null>(null)
 const form = reactive({ name: '', proxyUrl: '', maxWebsocketConnections: 0, autoLocation: false, locationEnabled: false, location: defaultRequestLocation() })
 const saveAction = useAsyncAction()
 const { loading: saving } = saveAction
-const deleteAction = useAsyncAction()
-const { loading: deleting } = deleteAction
-const showDelete = shallowRef(false)
-const pendingDelete = shallowRef<OutboundProxyRecord | null>(null)
 const testingIds = ref(new Set<string>())
 const updatingIds = ref(new Set<string>())
 const showDisable = shallowRef(false)
@@ -96,7 +95,17 @@ const batch = useProxyBatchTesting({
   reload: () => query.execute({ silent: true }),
 })
 const batchTesting = batch.busy
+const listBusy = computed(() => searchPending.value || loading.value)
+const deleteBlocked = computed(() => listBusy.value || batchTesting.value || testingIds.value.size > 0 || updatingIds.value.size > 0 || saving.value || testingForm.value)
+const { showDelete, pendingDelete, linked, deleting, requestDelete, confirmDelete, cancelPreview } = useProxyDeletion({
+  selected,
+  blocked: () => deleteBlocked.value,
+  reload: () => query.execute({ silent: true }),
+})
+const selectionBusy = computed(() => listBusy.value || batchTesting.value || deleting.value)
+const selectedRowKeys = computed(() => [...selected.value.keys()])
 const allSelected = computed(() => proxies.value.length > 0 && proxies.value.every(proxy => selected.value.has(proxy.id)))
+const indeterminate = computed(() => !allSelected.value && proxies.value.some(proxy => selected.value.has(proxy.id)))
 watch(proxies, (items) => {
   for (const item of items) {
     if (selected.value.has(item.id))
@@ -104,6 +113,8 @@ watch(proxies, (items) => {
   }
 })
 function select(proxy: OutboundProxyRecord, value: boolean) {
+  if (selectionBusy.value)
+    return
   if (value)
     selected.value.set(proxy.id, proxy)
   else
@@ -114,7 +125,7 @@ function selectPage(value: boolean) {
     select(proxy, value)
 }
 async function testSelected() {
-  if (!selected.value.size)
+  if (!selected.value.size || deleting.value || listBusy.value)
     return
   if (batchTesting.value || testingIds.value.size || updatingIds.value.size || testingForm.value) {
     toast.warning(t('proxies.page.underTest'))
@@ -258,14 +269,11 @@ async function save() {
       if (feedback.tone !== 'success')
         toast[feedback.tone](feedback.message)
     }
-    search.value = ''
-    await query.reloadFromStart()
+    if (search.value)
+      search.value = ''
+    else
+      await query.reloadFromStart()
   })
-}
-
-function requestDelete(proxy: OutboundProxyRecord) {
-  pendingDelete.value = proxy
-  showDelete.value = true
 }
 
 async function setEnabled(proxy: OutboundProxyRecord, enabled: boolean) {
@@ -299,19 +307,6 @@ async function confirmDisable() {
     await setEnabled(pendingDisable.value, false)
 }
 
-async function confirmDelete() {
-  const proxy = pendingDelete.value
-  if (!proxy || deleting.value)
-    return
-  await deleteAction.run(async () => {
-    await deleteProxy({ id: proxy.id, revision: proxy.revision })
-    selected.value.delete(proxy.id)
-    showDelete.value = false
-    await query.execute()
-    toast.success('代理已删除')
-  })
-}
-
 function setPage(page: number) {
   void query.execute({ page })
 }
@@ -325,7 +320,17 @@ function clearForm() {
     form.proxyUrl = ''
   }
 }
-watchDebounced(search, () => query.reloadFromStart(), { debounce: 300 })
+watch(search, () => {
+  selected.value.clear()
+  cancelPreview()
+  query.invalidate()
+  searchPending.value = true
+}, { flush: 'sync' })
+watch(activeTab, cancelPreview)
+watchDebounced(search, () => {
+  searchPending.value = false
+  void query.reloadFromStart()
+}, { debounce: 300, flush: 'sync' })
 onMounted(() => void query.execute())
 </script>
 
@@ -350,27 +355,36 @@ onMounted(() => void query.execute())
               <Search class="size-4.5 text-cp-text-tertiary" />
             </template>
           </BaseInput>
-          <div class="flex shrink-0 flex-wrap items-center justify-end gap-2 sm:ml-auto">
-            <BaseButton :disabled="!selected.size || testingIds.size > 0 || updatingIds.size > 0" :loading="batchTesting" @click="testSelected">
-              <template #icon>
-                <Wifi class="size-4" />
-              </template>测试所选 ({{ selected.size }})
-            </BaseButton>
+          <div class="flex min-w-0 flex-wrap items-center justify-end gap-2 sm:ml-auto">
+            <BatchActionMenu :count="selected.size" :loading="selectionBusy">
+              <BaseMenuItem :disabled="deleteBlocked || deleting" @click="testSelected">
+                <template #icon>
+                  <Wifi class="size-4" />
+                </template>
+                {{ t('proxies.page.batchTest', { count: selected.size }) }}
+              </BaseMenuItem>
+              <BaseMenuItem tone="destructive" :disabled="deleteBlocked || deleting" @click="requestDelete()">
+                <template #icon>
+                  <Trash2 class="size-4" />
+                </template>
+                {{ t('common.batch.delete') }}
+              </BaseMenuItem>
+            </BatchActionMenu>
             <BaseButton v-if="batchTesting" :disabled="batch.tests.stopping.value" @click="batch.stop">
               停止后续测试
             </BaseButton>
-            <BaseIconButton v-if="selected.size" label="清除代理选择" :disabled="batchTesting" @click="selected.clear()">
+            <BaseIconButton v-if="selected.size" :label="t('common.batch.clear')" :disabled="selectionBusy" @click="selected.clear()">
               <X class="size-4" />
             </BaseIconButton>
-            <BaseButton :disabled="batchTesting" @click="showBatchCreate = true">
+            <BaseButton :disabled="batchTesting || deleting" @click="showBatchCreate = true">
               <template #icon>
                 <Plus class="size-4" />
               </template>批量新增
             </BaseButton>
-            <BaseIconButton label="刷新代理列表" :loading="loading" @click="query.execute()">
+            <BaseIconButton label="刷新代理列表" :loading="loading" :disabled="deleting" @click="query.execute()">
               <RefreshCw class="size-4" />
             </BaseIconButton>
-            <BaseButton variant="primary" @click="openForm()">
+            <BaseButton variant="primary" :disabled="deleting" @click="openForm()">
               <template #icon>
                 <Plus class="size-4" />
               </template>
@@ -382,34 +396,34 @@ onMounted(() => void query.execute())
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ProxyBatchResults v-if="batch.tests.items.value.length" :tests="batch.tests.items.value" class="mb-3 max-h-64 shrink-0 overflow-auto" />
-          <BaseTable class="min-h-0 flex-1" :columns="columns" :rows="proxies" :loading="loading" :empty-text="search.trim() ? '没有找到匹配的代理，请尝试其他名称' : '暂无代理，请点击新增代理添加'">
+          <BaseTable class="min-h-0 flex-1" :columns="columns" :rows="proxies" :selected-row-keys="selectedRowKeys" :loading="loading" :empty-text="search.trim() ? '没有找到匹配的代理，请尝试其他名称' : '暂无代理，请点击新增代理添加'">
             <template #header-selection>
-              <BaseCheckbox :model-value="allSelected" :disabled="batchTesting" :label="t('proxies.page.selectCurrentPageProxy')" @update:model-value="selectPage" />
+              <BaseCheckbox :model-value="allSelected" :indeterminate="indeterminate" :disabled="selectionBusy || !proxies.length" :label="t('proxies.page.selectCurrentPageProxy')" @update:model-value="selectPage" />
             </template>
             <template #selection="{ row }">
-              <BaseCheckbox :model-value="selected.has(row.id)" :disabled="batchTesting" :label="`选择 ${row.name}`" @update:model-value="select(row, $event)" />
+              <BaseCheckbox :model-value="selected.has(row.id)" :disabled="selectionBusy" :label="t('proxies.page.selectProxy', { name: row.name })" @update:model-value="select(row, $event)" />
             </template>
             <template #identity="{ row }">
               <div class="grid min-w-0 gap-1">
-                <strong class="truncate text-cp text-cp-text">{{ row.name }}</strong>
+                <strong data-overflow-tooltip class="truncate text-cp text-cp-text">{{ row.name }}</strong>
                 <span class="flex min-w-0 items-center gap-1 text-cp-xs font-emphasis text-cp-text-quaternary">
                   <LockKeyhole v-if="row.hasAuthentication" class="size-3 shrink-0" aria-label="已保存代理认证" />
-                  <span class="truncate font-mono">{{ row.endpoint }}</span>
+                  <span data-overflow-tooltip class="truncate font-mono">{{ row.endpoint }}</span>
                 </span>
               </div>
             </template>
             <template #exitIp="{ row }">
               <div v-if="row.lastTest?.exitIpv4 && row.lastTest?.exitIpv6" class="flex min-w-0 flex-col gap-0.5 font-mono text-cp-xs">
-                <span class="truncate">{{ row.lastTest.exitIpv4 }}</span>
-                <span class="truncate">{{ row.lastTest.exitIpv6 }}</span>
+                <span data-overflow-tooltip class="truncate">{{ row.lastTest.exitIpv4 }}</span>
+                <span data-overflow-tooltip class="truncate">{{ row.lastTest.exitIpv6 }}</span>
               </div>
-              <div v-else-if="row.lastTest?.exitIpv4" class="block truncate font-mono text-cp-xs">
+              <div v-else-if="row.lastTest?.exitIpv4" data-overflow-tooltip class="block truncate font-mono text-cp-xs">
                 {{ row.lastTest.exitIpv4 }}
               </div>
-              <div v-else-if="row.lastTest?.exitIpv6" class="block truncate font-mono text-cp-xs">
+              <div v-else-if="row.lastTest?.exitIpv6" data-overflow-tooltip class="block truncate font-mono text-cp-xs">
                 {{ row.lastTest.exitIpv6 }}
               </div>
-              <span v-else-if="row.lastTest?.exitIp" class="block truncate font-mono text-cp-xs">{{ row.lastTest.exitIp }}</span>
+              <span v-else-if="row.lastTest?.exitIp" data-overflow-tooltip class="block truncate font-mono text-cp-xs">{{ row.lastTest.exitIp }}</span>
               <span v-else class="text-cp-text-quaternary">-</span>
             </template>
             <template #latency="{ row }">
@@ -428,7 +442,7 @@ onMounted(() => void query.execute())
                   <ProxyCountryFlag :proxy="row" />
                   {{ row.autoLocation ? '自动' : row.requestLocation ? '自定义' : '默认' }}
                 </span>
-                <span class="truncate text-cp-xs text-cp-text-secondary">{{ proxyLocationMessage(row) }}</span>
+                <span data-overflow-tooltip class="truncate text-cp-xs text-cp-text-secondary">{{ proxyLocationMessage(row) }}</span>
               </div>
             </template>
             <template #accounts="{ row }">
@@ -448,13 +462,13 @@ onMounted(() => void query.execute())
             </template>
             <template #actions="{ row }">
               <div class="flex items-center gap-0.5">
-                <BaseIconButton size="sm" :label="t('proxies.actions.test')" :loading="testingIds.has(row.id) && !batchTesting && !dialogActive(row)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="checkProxy(row)">
+                <BaseIconButton size="sm" :label="t('proxies.actions.test')" :loading="testingIds.has(row.id) && !batchTesting && !dialogActive(row)" :disabled="selectionBusy || testingIds.has(row.id) || updatingIds.has(row.id)" @click="checkProxy(row)">
                   <Wifi class="size-3.5 text-cp-link" />
                 </BaseIconButton>
-                <BaseIconButton size="sm" :label="t('proxies.actions.edit')" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openForm(row)">
+                <BaseIconButton size="sm" :label="t('proxies.actions.edit')" :disabled="selectionBusy || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openForm(row)">
                   <Pencil class="size-3.5 text-cp-link" />
                 </BaseIconButton>
-                <RowActionMenu label="更多代理操作" menu-class="w-36 p-1.5" :loading="updatingIds.has(row.id) && !dialogActive(row)" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)">
+                <RowActionMenu label="更多代理操作" menu-class="w-36 p-1.5" :loading="updatingIds.has(row.id) && !dialogActive(row)" :disabled="selectionBusy || testingIds.has(row.id) || updatingIds.has(row.id)">
                   <BaseMenuItem :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="openTargetTest(row)">
                     {{ t('proxies.targets.custom') }}
                   </BaseMenuItem>
@@ -464,7 +478,7 @@ onMounted(() => void query.execute())
                     </template>
                     {{ row.enabled ? '禁用代理' : '启用代理' }}
                   </BaseMenuItem>
-                  <BaseMenuItem tone="destructive" :disabled="batchTesting || testingIds.has(row.id) || updatingIds.has(row.id)" @click="requestDelete(row)">
+                  <BaseMenuItem tone="destructive" :disabled="deleteBlocked || deleting" @click="requestDelete(row)">
                     <template #icon>
                       <Trash2 class="size-3.5" />
                     </template>
@@ -498,12 +512,11 @@ onMounted(() => void query.execute())
       @detect-location="detectLocation"
     />
     <ProxyBatchCreateModal v-if="showBatchCreate" v-model="showBatchCreate" @created="query.execute({ silent: true })" />
-    <BaseConfirmModal v-model="showDelete" :title="t('proxies.actions.deleteProxy')" destructive :loading="deleting" @confirm="confirmDelete">
+    <BaseConfirmModal v-model="showDelete" :title="t('proxies.actions.deleteProxy')" destructive :loading="deleting" :confirm-disabled="deleteBlocked" @confirm="confirmDelete">
       <p class="m-0">
-        确定删除“{{ pendingDelete?.name }}”吗？
-        将解除 {{ pendingDelete?.businessAccountCount ?? pendingDelete?.accountCount ?? 0 }} 个业务绑定，原经此代理的业务请求改用部署默认出口。
-        独立维护绑定（{{ pendingDelete?.maintenanceAccountCount ?? 0 }} 个）会保留，相关维护将中断，需重新设置出口。
-        <span v-if="pendingDelete?.pendingProfileCount">另有 {{ pendingDelete.pendingProfileCount }} 份未入池资料引用此代理，需重新设置。</span>
+        {{ pendingDelete.length === 1 ? t('proxies.page.delete', { name: pendingDelete[0]!.name }) : t('proxies.page.deleteMany', { count: pendingDelete.length }) }}
+        {{ t('proxies.page.deleteDescription', linked) }}
+        <span v-if="linked.pending">{{ t('proxies.page.deletePending', { count: linked.pending }) }}</span>
       </p>
     </BaseConfirmModal>
     <BaseConfirmModal v-model="showDisable" :title="t('proxies.actions.disableProxy')" :loading="disabling" @confirm="confirmDisable">

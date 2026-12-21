@@ -61,10 +61,25 @@ const horizontalCanScrollRight = shallowRef(false)
 
 const overflowCell = shallowRef<HTMLElement>()
 const overflowText = shallowRef('')
+const pendingCell = shallowRef<HTMLElement>()
+const { start: scheduleShow, stop: cancelShow } = useTimeoutFn(() => {
+  overflowCell.value = pendingCell.value
+  pendingCell.value = undefined
+  refreshTooltip()
+}, 350, { immediate: false })
 const { start: scheduleHide, stop: cancelHide } = useTimeoutFn(() => {
   overflowCell.value = undefined
 }, 200, { immediate: false })
 
+function cancelPending() {
+  cancelShow()
+  pendingCell.value = undefined
+}
+function leaveCell() {
+  cancelPending()
+  if (overflowCell.value)
+    scheduleHide()
+}
 function refreshTooltip() {
   const cell = overflowCell.value
   if (cell?.isConnected && cell.hasAttribute('data-overflow-tooltip') && !props.loading && cell.scrollWidth > cell.clientWidth)
@@ -74,18 +89,30 @@ function refreshTooltip() {
 }
 function hoverCell(event: Event) {
   const cell = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-overflow-tooltip]') : null
-  if (!cell || cell.closest('table') !== tableRef.value || cell.scrollWidth <= cell.clientWidth) {
-    if (overflowCell.value)
-      scheduleHide()
+  if (!cell || props.loading || cell.closest('table') !== tableRef.value || cell.scrollWidth <= cell.clientWidth) {
+    leaveCell()
     return
   }
   cancelHide()
-  overflowCell.value = cell
-  refreshTooltip()
+  if (cell === overflowCell.value || cell === pendingCell.value)
+    return
+  overflowCell.value = undefined
+  pendingCell.value = cell
+  scheduleShow()
 }
 const tooltipContent = useTemplateRef<HTMLElement>('tooltipContent')
 useEventListener(tableRef, ['mouseover', 'focusin'], hoverCell)
-useEventListener(tableRef, ['mouseleave', 'focusout'], scheduleHide)
+useEventListener(tableRef, ['mouseleave', 'focusout'], leaveCell)
+const pendingWindow = computed(() => pendingCell.value?.ownerDocument.defaultView ?? null)
+useEventListener(pendingWindow, 'scroll', (event) => {
+  if (pendingCell.value && event.target instanceof Node && event.target.contains(pendingCell.value))
+    cancelPending()
+}, { capture: true, passive: true })
+useEventListener(pendingWindow, 'keydown', (event) => {
+  if (event instanceof KeyboardEvent && event.key === 'Escape')
+    cancelPending()
+})
+watch(() => props.loading, cancelPending)
 useEventListener(tooltipContent, ['mouseenter', 'focusin'], cancelHide)
 useEventListener(tooltipContent, ['mouseleave', 'focusout'], scheduleHide)
 onUpdated(refreshTooltip)
@@ -104,6 +131,7 @@ function measureHorizontalScroll() {
 }
 
 function handleTableScroll(payload: { scrollTop: number, scrollLeft: number }) {
+  cancelPending()
   overflowCell.value = undefined
   const wrap = scrollbarRef.value?.wrapRef
   if (!wrap)

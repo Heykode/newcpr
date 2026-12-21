@@ -4134,5 +4134,93 @@
     "file_sha256": "26e075f76a1445b874e254ecdb89b18d6ff5306184d7988d17e58c5c2876fd9b",
     "line_sha256": "0687455bdea32f92962fb6aa227f580ad48963e49425a576c2bcaf4f98c3a944",
     "reason": "Re-reviewed the background routing mock server: the same unsigned test response moved eight lines after adding refresh cases."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "d6c9562136e96e92f32f2b1d627067929612a6ebde0b272a7061c38efb6d9579",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Re-reviewed the unchanged loopback parser rejection case after the HTTPS probe response switched to text. The synthetic password is rejected before any connection."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 35,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "67a2d50bb2845a354154b03afae3748669dd1152f0c944342ec3c3bef3ce984f",
+    "reason": "Re-reviewed the batch creation redaction fixture. The reserved proxy.example marker is processed by MemoryProxies, not sent to a real proxy."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 465,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "0daf5322378ec1f4089cffe5f7839bf43e667f3177f1d4ac94651b4fcd8a7d43",
+    "reason": "Re-reviewed the unchanged assertion in SuccessfulProbe: the reserved proxy.example URL is compared in memory."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 531,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "68c0f9074b2a4b0317d8586a6524a6153303a423e298086c96185772796837d3",
+    "reason": "Re-reviewed the proxy CRUD redaction case after adapting its deletion payload. The proxy.example creation input remains synthetic and local to MemoryProxies."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 843,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Re-reviewed the unsaved proxy test after batch deletion cases shifted its line. Only the in-memory probe receives the synthetic proxy.example input."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 884,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "b2d2a8562a4ed48e58c93460d8667865b9a7e1df7b2416d42095ce76b8078f54",
+    "reason": "Re-reviewed the separate saved-state isolation case. The unchanged proxy.example fixture exercises the stub without modifying saved settings."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 1003,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "6ca8102fb3d417f5b9c43b2b86187c41e05688ea3a984cfa48578f057c3e4d93",
+    "reason": "Re-reviewed the automatic-location test's unchanged reserved proxy.example input. The probe and storage are in-memory fixtures."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 1121,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "c36a0dbdd71274dfb45379085d8b6535806e84789a7edb39c1c60e508b0a311b",
+    "reason": "Re-reviewed the synthetic location validation request for proxy.example. No production destination or real secret is used."
+  },
+  {
+    "path": "backend/crates/gateway-api/tests/admin/proxies.rs",
+    "rule": "authenticated-url",
+    "line": 1145,
+    "file_sha256": "b96bdc81b646c9740a221d954848fa87a3ed5aafc59c226759f76313bf37260d",
+    "line_sha256": "63d4577a64fca62c832587c61c7d4b25339f51b479a1dfa6d91fdda45a8f5964",
+    "reason": "Re-reviewed the invalid custom target on example.org. The synthetic user info is required to verify rejection before probing."
+  },
+  {
+    "path": "backend/crates/gateway-host/tests/proxy_probe.rs",
+    "rule": "authenticated-url",
+    "line": 97,
+    "file_sha256": "67ce0706897aee5f11696a745ecda579306a2718e2a11d8f5c8bee0820bf3b43",
+    "line_sha256": "3f38fe650b6ee1a2a780c28e6a85fc7f3944ed5a6d440efba94da0db6a8757b5",
+    "reason": "Re-reviewed the dual-stack proxy fixture after changing the exit response format. Both address families use a temporary loopback MockServer and synthetic authentication."
+  },
+  {
+    "path": "backend/crates/gateway-host/tests/proxy_probe.rs",
+    "rule": "authenticated-url",
+    "line": 275,
+    "file_sha256": "67ce0706897aee5f11696a745ecda579306a2718e2a11d8f5c8bee0820bf3b43",
+    "line_sha256": "3f38fe650b6ee1a2a780c28e6a85fc7f3944ed5a6d440efba94da0db6a8757b5",
+    "reason": "Re-reviewed the location-routing fixture's same synthetic authentication. Both requests are handled by the local mock proxy, not an external provider."
   }
 ]

@@ -5,12 +5,30 @@
 - `0072_outbound_proxy_enabled.sql` adds `enabled=true`. Disabling preserves the
   stored binding and credentials but projects no proxy or proxy location for new
   requests. Reenabling restores the stored route. Do not disable the account.
-- Admin records retain configured proxies; execution, OAuth and 2FA use
-  `effective_outbound_proxy`. Disabled saved proxies reject new bindings/imports;
+- A dedicated maintenance binding is not a business fallback. Retain its ID and
+  fail closed when the saved proxy is disabled or missing. Disabled saved proxies reject new bindings/imports;
   omitted update fields preserve state. Keep existing connection-test admission.
-- Delete locks the proxy revision after the existing configuration/import locks,
-  clears both account proxy columns and audits every unbinding in one transaction.
+- Delete accepts 1-100 targets in an array, even for a single row. Reject duplicate
+  IDs before decoding individual revisions. Each target locks its revision after
+  the existing configuration/import locks, clears `outbound_proxy_id` and
+  `outbound_proxy_url` and audits business unbindings in its own transaction.
   Stale deletion must not unbind accounts or modify identity/scheduling fields.
+  Return ordered results and publish only the last committed revision per batch,
+  including when a later fatal error leaves the remaining targets skipped.
+- The admin UI previews all selected IDs in one query. Count business and maintenance
+  separately and count distinct pending profiles across all targets. Issue per-proxy
+  snapshots over stable IDs and roles only. Compare each supplied snapshot inside
+  the delete transaction under the egress, proxy and profile write fences. A membership
+  change, even with identical counts, is a per-item conflict with no committed writes.
+  Omission retains revision-only API compatibility; explicit null is not omission.
+- Migration `0126` projects seven ordered proxy reference slots. Filter with indexed
+  array overlap before expanding slots; retain duplicates and null positions. Changes
+  to a slot lock the affected old and new proxy rows `FOR KEY SHARE`; identity changes
+  cover every reference. The delete must take `FOR UPDATE` first and read the snapshot
+  in a separate statement after any wait. Never lock the entire profile table on deletion.
+- `HttpProxyProbe` uses separate IPv4/IPv6 icanhazip endpoints. Preserve the
+  response cap, single-address parsing, CA verification, no redirect and no
+  proxy-to-direct fallback. Location and custom trace parsing are independent.
 - The ordinary managed pool excludes disabled records on its existing background
   refresh; preserve managed-source selection, in-flight leases and IPv6 policy.
 - Verify real PostgreSQL roundtrips, API fields, reauthorization/relogin, stale

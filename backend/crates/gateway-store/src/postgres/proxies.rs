@@ -11,7 +11,7 @@ use gateway_admin::{
     },
     ports::{
         proxy::{ProxyImportGuard, ProxyImportReservation, ProxyStore},
-        store::{AdminStoreError, AdminStoreResult},
+        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
     },
 };
 use gateway_core::{
@@ -35,6 +35,48 @@ const SELECT: &str = "select p.*, counts.* from outbound_proxies p
         count(*) filter (where a.credential_proxy_id=p.id) as maintenance_count
       from provider_accounts a where a.outbound_proxy_id=p.id or a.credential_proxy_id=p.id
     ) counts";
+
+// 同一条语句计算全部目标，资料按身份去重，快照按目标、角色及引用位置区分。
+async fn deletion_preview(
+    connection: &mut PgConnection,
+    ids: &[String],
+) -> AdminStoreResult<ProxyDeletePreview> {
+    let rows = sqlx::query_as::<_, (String, String, i64, i64, i64)>(concat!(
+        "with pending as (",
+        include_str!("proxies/pending_refs.sql"),
+        "), bindings(ref, role_id, subject) as (
+            select outbound_proxy_id, 1, id from provider_accounts where outbound_proxy_id=any($1)
+            union all
+            select credential_proxy_id, 2, id from provider_accounts where credential_proxy_id=any($1)
+            union all
+            select ref, slot + 2, profile_id from pending
+        )
+        select target.id, encode(sha256(convert_to(jsonb_build_array(target.id,
+            jsonb_agg(jsonb_build_array(role_id, subject) order by role_id, subject collate \"C\")
+            filter (where role_id is not null))::text, 'UTF8')), 'hex'),
+            count(*) filter (where role_id=1), count(*) filter (where role_id=2),
+            (select count(distinct profile_id) from pending)
+        from unnest($1::text[]) target(id)
+        left join bindings on ref=target.id group by target.id"
+    ))
+    .bind(ids)
+    .fetch_all(connection)
+    .await
+    .map_err(|error| store_error(unavailable().with_source(error)))?;
+    let mut preview = ProxyDeletePreview {
+        business: 0,
+        maintenance: 0,
+        pending: 0,
+        snapshots: BTreeMap::new(),
+    };
+    for (id, snapshot, business, maintenance, pending) in rows {
+        preview.snapshots.insert(id, snapshot);
+        preview.business += business as u64;
+        preview.maintenance += maintenance as u64;
+        preview.pending = pending as u64;
+    }
+    Ok(preview)
+}
 
 #[derive(Clone)]
 pub struct PgProxyRepository {
@@ -664,29 +706,17 @@ impl ProxyStore for PgProxyRepository {
         // Aggregate profile references once per catalog page, never on the request path.
         if !items.is_empty() {
             let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
-            let counts = sqlx::query_as::<_, (String, i64)>(
-                "select ref, count(distinct r.id) from account_relogin_entries r
-                 cross join lateral unnest(array[
-                    r.material#>>'{maintenance,import_egress,proxy_id}',
-                    r.material#>>'{maintenance,import_egress,credential_proxy_id}',
-                    r.material#>>'{maintenance,team,proxy_id}',
-                    r.material#>>'{enrollment,config,outboundProxyId}',
-                    r.material#>>'{enrollment,config,credentialProxyId}',
-                    case when r.material#>>'{enrollment_plan,state}' not in ('done','completed_early')
-                        then r.material#>>'{enrollment_plan,enrollment,config,outboundProxyId}' end,
-                    case when r.material#>>'{enrollment_plan,state}' not in ('done','completed_early')
-                        then r.material#>>'{enrollment_plan,enrollment,config,credentialProxyId}' end
-                 ]) refs(ref)
-                 where ref=any($1::text[]) and not exists(
-                     select 1 from provider_accounts a where a.provider_kind='openai'
-                       and a.authentication_kind='oauth' and lower(a.email)=lower(r.email))
-                 group by ref",
-            )
+            let counts = sqlx::query_as::<_, (String, i64)>(concat!(
+                "select ref, count(distinct profile_id) from (",
+                include_str!("proxies/pending_refs.sql"),
+                ") pending group by ref"
+            ))
             .bind(ids)
             .fetch_all(&self.pool)
             .await
             .map_err(|_| store_error(unavailable()))?
-            .into_iter().collect::<BTreeMap<_,_>>();
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
             for item in &mut items {
                 item.pending_profile_count =
                     Some(counts.get(&item.id).copied().unwrap_or_default() as u64);
@@ -889,12 +919,22 @@ impl ProxyStore for PgProxyRepository {
         })
     }
 
-    async fn delete(
+    async fn preview_delete(&self, ids: &[String]) -> AdminStoreResult<ProxyDeletePreview> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|_| store_error(unavailable()))?;
+        deletion_preview(&mut connection, ids).await
+    }
+
+    async fn delete_checked(
         &self,
-        id: &str,
-        revision: AdminRevision,
+        command: &DeleteProxy,
         context: &MutationContext,
     ) -> AdminStoreResult<AdminRevision> {
+        let id = command.id.as_str();
+        let revision = command.revision;
         let mut transaction = self
             .pool
             .begin()
@@ -906,6 +946,13 @@ impl ProxyStore for PgProxyRepository {
         let config_revision = bump_config_revision_in_transaction(&mut transaction)
             .await
             .map_err(store_error)?;
+        // 账号改绑持有出口排他锁；只读检查可与无关的入池安排并行。
+        if command.binding_snapshot.is_some() {
+            sqlx::query("select id from provider_egress_settings where id=1 for share")
+                .execute(&mut *transaction)
+                .await
+                .map_err(|_| store_error(unavailable()))?;
+        }
         // Serialize new bindings with deletion and commit all unbindings together.
         let locked: Option<String> = sqlx::query_scalar(
             "select id from outbound_proxies where id = $1 and revision = $2 for update",
@@ -923,6 +970,18 @@ impl ProxyStore for PgProxyRepository {
                     error.with_source(gateway_core::error::ErrorSource::cleanup(None, cleanup))
                 }
             });
+        }
+        if let Some(expected) = &command.binding_snapshot {
+            // 资料引用变动由 0126 在对应代理上取 KEY SHARE。等行锁后另起语句读取已提交的变动。
+            let live =
+                deletion_preview(&mut transaction, std::slice::from_ref(&command.id)).await?;
+            if live.snapshots.get(id) != Some(expected) {
+                return Err(AdminStoreError::new(
+                    AdminStoreErrorKind::Conflict,
+                    "proxy bindings",
+                    "proxy bindings changed",
+                ));
+            }
         }
         let account_ids: Vec<String> = sqlx::query_scalar(
             "update provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,

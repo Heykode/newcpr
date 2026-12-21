@@ -111,13 +111,20 @@ function fixture() {
           return ok({ currentVersion: 'test', latestVersion: null, hasUpdate: false, updateSupported: false })
         if (path === endpoint && method === 'GET')
           return ok({ items: records, page: { page: 1, pageSize: 20, total: records.length, totalPages: 1 } })
+        if (path === `${endpoint}/delete-preview` && method === 'POST') {
+          assert.deepEqual(body, ['existing-auto'])
+          return ok({ business: 2, maintenance: 1, pending: 3, snapshots: { 'existing-auto': 'a'.repeat(64) } })
+        }
         if (path === `${endpoint}/delete` && method === 'POST') {
-          const index = records.findIndex(item => item.id === body.id)
+          assert.equal(body.length, 1)
+          const [target] = body
+          assert.equal(target.bindingSnapshot, 'a'.repeat(64))
+          const index = records.findIndex(item => item.id === target.id)
           assert(index >= 0)
-          if (body.revision !== records[index].revision)
-            return conflict()
+          if (target.revision !== records[index].revision)
+            return ok([{ status: 'failed', httpStatus: 409, code: 40901, message: revisionMessage }])
           records.splice(index, 1)
-          return ok({ configRevision: ++configRevision })
+          return ok([{ status: 'succeeded', data: { configRevision: ++configRevision } }])
         }
         if (path === `${endpoint}/probe` && method === 'POST') {
           assert.deepEqual(Object.keys(body).sort(), ['detectLocation', 'proxyUrl'])
@@ -594,7 +601,7 @@ async function runViewport(page, state, base, output, width) {
   await clearNotices(page)
   state.rejectUpdate = false
   await (await action(target.id, '删除代理')).click()
-  await confirmation.getByText(/解除 2 个业务绑定.*独立维护绑定（1 个）会保留/).waitFor()
+  await confirmation.getByText(/解除 2 个业务绑定.*保留 1 个独立维护绑定.*3 份未入池资料/s).waitFor()
   await snapshot('delete-bound-confirmation')
   await post(page, 'delete', confirmation.getByRole('button', { name: '确认', exact: true }))
   await row(target.id).waitFor({ state: 'hidden' })

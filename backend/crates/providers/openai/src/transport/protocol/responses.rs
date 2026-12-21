@@ -1084,7 +1084,7 @@ impl CodexResponsesRequest {
     }
 }
 
-/// 只有原生 Responses 缺少档位时才回退；Chat 转换会移除 auto、default 和 null。
+/// 按当前模型声明逐级覆盖快速档位；Chat 转换继续遵守自己的字段投影。
 pub(crate) fn fast_policy_tier(
     mode: gateway_core::account::FastMode,
     current: Option<&Value>,
@@ -1094,8 +1094,9 @@ pub(crate) fn fast_policy_tier(
     use gateway_core::account::FastMode;
     let target = match (mode, current) {
         (FastMode::Ultrafast, _) if advertises("ultrafast") => "ultrafast",
-        (FastMode::Ultrafast, None) if !is_chat && advertises("priority") => "priority",
         (FastMode::Enabled, _) if advertises("priority") => "priority",
+        (FastMode::Ultrafast, _) if !is_chat && advertises("priority") => "priority",
+        (FastMode::Enabled | FastMode::Ultrafast, Some(_)) if !is_chat => "default",
         (FastMode::Disabled, Some(Value::String(tier)))
             if ["priority", "fast", "ultrafast"]
                 .iter()

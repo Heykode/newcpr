@@ -37,6 +37,7 @@ function load(filename, dependencies = {}) {
 }
 
 const { summarizeProxyBatch, summarizeProxyTests } = load(new URL('../src/views/proxies/utils/batch.ts', import.meta.url), {
+  '@/api': { MAX_PROXY_BATCH_SIZE: 100 },
   '@/api/request': { ApiError: class extends Error {} },
 })
 
@@ -61,6 +62,7 @@ test('proxy summaries distinguish unfinished work, attention and location from c
 
 test('proxy results show each saved proxy once and prioritize test errors and location warnings', async () => {
   const component = load(new URL('../src/views/proxies/components/ProxyBatchResults.vue', import.meta.url), {
+    '@/api': { MAX_PROXY_BATCH_SIZE: 100 },
     '@/api/request': { ApiError: class extends Error {} },
   }).default
   const items = [item('lookup', 'succeeded'), item('connection', 'succeeded'), item('create', 'error')]

@@ -20,8 +20,127 @@ function load(path, dependencies = {}) {
   })
   return exports
 }
-const exports = load('../src/views/proxies/utils/batch.ts')
+const { MAX_PROXY_BATCH_SIZE } = load('../src/api/modules/proxies.ts', { '../request': {} })
+const exports = load('../src/views/proxies/utils/batch.ts', { '@/api': { MAX_PROXY_BATCH_SIZE } })
 const { parseProxyBatch, proxyBatchInputError } = exports
+
+function deletionHarness(t, count, deleteProxies, reload = async () => true, preview = async ids => ({
+  business: ids.length,
+  maintenance: ids.length * 2,
+  pending: 3,
+  snapshots: Object.fromEntries(ids.map(id => [id, 'a'.repeat(64)])),
+})) {
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  const notices = []
+  const dependencies = {
+    '../utils/batch': exports,
+    '@/utils/async': { errorMessage: error => error.message },
+    '@/api': { deleteProxies, MAX_PROXY_BATCH_SIZE, previewProxyDeletion: preview },
+    '@/components/base/BaseToast': { toast: {
+      warning: message => notices.push(['warning', message]),
+      success: message => notices.push(['success', message]),
+    } },
+  }
+  dependencies['@/composables/useRequestState'] = load('../src/composables/useRequestState.ts', dependencies)
+  const selected = vue.ref(new Map(Array.from({ length: count }, (_, i) => [`p${i}`, {
+    id: `p${i}`,
+    name: `Proxy ${i}`,
+    revision: i + 1,
+    accountCount: 2,
+    businessAccountCount: 1,
+    maintenanceAccountCount: 2,
+    pendingProfileCount: 3,
+  }])))
+  const { useProxyDeletion } = load('../src/views/proxies/composables/useProxyDeletion.ts', dependencies)
+  const state = scope.run(() => useProxyDeletion({ selected, blocked: () => false, reload }))
+  return { scope, selected, notices, ...state }
+}
+
+test('proxy deletion freezes revisions and counts, continues after conflicts and retains skipped targets', async (t) => {
+  const calls = []
+  const h = deletionHarness(t, 201, async (commands) => {
+    calls.push(commands)
+    return commands.map(({ id }) => {
+      if (id === 'p0')
+        return { status: 'failed', message: 'stale', httpStatus: 409 }
+      if (id === 'p198')
+        return { status: 'failed', message: 'unavailable', httpStatus: 503 }
+      if (id === 'p199')
+        return { status: 'skipped' }
+      return { status: 'succeeded', data: { configRevision: 1 } }
+    })
+  }, async () => false)
+  await h.requestDelete()
+  Object.assign(h.selected.value.get('p0'), { revision: 88, businessAccountCount: 10 })
+  assert.deepEqual({ ...h.linked.value }, { business: 201, maintenance: 402, pending: 3 })
+  await Promise.all([h.confirmDelete(), h.confirmDelete()])
+  assert.deepEqual(calls.map(group => group.length), [100, 100])
+  assert.deepEqual({ ...calls[0][0] }, { id: 'p0', revision: 1, bindingSnapshot: 'a'.repeat(64) })
+  assert.deepEqual([...h.selected.value.keys()], ['p0', 'p198', 'p199', 'p200'])
+  assert.equal(h.notices[0][0], 'warning')
+  assert.match(h.notices[0][1], /197\/201.*刷新失败/)
+  assert.equal(h.showDelete.value, false)
+})
+
+test('deletion stops on malformed or unknown results and disposal cancels subsequent batches', async (t) => {
+  for (const scenario of ['truncated', 'transport', 'disposed']) {
+    const pending = Promise.withResolvers()
+    const calls = []
+    const h = deletionHarness(t, 101, async (commands, options) => {
+      calls.push(options)
+      await pending.promise
+      if (scenario === 'transport')
+        throw new Error('lost')
+      return commands.slice(0, scenario === 'truncated' ? 1 : 100).map(() => ({ status: 'succeeded', data: { configRevision: 2 } }))
+    })
+    await h.requestDelete()
+    const result = h.confirmDelete()
+    if (scenario === 'disposed')
+      h.scope.stop()
+    pending.resolve()
+    await result
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].signal.aborted, scenario === 'disposed')
+    assert.equal(h.selected.value.size, 101)
+    assert.equal(h.notices.length, scenario === 'disposed' ? 0 : 1)
+  }
+})
+
+test('single deletion sends one target and preserves other selections', async (t) => {
+  const calls = []
+  const h = deletionHarness(t, 2, async (commands) => {
+    calls.push(commands)
+    return [{ status: 'succeeded', data: { configRevision: 2 } }]
+  })
+  await h.requestDelete(h.selected.value.get('p1'))
+  await h.confirmDelete()
+  assert.equal(calls[0].length, 1)
+  assert.deepEqual({ ...calls[0][0] }, { id: 'p1', revision: 2, bindingSnapshot: 'a'.repeat(64) })
+  assert.deepEqual([...h.selected.value.keys()], ['p0'])
+  assert.equal(h.notices[0][0], 'success')
+})
+
+test('invalid, failed and superseded previews never enable unguarded deletion', async (t) => {
+  for (const scenario of ['invalid', 'failed', 'cancelled']) {
+    const pending = Promise.withResolvers()
+    const h = deletionHarness(t, 1, () => assert.fail('unexpected deletion'), undefined, () => pending.promise)
+    const action = h.requestDelete()
+    assert.equal(h.showDelete.value, false)
+    if (scenario === 'cancelled')
+      h.cancelPreview()
+    if (scenario === 'failed')
+      pending.reject(new Error('unavailable'))
+    else
+      pending.resolve({ business: 1, maintenance: 1, pending: 0, snapshots: scenario === 'invalid' ? {} : { p0: 'a'.repeat(64) } })
+    await action
+    await h.confirmDelete()
+    assert.equal(h.showDelete.value, false)
+    assert.equal(h.deleting.value, false)
+    assert.equal(h.notices.length, scenario === 'cancelled' ? 0 : 1)
+    assert.equal(h.selected.value.size, 1)
+  }
+})
 
 test('batch tests ignore late results after stop and reject mismatched records', async (t) => {
   const scope = vue.effectScope()

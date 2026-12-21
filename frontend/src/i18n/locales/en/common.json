@@ -1,5 +1,12 @@
 {
   "common": {
+    "batch": {
+      "actions": "Batch actions",
+      "selected": "{count} selected",
+      "clear": "Clear selection",
+      "edit": "Edit selected",
+      "delete": "Delete selected"
+    },
     "errors": {
       "canceled": "Request canceled",
       "timeout": "Request timed out",

@@ -95,7 +95,7 @@ function submit() {
               :active-text="t('accounts.schedule.fullDay')" :inactive-text="t('accounts.schedule.fullDay')"
             />
           </div>
-          <div class="grid grid-cols-2 gap-3 @min-[42rem]/editor:grid-cols-1">
+          <div class="grid gap-3 @min-[20rem]/editor:grid-cols-2 @min-[42rem]/editor:grid-cols-1">
             <ShiftTimeField v-model="start" :label="t('accounts.schedule.start')" :disabled="deferred || fullDay" :display-time="fullDay && !deferred ? '00:00' : undefined" />
             <ShiftTimeField v-model="end" :label="t('accounts.schedule.end')" :disabled="deferred || fullDay" :display-time="fullDay && !deferred ? '00:00' : undefined" :next-day="!deferred && (fullDay || end < start)" />
           </div>

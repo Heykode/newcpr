@@ -122,7 +122,7 @@ const avatarToneClass = computed(() => {
     </span>
     <div class="min-w-0 flex-1" :class="{ contents: mobile }" data-swipe-select-ignore>
       <div class="flex min-w-0 items-center gap-x-2 gap-y-1" :class="{ 'col-start-2 row-start-1 min-h-8': mobile, 'max-sm:flex-wrap': showPlan }">
-        <span class="min-w-0 truncate text-cp font-heavy text-cp-text">
+        <span data-overflow-tooltip class="min-w-0 truncate text-cp font-heavy text-cp-text">
           {{ displayTitle }}
         </span>
         <BasePopover v-if="account.daybreak?.length" class="shrink-0" trigger="hover-click" placement="top" role="tooltip" :hover-delay="180">

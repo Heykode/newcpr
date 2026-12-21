@@ -212,21 +212,30 @@ async fn capture_fast_operation(
 }
 
 #[tokio::test]
-async fn ultrafast_fallback_respects_explicit_tiers_and_bills_the_outbound_request() {
-    for (requested, expected, cost) in [
-        (None, json!("priority"), 350_000),
-        (Some(Value::Null), Value::Null, 175_000),
-        (Some(json!("default")), json!("default"), 175_000),
-        (Some(json!("priority")), json!("priority"), 350_000),
-        (Some(json!("flex")), json!("flex"), 87_500),
-        (Some(json!(17)), json!(17), 175_000),
+async fn ultrafast_fallback_overrides_explicit_tiers_and_bills_the_outbound_request() {
+    for requested in [
+        None,
+        Some(Value::Null),
+        Some(json!("default")),
+        Some(json!("priority")),
+        Some(json!("flex")),
+        Some(json!(17)),
     ] {
         let (original, sent, turn) =
             capture_fast_request(FastMode::Ultrafast, &["priority"], requested).await;
-        assert_eq!(sent.get("service_tier"), Some(&expected));
+        assert_eq!(sent["service_tier"], "priority");
         assert_eq!(sent["client_metadata"], original["client_metadata"]);
-        assert_eq!(turn.tier.as_deref(), expected.as_str());
-        assert_eq!(turn.costs, [cost]);
+        assert_eq!(turn.tier.as_deref(), Some("priority"));
+        assert_eq!(turn.costs, [350_000]);
+    }
+    for (mode, advertised, requested) in [
+        (FastMode::Enabled, &["ultrafast"][..], json!("ultrafast")),
+        (FastMode::Ultrafast, &[][..], json!("priority")),
+    ] {
+        let (_, sent, turn) = capture_fast_request(mode, advertised, Some(requested)).await;
+        assert_eq!(sent["service_tier"], "default");
+        assert_eq!(turn.tier.as_deref(), Some("default"));
+        assert_eq!(turn.costs, [175_000]);
     }
 }
 
@@ -323,9 +332,9 @@ async fn ultrafast_fallback_recomputes_and_meters_each_websocket_turn() {
     );
     let mut state = seed.provider_session_state("openai").unwrap().clone();
     for (index, (requested, expected, cost)) in [
-        (Some(Value::Null), None, 175_000),
+        (Some(Value::Null), Some("priority"), 350_000),
         (None, Some("priority"), 350_000),
-        (Some(json!("default")), Some("default"), 175_000),
+        (Some(json!("default")), Some("priority"), 350_000),
     ]
     .into_iter()
     .enumerate()
@@ -365,9 +374,9 @@ async fn ultrafast_fallback_recomputes_and_meters_each_websocket_turn() {
         assert_eq!(state.payload()["continuation_scope"], "connection_local");
     }
     let frames = server.await.unwrap();
-    assert_eq!(frames[0].get("service_tier"), Some(&Value::Null));
+    assert_eq!(frames[0]["service_tier"], "priority");
     assert_eq!(frames[1]["service_tier"], "priority");
-    assert_eq!(frames[2]["service_tier"], "default");
+    assert_eq!(frames[2]["service_tier"], "priority");
     assert_eq!(frames[1]["previous_response_id"], "resp_fast_0");
     assert_eq!(frames[2]["previous_response_id"], "resp_fast_1");
 }
@@ -408,7 +417,7 @@ async fn fast_group_policy_only_changes_the_supported_top_level_service_tier() {
             FastMode::Ultrafast,
             false,
             Some(Value::Null),
-            Some(Value::Null),
+            Some(json!("default")),
         ),
         (
             FastMode::Disabled,

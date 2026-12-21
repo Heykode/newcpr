@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import type { HealthTimeline, HealthTimelinePoint } from '../constants'
 import { usePreferredReducedMotion, useResizeObserver } from '@vueuse/core'
-import { gsap } from 'gsap'
-
 import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
@@ -28,9 +26,9 @@ const pointCount = computed(() => points.value.length || 96)
 const activePoint = shallowRef<HealthTimelinePoint>()
 const popoverOpen = shallowRef(false)
 const highlightedPointTime = shallowRef<string>()
-let wavedCellIndexes = new Set<number>()
-let anchorXTo: ReturnType<typeof gsap.quickTo> | undefined
-let anchorYTo: ReturnType<typeof gsap.quickTo> | undefined
+const waveDistances = shallowRef(new Map<number, number>())
+let anchorPosition = { x: 0, y: 0 }
+let anchorFrame: number | undefined
 
 function observedRequests(point: HealthTimelinePoint) {
   return point.successRequests + healthServiceFailureCount(point) + point.cancelledRequests + point.callerErrorRequests
@@ -56,7 +54,7 @@ function activatePoint(point: HealthTimelinePoint, pointIndex: number, event: Ev
   const opening = !activePoint.value || !popoverOpen.value
   activePoint.value = point
   highlightedPointTime.value = point.time
-  animatePointWave(pointIndex)
+  updatePointWave(pointIndex)
 
   positionPointAnchor(anchor, opening)
   popoverOpen.value = true
@@ -73,137 +71,58 @@ function positionPointAnchor(button: HTMLElement, immediate: boolean) {
   const x = buttonRect.left + buttonRect.width / 2 - gridRect.left - 0.5
   const y = buttonRect.top - gridRect.top
 
+  stopPointAnchor()
   if (immediate || preferredMotion.value === 'reduce') {
-    stopPointAnchor()
-    gsap.set(anchor, { x, y })
-    pointPopover.value?.updatePosition()
+    movePointAnchor(anchor, x, y)
+    return
   }
-  if (!anchorXTo || !anchorYTo) {
-    anchorXTo = gsap.quickTo(anchor, 'x', { duration: 0.16, ease: 'power3.out' })
-    anchorYTo = gsap.quickTo(anchor, 'y', {
-      duration: 0.16,
-      ease: 'power3.out',
-      // 原生锚点直接跟随变换，事件定位路径也在同一帧更新面板与箭头
-      onUpdate: () => pointPopover.value?.updatePosition(),
-    })
+
+  // 快速划过多个时间格时，从当前显示位置继续移动。
+  const from = anchorPosition
+  const start = performance.now()
+  const tick = (now: number) => {
+    const time = Math.min(1, Math.max(0, (now - start) / 160))
+    const progress = 1 - (1 - time) ** 4
+    movePointAnchor(anchor, from.x + (x - from.x) * progress, from.y + (y - from.y) * progress)
+    anchorFrame = time < 1 ? requestAnimationFrame(tick) : undefined
   }
-  if (!immediate && preferredMotion.value !== 'reduce') {
-    anchorXTo(x)
-    anchorYTo(y)
-  }
+  anchorFrame = requestAnimationFrame(tick)
+}
+
+function movePointAnchor(anchor: HTMLElement, x: number, y: number) {
+  anchorPosition = { x, y }
+  anchor.style.transform = `translate(${x}px, ${y}px)`
+  pointPopover.value?.updatePosition()
 }
 
 function stopPointAnchor() {
-  if (popoverAnchor.value)
-    gsap.killTweensOf(popoverAnchor.value)
-  anchorXTo = undefined
-  anchorYTo = undefined
+  if (anchorFrame !== undefined)
+    cancelAnimationFrame(anchorFrame)
+  anchorFrame = undefined
 }
 
 function closePointPopover() {
   popoverOpen.value = false
 }
 
-function resetPointInteraction() {
-  highlightedPointTime.value = undefined
-  releasePointWave()
-  stopPointAnchor()
-}
-
 function timelineButtons() {
-  return Array.from(timelineGrid.value?.querySelectorAll<HTMLButtonElement>('[data-health-timeline-point]') ?? [])
+  return timelineGrid.value?.querySelectorAll<HTMLButtonElement>('[data-health-timeline-point]')
 }
 
-function timelineCell(button?: HTMLButtonElement) {
-  return button?.querySelector<HTMLElement>('[data-health-timeline-cell]')
-}
-
-function animatePointWave(centerIndex: number) {
+function updatePointWave(centerIndex: number) {
   const buttons = timelineButtons()
-  const centerButton = buttons[centerIndex]
-  if (!centerButton)
+  const center = buttons?.[centerIndex]
+  if (!buttons || !center)
     return
 
-  const centerRow = centerButton.offsetTop
-  const nextCellIndexes = new Set<number>()
-  const cellsByDistance: HTMLElement[][] = [[], [], []]
-
-  for (let distance = 0; distance <= 2; distance += 1) {
-    const candidateIndexes = distance === 0 ? [centerIndex] : [centerIndex - distance, centerIndex + distance]
-
-    for (const index of candidateIndexes) {
-      const button = buttons[index]
-      const point = points.value[index]
-      const cell = timelineCell(button)
-      if (!button || !point || !cell || button.offsetTop !== centerRow || !isInteractivePoint(point)) {
-        continue
-      }
-
-      nextCellIndexes.add(index)
-      cellsByDistance[distance]?.push(cell)
-    }
+  const distances = new Map<number, number>()
+  const row = center.offsetTop
+  for (let index = centerIndex - 2; index <= centerIndex + 2; index++) {
+    const point = points.value[index]
+    if (point && isInteractivePoint(point) && buttons[index]?.offsetTop === row)
+      distances.set(index, Math.abs(index - centerIndex))
   }
-
-  const cellsToRelease = [...wavedCellIndexes]
-    .filter(index => !nextCellIndexes.has(index))
-    .map(index => timelineCell(buttons[index]))
-    .filter((cell): cell is HTMLElement => Boolean(cell))
-
-  if (preferredMotion.value === 'reduce') {
-    const cells = cellsByDistance.flat()
-    gsap.set([...cells, ...cellsToRelease], { clearProps: 'transform,willChange' })
-    wavedCellIndexes = nextCellIndexes
-    return
-  }
-
-  animateWaveCells(cellsByDistance[0] ?? [], -6, 1.16, 0.26, 'back.out(1.45)')
-  animateWaveCells(cellsByDistance[1] ?? [], -3.25, 1.08, 0.34, 'power3.out')
-  animateWaveCells(cellsByDistance[2] ?? [], -1.25, 1.03, 0.42, 'power3.out')
-  settleWaveCells(cellsToRelease)
-  wavedCellIndexes = nextCellIndexes
-}
-
-function animateWaveCells(cells: HTMLElement[], y: number, scaleY: number, duration: number, ease: string) {
-  if (cells.length === 0)
-    return
-
-  gsap.set(cells, { willChange: 'transform' })
-  gsap.to(cells, {
-    y,
-    scaleY,
-    duration,
-    ease,
-    overwrite: 'auto',
-  })
-}
-
-function settleWaveCells(cells: HTMLElement[]) {
-  if (cells.length === 0)
-    return
-
-  gsap.to(cells, {
-    y: 0,
-    scaleY: 1,
-    duration: 0.5,
-    ease: 'power3.out',
-    overwrite: 'auto',
-    clearProps: 'transform,willChange',
-  })
-}
-
-function releasePointWave() {
-  const buttons = timelineButtons()
-  const cells = [...wavedCellIndexes]
-    .map(index => timelineCell(buttons[index]))
-    .filter((cell): cell is HTMLElement => Boolean(cell))
-
-  if (preferredMotion.value === 'reduce') {
-    gsap.set(cells, { clearProps: 'transform,willChange' })
-  }
-  else {
-    settleWaveCells(cells)
-  }
-  wavedCellIndexes = new Set<number>()
+  waveDistances.value = distances
 }
 
 function pointAccessibilityLabel(point: HealthTimelinePoint) {
@@ -212,26 +131,33 @@ function pointAccessibilityLabel(point: HealthTimelinePoint) {
 }
 
 watch(popoverOpen, (open) => {
-  if (!open)
-    resetPointInteraction()
+  if (!open) {
+    highlightedPointTime.value = undefined
+    waveDistances.value = new Map()
+    stopPointAnchor()
+  }
 })
 
-useResizeObserver(timelineGrid, () => {
+function refreshPointPosition() {
   if (!popoverOpen.value || !activePoint.value)
     return
   const index = points.value.findIndex(point => point.time === activePoint.value?.time)
-  const button = timelineButtons()[index]
-  if (button)
-    positionPointAnchor(button, true)
-})
+  const point = points.value[index]
+  const button = timelineButtons()?.[index]
+  if (!point || !button || !isInteractivePoint(point)) {
+    closePointPopover()
+    activePoint.value = undefined
+    return
+  }
+  activePoint.value = point
+  updatePointWave(index)
+  positionPointAnchor(button, true)
+}
 
-onBeforeUnmount(() => {
-  const cells = timelineButtons()
-    .map(button => timelineCell(button))
-    .filter((cell): cell is HTMLElement => Boolean(cell))
-  gsap.killTweensOf(cells)
-  stopPointAnchor()
-})
+watch(points, refreshPointPosition, { flush: 'post' })
+useResizeObserver(timelineGrid, refreshPointPosition)
+watch(preferredMotion, refreshPointPosition)
+onBeforeUnmount(stopPointAnchor)
 </script>
 
 <template>
@@ -288,7 +214,8 @@ onBeforeUnmount(() => {
           >
             <span
               data-health-timeline-cell
-              class="block h-3.5 w-full origin-bottom rounded-xs transition-[filter,box-shadow] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none group-focus-visible:shadow-[0_0_0_2px_var(--cp-color-bg-container),0_0_0_4px_var(--cp-control-outline)]"
+              :data-wave="waveDistances.get(pointIndex)"
+              class="block h-3.5 w-full origin-bottom rounded-xs motion-reduce:transition-none group-focus-visible:shadow-[0_0_0_2px_var(--cp-color-bg-container),0_0_0_4px_var(--cp-control-outline)]"
               :class="[
                 healthStatusMeta[point.status].cellClass,
                 isActivePoint(point)
@@ -319,3 +246,30 @@ onBeforeUnmount(() => {
     </template>
   </BaseCard>
 </template>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  [data-health-timeline-cell] {
+    transition:
+      filter 250ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 250ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform var(--wave-duration, 500ms) var(--wave-ease, cubic-bezier(0.25, 1, 0.5, 1));
+  }
+
+  [data-wave='0'] {
+    --wave-duration: 260ms;
+    --wave-ease: cubic-bezier(0.333333, 1.483333, 0.666667, 1);
+    transform: translateY(-6px) scaleY(1.16);
+  }
+
+  [data-wave='1'] {
+    --wave-duration: 340ms;
+    transform: translateY(-3.25px) scaleY(1.08);
+  }
+
+  [data-wave='2'] {
+    --wave-duration: 420ms;
+    transform: translateY(-1.25px) scaleY(1.03);
+  }
+}
+</style>

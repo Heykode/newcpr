@@ -22,9 +22,21 @@ Questions to answer:
 
 ## Component Structure
 
-<!-- Standard structure of a component file -->
+Check the public entry and actual consumers before changing a shared component.
+Keep primitive controls in `src/components/base`, cross-view compositions such as
+`BatchActionMenu` in `src/components`, and business-specific state in its view.
+Prefer slots and host wrappers to adding domain flags to a base control.
+Keep simple controls in one file. For a component directory, use its existing
+entry, local `types.ts` and `context.ts` as needed; keep private components,
+composables and pure utilities under their owner. Move only reused logic to
+shared modules. Update imports, consumers, examples and interaction tests together.
+Check prop types, defaults, keyboard handling, busy states and theme overrides.
 
-(To be filled by the team)
+Selection uses stable business IDs across pages. The header checkbox reflects
+only selectable rows on this page. Announce the total count separately from
+the menu label. Use `BaseDropdown` with `BaseMenuItem` for keyboard navigation.
+Keep a frozen target snapshot for destructive actions; never replay unknown
+results or infer success from the batch HTTP status.
 
 ---
 
@@ -209,6 +221,9 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Local BaseTable uses sticky th backgrounds, not the upstream thead pseudo-element.
   Do not replace the local library merely to copy a submodule bump. Check actual
   WebKit and Chromium scrolling, fixed columns and expanded rows before parity claims.
+  Use `data-overflow-tooltip` on the truncated text node in custom slots, not a
+  whole composite cell or a control with its own details. Show only actual
+  overflow after 350ms; leaving, ancestor scroll and Escape cancel pending opens.
 
 
 ### v3.58.0 公共组件与客户端配置
@@ -220,6 +235,9 @@ strategy keeps its own object and reset defaults. Keep the existing inline layou
 - Key 有效期用浏览器时区的 datetime-local 编辑到秒。未改有效期的更新省略 `validity`；只改一端时，另一端原样保留服务端的 RFC3339 值，避免丢失回拨小时或亚秒精度。按实际时间校验；两个边界同时清空才恢复长期，7/30 天从本地零点按日历日计算。状态、详情、表单及有效期错误提示使用当前语言。批量编辑仍只更新用户勾选的字段，不以默认 false 覆盖混合值。
 - 三平台配置共用 clientConfig 与 CC Switch helper；Codex 保留 auth.json 兼容载荷，Grok Build 为 Responses，Antigravity 为 GenAI。无独立用量服务时 usageEnabled 必须保持 false。
 - 代理目标默认只测试打开菜单的行，仅当该行属于多个勾选项时才显示可选的批测及数量。批测最多并发 2，取消必须中止排队且忽略迟到结果；409 要求重新读目标版本。保存与结果不能更新常规出口诊断。
+- 普通代理仅同一搜索允许跨页选择；搜索变化立即清空勾选并废弃旧预览，防抖和读页中不允许选择旧行。
+  批量新增不依赖列表选择，搜索和列表刷新时仍可打开，批测、删除预览或提交期间禁用。
+  单条和批量删除均冻结目标及版本，确认前统一读取去重计数及每项关联快照。预览异常不执行删除；确认后每 100 条串行提交，保留失败和跳过的目标。
 
 
 ### Shared controls from UI v0.14.0

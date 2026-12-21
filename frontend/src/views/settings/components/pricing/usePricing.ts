@@ -65,6 +65,10 @@ export function usePricing() {
       catalog.value = value
       if (!providers.value.includes(provider.value))
         provider.value = providers.value[0] ?? ''
+      if (selected.value.length) {
+        const models = new Set(filtered.value.map(row => row.model))
+        selected.value = selected.value.filter(model => models.has(model))
+      }
       error.value = ''
       page.value = Math.min(page.value, Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
     }

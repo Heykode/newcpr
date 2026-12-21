@@ -854,7 +854,8 @@ function toggleHarness(harness, row) {
   const writes = []
   const selectedIds = vue.ref(new Set([row.id, 'acct_other_page']))
   const asyncUtils = loadModule(new URL('../src/utils/async.ts', import.meta.url), {})
-  const notifications = { toast: { success() {}, error() {} } }
+  const warnings = []
+  const notifications = { toast: { success() {}, error: message => warnings.push(message), warning: message => warnings.push(message) } }
   const actions = loadModule(new URL('../src/composables/useAsyncAction.ts', import.meta.url), {
     'vue': vue,
     '@/api/request': { ApiError: class extends Error {} },
@@ -865,7 +866,10 @@ function toggleHarness(harness, row) {
   const mutations = loadModule(new URL('../src/views/accounts/composables/useAccountMutations.ts', import.meta.url), {
     'vue': vue,
     '@/api': {
-      updateAccount: body => new Promise((resolve, reject) => writes.push({ body, resolve, reject })),
+      MAX_ACCOUNT_BATCH_UPDATE: 1000,
+      MAX_ACCOUNT_DELETE_EXPORT: 200,
+      deleteAccounts: body => new Promise((resolve, reject) => writes.push({ body, resolve, reject })),
+      exportAccounts: async body => writes.push({ body }),
       batchUpdateAccounts: body => new Promise((resolve, reject) => writes.push({ body, resolve, reject })),
       refreshAccountQuota: body => new Promise((resolve, reject) => writes.push({ body, resolve, reject })),
       recoverAccount: body => new Promise((resolve, reject) => writes.push({ body, resolve, reject })),
@@ -882,10 +886,120 @@ function toggleHarness(harness, row) {
     accounts: harness.query.accounts,
     selectedIds,
     reload: harness.query.loadAccounts,
+    refreshScheduling: harness.query.refreshScheduling,
     replaceAccount: harness.query.replaceAccount,
   }))
-  return { state, writes, selectedIds }
+  return { state, writes, selectedIds, warnings }
 }
+
+async function bulkHarness(t, count) {
+  const h = createHarness(t)
+  const initial = accountResponse({ total: count })
+  const row = initial.items[0]
+  initial.items = Array.from({ length: count }, (_, i) => ({
+    ...row,
+    id: `acct_${i}`,
+    provider: i ? 'openai' : 'antigravity',
+    capabilities: { credentialExport: true },
+  }))
+  await mountLoaded(h, initial)
+  const result = toggleHarness(h, initial.items[0])
+  result.selectedIds.value = new Set(initial.items.map(item => item.id))
+  return result
+}
+
+test('account deletion is serial per provider and stops at the first failed 200-row chunk', async (t) => {
+  const { state, writes, selectedIds, warnings } = await bulkHarness(t, 402)
+  state.showDeleteModal.value = true
+  state.batchDeleteRelogin.value = true
+  const task = state.handleBatchDelete()
+  for (const index of [0, 1]) {
+    assert.equal(writes.length, index + 1)
+    assert.equal(writes[index].body.accountIds.length, index ? 200 : 1)
+    assert.equal(writes[index].body.provider, index ? 'openai' : 'antigravity')
+    assert.equal(writes[index].body.deleteRelogin, true)
+    writes[index].resolve({ accountIds: writes[index].body.accountIds, deletedCount: writes[index].body.accountIds.length })
+    await flushRequests()
+  }
+  assert.equal(writes[2].body.accountIds.length, 200)
+  writes[2].reject(new Error('interrupted'))
+  await task
+  assert.equal(writes.length, 3)
+  assert.deepEqual([...selectedIds.value], Array.from({ length: 201 }, (_, i) => `acct_${i + 201}`))
+  assert.match(warnings[0], /201.*interrupted/)
+})
+
+test('mismatched deletion receipts stop later providers and preserve all unconfirmed IDs', async (t) => {
+  const { state, writes, selectedIds, warnings } = await bulkHarness(t, 2)
+  state.showDeleteModal.value = true
+  const task = state.handleBatchDelete()
+  writes[0].resolve({ accountIds: ['acct_unexpected'], deletedCount: 1 })
+  await flushRequests()
+  assert.equal(writes.length, 1)
+  await task
+  assert.equal(selectedIds.value.size, 2)
+  assert.equal(warnings.length, 1)
+})
+
+test('export checks the 200 account limit before opening and before submitting', async (t) => {
+  const { state, writes, selectedIds, warnings } = await bulkHarness(t, 201)
+  await state.handleExportAccounts()
+  assert.equal(state.showExportModal.value, false)
+  selectedIds.value.delete('acct_200')
+  await state.handleExportAccounts()
+  assert.equal(state.showExportModal.value, true)
+  selectedIds.value.add('acct_200')
+  await state.confirmExportAccounts()
+  assert.equal(writes.length, 0)
+  assert.equal(warnings.length, 2)
+  assert.ok(warnings.every(message => message.includes('200')))
+})
+
+test('batch scheduling freezes cross-page IDs and only clears committed targets', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse()
+  await mountLoaded(h, initial)
+  const row = initial.items[0]
+  const { state, writes, selectedIds } = toggleHarness(h, row)
+  const failed = state.handleToggleEnabled('selected', true)
+  assert.equal(state.schedulingSelected.value, true)
+  await state.handleToggleEnabled(row, false)
+  await state.handleToggleEnabled('selected', false)
+  assert.equal(writes.length, 1)
+  writes[0].reject(new Error('write failed'))
+  await failed
+  assert.equal(state.schedulingSelected.value, false)
+  assert.deepEqual([...selectedIds.value], [row.id, 'acct_other_page'])
+  const operation = state.handleToggleEnabled('selected', false)
+  selectedIds.value = new Set([...selectedIds.value, 'late'])
+  assert.deepEqual({ ...writes[1].body, accountIds: [...writes[1].body.accountIds] }, { accountIds: [row.id, 'acct_other_page'], enabled: false })
+  writes[1].resolve({})
+  await flushRequests()
+  assert.deepEqual([...selectedIds.value], ['late'])
+  assert.equal(h.query.accounts.value[0].enabled, false)
+  await h.settle(accountResponse())
+  await operation
+  assert.equal(state.togglingAccountIds.size, 0)
+})
+
+test('scheduling respects automatic stops, empty selection and the 1000 account limit', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse()
+  await mountLoaded(h, initial)
+  const { state, writes, selectedIds } = toggleHarness(h, initial.items[0])
+  await state.handleToggleEnabled({ ...initial.items[0], enabled: true, status: 'error' }, false)
+  selectedIds.value = new Set()
+  await state.handleToggleEnabled('selected', true)
+  selectedIds.value = new Set(Array.from({ length: 1001 }, (_, index) => `acct_${index}`))
+  await state.handleToggleEnabled('selected', true)
+  assert.equal(writes.length, 0)
+  selectedIds.value.delete('acct_1000')
+  const accepted = state.handleToggleEnabled('selected', true)
+  assert.equal(writes[0].body.accountIds.length, 1000)
+  writes[0].reject(new Error('cancel fixture'))
+  await accepted
+  assert.equal(selectedIds.value.size, 1000)
+})
 
 test('a read-only quota never sends a refresh request', async (t) => {
   const h = createHarness(t)
@@ -942,13 +1056,7 @@ for (const enabled of [false, true]) {
     await state.handleToggleEnabled(row, enabled)
     assert.equal(writes.length, 1, 'duplicate switch clicks cannot send a second mutation')
     assert.equal(h.requests.length, count, 'reread must wait for confirmed switch write')
-    assert.deepEqual({ ...writes[0].body, groupIds: [...writes[0].body.groupIds] }, {
-      accountId: row.id,
-      enabled,
-      concurrencyLimit: 2,
-      weight: 100,
-      groupIds: ['grp_test'],
-    })
+    assert.deepEqual({ ...writes[0].body, accountIds: [...writes[0].body.accountIds] }, { accountIds: [row.id], enabled })
     writes[0].resolve({})
     await flushRequests()
     assert.equal(h.requests.length, count + 1, 'no 10-second timer tick is needed')
@@ -970,13 +1078,69 @@ for (const enabled of [false, true]) {
   })
 }
 
-test('switch failures and failed rereads preserve rows and selection; successful all-status reread shows paused', async (t) => {
+for (const failFallback of [false, true]) {
+  test(`scheduling on the last filtered row handles page fallback ${failFallback ? 'failure' : 'success'}`, async (t) => {
+    const h = createHarness(t)
+    const first = accountResponse({ total: 101 })
+    first.items[0].id = 'acct_other_page'
+    await mountLoaded(h, first)
+    h.query.statusQuery.value = 'normal'
+    await vue.nextTick()
+    await h.settle(first)
+    h.query.handlePageChange(2)
+    const last = accountResponse({ page: 2, total: 101 })
+    last.items[0].enabled = true
+    await h.settle(last)
+    const { state, writes, selectedIds, warnings } = toggleHarness(h, last.items[0])
+    const operation = state.handleToggleEnabled(last.items[0], false)
+    writes[0].resolve({})
+    await flushRequests()
+    await h.settle({ ...accountResponse({ page: 2, total: 100 }), items: [] })
+    assert.equal(h.requests.at(-1).params.page, 1)
+    if (failFallback)
+      h.requests.at(-1).reject(new Error('fallback unavailable'))
+    else
+      await h.settle({ ...accountResponse({ total: 100 }), items: first.items })
+    await operation
+    assert.equal(warnings.length, failFallback ? 1 : 0)
+    assert.equal(h.query.page.value, failFallback ? 2 : 1)
+    assert.deepEqual([...selectedIds.value], failFallback ? ['acct_test', 'acct_other_page'] : ['acct_other_page'])
+  })
+}
+
+for (const changeBeforeWrite of [true, false]) {
+  test(`scheduling preserves cross-page selection when paging ${changeBeforeWrite ? 'before' : 'after'} the write completes`, async (t) => {
+    const h = createHarness(t)
+    const initial = accountResponse({ pageSize: 1, total: 2 })
+    const second = accountResponse({ page: 2, pageSize: 1, total: 2 })
+    second.items[0].id = 'acct_other_page'
+    await mountLoaded(h, initial)
+    const { state, writes, selectedIds, warnings } = toggleHarness(h, initial.items[0])
+    const operation = state.handleToggleEnabled(initial.items[0], false)
+    if (changeBeforeWrite)
+      h.query.handlePageChange(2)
+    writes[0].resolve({})
+    await flushRequests()
+    if (!changeBeforeWrite)
+      h.query.handlePageChange(2)
+    const superseded = h.requests.at(-2)
+    assert.equal(superseded.options.signal.aborted, true)
+    await h.settle(second)
+    superseded.reject(new Error('superseded'))
+    await operation
+    assertResult(h.query, second)
+    assert.deepEqual([...selectedIds.value], ['acct_test', 'acct_other_page'])
+    assert.deepEqual(warnings, [])
+  })
+}
+
+test('failed writes preserve rows; failed rereads retain confirmed scheduling and selection', async (t) => {
   const h = createHarness(t)
   const initial = accountResponse()
   const row = { ...initial.items[0], enabled: true, groups: [], weight: 100, concurrencyLimit: null }
   initial.items = [row]
   await mountLoaded(h, initial)
-  const { state, writes, selectedIds } = toggleHarness(h, row)
+  const { state, writes, selectedIds, warnings } = toggleHarness(h, row)
   const failedWrite = state.handleToggleEnabled(row, false)
   writes.at(-1).reject(new Error('write failed'))
   await failedWrite
@@ -989,7 +1153,9 @@ test('switch failures and failed rereads preserve rows and selection; successful
   await flushRequests()
   h.requests.at(-1).reject(new Error('read failed'))
   await failedRead
-  assertResult(h.query, initial)
+  assert.deepEqual({ ...h.query.accounts.value[0] }, { ...row, enabled: false })
+  assert.equal(h.query.accountSummary.value, initial.summary)
+  assert.equal(warnings.length, 1)
   assert.equal(selectedIds.value.size, 2)
 
   const success = state.handleToggleEnabled(row, false)

@@ -154,6 +154,8 @@ interface ProxyMutation extends ProxyMutationResponse {
 
 export type ProxyBatchResult<T> = { status: 'succeeded', data: T } | { status: 'failed', message: string, httpStatus: number, code: number } | { status: 'skipped' }
 
+export const MAX_PROXY_BATCH_SIZE = 100
+
 export function createProxyBatch(data: ProxyCreateParam[], options: RequestOptions = {}) {
   return request<ProxyBatchResult<ProxyMutation>[]>({ url: '/api/admin/proxies/create-batch', method: 'POST', data, timeout: 0, ...options })
 }
@@ -191,8 +193,24 @@ export function updateProxy(data: ProxyUpdateParam, options: RequestOptions = {}
   })
 }
 
-export function deleteProxy(data: ProxyIdParam, options: RequestOptions = {}) {
-  return request<ProxyMutationResponse>({
+interface ProxyDeletePreview {
+  business: number
+  maintenance: number
+  pending: number
+  snapshots: Record<string, string>
+}
+
+export function previewProxyDeletion(ids: string[], options: RequestOptions = {}) {
+  return request<ProxyDeletePreview>({
+    url: '/api/admin/proxies/delete-preview',
+    method: 'POST',
+    data: ids,
+    ...options,
+  })
+}
+
+export function deleteProxies(data: (ProxyIdParam & { bindingSnapshot: string })[], options: RequestOptions = {}) {
+  return request<ProxyBatchResult<ProxyMutationResponse>[]>({
     url: '/api/admin/proxies/delete',
     method: 'POST',
     data,

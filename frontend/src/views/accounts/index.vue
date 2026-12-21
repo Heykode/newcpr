@@ -90,6 +90,7 @@ const {
   loadAccounts,
   refreshAccounts: refreshAccountDirectory,
   refreshAccountsSilently,
+  refreshScheduling: refreshSchedulingQuery,
   searchQuery,
   providerQuery,
   statusQuery,
@@ -232,6 +233,7 @@ const {
   refreshingAccountIds,
   refreshingQuotaAccountIds,
   togglingAccountIds,
+  schedulingSelected,
   deletingAccount,
   creatingAccount,
   authorizingOAuth,
@@ -262,6 +264,7 @@ const {
   getSelectedAccounts,
   selectedIds,
   reload: options => Promise.all([loadAccounts(options), loadGroups(options), loadReloginAvailability()]),
+  refreshScheduling,
   replaceAccount,
   onImportTaskCreated: importTaskCreated,
 })
@@ -403,6 +406,12 @@ const tableColumns = computed(() => {
 })
 const { cache: forecastCache } = useAccountListForecast(accounts)
 
+function refreshScheduling(accountIds: string[], enabled: boolean) {
+  for (const id of accountIds)
+    forecastCache.invalidate(id)
+  return refreshSchedulingQuery(accountIds, enabled)
+}
+
 async function replaceAccount(account: AccountRow, options?: Parameters<typeof replaceAccountQuery>[1]) {
   forecastCache.invalidate(account.id)
   forecastCache.syncAccount(account)
@@ -497,6 +506,9 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
         :batch-deleting="batchDeleting"
         :exporting-accounts="exportingAccounts"
         :template-applying="applyingTemplate || applyingQualityTemplate || batchQualityBusy"
+        :scheduling-selected="schedulingSelected"
+        @set-scheduling="handleToggleEnabled('selected', $event)"
+        @clear-selected="selectedIds = new Set()"
         @delete-selected="showDeleteModal = true"
         @export-selected="handleExportAccounts"
         @create="openCreateAccount"
@@ -515,14 +527,14 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
             <History class="size-4" />
             重置记录{{ resetActiveCount ? ` (${resetActiveCount})` : '' }}
           </BaseButton>
-          <AccountTemplateMenu :account-ids="[...selectedIds]" :disabled="batchDeleting || applyingQualityTemplate || batchQualityBusy" @applying="applyingTemplate = $event" @applied="onTemplateApplied" />
-          <QualityTemplateApplyMenu :account-ids="[...selectedIds]" :disabled="batchDeleting || applyingTemplate || batchQualityBusy" @applying="applyingQualityTemplate = $event" @applied="onTemplateApplied" />
+          <AccountTemplateMenu :account-ids="[...selectedIds]" :disabled="schedulingSelected || batchDeleting || applyingQualityTemplate || batchQualityBusy" @applying="applyingTemplate = $event" @applied="onTemplateApplied" />
+          <QualityTemplateApplyMenu :account-ids="[...selectedIds]" :disabled="schedulingSelected || batchDeleting || applyingTemplate || batchQualityBusy" @applying="applyingQualityTemplate = $event" @applied="onTemplateApplied" />
         </template>
         <template #batch-tools>
           <AccountQualityBatchMenu
             v-if="selectedIds.size || batchQualityBusy"
             :selected-count="selectedIds.size"
-            :disabled="batchDeleting || applyingTemplate || applyingQualityTemplate || togglingQualityIds.size > 0 || qualitySetupOpen"
+            :disabled="schedulingSelected || batchDeleting || applyingTemplate || applyingQualityTemplate || togglingQualityIds.size > 0 || qualitySetupOpen"
             :loading="batchQualityBusy"
             @change="setBatchQualityEnabled(selectedIds, $event)"
           />
@@ -623,6 +635,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
                   :enabled="row.enabled"
                   :status="derivedAccountStatus(row)"
                   :loading="togglingAccountIds.has(row.id)"
+                  :disabled="batchDeleting || deletingAccount || applyingTemplate || applyingQualityTemplate || batchQualityBusy"
                   @change="value => handleToggleEnabled(row, value)"
                 />
               </div>
@@ -692,6 +705,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
               <AccountTableActions
                 :account="row"
                 :comfortable="isMobile"
+                :scheduling="togglingAccountIds.has(row.id)"
                 :deleting="deletingAccount"
                 :recovering="recoveringAccountIds.has(row.id)"
                 :refreshing="refreshingAccountIds.has(row.id)"

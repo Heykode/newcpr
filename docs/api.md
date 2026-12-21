@@ -514,8 +514,8 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号仅启用；已启用账号显式清除本地错误/额度/cooldown，不访问上游 |
 | `POST` | `/api/admin/accounts/rotate` | OpenAI rotation 字段 | 手工替换 OpenAI OAuth token |
 | `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
-| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次事务统一更新所选账号的调度字段、完整分组集合与可选代理 |
-| `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds }` | 批量删除 1–200 个账号 |
+| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, weight?, groupIds?, outboundProxyId?, ... }` | 1 至 1000 个不重复的账号，至少指定一项更改；同一事务只更新指定字段 |
+| `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds, deleteRelogin? }` | 每次删除同平台 1–200 个账号；管理页分平台串行分批，失败停止，保留未确认成功的勾选 |
 | `POST` | `/api/admin/accounts/schedules/query` | `{ scope, page, pageSize, revision?, search?, groupId?, targets?, clear?, summaryMinute?, includeSummary? }` | 查询排班目录、草稿投影及覆盖统计 |
 | `POST` | `/api/admin/accounts/schedules/update` | `{ revision, policy?, targets, clear? }` | 按配置版本原子保存排班，返回新版本 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游 |
@@ -546,6 +546,11 @@ OpenAI 后台目录发现保留 15 秒总预算；失败按账号、凭据版本
 Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当前已发送失败不因记录冷却而透明重放。
 后续选号因模型限流无可用账号时提供重试提示；HTTP 的 Retry-After 向上取整为秒，WS 同时保留可用的错误头。
 严格绑定、固定账号及根/子线程归属继续生效，不能为回避冷却跨越账号授权范围。
+
+账号列表的单行调度开关和跨页批量启停均用 `POST /api/admin/accounts/batch-update`
+的 `{ accountIds, enabled }` 最小补丁，不回写列表中的并发、权重、分组或出口。
+显式调度操作按管理员意图处理，不清除账号健康错误或额度限制。
+批量成功仅取消本次提交的勾选；失败保留勾选。
 
 账号列表支持以下稳定值：
 
@@ -682,7 +687,26 @@ All endpoints require admin authentication and redact proxy credentials from res
 | `POST` | `/api/admin/proxies/update` | `{ id, revision, name, enabled?, proxyUrl? }` | `{ record, configRevision }` |
 | `POST` | `/api/admin/proxies/test` | `{ id, revision }` | 最新代理记录 / Proxy record with test result |
 | `POST` | `/api/admin/proxies/probe` | `{ proxyUrl, useDeploymentProxy?, detectLocation? }` | 探测指定代理；空 URL 默认强制直连，`useDeploymentProxy:true` 则探测部署默认出口，两者不能同时指定 |
-| `POST` | `/api/admin/proxies/delete` | `{ id, revision }` | `{ configRevision }` |
+| `POST` | `/api/admin/proxies/delete-preview` | 非空且不重复的代理 ID 字符串数组 | `{ business, maintenance, pending, snapshots }` |
+| `POST` | `/api/admin/proxies/delete` | `[{ id, revision, bindingSnapshot? }, ...]` | 与输入顺序一致的逐项结果，成功项含 `data.configRevision` |
+
+管理页先冻结名称和代理版本，再一次预览全部勾选项。`business` 和 `maintenance` 分角色统计绑定，
+`pending` 按未入池资料跨目标去重。`snapshots` 按代理 ID 返回关联摘要，不含账号或资料明细。
+删除时把对应摘要作为 `bindingSnapshot` 原样提交；事务内核对关联，数量相同但对象或角色变化也返回单项 409，
+须重新预览确认。显式 `null`、空串或错误格式为单项 400。兼容只传 `id`、`revision` 的脚本，
+但省略快照时只检查代理版本，不校验关联是否变化。
+
+删除单个代理也须提交单元素数组。旧版对象请求返回 422；空数组、超过 100 项或重复 ID
+返回 400，整批不执行。重复 ID 检查先于单项解析，缺少版本或带多余字段不能掩盖重复。
+受理后返回 HTTP 200，须逐项检查 `data` 数组：
+
+- `{"status":"succeeded","data":{"configRevision":12}}`：已提交。
+- `{"status":"failed","httpStatus":409,"code":40901,"message":"..."}`：单项失败。
+  参数错误、冲突等不阻断其他有效项；服务不可用等严重错误停止执行后续项。
+- `{"status":"skipped"}`：前序异常，未执行。
+
+管理端按确认时的版本每 100 项分批，成功项取消勾选，失败和未执行项保留。
+响应不完整或请求结果未知时停止后续批次，刷新核对，不自动重放。
 
 `record` 包含 `id`、`name`、`enabled`、`endpoint`、`hasAuthentication`、`revision`、`accountCount`、
 `lastTestAt`、`lastTest: { success, latencyMs, exitIp, message }`、`createdAt`、`updatedAt`。
@@ -691,7 +715,11 @@ All endpoints require admin authentication and redact proxy credentials from res
 
 代理默认启用。省略 `enabled` 保留当前状态；禁用保留连接配置和账号绑定，原本使用该代理的
 后续请求改为部署默认出口，且不再使用该代理的地区/时区。重新启用恢复原绑定。禁用代理不可用于新绑定或新授权。
-删除代理在同一事务中解除所有关联账号绑定并写入审计，保留账号凭据、身份和调度参数。
+每条删除独立检查导入锁和代理版本，在同一事务中解除业务代理绑定并写入审计，
+保留账号凭据、身份和调度参数。每批只发布最后一次成功提交的配置版本。
+独立维护绑定不会因禁用或删除而回退到默认出口；维护中断，需重新启用原代理或改绑。
+未入池资料引用已删除代理时也需重新配置。列表的 `businessAccountCount`、
+`maintenanceAccountCount` 和 `pendingProfileCount` 仅代表单个代理，同一账号可同时有两种绑定。
 NewCPR 的托管代理来源保持独立：普通代理池在后台目录刷新后排除禁用节点，不改变正在执行的租约，
 也不改变 Mihomo 来源或 IPv6 配置。
 
@@ -709,8 +737,10 @@ Tests persist only when the requested revision still matches. Connectivity failu
 `lastTest.success=false`; stale revisions and duplicate URLs return 409.
 The test concurrency limit returns 429.
 
-测试固定经代理访问双栈端点 `https://api64.ipify.org?format=json`，超时 15 秒，每进程最多同时测试 4 条。
-返回本次连接实际使用的 IPv4 或 IPv6 出口地址，不分别验证两种地址族，也不代表上游账号可用。
+默认经所选出口并行探测 `https://ipv4.icanhazip.com/` 和 `https://ipv6.icanhazip.com/`，
+各响应限 1024 字节，只解析去除首尾 ASCII 空白后的一条 IP 地址。探测整体上限 15 秒，
+每进程最多同时测试 4 条。`exitIpv4`、`exitIpv6` 分别返回实际可用地址；单栈成功也算连通，
+双栈成功时 `exitIp` 和耗时采用 IPv4 结果。位置查询仍是可选的独立步骤。
 探测器复用 OpenAI 的证书信任配置：优先读取非空的 `CODEX_CA_CERTIFICATE`，
 其次读取 `SSL_CERT_FILE`，并保留系统根证书；证书配置错误不会回退为不验证证书。
 出口测试通过不表示 Provider 账号权限或额度可用；账号可用性使用账号连接测试。
@@ -720,8 +750,8 @@ The test concurrency limit returns 429.
 避免已轮换的凭据因代理状态变化而丢失。完成导入或请求取消后自动释放保护。
 OAuth 等待回调期间不持有保护；提交仍拒绝已删除、连接配置改变或测试失败的代理。
 
-Tests reach `https://api.ipify.org?format=json` through the configured proxy, with a 15-second timeout
-and four concurrent tests per process. Provider access still requires the account connection test.
+Exit tests use the dedicated IPv4 and IPv6 icanhazip endpoints in parallel. One valid address
+is enough for connectivity. Provider access still requires the account connection test.
 Imports accept a top-level `outboundProxyId` as the default exit before token exchange; explicit per-account
 settings in the document take precedence. Credential imports reserve their selected proxy until commit;
 concurrent proxy mutations return 409. OAuth commits still reject a deleted, changed or failed proxy.
@@ -902,7 +932,7 @@ OpenAI OAuth 账号白名单精确包含映射后的上游 ID 时，允许请求
 
 运行设置的 `turnStateInjectionEnabled`、账号的 `turnStateInjectionEnabled` 和
 `turnStateModels` 模型范围共同决定是否启用。关闭停止注入及采集，不删除已有缓存或延长计时。
-账号开关用 `POST /api/admin/accounts/batch-update` 的最小补丁修改，不携带其他调度字段。
+账号级 State 字段为 `turnStateInjectionEnabled`，与调度字段 `enabled` 相互独立。
 
 运行设置的 `turnStateProbeProxyId` 选择探测出口：`null` 使用 IPv6 池，字符串引用
 代理管理中已测试成功的代理 ID，不复制代理 URL 或凭据。更新请求省略此字段保留原选择，
@@ -1230,10 +1260,10 @@ PostgreSQL 或 Redis。管理端只在用户打开弹窗或点击刷新时调用
 | --- | --- |
 | `default` | 跟随客户端。 |
 | `disabled` | 将 `priority`、`fast`、`ultrafast` 改为 `default`，保留其他值。 |
-| `enabled` | 模型支持 `priority` 时强制使用该档位，否则不覆盖。 |
-| `ultrafast` | 优先强制使用模型支持的 `ultrafast`。不支持时，仅在请求未携带该字段且模型支持 `priority` 时补上 `priority`。显式 `null`、`default` 等均算已携带。 |
+| `enabled` | 支持 `priority` 时强制使用，否则已有字段改为 `default`，缺失字段不补。 |
+| `ultrafast` | 依次强制使用模型支持的 `ultrafast`、`priority`，即使原值为 `null`、`default` 或 `flex`。两档均不支持时已有字段改为 `default`，缺失字段不补。 |
 
-上述 Ultrafast 回退只适用于原生 Responses。Codex Chat 转换时会省略 `auto`、`default`
+上述快速档逐级回退只适用于原生 Responses。Codex Chat 转换时会省略 `auto`、`default`
 和 `null`，与未指定档位一样，不因此补上 `priority`。Chat 仍保留分组强制 Fast、
 关闭 Fast 和模型支持时强制 Ultrafast 的行为。
 

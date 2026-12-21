@@ -108,7 +108,8 @@ async function main() {
       await page.goto(`${base}/api-keys`)
       await page.getByRole('button', { name: '更多密钥操作' }).waitFor()
       await page.getByRole('checkbox').first().locator('..').click()
-      await page.getByRole('button', { name: /批量编辑/ }).click()
+      await page.getByRole('button', { name: '批量操作', exact: true }).click()
+      await page.getByRole('menuitem', { name: '批量编辑', exact: true }).click()
       let dialog = page.getByRole('dialog', { name: '批量编辑 API Key' })
       await dialog.getByRole('checkbox', { name: '最大并发', exact: true }).locator('..').click()
       await dialog.getByRole('textbox', { name: '最大并发', exact: true }).fill('9')
@@ -152,7 +153,14 @@ async function main() {
       assert.equal(group.fastMode, 'ultrafast')
       assert.equal(group.allowSubagents, false)
       assert.equal(group.modelAccess.mode, 'allowlist')
-      assert.deepEqual(group.modelAccess.models, ['gpt-image-2', 'gpt-image-1.5'])
+      assert.deepEqual(group.modelAccess.models, [
+        'gpt-image-2.6-sunburst',
+        'gpt-image-2.6-flare',
+        'gpt-image-2.5-sunburst',
+        'gpt-image-2.5-flare',
+        'gpt-image-2',
+        'gpt-image-1.5',
+      ])
       assert.equal(new Set(group.modelAccess.models).size, group.modelAccess.models.length)
       await page.goto(`${base}/settings`)
       const country = page.getByRole('combobox', { name: '发送策略' })

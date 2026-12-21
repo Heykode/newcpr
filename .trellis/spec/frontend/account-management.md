@@ -31,7 +31,10 @@ unrecovered; it does not represent currently schedulable accounts.
   This does not turn upstream 2FA off. Reuse one option contract on mobile and desktop.
 - Freeze selected accounts and deletion intent at submit; disable duplicate submissions
   and controls while busy. Send optional deleteRelogin with the existing per-provider
-  deletion batch, never issue separate library requests from the browser.
+  deletion batch, never issue separate library requests from the browser. Split each
+  provider into serial chunks of at most 200. Check `deletedCount` and the exact returned
+  ID set before clearing a chunk. Stop on failure, inconsistent receipts or disposal. Reject exports
+  above 200 both before opening and on confirmation; batch updates still allow 1000.
 - Preserve partial successes across provider batches and remaining selection on failure.
   Refresh account/group/library availability after confirmed deletion. A refresh failure
   must not relabel a successful deletion as failed or trigger automatic replay.
@@ -196,7 +199,12 @@ falling back to the durable account ID after deletion.
 
 ### 1. Scope / Trigger
 Quota refresh/recovery may update a complete returned row without a list reload.
-Partial scheduling toggles retain their authoritative reread path.
+Single and cross-page scheduling actions send only `accountIds` and `enabled`
+through `batchUpdateAccounts` (1-1000 unique IDs). Invalidate affected forecast
+caches, patch the confirmed switch and reread membership, status and summary.
+Keep automatic stops distinct from manual scheduling. Prevent overlapping writes
+on the same IDs. On batch success clear only the submitted selection; on write
+failure keep it. A failed reread does not undo a confirmed write.
 
 ### 2. Signatures
 `replaceAccount(account, { authoritative: true, previous })` carries the row captured
@@ -574,8 +582,9 @@ pagination.
   not promise free concurrency slots or request-specific routing eligibility.
   Enabling reveals retained error/quota/cooldown facts instead of clearing them.
   Switch mutations immediately reread the current query and summary. Remove the
-  toggled ID from selection only after an accepted reread excludes it; preserve
-  other cross-page selections and keep selection on failed/superseded reads.
+  toggled ID from selection only after the same status-filtered query confirms
+  its removal. Preserve selection when paging or when the reread fails or is
+  superseded. A newer query taking over is not a refresh failure.
   The 10-second timer, Dashboard availability and group lifespan logic stay unchanged.
 - Pair each quota reset countdown with its own window key and duration label,
   never the group's highest-use or representative window. Preserve per-window

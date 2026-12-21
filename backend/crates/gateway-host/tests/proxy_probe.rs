@@ -6,7 +6,7 @@ async fn dual_stack_latency_measures_the_selected_exit_without_the_other_family_
         let server = MockServer::start().await;
         for (family, ip) in [("v4", "203.0.113.8"), ("v6", "2001:db8::8")] {
             let response = if family == working_family {
-                ResponseTemplate::new(200).set_body_json(json!({"ip": ip}))
+                exit_response(ip)
             } else {
                 ResponseTemplate::new(503).set_delay(Duration::from_millis(500))
             };
@@ -46,11 +46,15 @@ use wiremock::{
     matchers::{any, header, path, query_param},
 };
 
+fn exit_response(ip: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_string(format!("{ip}\n"))
+}
+
 #[tokio::test]
 async fn direct_probe_uses_measured_address_without_proxy_authentication() {
     let server = MockServer::start().await;
     Mock::given(path("/exit"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":"203.0.113.8"})))
+        .respond_with(exit_response("203.0.113.8"))
         .expect(1)
         .mount(&server)
         .await;
@@ -85,7 +89,7 @@ async fn proxy_probe_supports_both_proxy_and_exit_address_families() {
         let listener = std::net::TcpListener::bind(listen_address).unwrap();
         let proxy_server = MockServer::builder().listener(listener).start().await;
         Mock::given(header("proxy-authorization", "Basic dXNlcjpwYXNzd29yZA=="))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip": exit_ip})))
+            .respond_with(exit_response(exit_ip))
             .expect(1)
             .mount(&proxy_server)
             .await;
@@ -109,8 +113,9 @@ async fn proxy_probe_rejects_auth_errors_redirects_and_invalid_or_oversized_resp
     for response in [
         ResponseTemplate::new(407),
         ResponseTemplate::new(302).insert_header("Location", "http://127.0.0.1/"),
-        ResponseTemplate::new(200).set_body_json(json!({"ip": "not-an-ip"})),
-        ResponseTemplate::new(200).set_body_string("a".repeat(1025)),
+        ResponseTemplate::new(200).set_body_string("not-an-ip"),
+        ResponseTemplate::new(200).set_body_string("203.0.113.8\n203.0.113.9\n"),
+        ResponseTemplate::new(200).set_body_string(format!("203.0.113.8{}", " ".repeat(1024))),
     ] {
         let proxy_server = MockServer::start().await;
         Mock::given(any())
@@ -133,7 +138,7 @@ async fn proxy_probe_rejects_auth_errors_redirects_and_invalid_or_oversized_resp
 async fn unavailable_proxy_never_falls_back_to_direct_connection() {
     let target = MockServer::start().await;
     Mock::given(any())
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":"203.0.113.8"})))
+        .respond_with(exit_response("203.0.113.8"))
         .expect(0)
         .mount(&target)
         .await;
@@ -169,12 +174,12 @@ async fn invalid_certificate_configuration_should_not_fall_back_or_expose_detail
 async fn dual_stack_proxy_probe_reports_both_addresses_when_available() {
     let proxy_server = MockServer::start().await;
     Mock::given(path("/v4"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip": "203.0.113.8"})))
+        .respond_with(exit_response("203.0.113.8"))
         .expect(1)
         .mount(&proxy_server)
         .await;
     Mock::given(path("/v6"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip": "2001:db8::8"})))
+        .respond_with(exit_response("2001:db8::8"))
         .expect(1)
         .mount(&proxy_server)
         .await;
@@ -197,7 +202,7 @@ async fn dual_stack_proxy_probe_reports_both_addresses_when_available() {
 async fn dual_stack_proxy_probe_reports_single_stack_when_only_one_succeeds() {
     let proxy_server = MockServer::start().await;
     Mock::given(path("/v4"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip": "203.0.113.8"})))
+        .respond_with(exit_response("203.0.113.8"))
         .expect(1)
         .mount(&proxy_server)
         .await;
@@ -242,7 +247,7 @@ async fn automatic_location_is_opt_in_and_queries_the_measured_ip_through_the_sa
         let proxy_server = MockServer::start().await;
         Mock::given(path("/exit"))
             .and(header("proxy-authorization", "Basic dXNlcjpwYXNzd29yZA=="))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":"203.0.113.8"})))
+            .respond_with(exit_response("203.0.113.8"))
             .expect(1)
             .mount(&proxy_server)
             .await;
@@ -300,7 +305,7 @@ async fn dual_stack_location_requires_success_for_both_and_a_common_timezone() {
         let proxy_server = MockServer::start().await;
         for (endpoint, ip) in [("/v4", "203.0.113.8"), ("/v6", "2001:db8::8")] {
             Mock::given(path(endpoint))
-                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":ip})))
+                .respond_with(exit_response(ip))
                 .expect(1)
                 .mount(&proxy_server)
                 .await;
@@ -351,7 +356,7 @@ async fn automatic_location_rejects_incomplete_untrusted_and_oversized_results()
     ] {
         let proxy_server = MockServer::start().await;
         Mock::given(path("/exit"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":"203.0.113.8"})))
+            .respond_with(exit_response("203.0.113.8"))
             .expect(1)
             .mount(&proxy_server)
             .await;
@@ -385,7 +390,7 @@ async fn geo_lookup_never_connects_directly_when_the_proxy_rejects_it() {
         .await;
     let proxy_server = MockServer::start().await;
     Mock::given(path("/exit"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":"203.0.113.8"})))
+        .respond_with(exit_response("203.0.113.8"))
         .expect(1)
         .mount(&proxy_server)
         .await;
@@ -414,7 +419,7 @@ async fn automatic_location_timeout_preserves_connectivity_without_retry() {
 
     let proxy_server = MockServer::start().await;
     Mock::given(path("/exit"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ip":"203.0.113.8"})))
+        .respond_with(exit_response("203.0.113.8"))
         .expect(1)
         .mount(&proxy_server)
         .await;
@@ -490,7 +495,7 @@ async fn deployment_proxy_routes_managed_http_and_account_probes() {
         (&selected, 203, "192.0.2.3"),
     ] {
         Mock::given(any())
-            .respond_with(ResponseTemplate::new(code).set_body_json(serde_json::json!({"ip": ip})))
+            .respond_with(ResponseTemplate::new(code).set_body_string(ip))
             .mount(server)
             .await;
     }

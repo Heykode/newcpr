@@ -165,6 +165,7 @@ watch(
           v-model:search="searchQuery"
           :batch-deleting="batchDeleting"
           :selected-count="selectedIds.size"
+          @clear-selected="selectedIds = new Set()"
           @create="openCreate"
           @edit-selected="showBatchEdit = true"
           @delete-selected="showDeleteModal = true"
