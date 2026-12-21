@@ -1,0 +1,13 @@
+{
+  "from_version": "3.73.1",
+  "to_version": "3.74.0",
+  "from_migrations_tree": "2ad0a381a0a400ae8883e4904f9a14c658aa459f",
+  "to_migrations_tree": "c94af253a2dd6ab3bba2c97d5331babec74d97a6",
+  "added": [
+    "0126_profile_proxy_refs.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}
