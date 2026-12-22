@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n'
 import ZPopover from '@/components/base/BasePopover.vue'
 import ZScrollbar from '@/components/base/BaseScrollbar.vue'
 import IconHintPopover from '@/components/IconHintPopover.vue'
-import { usageErrorMessage, usageErrorOrigin, usageErrorReason, usageErrorSummary, usageErrorTitle } from '../utils/errors'
+import { upstreamCyberPolicy, usageErrorMessage, usageErrorOrigin, usageErrorReason, usageErrorSummary, usageErrorTitle } from '../utils/errors'
 import { formatDuration } from '../utils/format'
 
 const props = defineProps<{ record: UsageDisplayRecord }>()
@@ -20,7 +20,7 @@ const originIcons = {
 
 const { t } = useI18n({ useScope: 'global' })
 const code = computed(() => props.record.errorCode || props.record.errorKind)
-const errorType = computed(() => props.record.errorKind || props.record.errorCode)
+const errorType = computed(() => upstreamCyberPolicy(props.record) ? props.record.errorCode : props.record.errorKind || props.record.errorCode)
 const origin = computed(() => usageErrorOrigin(props.record))
 const outcome = computed(() => usageErrorTitle({ logicalOutcome: props.record.outcome ?? 'failed', errorCode: props.record.errorCode, errorKind: props.record.errorKind }))
 const summary = computed(() => {

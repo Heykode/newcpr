@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AccountRow } from './constants'
-import { CalendarClock, ChevronDown, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
+import { CalendarClock, ChevronRight, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
 import { useElementSize, useLocalStorage, useMediaQuery } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
@@ -16,6 +16,7 @@ import BasePageHeader from '@/components/base/BasePageHeader.vue'
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
 import { resolveColumns } from '@/components/base/BaseTable/columns'
 import BaseTable from '@/components/base/BaseTable/index.vue'
+import { useColumnRuler } from '@/components/base/BaseTable/useTableResize'
 import { toast } from '@/components/base/BaseToast'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import AccountQualityMonitorBadge from '@/components/quality-ops/AccountQualityMonitorBadge.vue'
@@ -376,6 +377,7 @@ const {
   reloadGroups: loadGroups,
 })
 
+const ruler = useColumnRuler('accounts')
 const visibleColumnKeys = useLocalStorage<string[]>(
   'cpr.accounts.visible-columns',
   [...defaultAccountColumnKeys],
@@ -456,7 +458,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
 </script>
 
 <template>
-  <div class="@container/page flex min-h-0 w-full flex-col" :class="{ 'h-page min-h-min! flex-none!': !isMobile }">
+  <div class="@container/page flex min-h-0 w-full flex-col" :class="isMobile ? 'pb-[max(1rem,env(safe-area-inset-bottom))]' : 'h-page min-h-min! flex-none!'">
     <p v-if="reloginActionError" role="alert" class="shrink-0 text-cp-sm text-cp-error">
       {{ reloginActionError }}
     </p>
@@ -498,6 +500,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
         v-model:group="groupQuery"
         v-model:plan-type="planTypeQuery"
         :plan-options="codexPlanFilterOptions"
+        :ruler="ruler"
         :column-options="accountColumnOptions"
         :visible-column-keys="visibleColumnKeys"
         :groups="groups"
@@ -508,6 +511,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
         :exporting-accounts="exportingAccounts"
         :template-applying="applyingTemplate || applyingQualityTemplate || batchQualityBusy"
         :scheduling-selected="schedulingSelected"
+        @reset-columns="visibleColumnKeys = [...defaultAccountColumnKeys]"
         @set-scheduling="handleToggleEnabled('selected', $event)"
         @clear-selected="selectedIds = new Set()"
         @delete-selected="showDeleteModal = true"
@@ -566,6 +570,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
             :class="[isMobile ? undefined : 'account-table min-h-100 flex-1 [--cp-table-row-height:72px] contain-size @lg/page:min-h-48', { 'select-none': isDragging }]"
             v-bind="isMobile ? { hasTotp: hasReloginTotp } : {}"
             column-layout="content"
+            :ruler="isMobile ? undefined : ruler"
             :columns="tableColumns"
             :rows="accounts"
             :loading="loading"
@@ -587,9 +592,9 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
                 :aria-controls="isMobile && expandedAccountIds.has(row.id) ? `account-details-${row.id}` : undefined"
                 @click.stop="toggleExpanded(row.id)"
               >
-                <ChevronDown
-                  class="size-3.5 transition-transform"
-                  :class="expandedAccountIds.has(row.id) ? '' : '-rotate-90'"
+                <ChevronRight
+                  class="size-4 transition-transform"
+                  :class="expandedAccountIds.has(row.id) && 'rotate-90'"
                 />
               </BaseIconButton>
             </template>

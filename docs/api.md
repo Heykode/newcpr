@@ -26,10 +26,18 @@ Client Key 通过账号分组限定路由范围：未绑定分组时可使用全
 已启用分组成员的并集。分组可以混合 `openai`、`xai` 与 `antigravity` 账号；同一请求只会在模型能力明确匹配且满足
 重放安全边界时跨 Provider fallback。
 
-运行设置可以分别配置 `minCodexDesktopVersion` 与 `minCodexCliVersion`。两者只接受 SemVer，`null`
-表示不限制。API 在 Client Key 鉴权成功后识别官方 Desktop/CLI 请求头；已识别客户端没有合法版本，或版本
-低于对应门槛时，所有 `/v1/*` HTTP 请求和新 WebSocket 握手在访问上游前返回 `400 Bad Request`。
-未知客户端保持兼容，不应用版本门禁。
+Client Key 鉴权后，`requireCodexClient` 控制是否只允许能从请求头识别的 Codex 客户端。
+默认 `false`，未知客户端仍可用。开启后所有平台的模型请求、目录、GenAI 计数和新 WebSocket
+握手均执行该检查。未识别时返回 `403`：OpenAI 为 `codex_client_required`，
+Messages 为 `permission_error`，GenAI 为 `PERMISSION_DENIED`。只读 `/v1/cpr/link`
+仍校验密钥和共享权限，不检查客户端及版本。识别依靠 User-Agent 产品段或
+`originator: Codex Desktop`，单独的 `version` 不算身份；请求头不能证明软件来源。
+
+`minCodexDesktopVersion` 与 `minCodexCliVersion` 独立生效；只接受 SemVer，`null`
+表示不限制，比较忽略构建元数据。已识别客户端缺少所需版本、版本非法或过低时返回
+`400 Bad Request`。桌面端优先使用 `version`，其次是应用版本后缀；共享 App Server 的
+TUI 按 Core 版本检查。手机远控标记完整且未提供应用版本时只识别身份，不能用远控版本代替
+应用版本；显式提供非法应用版本仍按版本规则拒绝。
 
 低版本响应使用 OpenAI 风格错误格式：
 
@@ -1538,6 +1546,9 @@ maxConcurrentPerAccount
 openaiGuardianReservedConcurrency
 sessionAffinityTtlHours
 accountAffinity
+migrateSessionOnAccountLoss
+requireCodexClient
+sessionErrorProtection
 providerRequestProfiles, providerSettings
 codexPrivacyPolicy
 promptRewriteRules
@@ -1626,7 +1637,14 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 保留设置，其余选择保留，迁移本身不删除历史。运行日志、审计及详细采集的分类设置
 仍遵循各自边界，详见 [日志清理](log-cleanup.md)。
 
-三个 OpenAI 调度参数位于设置顶层，不放在 `requestTuning`：Guardian 独立并发初始值 5；
+`migrateSessionOnAccountLoss`、`requireCodexClient`、`sessionErrorProtection` 为顶层字段。
+新版管理端始终提交三项；为兼容旧管理端，省略保留原值，显式 `null` 无效。
+`migrateSessionOnAccountLoss` 默认为 `true`，三种亲和模式均适用。关闭后，已绑定的原账号
+被停用、删除、封禁、过期或凭据失效时，首次选号、排队重查或最终准入返回 `400 session_migration_blocked`，
+不换号、不续期或改写绑定；新会话和已过期的绑定按当前策略选号。账号恢复后仍有效的绑定可继续。
+临时限流、额度耗尽、下班、模型限制、并发满不等同于账号失效。
+
+以下调度参数位于设置顶层，不放在 `requestTuning`：Guardian 独立并发初始值 5；
 会话绑定有效期默认 24 小时、范围 1–720；亲和模式默认 `strict`，可选 `preferred`、`relaxed`。
 严格模式已有绑定遇到并发满：开启等待时只等原账号，队满或超时失败；关闭等待时可改选合格账号并迁移主绑定。
 本地请求间隔仍由原子准入执行，但仅间隔阻塞不额外禁止根请求选择其他就绪账号。
@@ -1634,7 +1652,7 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 发送前原子更新绑定，之后沿用新账号，旧请求完成不能恢复旧账号。严格子线程只跟随当前根绑定，
 等待根恢复或迁移；原生 Images 的主账号缺少本次生图资格时，可按生图借号规则临时选择合格账号并保留主绑定。
 优先模式共享主绑定，临时满载、短期冷却或接近额度重置时可借用其他账号并保留原主账号；
-停用、删除、凭据失效、封禁或额度长期耗尽时迁移主绑定。额度恢复窗口复用账号等待时限。
+原账号失效且允许迁移，或额度长期耗尽时迁移主绑定。额度恢复窗口复用账号等待时限。
 宽松模式共享根绑定但不按绑定优先选号，实际准入账号可以更新共享绑定。
 三者均先检查账号权限、模型、凭据、额度与容量。严格模式旧 native owner 与当前绑定冲突时要求
 客户端完整重放；其他精确续接沿独立 owner 约束执行，不能以亲和设置绕过发送安全边界。
@@ -1648,8 +1666,9 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 Live 的同名通话引用不受影响。
 没有可用会话或提示的 Responses 请求按客户端显式 `prompt_cache_key`，否则按模型、instructions、
 开头 system/developer 消息及首条 user 文本派生客户端 Key 隔离的选号偏好。后续对话、工具及图片 URL 不参与。
-该偏好服从 `strict`/`preferred`；`relaxed` 不读写。Preferred 下仅此偏好存储故障可放弃偏好继续正常选号，
-Strict 或真实会话存储故障仍拒绝发送，CAS 竞争仍需重选。内容偏好不创建真实会话、turn 别名或续接 owner。
+该偏好服从 `strict`/`preferred`；`relaxed` 不读写。仅在 `preferred` 且允许失效迁移时，
+内容偏好存储故障可放弃偏好继续正常选号。`strict`、禁止失效迁移或真实会话存储故障时仍拒绝发送，
+CAS 竞争仍需重选。内容偏好不创建真实会话、turn 别名或续接 owner。
 同根不同子线程可复用 turn；跨根拒绝。Responses 同 turn 的根/子线程跟随身份变化也拒绝；
 独立图片端点按根匹配并合并 follow-only 约束。真实续接始终核验账号和 socket 归属。
 旧客户端省略参数时保留数据库值。
@@ -1753,6 +1772,20 @@ OpenAI WS 请求现在按物理连接握手中的 `x-codex-websocket-max-message
 压缩阈值、上下文字典、按账号建连名额和请求并发不变。
 
 ### 可配置错误保护
+
+`sessionErrorProtection` 独立于账号保护。默认关闭且规则为空。启用时 `rules` 至少一条，
+与账号保护共用匹配方式。`threshold` 默认 3（2 到 1000），`windowSeconds` 默认 600
+（60 到 3600），`durationSeconds` 默认 3600（300 到 604800）。`message` 为 1 到 1024
+个字符的单行文本，不可含首尾空白或控制字符，与规则合计不超过 64 KiB。
+`{remaining_seconds}` 替换为向上取整的剩余秒数。只改文本不改变倒计时；修改其他策略字段
+使用新计数。对象拒绝未知字段。
+
+Responses 普通 HTTP、流式 HTTP 和 WS 每次 `response.create` 按下游密钥记录和逻辑会话
+隔离。子线程共用根会话，WS 优先当前帧。预热与无有效会话 ID 的请求不参与，不用 IP 或缓存键推断。
+同一次上游尝试命中多条规则只计一次，每次匹配重启计数窗口，实际重试独立计数。成功只清理本请求
+观察或写入的未冻结计数。触发冻结时停止重试并返回原错；后续请求通过鉴权与分组权限检查后，在模型路由前返回 `400`、
+`invalid_request_error`、`session_frozen` 和 `Retry-After`。WS 用 `type: error` 帧与
+`headers["retry-after"]`，连接可继续使用。冻结不续期，到期自动解除，无需探测。
 
 `requestTuning.accountErrorProtection` 包含 `enabled`、`rules`、`threshold`、
 `windowSeconds`、`durationSeconds`、`probeEnabled` 和可空 `probeModel`。

@@ -2172,4 +2172,4 @@ impl fmt::Debug for ProviderStorePorts {
 }
 
 mod session_affinity;
-pub use session_affinity::ProviderSessionAffinityState;
+pub use session_affinity::{ProviderSessionAffinityState, session_migration_blocked};

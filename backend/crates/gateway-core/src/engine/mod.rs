@@ -1326,3 +1326,4 @@ impl<S: ?Sized> GatewayEngine<S> {
 }
 
 mod account_protection;
+pub mod session_protection;

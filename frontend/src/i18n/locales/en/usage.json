@@ -351,7 +351,8 @@
       "upstreamRestarted": "Upstream service restarted",
       "upstreamBusy": "Upstream busy",
       "connectionLimit": "Upstream connection limit reached",
-      "contextTooLong": "Context too long"
+      "contextTooLong": "Context too long",
+      "cyberPolicy": "Upstream flagged a possible cyber risk"
     },
     "insights": {
       "useStatisticalObservations": "Use statistical observations"
@@ -389,7 +390,8 @@
       "incompleteDetails": "Incomplete details",
       "total": "Total",
       "requestContent": "Request content",
-      "inProgress": "In progress"
+      "inProgress": "In progress",
+      "totalInput": "Total input"
     },
     "successfulRequest": "Successful requests",
     "withinFilterRange": "Matching filters",

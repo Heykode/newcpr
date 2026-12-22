@@ -396,7 +396,7 @@ onMounted(() => void query.execute())
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ProxyBatchResults v-if="batch.tests.items.value.length" :tests="batch.tests.items.value" class="mb-3 max-h-64 shrink-0 overflow-auto" />
-          <BaseTable class="min-h-0 flex-1" :columns="columns" :rows="proxies" :selected-row-keys="selectedRowKeys" :loading="loading" :empty-text="search.trim() ? '没有找到匹配的代理，请尝试其他名称' : '暂无代理，请点击新增代理添加'">
+          <BaseTable resizable class="min-h-0 flex-1" :columns="columns" :rows="proxies" :selected-row-keys="selectedRowKeys" :loading="loading" :empty-text="search.trim() ? '没有找到匹配的代理，请尝试其他名称' : '暂无代理，请点击新增代理添加'">
             <template #header-selection>
               <BaseCheckbox :model-value="allSelected" :indeterminate="indeterminate" :disabled="selectionBusy || !proxies.length" :label="t('proxies.page.selectCurrentPageProxy')" @update:model-value="selectPage" />
             </template>
@@ -513,14 +513,14 @@ onMounted(() => void query.execute())
     />
     <ProxyBatchCreateModal v-if="showBatchCreate" v-model="showBatchCreate" @created="query.execute({ silent: true })" />
     <BaseConfirmModal v-model="showDelete" :title="t('proxies.actions.deleteProxy')" destructive :loading="deleting" :confirm-disabled="deleteBlocked" @confirm="confirmDelete">
-      <p class="m-0">
+      <p class="m-0 wrap-anywhere">
         {{ pendingDelete.length === 1 ? t('proxies.page.delete', { name: pendingDelete[0]!.name }) : t('proxies.page.deleteMany', { count: pendingDelete.length }) }}
         {{ t('proxies.page.deleteDescription', linked) }}
         <span v-if="linked.pending">{{ t('proxies.page.deletePending', { count: linked.pending }) }}</span>
       </p>
     </BaseConfirmModal>
     <BaseConfirmModal v-model="showDisable" :title="t('proxies.actions.disableProxy')" :loading="disabling" @confirm="confirmDisable">
-      <p class="m-0">
+      <p class="m-0 wrap-anywhere">
         禁用“{{ pendingDisable?.name }}”后保留所有绑定。业务绑定（{{ pendingDisable?.businessAccountCount ?? pendingDisable?.accountCount ?? 0 }} 个）改用部署默认出口，独立维护绑定（{{ pendingDisable?.maintenanceAccountCount ?? 0 }} 个）将暂停维护。重新启用后恢复使用。
         <span v-if="pendingDisable?.pendingProfileCount">另有 {{ pendingDisable.pendingProfileCount }} 份未入池资料引用此代理。</span>
       </p>

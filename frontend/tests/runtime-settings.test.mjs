@@ -870,6 +870,53 @@ test('error protection is opt-in, validates rules, and saves independently from 
   finally { query.stop() }
 })
 
+test('legacy settings retain permissive defaults and session rules stay separate from account rules', async () => {
+  const warnings = []
+  const query = mountSettings(settings(), message => warnings.push(message))
+  try {
+    await query.state.loadSettings()
+    const { form } = query.state
+    assert.equal(form.requireCodexClient, false)
+    assert.equal(form.migrateSessionOnAccountLoss, true)
+    assert.equal(form.sessionErrorProtection.enabled, false)
+    form.requireCodexClient = true
+    form.migrateSessionOnAccountLoss = false
+    const policy = form.sessionErrorProtection
+    policy.enabled = true
+    await query.state.saveSettings()
+    assert.equal(query.requests.length, 0)
+    policy.rules = [{
+      id: 'session',
+      name: 'Repeated failures',
+      conditions: [{ field: 'status', operator: 'equals', values: ['503'], ignoreCase: false }],
+    }]
+    policy.message = 'Invalid\nmessage'
+    await query.state.saveSettings()
+    assert.equal(query.requests.length, 0)
+    assert.equal(warnings.length, 2)
+    policy.message = ' Wait {remaining_seconds} '
+    await query.state.saveSettings()
+    assert.equal(query.requests.length, 1)
+    const saved = query.requests[0]
+    assert.equal(saved.requireCodexClient, true)
+    assert.equal(saved.migrateSessionOnAccountLoss, false)
+    assert.equal(saved.sessionErrorProtection.threshold, 3)
+    assert.equal(saved.sessionErrorProtection.message, 'Wait {remaining_seconds}')
+    assert.equal(saved.sessionErrorProtection.rules[0].id, 'session')
+    assert.equal(saved.requestTuning.accountErrorProtection.enabled, false)
+    assert.equal(saved.requestTuning.accountErrorProtection.rules.length, 0)
+    const reopened = mountSettings({ ...settings(), ...saved }, message => warnings.push(message))
+    try {
+      await reopened.state.loadSettings()
+      assert.equal(reopened.state.form.sessionErrorProtection.message, saved.sessionErrorProtection.message)
+      assert.equal(reopened.state.form.requireCodexClient, true)
+      assert.equal(reopened.state.form.migrateSessionOnAccountLoss, false)
+    }
+    finally { reopened.stop() }
+  }
+  finally { query.stop() }
+})
+
 test('an independent OpenAI save advances only the matching settings draft', async () => {
   for (const concurrent of [false, true]) {
     let server = settings()

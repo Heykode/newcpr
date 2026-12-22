@@ -11,6 +11,7 @@ const MAXIMUM_VERSION_LENGTH: usize = 64;
 pub enum CodexClientKind {
     Desktop,
     Cli,
+    ChatGptRemote,
 }
 
 impl CodexClientKind {
@@ -19,6 +20,7 @@ impl CodexClientKind {
         match self {
             Self::Desktop => "codex_desktop",
             Self::Cli => "codex_cli",
+            Self::ChatGptRemote => "chatgpt_remote",
         }
     }
 }
@@ -82,6 +84,7 @@ impl CodexClientMinVersions {
         match kind {
             CodexClientKind::Desktop => self.desktop(),
             CodexClientKind::Cli => self.cli(),
+            CodexClientKind::ChatGptRemote => None,
         }
     }
 

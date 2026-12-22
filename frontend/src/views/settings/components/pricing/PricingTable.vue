@@ -60,7 +60,7 @@ function summaryBand(row: PricingRow) {
 </script>
 
 <template>
-  <BaseTable class="[--cp-table-row-height:50px]" :columns="columns" :rows="rows" row-key="model" :loading="loading" :selected-row-keys="selected" :empty-text="t('settings.pricing.noMatchingModel')" show-header-when-empty>
+  <BaseTable resizable class="[--cp-table-row-height:50px]" :columns="columns" :rows="rows" row-key="model" :loading="loading" :selected-row-keys="selected" :empty-text="t('settings.pricing.noMatchingModel')" show-header-when-empty>
     <template #header-select>
       <BaseCheckbox show-label :aria-label="t('settings.pricing.selectModelOnThisPage')" :disabled="disabled || !rows.length" :model-value="!!rows.length && rows.every(row => selected.includes(row.model))" :indeterminate="rows.some(row => selected.includes(row.model)) && !rows.every(row => selected.includes(row.model))" @update:model-value="$emit('togglePage', $event)" />
     </template>

@@ -1,5 +1,11 @@
 {
   "common": {
+    "table": {
+      "keyColumns": "API 金鑰顯示欄位",
+      "ruler": "調整欄寬",
+      "resize": "調整{column}欄寬",
+      "rulerHelp": "拖曳或按方向鍵調整，雙擊或按 Enter 復原"
+    },
     "batch": {
       "actions": "批量操作",
       "selected": "已選 {count} 項",

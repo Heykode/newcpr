@@ -1,5 +1,11 @@
 {
   "common": {
+    "table": {
+      "keyColumns": "API 密钥显示列",
+      "ruler": "调整列宽",
+      "resize": "调整{column}列宽",
+      "rulerHelp": "拖动或按方向键调整，双击或按回车恢复"
+    },
     "batch": {
       "actions": "批量操作",
       "selected": "已选 {count} 项",

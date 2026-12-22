@@ -24,6 +24,7 @@ mod provider_session_exclusion;
 mod recent_requests;
 mod runtime_change;
 mod scheduling_cleanup;
+mod session_protection;
 pub(crate) mod worker_lease;
 
 pub use admin_account_runtime::*;
@@ -42,6 +43,7 @@ pub use provider_session_affinity::*;
 pub use provider_session_exclusion::*;
 pub use recent_requests::*;
 pub use runtime_change::*;
+pub use session_protection::*;
 
 use crate::{StoreError, StoreResult, redis_unavailable, require_nonempty};
 

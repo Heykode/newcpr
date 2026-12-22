@@ -1132,6 +1132,9 @@ impl SettingsStore for FixtureSettingsStore {
 
             account_affinity: Default::default(),
             session_affinity_ttl_hours: 24,
+            migrate_session_on_account_loss: true,
+            require_codex_client: false,
+            session_error_protection: Default::default(),
             turn_state_probe_proxy_id: None,
             turn_state_probe_concurrency: 3,
             config_revision: Revision::new(1).expect("revision"),

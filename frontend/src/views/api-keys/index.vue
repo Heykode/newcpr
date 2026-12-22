@@ -8,8 +8,11 @@ import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
 
+import BaseTableColumnSettings from '@/components/base/BaseTable/BaseTableColumnSettings.vue'
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
 import BaseTable from '@/components/base/BaseTable/index.vue'
+import { useTableColumns } from '@/components/base/BaseTable/useTableColumns'
+import { useColumnRuler } from '@/components/base/BaseTable/useTableResize'
 import ClientImportModal from '@/components/ClientImportModal.vue'
 import LastUsedAtCell from '@/components/LastUsedAtCell.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
@@ -33,6 +36,11 @@ import { useApiKeysQuery } from './composables/useApiKeysQuery'
 import { useApiKeyUse } from './composables/useApiKeyUse'
 import { apiKeyColumns } from './constants'
 
+const ruler = useColumnRuler('api-keys')
+const columns = useTableColumns(apiKeyColumns.map(column => ({
+  ...column,
+  hideable: !['selection', 'identity', 'actions'].includes(column.kind ?? ''),
+})), 'api-keys')
 const showBatchEdit = shallowRef(false)
 const statisticsKey = shallowRef<ApiKey | null>(null)
 const alignmentKey = shallowRef<ApiKey | null>(null)
@@ -169,14 +177,25 @@ watch(
           @create="openCreate"
           @edit-selected="showBatchEdit = true"
           @delete-selected="showDeleteModal = true"
-        />
+        >
+          <template #columns>
+            <BaseTableColumnSettings
+              :label="t('common.table.keyColumns')"
+              :ruler="ruler"
+              :options="columns.columnOptions.value"
+              @change="columns.setColumnVisible"
+              @reset="columns.resetColumns"
+            />
+          </template>
+        </ApiKeyFilters>
       </template>
 
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <BaseTable
+            :ruler="ruler"
             class="min-h-0 flex-1"
-            :columns="apiKeyColumns"
+            :columns="columns.visibleColumns.value"
             :rows="apiKeys"
             :loading="loading"
             :selected-row-keys="selectedRowKeys"

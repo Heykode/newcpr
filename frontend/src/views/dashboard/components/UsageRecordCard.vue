@@ -25,6 +25,7 @@ const dashboardUsageRecordColumns = usageRecordColumns.filter(column => column.k
     <template #body>
       <div class="flex h-91 w-full overflow-hidden">
         <UsageRecordsTable
+          resizable
           class="min-w-0 flex-1"
           :columns="dashboardUsageRecordColumns"
           :rows="rows"

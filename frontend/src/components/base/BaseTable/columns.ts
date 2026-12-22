@@ -1,4 +1,5 @@
 import type { ComponentSize } from '../controls/types'
+import type { ColumnRuler } from './useTableResize'
 
 export type TableRow = object
 
@@ -35,6 +36,8 @@ export interface BaseTableColumn<Row extends TableRow = TableRow> {
   grow?: number
   width?: number
   minWidth?: number
+  resizeMin?: number
+  resizable?: boolean
   fixed?: TableColumnSticky
 }
 
@@ -59,6 +62,8 @@ export interface BaseTableProps<Row extends TableRow> {
   scrollbarAlwaysVisible?: boolean
   sort?: BaseTableSort
   columnLayout?: TableColumnLayout
+  ruler?: ColumnRuler
+  resizable?: boolean
 }
 
 interface ColumnRecipe {
@@ -168,6 +173,7 @@ export interface ResolvedTableColumn<Row extends TableRow = TableRow>
   paddingClass?: string
   sticky?: TableColumnSticky
   stickyOffset?: number
+  sized?: boolean
 }
 
 export function defineTableColumns<Row extends TableRow>(columns: BaseTableColumn<Row>[]) {
@@ -234,6 +240,18 @@ export function columnStyle<Row extends TableRow>(
   layout: TableColumnLayout = 'proportional',
 ) {
   const tableWidth = minimumTableWidth(columns)
+  if (columns.some(item => item.sized)) {
+    const flexible = columns.filter(item => !item.sticky && !item.sized)
+    const growing = layout === 'content' && flexible.some(item => (item.grow ?? 0) > 0)
+    const weight = (item: ResolvedTableColumn<Row>) => growing ? Math.max(0, item.grow ?? 0) : item.basisWidth
+    const total = flexible.reduce((sum, item) => sum + weight(item), 0)
+    return {
+      width: total && flexible.includes(column)
+        ? `calc(${column.basisWidth}px + (100% - ${tableWidth}px) * ${weight(column) / total})`
+        : `${column.basisWidth}px`,
+      minWidth: `${column.basisWidth}px`,
+    }
+  }
   if (layout === 'content') {
     let lastStickyLeft: ResolvedTableColumn<Row> | undefined
     for (const item of columns) {

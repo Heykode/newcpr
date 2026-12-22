@@ -356,6 +356,13 @@ async function assertPreference(page, table, hidden) {
   }, { key: table.storage, field: table.hidden.key, hidden })
 }
 
+async function assertWidthPreference(page, table, saved) {
+  await page.waitForFunction(({ key, saved }) => {
+    const widths = JSON.parse(localStorage.getItem(key) ?? '{}')
+    return saved ? widths.provider > 0 : Object.keys(widths).length === 0
+  }, { key: table.storage.replace('table-columns:', 'table-widths:'), saved })
+}
+
 async function geometry(page, table, panel = false) {
   const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   assert.ok(pageOverflow <= 1, `Document overflows by ${pageOverflow}px`)
@@ -461,7 +468,7 @@ async function runScenario(browser, base, output, theme, width) {
         await page.getByRole('button', { name: '查看使用记录详情', exact: true }).first().click()
         const detail = page.getByRole('dialog', { name: '使用记录详情', exact: true })
         await detail.waitFor()
-        for (const [label, value] of [['输入', '90'], ['输出', '40'], ['缓存读取', '20'], ['缓存写入', '10']]) {
+        for (const [label, value] of [['输入', '90'], ['输出', '40'], ['缓存读取', '20'], ['缓存写入', '10'], ['总输入', '120'], ['Token 命中率', '16.7%']]) {
           const field = detail.locator('dl > div').filter({ has: page.locator('dt').filter({ hasText: new RegExp(`^${label}$`) }) })
           assert.equal((await field.locator('dd').textContent())?.trim(), value)
         }
@@ -471,6 +478,13 @@ async function runScenario(browser, base, output, theme, width) {
         await detail.waitFor({ state: 'hidden' })
       }
       await checkKeyboard(page, table)
+      const settings = await openSettings(page, table)
+      await settings.getByRole('button', { name: '调整列宽', exact: true }).click()
+      const handle = activeTable(page).locator('tfoot [data-column-key=provider] [role=separator]')
+      await handle.press('ArrowRight')
+      await page.getByRole('button', { name: '保存', exact: true }).click()
+      await handle.waitFor({ state: 'detached' })
+      await assertWidthPreference(page, table, true)
       const dialog = await openSettings(page, table)
       const checkbox = dialog.getByRole('checkbox', { name: table.hidden.label, exact: true })
       await checkbox.focus()
@@ -486,6 +500,7 @@ async function runScenario(browser, base, output, theme, width) {
     await ready()
     for (const table of tables) {
       await selectTable(page, table, true)
+      await assertWidthPreference(page, table, true)
       const dialog = await openSettings(page, table)
       assert.equal(await dialog.getByRole('checkbox', { name: table.hidden.label, exact: true }).isChecked(), false)
       await closeSettings(page, table)
@@ -508,6 +523,7 @@ async function runScenario(browser, base, output, theme, width) {
         const hidden = otherIndex > index
         await selectTable(page, other, hidden)
         await assertPreference(page, other, hidden)
+        await assertWidthPreference(page, other, hidden)
       }
     }
     for (const path of fixtures().keys()) {

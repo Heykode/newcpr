@@ -72,7 +72,8 @@ do not replace transport identity, account authorization or billing contracts.
 | Thread-only plus changing hint | No real session; use the independent hint binding |
 | Standalone endpoint thread without a root/cache | Keep original lack of binding |
 | New key absent, old account eligible | Claim new key with old account preference |
-| Old account disabled/outside scope/excluded/exhausted/busy | Normal authorized selection |
+| Old account disabled, deleted, expired, invalid or banned | Default migration; if disabled, stop bound selection before send with `session_migration_blocked` |
+| Old account outside scope/excluded/exhausted/busy | Normal authorized selection, never infer loss from missing candidates alone |
 | New key already bound | No legacy read or rewrite |
 | Binding store unavailable or over 500 ms | SessionBound failure before send; no selection bypass or retry |
 | Ordinary retry with state owner | Retain hint routing/recovery key |
@@ -144,9 +145,15 @@ do not replace transport identity, account authorization or billing contracts.
   separate. Do not restore the obsolete test that rejected a sibling solely for
   having a different thread ID.
 - Preferred retains a temporarily blocked primary (capacity, interval, cooldown,
-  model restriction, quota reset within the recovery window). Deleted, disabled,
-  expired, invalid or banned accounts and unknown/far/stale exhausted-quota resets
-  migrate at admission. Use the official session hash for stable spillover ordering.
+  model restriction, quota reset within the recovery window). Unknown/far/stale
+  exhausted-quota resets still migrate at admission. Use the official session hash for stable spillover ordering.
+- `migrateSessionOnAccountLoss` defaults to true in all three modes. When false,
+  check a real binding against the original account before migration, including
+  inherited root and legacy bindings. In all modes recheck the owner on capacity
+  rescans, queue polling and final admission, using fresh account facts. Disabled,
+  missing, expired, invalid or banned owners stop the old session without lease
+  renewal, replay or a new binding. Do not block new sessions or turn a Guardian
+  parent preference into mandatory ownership. Preserve downstream authorization.
 - Strict and Preferred prioritize the binding ahead of account weights. Strict
   waits for its busy bound root when ordinary waiting is enabled; full/timeout
   cannot spill. With ordinary waiting disabled, a root may select another eligible
@@ -183,7 +190,7 @@ that retired routing behavior.
   media URLs; no first user text means no content preference. Explicit nonempty
   prompt cache keys take priority. Both namespaces are client-key isolated.
 - Strict/Preferred honor the configured mode; Relaxed skips preference storage.
-  Preferred may discard only optional cache preference on store failure, across
+  Only with migration enabled, Preferred may discard an optional cache preference on store failure, across
   direct, cached projection, waiting and admission paths. A CAS conflict still
   releases capacity and retries. Real session/Strict failures remain fail-closed.
 - Cache preferences do not supply turn aliases, continuation observations, state

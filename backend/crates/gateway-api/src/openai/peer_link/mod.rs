@@ -17,7 +17,7 @@ use gateway_protocol::peer::{MAX_ACCOUNTS, MAX_MODELS, MAX_QUOTA_WINDOWS, MAX_RE
 use serde::Deserialize;
 
 use super::{
-    auth::{authenticate_client, client_access_error_response},
+    auth::{bearer_client_api_key, client_access_error_response},
     error::{missing_client_api_key_response, openai_error_response},
 };
 use crate::{ApiState, admin::AdminSessionState as _};
@@ -33,10 +33,11 @@ pub(super) fn router() -> Router<ApiState> {
 struct PeerQuery {}
 
 async fn peer_link(State(state): State<ApiState>, headers: HeaderMap, uri: Uri) -> Response {
-    let client = match authenticate_client(state.openai(), &headers) {
-        Ok(client) => client,
-        Err(error) => return client_access_error_response(error),
-    };
+    let client =
+        match bearer_client_api_key(&headers).and_then(|key| state.openai().authenticate(key)) {
+            Ok(client) => client,
+            Err(error) => return client_access_error_response(error.into()),
+        };
     peer_response(state, client, uri).await
 }
 

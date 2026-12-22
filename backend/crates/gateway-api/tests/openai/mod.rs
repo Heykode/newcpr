@@ -149,13 +149,15 @@ pub(super) fn authenticated_client_with_response_limit(
         .expect("authenticated client")
 }
 
-pub(super) fn authenticated_client_with_min_versions(
+pub(super) fn authenticated_client_with_codex_policy(
     plaintext: &str,
+    required: bool,
     desktop: Option<&str>,
     cli: Option<&str>,
 ) -> AuthenticatedClient {
-    let snapshot =
-        snapshot(plaintext, "openai").with_min_codex_client_versions(CodexClientMinVersions::new(
+    let snapshot = snapshot(plaintext, "openai")
+        .with_require_codex_client(required)
+        .with_min_codex_client_versions(CodexClientMinVersions::new(
             desktop.map(|version| CodexClientVersion::parse(version).expect("Desktop min version")),
             cli.map(|version| CodexClientVersion::parse(version).expect("CLI min version")),
         ));

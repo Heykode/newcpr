@@ -77,6 +77,7 @@ const { allSelected, indeterminate, selectedRowKeys, toggleSelection, toggleAll 
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <BaseTable
+            resizable
             class="min-h-0 flex-1"
             :columns="accountGroupColumns"
             :rows="groups"

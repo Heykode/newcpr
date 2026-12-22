@@ -10,6 +10,43 @@ use serde_json::{Value, json};
 
 use super::{TestDatabase, runtime_settings::settings_replacement};
 
+fn expect_session_defaults(settings: &mut Value) {
+    settings["require_codex_client"] = json!(false);
+    settings["migrate_session_on_account_loss"] = json!(true);
+    settings["session_error_protection_json"] =
+        json!(gateway_core::account::SessionErrorProtection::default());
+    settings["session_error_protection_revision"] = json!(1);
+}
+
+#[tokio::test]
+async fn session_settings_upgrade_preserves_all_existing_runtime_fields() {
+    let old = sqlx::migrate::Migrator {
+        migrations: super::TEST_MIGRATOR
+            .iter()
+            .filter(|m| m.version < 127)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let Some(db) = TestDatabase::create_with_migrator("session_upgrade", &old).await else {
+        return;
+    };
+    sqlx::query("update runtime_settings set config_revision=57,account_affinity='preferred',session_affinity_ttl_hours=37,max_concurrent_per_account=50 where id=1")
+        .execute(&db.pool).await.unwrap();
+    let read = || {
+        sqlx::query_scalar::<_, Value>("select to_jsonb(s) from runtime_settings s where id=1")
+            .fetch_one(&db.pool)
+    };
+    let mut expected = read().await.unwrap();
+    expect_session_defaults(&mut expected);
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    assert_eq!(read().await.unwrap(), expected);
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    assert_eq!(read().await.unwrap(), expected);
+    db.close().await;
+}
+
 #[tokio::test]
 async fn native_upgrade_preserves_every_existing_setting_and_defaults_sharing_off() {
     let old = sqlx::migrate::Migrator {
@@ -285,6 +322,9 @@ async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_aud
             responses_max_decompressed_body_bytes: None,
             account_affinity: None,
             session_affinity_ttl_hours: None,
+            migrate_session_on_account_loss: None,
+            require_codex_client: None,
+            session_error_protection: None,
             model_mappings: s.model_mappings,
             refresh_margin_seconds: s.refresh_margin_seconds,
             refresh_concurrency: s.refresh_concurrency,
@@ -430,6 +470,7 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
     // 0125 只补齐过载动作和间隔，不推进原有设置修订号。
     expected_settings["overload_wait_action"] = json!("switch_account");
     expected_settings["overload_retry_delays_seconds"] = json!([30, 60, 120]);
+    expect_session_defaults(&mut expected_settings);
     let updated_at = |row: &Value| {
         chrono::DateTime::parse_from_rfc3339(row["updated_at"].as_str().unwrap()).unwrap()
     };

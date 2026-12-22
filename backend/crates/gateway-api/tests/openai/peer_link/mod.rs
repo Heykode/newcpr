@@ -247,7 +247,7 @@ fn router_with_sharing(
     )
     .unwrap()
     .with_account_directory(directory);
-    router_with_snapshot(fixture, snapshot)
+    router_with_snapshot(fixture, snapshot.with_require_codex_client(true))
 }
 
 fn router_with_snapshot(fixture: &AdminTestFixture, snapshot: RuntimeSnapshot) -> Router {

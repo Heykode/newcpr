@@ -47,6 +47,14 @@ the menu label. Use `BaseDropdown` with `BaseMenuItem` for keyboard navigation.
 Keep a frozen target snapshot for destructive actions; never replay unknown
 results or infer success from the batch HTTP status.
 
+Use a separate `useColumnRuler` per persisted layout. Commit only on Save;
+Escape, loading and unmount discard drafts. Reset includes widths, visibility
+and supported column order. Keep selection, expansion, index and action controls
+out of resizing unless explicitly enabled. Share measured widths and sticky
+offsets across the header, displayed rows and ruler. Preserve the previous
+layout with retained rows while loading. Never derive billing from displayed
+cache rates; distinguish missing samples from measured zero.
+
 ---
 
 ## Props Conventions

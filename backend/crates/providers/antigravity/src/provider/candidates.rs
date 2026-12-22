@@ -9,7 +9,7 @@ use gateway_core::{
     },
     engine::AttemptContext,
     error::{ProviderError, ProviderErrorKind as Kind},
-    provider_ports::ProviderCooldownScope,
+    provider_ports::{ProviderCooldownScope, session_migration_blocked},
     routing::UpstreamModelId,
 };
 use std::{collections::BTreeMap, time::SystemTime};
@@ -32,6 +32,7 @@ impl AntigravityProvider {
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
+        bound_account: Option<&ProviderAccountId>,
     ) -> Result<CandidatePool, ProviderError> {
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
@@ -54,6 +55,23 @@ impl AntigravityProvider {
         } else {
             let projects = self.catalog_projects(model, ctx, search).await?;
             let ids: Vec<_> = projects.keys().cloned().collect();
+            let accounts = self
+                .accounts
+                .list_for_provider_accounts(&self.kind, &ids)
+                .await
+                .map_err(super::unavailable)?;
+            if session_migration_blocked(
+                ctx.account_selection_policy(),
+                &self.kind,
+                bound_account,
+                &accounts,
+                self.accounts.as_ref(),
+            )
+            .await
+            .map_err(super::unavailable)?
+            {
+                return Err(ProviderError::session_migration_blocked());
+            }
             if ids.is_empty() && search {
                 return Err(ProviderError::invalid_request(
                     gateway_core::validation::WEB_SEARCH_UNAVAILABLE_MESSAGE,
@@ -62,11 +80,6 @@ impl AntigravityProvider {
             if ids.is_empty() {
                 return Err(unsent(Kind::NoEligibleAccount));
             }
-            let accounts = self
-                .accounts
-                .list_for_provider_accounts(&self.kind, &ids)
-                .await
-                .map_err(super::unavailable)?;
             (accounts, projects)
         };
         let ids: Vec<_> = accounts

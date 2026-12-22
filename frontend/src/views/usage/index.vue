@@ -12,6 +12,7 @@ import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseTableColumnSettings from '@/components/base/BaseTable/BaseTableColumnSettings.vue'
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
+import { useColumnRuler } from '@/components/base/BaseTable/useTableResize'
 import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderFilterSegmented from '@/components/ProviderFilterSegmented.vue'
 import { t } from '@/i18n'
@@ -52,7 +53,8 @@ const errorOriginOptions = [
 ]
 const tableArea = useTemplateRef<HTMLElement>('tableArea')
 const { width: tableWidth } = useElementSize(tableArea)
-const columns = useUsageRecordColumns(recordStatus, tableWidth)
+const usageRuler = useColumnRuler('usage-records')
+const errorRuler = useColumnRuler('usage-error-records')
 const recordStatusOptions = [
   { label: '成功', value: 'success' },
   { label: '错误', value: 'error' },
@@ -93,6 +95,10 @@ const {
   errorOrigin,
 })
 
+// 原有行保留到加载结束，列布局和偏好也随结果一起切换。
+const tableStatus = computed<typeof recordStatus.value>(previous => loading.value && previous ? previous : recordStatus.value)
+const columns = useUsageRecordColumns(tableStatus, tableWidth)
+const ruler = computed(() => tableStatus.value === 'error' ? errorRuler : usageRuler)
 const detailModal = useTemplateRef('detailModal')
 
 function applyFilter(value: UsageFilterParams) {
@@ -176,6 +182,7 @@ watch(timeRange, () => {
               <BaseSegmented v-model="recordStatus" label="请求状态" :options="recordStatusOptions" class="w-48" />
               <BaseSelect v-if="recordStatus === 'error'" v-model="errorOrigin" label="错误来源" :options="errorOriginOptions" class="w-36" />
               <BaseTableColumnSettings
+                :ruler="ruler"
                 label="请求记录显示列"
                 :options="columns.columnOptions.value"
                 reorderable
@@ -191,9 +198,11 @@ watch(timeRange, () => {
               {{ tableError }}
             </p>
             <UsageRecordsTable
+              :key="tableStatus === 'error' ? 'error' : 'usage'"
+              :ruler="ruler"
               class="min-h-0 flex-1"
               :columns="columns.visibleColumns.value"
-              :column-layout="recordStatus === 'error' ? 'content' : 'proportional'"
+              :column-layout="tableStatus === 'error' ? 'content' : 'proportional'"
               :rows="records"
               :loading="loading"
               :empty-text="t('usage.noUsageRecords')"

@@ -4,6 +4,7 @@ mod forward;
 mod interrupt;
 mod protocol;
 mod retry_budget;
+mod session_protection;
 
 use std::sync::{
     Arc, Mutex,
@@ -1268,6 +1269,77 @@ fn upgrade_request(authorization: &str) -> Request<Body> {
         .header("sec-websocket-key", TEST_WEBSOCKET_KEY)
         .body(Body::empty())
         .expect("build WebSocket upgrade request")
+}
+
+#[tokio::test]
+async fn codex_client_and_version_checks_run_before_websocket_upgrade() {
+    let app = api_router(crate::openai::models::ModelsExecution::with_codex_policy(
+        true,
+        None,
+        Some("0.170.0"),
+    ))
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut unknown = format!("ws://{address}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    unknown.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk_models_test"),
+    );
+    let tokio_tungstenite::tungstenite::Error::Http(response) = connect_async(unknown)
+        .await
+        .expect_err("unknown client must not upgrade")
+    else {
+        panic!("expected an HTTP client rejection");
+    };
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let value: Value = serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+    assert_eq!(value["error"]["code"], "codex_client_required");
+
+    for (product, version) in [
+        ("codex-tui", "0.158.0"),
+        ("Codex Desktop", "0.168.0"),
+        ("Codex Desktop", "0.170.0"),
+    ] {
+        let mut request = format!("ws://{address}/v1/responses")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            AUTHORIZATION,
+            HeaderValue::from_static("Bearer sk_models_test"),
+        );
+        request.headers_mut().insert(
+            "user-agent",
+            HeaderValue::from_str(&format!(
+                "{product}/{version} (Ubuntu 26.4.0; aarch64) xterm-256color (codex-tui; 0.169.0)"
+            ))
+            .unwrap(),
+        );
+        let result = connect_async(request).await;
+        if version == "0.170.0" {
+            let (mut socket, response) = result.expect("current Core upgrades successfully");
+            assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+            socket.close(None).await.unwrap();
+        } else {
+            let tokio_tungstenite::tungstenite::Error::Http(response) =
+                result.expect_err("old Core must not upgrade")
+            else {
+                panic!("expected an HTTP version rejection");
+            };
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let value: Value = serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
+            assert_eq!(value["error"]["code"], "client_version_too_old");
+            assert_eq!(value["error"]["client"], "codex_cli");
+            assert_eq!(value["error"]["current_version"], version);
+            assert_eq!(value["error"]["min_version"], "0.170.0");
+        }
+    }
+    server.abort();
+    let _ = server.await;
 }
 
 #[tokio::test]

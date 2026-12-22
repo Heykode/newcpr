@@ -351,7 +351,8 @@
       "upstreamRestarted": "上游服務重啟",
       "upstreamBusy": "上游繁忙",
       "connectionLimit": "連線達到上游使用上限",
-      "contextTooLong": "上下文過長"
+      "contextTooLong": "上下文過長",
+      "cyberPolicy": "上游提示潛在資安風險"
     },
     "insights": {
       "useStatisticalObservations": "使用統計觀測"
@@ -389,7 +390,8 @@
       "incompleteDetails": "明細不完整",
       "total": "總計",
       "requestContent": "請求內容",
-      "inProgress": "進行中"
+      "inProgress": "進行中",
+      "totalInput": "總輸入"
     },
     "successfulRequest": "成功請求",
     "withinFilterRange": "篩選範圍內",

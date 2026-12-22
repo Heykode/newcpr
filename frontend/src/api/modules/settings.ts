@@ -2,7 +2,7 @@ import type { RequestOptions } from '../request'
 import type { ProviderRequestProfiles, ProviderRequestProfileUpdates } from '../types/request-profile'
 import type { RequestLocation } from './proxies'
 import type { CodexPrivacyPolicy } from './settings/privacy'
-import type { AccountErrorProtection } from './settings/protection'
+import type { AccountErrorProtection, SessionErrorProtection } from './settings/protection'
 import request from '../request'
 
 export type OverloadWaitAction = 'return_error' | 'switch_account' | 'retry_same_account'
@@ -117,6 +117,9 @@ export interface RuntimeSettings {
   turnStateProbeConcurrency?: number
   responsesMaxDecompressedBodyBytes?: number
   accountAffinity: AccountAffinity
+  migrateSessionOnAccountLoss: boolean
+  requireCodexClient: boolean
+  sessionErrorProtection: SessionErrorProtection
   modelMappings: Record<string, string>
   refreshMarginSeconds: number
   refreshConcurrency: number

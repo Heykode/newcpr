@@ -113,7 +113,11 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_old").await;
     for waiting in [false, true] {
-        for mode in [AccountAffinity::Preferred, AccountAffinity::Strict] {
+        for (mode, migrate) in [
+            (AccountAffinity::Preferred, true),
+            (AccountAffinity::Preferred, false),
+            (AccountAffinity::Strict, true),
+        ] {
             for affinity in [
                 MemorySessionAffinity::with_operation_delay(Duration::from_secs(1)),
                 MemorySessionAffinity::with_claim_barrier(2),
@@ -140,7 +144,9 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
                             "req_cache_store_timeout",
                             CancellationToken::new(),
                             contract_account_scope(),
-                            account_policy().with_account_affinity(mode),
+                            account_policy()
+                                .with_account_affinity(mode)
+                                .with_migrate_session_on_account_loss(migrate),
                         )
                         .with_request_tuning(
                             gateway_core::routing::RequestTuning {
@@ -150,7 +156,7 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
                         ),
                     )
                     .await;
-                if mode == AccountAffinity::Preferred {
+                if mode == AccountAffinity::Preferred && migrate {
                     assert_eq!(
                         result.unwrap().metadata().provider_account_id().as_str(),
                         "acct_scope_old"

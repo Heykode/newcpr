@@ -13,7 +13,7 @@ runInNewContext(outputText, {
   exports: module.exports,
   require: name => ({
     '@/utils/object': { isRecord: value => value !== null && typeof value === 'object' && !Array.isArray(value) },
-    './format': { formatDuration: value => value === null ? 'missing' : `${value}ms` },
+    './format': { formatPercent: value => value == null ? '—' : new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(value), formatDuration: value => value === null ? 'missing' : `${value}ms` },
   })[name],
 })
 const { usagePerformanceDetails, usageLatencyDetails, usageTokenDetails } = module.exports
@@ -68,6 +68,9 @@ test('fresh input display subtracts both caches without changing raw usage, tota
   const value = record({ tokenDetails, billing: { totalAmount: '1.25' } })
   const projected = usageTokenDetails(value)
   assert.equal(projected.inputTokens, 2000)
+  assert.equal(projected.totalInputTokensDisplay, '10,000')
+  assert.equal(projected.cacheHitRate, 0.7)
+  assert.equal(projected.cacheHitRateDisplay, '70%')
   assert.equal(projected.inputTokensDisplay, '2,000')
   assert.equal(projected.totalTokens, 10500)
   assert.equal(projected.cachedTokensDisplay, '7,000')
@@ -122,5 +125,23 @@ test('missing or invalid measurements never invent throughput or substitute the 
     const value = usagePerformanceDetails(record(overrides)).throughputDisplay
     assert.equal(value, '\u2014')
     assert.doesNotMatch(value, /NaN|Infinity/)
+  }
+})
+
+test('cache read fraction keeps unknown and extreme values distinct', () => {
+  for (const [inputTokens, cachedTokens, expected] of [
+    [0, 0, '—'],
+    [null, 1, '—'],
+    [1, null, '—'],
+    [10, -1, '—'],
+    [10, 11, '—'],
+    [10000, 0, '0%'],
+    [10000, 1, '<0.1%'],
+    [10000, 10, '0.1%'],
+    [10000, 9990, '99.9%'],
+    [10000, 9999, '>99.9%'],
+    [10000, 10000, '100%'],
+  ]) {
+    assert.equal(usageTokenDetails(record({ tokenDetails: { inputTokens, cachedTokens } })).cacheHitRateDisplay, expected)
   }
 })

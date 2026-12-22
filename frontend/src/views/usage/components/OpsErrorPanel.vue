@@ -10,6 +10,7 @@ import BaseTableColumnSettings from '@/components/base/BaseTable/BaseTableColumn
 import BaseTablePagination from '@/components/base/BaseTable/BaseTablePagination.vue'
 import BaseTable from '@/components/base/BaseTable/index.vue'
 import { useTableColumns } from '@/components/base/BaseTable/useTableColumns'
+import { useColumnRuler } from '@/components/base/BaseTable/useTableResize'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
@@ -49,6 +50,7 @@ const {
 
 const selectedRecord = shallowRef<OpsError | null>(null)
 const detailOpen = shallowRef(false)
+const ruler = useColumnRuler('ops-errors')
 const { visibleColumns, columnOptions, setColumnVisible, resetColumns } = useTableColumns(opsErrorColumns, 'ops-errors')
 
 const upstreamSendStateLabels: Record<string, string> = {
@@ -111,6 +113,7 @@ function upstreamSendStateText(value: string | null | undefined) {
 
       <div class="flex shrink-0 self-end items-center justify-end gap-2 lg:ml-auto">
         <BaseTableColumnSettings
+          :ruler="ruler"
           label="错误排查显示列"
           :options="columnOptions"
           @change="setColumnVisible"
@@ -138,6 +141,7 @@ function upstreamSendStateText(value: string | null | undefined) {
       </p>
       <BaseTable
         v-else
+        :ruler="ruler"
         class="min-h-0 flex-1"
         :columns="visibleColumns"
         :rows="records"

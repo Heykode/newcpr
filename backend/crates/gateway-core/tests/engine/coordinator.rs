@@ -7950,6 +7950,8 @@ fn interrupted_stream_failure_releases_lease_and_keeps_single_attempt() {
             let mut waiting = Box::pin(session.next_event());
             assert!(futures::poll!(waiting.as_mut()).is_pending());
             drop(waiting);
+            let trace = session.trace();
+            assert!(trace.snapshot().unwrap()["stageCounts"]["retry.decided"].is_null());
             assert_eq!(provider.released_leases.load(Ordering::SeqCst), 1);
             if cancel {
                 session.cancel_and_finalize().await.unwrap();
@@ -7960,6 +7962,15 @@ fn interrupted_stream_failure_releases_lease_and_keeps_single_attempt() {
                 assert!(session.next_event().await.is_err());
             }
             assert!(session.is_finalized());
+            let snapshot = trace.snapshot().unwrap();
+            assert_eq!(snapshot["stageCounts"]["retry.decided"], 1);
+            let decision = snapshot["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["stage"] == "retry.decided")
+                .unwrap();
+            assert_eq!(decision["data"]["retryable"], false);
             assert_eq!(provider.contexts.lock().unwrap().len(), 1);
             let state = store.state.lock().unwrap();
             assert_eq!(state.finalizations.len(), 1);

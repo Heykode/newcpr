@@ -910,6 +910,7 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
         CredentialSelectionError::PinnedAccount { .. } => {
             unreachable!("pinned selection was unwrapped")
         }
+        CredentialSelectionError::SessionMigrationBlocked => ProviderError::session_migration_blocked(),
         CredentialSelectionError::ContinuationOwnerChanged => {
             super::failure::continuation_replay_required_error("scope_unavailable")
         }

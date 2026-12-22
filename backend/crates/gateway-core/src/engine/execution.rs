@@ -290,6 +290,7 @@ pub trait ProviderCircuitPort: Send + Sync {
 pub struct DefaultExecutionService {
     drain: Arc<ExecutionDrain>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
+    session_protection: Option<Arc<dyn super::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn super::client_retry::ClientRetryStore>>,
     captures: Option<Arc<dyn crate::diagnostics::request_capture::RequestCaptureFactory>>,
     snapshots: RuntimeSnapshotHandle,
@@ -319,6 +320,15 @@ impl DefaultExecutionService {
     ) -> Self {
         self.account_error_protection = Some(store);
         self.rebuild_coordinator();
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_protection(
+        mut self,
+        store: Arc<dyn super::session_protection::SessionProtectionStore>,
+    ) -> Self {
+        self.session_protection = Some(store);
         self
     }
 
@@ -372,6 +382,7 @@ impl DefaultExecutionService {
             continuation,
             client_api_key_usage,
             budget: None,
+            session_protection: None,
             client_retry: None,
             account_error_protection: None,
             captures: None,
@@ -450,15 +461,11 @@ impl DefaultExecutionService {
                 ),
             })?;
         let started_at = SystemTime::now();
-        let deadline_at = Deadline::default();
         let guard = self
             .drain
             .register(new_request_id()?)
             .ok_or_else(|| gateway_error_from_engine(&EngineError::Cancelled))?;
         let request_id = &guard.request_id;
-        let routing_context = self
-            .route_context(request.client.policy.account_scope().provider_kinds())
-            .await?;
         let account_scope = Arc::clone(request.client.policy.account_scope());
         if !account_scope.allows_image_generation()
             && request.operation.image_generation_requested()
@@ -484,6 +491,18 @@ impl DefaultExecutionService {
             )
             .with_client_code("subagents_disabled"));
         }
+        let session_protection = if let Some(store) = &self.session_protection {
+            super::session_protection::SessionGuard::admit(
+                store,
+                &request.client.snapshot,
+                request.client.policy.key_id(),
+                &request.operation,
+            )
+            .await?
+        } else {
+            None
+        };
+        let routing_context = self.route_context(account_scope.provider_kinds()).await?;
         let continuation = match request.metadata.previous_response_id.as_ref() {
             Some(previous) => {
                 let resolve = self
@@ -636,8 +655,15 @@ impl DefaultExecutionService {
             }
             attach_continuation_session_state(&mut request.operation, pin);
         }
-        self.start_without_continuation(request, guard, started_at, deadline_at, plan, continuation)
-            .await
+        self.start_without_continuation(
+            request,
+            guard,
+            started_at,
+            session_protection,
+            plan,
+            continuation,
+        )
+        .await
     }
 
     async fn start_without_continuation(
@@ -645,7 +671,7 @@ impl DefaultExecutionService {
         request: PendingStartExecution,
         guard: ExecutionGuard,
         started_at: SystemTime,
-        deadline_at: Deadline,
+        session_protection: Option<super::session_protection::SessionGuard>,
         plan: crate::routing::RoutingPlan,
         continuation: Option<ContinuationBinding>,
     ) -> Result<StartedExecution, GatewayError> {
@@ -655,6 +681,7 @@ impl DefaultExecutionService {
             operation,
             metadata,
         } = request;
+        let deadline_at = Deadline::default();
         let admission_started_at = Instant::now();
         let request_id = guard.request_id.clone();
         let cancellation = guard.cancellation.clone();
@@ -747,7 +774,9 @@ impl DefaultExecutionService {
             )
             .await
         {
-            Ok(core) => core.with_account_wait_budget(wait_budget),
+            Ok(core) => core
+                .with_account_wait_budget(wait_budget)
+                .with_session_protection(session_protection),
             Err(error) => {
                 if let Some(budget) = &self.budget {
                     settle_budget(

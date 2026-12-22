@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { UsageDisplayRecord } from '../utils/records'
-import { Archive, ArrowDown, ArrowUp } from '@lucide/vue'
+import { ArrowDown, ArrowUp } from '@lucide/vue'
 import { computed } from 'vue'
 
 import { t } from '@/i18n'
 import { usageTokenDetails } from '../utils/records'
+import UsageCacheIcon from './UsageCacheIcon.vue'
 import UsageDetailPopover from './UsageDetailPopover.vue'
 
 const props = defineProps<{
@@ -18,26 +19,31 @@ const tokenItems = computed(() => [
   { label: '缓存读取 Token', value: tokenDetails.value.cachedTokensDisplay },
   { label: '缓存写入 Token', value: tokenDetails.value.cacheWriteTokensDisplay },
   { label: '推理 Token', value: tokenDetails.value.reasoningTokensDisplay },
+  { label: t('usage.request.totalInput'), value: tokenDetails.value.totalInputTokensDisplay },
+  { label: t('usage.page.cacheHitRate'), value: tokenDetails.value.cacheHitRateDisplay },
 ])
 </script>
 
 <template>
-  <div class="flex items-center justify-end gap-1.5">
-    <div
-      class="grid grid-cols-[auto_auto] items-center justify-end gap-x-2 gap-y-1 font-mono text-cp-sm leading-none font-bold tabular-nums"
-    >
-      <span class="inline-flex items-center gap-1 text-cp-success-text">
-        <ArrowDown class="size-3" />
-        {{ tokenDetails.inputTokensDisplay }}
-      </span>
-      <span class="inline-flex items-center gap-1 text-cp-info-text">
-        <ArrowUp class="size-3" />
-        {{ tokenDetails.outputTokensDisplay }}
-      </span>
-      <span class="col-span-2 inline-flex items-center justify-end gap-1 text-cp-info-text">
-        <Archive class="size-3" />
-        {{ tokenDetails.cachedTokensDisplay }}
-      </span>
+  <div class="@container/token flex items-center justify-end">
+    <div class="flex flex-col items-end gap-1.5 pe-1.5 font-mono text-cp-sm leading-tight font-bold tabular-nums text-cp-text @max-[152px]/token:pe-0.5">
+      <div class="flex items-center gap-2 @max-[152px]/token:gap-1">
+        <span class="inline-flex items-center gap-1 text-cp-success-text @max-[152px]/token:gap-0.5">
+          <ArrowDown class="size-3" />
+          {{ tokenDetails.inputTokensDisplay }}
+        </span>
+        <span class="inline-flex items-center gap-1 text-cp-info-text @max-[152px]/token:gap-0.5">
+          <ArrowUp class="size-3" />
+          {{ tokenDetails.outputTokensDisplay }}
+        </span>
+      </div>
+      <div class="flex items-center gap-1" :class="tokenDetails.cacheHitRate ? 'text-cp-warning-text' : 'text-cp-text-tertiary'">
+        <UsageCacheIcon :rate="tokenDetails.cacheHitRate" />
+        <span :class="{ 'text-cp-text-secondary': tokenDetails.cachedTokens == null }">
+          {{ tokenDetails.cachedTokens == null ? '—' : tokenDetails.cachedTokensDisplay }}
+        </span>
+        <span class="sr-only">{{ t('usage.page.cacheHitRate') }} {{ tokenDetails.cacheHitRateDisplay }}</span>
+      </div>
     </div>
 
     <UsageDetailPopover :title="t('usage.tokens.tokenDetails')" trigger-label="查看 Token 明细">

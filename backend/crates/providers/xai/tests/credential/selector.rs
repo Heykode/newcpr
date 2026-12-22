@@ -2159,6 +2159,15 @@ fn affinity_request(
     mode: gateway_core::account::AccountAffinity,
     queue: bool,
 ) -> GrokSessionSelection {
+    affinity_request_with_migration(fixture, mode, queue, true)
+}
+
+fn affinity_request_with_migration(
+    fixture: &SelectorFixture,
+    mode: gateway_core::account::AccountAffinity,
+    queue: bool,
+    migrate: bool,
+) -> GrokSessionSelection {
     use gateway_core::operation::{GenerateRequest, ProtocolPayload};
     let request = fixture.request(BTreeSet::new());
     let body =
@@ -2183,6 +2192,7 @@ fn affinity_request(
         request
             .account_selection_policy()
             .with_account_affinity(mode)
+            .with_migrate_session_on_account_loss(migrate)
             .with_session_affinity_ttl(Duration::from_secs(7200))
             .with_queue(gateway_core::concurrency::ConcurrencyQueuePolicy {
                 max_waiting: u32::from(queue),
@@ -2332,6 +2342,12 @@ async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
         .set_enabled(first.account_id(), false)
         .await
         .unwrap();
+    let protected =
+        affinity_request_with_migration(&fixture, AccountAffinity::Preferred, false, false);
+    assert!(matches!(
+        fixture.selector.select(protected).await,
+        Err(GrokSessionSelectorError::SessionMigrationBlocked)
+    ));
     fixture
         .affinity
         .reject_next_claim

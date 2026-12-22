@@ -89,6 +89,10 @@ fn update_body() -> Value {
     body["providerRequestProfiles"] = json!({});
     body["codexPrivacyPolicy"] = json!({"enabled": false, "onError": "skip_rule", "rules": []});
     body["accountAffinity"] = json!("strict");
+    body["requireCodexClient"] = json!(false);
+    body["migrateSessionOnAccountLoss"] = json!(true);
+    body["sessionErrorProtection"] =
+        json!(gateway_core::account::SessionErrorProtection::default());
     body["sessionAffinityTtlHours"] = json!(24);
     body["overloadWaitAction"] = json!("switch_account");
     body["overloadRetryDelaysSeconds"] = json!([30, 60, 120]);
@@ -165,7 +169,20 @@ async fn account_affinity_saves_and_old_api_clients_keep_the_saved_mode() {
     );
     let mut body = update_body();
     body["accountAffinity"] = json!("relaxed");
+    body["requireCodexClient"] = json!(true);
+    body["migrateSessionOnAccountLoss"] = json!(false);
+    body["sessionErrorProtection"]["threshold"] = json!(7);
     let mut old_body = update_body();
+    for name in [
+        "requireCodexClient",
+        "migrateSessionOnAccountLoss",
+        "sessionErrorProtection",
+    ] {
+        old_body.as_object_mut().unwrap().remove(name);
+        let mut invalid = update_body();
+        invalid[name] = Value::Null;
+        assert!(serde_json::from_value::<UpdateRuntimeSettingsRequest>(invalid).is_err());
+    }
     old_body.as_object_mut().unwrap().remove("accountAffinity");
     for body in [body, old_body] {
         let body = with_current_revision(&fixture, body).await;
@@ -179,10 +196,11 @@ async fn account_affinity_saves_and_old_api_clients_keep_the_saved_mode() {
             .await
             .unwrap();
         assert_eq!(saved.status(), StatusCode::OK);
-        assert_eq!(
-            response_json(saved).await["data"]["accountAffinity"],
-            "relaxed"
-        );
+        let data = response_json(saved).await;
+        assert_eq!(data["data"]["accountAffinity"], "relaxed");
+        assert_eq!(data["data"]["requireCodexClient"], true);
+        assert_eq!(data["data"]["migrateSessionOnAccountLoss"], false);
+        assert_eq!(data["data"]["sessionErrorProtection"]["threshold"], 7);
     }
 }
 
@@ -481,6 +499,9 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
         turn_state_probe_concurrency: 3,
         account_affinity: Default::default(),
         session_affinity_ttl_hours: 24,
+        migrate_session_on_account_loss: true,
+        require_codex_client: false,
+        session_error_protection: Default::default(),
         config_revision: Revision::new(7).expect("revision"),
         turn_state_injection_enabled: false,
         excel_default_models: Default::default(),
@@ -614,6 +635,10 @@ fn settings_response_should_cover_the_full_runtime_settings_contract() {
     expected["accountWarmupModel"] = Value::Null;
     expected["codexQuotaOverdraftEnabled"] = json!(false);
     expected["codexQuotaOverdraftProbeModel"] = json!("gpt-6-astra");
+    expected["requireCodexClient"] = json!(false);
+    expected["migrateSessionOnAccountLoss"] = json!(true);
+    expected["sessionErrorProtection"] =
+        json!(gateway_core::account::SessionErrorProtection::default());
     expected["quotaResetWindowWeightsDefaults"] =
         json!({"fiveHour": 0.0, "weekly": 0.0, "monthly": 0.0, "toleranceMinutes": 0});
     expected["requestTuning"]["smartScheduling"] = Value::Null;
@@ -650,6 +675,9 @@ fn settings_request_and_response_fields_should_stay_in_lockstep() {
 
         account_affinity: Default::default(),
         session_affinity_ttl_hours: 24,
+        migrate_session_on_account_loss: true,
+        require_codex_client: false,
+        session_error_protection: Default::default(),
         config_revision: Revision::new(7).expect("revision"),
         turn_state_probe_proxy_id: request.turn_state_probe_proxy_id.clone().flatten(),
         turn_state_probe_concurrency: request.turn_state_probe_concurrency.unwrap_or(3),

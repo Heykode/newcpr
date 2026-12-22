@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import type { TableColumnOption } from './useTableColumns'
-import { ArrowDown, ArrowUp, Columns3, RotateCcw } from '@lucide/vue'
+import type { ColumnRuler } from './useTableResize'
+import { ArrowDown, ArrowUp, Columns3 } from '@lucide/vue'
 import { nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
-import { t } from '@/i18n'
-import BaseButton from '../BaseButton.vue'
 import BaseCheckbox from '../BaseCheckbox.vue'
 import BaseIconButton from '../BaseIconButton.vue'
 import BasePopover from '../BasePopover.vue'
 import BaseScrollbar from '../BaseScrollbar.vue'
 
+import RulerActions from './RulerActions.vue'
+
 const props = defineProps<{
+  ruler: ColumnRuler
   options: TableColumnOption[]
   label: string
   reorderable?: boolean
@@ -77,7 +79,9 @@ watch(open, async (value) => {
 </script>
 
 <template>
+  <RulerActions v-if="ruler.finish" :ruler="ruler" />
   <BasePopover
+    v-else
     v-model="open"
     placement="bottom-end"
     :arrow-surface-class="{ top: 'bg-(--cp-popover-header-bg)' }"
@@ -136,12 +140,7 @@ watch(open, async (value) => {
             </div>
           </div>
         </BaseScrollbar>
-        <div class="flex justify-end px-2 pb-2">
-          <BaseButton variant="ghost" size="sm" @click="emit('reset')">
-            <RotateCcw class="size-3.5" aria-hidden="true" />
-            {{ t('appearance.settings.restoreDefault') }}
-          </BaseButton>
-        </div>
+        <RulerActions class="px-2 pb-2" :ruler="ruler" @start="open = false" @reset="emit('reset')" />
       </div>
     </div>
   </BasePopover>

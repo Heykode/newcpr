@@ -35,6 +35,14 @@ async function main() {
     requestIntervalMs: 0,
     sessionAffinityTtlHours: 24,
     accountAffinity: 'strict',
+    sessionErrorProtection: {
+      enabled: false,
+      rules: [{ id: 'busy', name: 'Service busy', conditions: [{ field: 'status', operator: 'equals', values: ['503'], ignoreCase: false }] }],
+      threshold: 3,
+      windowSeconds: 600,
+      durationSeconds: 3600,
+      message: 'Wait {remaining_seconds}',
+    },
     rotationStrategy: 'smart',
     usageRetentionDays: 31,
     opsEventRetentionDays: 30,
@@ -188,6 +196,20 @@ async function main() {
       await ruleDialog.getByRole('button', { name: '取消', exact: true }).click()
       await ruleDialog.waitFor({ state: 'hidden' })
 
+      const loss = page.getByRole('radiogroup', { name: '原账号失效时', exact: true })
+      const client = page.getByRole('radiogroup', { name: '官方客户端', exact: true })
+      const restrict = width !== 390
+      const migrationChoice = loss.getByRole('radio', { name: restrict ? '禁止迁移' : '自动迁移', exact: true })
+      const clientChoice = client.getByRole('radio', { name: restrict ? '官方' : '全部', exact: true })
+      await migrationChoice.click()
+      await clientChoice.click()
+      const session = page.getByRole('radio', { name: '会话保护', exact: true })
+      await session.click()
+      if (width === 1440)
+        await page.getByText('开启会话保护', { exact: true }).click()
+      const message = page.getByRole('textbox', { name: '冻结提示', exact: true })
+      await message.fill(`Wait ${width}: {remaining_seconds}`)
+      await page.getByRole('radio', { name: '账号保护', exact: true }).click()
       await common.getByRole('textbox', { name: '数据驻留', exact: true }).fill('')
       await common.getByRole('textbox', { name: '账号路由', exact: true }).fill(width === 390 ? '' : 'us_cr')
       const values = { 连接最大寿命: 66000, 建连等待时间: 432, 空闲回收时间: 77000, 流式空闲超时: 0 }
@@ -195,6 +217,11 @@ async function main() {
         await common.getByRole('spinbutton', { name: label, exact: true }).fill(String(value))
       await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/admin/settings/update') && response.status() === 200), page.getByRole('button', { name: '保存全部设置', exact: true }).click()])
       assert.equal(settings.promptRewriteRules.at(-1).name, `Fixture ${width}`)
+      assert.equal(settings.requireCodexClient, restrict)
+      assert.equal(settings.migrateSessionOnAccountLoss, !restrict)
+      assert.equal(settings.sessionErrorProtection.enabled, true)
+      assert.equal(settings.sessionErrorProtection.rules[0].id, 'busy')
+      assert.equal(settings.requestTuning.accountErrorProtection.enabled, false)
       assert.equal(settings.promptRewriteRules.at(-1).replacement, 'New')
       assert.deepEqual(settings.promptRewriteRules.at(-1).providers, [width === 320 ? 'antigravity' : 'openai'])
       assert.deepEqual(settings.promptRewriteRules[0], combination)
@@ -206,6 +233,10 @@ async function main() {
       assert(!('websocketMaxAgeMs' in settings.requestTuning))
       await page.reload()
       await common.locator('input[aria-label="连接最大寿命"]:enabled').waitFor()
+      assert.equal(await migrationChoice.getAttribute('aria-checked'), 'true')
+      assert.equal(await clientChoice.getAttribute('aria-checked'), 'true')
+      await session.click()
+      assert.equal(await message.inputValue(), `Wait ${width}: {remaining_seconds}`)
       assert.equal(await common.getByRole('textbox', { name: '数据驻留', exact: true }).inputValue(), '')
       assert.equal(await common.getByRole('spinbutton', { name: '建连等待时间', exact: true }).inputValue(), '432')
       await common.getByRole('spinbutton', { name: '建连等待时间', exact: true }).scrollIntoViewIfNeeded()

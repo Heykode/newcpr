@@ -528,13 +528,21 @@ pub(super) async fn send_gateway_error(
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
     let (status, default_type, default_code) = gateway_error_contract(error.kind());
-    send_error(
+    let mut headers = serde_json::Map::new();
+    if let Some(seconds) = crate::openai::error::retry_after_seconds(error) {
+        headers.insert("retry-after".to_owned(), seconds.to_string().into());
+    }
+    send_error_message(
         connection,
-        status,
-        error.client_error_type().unwrap_or(default_type),
-        error.client_error_code().unwrap_or(default_code),
-        error.client_message(),
-        error.client_error_param(),
+        error_event(
+            status,
+            error.client_error_type().unwrap_or(default_type),
+            error.client_error_code().unwrap_or(default_code),
+            error.client_message(),
+            error.client_error_param(),
+            Some(request_id),
+            headers,
+        ),
         request_id,
     )
     .await

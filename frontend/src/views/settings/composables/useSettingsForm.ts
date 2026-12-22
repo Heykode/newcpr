@@ -1,4 +1,4 @@
-import type { ProtectionDraft } from '../components/error-protection/form'
+import type { ProtectionDraft, SessionProtectionDraft } from '../components/error-protection/form'
 import type { rotationOptions } from '../constants'
 import type { CodexPrivacyPolicy, PromptRewriteRule, ProviderRequestProfiles } from '@/api'
 import type { AccountAffinity, OverloadWaitAction, RequestTuning } from '@/api/modules/settings'
@@ -19,6 +19,17 @@ import { cloneProtectionRules, protectionSettingsError, trimProtectionText } fro
 import { settingsLimits, validOverloadDelays, validSetting } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
 import { useRuntimeUnits } from './useRuntimeUnits'
+
+function defaultSessionProtection(): SessionProtectionDraft {
+  return {
+    enabled: false,
+    rules: [],
+    threshold: 3,
+    windowSeconds: 600,
+    durationSeconds: 3600,
+    message: 'This session is frozen. Try again in {remaining_seconds} seconds',
+  }
+}
 
 function defaultProtection(): ProtectionDraft {
   return {
@@ -87,6 +98,9 @@ export function useSettingsForm() {
     openaiRequestSettings: defaultOpenAiRequestSettings(),
     openaiWebsocketPool: defaultOpenAiWebSocketPool(),
     accountErrorProtection: defaultProtection(),
+    sessionErrorProtection: defaultSessionProtection(),
+    migrateSessionOnAccountLoss: true,
+    requireCodexClient: false,
     responsesMaxDecompressedBodyBytes: 64 * 1024 * 1024,
     accountAffinity: 'strict' as AccountAffinity,
     refreshMarginSeconds: null as number | null,
@@ -178,6 +192,13 @@ export function useSettingsForm() {
     form.responsesMaxDecompressedBodyBytes
       = data.responsesMaxDecompressedBodyBytes ?? 64 * 1024 * 1024
     form.accountAffinity = data.accountAffinity ?? 'strict'
+    form.migrateSessionOnAccountLoss = data.migrateSessionOnAccountLoss ?? true
+    form.requireCodexClient = data.requireCodexClient ?? false
+    form.sessionErrorProtection = {
+      ...defaultSessionProtection(),
+      ...data.sessionErrorProtection,
+      rules: cloneProtectionRules(data.sessionErrorProtection?.rules ?? []),
+    }
     form.openaiRequestSettings = cloneDeep(data.openaiRequestSettings)
     form.openaiWebsocketPool = cloneDeep(data.openaiWebsocketPool)
     form.refreshMarginSeconds = data.refreshMarginSeconds
@@ -330,7 +351,7 @@ export function useSettingsForm() {
       toast.warning('请修正客户端最低版本格式')
       return
     }
-    const protectionError = protectionSettingsError(form.accountErrorProtection)
+    const protectionError = protectionSettingsError(form.accountErrorProtection) || protectionSettingsError(form.sessionErrorProtection)
     if (protectionError) {
       toast.warning(protectionError)
       return
@@ -439,6 +460,16 @@ export function useSettingsForm() {
         requestIntervalMs,
         sessionAffinityTtlHours: ttlHours,
         accountAffinity: form.accountAffinity,
+        migrateSessionOnAccountLoss: form.migrateSessionOnAccountLoss,
+        requireCodexClient: form.requireCodexClient,
+        sessionErrorProtection: {
+          enabled: form.sessionErrorProtection.enabled,
+          rules: cloneProtectionRules(form.sessionErrorProtection.rules),
+          threshold: form.sessionErrorProtection.threshold!,
+          windowSeconds: form.sessionErrorProtection.windowSeconds!,
+          durationSeconds: form.sessionErrorProtection.durationSeconds!,
+          message: trimProtectionText(form.sessionErrorProtection.message),
+        },
         rotationStrategy,
         quotaResetWindowWeights: { ...form.quotaResetWindowWeights },
         minCodexDesktopVersion: form.minCodexDesktopVersion.trim() || null,

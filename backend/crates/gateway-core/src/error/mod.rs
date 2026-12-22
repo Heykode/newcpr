@@ -652,6 +652,21 @@ impl ProviderError {
         }
     }
 
+    /// 失效账号的旧会话必须在选号时终止，禁止换号和完整历史重放
+    #[must_use]
+    pub fn session_migration_blocked() -> Self {
+        Self::new(
+            ProviderErrorKind::SessionPolicyRestricted,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited()
+        .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+            "The account linked to this session is unavailable. Start a new session.",
+            Some("session_migration_blocked".to_owned()),
+            Some("invalid_request_error".to_owned()),
+        ))
+    }
+
     /// 本地请求校验只向客户端返回固定提示，内部原因仍独立保存
     #[must_use]
     pub fn invalid_request(message: &'static str) -> Self {
@@ -1433,6 +1448,7 @@ pub struct GatewayError {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct GatewayClientErrorDetails {
+    message: Option<String>,
     parameter: Option<String>,
     code: Option<&'static str>,
     retry_after: Option<Duration>,
@@ -1488,6 +1504,18 @@ impl GatewayError {
             client_visible_upstream_error: None,
             client_details: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn session_frozen(message: String, remaining: Duration) -> Self {
+        let mut error = Self::new(GatewayErrorKind::InvalidRequest, "This session is frozen.")
+            .with_client_code("session_frozen")
+            .with_retry_after(remaining);
+        error
+            .client_details
+            .get_or_insert_with(Default::default)
+            .message = Some(message);
+        error
     }
 
     #[must_use]
@@ -1673,7 +1701,9 @@ impl GatewayError {
     pub fn client_message(&self) -> &str {
         self.client_visible_upstream_error
             .as_deref()
-            .map_or(self.message, ClientVisibleUpstreamError::message)
+            .map(ClientVisibleUpstreamError::message)
+            .or_else(|| self.client_details.as_ref()?.message.as_deref())
+            .unwrap_or(self.message)
     }
 
     /// 返回原上游结构化 error type；没有时调用方应回退稳定网关 type。

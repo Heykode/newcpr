@@ -1,4 +1,5 @@
-use axum::http::{HeaderMap, HeaderValue, header::AUTHORIZATION};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header, header::AUTHORIZATION};
+use tower::ServiceExt;
 
 use gateway_api::openai::auth::{
     ClientApiKeyAuthError, bearer_client_api_key, identify_codex_client,
@@ -118,6 +119,52 @@ fn client_auth_failure_reasons_should_be_stable_and_secret_free() {
     );
 }
 
+#[tokio::test]
+async fn codex_only_requires_a_recognized_client_even_without_minimum_versions() {
+    let router = super::api_router(super::models::ModelsExecution::with_codex_policy(
+        true, None, None,
+    ))
+    .await;
+    for (agent, expected) in [
+        (None, StatusCode::FORBIDDEN),
+        (Some("curl/8.14.1"), StatusCode::FORBIDDEN),
+        (Some("custom-codex-tui/0.179.0"), StatusCode::FORBIDDEN),
+        (Some("NotCodex Desktop/0.179.0"), StatusCode::FORBIDDEN),
+        (Some("Codex DesktopFake/0.179.0"), StatusCode::FORBIDDEN),
+        (Some("codex_exec/0.179.0"), StatusCode::OK),
+        (Some("Codex Desktop/0.179.0"), StatusCode::OK),
+    ] {
+        let mut request = axum::http::Request::get("/v1/models")
+            .header(AUTHORIZATION, "Bearer sk_models_test")
+            .header("version", "26.825.51511");
+        if let Some(agent) = agent {
+            request = request.header(header::USER_AGENT, agent);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{agent:?}");
+        if expected == StatusCode::FORBIDDEN {
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["error"]["code"], "codex_client_required");
+        }
+    }
+    let response = router
+        .oneshot(
+            axum::http::Request::get("/v1/models")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
 #[test]
 fn desktop_headers_should_take_precedence_over_embedded_cli_marker() {
     let mut headers = HeaderMap::new();
@@ -223,7 +270,7 @@ fn official_core_clients_should_use_the_core_version_instead_of_the_app_suffix()
 }
 
 #[test]
-fn unknown_codex_like_products_should_remain_unrestricted() {
+fn unknown_codex_like_products_should_not_be_recognized() {
     for product in [
         "custom-codex-tui",
         "codex-tui-custom",
@@ -264,7 +311,9 @@ fn chatgpt_remote_desktop_without_app_version_should_not_use_a_version_gate() {
                 if let Some(originator) = originator {
                     headers.insert("originator", HeaderValue::from_static(originator));
                 }
-                assert_eq!(identify_codex_client(&headers), None, "{headers:?}");
+                let client = identify_codex_client(&headers).expect("recognized remote client");
+                assert_eq!(client.kind(), CodexClientKind::ChatGptRemote);
+                assert!(client.version().is_none());
             }
         }
     }
@@ -344,6 +393,19 @@ fn chatgpt_remote_marker_should_not_override_an_existing_desktop_version_suffix(
     );
     let client = identify_codex_client(&headers).expect("Desktop version remains available");
     assert_eq!(client.version().unwrap().to_string(), "26.1.0");
+}
+
+#[test]
+fn truncated_product_names_should_not_match_known_clients() {
+    for name in ["codex_cli_rs", "Codex Desktop"] {
+        let padding = "x".repeat(4096 - name.len() - 1);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::USER_AGENT,
+            HeaderValue::from_str(&format!("{padding} {name}Extra/0.179.0")).unwrap(),
+        );
+        assert_eq!(identify_codex_client(&headers), None, "{name}");
+    }
 }
 
 #[test]

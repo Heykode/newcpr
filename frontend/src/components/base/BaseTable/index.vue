@@ -15,11 +15,13 @@ import {
   cellValue,
   columnSortKey,
   columnStyle,
-  resolveColumns,
   stickyStyle,
   tableStyle,
 } from './columns'
+import TableResizeHandle from './TableResizeHandle.vue'
+import { useTableColumnMotion } from './useTableColumnMotion'
 import { useTableExpandMotion } from './useTableExpandMotion'
+import { useTableResize } from './useTableResize'
 
 const props = withDefaults(defineProps<BaseTableProps<Row>>(), {
   rowKey: 'id',
@@ -39,7 +41,36 @@ const emit = defineEmits<{
 const componentSize = useComponentSize(() => props.size ?? (props.density === 'compact' ? 'sm' : props.density === 'default' ? 'md' : undefined))
 const expandMotion = useTableExpandMotion()
 const slots = useSlots()
-const computedColumns = computed(() => resolveColumns(props.columns))
+const scrollbarRef = useTemplateRef<InstanceType<typeof BaseScrollbar>>('scrollbar')
+const horizontalScrolled = shallowRef(false)
+const horizontalCanScrollRight = shallowRef(false)
+
+const tableRef = useTemplateRef<HTMLTableElement>('table')
+const guide = useTemplateRef<HTMLElement>('guide')
+const measured = shallowRef<number[]>([])
+const resize = useTableResize(props, guide, tableRef, afterResize)
+const computedColumns = resize.columns
+const motion = useTableColumnMotion(tableRef, () => computedColumns.value.map(column => column.key), () => {
+  measureWidths()
+  revealHandle()
+})
+function afterResize(_width: number, _previous: number, column: BaseTableProps<Row>['columns'][number], event: PointerEvent | KeyboardEvent) {
+  if (event.type !== 'keydown')
+    motion.requestResize()
+  const wrap = scrollbarRef.value?.wrapRef
+  const followRight = wrap && !horizontalCanScrollRight.value && resize.isEndColumn(column.key)
+  void nextTick(() => {
+    if (followRight)
+      wrap.scrollLeft = wrap.scrollWidth
+    revealHandle()
+  })
+}
+function resetColumnWidth(key: string) {
+  if (resize.clearWidth(key)) {
+    resize.resetLayout()
+    motion.requestResize()
+  }
+}
 const resolvedTableStyle = computed(() => tableStyle(computedColumns.value))
 
 const retainedRows = shallowRef<Row[]>([])
@@ -53,11 +84,6 @@ watch(
 )
 const displayRows = computed(() => (props.loading && props.rows.length === 0 ? retainedRows.value : props.rows))
 const hasRows = computed(() => displayRows.value.length > 0)
-
-const scrollbarRef = useTemplateRef<InstanceType<typeof BaseScrollbar>>('scrollbar')
-const tableRef = useTemplateRef<HTMLTableElement>('table')
-const horizontalScrolled = shallowRef(false)
-const horizontalCanScrollRight = shallowRef(false)
 
 const overflowCell = shallowRef<HTMLElement>()
 const overflowText = shallowRef('')
@@ -118,7 +144,50 @@ useEventListener(tooltipContent, ['mouseleave', 'focusout'], scheduleHide)
 onUpdated(refreshTooltip)
 useResizeObserver(overflowCell, refreshTooltip)
 
+function revealHandle() {
+  const wrap = scrollbarRef.value?.wrapRef
+  const handle = document.activeElement
+  if (!wrap || !handle || !tableRef.value?.contains(handle) || !handle.closest('[data-column-key]') || handle.closest('table') !== tableRef.value)
+    return
+  const frame = wrap.getBoundingClientRect()
+  const bounds = handle.getBoundingClientRect()
+  const cell = handle.closest<HTMLElement>('[data-column-key]')
+  if (cell?.style.left || cell?.style.right)
+    return
+  const pinned = (side: 'left' | 'right') => computedColumns.value.reduce((total, column, index) =>
+    column.sticky === side ? total + (measured.value[index] ?? column.basisWidth) : total, 0)
+  const left = frame.left + pinned('left')
+  const right = frame.right - pinned('right')
+  if (bounds.right > right)
+    wrap.scrollLeft += bounds.right - right
+  else if (bounds.left < left)
+    wrap.scrollLeft -= left - bounds.left
+}
+
+useEventListener(tableRef, 'focusin', revealHandle)
+watch(resize.editing, (editing) => {
+  if (!editing)
+    return
+  const handles = Array.from(tableRef.value?.tFoot?.querySelectorAll<HTMLElement>('[role="separator"]') ?? [])
+  const frame = scrollbarRef.value?.wrapRef?.getBoundingClientRect()
+  const target = handles.find(handle => frame && handle.getBoundingClientRect().right >= frame.left) ?? handles[0]
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
+
+function measureWidths() {
+  const cells = tableRef.value?.tHead?.rows[0]?.cells
+  if (!cells || motion.isMoving() || !(props.resizable || props.ruler))
+    return
+  const widths = Array.from(cells, cell => cell.offsetWidth)
+  if (widths.some((width, i) => width !== measured.value[i]) || measured.value.length !== widths.length)
+    measured.value = widths
+}
+watch([computedColumns, resize.editing, tableRef], measureWidths, { flush: 'post' })
+
+let viewportWidth = 0
 function measureHorizontalScroll() {
+  measureWidths()
   const wrap = scrollbarRef.value?.wrapRef
   if (!wrap) {
     horizontalScrolled.value = false
@@ -126,6 +195,13 @@ function measureHorizontalScroll() {
     return
   }
   const range = Math.max(wrap.scrollWidth - wrap.clientWidth, 0)
+  if (viewportWidth !== wrap.clientWidth) {
+    if (viewportWidth) {
+      motion.cancel()
+      resize.resetLayout()
+    }
+    viewportWidth = wrap.clientWidth
+  }
   horizontalScrolled.value = wrap.scrollLeft > 1
   horizontalCanScrollRight.value = wrap.scrollLeft < range - 1
 }
@@ -255,9 +331,11 @@ defineExpose({
 <template>
   <div class="isolate flex h-full min-h-0 w-full max-w-full flex-col overflow-hidden" :class="tableSizeClasses[componentSize]">
     <div v-loading="loading" class="relative flex min-h-0 max-w-full flex-1 overflow-hidden">
+      <div ref="guide" hidden class="pointer-events-none absolute inset-y-0 left-0 z-50 w-px bg-cp-primary" />
       <BaseScrollbar
         v-if="hasRows || showHeaderWhenEmpty"
         ref="scrollbar"
+        :class="resize.editing.value ? '[--cp-scrollbar-track-inset-block-end:2.75rem]' : undefined"
         class="min-h-0 flex-1 [--cp-scrollbar-track-inset-block-start:calc(var(--table-header-height)+0.25rem)]"
         :always-visible="scrollbarAlwaysVisible" height="auto"
         horizontal
@@ -272,7 +350,7 @@ defineExpose({
               <th
                 v-for="(column, columnIndex) in computedColumns"
                 :key="column.key"
-                :data-column-key="column.key"
+                data-column-motion :data-column-key="column.key"
                 class="sticky top-0 z-30 whitespace-nowrap bg-(--cp-table-header-bg) shadow-[0_10px_16px_-18px_var(--cp-color-shadow)]"
                 :class="[
                   column.paddingClass ?? cellPaddingClass,
@@ -318,6 +396,11 @@ defineExpose({
                     {{ column.label }}
                   </slot>
                 </div>
+                <TableResizeHandle
+                  v-if="resize.headerHandles.value && resize.canResize(column)"
+                  :resize="resize" :column="column" :width="measured[columnIndex] ?? column.basisWidth"
+                  @reset="resetColumnWidth(column.key)"
+                />
               </th>
             </tr>
           </thead>
@@ -327,7 +410,7 @@ defineExpose({
                 <td
                   v-for="(column, columnIndex) in computedColumns"
                   :key="column.key"
-                  :data-column-key="column.key"
+                  data-column-motion :data-column-key="column.key"
                   class="min-w-0 transition-[background-color] duration-cp-fast ease-cp-standard"
                   :class="[
                     column.paddingClass ?? cellPaddingClass,
@@ -373,6 +456,21 @@ defineExpose({
               </Transition>
             </template>
           </tbody>
+          <tfoot v-if="resize.editing.value">
+            <tr class="h-10">
+              <td
+                v-for="(column, index) in computedColumns" :key="column.key"
+                class="sticky bottom-0 border-t border-cp-border-secondary bg-(--cp-table-header-bg) text-center text-cp-text-secondary"
+                :class="column.sticky ? 'z-40' : 'z-30'" :style="stickyStyle(column)" data-column-motion :data-column-key="column.key"
+              >
+                <TableResizeHandle
+                  v-if="resize.canResize(column)"
+                  :resize="resize" :column="column" :width="measured[index] ?? column.basisWidth"
+                  @reset="resetColumnWidth(column.key)"
+                />
+              </td>
+            </tr>
+          </tfoot>
         </table>
       </BaseScrollbar>
       <BasePopover

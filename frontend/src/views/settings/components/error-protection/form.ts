@@ -10,6 +10,8 @@ export type ProtectionDraft = Omit<AccountErrorProtection, 'threshold' | 'window
   probeModel: string
 }
 
+export type SessionProtectionDraft = Omit<ProtectionDraft, 'probeModel' | 'probeEnabled'> & { message: string }
+
 export const protectionLimits = {
   rules: 32,
   conditions: 8,
@@ -108,7 +110,7 @@ export function protectionRulesError(policy: Pick<AccountErrorProtection, 'enabl
   return ''
 }
 
-export function protectionSettingsError(policy: ProtectionDraft): string {
+export function protectionSettingsError(policy: ProtectionDraft | SessionProtectionDraft): string {
   const { threshold, windowSeconds, durationSeconds } = policy
   if (threshold === null || windowSeconds === null || durationSeconds === null)
     return t('settings.form.protectionSettingsRequired')
@@ -117,13 +119,19 @@ export function protectionSettingsError(policy: ProtectionDraft): string {
     || !validSetting(durationSeconds, settingsLimits.durationSeconds)) {
     return t('settings.form.invalidProtectionSettings')
   }
-  if (exceedsCharacters(trimProtectionText(policy.probeModel), 128) || /\p{Cc}/u.test(policy.probeModel))
+  const text = trimProtectionText('message' in policy ? policy.message : policy.probeModel)
+  if ('message' in policy) {
+    if (!text || exceedsCharacters(text, 1024) || /\p{Cc}/u.test(text))
+      return t('settings.errorProtection.invalidMessage')
+  }
+  else if (exceedsCharacters(text, 128) || /\p{Cc}/u.test(policy.probeModel)) {
     return t('settings.form.invalidProbeModel')
+  }
   const rulesError = protectionRulesError(policy)
   if (rulesError)
     return rulesError
   const encoder = new TextEncoder()
-  let bytes = encoder.encode(trimProtectionText(policy.probeModel)).byteLength
+  let bytes = encoder.encode(text).byteLength
   for (const rule of policy.rules) {
     bytes += encoder.encode(rule.id).byteLength + encoder.encode(rule.name).byteLength
     for (const condition of rule.conditions) {

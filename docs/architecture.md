@@ -202,9 +202,12 @@ sequenceDiagram
 候选顺序和调度策略。
 运行中的请求不再拼接新旧配置，也不在热路径查询分组关系。
 
-Client Key 鉴权完成后，API adapter 从有界请求头识别 Codex Desktop/CLI，Core 使用同一请求冻结的
-`RuntimeSnapshot` 比较对应最低版本。Desktop 优先于其 User-Agent 内嵌的 CLI/Core 标记；未知客户端不
-应用门禁。低版本或已识别但版本不可用时，在进入 Provider 前返回稳定的 `400` 合同。
+Client Key 鉴权完成后，模型入口从有界请求头识别 Desktop、CLI/Core 和手机远控，使用同一
+`RuntimeSnapshot` 检查独立的客户端限制和最低版本。未知客户端默认兼容，启用仅 Codex 后
+返回 `403`；有最低版本要求但版本缺失、非法或过低时返回 `400`。只读共享不走模型门禁。
+Responses 上传在鉴权后、读取首帧前校验编码。逻辑会话在 Core 并发准入前检查 Redis 冻结状态，
+不改变请求画像、下游密钥额度或账号保护策略。失效账号的迁移开关则由各 Provider 在选号时执行，
+不改变精确续接的账号和连接归属。
 
 核心不变量：
 

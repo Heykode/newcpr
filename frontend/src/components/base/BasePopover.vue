@@ -4,9 +4,12 @@ import type { PopoverPlacement } from './BasePopover/types'
 import { onClickOutside, useEventListener, whenever } from '@vueuse/core'
 import { clamp } from 'es-toolkit'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useAttrs, useId, watch } from 'vue'
+import { registerPopoverAnchor } from './BasePopover/popoverAnchor'
+import PopoverPanel from './BasePopover/PopoverPanel.vue'
+import { usePopoverPanel } from './BasePopover/usePopoverPanel'
 import { fitFloatingPanel, supportsAnchorPosition, useFloatingPositionUpdates } from './controls/floating-position'
 import { useEscapeLayer } from './controls/keyboard'
-import { activateOverlay, deactivateOverlay, useOverlayOwner } from './controls/overlay-owner'
+import { useOverlayOwner } from './controls/overlay-owner'
 
 type PopoverTrigger = 'click' | 'hover' | 'hover-click'
 type PopoverSide = 'top' | 'right' | 'bottom' | 'left'
@@ -72,8 +75,6 @@ const owner = useOverlayOwner(closePopover)
 const attrs = useAttrs()
 
 const rootRef = ref<HTMLElement | null>(null)
-const popoverRef = ref<HTMLElement | null>(null)
-const leavingStyle = new WeakMap<HTMLElement, string>()
 const popoverStyle = ref<CSSProperties>({})
 const popoverArrowStyle = ref<CSSProperties>({})
 const popoverPlacement = shallowRef<PopoverPlacement>(props.placement)
@@ -81,33 +82,38 @@ const hoverCloseTimer = shallowRef<number>()
 const hoverOpenTimer = shallowRef<number>()
 const referenceElement = computed(() => props.anchorElement ?? rootRef.value)
 const anchorName = `--cp-popover-${useId()}`
-watch(referenceElement, (element, _, onCleanup) => {
-  if (!supportsAnchorPosition || !element)
-    return
-  const previous = element.style.getPropertyValue('anchor-name')
-  element.style.setProperty('anchor-name', previous && previous !== 'none' ? `${previous}, ${anchorName}` : anchorName)
-  onCleanup(() => {
-    const names = element.style.getPropertyValue('anchor-name').split(',').map(name => name.trim()).filter(name => name !== anchorName)
-    if (names.length)
-      element.style.setProperty('anchor-name', names.join(', '))
-    else element.style.removeProperty('anchor-name')
-  })
-})
+watch(() => open.value ? referenceElement.value : null, (element, _, onCleanup) => {
+  if (supportsAnchorPosition && element)
+    onCleanup(registerPopoverAnchor(element, anchorName))
+}, { immediate: true, flush: 'post' })
+
 const tooltipScrollTarget = computed(() => props.role === 'tooltip' && (open.value || hoverOpenTimer.value !== undefined) && typeof window !== 'undefined' ? window : null)
 const viewportTarget = computed(() => (open.value && typeof window !== 'undefined' ? window : null))
 
-const popoverClasses = computed(() => [
-  'fixed z-50 overflow-visible rounded-cp-lg border-0 bg-cp-bg-elevated text-left text-cp-text shadow-cp-popover',
-  props.animatePosition
-    ? 'transition-[left,top] duration-cp-base ease-cp-enter'
-    : undefined,
-])
 const popoverArrowSurfaceClass = computed(() => {
   if (typeof props.arrowSurfaceClass === 'string')
     return props.arrowSurfaceClass
 
   return props.arrowSurfaceClass?.[popoverArrowEdge(popoverPlacement.value)] ?? 'bg-inherit'
 })
+
+const panelMounted = shallowRef(false)
+const { state, shared, popoverRef } = usePopoverPanel({
+  id: panelId,
+  options: props,
+  get open() { return open.value },
+  get placement() { return popoverPlacement.value },
+  get style() { return popoverStyle.value },
+  get arrowStyle() { return popoverArrowStyle.value },
+  get arrowSurface() { return popoverArrowSurfaceClass.value },
+  get motion() { return props.animatePosition ? 'transition-[left,top] duration-cp-base ease-cp-enter' : undefined },
+  updatePosition: updatePopoverPosition,
+  beforeEnter() { panelMounted.value = true },
+  closed() {
+    panelMounted.value = false
+    emit('closed')
+  },
+}, () => open.value || panelMounted.value)
 
 function updatePopoverPosition() {
   const anchorElement = props.anchorElement ?? rootRef.value
@@ -321,11 +327,6 @@ function closePopover() {
   open.value = false
 }
 
-function afterLeave() {
-  if (!open.value)
-    emit('closed')
-}
-
 function togglePopover() {
   if (!supportsClickTrigger()) {
     return
@@ -415,11 +416,19 @@ const externalHover = computed(() => props.hoverElement)
 function isPanelEvent(event: Event) {
   return event.composedPath().some(target => target instanceof HTMLElement && target.id === panelId)
 }
-onClickOutside(rootRef, (event) => {
-  if (!isPanelEvent(event))
-    closePopover()
-}, { ignore: [popoverRef, externalHover] })
-useEventListener(externalHover, ['mouseenter', 'focusin'], clearHoverCloseTimer)
+watch(() => open.value || hoverOpenTimer.value !== undefined, (visible, _, onCleanup) => {
+  if (visible) {
+    onCleanup(onClickOutside(rootRef, (event) => {
+      if (!isPanelEvent(event))
+        closePopover()
+    }, { ignore: [popoverRef, externalHover] }))
+  }
+}, { immediate: true, flush: 'post' })
+useEventListener(externalHover, ['mouseenter', 'focusin'], (event) => {
+  clearHoverCloseTimer()
+  if (externalHover.value === referenceElement.value && (event.type === 'mouseenter' || externalHover.value?.matches(':focus-visible')))
+    handleHoverEnter()
+})
 useEventListener(externalHover, ['mouseleave', 'focusout'], handleHoverLeave)
 useEventListener(rootRef, 'click', (event) => {
   if (isPanelEvent(event))
@@ -450,7 +459,7 @@ useEventListener(tooltipScrollTarget, 'scroll', (event) => {
 
 const handleEscape = useEscapeLayer(() => open.value, closePopover)
 useEventListener(viewportTarget, 'keydown', handleEscape)
-useFloatingPositionUpdates(open, referenceElement, popoverRef, updatePopoverPosition)
+useFloatingPositionUpdates(open, referenceElement, popoverRef, updatePopoverPosition, externalHover)
 watch(open, (visible, previous) => {
   if (visible && typeof document !== 'undefined')
     previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -461,34 +470,6 @@ function restoreFocus() {
   if (popoverRef.value?.contains(document.activeElement) && previouslyFocused?.isConnected)
     previouslyFocused.focus({ preventScroll: true })
   previouslyFocused = null
-}
-
-function freezeLeavePosition(element: Element) {
-  deactivateOverlay(element)
-  if (!(element instanceof HTMLElement))
-    return
-  const rect = element.getBoundingClientRect()
-  leavingStyle.set(element, element.style.cssText)
-  // 退场时外部锚点可能被清空或移除，冻结实际坐标后只做透明度过渡
-  Object.assign(element.style, {
-    positionAnchor: 'none',
-    positionVisibility: 'always',
-    left: `${rect.left}px`,
-    top: `${rect.top}px`,
-    translate: 'none',
-    transform: 'none',
-    transitionProperty: 'opacity',
-  })
-}
-function restorePosition(element: Element) {
-  activateOverlay(element)
-  if (!(element instanceof HTMLElement))
-    return
-  const style = leavingStyle.get(element)
-  if (style !== undefined) {
-    element.style.cssText = style
-    leavingStyle.delete(element)
-  }
 }
 
 onBeforeUnmount(() => {
@@ -502,36 +483,12 @@ onBeforeUnmount(() => {
   <div ref="rootRef" class="cp-popover relative inline-flex overflow-visible" v-bind="attrs">
     <slot :id="panelId" name="trigger" :open="open" :close="closePopover" :toggle="togglePopover" />
 
-    <Teleport to="body" :disabled="!teleported">
-      <Transition
-        :name="transition"
-        @before-enter="restorePosition"
-        @before-leave="freezeLeavePosition"
-        @after-leave="afterLeave"
-        @leave-cancelled="restorePosition"
-      >
-        <div
-          v-if="open"
-          :id="panelId"
-          ref="popoverRef"
-          :role="role"
-          :data-cp-placement="popoverPlacement"
-          :class="popoverClasses"
-          :style="popoverStyle"
-        >
-          <span
-            v-if="showArrow" class="pointer-events-none absolute size-2 rotate-45"
-            :class="[
-              popoverArrowSurfaceClass,
-              props.animatePosition
-                ? 'transition-[left,top] duration-cp-base ease-cp-enter'
-                : undefined,
-            ]"
-            :style="popoverArrowStyle"
-          />
-          <slot :open="open" :close="closePopover" :toggle="togglePopover" />
-        </div>
-      </Transition>
+    <!-- 内容仍由触发器提供，切换空闲面板不会跨弹窗共享表单状态或注入上下文。 -->
+    <Teleport v-if="shared && popoverRef" :to="popoverRef">
+      <slot :open="open" :close="closePopover" :toggle="togglePopover" />
     </Teleport>
+    <PopoverPanel v-else-if="!shared && state" :state="state">
+      <slot :open="open" :close="closePopover" :toggle="togglePopover" />
+    </PopoverPanel>
   </div>
 </template>
