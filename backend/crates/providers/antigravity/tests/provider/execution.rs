@@ -65,12 +65,71 @@ async fn returning_and_dropping_unpolled_stream_never_sends_and_releases_lease()
 }
 
 #[tokio::test]
+async fn reasoning_effort_uses_selected_experience_without_inventing_defaults() {
+    use gateway_core::engine::provider::ProviderRequest;
+    use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
+    for (level, config, expected) in [
+        (json!("LOW"), json!({}), Some("low")),
+        (json!("XHIGH"), json!({}), Some("xhigh")),
+        (json!("FUTURE_LEVEL"), json!({}), Some("future_level")),
+        (json!(null), json!({}), None),
+        (
+            json!("LOW"),
+            json!({"thinkingConfig":{"thinkingBudget":100}}),
+            None,
+        ),
+        (
+            json!("LOW"),
+            json!({"thinkingConfig":{"thinkingLevel":"HIGH"}}),
+            None,
+        ),
+    ] {
+        let upstream = MockServer::start().await;
+        let fixture = Fixture::new(&upstream.uri());
+        {
+            let mut catalog = fixture.store.primary().catalog.lock().unwrap();
+            let (_, body) = catalog.as_mut().unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(body).unwrap();
+            value["models"]["fixture-model"]["generationConfig"] =
+                json!({"thinkingConfig":{"thinkingLevel":level}});
+            *body = serde_json::to_vec(&value).unwrap().into();
+        }
+        let original = request(false);
+        let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+            ProtocolPayload::json_object(
+                "genai",
+                json!({
+                    "contents":[{"parts":[{"text":"hello"}]}], "generationConfig":config,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap(),
+        ));
+        let stream = fixture
+            .provider
+            .clone()
+            .execute(
+                ProviderRequest::new(operation, original.candidate().clone()),
+                context(frozen_profile(), CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().default_reasoning_effort(), expected);
+        drop(stream);
+        released(&fixture).await;
+        assert!(upstream.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn polling_sends_the_frozen_profile_and_authorized_credential() {
     let upstream = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/v1internal:generateContent"))
+    Mock::given(method("POST")).and(path("/v1alpha:generateContent"))
         .and(header("authorization", "Bearer fixture-access"))
         .and(header("user-agent", "antigravity/cli/1.5.14 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{"responseId":"fixture-response","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"responseId":"fixture-response","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]})))
         .expect(1).mount(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     let stream = fixture
@@ -134,7 +193,7 @@ async fn upstream_rejections_preserve_status_without_exposing_sensitive_diagnost
         ),
     ] {
         let upstream = MockServer::start().await;
-        Mock::given(path("/v1internal:generateContent"))
+        Mock::given(path("/v1alpha:generateContent"))
             .respond_with(ResponseTemplate::new(status).set_body_string(body))
             .expect(1)
             .mount(&upstream)
@@ -187,13 +246,12 @@ fn diagnostic_context(target: AccountProbeTarget) -> AttemptContext {
     )
 }
 
-async fn mock_project(upstream: &MockServer) {
-    Mock::given(path("/v1internal:loadCodeAssist"))
+async fn mock_license(upstream: &MockServer) {
+    Mock::given(path("/v1alpha:fetchLicenses"))
         .and(header("authorization", "Bearer fixture-access"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"probe-project"})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"licenses":[{"userTier":"fixture-tier","tierDisplayName":"Fixture"}]}),
+        ))
         .expect(1)
         .mount(upstream)
         .await;
@@ -207,30 +265,24 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
         routing::{ConfigRevision, ProviderModel, PublicModelId, RoutingContext, RuntimeSnapshot},
     };
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
-    mock_project(&upstream).await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+    Mock::given(path("/v1alpha:fetchConfig"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(json!({
+            "availableModels":[{"modelId":"gemini-4-hydrogen","displayName":"Gemini 4 Hydrogen"}],
             "models": {
-                "gemini-4-hydrogen-medium": {"displayName":"Hydrogen Medium","maxTokens":1048576,"maxOutputTokens":65536,"supportsImages":true,"tagDescription":"Leaving on Nov 30."},
-                "gemini-4-hydrogen-high": {"displayName":"Hydrogen High","maxTokens":900000,"maxOutputTokens":262144,"supportsImages":true,"tagDescription":"Leaving on Nov 30."},
+                "gemini-4-hydrogen-reasoned": {"modelId":"gemini-4-hydrogen","generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}},"displayName":"Hydrogen Medium","inputTokenLimit":1048576,"outputTokenLimit":65536,"supportedFeatures":["IMAGE_INPUT"],"tagDescription":"Leaving on Nov 30."},
+                "gemini-4-hydrogen-high": {"modelId":"gemini-4-hydrogen","generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}},"displayName":"Hydrogen High","inputTokenLimit":900000,"outputTokenLimit":262144,"supportedFeatures":["IMAGE_INPUT"],"tagDescription":"Leaving on Nov 30."},
                 "gemini-4-hydrogen-sonar": {"displayName":"Hydrogen Sonar"},
                 "gemini-3.1-flash-image": {"displayName":"Image"}
             },
             "imageGenerationModelIds": ["gemini-3.1-flash-image"],
             "agentModelSorts": [{"groups": [
-                {"modelIds":["gemini-4-hydrogen-medium"]},
-                {"modelIds":["gemini-4-hydrogen-high","gemini-4-hydrogen-medium","absent"]}
-            ]}],
-            "groupedModels": {
-                "gemini-4-hydrogen": {"displayName":"Gemini 4 Hydrogen","supportedThinkingLevels":[
-                    {"thinkingSuffix":"MEDIUM"}, {"thinkingSuffix":"high"},
-                    {"thinkingSuffix":"low"}, {"thinkingSuffix":"../sonar"}
-                ]},
-                "unknown-family": {"supportedThinkingLevels":[{"thinkingSuffix":"medium"}]}
-            }
-        })))
+                {"modelIds":["gemini-4-hydrogen-reasoned"]},
+                {"modelIds":["gemini-4-hydrogen-high","gemini-4-hydrogen-reasoned","absent"]}
+            ]}]
+        }))))
         .expect(1)
         .mount(&upstream)
         .await;
@@ -315,7 +367,7 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
             (
                 "gemini-3.1-flash-image",
                 &AgentModelListing::Listed {
-                    order: 3,
+                    order: 2,
                     display_name: "Image".into(),
                 }
             ),
@@ -327,7 +379,7 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
                 }
             ),
             (
-                "gemini-4-hydrogen-medium",
+                "gemini-4-hydrogen-reasoned",
                 &AgentModelListing::Listed {
                     order: 0,
                     display_name: "Hydrogen Medium".into(),
@@ -337,11 +389,12 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
         ]
     );
     for stream in [false, true] {
-        let response = json!({"response":{"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}});
+        let response =
+            json!({"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]});
         let path_name = if stream {
-            "/v1internal:streamGenerateContent"
+            "/v1alpha:streamGenerateContent"
         } else {
-            "/v1internal:generateContent"
+            "/v1alpha:generateContent"
         };
         let template = if stream {
             ResponseTemplate::new(200)
@@ -350,7 +403,7 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
             ResponseTemplate::new(200).set_body_json(response)
         };
         Mock::given(path(path_name))
-            .and(body_partial_json(json!({"model":"gemini-4-hydrogen-medium", "project":"probe-project", "request":{"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingLevel":"MEDIUM","includeThoughts":true}}}})))
+            .and(body_partial_json(json!({"aicode":{"experience":"gemini-4-hydrogen-reasoned"},"entitlement":{"userTier":"fixture-tier"},"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingLevel":"MEDIUM","includeThoughts":true}}})))
             .respond_with(template).expect(1).mount(&upstream).await;
         let body = json!({"contents":[{"role":"user","parts":[{"text":"Reply only OK."}]}],"generationConfig":{"maxOutputTokens":65536,"thinkingConfig":{"thinkingLevel":"MEDIUM","includeThoughts":true}}});
         let operation = Operation::Generate(
@@ -382,14 +435,14 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
         assert!(events.iter().any(|event| event.has_client_event()));
         released(&fixture).await;
     }
-    Mock::given(path("/v1internal:streamGenerateContent"))
-        .and(body_partial_json(json!({"model":"gemini-4-hydrogen-high","request":{"contents":[
+    Mock::given(path("/v1alpha:streamGenerateContent"))
+        .and(body_partial_json(json!({"aicode":{"experience":"gemini-4-hydrogen-high"},"contents":[
             {"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]},
             {"role":"model","parts":[{"functionCall":{"name":"capture","id":"c","args":{}}}]},
             {"role":"user","parts":[{"functionResponse":{"name":"capture","id":"c","response":{"output":"ok"},"parts":[{"inlineData":{"mimeType":"image/png","data":"AQ=="}}]}}]}
-        ]}})))
+        ]})))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n",
             "text/event-stream",
         )).expect(1).mount(&upstream).await;
     let body = json!({"model":group.upstream_model().as_str(),"stream":true,"messages":[
@@ -431,15 +484,20 @@ async fn model_group_menu_routes_chat_and_native_generation_to_declared_members(
 }
 
 #[tokio::test]
-async fn disabled_account_probe_discovers_its_own_project_on_first_poll() {
+async fn disabled_account_probe_uses_its_own_license_on_first_poll() {
     let upstream = MockServer::start().await;
-    mock_project(&upstream).await;
-    Mock::given(path("/v1internal:generateContent"))
+    crate::support::projectless(&upstream).await;
+    mock_license(&upstream).await;
+    Mock::given(path("/v1alpha:generateContent"))
         .and(header("authorization", "Bearer fixture-access"))
-        .and(body_partial_json(json!({"model":"fixture-model","project":"probe-project"})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}})))
+        .and(body_partial_json(json!({"aicode":{"experience":"fixture-model"},"entitlement":{"userTier":"fixture-tier"}})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]})))
         .expect(1).mount(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
+    {
+        let mut loaded = fixture.store.primary().loaded.lock().unwrap();
+        loaded.account = loaded.account.clone().with_profile(None, None, None);
+    }
     let selected = {
         let mut loaded = fixture.store.primary().loaded.lock().unwrap();
         loaded.account = loaded.account.clone().with_account_facts(
@@ -516,12 +574,17 @@ async fn connection_probe_reports_google_rejection_without_verification_links() 
         ),
     ] {
         let upstream = MockServer::start().await;
-        Mock::given(path("/v1internal:loadCodeAssist"))
+        crate::support::projectless(&upstream).await;
+        Mock::given(path("/v1alpha:fetchLicenses"))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
             .expect(1)
             .mount(&upstream)
             .await;
         let fixture = Fixture::new(&upstream.uri());
+        {
+            let mut loaded = fixture.store.primary().loaded.lock().unwrap();
+            loaded.account = loaded.account.clone().with_profile(None, None, None);
+        }
         let account = fixture
             .store
             .primary()
@@ -564,14 +627,19 @@ async fn recovery_probe_does_not_mutate_credentials_cooldowns_or_scheduling_feed
         (429, ProviderErrorKind::RateLimited),
     ] {
         let upstream = MockServer::start().await;
-        mock_project(&upstream).await;
-        Mock::given(path("/v1internal:generateContent"))
-            .and(body_partial_json(json!({"project":"probe-project"})))
+        crate::support::projectless(&upstream).await;
+        mock_license(&upstream).await;
+        Mock::given(path("/v1alpha:generateContent"))
+            .and(body_partial_json(json!({"entitlement":{"userTier":"fixture-tier"}})))
             .respond_with(ResponseTemplate::new(status).insert_header("retry-after", "30").set_body_json(if status == 403 {json!({"error":{"code":403,"status":"PERMISSION_DENIED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"VALIDATION_REQUIRED"}]}})} else {json!({})}))
             .expect(1)
             .mount(&upstream)
             .await;
         let fixture = Fixture::new(&upstream.uri());
+        {
+            let mut loaded = fixture.store.primary().loaded.lock().unwrap();
+            loaded.account = loaded.account.clone().with_profile(None, None, None);
+        }
         let account = fixture
             .store
             .primary()
@@ -636,18 +704,18 @@ async fn native_json_and_sse_meter_final_usage_with_requested_model_prices() {
         });
         let (route, body, content_type) = if streaming {
             (
-                "/v1internal:streamGenerateContent",
+                "/v1alpha:streamGenerateContent",
                 format!(
                     "data: {}\n\ndata: {}\n\n",
-                    json!({"response":{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":6,"thoughtsTokenCount":10}}}),
-                    json!({"response":response})
+                    json!({"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":6,"thoughtsTokenCount":10}}),
+                    json!(response)
                 ),
                 "text/event-stream",
             )
         } else {
             (
-                "/v1internal:generateContent",
-                json!({"response":response}).to_string(),
+                "/v1alpha:generateContent",
+                json!(response).to_string(),
                 "application/json",
             )
         };
@@ -711,7 +779,7 @@ async fn rate_limit_feedback_uses_model_scope_and_the_full_upstream_retry_delay(
         .insert_header("retry-after", "2")
         .set_body_json(json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"90000.125s"}]}})))
         .expect(1).mount(&upstream).await;
-    let fixture = Fixture::new(&upstream.uri());
+    let fixture = Fixture::with_project(&upstream.uri());
     let started = std::time::SystemTime::now();
     let stream = fixture
         .provider
@@ -800,16 +868,16 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
         operation::{GenerateRequest, Operation, ProtocolPayload},
     };
     let upstream = MockServer::start().await;
-    Mock::given(method("POST")).and(path("/v1internal:streamGenerateContent"))
-        .and(body_partial_json(json!({"request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}})))
+    Mock::given(method("POST")).and(path("/v1alpha:streamGenerateContent"))
+        .and(body_partial_json(json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}]})))
         .respond_with(ResponseTemplate::new(200).set_body_raw(concat!(
-            "data: {\"response\":{\"responseId\":\"r\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n",
-            "data: {\"response\":{\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":2}}}\n\n"
+            "data: {\"responseId\":\"r\",\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+            "data: {\"usageMetadata\":{\"promptTokenCount\":7,\"candidatesTokenCount\":2}}\n\n"
         ),"text/event-stream")).expect(1).mount(&upstream).await;
-    Mock::given(method("POST")).and(path("/v1internal:generateContent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{
+    Mock::given(method("POST")).and(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "responseId":"r","candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":2}
-        }}))).expect(1).mount(&upstream).await;
+        }))).expect(1).mount(&upstream).await;
     for streaming in [false, true] {
         let fixture = Fixture::new(&upstream.uri());
         let mut body = json!({"model":"fixture-model","stream":streaming,"messages":[{"role":"user","content":"hello"}],"max_completion_tokens":100,"reasoning_effort":"high","temperature":0.3,"top_p":0.8,"tools":[{"type":"function","function":{"name":"pwd","parameters":{"type":"object"}}}],"tool_choice":"required","response_format":{"type":"json_schema","json_schema":{"name":"result","schema":{"type":"object"}}}});
@@ -891,26 +959,23 @@ async fn chat_direct_genai_keeps_json_sse_usage_and_releases_the_native_lease() 
         assert_eq!(result["usage"]["completion_tokens"], 2);
         let sent = upstream.received_requests().await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&sent.last().unwrap().body).unwrap();
-        assert!(body["request"].get("input").is_none());
+        assert!(body.get("input").is_none());
         assert_eq!(
-            body["request"]["systemInstruction"]["parts"],
+            body["systemInstruction"]["parts"],
             json!([{"text": if streaming { "Apply the caller's project rules." } else { "Preserve the caller's project rules." }}])
         );
-        assert_eq!(body["request"]["generationConfig"]["maxOutputTokens"], 100);
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 100);
         assert_eq!(
-            body["request"]["generationConfig"]["stopSequences"],
+            body["generationConfig"]["stopSequences"],
             json!(["END", " STOP"])
         );
         assert_eq!(
-            body["request"]["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
             24576
         );
+        assert_eq!(body["toolConfig"]["functionCallingConfig"]["mode"], "ANY");
         assert_eq!(
-            body["request"]["toolConfig"]["functionCallingConfig"]["mode"],
-            "ANY"
-        );
-        assert_eq!(
-            body["request"]["generationConfig"]["responseJsonSchema"],
+            body["generationConfig"]["responseJsonSchema"],
             json!({"type":"object"})
         );
         drop(stream);
@@ -926,10 +991,10 @@ async fn chat_preserves_functions_without_inventing_generation_limits() {
         operation::{GenerateRequest, Operation, ProtocolPayload},
     };
     let upstream = MockServer::start().await;
-    Mock::given(path("/v1internal:streamGenerateContent"))
-        .and(body_partial_json(json!({"request":{"tools":[{"functionDeclarations":[{"name":"pwd"}]}]}})))
+    Mock::given(path("/v1alpha:streamGenerateContent"))
+        .and(body_partial_json(json!({"tools":[{"functionDeclarations":[{"name":"pwd"}]}]})))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n",
             "text/event-stream",
         ))
         .expect(2).mount(&upstream).await;
@@ -959,16 +1024,8 @@ async fn chat_preserves_functions_without_inventing_generation_limits() {
     }
     for request in upstream.received_requests().await.unwrap() {
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-        assert!(
-            body["request"]["generationConfig"]
-                .get("maxOutputTokens")
-                .is_none()
-        );
-        assert!(
-            body["request"]["generationConfig"]
-                .get("thinkingConfig")
-                .is_none()
-        );
+        assert!(body["generationConfig"].get("maxOutputTokens").is_none());
+        assert!(body["generationConfig"].get("thinkingConfig").is_none());
     }
 }
 
@@ -1031,16 +1088,17 @@ async fn search_snapshot(fixture: &Fixture) -> gateway_core::routing::RuntimeSna
         let (_, bytes) = catalog.as_mut().unwrap();
         let mut value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         for level in ["low", "high"] {
-            value["models"][format!("family-{level}")] = json!({"displayName": level});
+            value["models"][format!("family-{level}")] = json!({"displayName": level,"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":level.to_ascii_uppercase()}}});
         }
-        value["groupedModels"] = json!({"family":{"supportedThinkingLevels":[{"thinkingSuffix":"low"},{"thinkingSuffix":"high"}]}});
-        value["webSearchModelIds"] = json!(["search-only", "not-selected"]);
+        value["models"]["search-only"] = json!({"displayName":"Search"});
+        value["agySurfaceConfig"] =
+            json!({"webSearchExperiences":{"experienceNames":["search-only","not-selected"]}});
         *bytes = value.to_string().into();
     }
     let kind = ProviderKind::new("antigravity").unwrap();
     let models = fixture.provider.query_model_capabilities().await.unwrap();
     assert!(
-        !models
+        models
             .iter()
             .any(|m| m.upstream_model().as_str() == "search-only")
     );
@@ -1108,7 +1166,7 @@ async fn native_search_routes_the_client_helper_and_groups_and_preserves_groundi
         "systemInstruction":{"parts":[{"text":"Search the web"}]},
         "generationConfig":{}, "tools":[{"googleSearch":{}}]
     });
-    for (requested, target, kind, body) in [
+    for (requested, target, _kind, body) in [
         (
             "gemini-3.1-flash-lite-preview",
             "search-only",
@@ -1123,13 +1181,13 @@ async fn native_search_routes_the_client_helper_and_groups_and_preserves_groundi
         let [candidate] = route.candidates() else {
             panic!("one eligible target")
         };
-        let _upstream = Mock::given(path("/v1internal:generateContent"))
+        let _upstream = Mock::given(path("/v1alpha:generateContent"))
             .and(body_partial_json(
-                json!({"model":target,"requestType":kind,"request":{
+                json!({"aicode":{"experience":target},
                     "contents":body["contents"],"tools":body["tools"],"generationConfig":body["generationConfig"]
-                }}),
+                }),
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":grounded})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!(grounded)))
             .expect(1)
             .mount_as_scoped(&server)
             .await;
@@ -1229,12 +1287,10 @@ async fn chat_search_uses_catalog_target_and_delivers_grounded_terminal() {
         .unwrap();
     let candidate = &plan.candidates()[0];
     assert_eq!(candidate.upstream_model().unwrap().as_str(), "search-only");
-    Mock::given(path("/v1internal:generateContent")).and(body_partial_json(json!({
-        "model":"search-only","requestType":"web_search","request":{"tools":[{"googleSearch":{}}],"contents":[{"role":"user","parts":[{"text":"你好"}]}]}
-    }))).respond_with(ResponseTemplate::new(200).set_body_json(json!({"response":{
+    Mock::given(path("/v1alpha:generateContent")).and(body_partial_json(json!({"aicode":{"experience":"search-only"},"tools":[{"googleSearch":{}}],"contents":[{"role":"user","parts":[{"text":"你好"}]}]}))).respond_with(ResponseTemplate::new(200).set_body_json(json!({
         "responseId":"r","candidates":[{"content":{"parts":[{"text":"前 "},{"text":"答案"}]},"finishReason":"STOP",
         "groundingMetadata":{"webSearchQueries":["你好"],"groundingChunks":[{"web":{"uri":"https://example.org","title":"来源"}}],
-        "groundingSupports":[{"segment":{"partIndex":1,"endIndex":6},"groundingChunkIndices":[0]}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}}))).expect(1).mount(&server).await;
+        "groundingSupports":[{"segment":{"partIndex":1,"endIndex":6},"groundingChunkIndices":[0]}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2}}))).expect(1).mount(&server).await;
     let mut stream = fixture
         .provider
         .clone()

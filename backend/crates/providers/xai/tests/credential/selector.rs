@@ -1928,11 +1928,7 @@ async fn request_interval_queue_failure_switch_preserves_fixed_owner() {
 #[tokio::test]
 async fn request_interval_spillover_keeps_only_the_preferred_primary_binding() {
     use gateway_core::account::AccountAffinity;
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let fixture = SelectorFixture::new(&["first", "spare"]).await;
         let primary = fixture
             .selector
@@ -2159,7 +2155,7 @@ fn affinity_request(
     mode: gateway_core::account::AccountAffinity,
     queue: bool,
 ) -> GrokSessionSelection {
-    affinity_request_with_migration(fixture, mode, queue, true)
+    affinity_request_with_migration(fixture, mode, queue, true, Some("same-session"))
 }
 
 fn affinity_request_with_migration(
@@ -2167,11 +2163,14 @@ fn affinity_request_with_migration(
     mode: gateway_core::account::AccountAffinity,
     queue: bool,
     migrate: bool,
+    session: Option<&str>,
 ) -> GrokSessionSelection {
     use gateway_core::operation::{GenerateRequest, ProtocolPayload};
     let request = fixture.request(BTreeSet::new());
-    let body =
-        serde_json::json!({"model":"grok-4.5", "input":"hello", "prompt_cache_key":"same-session"});
+    let mut body = serde_json::json!({"model":"grok-4.5", "input":"hello"});
+    if let Some(session) = session {
+        body["prompt_cache_key"] = serde_json::json!(session);
+    }
     let generate = GenerateRequest::from_protocol_payload(
         ProtocolPayload::json_object(
             gateway_protocol::openai::OPENAI_PROTOCOL,
@@ -2289,12 +2288,12 @@ async fn strict_affinity_waits_for_busy_primary_instead_of_using_a_free_account(
 }
 
 #[tokio::test]
-async fn relaxed_affinity_follows_scheduling_and_updates_binding() {
+async fn strict_affinity_without_queue_rebinds_when_primary_is_busy() {
     use gateway_core::account::AccountAffinity;
     let fixture = SelectorFixture::new(&["affinity-a", "affinity-b"]).await;
     let first = fixture
         .selector
-        .select(affinity_request(&fixture, AccountAffinity::Relaxed, false))
+        .select(affinity_request(&fixture, AccountAffinity::Strict, false))
         .await
         .unwrap();
     fixture
@@ -2305,7 +2304,7 @@ async fn relaxed_affinity_follows_scheduling_and_updates_binding() {
         .insert(first.account_id().clone());
     let next = fixture
         .selector
-        .select(affinity_request(&fixture, AccountAffinity::Relaxed, false))
+        .select(affinity_request(&fixture, AccountAffinity::Strict, false))
         .await
         .unwrap();
     assert_ne!(first.account_id(), next.account_id());
@@ -2322,6 +2321,31 @@ async fn relaxed_affinity_follows_scheduling_and_updates_binding() {
             .account_id(),
         next.account_id()
     );
+}
+
+#[tokio::test]
+async fn matching_opening_messages_do_not_prevent_reselection_after_account_loss() {
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
+
+    for mode in [Preferred, Strict] {
+        let fixture = SelectorFixture::new(&["affinity-a", "affinity-b"]).await;
+        let select = || {
+            fixture.selector.select(affinity_request_with_migration(
+                &fixture, mode, false, false, None,
+            ))
+        };
+        let first = select().await.unwrap();
+        let primary = first.account_id().clone();
+        drop(first);
+        assert_eq!(fixture.affinity.bindings.lock().unwrap().len(), 1);
+        fixture.store.set_enabled(&primary, false).await.unwrap();
+        let next = select().await.unwrap();
+        let spare = next.account_id().clone();
+        assert_ne!(spare, primary);
+        drop(next);
+        fixture.store.set_enabled(&primary, true).await.unwrap();
+        assert_eq!(select().await.unwrap().account_id(), &spare);
+    }
 }
 
 #[tokio::test]
@@ -2342,8 +2366,13 @@ async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
         .set_enabled(first.account_id(), false)
         .await
         .unwrap();
-    let protected =
-        affinity_request_with_migration(&fixture, AccountAffinity::Preferred, false, false);
+    let protected = affinity_request_with_migration(
+        &fixture,
+        AccountAffinity::Preferred,
+        false,
+        false,
+        Some("same-session"),
+    );
     assert!(matches!(
         fixture.selector.select(protected).await,
         Err(GrokSessionSelectorError::SessionMigrationBlocked)
@@ -2385,7 +2414,12 @@ async fn unavailable_primary_migrates_binding_and_conflicted_claim_retries() {
 }
 
 #[tokio::test]
-async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_changes() {
+async fn spillover_clears_tracing_for_explicit_sessions_and_content_preferences() {
+    assert_spillover(true).await;
+    assert_spillover(false).await;
+}
+
+async fn assert_spillover(explicit: bool) {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use futures::StreamExt;
     use provider_xai::{
@@ -2458,13 +2492,24 @@ async fn prompt_cache_key_spillover_clears_tracing_only_when_the_bound_account_c
         } else {
             BTreeSet::new()
         };
+        let body = if explicit {
+            json!({"model":"grok-4.5", "input":format!("turn {index}"), "prompt_cache_key":"shared-session"})
+        } else {
+            json!({"model":"grok-4.5", "input":"hello"})
+        };
         let operation = Operation::Generate(GenerateRequest::from_protocol_payload(
-            ProtocolPayload::json_object("openai", json!({"model":"grok-4.5", "input":format!("turn {index}"), "prompt_cache_key":"shared-session"}).as_object().unwrap().clone()).unwrap()
-                .with_context(json!({"opaque_request_headers":[
-                    ["traceparent", STANDARD.encode(b"trace")],
-                    ["baggage", STANDARD.encode(b"account")],
-                    ["x-compactions-remaining", STANDARD.encode(b"1")]
-                ]}).as_object().unwrap().clone()),
+            ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(
+                    json!({"opaque_request_headers":[
+                        ["traceparent", STANDARD.encode(b"trace")],
+                        ["baggage", STANDARD.encode(b"account")],
+                        ["x-compactions-remaining", STANDARD.encode(b"1")]
+                    ]})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
         ));
         let plan = snapshot
             .plan(

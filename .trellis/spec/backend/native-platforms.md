@@ -6,6 +6,7 @@
 ## 平台与请求
 
 - Antigravity使用Google OAuth/PKCE，凭据提交仍使用本地账号身份、revision及Store事务；真实目录决定模型可用性，价格表不创建可用模型。
+- Antigravity OAuth 注册由部署配置提供，不能将客户端注册值写入源码或测试。未配置时不能加载旧注册目录、领取账号任务、写退避或标记凭据失效；历史额度读取、其他平台启动与请求不依赖该注册。合成测试使用虚构注册值。
 - GenAI模型列表、详情、generateContent、streamGenerateContent与countTokens使用原生权限与协议；Chat 使用原始协议参与路由，选中 AGY 后直接转换为 GenAI。AGY 拒绝原生 Responses 和 Messages。原生 GenAI 生成和计数仍前置平台提示词；普通 Chat 转换不前置画像系统提示词，独立搜索保留专用提示词。客户端系统指令、工具说明和元数据继续保留。搜索工具遵循原生 GenAI/Chat 的转换合同。
 - 普通基础模型组请求先按思考档位解析实际型号，再核对账号/分组权限；显式型号保留。不支持的档位不能偷偷选择别的模型。例外仅为原生非流式独立搜索：唯一工具为 googleSearch/google_search 对象且未提供 thinkingConfig，可用同账号的任一获准具体成员证明分组资格，路由到目录声明且同账号/分组允许的搜索目标。混合工具、流式及显式 thinkingConfig 不走该例外；Provider 使用 Core 的 dedicated_web_search 标记，不根据工具重复猜测执行类型。
 - Antigravity 的普通原生 Gemini 生成在已选型号 `gemini-*` 的最终出站副本中处理混合工具。同时含非空函数声明和 Google 搜索时，当次优先函数，只删除搜索字段及因此变空的工具对象。保留函数选择、签名、历史及其他工具；删除搜索后只剩函数时，才移除 `toolConfig` 的 `includeServerSideToolInvocations` 标记。工具与配置字段兼容驼峰和下划线。独立搜索、计数、直接 Chat、其他型号不进入此处理。参考 CPA `dbe641f2` 的 Responses 行为和 Sub2API `f53641e5` 的原生 Gemini 按字段处理；本地不整块丢弃工具，也不删除 `codeExecution`。
@@ -23,7 +24,10 @@
 - 保留持久设备、安装种子、账号出口和精确WS owner。OpenAI使用Redis等待；xAI/Antigravity使用进程内等待加Store原子准入。
 - xAI/Antigravity 的普通请求在仅请求间隔未到时也进入既有账号队列；开关、人数和共享超时预算不变。每次唤醒重查账号资格，实际发送仍须通过 Store 原子并发与间隔准入。队首优先使用本轮 Store 对该账号返回的重试时间，否则按快照的间隔到期时间重查，范围 1–100ms。并发满且无提示时按 100ms 重查；非队首保持晋升通知及既有 500ms 重查。取消立即归还等待位置。
 - 短间隔不使 Preferred 主绑定失格；Strict 普通根请求仅间隔阻塞时仍可选择其他 Ready 账号，并发满时按既有严格等待规则处理。required/native 固定归属不通过队列失败换号绕过；cooldown、失效、停用、模型及权限限制不进入普通容量等待。差异和验证见 `docs/native-request-interval-wait.md`。
-- 三平台共享strict/preferred/relaxed及TTL；临时分流不抢占主绑定，原生续接优先。只有从未绑定的WS不发失效提示；已绑定owner释放须通知空闲下游。
+- 三平台共享 strict/preferred 及 TTL；临时分流不抢占主绑定，原生续接优先。只有从未绑定的 WS 不发失效提示；已绑定 owner 释放须通知空闲下游。
+- 仅当请求选择 OpenAI 时执行 Codex 身份与最低版本门禁。混合目录按平台过滤，长连接每轮重查。出站会话关联按 Client Key 和本地账号隔离，后台和 Live 保留安装作用域。
+- 缓存偏好不代表真实会话；禁止迁移不能锁死纯缓存请求，指定账号诊断不建立或更新缓存偏好。显式会话和精确续接仍按归属策略处理。
+- Antigravity 目录、额度及模型默认思考强度随账号取得。项目账号保留 Cloud Code 路由，无项目账号使用 AICode，不能借用其他账号的项目或许可。
 - 新建工作区匿名化预设按项目化名、用户名、Git 远端、提交、变更状态、自动 Git 快照六步执行；独立 Git 预设只取后四步，保留路径。已保存规则按原步骤执行，不自动升级。编译结果冻结到请求快照，在原生 HTTP、WS 最终出站执行；禁用不执行。按账号/Key/会话隔离，换号/会话轮换别名。单条规则的所有副本与步骤原子提交；已识别快照损坏时整条跳过回滚或拒绝请求。
 - HTTP 库升级后，隐私预览按原始字节接收 UTF-8 样本；未命中规则的 metadata 请求头不重新编码。命中后仍使用既有 ASCII JSON 编码，普通请求头替换继续执行 ASCII 校验，错误及 SkipRule 保留原值的行为一致。
 

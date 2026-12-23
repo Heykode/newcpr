@@ -317,7 +317,7 @@ async fn queued_session_rechecks_owner_loss_before_switching_accounts() {
         (AccountAffinity::Strict, false, false, false),
         (AccountAffinity::Strict, true, false, false),
         (AccountAffinity::Preferred, false, false, false),
-        (AccountAffinity::Relaxed, false, true, false),
+        (AccountAffinity::Preferred, false, true, false),
         (AccountAffinity::Strict, false, false, true),
     ] {
         let store = Arc::new(MemoryAccountStore::default());
@@ -434,11 +434,7 @@ async fn queued_session_rechecks_owner_loss_before_switching_accounts() {
 async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
     use gateway_core::account::{AccountAffinity, AccountSelectionPolicy, RotationStrategy};
 
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, "acct_subagent_a").await;
         let server = MockServer::start().await;
@@ -478,8 +474,6 @@ async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
         drop(other);
         store.set_enabled(&primary, true).await.unwrap();
         let recovered = select("original", "recovered").await.unwrap();
-        if mode != AccountAffinity::Relaxed {
-            assert_eq!(recovered.metadata().provider_account_id(), &primary);
-        }
+        assert_eq!(recovered.metadata().provider_account_id(), &primary);
     }
 }

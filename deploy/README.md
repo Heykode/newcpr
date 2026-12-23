@@ -24,6 +24,18 @@ Antigravity 客户端画像校验所需的下载/解包临时文件放在运行�
 避免依赖容器 `/tmp` 的容量。该目录需要应用进程可写并留有临时磁盘空间；匿名文件随校验完成、失败或取消释放，
 不作为持久安装包缓存。画像缓存与版本回退仍由原流程管理，不改变模型请求的出口或账号身份。
 
+## Antigravity OAuth
+
+仅使用 Codex 或 xAI 时无需配置此项。使用 Antigravity 时，在不入库的 `deploy/config.yaml`
+顶层添加 `antigravity` 段，填写同一份经授权且具备所需 Google API 权限的 `client_id`、
+`client_secret` 和已登记的 `redirect_uri`，然后重启应用。配置文件和备份按敏感数据保护。
+回调使用 HTTPS 或本机回环 HTTP；仅当注册的回调就是 `https://antigravity.google/oauth-callback`
+时才可省略该字段。不要把示例地址用于真实授权。普通 OAuth 注册不保证能访问这些资源。
+
+缺少注册、字段不全、值为空或回调校验失败时，Antigravity 不发布模型、不执行账号请求或定时续期；
+已有账号和额度观测保留。配置文件语法错误和未知字段仍会阻止启动。
+多实例请保持同一份注册。更换客户端或回调后须重新授权；只轮换同一注册的密钥不改变注册指纹。
+
 ## 准备
 
 PostgreSQL 最低版本为 16，默认 Compose 使用 PostgreSQL 18。使用外部数据库或升级现有部署时也须满足此要求。

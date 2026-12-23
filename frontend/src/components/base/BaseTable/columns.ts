@@ -63,7 +63,6 @@ export interface BaseTableProps<Row extends TableRow> {
   sort?: BaseTableSort
   columnLayout?: TableColumnLayout
   ruler?: ColumnRuler
-  resizable?: boolean
 }
 
 interface ColumnRecipe {

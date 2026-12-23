@@ -139,6 +139,7 @@
       "sourceHelp": "从 models.dev 获取社区价目，保留人工单价与倍率",
       "lastSynced": "最近同步：{syncTime}",
       "syncPriceList": "同步价目",
+      "syncedSource": "已同步",
       "addModel": "添加模型",
       "unitHelp": "价格单位：USD / 百万 Token，查看定价说明",
       "unitPriceUnitUsdMTokens": "单价单位：USD / 1M Tokens",
@@ -198,10 +199,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "宽松",
         "preferred": "优先",
         "strict": "严格",
-        "relaxedHelp": "宽松：会话内请求直接按调度策略选号，不优先主账号",
         "preferredHelp": "优先：优先使用主账号，繁忙时可临时分流",
         "strictHelp": "严格：优先沿用同一账号，启用排队时等待繁忙账号"
       },

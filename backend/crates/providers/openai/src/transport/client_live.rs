@@ -73,7 +73,7 @@ impl CodexBackendClient {
             );
         }
         if let Some(installation) = context.installation_id {
-            super::correlation::AccountCorrelation::for_request(None, Some(installation))
+            super::correlation::AccountCorrelation::for_request(None, None, Some(installation))
                 .expect("Live installation identity")
                 .scope_endpoint_headers(&mut headers);
         }

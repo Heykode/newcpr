@@ -1,7 +1,6 @@
 //! Candidate projection integration; cache contents never authorize an execution lease.
 use super::super::scheduling_projection::SchedulingProjectionKey;
 use super::*;
-use gateway_core::account::AccountAffinity;
 use std::time::Instant;
 use tokio::sync::OwnedMutexGuard;
 
@@ -36,12 +35,7 @@ impl CodexCredentialSelector {
                         request.attempt.continuation_attempt(),
                         ContinuationAttempt::None | ContinuationAttempt::ReplayAny
                     )
-                    && request.affinity_key().is_some()
-                    && request
-                        .attempt
-                        .account_selection_policy()
-                        .account_affinity()
-                        != AccountAffinity::Relaxed =>
+                    && request.affinity_key().is_some() =>
             {
                 Some(SchedulingProjectionKey {
                     client_key: request.attempt.client_api_key_ref().clone(),

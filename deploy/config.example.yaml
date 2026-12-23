@@ -111,6 +111,12 @@ xai:
     target_arch: 'x86_64'
     verified_at: '2026-08-31T00:00:00+08:00'
 
+# 只在使用 Antigravity 时配置经授权的 Google OAuth 客户端，见 deploy/README.md。
+# antigravity:
+#   client_id: ''
+#   client_secret: ''
+#   redirect_uri: 'https://example.org/callback'
+
 # Compose 凭据桥接区；密码仍只维护在 store 中。
 services:
   postgres-credentials:

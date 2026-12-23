@@ -107,7 +107,10 @@ const { state, shared, popoverRef } = usePopoverPanel({
   get arrowStyle() { return popoverArrowStyle.value },
   get arrowSurface() { return popoverArrowSurfaceClass.value },
   get motion() { return props.animatePosition ? 'transition-[left,top] duration-cp-base ease-cp-enter' : undefined },
-  updatePosition: updatePopoverPosition,
+  updatePosition() {
+    // 初始受控展开可能在创建共享面板时同步触发入场，等引用和传送内容就绪再测量。
+    void nextTick(updatePopoverPosition)
+  },
   beforeEnter() { panelMounted.value = true },
   closed() {
     panelMounted.value = false

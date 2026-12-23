@@ -44,6 +44,7 @@ pub struct ProviderCallMetadata {
     selection_observation: Option<ProviderSelectionObservation>,
     observed_plan: Option<(Option<String>, Option<String>)>,
     credential_revision: Option<crate::account::CredentialRevision>,
+    default_reasoning_effort: Option<String>,
 }
 
 /// Provider 账号选择阶段输出的中立运行压力事实。
@@ -99,6 +100,18 @@ impl ProviderCallMetadata {
         self.credential_revision
     }
 
+    /// 选定账号的目录明确声明的默认推理档位；不从模型名称推断
+    #[must_use]
+    pub fn with_default_reasoning_effort(mut self, effort: Option<String>) -> Self {
+        self.default_reasoning_effort = effort;
+        self
+    }
+
+    #[must_use]
+    pub fn default_reasoning_effort(&self) -> Option<&str> {
+        self.default_reasoning_effort.as_deref()
+    }
+
     /// 创建一次调用的不可变事实。
     #[must_use]
     pub const fn new(
@@ -116,6 +129,7 @@ impl ProviderCallMetadata {
             selection_observation: None,
             observed_plan: None,
             credential_revision: None,
+            default_reasoning_effort: None,
         }
     }
 
@@ -135,6 +149,7 @@ impl ProviderCallMetadata {
             selection_observation: None,
             observed_plan: None,
             credential_revision: None,
+            default_reasoning_effort: None,
         }
     }
 

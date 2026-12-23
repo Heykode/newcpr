@@ -129,7 +129,6 @@ fn account_affinity_rejects_invalid_values_and_preserves_omission() {
     assert_eq!(omitted.account_affinity, None);
     for (value, mode) in [
         ("strict", AccountAffinity::Strict),
-        ("relaxed", AccountAffinity::Relaxed),
         ("preferred", AccountAffinity::Preferred),
     ] {
         let mut body = update_body();
@@ -142,7 +141,8 @@ fn account_affinity_rejects_invalid_values_and_preserves_omission() {
         json!(null),
         json!("unknown"),
         json!("Strict"),
-        json!(" relaxed "),
+        json!("relaxed"),
+        json!(" preferred "),
         json!(1),
         json!(true),
     ] {
@@ -168,7 +168,7 @@ async fn account_affinity_saves_and_old_api_clients_keep_the_saved_mode() {
         "strict"
     );
     let mut body = update_body();
-    body["accountAffinity"] = json!("relaxed");
+    body["accountAffinity"] = json!("preferred");
     body["requireCodexClient"] = json!(true);
     body["migrateSessionOnAccountLoss"] = json!(false);
     body["sessionErrorProtection"]["threshold"] = json!(7);
@@ -197,7 +197,7 @@ async fn account_affinity_saves_and_old_api_clients_keep_the_saved_mode() {
             .unwrap();
         assert_eq!(saved.status(), StatusCode::OK);
         let data = response_json(saved).await;
-        assert_eq!(data["data"]["accountAffinity"], "relaxed");
+        assert_eq!(data["data"]["accountAffinity"], "preferred");
         assert_eq!(data["data"]["requireCodexClient"], true);
         assert_eq!(data["data"]["migrateSessionOnAccountLoss"], false);
         assert_eq!(data["data"]["sessionErrorProtection"]["threshold"], 7);

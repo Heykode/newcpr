@@ -319,9 +319,19 @@ pub struct FrozenAccountScope {
     fast_mode_override: Option<FastMode>,
     quality_model_account: Option<ProviderAccountId>,
     restricted_accounts: Option<Arc<BTreeSet<ProviderAccountId>>>,
+    catalog_providers: Option<Arc<BTreeSet<ProviderKind>>>,
 }
 
 impl FrozenAccountScope {
+    pub(crate) fn excluding_provider(&self, provider: &ProviderKind) -> Self {
+        let mut scope = self.clone();
+        // 目录过滤只复制平台集合；请求选路仍持有原始权限与同一份账号目录。
+        let mut kinds = self.provider_kinds().clone();
+        kinds.remove(provider);
+        scope.catalog_providers = Some(Arc::new(kinds));
+        scope
+    }
+
     #[must_use]
     pub fn restricted_to_accounts(&self, accounts: &BTreeSet<ProviderAccountId>) -> Self {
         let mut scope = self.clone();
@@ -395,6 +405,7 @@ impl FrozenAccountScope {
             fast_mode_override: None,
             quality_model_account: None,
             restricted_accounts: None,
+            catalog_providers: None,
         }
     }
 
@@ -462,6 +473,13 @@ impl FrozenAccountScope {
         let Some(account) = self.directory.account(account_id) else {
             return false;
         };
+        if self
+            .catalog_providers
+            .as_ref()
+            .is_some_and(|providers| !providers.contains(account.provider_kind()))
+        {
+            return false;
+        }
         if self.quality_model_account.as_ref() != Some(account_id)
             && !accepts(account.model_access())
         {
@@ -547,6 +565,9 @@ impl FrozenAccountScope {
 
     #[must_use]
     pub fn provider_kinds(&self) -> &BTreeSet<ProviderKind> {
+        if let Some(providers) = &self.catalog_providers {
+            return providers;
+        }
         match &self.client_scope {
             ClientRoutingScope::AllAccounts => self.directory.providers_with_accounts(),
             ClientRoutingScope::Restricted { provider_kinds, .. } => provider_kinds,

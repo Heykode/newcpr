@@ -432,7 +432,7 @@ async fn load_settings(
                 model_mappings_json, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json,
                 responses_max_decompressed_body_bytes,
-                overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, session_affinity_ttl_hours, account_affinity,
+                overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, session_affinity_ttl_hours, account_affinity_json ->> 'mode' as account_affinity,
                 migrate_session_on_account_loss, require_codex_client, session_error_protection_revision, session_error_protection_json,
                 codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model
          from runtime_settings where id = 1",

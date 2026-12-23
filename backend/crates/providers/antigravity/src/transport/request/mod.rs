@@ -161,6 +161,9 @@ pub(super) fn request_body(
                                     "client"
                                         | "goog-originating-logical-product-id"
                                         | "goog-originating-service-id"
+                                        | "inbound_edges"
+                                        | "fork_source_cascade_id"
+                                        | "fork_boundary_step_index"
                                 ) {
                                     Edit::Remove
                                 } else {
@@ -221,4 +224,60 @@ fn prepend_system_prompt(
         },
         Some(("parts", &parts)),
     )
+}
+
+/// AICode 将业务请求直接作为正文，体验与额度开关由当前选型和账号设置决定
+pub(super) fn aicode_body(
+    body: &RawValue,
+    experience: &str,
+    user_tier: &str,
+    credits: bool,
+) -> Result<Box<RawValue>, ProviderError> {
+    let rewrite = || -> Result<_, serde_json::Error> {
+        let fields: Fields<'_> = serde_json::from_str(body.get())?;
+        let empty: &RawValue = serde_json::from_str("{}")?;
+        let existing = fields
+            .0
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "aicode")
+            .map(|(_, value)| *value)
+            .filter(|value| value.get() != "null")
+            .unwrap_or(empty);
+        let experience = serde_json::value::to_raw_value(experience)?;
+        let credits = credits
+            .then(|| serde_json::value::to_raw_value(&[super::account::GOOGLE_ONE_AI]))
+            .transpose()?;
+        let aicode = edit_fields(
+            existing,
+            serde_json::from_str(existing.get())?,
+            |name, _| {
+                Ok(if matches!(name, "experience" | "enabledCredits") {
+                    Edit::Remove
+                } else {
+                    Edit::Keep
+                })
+            },
+            std::iter::once(("experience", experience.as_ref()))
+                .chain(credits.as_deref().map(|value| ("enabledCredits", value))),
+        )?;
+        let entitlement =
+            serde_json::value::to_raw_value(&serde_json::json!({"userTier": user_tier}))?;
+        edit_fields(
+            body,
+            fields,
+            |name, _| {
+                Ok(if matches!(name, "model" | "aicode" | "entitlement") {
+                    Edit::Remove
+                } else {
+                    Edit::Keep
+                })
+            },
+            [
+                ("aicode", aicode.as_ref()),
+                ("entitlement", entitlement.as_ref()),
+            ],
+        )
+    };
+    rewrite().map_err(|error| unsent(ProviderErrorKind::InvalidRequest).with_source(error))
 }

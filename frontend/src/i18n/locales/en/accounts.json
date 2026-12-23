@@ -344,6 +344,9 @@
       "cost": "Cost"
     },
     "onboarding": {
+      "authorizationCode": "Authorization code",
+      "authorizationCodePlaceholder": "Paste the authorization code",
+      "antigravityCallbackHelp": "After signing in with Google, paste the code shown on the authorization page.",
       "fileReadingFailedTryAgain": "File reading failed, please try again",
       "uploadFiles": "Upload files",
       "authorizationExpired": "Authorization expired, start again or check whether authorization completed",

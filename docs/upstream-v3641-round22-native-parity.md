@@ -81,9 +81,11 @@ NewCPR `codex/upstream-v3680-final` 基于 `origin/main` 的
   [既有边界](upstream-v3641-round2-native-parity.md)；不影响管理员下游 Key、模型统计与请求记录。
   不恢复 SIWC 或已退役入口，不替换 QX、Team 维护、出口、模板、排班和入池逻辑。
 
-## 复查修正与待验收项
+## 复查修正与补验
 
-以下用例针对复查修正，尚未在隔离环境执行，不计入下方初次适配的结果。
+在指定隔离环境中补验了以下四个回归用例，修正前失败、修正后通过。
+这里记录的是第 22 轮的行为，不计入下方初次适配的结果。后续亲和模式变更见
+[第 23 轮](upstream-v3641-round23-native-parity.md)。
 
 - `queued_session_rechecks_owner_loss_before_switching_accounts`：排队期间及取得替代租约后停用原账号，
   核对三种亲和、严格子线程、等待名额回收、保留绑定、新会话、原账号恢复及允许迁移对照。

@@ -344,6 +344,9 @@
       "cost": "费用"
     },
     "onboarding": {
+      "authorizationCode": "授权码",
+      "authorizationCodePlaceholder": "请粘贴授权码",
+      "antigravityCallbackHelp": "完成 Google 授权后，粘贴页面显示的授权码。",
       "fileReadingFailedTryAgain": "文件读取失败，请重新选择",
       "uploadFiles": "上传文件",
       "authorizationExpired": "授权已过期，可重新开始或检查已完成的授权结果",

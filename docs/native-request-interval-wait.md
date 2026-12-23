@@ -36,7 +36,7 @@
 修复前，AGY 的三个间隔用例和 xAI 的两个间隔用例均复现未入队失败。
 
 Provider 用例覆盖 AGY GenAI/Chat 与 xAI 的连续五请求、排队关闭、队满、超时、取消回收、
-CountTokens 等待、模型资格重查、Strict/Preferred/Relaxed 分流，以及队列失败换号对固定归属的保护。
+CountTokens 等待、模型资格重查、Strict/Preferred 分流，以及队列失败换号对固定归属的保护。
 Core 用例覆盖候选资格、短间隔唤醒与 FIFO；Store 用例直接使用真实 Redis，核对五次
 原子准入至少间隔 50ms、执行计数为五及释放后归零。
 

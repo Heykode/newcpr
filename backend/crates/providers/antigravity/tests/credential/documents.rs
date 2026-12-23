@@ -35,11 +35,12 @@ pub(super) async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts
     let config: OAuthRegistration = serde_json::from_value(json!({
         "client_id":"fixture-client", "client_secret":"fixture-secret",
         "redirect_uri":"http://127.0.0.1:8020/callback",
-        "resource_scopes":["fixture-resource"], "resource_origin":origin,
+        "authorization_scopes":["fixture-login"],"resource_scopes":["fixture-resource"], "resource_origin":origin,
     }))
     .unwrap();
     let store = Fixture::new(&origin).store;
     let credentials = CredentialService {
+        clients: Default::default(),
         kind: ProviderKind::new("antigravity").unwrap(),
         accounts: store.clone(),
         leases: store.clone(),
@@ -52,7 +53,7 @@ pub(super) async fn fixture() -> (MockServer, CredentialService, Arc<MemoryPorts
             )
             .unwrap(),
         ),
-        oauth: Arc::new(GoogleOAuth::with_endpoints(
+        oauth: Some(GoogleOAuth::with_endpoints(
             config,
             &format!("{origin}/token"),
             &format!("{origin}/userinfo"),
@@ -114,7 +115,7 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     record.email = Some("previous@example.org".into());
     record.plan_type = Some("Google AI Pro".into());
     let material = document(json!({
-        "schema_version":2, "registration":credentials.oauth.registration(), "subject":"fixture-subject",
+        "schema_version":2, "registration":credentials.oauth().unwrap().registration(), "subject":"fixture-subject",
         "access_token":"expired-access", "refresh_token":"fixture-refresh", "scopes":["untrusted-scope"],
     }));
     let exported = credentials
@@ -147,7 +148,7 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     );
     assert_eq!(
         entry["credentials"]["registration"],
-        credentials.oauth.registration()
+        credentials.oauth().unwrap().registration()
     );
     // 文件中的历史观测不能替代本次导入的身份、权限和有效期验证
     exported_file["accounts"][0]["userId"] = json!("forged-subject");
@@ -162,7 +163,7 @@ async fn expired_access_exports_as_refreshable_file_and_reimports_with_local_nam
     let loaded = &result.credentials[0];
     assert_eq!(
         loaded.preserve_catalog_etag,
-        Some(credentials.oauth.registration())
+        Some(credentials.oauth().unwrap().registration())
     );
     assert_eq!(loaded.name, "Local name");
     assert_eq!(loaded.email.as_deref(), Some("verified@example.org"));
@@ -189,7 +190,7 @@ async fn unnamed_account_exports_and_reimports_with_verified_identity() {
         .export_credentials(vec![ProviderExportCredentialInput {
             account: unnamed,
             provider_material: document(json!({
-                "schema_version":2, "registration":credentials.oauth.registration(), "subject":"fixture-subject",
+                "schema_version":2, "registration":credentials.oauth().unwrap().registration(), "subject":"fixture-subject",
                 "access_token":"expired-access", "refresh_token":"fixture-refresh", "scopes":[],
             })),
         }])
@@ -489,7 +490,7 @@ async fn rotation_keeps_subject_and_holds_leases_until_commit() {
     assert_eq!(prepared.facts().name, "Fixture");
     assert_eq!(
         prepared.facts().preserve_catalog_etag,
-        Some(credentials.oauth.registration())
+        Some(credentials.oauth().unwrap().registration())
     );
     let (_, guard) = prepared.into_parts();
     guard.finish();
@@ -501,7 +502,7 @@ async fn export_rejects_foreign_registration_or_mismatched_subject() {
     let (_, credentials, _) = fixture().await;
     for (registration, subject) in [
         ("wrong-client".to_owned(), "fixture-subject"),
-        (credentials.oauth.registration(), "wrong-subject"),
+        (credentials.oauth().unwrap().registration(), "wrong-subject"),
     ] {
         let result = credentials.export_credentials(vec![ProviderExportCredentialInput {
             account: account(), provider_material: document(json!({"schema_version":2, "registration":registration,"subject":subject,"access_token":"access","refresh_token":"refresh","scopes":[]})),

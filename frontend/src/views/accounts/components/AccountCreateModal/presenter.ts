@@ -1,5 +1,6 @@
 import type { AccountRow } from '../../constants'
 import type { AccountCreateForm, AccountCreateProvider } from './model'
+import { t } from '@/i18n'
 import { formatProviderLabel, isSupportedProvider } from '@/utils/providers'
 
 interface AccountCreatePresentationInput {
@@ -104,7 +105,7 @@ function resolveModal(
 
 function resolveOAuth(provider: AccountCreateProvider | undefined, authUrl: string) {
   if (provider === 'antigravity')
-    return { authUrl, callbackLabel: '完整回调地址', callbackPlaceholder: 'http://localhost:8085/auth/callback?code=...&state=...' }
+    return { authUrl, callbackLabel: t('accounts.onboarding.authorizationCode'), callbackPlaceholder: t('accounts.onboarding.authorizationCodePlaceholder') }
   if (provider === 'xai') {
     return {
       authUrl,

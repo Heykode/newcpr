@@ -198,6 +198,7 @@ fn test_tree_should_match_frozen_rust_mirror() {
         "tests/openai/responses/websocket/connection/mod.rs",
         "tests/openai/responses/websocket/connection/transport.rs",
         "tests/openai/responses/websocket/capture.rs",
+        "tests/openai/responses/websocket/client_access.rs",
         "tests/openai/responses/websocket/forward.rs",
         "tests/openai/responses/websocket/interrupt.rs",
         "tests/openai/responses/websocket/mod.rs",

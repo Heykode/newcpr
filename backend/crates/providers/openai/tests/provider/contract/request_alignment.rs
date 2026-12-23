@@ -218,28 +218,25 @@ async fn capture(
     match original.get("prompt_cache_key") {
         Some(value) => {
             assert_ne!(&body["prompt_cache_key"], value);
-            assert!(uuid::Uuid::parse_str(body["prompt_cache_key"].as_str().unwrap()).is_ok());
+            assert_eq!(
+                hex::decode(body["prompt_cache_key"].as_str().unwrap())
+                    .unwrap()
+                    .len(),
+                32
+            );
         }
         None => assert!(body.get("prompt_cache_key").is_none()),
     }
     for name in ["authorization", "chatgpt-account-id", "x-client-request-id"] {
         assert!(!headers[name].is_empty(), "{name}");
     }
-    if same_account {
-        for name in ["session-id", "thread-id", "x-codex-window-id"] {
-            assert!(!headers[name].is_empty(), "{name}");
-        }
-        assert_eq!(headers["session_id"], headers["session-id"]);
-    } else {
-        for name in [
-            "session-id",
-            "session_id",
-            "thread-id",
-            "conversation_id",
-            "x-codex-window-id",
-        ] {
-            assert!(!headers.contains_key(name), "{name}");
-        }
+    for name in ["session-id", "thread-id", "x-codex-window-id"] {
+        assert!(!headers[name].is_empty(), "{name}");
+    }
+    assert_eq!(headers["session_id"], headers["session-id"]);
+    assert_eq!(headers["thread-id"], headers["x-client-request-id"]);
+    if let Some(conversation) = headers.get("conversation_id") {
+        assert_eq!(conversation, &headers["thread-id"]);
     }
     assert_eq!(
         headers["x-codex-installation-id"].to_str().unwrap(),

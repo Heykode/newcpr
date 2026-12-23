@@ -146,7 +146,7 @@ fn assert_isolated_request(
         ("x-codex-window-id", "window_id", "codexWindowId"),
     ] {
         let value = headers.get(header).map(|v| v.to_str().unwrap());
-        assert_eq!(value.is_some(), !switched, "{header}, owner={owner:?}");
+        assert!(value.is_some(), "{header}, owner={owner:?}");
         assert_eq!(body.get(alias), value.map(Value::from).as_ref());
         assert_eq!(body["client_metadata"].get(key), body.get(alias));
     }
@@ -161,10 +161,14 @@ fn assert_isolated_request(
     );
     if switched {
         assert!(!headers.contains_key("conversation_id"));
-        assert!(uuid::Uuid::parse_str(headers["x-client-request-id"].to_str().unwrap()).is_ok());
-    } else {
-        assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
+        assert_eq!(
+            hex::decode(headers["x-client-request-id"].as_bytes())
+                .unwrap()
+                .len(),
+            32
+        );
     }
+    assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
     for metadata in [body, &body["client_metadata"]] {
         assert_eq!(
             metadata.get(CLIENT_SESSION_KEY),
@@ -174,10 +178,7 @@ fn assert_isolated_request(
             "ws_request_header_thread-id",
             "ws_request_header_x-client-request-id",
         ] {
-            assert_eq!(
-                metadata.get(name),
-                (!switched).then(|| json!("source-thread")).as_ref()
-            );
+            assert_eq!(metadata[name], headers["thread-id"].to_str().unwrap());
         }
     }
     for (name, values) in CLIENT_ACCOUNT_HEADERS {
@@ -220,6 +221,14 @@ fn assert_isolated_request(
     } else {
         client_account_metadata()
     };
+    expected_turn_metadata.insert(
+        "ws_request_header_thread-id".into(),
+        json!(headers["thread-id"].to_str().unwrap()),
+    );
+    expected_turn_metadata.insert(
+        "ws_request_header_x-client-request-id".into(),
+        json!(headers["x-client-request-id"].to_str().unwrap()),
+    );
     expected_turn_metadata.insert("parent_response_id".to_owned(), json!("client-correlation"));
     expected_turn_metadata.insert("workspace".to_owned(), json!("/工作区"));
     expected_turn_metadata.insert("future".to_owned(), json!({"traceparent":"business-value"}));

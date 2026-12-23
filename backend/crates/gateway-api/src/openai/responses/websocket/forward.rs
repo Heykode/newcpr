@@ -40,11 +40,11 @@ pub(super) struct ConnectionReplaySnapshot {
 impl ConnectionReplaySnapshot {
     pub(super) fn decode(
         &mut self,
-        payload: &str,
+        body: serde_json::Map<String, serde_json::Value>,
         headers: &super::super::request::OpenAiRequestHeaders,
     ) -> Result<DecodedResponsesRequest, super::protocol::ResponseCreateFrameError> {
         let (request, window_id, rollover) = super::protocol::decode_response_create_for_window(
-            payload,
+            body,
             headers,
             self.last_window_id.as_deref(),
             !self.seen_request,

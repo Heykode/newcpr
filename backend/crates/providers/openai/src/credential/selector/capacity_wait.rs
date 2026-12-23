@@ -448,15 +448,9 @@ impl CodexCredentialSelector {
                 policy: request.attempt.account_selection_policy(),
                 now: SystemTime::now(),
                 excluded_accounts: excluded,
-                preferred_account: pinned.clone().or_else(|| {
-                    (request
-                        .attempt
-                        .account_selection_policy()
-                        .account_affinity()
-                        != gateway_core::account::AccountAffinity::Relaxed)
-                        .then(|| affinity.preferred_account().cloned())
-                        .flatten()
-                }),
+                preferred_account: pinned
+                    .clone()
+                    .or_else(|| affinity.preferred_account().cloned()),
                 preferred_account_overrides_weight: true,
                 round_robin_cursor: Self::session_round_robin_cursor(
                     request,
@@ -596,12 +590,10 @@ impl CodexCredentialSelector {
                 candidates.retain(|candidate| candidate.account.id() == pin);
             }
             state.context.now = SystemTime::now();
-            state.context.preferred_account = state.pinned.clone().or_else(|| {
-                (state.context.policy.account_affinity()
-                    != gateway_core::account::AccountAffinity::Relaxed)
-                    .then(|| state.affinity.preferred_account().cloned())
-                    .flatten()
-            });
+            state.context.preferred_account = state
+                .pinned
+                .clone()
+                .or_else(|| state.affinity.preferred_account().cloned());
             state.context.bound_session_account = continuation.clone().or_else(|| {
                 state
                     .observed_affinity_binding

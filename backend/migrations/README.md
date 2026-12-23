@@ -157,6 +157,11 @@ SIWC 主体绑定空工作区，保留已有 OAuth 与 Google 身份的成本、
 其独立策略版本从 1 开始。保留已有账号、并发、亲和、最低客户端版本和账号错误保护设置。
 新程序读取这些字段，升级须使用对应迁移计划，不直接跨版本回退。
 
+`0128_account_affinity_json.sql` 将 `runtime_settings.account_affinity` 转为
+`account_affinity_json`。原 `preferred` 保持不变，`strict` 与旧 `relaxed` 统一为
+`strict`。不改并发、会话失效迁移开关、版本号或其他设置。新旧程序的列名不同，
+升级时不能混跑，也不能直接回滚镜像。接口仍使用字符串，未提交模式时保留整个对象。
+
 升级前核对 `_sqlx_migrations`：已有 `0117` 时必须是主线的 `account sale price`。
 运行过旧分支 `0117_quota_reset_tolerance.sql` 的数据库不能直接升级。隔离测试库应重建，
 持久库应先停下并另行评估备份恢复及数据迁移，不得手改迁移记录或校验和。

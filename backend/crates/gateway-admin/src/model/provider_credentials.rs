@@ -1157,13 +1157,6 @@ pub fn resolve_observed_plan<'a>(
 }
 
 impl ProviderQuota {
-    /// 保留账号已有的套餐子类型，仅在缺失时使用上游额度快照补全。
-    pub(crate) fn fill_missing_plan_type(&self, account_plan_type: &mut Option<String>) {
-        if explicit_plan_type(account_plan_type.as_deref()).is_none() {
-            *account_plan_type = explicit_plan_type(self.plan_type.as_deref()).map(str::to_owned);
-        }
-    }
-
     /// 选择账号用量统计的周/月窗口，同时返回展示所需的周期事实。
     ///
     /// 只使用边界完整、可归属到整个账号的窗口；周优先于月，同周期保持

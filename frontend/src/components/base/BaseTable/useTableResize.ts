@@ -43,20 +43,9 @@ export function useTableResize<Row extends object>(
   onResize: (width: number, oldWidth: number, column: BaseTableColumn<Row>, event: PointerEvent | KeyboardEvent) => void,
 ) {
   const ruler = computed(() => props.ruler)
-  const localWidths = shallowRef(new Map<string, number>())
+  const emptyWidths = new Map<string, number>()
   const draft = shallowRef<Map<string, number>>()
-  // 标尺内的修改只更新草稿。没有列偏好来源的独立表格仍使用实例内的列宽。
-  const widths = computed({
-    get: () => draft.value ?? ruler.value?.widths.value ?? localWidths.value,
-    set(next: Map<string, number>) {
-      if (draft.value)
-        draft.value = next
-      else if (ruler.value)
-        ruler.value.widths.value = next
-      else
-        localWidths.value = next
-    },
-  })
+  const widths = computed(() => draft.value ?? ruler.value?.widths.value ?? emptyWidths)
   const lastResize = shallowRef<{ key: string, widths: Map<string, number>, leading?: number[] }>()
   const columns = computed(() => {
     // 其他标签页更新列宽时，丢弃上一次拖动临时固定的左侧宽度。
@@ -94,8 +83,7 @@ export function useTableResize<Row extends object>(
   })
   let drag: { pointer: number, x: number, right: number, width: number, column: BaseTableColumn<Row> } | undefined
   const preview = shallowRef<{ key: string, width: number }>()
-  const editing = computed(() => !!ruler.value?.finish)
-  const headerHandles = computed(() => !ruler.value && props.resizable)
+  const editing = computed(() => !!draft.value)
   const available = computed(() => !!table.value && !props.loading && columns.value.some(canResize))
 
   watch([ruler, available], ([editor, enabled], _, onCleanup) => {
@@ -134,11 +122,11 @@ export function useTableResize<Row extends object>(
   }
 
   function clearWidth(key: string) {
-    if (drag || !widths.value.has(key))
+    if (!draft.value || drag || !draft.value.has(key))
       return false
     const next = new Map(widths.value)
     next.delete(key)
-    widths.value = next
+    draft.value = next
     return true
   }
 
@@ -160,7 +148,7 @@ export function useTableResize<Row extends object>(
   }
 
   function commit(column: BaseTableColumn<Row>, width: number, previous: number, event: PointerEvent | KeyboardEvent) {
-    if (width === previous)
+    if (!draft.value || width === previous)
       return
     // 普通边界由右侧弹性列消化变化。末端紧邻固定列时，保留左侧弹性以铺满容器。
     const header = (event.currentTarget as HTMLElement).closest<HTMLTableCellElement>('th, td')!
@@ -172,7 +160,7 @@ export function useTableResize<Row extends object>(
         ? undefined
         : Array.from(header.closest('tr')!.cells).slice(0, header.cellIndex).map(cell => cell.getBoundingClientRect().width),
     }
-    widths.value = next
+    draft.value = next
     onResize(width, previous, column, event)
   }
 
@@ -181,7 +169,7 @@ export function useTableResize<Row extends object>(
     const header = handle.parentElement
     const root = table.value
     const viewport = guide.value?.parentElement
-    if (props.loading || event.button !== 0 || drag || !header || !root || !viewport || !guide.value)
+    if (!draft.value || props.loading || event.button !== 0 || drag || !header || !root || !viewport || !guide.value)
       return
     handle.setPointerCapture(event.pointerId)
     const bounds = header.getBoundingClientRect()
@@ -193,10 +181,7 @@ export function useTableResize<Row extends object>(
       width: header.offsetWidth,
       column,
     }
-    // 容器可能高于实际表格，参考线止于末行或合计行。
-    guide.value.style.maxHeight = `${editing.value
-      ? bounds.bottom - frame.top
-      : root.offsetHeight}px`
+    guide.value.style.maxHeight = `${bounds.bottom - frame.top}px`
     guide.value.hidden = false
     move(event)
   }
@@ -234,7 +219,7 @@ export function useTableResize<Row extends object>(
       return
     }
     const header = (event.currentTarget as HTMLElement).parentElement
-    if (props.loading || drag || !header || !['ArrowLeft', 'ArrowRight'].includes(event.key))
+    if (!draft.value || props.loading || drag || !header || !['ArrowLeft', 'ArrowRight'].includes(event.key))
       return
     event.preventDefault()
     const width = header.offsetWidth
@@ -247,7 +232,6 @@ export function useTableResize<Row extends object>(
   return {
     columns,
     editing,
-    headerHandles,
     preview,
     resetLayout,
     clearWidth,

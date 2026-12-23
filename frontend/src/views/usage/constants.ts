@@ -35,7 +35,7 @@ export const usageRecordColumns: ConfigurableTableColumn<UsageDisplayRecord>[] =
   { key: 'createdAtDisplay', resizeMin: 96, label: '时间', kind: 'datetime', width: 128 },
   { key: 'clientIp', resizeMin: 96, label: 'IP', kind: 'custom', size: '3xl' },
   { key: 'userAgent', resizeMin: 144, label: 'User-Agent', kind: 'custom', size: '4xl' },
-  { key: 'actions', resizeMin: 64, resizable: true, label: '操作', kind: 'actions', actionCount: 1, hideable: false },
+  { key: 'actions', label: '操作', kind: 'actions', actionCount: 1, hideable: false },
 ]
 
 export const opsErrorColumns: ConfigurableTableColumn<OpsErrorRow>[] = [

@@ -402,7 +402,10 @@ async fn switched_account_filters_only_the_first_frame_and_continues_under_works
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket =
             crate::transport::accept_codex_test_websocket_with(stream, |request, _| {
-                assert!(!request.headers().contains_key("session-id"));
+                assert_scoped_id(
+                    request.headers()["session-id"].to_str().unwrap(),
+                    "rotation-session",
+                );
                 assert!(!request.headers().contains_key("x-codex-turn-state"));
             })
             .await;
@@ -488,8 +491,8 @@ async fn switched_account_filters_only_the_first_frame_and_continues_under_works
     assert_eq!(frames[0]["input"][0], input[0]);
     let git = |item: &Value| correlation::desktop_git_state(item["output"].as_str().unwrap());
     let first_git = git(&frames[0]["input"][1]);
-    assert!(first_git.get("sessionId").is_none());
-    assert!(first_git.get("threadId").is_none());
+    assert!(first_git["sessionId"].is_string());
+    assert!(first_git["threadId"].is_string());
     assert_eq!(first_git["branch"], "main");
     assert!(first_git.get("path").is_none());
     assert_eq!(frames[1]["previous_response_id"], "resp_rotated");
@@ -499,6 +502,8 @@ async fn switched_account_filters_only_the_first_frame_and_continues_under_works
     let replayed_git = git(&frames[2]["input"][git_index]);
     assert!(replayed_git["sessionId"].is_string());
     assert!(replayed_git["threadId"].is_string());
+    assert_eq!(first_git["sessionId"], replayed_git["sessionId"]);
+    assert_eq!(first_git["threadId"], replayed_git["threadId"]);
     assert!(replayed_git.get("path").is_none());
     let cache_key = frames[0]["prompt_cache_key"].as_str().unwrap();
     assert!(!cache_key.is_empty());
@@ -509,7 +514,7 @@ async fn switched_account_filters_only_the_first_frame_and_continues_under_works
         assert_eq!(turn["future_field"], "preserved");
         assert!(!turn["workspaces"].to_string().contains("private"));
         for key in ["session_id", "thread_id", "window_id"] {
-            assert_eq!(turn.get(key).is_some(), n != 0);
+            assert!(turn.get(key).is_some(), "{key}");
         }
         assert_eq!(
             metadata.get("x-codex-turn-state").and_then(Value::as_str),
@@ -1022,10 +1027,7 @@ async fn privacy_header_change_isolates_websocket_then_reuses_stable_headers() {
 
 fn assert_scoped_id(actual: &str, original: &str) {
     assert_ne!(actual, original);
-    assert!(
-        uuid::Uuid::parse_str(actual).is_ok(),
-        "scoped ID must retain UUID format"
-    );
+    assert_eq!(hex::decode(actual).unwrap().len(), 32);
 }
 
 fn assert_scoped_search_body(actual: &[u8], original: &[u8]) {

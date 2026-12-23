@@ -54,7 +54,7 @@ do not replace transport identity, account authorization or billing contracts.
 - For native Chat and Responses, `x-session-id` and `x-conversation-id` are
   generation preferences (upstream `068ba6a`). Ignore blank native header values
   before trying the underscore spelling. Keep explicit sessions first, and
-  do not use these preferences for Relaxed, Guardian or native continuation
+  do not use these preferences for Guardian, diagnostic picks or native continuation
   selection. A preference alone cannot claim a Responses turn alias.
   Keep the six-source order, non-forwarding, migration and fail-closed store
   contract. Do not classify all supplementary bindings as optional cache keys.
@@ -120,8 +120,9 @@ do not replace transport identity, account authorization or billing contracts.
 
 ### Optional Preferred Mode
 
-- Migration 0068 only widens the existing check constraint. Strict remains the
-  default; upgrades do not rewrite existing settings or account identity.
+- Migration 0128 stores the affinity mode as JSON, preserving Preferred and
+  mapping the retired Relaxed mode to Strict. Strict remains the default.
+  Preserve other settings and unknown JSON members; reject retired modes on writes.
 - Preferred uses the root binding for children and selects an eligible primary
   before weight-based alternatives. Temporary spillover renews the observed
   primary generation; streaming and compact success must not move that primary.
@@ -133,9 +134,7 @@ do not replace transport identity, account authorization or billing contracts.
 - A retained alias without a primary may use the existing atomic initial claim.
   Unavailable storage is not a missing binding. Connection-local replay is
   rejected before selection, leases, alias writes or primary renewal.
-- Relaxed now shares the root binding. It may move the root on admission; do not
-  restore the previous independent-child behavior or migrate the primary on completion.
-  Cover restoration, native-owner conflicts, concurrent claims, successful
+- Cover restoration, native-owner conflicts, concurrent claims, successful
   spillover/return, compact completion, model restrictions and capacity-wait selection.
 - Align turn aliases with upstream `e39041782`: new records name the root
   session and retain the child's follow-only fact independently of the current
@@ -147,7 +146,7 @@ do not replace transport identity, account authorization or billing contracts.
 - Preferred retains a temporarily blocked primary (capacity, interval, cooldown,
   model restriction, quota reset within the recovery window). Unknown/far/stale
   exhausted-quota resets still migrate at admission. Use the official session hash for stable spillover ordering.
-- `migrateSessionOnAccountLoss` defaults to true in all three modes. When false,
+- `migrateSessionOnAccountLoss` defaults to true in both modes. When false,
   check a real binding against the original account before migration, including
   inherited root and legacy bindings. In all modes recheck the owner on capacity
   rescans, queue polling and final admission, using fresh account facts. Disabled,
@@ -189,8 +188,9 @@ that retired routing behavior.
   system/developer texts, then the first user text. Ignore later turns, tools and
   media URLs; no first user text means no content preference. Explicit nonempty
   prompt cache keys take priority. Both namespaces are client-key isolated.
-- Strict/Preferred honor the configured mode; Relaxed skips preference storage.
-  Only with migration enabled, Preferred may discard an optional cache preference on store failure, across
+- Strict/Preferred honor the configured mode. Cache-only preferences are not
+  protected sessions, even with migration disabled. A required-account probe
+  must not read or update them. Preferred may discard a cache preference on store failure, across
   direct, cached projection, waiting and admission paths. A CAS conflict still
   releases capacity and retries. Real session/Strict failures remain fail-closed.
 - Cache preferences do not supply turn aliases, continuation observations, state
@@ -230,7 +230,7 @@ allocation cursor. Affinity hits must not distort the order of new sessions.
 - Only an immediate, non-pinned RoundRobin allocation that misses affinity consumes
   a position. Hits, explicit/diagnostic picks, failed leases, queued promotion and
   alternate selection after queueing do not consume one. Ready before enqueue is immediate.
-- Keep Strict/Preferred/Relaxed migration rules and Preferred's deterministic order
+- Keep Strict/Preferred migration rules and Preferred's deterministic order
   with an existing binding. Optional Preferred cache binding failure can be discarded,
   but a real RR allocation must still commit the cursor without that claim.
 - Keep local generation tokens and raw-ID/JSON legacy upgrade support. No second

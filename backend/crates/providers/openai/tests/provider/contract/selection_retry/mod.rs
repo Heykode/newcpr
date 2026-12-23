@@ -633,11 +633,7 @@ async fn native_queue_timeout_recovers_through_core_and_full_client_replay() {
     let owner = ProviderAccountId::new("acct_scope_old").unwrap();
     let spare = ProviderAccountId::new("acct_scope_new").unwrap();
     let kind = ProviderKind::new("openai").unwrap();
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         for busy in [true, false] {
             let store = Arc::new(MemoryAccountStore::default());
             create_account(&store, owner.as_str()).await;

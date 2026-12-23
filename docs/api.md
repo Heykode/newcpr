@@ -27,9 +27,10 @@ Client Key 通过账号分组限定路由范围：未绑定分组时可使用全
 重放安全边界时跨 Provider fallback。
 
 Client Key 鉴权后，`requireCodexClient` 控制是否只允许能从请求头识别的 Codex 客户端。
-默认 `false`，未知客户端仍可用。开启后所有平台的模型请求、目录、GenAI 计数和新 WebSocket
-握手均执行该检查。未识别时返回 `403`：OpenAI 为 `codex_client_required`，
-Messages 为 `permission_error`，GenAI 为 `PERMISSION_DENIED`。只读 `/v1/cpr/link`
+默认 `false`，未知客户端仍可用。该检查和最低版本只约束 OpenAI。仅限 OpenAI 的入口
+在鉴权后检查；混合平台 Key 的目录移除受限平台，生成及重试在选中该平台时拒绝，
+不影响其他平台的同名模型。Responses WebSocket 每轮使用当前策略。未识别时
+返回 `403 codex_client_required`，Messages 按协议映射。只读 `/v1/cpr/link`
 仍校验密钥和共享权限，不检查客户端及版本。识别依靠 User-Agent 产品段或
 `originator: Codex Desktop`，单独的 `version` 不算身份；请求头不能证明软件来源。
 
@@ -201,7 +202,7 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 }
 ```
 
-网关保留业务参数及扩展字段，按 Client Key 隔离线程和会话标识，生成 `params._meta._codex_apps` 并管理上游 MCP 会话。
+网关保留业务参数及扩展字段，按 Client Key 与所选账号隔离线程和会话标识，生成 `params._meta._codex_apps` 并管理上游 MCP 会话。
 文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不额外添加 `version`。选择身份透传时，三个接口都保留客户端已有的身份头。
 
 创建文件时按会话亲和策略选号。确认和读取时重新检查创建 Key、原账号权限与 OAuth 身份。
@@ -323,13 +324,10 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 另外过滤下游 `x-stainless-*`、`sec-ch-ua*`、`sec-fetch-*`、`Origin` 和 `Referer`；
 这些字段描述的是下游 SDK、浏览器和页面环境，不作为网关出站身份继承。
 先提取 `session_id` 的会话语义，再丢弃其原样透传值；同时存在时仍以 `session-id` 为先。
-出站保留的会话、线程、窗口和显式缓存键按可信 Client Key ID 与客户端原始标识稳定映射，不同 Key 隔离。
-Responses 明确换号时，仅本次 HTTP/WS 出站省略 `session_id`、`thread_id`、`window_id`、`codexWindowId`
-及对应的 `session-id`、`thread-id`、`x-codex-window-id` 请求头，不从本地锚点补发 `session_id`、`conversation_id` 兼容头。
-清理覆盖正文、`client_metadata`、对象或字符串形式的轮次元数据、`ws_request_header_*` 副本及
-`ws_request_header_oai_client_session`。复用这些会话、线程或窗口编号的 `x-client-request-id` 一并移除，
-没有独立值时请求头使用本次网关请求 ID 的映射值。保留独立请求 ID、正文 `conversation_id`、父线程引用和 `context_window_id` 的映射。
-同账号或归属未知时不做这项清理，换号后再次由新账号处理的请求恢复正常映射。
+出站会话、线程、窗口和显式缓存键按可信 Client Key ID、选中的本地账号 ID 与原始标识稳定映射。
+Responses 换号首包就使用新账号的映射，覆盖 HTTP/WS 请求头、正文、`client_metadata`、
+对象或字符串形式的轮次元数据及 `ws_request_header_*` 副本。此后同账号同 Key 复用同一映射。
+换号时清除旧账号的 `ws_request_header_oai_client_session` 和轮次状态，不改变原始选号锚点。
 换号首包只从出站副本移除 `encrypted_content` 为非空白字符串且未被引用的 `reasoning` 项。
 显式 `item_reference`、仅含 ID 的引用、压缩历史及工具密文仍保留。下一次同账号请求不再过滤。
 即使 `prompt_cache_key` 与会话编号同值也保留其映射，未提供时不补造；不影响本地选号和历史匹配。
@@ -341,22 +339,22 @@ Responses 明确换号时，仅本次 HTTP/WS 出站省略 `session_id`、`threa
 按官方 `ad7ed6ba`，已认证 Responses HTTP/WS 使用经过账号/Key 隔离的有效非空
 `x-codex-installation-id`，配置的 Responses 上游同样适用。Guardian sampler 不补该头；
 模型目录与独立 Images/JSON、Live 不发送安装头，也不接受下游伪造值。
-正文设备身份和账号/Key 隔离保留。真实 UUIDv7 关联标识保留创建时间，其他值使用稳定 UUIDv4；
-合法 UUID 加规范 u64 的窗口保留后缀，context window 独立映射。普通显式缓存键独立于线程，
+正文设备身份和账号/Key 隔离保留。真实 UUIDv7 关联标识保留创建时间，其他值使用 64 位十六进制摘要；
+UUIDv7 加规范 u64 的窗口保留后缀，context window 独立映射。普通显式缓存键独立于线程，
 同 scope 的相同原值映射相同；没有传缓存键时不补造。turn 引用和加密内容保持原值。
 常规 Responses、Images 和 Search 的 `prediction_source_thread_id`、`guardian_classifier_source_thread_id` 与线程、父线程、派生来源
-`forked_from_thread_id` 共用下游 Client Key 的映射域。同一 Key 换账号不改变映射，
+`forked_from_thread_id` 共用下游 Client Key 与本地账号的映射域。同一 Key 换账号也会改变映射，
 `prediction_source_turn_id` 和 `clientUserMessageId` 仍取客户端原值。选号、续接归属使用原始锚点。
 
-常规 Responses 的 `prompt_cache_key` 有两种明确引用线程的例外：Guardian 审核请求的
+常规 Responses 的 `prompt_cache_key` 有三种明确引用线程的例外：Guardian 审核请求的
 `guardian:<uuid>` 必须匹配 `client_metadata.x-codex-parent-thread-id`；分类请求的
 `guardian-v2:<uuid>` 必须匹配 `client_metadata` 下字符串 `x-codex-turn-metadata` 中的
-`guardian_classifier_source_thread_id`。匹配时保留前缀，后缀与对应线程一起映射。
+`guardian_classifier_source_thread_id`；非 Guardian 的 `memory_consolidation:<uuid>` 必须匹配
+同名子任务和父线程。仅 UUIDv7 匹配时保留前缀，后缀与对应线程一起映射。
 角色、前缀或来源不符、UUID 无效时仍按普通键整体映射，不因角色头或模型名推断关联。
 
 常规 Responses 的 HTTP 和 WS 出站副本先按本次画像同步自动 Git 快照的 `appServerVersion`、`appVersion`，
-再映射 `sessionId`、`threadId`，应用显式隐私规则。明确换号时，HTTP 及非增量 WS 在隐私规则前省略这两个字段；
-支持增量的 WS 先按完整的隐私处理结果匹配历史，再从出站尾部移除。两次投影各自遵守 1 MiB 限制。
+再映射 `sessionId`、`threadId`，应用显式隐私规则。明确换号时也按新账号映射。两次投影各自遵守 1 MiB 限制。
 只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
 完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
 `fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。
@@ -910,7 +908,7 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 在途请求继续，状态为 `quota_paused`，`quota.pausedWindows` 给出触发窗口。
 缺少观测或仅到达 resetAt 不视作恢复；触发窗口观测全部低于阈值或解除配置才恢复。
 该状态独立于上游额度耗尽、cooldown 和手动启停，专属模型窗口不参与判断。
-严格子线程继续遵守根账号归属；优先/宽松按各自策略选健康候选。质量重测的既有诊断豁免
+严格子线程继续遵守根账号归属；优先模式可临时选择其他健康候选。质量重测的既有诊断豁免
 不扩展到普通透支请求。
 
 手动或自动用卡确认成功后，已开启预热的通用周桶从确认时间起满 5 分钟复查。
@@ -1478,7 +1476,13 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 | GET | `/v1beta/models/{model}` | 模型详情 |
 | POST | `/v1beta/models/{model}:generateContent` | 非流式生成 |
 | POST | `/v1beta/models/{model}:streamGenerateContent?alt=sse` | SSE生成 |
-| POST | `/v1beta/models/{model}:countTokens` | Token计数 |
+| POST | `/v1beta/models/{model}:countTokens` | 项目账号使用 Cloud Code 原生计数；无项目的 AICode 账号不支持 |
+
+Antigravity 手动 OAuth 支持粘贴授权码，也保留完整回调地址校验。缺少有效的[部署注册](../deploy/README.md#antigravity-oauth)
+时，授权和主动查询不可用，已保存的额度仍可读取。旧授权使用的客户端注册信息
+与当前配置不一致时，需要重新授权；不能复用旧令牌或把旧目录当成新授权的能力。项目账号的目录、
+额度和计数走 Cloud Code；生成只有在账号迁移标志与许可均满足时才尝试 AICode。
+无项目账号使用 AICode，不借用其他账号的项目。已开始交付的生成不会因授权范围错误自动重放。
 
 基础模型组按实际目录和思考档位解析执行型号；模型及账号范围检查保持。Codex 菜单不再显示只有 AGY 可执行的模型。
 
@@ -1486,13 +1490,13 @@ GenAI 列表和详情经 `ExecutionService::client_model_catalog` 读取当前 K
 列表和详情只提供上游实际型号及可映射到它的别名，不额外补充本地合成基础模型组或映射到这些组的别名。显式基础模型组生成请求仍按合法思考档位路由；依赖发现列表的客户端应选用返回的具体型号。
 普通列表按模型 ID 排序；AGY 桌面端/CLI 列表按 `agentModelSorts` 排序，并追加 `imageGenerationModelIds` 中的生图型号、去重。声明之外的辅助型号不进入选择器，其详情及直接调用仍校验账号权限。客户端如何合并聊天型号、显示思考强度、生图分类和标签，取决于客户端自身支持。
 分页默认 50 条，上限 1000；`pageSize=0` 使用默认值，`pageToken` 要求保持相同分页大小。列表和详情均重新鉴权并读取本地目录，不触发上游查询。目录读取失败或原生协议对象无效时，返回 HTTP `503`、Google RPC 状态 `UNAVAILABLE` 和消息 `Model catalog is unavailable.`。目录读取成功但找不到所请求的模型时，详情返回 `404 NOT_FOUND`。
-旧版持久目录仍可读取；刷新成功前无法补回曾被旧解析器丢弃的扩展字段和生图声明。旧 `agentModelOrder` 不替代新上游声明，刷新前按具体型号发现，刷新后按新目录排序。
+注册信息匹配的旧版持久目录仍可读取；刷新成功前无法补回曾被旧解析器丢弃的扩展字段和生图声明。旧 `agentModelOrder` 不替代新上游声明，刷新前按具体型号发现，刷新后按新目录排序。
 基础模型组的非流式独立搜索可以不指定思考档位：仅限 `generateContent`、唯一工具为 `googleSearch` 或 `google_search` 对象，且未提供 `thinkingConfig`。目录须声明搜索目标，同一账号及分组必须同时允许至少一个具体成员型号和搜索目标；不能拼接不同账号的权限。显式完整型号仍按该型号普通生成，混合工具、流式或显式无效档位不适用此例外。
 AGY 生成、计数、目录及额度共用结构化错误分类，保留状态、ErrorInfo.reason 和重试时间，HTTP 200 内 RPC 错误同样处理。验证链接与 metadata 仅进受控诊断，不向模型客户端发送。明确要求验证写入 invalid/account_unverified，停用写入 banned/account_banned；普通权限拒绝不推断封禁。后台目录与额度跳过失效/封禁账号，普通令牌续期保留提交时访问状态；完成验证后须显式恢复或重新授权。
 
 AGY 画像启动恢复有效制品缓存，每小时核对已使用平台的发布包版本与 CL，CLI 同时验证 SHA-512。版本和 CL 核验后一起生效，失败保留当前画像；无可用证据时使用内置版本并省略 CL。固定版本只使用与同一制品匹配的 CL。顶层 hasFingerprintSet/has_fingerprint_set 不向 OAuth 生成请求发送，工具参数中的同名字段保留。
 
-AGY CLI 内置版本和默认提示词来源为 1.6.1。CLI 的 `loadCodeAssist` 携带 `metadata.ideType=ANTIGRAVITY`，
+AGY CLI 内置版本和默认提示词来源为 1.6.3。CLI 的 `loadCodeAssist` 携带 `metadata.ideType=ANTIGRAVITY`，
 Desktop 仍发送空元数据。原生生成有完整合法的 CLI 轨迹标签时派生 `requestId`，仅缺少 `sessionId`
 和 `session_id` 时补会话；不作用于计数、独立搜索或 Chat。透传不转发下游环境、反代鉴权、账号选择和本地会话头。
 套餐描述优先使用上游值，缺失时仅对两个已知 Gemini Team 档位显示 `Team Standard` 或 `Team Premium`。
@@ -1639,13 +1643,13 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 
 `migrateSessionOnAccountLoss`、`requireCodexClient`、`sessionErrorProtection` 为顶层字段。
 新版管理端始终提交三项；为兼容旧管理端，省略保留原值，显式 `null` 无效。
-`migrateSessionOnAccountLoss` 默认为 `true`，三种亲和模式均适用。关闭后，已绑定的原账号
+`migrateSessionOnAccountLoss` 默认为 `true`，两种亲和模式均适用。关闭后，已绑定的原账号
 被停用、删除、封禁、过期或凭据失效时，首次选号、排队重查或最终准入返回 `400 session_migration_blocked`，
 不换号、不续期或改写绑定；新会话和已过期的绑定按当前策略选号。账号恢复后仍有效的绑定可继续。
 临时限流、额度耗尽、下班、模型限制、并发满不等同于账号失效。
 
 以下调度参数位于设置顶层，不放在 `requestTuning`：Guardian 独立并发初始值 5；
-会话绑定有效期默认 24 小时、范围 1–720；亲和模式默认 `strict`，可选 `preferred`、`relaxed`。
+会话绑定有效期默认 24 小时、范围 1–720；亲和模式默认 `strict`，可选 `preferred`。
 严格模式已有绑定遇到并发满：开启等待时只等原账号，队满或超时失败；关闭等待时可改选合格账号并迁移主绑定。
 本地请求间隔仍由原子准入执行，但仅间隔阻塞不额外禁止根请求选择其他就绪账号。
 根请求遇到允许切号的错误，且尚有故障换号次数或满足下述资格重选条件时，可选择其他合格账号；取得租约后、
@@ -1653,8 +1657,7 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 等待根恢复或迁移；原生 Images 的主账号缺少本次生图资格时，可按生图借号规则临时选择合格账号并保留主绑定。
 优先模式共享主绑定，临时满载、短期冷却或接近额度重置时可借用其他账号并保留原主账号；
 原账号失效且允许迁移，或额度长期耗尽时迁移主绑定。额度恢复窗口复用账号等待时限。
-宽松模式共享根绑定但不按绑定优先选号，实际准入账号可以更新共享绑定。
-三者均先检查账号权限、模型、凭据、额度与容量。严格模式旧 native owner 与当前绑定冲突时要求
+两种模式均先检查账号权限、模型、凭据、额度与容量。严格模式旧 native owner 与当前绑定冲突时要求
 客户端完整重放；其他精确续接沿独立 owner 约束执行，不能以亲和设置绕过发送安全边界。
 排队期间可跨账号的请求每 500ms 检查整个候选池；固定归属和已进入严格并发等待的绑定只等待原账号。
 普通 Chat 和 Responses 优先使用有效的原生会话，空白的 `session-id` 不遮挡 `session_id`。
@@ -1666,8 +1669,8 @@ Codex OAuth 生成在选定账号后，若该账号和实际上游模型的缓�
 Live 的同名通话引用不受影响。
 没有可用会话或提示的 Responses 请求按客户端显式 `prompt_cache_key`，否则按模型、instructions、
 开头 system/developer 消息及首条 user 文本派生客户端 Key 隔离的选号偏好。后续对话、工具及图片 URL 不参与。
-该偏好服从 `strict`/`preferred`；`relaxed` 不读写。仅在 `preferred` 且允许失效迁移时，
-内容偏好存储故障可放弃偏好继续正常选号。`strict`、禁止失效迁移或真实会话存储故障时仍拒绝发送，
+该偏好服从 `strict`/`preferred`，不受真实会话失效迁移开关限制。指定账号的探测不建立或改写该偏好。
+`preferred` 遇到纯缓存偏好存储故障可放弃偏好继续正常选号。`strict` 或真实会话存储故障时仍拒绝发送，
 CAS 竞争仍需重选。内容偏好不创建真实会话、turn 别名或续接 owner。
 同根不同子线程可复用 turn；跨根拒绝。Responses 同 turn 的根/子线程跟随身份变化也拒绝；
 独立图片端点按根匹配并合并 follow-only 约束。真实续接始终核验账号和 socket 归属。
@@ -1738,7 +1741,7 @@ Key 排队只处理并发已满，不等待 RPM 或预算额度恢复。队列�
 两个模式共用每账号等待总人数和统一时限，不增加执行并发。严格根请求队满或超时默认失败；
 开启 `switchAccountOnQueueFailure` 后可进行一次不排队的重选，成功准入后迁移绑定。
 可移动等待仍可按官方规则检查其他候选，精确续接只能使用原 owner。等待受请求总截止及共享阶段预算限制，换号不重置，阶段超时不叠加新预算。
-已知 Codex 原生续写在原账号等待超时，且尚未发送、没有待交付输出时，严格、优先和宽松模式都可在换号预算内检查一次其他账号的即时空位。此恢复独立于 `switchAccountOnQueueFailure`。有空位时先归还名额，再返回 `400 previous_response_not_found`，客户端去掉旧 ID 并携带完整历史重发。没有空位仍返回 `429 concurrency_queue_timeout`。队满、Key 排队失败、显式固定账号和必须跟随根线程的子请求均不触发这项恢复。
+已知 Codex 原生续写在原账号等待超时，且尚未发送、没有待交付输出时，严格和优先模式都可在换号预算内检查一次其他账号的即时空位。此恢复独立于 `switchAccountOnQueueFailure`。有空位时先归还名额，再返回 `400 previous_response_not_found`，客户端去掉旧 ID 并携带完整历史重发。没有空位仍返回 `429 concurrency_queue_timeout`。队满、Key 排队失败、显式固定账号和必须跟随根线程的子请求均不触发这项恢复。
 等待期间不向上游发送业务请求，不提前提交 SSE；正常取得原账号名额后继续原有 HTTP/WS 传输。
 Redis 故障拒绝准入，取消正常释放登记；故障或进程退出时由原截止时间限制残留。
 
@@ -1835,7 +1838,7 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 
 ### v3.55.2 原生平台设置与共享
 
-`accountAffinity`（strict/preferred/relaxed）与 `sessionAffinityTtlHours` 现为三平台通用设置。
+`accountAffinity`（strict/preferred）与 `sessionAffinityTtlHours` 现为三平台通用设置。
 更新时兼容旧 `openaiAccountAffinity`、`openaiSessionBindingTtlHours` 和
 `openaiSessionAffinityTtlHours` 名称，响应统一使用新名称。原生续接的固定账号归属仍优先。
 `providerSettings` 保存各平台的业务策略；省略某个平台保留原配置，对该平台显式提交空对象恢复默认。

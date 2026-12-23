@@ -107,7 +107,7 @@ async fn compact_uses_model_aware_http_json_and_preserves_output_and_usage() {
     assert!(!requests[0].headers.contains_key("upgrade"));
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     let cache = body["prompt_cache_key"].as_str().unwrap();
-    uuid::Uuid::parse_str(cache).unwrap();
+    assert_eq!(hex::decode(cache).unwrap().len(), 32);
     assert_ne!(cache, "compact-cache");
     assert_eq!(
         std::str::from_utf8(&requests[0].body).unwrap(),

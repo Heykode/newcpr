@@ -9,14 +9,14 @@ use gateway_core::{
     },
 };
 
-fn client() -> AuthenticatedClient {
-    let source = authenticated_client(KEY);
+pub(super) fn client() -> AuthenticatedClient {
+    let source = super::super::authenticated_client_for_provider(KEY, "antigravity");
     let caps = ModelCapabilities::new(
         [OperationKind::Generate, OperationKind::CountTokens].into(),
         None,
     )
     .with_generation_protocol(GENAI_PROTOCOL);
-    let provider = ProviderKind::new("openai").unwrap();
+    let provider = ProviderKind::new("antigravity").unwrap();
     let models = ["model-a", "model-b", "model-c", "unreachable/name"].map(|id| {
         ProviderModel::new(
             provider.clone(),
@@ -35,7 +35,8 @@ fn client() -> AuthenticatedClient {
         models.into(),
         vec![source.policy().clone()],
     )
-    .unwrap();
+    .unwrap()
+    .with_require_codex_client(true);
     super::super::authenticated_client_from_snapshot(KEY, snapshot)
 }
 

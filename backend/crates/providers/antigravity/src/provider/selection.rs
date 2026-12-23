@@ -1,9 +1,6 @@
 //! 协调 Antigravity 账号选择、并发排队和租约，取得租约后复核凭据
 
-use super::{
-    AntigravityProvider,
-    candidates::{CandidatePool, Project},
-};
+use super::{AntigravityProvider, candidates::CandidatePool};
 use crate::{credential::Material, transport::unsent};
 use gateway_core::{
     account::{
@@ -30,7 +27,8 @@ pub(super) struct SelectedAccount {
     pub(super) observed_plan: Option<(Option<String>, Option<String>)>,
     pub(super) capacity: Option<AccountCapacitySnapshot>,
     pub(super) material: Material,
-    pub(super) project: Project,
+    pub(super) route: Option<crate::transport::Route>,
+    pub(super) reasoning_effort: Option<String>,
     pub(super) lease: Box<dyn ProviderLeaseGuard>,
     pub(super) account_switch: bool,
 }
@@ -50,9 +48,11 @@ impl AntigravityProvider {
         ctx: &AttemptContext,
         affinity_key: Option<&ProviderSessionAffinityKey>,
         search: bool,
+        method: &'static str,
     ) -> Result<SelectedAccount, ProviderError> {
         let policy = ctx.account_selection_policy();
-        let select = |queue| self.select_with_queue(model, ctx, queue, affinity_key, search);
+        let select =
+            |queue| self.select_with_queue(model, ctx, queue, affinity_key, search, method);
         let result = match select(policy.queue_policy()).await {
             Err(SelectionError::Queue(reason)) if ctx.required_account().is_none() => {
                 policy
@@ -85,6 +85,7 @@ impl AntigravityProvider {
         queue: ConcurrencyQueuePolicy,
         affinity_key: Option<&ProviderSessionAffinityKey>,
         search: bool,
+        method: &'static str,
     ) -> Result<SelectedAccount, SelectionError> {
         let budget = ctx
             .account_wait_budget()
@@ -112,14 +113,15 @@ impl AntigravityProvider {
             };
             let CandidatePool {
                 accounts,
-                mut projects,
                 mut quotas,
                 mut selection,
+                mut models,
             } = self
                 .load_candidates(
                     model,
                     ctx,
                     search,
+                    method,
                     affinity
                         .as_ref()
                         .and_then(ProviderSessionAffinityState::bound_account),
@@ -180,9 +182,6 @@ impl AntigravityProvider {
                     .map_err(super::unavailable)?
                 {
                     ProviderLeaseAcquisition::Acquired(lease) => {
-                        let (_, project) = projects
-                            .remove(account.id())
-                            .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
                         let capacity = AccountSelector
                             .capacity_snapshot(&accounts, &selection)
                             .map(AccountCapacitySnapshot::with_acquired_request);
@@ -194,8 +193,11 @@ impl AntigravityProvider {
                             || ctx
                                 .account_state_owner()
                                 .is_some_and(|owner| !owner.matches(&self.kind, account.id()));
+                        let model = models
+                            .remove(account.id())
+                            .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
                         let mut selected = self
-                            .load_selected(account, project, lease, capacity, account_switch, ctx)
+                            .load_selected(account, model, lease, capacity, account_switch, ctx)
                             .await?;
                         selected.observed_plan = quotas
                             .remove(account.id())
@@ -284,7 +286,7 @@ impl AntigravityProvider {
     async fn load_selected(
         &self,
         account: &ProviderAccount,
-        project: Project,
+        model: super::candidates::CatalogModel,
         lease: Box<dyn ProviderLeaseGuard>,
         capacity: Option<AccountCapacitySnapshot>,
         account_switch: bool,
@@ -306,7 +308,8 @@ impl AntigravityProvider {
             observed_plan: None,
             capacity,
             material,
-            project,
+            route: model.route,
+            reasoning_effort: model.reasoning_effort,
             lease,
             account_switch,
         })

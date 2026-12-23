@@ -21,7 +21,7 @@ fn attach_registration(
 #[tokio::test]
 async fn token_refresh_preserves_a_denial_recorded_while_refresh_was_in_flight() {
     let (server, credentials, store) = fixture().await;
-    let registration = credentials.oauth.registration();
+    let registration = credentials.oauth().unwrap().registration();
     let loaded = attach_registration(&store, &registration);
     Mock::given(path("/token")).respond_with(ResponseTemplate::new(200).set_body_json(json!({
         "access_token":"fresh-access","token_type":"Bearer","expires_in":3600,"scope":"email fixture-resource"
@@ -90,7 +90,7 @@ async fn missing_catalog_after_token_renewal_is_repaired_only_by_the_scheduled_c
     use std::sync::{Arc, atomic::Ordering};
     let (server, credentials, store) = fixture().await;
     let credentials = Arc::new(credentials);
-    let registration = credentials.oauth.registration();
+    let registration = credentials.oauth().unwrap().registration();
     attach_registration(&store, &registration);
     *store.primary().catalog.lock().unwrap() = None;
     Mock::given(path("/token")).respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -101,7 +101,6 @@ async fn missing_catalog_after_token_renewal_is_repaired_only_by_the_scheduled_c
         credentials.kind.clone(),
         store.clone(),
         credentials.clone(),
-        registration,
         origin.clone(),
     ));
     let quota = Arc::new(super::quota::QuotaService::new(
@@ -143,17 +142,12 @@ async fn missing_catalog_after_token_renewal_is_repaired_only_by_the_scheduled_c
     catalog.reconcile(&cancellation).await.unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     store.background_refresh.store(true, Ordering::SeqCst);
-    Mock::given(path("/v1internal:loadCodeAssist"))
+    crate::support::projectless(&server).await;
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(json!({"cloudaicompanionProject":"project"})),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"model":{"displayName":"Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"model":{"displayName":"Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&server)
@@ -167,7 +161,7 @@ async fn missing_catalog_after_token_renewal_is_repaired_only_by_the_scheduled_c
 #[tokio::test]
 async fn failed_exchange_carries_the_catalog_when_recording_retry_backoff() {
     let (server, credentials, store) = fixture().await;
-    let registration = credentials.oauth.registration();
+    let registration = credentials.oauth().unwrap().registration();
     let loaded = attach_registration(&store, &registration);
     let observed_at = {
         let mut catalog = store.primary().catalog.lock().unwrap();

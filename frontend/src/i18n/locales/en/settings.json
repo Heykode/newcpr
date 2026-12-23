@@ -139,6 +139,7 @@
       "sourceHelp": "Fetch community prices from models.dev, keeping custom prices and multipliers",
       "lastSynced": "Last synced: {syncTime}",
       "syncPriceList": "Sync price list",
+      "syncedSource": "Synced",
       "addModel": "Add model",
       "unitHelp": "Prices in USD per million tokens, view pricing details",
       "unitPriceUnitUsdMTokens": "Unit prices in USD per million tokens",
@@ -198,10 +199,8 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "Relaxed",
         "preferred": "Preferred",
         "strict": "Strict",
-        "relaxedHelp": "Relaxed: use the scheduling policy without preferring the session's primary account",
         "preferredHelp": "Preferred mode favors the primary account and allows temporary spillover when busy",
         "strictHelp": "Strict mode reuses the same account and waits when queuing is enabled"
       },

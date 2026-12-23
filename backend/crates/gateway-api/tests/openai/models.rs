@@ -1133,14 +1133,13 @@ async fn retired_excel_routes_do_not_leak_into_anthropic_http_catalog() {
 }
 
 #[tokio::test]
-async fn required_codex_client_rejects_unknown_clients_before_model_dispatch() {
+async fn required_codex_client_rejects_unknown_clients_before_openai_only_dispatch() {
     let router = api_router(ModelsExecution::with_codex_policy(true, None, None)).await;
     for (method, path) in [
         ("GET", "/v1/models"),
         ("POST", "/v1/responses"),
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/messages"),
-        ("POST", "/v1beta/models/model-a:generateContent"),
     ] {
         let result = router
             .clone()
@@ -1157,4 +1156,19 @@ async fn required_codex_client_rejects_unknown_clients_before_model_dispatch() {
             .unwrap();
         assert_eq!(result.status(), StatusCode::FORBIDDEN, "{path}");
     }
+    // 即使 Key 只绑定 OpenAI，GenAI 也先按原生协议检查请求，不在入口做 Codex 拒绝。
+    let response = router
+        .oneshot(
+            Request::post("/v1beta/models/model-a:generateContent")
+                .header(AUTHORIZATION, "Bearer sk_models_test")
+                .header("content-type", "application/json")
+                .body(Body::from("{"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let result: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(result["error"]["status"], "INVALID_ARGUMENT");
 }

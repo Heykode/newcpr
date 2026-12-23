@@ -15,7 +15,6 @@ async fn oauth_rejects_native_messages_and_count_tokens_before_account_or_upstre
         for mode in [
             gateway_core::account::AccountAffinity::Strict,
             gateway_core::account::AccountAffinity::Preferred,
-            gateway_core::account::AccountAffinity::Relaxed,
         ] {
             let operation = if count {
                 Operation::CountTokens(TokenCountRequest::from_raw_json(

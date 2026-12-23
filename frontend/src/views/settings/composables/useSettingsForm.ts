@@ -308,7 +308,7 @@ export function useSettingsForm() {
     }
     if (saving.value || loading.value)
       return
-    if (form.accountAffinity !== 'strict' && form.accountAffinity !== 'relaxed' && form.accountAffinity !== 'preferred') {
+    if (form.accountAffinity !== 'strict' && form.accountAffinity !== 'preferred') {
       toast.warning('请选择有效的账号亲和模式')
       return
     }

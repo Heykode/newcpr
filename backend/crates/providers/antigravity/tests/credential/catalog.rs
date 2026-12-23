@@ -1,4 +1,4 @@
-//! 首次目录查询失败后的周期恢复与能力发布
+//! 目录查询恢复、缓存更新、分组与能力发布
 
 use crate::support::Fixture;
 use gateway_core::{engine::provider::Provider, lifecycle::CancellationToken};
@@ -8,9 +8,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 #[tokio::test]
 async fn missing_catalog_is_retried_and_published_after_transient_failure() {
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
-    let failed = Mock::given(path("/v1internal:loadCodeAssist"))
+    let failed = Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(ResponseTemplate::new(500))
         .expect(1)
         .mount_as_scoped(&upstream)
@@ -31,18 +32,12 @@ async fn missing_catalog_is_retried_and_published_after_transient_failure() {
             .is_empty()
     );
     drop(failed);
-    Mock::given(path("/v1internal:loadCodeAssist"))
+
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"fixture-project"})),
-        )
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"fixture-model":{"displayName":"Fixture Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"fixture-model":{"displayName":"Fixture Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&upstream)
@@ -88,9 +83,90 @@ async fn passive_worker_observes_catalog_changes_from_another_instance() {
 }
 
 #[tokio::test]
+async fn parsed_catalog_follows_body_changes_and_live_account_eligibility() {
+    let fixture = Fixture::new("http://127.0.0.1:1");
+    let scope = fixture.store.account_scope();
+    assert_eq!(
+        fixture
+            .catalog
+            .client_model_catalog(&scope)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let generation = fixture.provider.catalog_generation();
+    {
+        let mut stored = fixture.store.primary().catalog.lock().unwrap();
+        stored.as_mut().unwrap().1 =
+            serde_json::to_vec(&json!({"models":{"replacement":{"displayName":"Replacement"}}}))
+                .unwrap()
+                .into();
+    }
+    let models = fixture.catalog.client_model_catalog(&scope).await.unwrap();
+    assert_eq!(models[0].model.as_str(), "replacement");
+    assert!(fixture.provider.catalog_generation() > generation);
+    {
+        let mut loaded = fixture.store.primary().loaded.lock().unwrap();
+        loaded.account = loaded.account.clone().with_account_facts(
+            false,
+            gateway_core::account::CredentialState::Ready,
+            gateway_core::account::QuotaState::unknown(),
+            None,
+            None,
+        );
+    }
+    assert!(
+        fixture
+            .catalog
+            .client_model_catalog(&scope)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_catalog_queries_share_one_upstream_request() {
+    let server = MockServer::start().await;
+    crate::support::projectless(&server).await;
+    Mock::given(path("/v1alpha:fetchConfig"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(std::time::Duration::from_millis(50))
+                .set_body_json(crate::support::aicode_config(
+                    json!({"models":{"shared":{"displayName":"Shared"}}}),
+                )),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fixture = Fixture::new(&server.uri());
+    let id = fixture
+        .store
+        .primary()
+        .loaded
+        .lock()
+        .unwrap()
+        .account
+        .id()
+        .clone();
+    for result in futures::future::join_all((0..8).map(|_| {
+        fixture
+            .catalog
+            .account_models(&id, crate::credential::catalog::CatalogQuery::Refresh)
+    }))
+    .await
+    {
+        assert_eq!(result.unwrap().models[0].id.as_str(), "shared");
+    }
+}
+
+#[tokio::test]
 async fn credential_revision_change_replaces_the_cached_catalog() {
     use gateway_core::account::{CredentialRevision, CredentialState, ProviderAccount, QuotaState};
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     fixture
         .catalog
@@ -119,18 +195,12 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
             None,
         );
     }
-    Mock::given(path("/v1internal:loadCodeAssist"))
+
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"rotated-project"})),
-        )
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"models":{"rotated-model":{"displayName":"Rotated Model"}}})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(
+                json!({"models":{"rotated-model":{"displayName":"Rotated Model"}}}),
+            )),
         )
         .expect(1)
         .mount(&upstream)
@@ -146,7 +216,7 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
         let (observation, catalog) = stored.as_ref().unwrap();
         assert_eq!(observation.revision, CredentialRevision::new(2).unwrap());
         let catalog: serde_json::Value = serde_json::from_slice(catalog).unwrap();
-        assert_eq!(catalog["project"], "rotated-project");
+        assert!(catalog.get("project").is_none());
         assert!(catalog["models"].get("rotated-model").is_some());
         assert!(catalog["models"].get("fixture-model").is_none());
     }
@@ -160,6 +230,7 @@ async fn credential_revision_change_replaces_the_cached_catalog() {
 #[tokio::test]
 async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering() {
     let upstream = MockServer::start().await;
+    crate::support::projectless(&upstream).await;
     let fixture = Fixture::new(&upstream.uri());
     *fixture.store.primary().catalog.lock().unwrap() = None;
     let document = json!({
@@ -174,16 +245,11 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         "webSearchModelIds":["gemini-3.5-flash-lite"],
         "futureCatalogField":{"values":[1,2,3]}
     });
-    Mock::given(path("/v1internal:loadCodeAssist"))
+
+    Mock::given(path("/v1alpha:fetchConfig"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"cloudaicompanionProject":"fixture-project"})),
+            ResponseTemplate::new(200).set_body_json(crate::support::aicode_config(&document)),
         )
-        .expect(1)
-        .mount(&upstream)
-        .await;
-    Mock::given(path("/v1internal:fetchAvailableModels"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(&document))
         .expect(1)
         .mount(&upstream)
         .await;
@@ -192,19 +258,19 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         .reconcile(&CancellationToken::new())
         .await
         .unwrap();
-    let mut expected = document;
-    expected["models"]["chat-model"]
-        .as_object_mut()
-        .unwrap()
-        .remove("quotaInfo");
+    let native = crate::support::aicode_config(&document);
+    let mut expected =
+        json!({"models":{}, "agySurfaceConfig":native["agySurfaceConfig"],"availableModels":[]});
+    for experience in native["availableExperiences"].as_array().unwrap() {
+        let id = experience["name"].as_str().unwrap();
+        let mut model = experience["model"].clone();
+        model["supportedGenerationMethods"] = json!(["generateContent"]);
+        expected["models"][id] = model;
+    }
     {
         let stored = fixture.store.primary().catalog.lock().unwrap();
-        let mut actual: serde_json::Value =
+        let actual: serde_json::Value =
             serde_json::from_slice(&stored.as_ref().unwrap().1).unwrap();
-        assert_eq!(
-            actual.as_object_mut().unwrap().remove("project"),
-            Some(json!("fixture-project"))
-        );
         assert_eq!(actual, expected);
     }
     let entries = fixture
@@ -224,6 +290,74 @@ async fn native_catalog_preserves_upstream_objects_without_chat_menu_filtering()
         let actual: serde_json::Value = serde_json::from_slice(payload.body()).unwrap();
         assert_eq!(actual, expected["models"][entry.model.as_str()]);
     }
+}
+
+#[tokio::test]
+async fn reasoning_groups_bind_each_level_to_accounts_declaring_the_same_target() {
+    use gateway_core::account::ProviderAccountStore;
+
+    let fixture = Fixture::with_two_accounts("http://127.0.0.1:1");
+    let aicode = json!({
+        "agySurfaceConfig": {},
+        "models": {
+            "family-reasoned": {"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":"MEDIUM"}}},
+            "family-high": {"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}},
+            "family-minimal": {"modelId":"family","generationConfig":{"thinkingConfig":{"thinkingLevel":"MINIMAL"}}}
+        }
+    });
+    let cloud_code = json!({
+        "groupedModels": {
+            "family": {"supportedThinkingLevels": [
+                {"thinkingSuffix":"LOW"}, {"thinkingSuffix":"medium"}, {"thinkingSuffix":"high"},
+                {"thinkingSuffix":"minimal"}, {"thinkingSuffix":"bad--level"}
+            ]}
+        },
+        "models": {
+            "family-low": {}, "family-medium": {}, "family-high": {},
+            "family-bad--level": {}, "family-undeclared": {}
+        }
+    });
+    for (accounts, _) in fixture.catalog.catalogs().await.unwrap() {
+        let account = &accounts[0];
+        let document = if account.account_id.as_str() == "acct_fixture" {
+            &aicode
+        } else {
+            &cloud_code
+        };
+        assert!(
+            fixture
+                .store
+                .save_account_catalog(account, &serde_json::to_vec(document).unwrap())
+                .await
+                .unwrap()
+        );
+    }
+    let models = fixture.provider.query_model_capabilities().await.unwrap();
+    let family = models
+        .iter()
+        .find(|m| m.upstream_model().as_str() == "family")
+        .unwrap();
+    let variants = family.capabilities().reasoning_variants();
+    assert_eq!(
+        variants
+            .iter()
+            .map(|(level, variant)| (
+                level.as_str(),
+                variant.model.as_str(),
+                variant
+                    .accounts
+                    .iter()
+                    .map(|id| id.as_str())
+                    .collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("high", "family-high", vec!["acct_fixture", "acct_standby"]),
+            ("low", "family-low", vec!["acct_standby"]),
+            ("medium", "family-reasoned", vec!["acct_fixture"]),
+            ("minimal", "family-minimal", vec!["acct_fixture"]),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -280,6 +414,30 @@ async fn native_catalog_selects_whole_objects_only_from_authorized_sources() {
             serde_json::from_slice::<serde_json::Value>(payload.body()).unwrap(),
             expected
         );
+    }
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn invalid_stored_projects_do_not_turn_into_projectless_accounts() {
+    let upstream = MockServer::start().await;
+    let fixture = Fixture::new(&upstream.uri());
+    for project in [
+        json!(" "),
+        json!("bad\nproject"),
+        json!("x".repeat(256)),
+        json!(42),
+    ] {
+        for catalog in [
+            json!({"project":project, "models":{}}),
+            json!({"_cprRoute":{"Project":{"project":project}}, "models":{}}),
+        ] {
+            {
+                let mut stored = fixture.store.primary().catalog.lock().unwrap();
+                stored.as_mut().unwrap().1 = serde_json::to_vec(&catalog).unwrap().into();
+            }
+            assert!(fixture.catalog.catalogs().await.is_err());
+        }
     }
     assert!(upstream.received_requests().await.unwrap().is_empty());
 }

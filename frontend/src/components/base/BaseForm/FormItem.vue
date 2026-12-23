@@ -4,9 +4,10 @@ import type { FormFieldControl } from './context'
 import type { FormItemContext, FormItemProp, FormItemValidateState, FormLabelPosition, FormRule } from './types'
 import { useResizeObserver } from '@vueuse/core'
 import { computed, inject, onBeforeUnmount, onMounted, provide, reactive, shallowReactive, shallowRef, useId, useTemplateRef, watch } from 'vue'
+import BasePopover from '../BasePopover.vue'
 import { provideComponentSize, useComponentSize } from '../controls/size'
 import { useFormItemValidation } from './composables/useFormItemValidation'
-import { formFieldKey, formKey } from './context'
+import { descriptionOverflowKey, formFieldKey, formKey } from './context'
 import { useLocale } from './locale'
 
 const props = withDefaults(defineProps<{
@@ -59,6 +60,17 @@ const layoutStyle = computed(() => {
 })
 const showError = computed(() => Boolean(validateMessage.value && (props.showMessage ?? form?.showMessage.value ?? true)))
 const descriptionId = computed(() => props.description ? `${fieldId}-description` : undefined)
+const truncateDescription = inject(descriptionOverflowKey, false)
+const descriptionRef = useTemplateRef<HTMLElement>('descriptionText')
+const overflowing = shallowRef(false)
+if (truncateDescription) {
+  const measure = () => {
+    const node = descriptionRef.value
+    overflowing.value = !!node && node.scrollWidth > node.clientWidth
+  }
+  useResizeObserver(descriptionRef, measure)
+  watch(() => props.description, measure, { flush: 'post' })
+}
 const errorId = computed(() => showError.value ? `${fieldId}-error` : undefined)
 const describedBy = computed(() => [descriptionId.value, errorId.value].filter(Boolean).join(' ') || undefined)
 function focus() {
@@ -152,9 +164,22 @@ provide(formFieldKey, {
       <div v-if="$slots.extra && isHorizontal" class="mb-2 flex justify-end">
         <slot name="extra" />
       </div>
-      <p v-if="description" :id="descriptionId" class="mt-0 mb-2 text-xs leading-[1.35] font-emphasis text-cp-text-quaternary">
+      <p
+        v-if="description" :id="descriptionId" ref="descriptionText"
+        class="mt-0 mb-2 text-xs leading-[1.35] font-emphasis text-cp-text-quaternary"
+        :class="{ 'truncate': truncateDescription, 'cursor-help': overflowing }"
+        :tabindex="overflowing ? 0 : undefined"
+      >
         {{ description }}
       </p>
+      <BasePopover
+        v-if="description && overflowing" role="tooltip" trigger="hover" placement="top"
+        class="absolute" :anchor-element="descriptionRef" :hover-element="descriptionRef"
+      >
+        <div class="max-w-72 px-2.5 py-1.5 text-cp-xs wrap-anywhere">
+          {{ description }}
+        </div>
+      </BasePopover>
       <slot />
       <Transition name="cp-zoom-in-top">
         <p v-if="showError" :id="errorId" class="mt-2 mb-0 text-xs leading-snug wrap-anywhere font-normal text-cp-error-text" aria-live="polite">

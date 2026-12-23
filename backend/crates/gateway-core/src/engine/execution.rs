@@ -79,13 +79,58 @@ pub struct ExecutionRequestMetadata {
     pub previous_response_id: Option<PreviousResponseId>,
 }
 
+type ProviderAccess =
+    dyn Fn(&RuntimeSnapshot) -> Option<(ProviderKind, GatewayError)> + Send + Sync;
+
 #[derive(Clone)]
 pub struct AuthenticatedClient {
     snapshot: Arc<RuntimeSnapshot>,
     policy: ClientPolicy,
+    provider_denial: Option<Arc<super::ProviderDenial>>,
+    provider_access: Option<Arc<ProviderAccess>>,
 }
 
 impl AuthenticatedClient {
+    /// 目录和执行使用各自冻结的快照，长连接不沿用握手时的准入结果。
+    #[must_use]
+    pub fn with_provider_access(
+        mut self,
+        check: impl Fn(&RuntimeSnapshot) -> Option<(ProviderKind, GatewayError)> + Send + Sync + 'static,
+    ) -> Self {
+        self.set_provider_access(Arc::new(check));
+        self
+    }
+
+    fn set_provider_access(&mut self, check: Arc<ProviderAccess>) {
+        self.provider_denial = check(&self.snapshot)
+            .map(|(provider, error)| Arc::new(super::ProviderDenial { provider, error }));
+        self.provider_access = Some(check);
+    }
+
+    #[must_use]
+    pub fn sole_provider_rejection(&self) -> Option<&GatewayError> {
+        self.provider_denial()
+            .filter(|_| self.policy.account_scope().provider_kinds().len() == 1)
+            .map(|denial| &denial.error)
+    }
+
+    pub(super) fn provider_denial(&self) -> Option<&super::ProviderDenial> {
+        let providers = self.policy.account_scope().provider_kinds();
+        self.provider_denial
+            .as_deref()
+            .filter(|rule| providers.contains(&rule.provider))
+    }
+
+    /// 查询目录前先收窄来源，避免请求受限平台的原生目录或遮蔽其他平台的同名模型
+    #[must_use]
+    pub fn catalog_scope(&self) -> Arc<crate::routing::FrozenAccountScope> {
+        let scope = self.policy.account_scope();
+        match self.provider_denial() {
+            Some(denial) => Arc::new(scope.excluding_provider(&denial.provider)),
+            None => Arc::clone(scope),
+        }
+    }
+
     #[must_use]
     pub const fn snapshot(&self) -> &Arc<RuntimeSnapshot> {
         &self.snapshot
@@ -449,6 +494,7 @@ impl DefaultExecutionService {
         mut request: PendingStartExecution,
     ) -> Result<StartedExecution, GatewayError> {
         // 长连接每次执行都重新鉴权并冻结当前策略，确保限额和授权变更对新请求生效。
+        let provider_access = request.client.provider_access.take();
         request.client = self
             .authenticate(request.client.policy.plaintext_key().expose_for_auth())
             .map_err(|error| match error {
@@ -460,6 +506,9 @@ impl DefaultExecutionService {
                     "Gateway configuration is unavailable.",
                 ),
             })?;
+        if let Some(check) = provider_access {
+            request.client.set_provider_access(check);
+        }
         let started_at = SystemTime::now();
         let guard = self
             .drain
@@ -776,6 +825,7 @@ impl DefaultExecutionService {
         {
             Ok(core) => core
                 .with_account_wait_budget(wait_budget)
+                .with_provider_denial(client.provider_denial.clone())
                 .with_session_protection(session_protection),
             Err(error) => {
                 if let Some(budget) = &self.budget {
@@ -1436,13 +1486,25 @@ impl ExecutionService for DefaultExecutionService {
             .cloned()
             .ok_or(ClientAuthenticationError::InvalidKey)?;
         self.client_api_key_usage.record_used(policy.key_id());
-        Ok(AuthenticatedClient { snapshot, policy })
+        Ok(AuthenticatedClient {
+            snapshot,
+            policy,
+            provider_denial: None,
+            provider_access: None,
+        })
     }
 
     fn public_models(&self, client: &AuthenticatedClient) -> Vec<PublicModelId> {
-        client
-            .snapshot
-            .public_models_for_scope(client.policy.account_scope())
+        let scope = client.catalog_scope();
+        let snapshot = client.snapshot();
+        let mut models = snapshot.public_models_for_scope(&scope);
+        if let Some(denial) = client.provider_denial() {
+            models.retain(|model| {
+                !snapshot.contains_public_model_for_provider(model, &denial.provider)
+                    || snapshot.contains_public_model_for_scope(model, &scope)
+            });
+        }
+        models
     }
 
     fn client_model_catalog<'a>(
@@ -1452,7 +1514,7 @@ impl ExecutionService for DefaultExecutionService {
         client_version: &'a str,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
-            let scope = client.policy.account_scope();
+            let scope = &client.catalog_scope();
             let mut result = Vec::new();
             let mut seen = BTreeSet::new();
             for kind in scope.provider_kinds() {
@@ -1551,7 +1613,7 @@ impl ExecutionService for DefaultExecutionService {
     fn contains_public_model(&self, client: &AuthenticatedClient, model: &PublicModelId) -> bool {
         client
             .snapshot
-            .contains_public_model_for_scope(model, client.policy.account_scope())
+            .contains_public_model_for_scope(model, &client.catalog_scope())
     }
 
     fn start(
@@ -2099,6 +2161,7 @@ pub fn gateway_error_from_engine(error: &EngineError) -> GatewayError {
         EngineError::Deadline => {
             GatewayError::new(GatewayErrorKind::Timeout, "Request deadline elapsed.")
         }
+        EngineError::ClientAccess(error) => error.clone(),
         EngineError::Provider(provider) => GatewayError::from_provider(provider),
         EngineError::Store(source) => {
             GatewayError::new(GatewayErrorKind::Internal, "Request execution failed.")

@@ -18,6 +18,7 @@ pub struct GatewayConfig {
     api: gateway_api::ApiConfig,
     openai: provider_openai::OpenAiConfig,
     xai: provider_xai::XaiConfig,
+    antigravity: Option<provider_antigravity::AntigravityConfig>,
     #[serde(default, rename = "services")]
     _compose_services: Option<serde::de::IgnoredAny>,
 }
@@ -66,6 +67,7 @@ pub async fn run() -> Result<(), BootstrapError> {
         api,
         openai,
         xai,
+        antigravity,
         _compose_services: _,
     } = config;
     let timezone = host.timezone;
@@ -113,6 +115,7 @@ pub async fn run() -> Result<(), BootstrapError> {
     let mut antigravity = provider_antigravity::initialize(
         provider_ports,
         host.runtime_data_dir().join("antigravity"),
+        antigravity,
     )
     .await?;
     host.report_startup_ready("Antigravity Provider");

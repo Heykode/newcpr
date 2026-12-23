@@ -396,7 +396,7 @@ onMounted(() => void query.execute())
       <template #body>
         <div class="flex h-full min-h-0 flex-col">
           <ProxyBatchResults v-if="batch.tests.items.value.length" :tests="batch.tests.items.value" class="mb-3 max-h-64 shrink-0 overflow-auto" />
-          <BaseTable resizable class="min-h-0 flex-1" :columns="columns" :rows="proxies" :selected-row-keys="selectedRowKeys" :loading="loading" :empty-text="search.trim() ? '没有找到匹配的代理，请尝试其他名称' : '暂无代理，请点击新增代理添加'">
+          <BaseTable class="min-h-0 flex-1" :columns="columns" :rows="proxies" :selected-row-keys="selectedRowKeys" :loading="loading" :empty-text="search.trim() ? '没有找到匹配的代理，请尝试其他名称' : '暂无代理，请点击新增代理添加'">
             <template #header-selection>
               <BaseCheckbox :model-value="allSelected" :indeterminate="indeterminate" :disabled="selectionBusy || !proxies.length" :label="t('proxies.page.selectCurrentPageProxy')" @update:model-value="selectPage" />
             </template>

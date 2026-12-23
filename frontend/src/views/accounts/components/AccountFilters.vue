@@ -235,11 +235,18 @@ function resetFilters() {
   flex-basis: 230px;
 }
 @container account-filters (max-width: 600px) {
-  .account-filter-fields > .account-filter-search {
+  .account-filter-fields > .account-filter-search,
+  .account-filter-fields > .account-filter-provider {
     flex-basis: 100%;
   }
   .account-filter-fields > * {
     flex-basis: 130px;
+  }
+}
+@container account-filters (width < 21rem) {
+  .account-filter-fields > *,
+  .account-filter-fields > .account-filter-plan {
+    flex-basis: 100%;
   }
 }
 </style>

@@ -29,12 +29,17 @@ fn encode(body: Value, location: &CodexRequestLocation) -> CodexResponsesRequest
 }
 
 fn context(request_id: &str) -> CodexRequestContext<'_> {
-    CodexRequestContext::auxiliary(
+    use gateway_core::account::ProviderAccountId;
+    static ACCOUNT: std::sync::LazyLock<ProviderAccountId> =
+        std::sync::LazyLock::new(|| ProviderAccountId::new("acct_location_review").unwrap());
+    let mut selected = CodexRequestContext::auxiliary(
         "Bearer synthetic-token",
         Some("account-location-review"),
         request_id,
         Some("installation-location-review"),
-    )
+    );
+    selected.provider_account_id = Some(&ACCOUNT);
+    selected
 }
 
 fn scoped_thread(request: &CodexResponsesRequest, request_id: &str) -> String {
@@ -354,6 +359,13 @@ fn current_unmarked_thread_changes_when_an_encoded_environment_crosses_a_date_bo
     let mut headers = reqwest::header::HeaderMap::new();
     apply_response_headers(&mut headers, &retry, other_account).unwrap();
     assert_eq!(
+        scoped_thread(&retry, "retry"),
+        headers["thread-id"].to_str().unwrap()
+    );
+    let another = gateway_core::account::ProviderAccountId::new("acct_other").unwrap();
+    other_account.provider_account_id = Some(&another);
+    apply_response_headers(&mut headers, &retry, other_account).unwrap();
+    assert_ne!(
         scoped_thread(&retry, "retry"),
         headers["thread-id"].to_str().unwrap()
     );

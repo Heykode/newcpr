@@ -4,7 +4,7 @@ use crate::transport::client::{EndpointBody, EndpointResponse};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
 use super::*;
-use crate::transport::CodexTransportDecision;
+use crate::transport::{CodexTransportDecision, ResponseChunk};
 
 impl CodexProvider {
     pub(super) async fn resolve_turn_affinity(
@@ -148,7 +148,7 @@ impl CodexProvider {
         request: &gateway_core::operation::ProviderHttpRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        let mut video = self
+        let video = self
             .resources
             .prepare_video(request, context.client_api_key_ref())
             .await?;
@@ -161,7 +161,7 @@ impl CodexProvider {
             context,
             RawJsonEndpointRequest {
                 response_origin,
-                body: std::mem::take(&mut video.body),
+                body: Bytes::new(),
                 target: JsonTarget::Video(Box::new(video)),
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(
                     request.payload().context(),
@@ -285,10 +285,16 @@ impl CodexProvider {
         let mut turn_metadata = request.turn_metadata.as_deref().and_then(|metadata| {
             crate::transport::request::scope_raw_turn_metadata(metadata, &installation_id)
         });
-        let mut body = request.body;
+        let mut body = match &request.target {
+            JsonTarget::Video(video) => {
+                video.scoped_body(context.client_api_key_ref(), lease.account_id())?
+            }
+            JsonTarget::Native(_) => request.body,
+        };
         {
             let identity = crate::transport::qx_application::AccountCorrelation::for_request(
                 Some(context.client_api_key_ref().as_str()),
+                Some(lease.account_id().as_str()),
                 Some(&installation_id),
             )
             .expect("selected account installation identity");
@@ -604,6 +610,7 @@ pub(super) async fn create_json_attempt(
         Some(&request.installation_id),
     );
     request_context.trace = Some(&trace);
+    request_context.provider_account_id = Some(account.id());
     request_context.cookie_header = cookie_header.map(ExposeSecret::expose_secret);
     request_context.turn_metadata = request.turn_metadata.as_deref();
     request_context.account_selection = account_selection;
@@ -926,6 +933,9 @@ pub(super) fn cold_response_stream_once<'a>(
             &cancellation,
         )
         .await;
+        // 发送及可能的 HTTP 回退已结束，释放诊断指纹。
+        request.input_evidence = None;
+        let has_previous_response = request.previous_response_id().is_some();
         let websocket_failure_policy = match &response {
             Err(CodexHandshakeAttemptError::Client(error))
                 if transport_policy == CodexProviderTransport::PreferWebSocket =>
@@ -988,7 +998,7 @@ pub(super) fn cold_response_stream_once<'a>(
                 .await;
                 Err(continuation_recovery_error(
                     failure.error,
-                    request,
+                    has_previous_response,
                     ReplayBoundary::BeforeSemanticOutput,
                 ))?;
                 return;
@@ -1023,6 +1033,17 @@ pub(super) fn cold_response_stream_once<'a>(
             request,
             &trace,
         );
+        let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
+            .with_trace(trace.clone())
+            .with_pricing(context.pricing().get("openai").and_then(|models| models.get(upstream_model.as_str())).cloned())
+            .with_requested_service_tier(request.service_tier())
+            .with_request_tool_pricing(upstream_model.as_str(), request.tools())
+            .with_raw_sse_passthrough();
+        // 普通请求直接释放，按需恢复的请求仅结束借用，重试原文由外层持有。
+        let defer_failed_continuation = request.defer_failed_continuation;
+        let quota_overdraft = request.quota_overdraft_active();
+        let capture_cookies = allows_account_state_mutation && request.quality_probe.is_none();
+        drop(body);
         if let Some(observation) = observation_state.observation(None) {
             yield ProviderEvent::observation(observation);
         }
@@ -1034,7 +1055,7 @@ pub(super) fn cold_response_stream_once<'a>(
                 "OpenAI model ETag observation was rejected"
             );
         }
-        if allows_account_state_mutation && request.quality_probe.is_none()
+        if capture_cookies
             && !response.set_cookie_headers.is_empty()
         {
             match selector
@@ -1083,19 +1104,9 @@ pub(super) fn cold_response_stream_once<'a>(
             OpenAiPassiveQuotaObservation::new(response.rate_limit_headers, response.rate_limit_observed_at);
         let rate_limit_updates = response.rate_limit_updates;
         let response_metadata_updates = response.response_metadata_updates;
-        // OpenAI 线路为透明代理：HTTP SSE 与 WebSocket 两条上游均启用 raw 透传，
-        // 下游按字节转发上游原文，避免 serde 往返改写数值/精度（大整数→f64、logprobs 等）。
-        // WS 帧由 reducer 以 encode_sse_event(&event, raw) 逐字节内嵌上游原始 JSON
-        // （transport/protocol/websocket.rs），push_frames 抽出的 data 即上游原文。
-        let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
-            .with_pricing(context.pricing().get("openai").and_then(|models| models.get(upstream_model.as_str())).cloned())
-            .with_trace(trace.clone())
-            .with_requested_service_tier(request.service_tier())
-            .with_request_tool_pricing(upstream_model.as_str(), request.tools())
-            .with_raw_sse_passthrough();
         let mut pre_commit_events = PreCommitClientEvents::new(trace);
         let mut quota_success = false;
-        loop {
+        let tail = loop {
             if context.deadline().is_elapsed() {
                 if allows_account_state_mutation {
                     synchronize_passive_quota(
@@ -1120,7 +1131,7 @@ pub(super) fn cold_response_stream_once<'a>(
                     ProviderErrorKind::Timeout,
                     UpstreamSendState::Sent,
                 ))),
-                chunk = body.next() => match chunk {
+                chunk = body.next_chunk() => match chunk {
                     Some(Ok(chunk)) => Ok(Some(chunk)),
                     Some(Err(error)) => {
                         {
@@ -1202,13 +1213,17 @@ pub(super) fn cold_response_stream_once<'a>(
                     .await;
                     Err(continuation_recovery_error(
                         failure.error,
-                        request,
+                        has_previous_response,
                         ReplayBoundary::from_semantic_output(pre_commit_events.is_committed()),
                     ))?;
                     return;
                 }
             };
-            let Some(chunk) = next else { break; };
+            let chunk = match next {
+                Some(ResponseChunk::HttpEnd(frames)) => break frames,
+                Some(chunk) => chunk,
+                None => break Vec::new(),
+            };
             let updates = take_rate_limit_updates(rate_limit_updates.as_ref()).await;
             let rate_limits_changed = if updates.is_empty() {
                 false
@@ -1217,15 +1232,8 @@ pub(super) fn cold_response_stream_once<'a>(
                 observation_state.merge_rate_limit_headers(&rate_limit_update_headers(&updates))
             };
             let first_event_changed =
-                observation_state.observe_stream_chunk(&chunk, context.timing_started_at());
-            let websocket = response_transport == CodexBackendTransport::WebSocket;
-            let decoded = if websocket {
-                decoder.push_websocket(std::str::from_utf8(&chunk).map_err(|_| {
-                    provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
-                })?)
-            } else {
-                decoder.push(&chunk)
-            };
+                observation_state.observe_stream_chunk(chunk.bytes(), context.timing_started_at());
+            let decoded = decoder.push_chunk(chunk);
             let (mut events, canonical_failure) = match decoded {
                 CodexCanonicalOutcome::Events(events) => (events, None),
                 CodexCanonicalOutcome::Failed(failure) => {
@@ -1308,7 +1316,7 @@ pub(super) fn cold_response_stream_once<'a>(
                     quota_success && terminal_failure.is_none() || decoder.semantic_output_seen(),
                     if quota_success
                         && terminal_failure.is_none()
-                        && !request.quota_overdraft_active()
+                        && !quota_overdraft
                     {
                         crate::credential::QuotaRefreshAuthority::ObserveAccess
                     } else {
@@ -1382,10 +1390,10 @@ pub(super) fn cold_response_stream_once<'a>(
                 }
                 let error = continuation_recovery_error(
                     failure.error,
-                    request,
+                    has_previous_response,
                     ReplayBoundary::from_semantic_output(failure_after_commit),
                 );
-                if request.defer_failed_continuation
+                if defer_failed_continuation
                     && let Some(updates) = &response_metadata_updates
                 {
                     let held = updates.lock().await.failed_continuation.take();
@@ -1408,8 +1416,8 @@ pub(super) fn cold_response_stream_once<'a>(
             if completed {
                 return;
             }
-        }
-        let (mut events, canonical_failure) = match decoder.finish() {
+        };
+        let (mut events, canonical_failure) = match decoder.decode_frames(tail) {
             CodexCanonicalOutcome::Events(events) => (events, None),
             CodexCanonicalOutcome::Failed(failure) => {
                 let (events, error, semantic_output_seen) = failure.into_parts();
@@ -1468,7 +1476,7 @@ pub(super) fn cold_response_stream_once<'a>(
                 quota_success && terminal_failure.is_none() || decoder.semantic_output_seen(),
                 if quota_success
                     && terminal_failure.is_none()
-                    && !request.quota_overdraft_active()
+                    && !quota_overdraft
                 {
                     crate::credential::QuotaRefreshAuthority::ObserveAccess
                 } else {
@@ -1540,7 +1548,7 @@ pub(super) fn cold_response_stream_once<'a>(
             }
             Err(continuation_recovery_error(
                 failure.error,
-                request,
+                has_previous_response,
                 ReplayBoundary::from_semantic_output(failure_after_commit),
             ))?;
             return;

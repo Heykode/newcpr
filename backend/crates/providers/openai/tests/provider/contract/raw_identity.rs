@@ -145,7 +145,12 @@ fn assert_scoped_request(request: &wiremock::Request, account: &str) -> String {
         assert!(body.get(name).is_none());
     }
     assert_ne!(body["session_id"], "shared-root");
-    uuid::Uuid::parse_str(body["session_id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        hex::decode(body["session_id"].as_str().unwrap())
+            .unwrap()
+            .len(),
+        32
+    );
     if request.url.path().ends_with("alpha/search") {
         assert_ne!(body["id"], "shared-root");
     } else {
@@ -269,8 +274,8 @@ async fn standalone_endpoints_rebuild_identity_after_account_change_without_muta
         assert_ne!(first_device, second_device);
         let first: Value = serde_json::from_slice(&requests[0].body).unwrap();
         let second: Value = serde_json::from_slice(&requests[1].body).unwrap();
-        assert_eq!(first["session_id"], second["session_id"]);
-        assert_eq!(first["conversation_id"], second["conversation_id"]);
+        assert_ne!(first["session_id"], second["session_id"]);
+        assert_ne!(first["conversation_id"], second["conversation_id"]);
         server.verify().await;
     }
 }

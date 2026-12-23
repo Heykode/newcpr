@@ -175,6 +175,7 @@ impl ContinuationRequestObservation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequestAttemptStart {
+    pub reasoning_effort: Option<String>,
     pub observed_plan: Option<(Option<String>, Option<String>)>,
     pub model_request_id: String,
     pub attempt_count: u32,
@@ -504,7 +505,7 @@ impl ModelRequestRepository for PgExecutionStore {
 
     async fn insert_model_request_with_first_attempt(
         &self,
-        request: NewModelRequest,
+        mut request: NewModelRequest,
         attempt: ModelRequestAttemptStart,
     ) -> StoreResult<()> {
         request.validate()?;
@@ -512,6 +513,10 @@ impl ModelRequestRepository for PgExecutionStore {
         if attempt.attempt_count != 1 || attempt.model_request_id != request.id {
             return Err(invalid("first attempt must target the inserted request"));
         }
+        request.reasoning_effort = attempt
+            .reasoning_effort
+            .clone()
+            .or(request.reasoning_effort);
         sqlx::query(
             "insert into model_requests (
                id, client_api_key_id, client_api_key_ref, config_revision, protocol,
@@ -618,6 +623,7 @@ impl ModelRequestRepository for PgExecutionStore {
                  provider_account_plan_type_snapshot = case when $12::jsonb is null
                    then (select plan_type from provider_accounts where id = $3) else $12::jsonb ->> 0 end,
                  provider_account_plan_type_display_snapshot = $12::jsonb ->> 1,
+                 reasoning_effort = $13,
                  upstream_model_id = $5,
                  upstream_transport = $6,
                  http_version = $7,
@@ -656,6 +662,7 @@ impl ModelRequestRepository for PgExecutionStore {
             "capacity_total_slots",
         )?)
         .bind(attempt.observed_plan.map(sqlx::types::Json))
+        .bind(attempt.reasoning_effort)
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| postgres_unavailable("begin model request attempt").with_source(error))?
@@ -1521,6 +1528,7 @@ fn validate_routing_snapshot(scope: &str, refs: &[String], names: &Value) -> Sto
 
 fn attempt_start_row(attempt: CoreAttemptRecord) -> ModelRequestAttemptStart {
     ModelRequestAttemptStart {
+        reasoning_effort: attempt.reasoning_effort,
         observed_plan: attempt.observed_plan,
         model_request_id: attempt.request_id.as_str().to_owned(),
         attempt_count: attempt.attempt_count.get(),

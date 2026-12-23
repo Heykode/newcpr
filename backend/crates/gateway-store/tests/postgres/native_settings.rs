@@ -11,6 +11,13 @@ use serde_json::{Value, json};
 use super::{TestDatabase, runtime_settings::settings_replacement};
 
 fn expect_session_defaults(settings: &mut Value) {
+    let mode = settings
+        .as_object_mut()
+        .unwrap()
+        .remove("account_affinity")
+        .unwrap();
+    assert_eq!(mode, "preferred");
+    settings["account_affinity_json"] = json!({"mode": mode});
     settings["require_codex_client"] = json!(false);
     settings["migrate_session_on_account_loss"] = json!(true);
     settings["session_error_protection_json"] =
@@ -133,7 +140,10 @@ async fn native_upgrade_preserves_every_existing_setting_and_defaults_sharing_of
             .load_runtime_snapshot()
             .await
             .unwrap();
-        assert_eq!(snapshot.settings.account_affinity.as_str(), mode);
+        assert_eq!(
+            snapshot.settings.account_affinity.as_str(),
+            if mode == "relaxed" { "strict" } else { mode }
+        );
         assert_eq!(snapshot.settings.session_affinity_ttl_hours, 37);
         db.close().await;
     }

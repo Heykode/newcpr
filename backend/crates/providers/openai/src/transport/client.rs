@@ -764,6 +764,7 @@ pub struct CodexRequestContext<'a> {
     /// cookie 头。
     pub cookie_header: Option<&'a str>,
     /// 当前账号稳定派生的 installation ID。
+    pub provider_account_id: Option<&'a gateway_core::account::ProviderAccountId>,
     pub installation_id: Option<&'a str>,
     /// 客户端 session ID。
     pub session_id: Option<&'a str>,
@@ -789,6 +790,7 @@ impl<'a> CodexRequestContext<'a> {
             authorization,
             account_id,
             request_id,
+            provider_account_id: None,
             turn_state: None,
             turn_metadata: None,
             version: None,
@@ -920,7 +922,7 @@ pub struct CodexBackendStreamingResponse {
     pub(crate) final_chunk: Option<super::client_sse::HttpFinalChunk>,
     pub(crate) routing_affinity: Option<super::routing_affinity::ChatGptRoutingAffinity>,
     /// 上游 SSE 字节流。
-    pub body: CodexBackendSseStream,
+    pub body: crate::transport::response_stream::ResponseStream<CodexClientError>,
     /// 实际使用的上游传输。
     pub transport: CodexBackendTransport,
     /// WebSocket 响应所绑定的连接；HTTP transport 为 `None`。

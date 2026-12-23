@@ -30,14 +30,14 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
 </script>
 
 <template>
-  <div class="grid gap-6">
+  <div class="@container/setup grid gap-6">
     <fieldset v-if="!hideProvider" class="m-0 min-w-0 border-0 p-0">
       <legend class="mb-3 p-0 text-cp font-medium text-cp-text-secondary">
         {{ t('accounts.onboarding.accountPlatform') }}
       </legend>
       <ProviderSelect
         v-model="form.provider"
-        class="w-full"
+        class="w-full @max-md/setup:[&>button]:px-1 @max-xs/setup:[&_svg]:hidden"
         :aria-label="t('accounts.onboarding.selectAccountPlatform')"
         :leading-option="{ value: 'batch', label: t('accounts.onboarding.batchImport'), icon: LayoutGrid }"
         size="lg"

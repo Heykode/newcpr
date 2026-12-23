@@ -27,7 +27,7 @@ pub(super) struct Received {
 
 enum Upload {
     Buffered(Bytes, RequestEncoding),
-    Streamed(JsonBodyBuffer, Option<Vec<u8>>),
+    Streamed(Received),
 }
 
 #[derive(Default)]
@@ -57,15 +57,7 @@ pub(super) async fn receive(
         accepted = received.is_ok(), "HTTP request body reception finished");
 
     let result = received.and_then(|upload| match upload {
-        Upload::Streamed(output, encoded) => {
-            let (body, digests) = output.finish();
-            let wire = encoded.map_or_else(|| body.clone(), Bytes::from);
-            Ok(Received {
-                body,
-                wire,
-                digests,
-            })
-        }
+        Upload::Streamed(received) => Ok(received),
         Upload::Buffered(bytes, encoding) => {
             let start = Instant::now();
             let plain = encoding.decompress(&bytes, limit);
@@ -145,10 +137,17 @@ async fn read_upload(
     if decoder.is_some_and(|decoder| !decoder.finished) {
         return Err(RequestDecodeError::MalformedJson);
     }
-    Ok(Upload::Streamed(
-        output,
-        (encoding == RequestEncoding::Zstd).then_some(wire),
-    ))
+    let (body, digests) = output.finish();
+    let wire = if encoding == RequestEncoding::Zstd {
+        Bytes::from(wire)
+    } else {
+        body.clone()
+    };
+    Ok(Upload::Streamed(Received {
+        body,
+        wire,
+        digests,
+    }))
 }
 
 struct Zstd {

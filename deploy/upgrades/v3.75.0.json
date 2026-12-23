@@ -2,9 +2,10 @@
   "from_version": "3.74.0",
   "to_version": "3.75.0",
   "from_migrations_tree": "c94af253a2dd6ab3bba2c97d5331babec74d97a6",
-  "to_migrations_tree": "bbd6aef237bb050bfc776ee2742b01c8a089400c",
+  "to_migrations_tree": "79e1f48539b8f081823f6f658539b630ffcf96d5",
   "added": [
-    "0127_session_and_codex_client_settings.sql"
+    "0127_session_and_codex_client_settings.sql",
+    "0128_account_affinity_json.sql"
   ],
   "modified_documentation": [
     "README.md"

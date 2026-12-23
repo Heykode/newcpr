@@ -173,9 +173,8 @@ impl GrokAccountSessionSelector {
             {
                 accounts.push(account);
             }
-            let affinity_key = request
-                .affinity()
-                .filter(|_| !diagnostic)
+            let identity = request.affinity().filter(|_| !diagnostic);
+            let affinity_key = identity
                 .map(crate::GrokSessionAffinityKey::store_key)
                 .transpose()
                 .map_err(|_| GrokSessionSelectorError::Unavailable)?;
@@ -190,12 +189,15 @@ impl GrokAccountSessionSelector {
                 )),
                 None => None,
             };
+            // 相同开场内容可以复用缓存，原账号失效时仍可重新选号
+            let session_account = affinity
+                .as_ref()
+                .and_then(ProviderSessionAffinityState::bound_account)
+                .filter(|_| identity.is_some_and(crate::GrokSessionAffinityKey::is_explicit));
             if session_migration_blocked(
                 request.account_selection_policy(),
                 &self.provider_kind,
-                affinity
-                    .as_ref()
-                    .and_then(ProviderSessionAffinityState::bound_account),
+                session_account,
                 &accounts,
                 self.repository.store.as_ref(),
             )
@@ -267,7 +269,11 @@ impl GrokAccountSessionSelector {
                 now: SystemTime::now(),
                 excluded_accounts: request.excluded_accounts().clone(),
                 preferred_account: request.required_account().cloned(),
-                bound_session_account: request.continuation_owner.clone(),
+                bound_session_account: request
+                    .continuation_owner
+                    .as_ref()
+                    .or(session_account)
+                    .cloned(),
                 preferred_account_overrides_weight: false,
                 round_robin_cursor: scheduling.round_robin_cursor(),
                 eligibility: if diagnostic {

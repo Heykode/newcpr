@@ -854,10 +854,15 @@ CPR_EGRESS_DOCKER_TEST=1 python3 -m unittest discover \
 ## v3.75.0 会话保护与客户端策略升级
 
 仅从 v3.74.0 的 `0126` 基线升级时使用 `--migration-plan v3.75.0`。计划固定来源和目标版本、
-完整迁移目录，仅允许新增 `0127_session_and_codex_client_settings.sql`、追加冻结清单和更新迁移说明。
-旧应用优雅退出后由新版执行迁移。`runtime_settings` 新增原账号失效迁移开关（默认允许）、
+完整迁移目录，仅允许新增 `0127_session_and_codex_client_settings.sql` 和
+`0128_account_affinity_json.sql`、追加冻结清单和更新迁移说明。
+旧应用优雅退出后由新版依次执行迁移。`0127` 为 `runtime_settings` 新增原账号失效迁移开关（默认允许）、
 Codex 客户端限制（默认关闭）、会话保护配置（默认关闭）和独立策略版本（初值 1）。
-不覆盖既有账号、代理、调度、最低客户端版本和账号保护配置。
+`0128` 将 `account_affinity` 转为 `account_affinity_json`，原优先模式保持优先，旧宽松模式转为严格，
+原严格模式不变。升级后不再接受宽松模式。既有账号、代理、排班、最低客户端版本和账号保护配置不变。
+
+使用 Antigravity 的部署须在切换前核对[客户端注册配置](README.md#antigravity-oauth)。
+未配置时网关仍可启动，Antigravity 账号不会自动续期或提供模型。注册变更需重新授权。
 
 切换前后核对数据库归属、全部迁移摘要、健康、出口、受保护服务与既有 IPv6 策略。
 前后端同步升级，刷新管理页。明确免备份时使用 `--skip-backup`，保留旧镜像和部署记录。

@@ -14,7 +14,7 @@ use gateway_core::operation::{Operation, RawJsonPayload, StandaloneSearchRequest
 
 use crate::ApiState;
 use crate::openai::{
-    auth::{authenticate_client, client_access_error_response},
+    auth::{authenticate_openai_client, client_access_error_response},
     endpoint::collect_raw_json_response,
     error::gateway_error_response,
     responses::{OpenAiRequestHeaders, request_client_context},
@@ -28,7 +28,7 @@ pub(crate) async fn standalone_search(
     body: Bytes,
 ) -> Response {
     let service = state.openai();
-    let client = match authenticate_client(service, &headers) {
+    let client = match authenticate_openai_client(service, &headers) {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

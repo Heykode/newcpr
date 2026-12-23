@@ -805,6 +805,7 @@ pub(super) fn codex_request_context<'a>(
         trace: None,
         authorization: authorization.expose_secret(),
         account_id: account.upstream_account_id(),
+        provider_account_id: Some(account.id()),
         request_id,
         turn_state: None,
         turn_metadata: None,

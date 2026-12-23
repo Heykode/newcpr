@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use super::ResponseChunk;
 use bytes::Bytes;
 use gateway_core::error::{ProviderError, ProviderErrorKind};
 use gateway_core::event::{
@@ -28,9 +29,9 @@ use super::usage::{
     OpenAiBillingUsage, WebSearchPricing, normalize_service_tier, web_search_pricing,
 };
 
-enum RawResponseFrame {
-    Sse(Bytes),
-    WebSocket(Arc<str>),
+enum ResponseFrame {
+    Sse(SseEvent, Option<Bytes>),
+    WebSocket(Arc<str>, Option<Value>),
 }
 
 const CONTENTS_PER_OUTPUT: u32 = 1_024;
@@ -195,16 +196,23 @@ impl CodexCanonicalDecoder {
 
     /// 消费完整 WebSocket 文本，保留原文并旁路提取 canonical facts
     pub fn push_websocket(&mut self, message: &str) -> CodexCanonicalOutcome {
+        self.decode_websocket(message, serde_json::from_str(message).ok())
+    }
+
+    pub(crate) fn push_chunk(&mut self, chunk: ResponseChunk) -> CodexCanonicalOutcome {
+        match chunk {
+            ResponseChunk::WebSocket(raw, parsed) => self.decode_websocket(&raw, parsed),
+            ResponseChunk::Http(_, frames) | ResponseChunk::HttpEnd(frames) => {
+                self.decode_frames(frames)
+            }
+        }
+    }
+
+    fn decode_websocket(&mut self, message: &str, parsed: Option<Value>) -> CodexCanonicalOutcome {
         self.timing_signals = ResponseEventSignals::default();
         let mut output = Vec::new();
-        let event = SseEvent {
-            event: None,
-            data: message.to_owned(),
-            id: None,
-            retry: None,
-        };
-        let raw = Some(RawResponseFrame::WebSocket(Arc::from(message)));
-        match self.decode_one(event, raw, &mut output) {
+        let frame = ResponseFrame::WebSocket(Arc::from(message), parsed);
+        match self.decode_one(frame, &mut output) {
             Ok(()) => CodexCanonicalOutcome::Events(output),
             Err(error) => self.failure(output, error),
         }
@@ -225,11 +233,11 @@ impl CodexCanonicalDecoder {
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> CodexCanonicalOutcome {
-        self.timing_signals = ResponseEventSignals::default();
         if self.raw_sse_passthrough {
             let frames = self.decoder.push_frames(chunk);
             return self.decode_frames(frames);
         }
+        self.timing_signals = ResponseEventSignals::default();
         let events = match self.decoder.push(chunk) {
             Ok(events) => events,
             Err(error) => {
@@ -243,11 +251,11 @@ impl CodexCanonicalDecoder {
     }
 
     pub fn finish(&mut self) -> CodexCanonicalOutcome {
-        self.timing_signals = ResponseEventSignals::default();
         if self.raw_sse_passthrough {
             let frames = self.decoder.finish_frames();
             return self.decode_frames(frames);
         }
+        self.timing_signals = ResponseEventSignals::default();
         let events = match self.decoder.finish() {
             Ok(events) => events,
             Err(error) => {
@@ -283,14 +291,15 @@ impl CodexCanonicalDecoder {
     fn decode(&mut self, events: Vec<SseEvent>) -> CodexCanonicalOutcome {
         let mut output = Vec::new();
         for event in events {
-            if let Err(error) = self.decode_one(event, None, &mut output) {
+            if let Err(error) = self.decode_one(ResponseFrame::Sse(event, None), &mut output) {
                 return self.failure(output, error);
             }
         }
         CodexCanonicalOutcome::Events(output)
     }
 
-    fn decode_frames(&mut self, frames: Vec<SseFrame>) -> CodexCanonicalOutcome {
+    pub(crate) fn decode_frames(&mut self, frames: Vec<SseFrame>) -> CodexCanonicalOutcome {
+        self.timing_signals = ResponseEventSignals::default();
         let mut output = Vec::new();
         for frame in frames {
             let done = std::str::from_utf8(frame.raw()).is_ok_and(sse_frame_is_done);
@@ -306,8 +315,8 @@ impl CodexCanonicalDecoder {
                 continue;
             }
             for (index, event) in events.into_iter().enumerate() {
-                let raw_sse_frame = (index == 0).then(|| RawResponseFrame::Sse(raw.clone()));
-                if let Err(error) = self.decode_one(event, raw_sse_frame, &mut output) {
+                let frame = ResponseFrame::Sse(event, (index == 0).then(|| raw.clone()));
+                if let Err(error) = self.decode_one(frame, &mut output) {
                     return self.failure(output, error);
                 }
             }
@@ -317,51 +326,54 @@ impl CodexCanonicalDecoder {
 
     fn decode_one(
         &mut self,
-        event: SseEvent,
-        raw_sse_frame: Option<RawResponseFrame>,
+        mut frame: ResponseFrame,
         output: &mut Vec<ProviderEvent>,
     ) -> Result<(), CodexCanonicalError> {
-        self.timing_signals.response_data |=
-            if matches!(raw_sse_frame, Some(RawResponseFrame::WebSocket(_))) {
-                !event.data.is_empty()
-            } else {
-                !event.data.trim().is_empty() && !event.data.trim().starts_with("[DONE]")
-            };
-        if event.data.trim() == "[DONE]"
-            && !matches!(raw_sse_frame, Some(RawResponseFrame::WebSocket(_)))
-        {
-            return Ok(());
-        }
-        let value = match serde_json::from_str::<Value>(&event.data) {
-            Ok(value) => value,
-            Err(_) => {
-                super::evidence::record_parse_gap(
-                    &self.trace,
-                    "invalid_event_json",
-                    Some(event.data.as_bytes()),
-                    event.event.as_deref(),
-                );
-                let wire = match raw_sse_frame {
-                    Some(RawResponseFrame::Sse(raw)) => {
-                        ProtocolWireEvent::raw_sse(OPENAI_PROTOCOL, raw).ok()
-                    }
-                    Some(RawResponseFrame::WebSocket(raw)) => {
-                        ProtocolWireEvent::raw_websocket(OPENAI_PROTOCOL, raw).ok()
-                    }
-                    None => None,
-                };
-                if let Some(wire) = wire {
-                    output.push(ProviderEvent::wire(wire));
+        // 首字只要求响应载荷，不依赖 JSON、事件类型或实际输出内容
+        let (raw, name, value) = match &mut frame {
+            ResponseFrame::Sse(event, _) => {
+                let data = event.data.trim();
+                self.timing_signals.response_data |=
+                    !data.is_empty() && !data.starts_with("[DONE]");
+                if data == "[DONE]" {
+                    return Ok(());
                 }
-                return Ok(());
+                (
+                    event.data.as_str(),
+                    event.event.as_deref(),
+                    serde_json::from_str::<Value>(&event.data).ok(),
+                )
+            }
+            ResponseFrame::WebSocket(raw, parsed) => {
+                self.timing_signals.response_data |= !raw.is_empty();
+                (&**raw, None, parsed.take())
             }
         };
-        let event_type = event
-            .event
-            .as_deref()
-            .or_else(|| value.get("type").and_then(Value::as_str));
-        if let Some(kind @ ("response.completed" | "response.incomplete" | "response.failed")) =
-            event_type
+        let Some(value) = value else {
+            super::evidence::record_parse_gap(
+                &self.trace,
+                "invalid_json",
+                Some(raw.as_bytes()),
+                name,
+            );
+            let wire = match frame {
+                ResponseFrame::Sse(_, Some(raw)) => {
+                    ProtocolWireEvent::raw_sse(OPENAI_PROTOCOL, raw).ok()
+                }
+                ResponseFrame::WebSocket(raw, _) => {
+                    ProtocolWireEvent::raw_websocket(OPENAI_PROTOCOL, raw).ok()
+                }
+                ResponseFrame::Sse(_, None) => None,
+            };
+            if let Some(wire) = wire {
+                output.push(ProviderEvent::wire(wire));
+            }
+            return Ok(());
+        };
+        let event_type = name.or_else(|| value.get("type").and_then(Value::as_str));
+        if let Some(
+            kind @ ("response.completed" | "response.incomplete" | "response.failed" | "error"),
+        ) = event_type
         {
             super::evidence::record_response_usage(&self.trace, kind, &value);
         }
@@ -393,18 +405,15 @@ impl CodexCanonicalDecoder {
         let signals = response_event_signals(event_type, &value);
         self.merge_timing_signals(signals);
         if matches!(event_type, Some("response.failed" | "error")) {
-            let failure = ResponsesSseFailure::from_raw_event(
-                event_type.unwrap_or_default(),
-                &event.data,
-                &value,
-            );
+            let failure =
+                ResponsesSseFailure::from_raw_event(event_type.unwrap_or_default(), raw, &value);
             let mut canonical = Vec::new();
             if !self.started {
                 // 失败首帧可能是唯一携带 response_id 的上游事实。身份投影只做
                 // 最佳努力：缺少 response/id 时仍必须保留原 typed failure。
                 let _ = self.start(&value, &mut canonical);
             }
-            if let Some(wire) = Self::wire_for_event(event, value, raw_sse_frame) {
+            if let Some(wire) = Self::wire_for_event(frame, value) {
                 output.push(if canonical.is_empty() {
                     ProviderEvent::wire(wire)
                 } else {
@@ -419,7 +428,7 @@ impl CodexCanonicalDecoder {
         if let Some(event_type) = event_type {
             let _ = self.decode_event(event_type, &value, &mut canonical);
         }
-        let Some(wire) = Self::wire_for_event(event, value, raw_sse_frame) else {
+        let Some(wire) = Self::wire_for_event(frame, value) else {
             return Ok(());
         };
         output.push(if canonical.is_empty() {
@@ -453,35 +462,26 @@ impl CodexCanonicalDecoder {
     ///
     /// raw 帧存在时原始字节原样透传；解析出的 event/id 只作旁路元数据，不能
     /// 反过来决定客户端事件是否可交付。
-    fn wire_for_event(
-        event: SseEvent,
-        value: Value,
-        raw_sse_frame: Option<RawResponseFrame>,
-    ) -> Option<ProtocolWireEvent> {
-        let event_type = event
-            .event
-            .or_else(|| value.get("type").and_then(Value::as_str).map(str::to_owned));
-        let sse_id = event.id;
-        match raw_sse_frame {
-            Some(RawResponseFrame::WebSocket(raw)) => {
-                ProtocolWireEvent::json(OPENAI_PROTOCOL, event_type, value)
+    fn wire_for_event(frame: ResponseFrame, value: Value) -> Option<ProtocolWireEvent> {
+        let json_type = || value.get("type").and_then(Value::as_str).map(str::to_owned);
+        match frame {
+            ResponseFrame::WebSocket(raw, _) => {
+                ProtocolWireEvent::json(OPENAI_PROTOCOL, json_type(), value)
                     .map(|wire| wire.with_raw_websocket_message(raw))
             }
-            Some(RawResponseFrame::Sse(raw_sse_frame)) => {
-                ProtocolWireEvent::json_with_raw_sse_metadata(
-                    OPENAI_PROTOCOL,
-                    event_type,
-                    value,
-                    raw_sse_frame,
-                    sse_id,
-                    event.retry,
-                )
-            }
-            None => ProtocolWireEvent::json_with_sse_metadata(
+            ResponseFrame::Sse(event, Some(raw)) => ProtocolWireEvent::json_with_raw_sse_metadata(
                 OPENAI_PROTOCOL,
-                event_type,
+                event.event.or_else(json_type),
                 value,
-                sse_id,
+                raw,
+                event.id,
+                event.retry,
+            ),
+            ResponseFrame::Sse(event, None) => ProtocolWireEvent::json_with_sse_metadata(
+                OPENAI_PROTOCOL,
+                event.event.or_else(json_type),
+                value,
+                event.id,
                 event.retry,
             ),
         }

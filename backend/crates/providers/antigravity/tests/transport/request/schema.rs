@@ -2,12 +2,19 @@
 
 use crate::{
     profile::Selection,
-    transport::{CloudCodeClient, GenerateMode},
+    transport::{GenerateMode, Generation, OAuthClient, Route},
 };
 use serde_json::{Value, json, value::RawValue};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-async fn setup() -> (CloudCodeClient, MockServer) {
+fn project() -> Route {
+    Route::Project {
+        project: "p".into(),
+        prediction_tier: None,
+    }
+}
+
+async fn setup() -> (OAuthClient, MockServer) {
     let server = MockServer::start().await;
     for (action, media) in [
         ("generateContent", "application/json"),
@@ -19,12 +26,14 @@ async fn setup() -> (CloudCodeClient, MockServer) {
             .mount(&server)
             .await;
     }
-    let client = CloudCodeClient::new(
-        &server.uri().parse().unwrap(),
-        None,
-        &Selection::default().resolve("2.34.0", None),
-    )
-    .unwrap();
+    let client = crate::transport::ClientPool::default()
+        .client(
+            &server.uri().parse().unwrap(),
+            &super::super::client_account(None),
+            &Selection::default().resolve("2.34.0", None),
+            &[],
+        )
+        .unwrap();
     (client, server)
 }
 
@@ -89,12 +98,15 @@ async fn native_gemini_schema_infers_nested_types_and_preserves_nullable_unions(
                 }
                 client
                     .generate(
-                        "p",
-                        "gemini-fixture",
-                        "fixture",
-                        body.to_string().as_bytes(),
-                        mode,
-                        &[],
+                        &project(),
+                        None,
+                        Generation {
+                            model: "gemini-fixture",
+                            token: "fixture",
+                            body: body.to_string().as_bytes(),
+                            mode,
+                            headers: &[],
+                        },
                     )
                     .await
                     .unwrap();
@@ -122,12 +134,15 @@ async fn native_gemini_schema_edits_only_missing_types_without_reserializing_oth
     let expected = body.replace(schema, &patched);
     client
         .generate(
-            "p",
-            "gemini-fixture",
-            "fixture",
-            body.as_bytes(),
-            GenerateMode::Json,
-            &[],
+            &project(),
+            None,
+            Generation {
+                model: "gemini-fixture",
+                token: "fixture",
+                body: body.as_bytes(),
+                mode: GenerateMode::Json,
+                headers: &[],
+            },
         )
         .await
         .unwrap();
@@ -143,12 +158,15 @@ async fn native_gemini_schema_edits_only_missing_types_without_reserializing_oth
     );
     client
         .generate(
-            "p",
-            "gemini-fixture",
-            "fixture",
-            first.get().as_bytes(),
-            GenerateMode::Json,
-            &[],
+            &project(),
+            None,
+            Generation {
+                model: "gemini-fixture",
+                token: "fixture",
+                body: first.get().as_bytes(),
+                mode: GenerateMode::Json,
+                headers: &[],
+            },
         )
         .await
         .unwrap();
@@ -189,12 +207,15 @@ async fn native_gemini_schema_keeps_explicit_types_and_ambiguous_or_invalid_shap
         );
         client
             .generate(
-                "p",
-                "gemini-fixture",
-                "fixture",
-                body.as_bytes(),
-                GenerateMode::Json,
-                &[],
+                &project(),
+                None,
+                Generation {
+                    model: "gemini-fixture",
+                    token: "fixture",
+                    body: body.as_bytes(),
+                    mode: GenerateMode::Json,
+                    headers: &[],
+                },
             )
             .await
             .unwrap();
@@ -211,12 +232,15 @@ async fn native_gemini_schema_keeps_explicit_types_and_ambiguous_or_invalid_shap
     ] {
         client
             .generate(
-                "p",
-                "gemini-fixture",
-                "fixture",
-                body.as_bytes(),
-                GenerateMode::Json,
-                &[],
+                &project(),
+                None,
+                Generation {
+                    model: "gemini-fixture",
+                    token: "fixture",
+                    body: body.as_bytes(),
+                    mode: GenerateMode::Json,
+                    headers: &[],
+                },
             )
             .await
             .unwrap();
@@ -236,13 +260,23 @@ async fn native_gemini_schema_does_not_change_chat_search_count_or_other_models(
         ("gemini-fixture", GenerateMode::WebSearch),
     ] {
         client
-            .generate("p", model, "fixture", body.as_bytes(), mode, &[])
+            .generate(
+                &project(),
+                None,
+                Generation {
+                    model,
+                    token: "fixture",
+                    body: body.as_bytes(),
+                    mode,
+                    headers: &[],
+                },
+            )
             .await
             .unwrap();
         assert_unchanged_before_platform_prompt(&received(&server).await, body);
     }
     client
-        .count_tokens("fixture", body.as_bytes(), &[])
+        .count_tokens(&project(), "fixture", body.as_bytes(), &[])
         .await
         .unwrap();
     assert_unchanged_before_platform_prompt(&received(&server).await, body);

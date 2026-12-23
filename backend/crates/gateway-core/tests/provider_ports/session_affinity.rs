@@ -83,11 +83,7 @@ fn binding() -> ProviderSessionAffinityBinding {
 #[test]
 fn interval_keeps_preferred_binding_but_only_concurrency_pins_strict_waiting() {
     let key = ProviderSessionAffinityKey::try_new("session").unwrap();
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let mut ctx = context(mode);
         ctx.policy = AccountSelectionPolicy::new(
             RotationStrategy::RoundRobin,
@@ -188,12 +184,14 @@ fn preferred_spillover_renews_primary_but_ineligible_binding_can_migrate() {
 }
 
 #[test]
-fn relaxed_does_not_prefer_primary_and_admits_the_scheduled_account() {
+fn strict_prefers_primary_and_commits_a_replacement() {
     let key = ProviderSessionAffinityKey::try_new("session").unwrap();
-    let mut context = context(AccountAffinity::Relaxed);
+    let mut context = context(AccountAffinity::Strict);
     let state = ProviderSessionAffinityState::new(&key, Some(binding()), context.policy);
     state.apply_preference(&mut context);
-    assert!(context.preferred_account.is_none());
+    assert_eq!(context.preferred_account.as_ref(), state.bound_account());
+    assert!(context.bound_session_account.is_none());
+    assert!(context.preferred_account_overrides_weight);
     let selected = ProviderAccountId::new("acct_backup").unwrap();
     assert_eq!(
         state.claim_binding(&selected, true, false).account_id(),
@@ -208,7 +206,9 @@ fn native_pinned_account_keeps_its_preference_and_does_not_replace_primary() {
     let state = ProviderSessionAffinityState::new(&key, Some(binding()), context.policy);
     let pinned = ProviderAccountId::new("acct_native_owner").unwrap();
     context.preferred_account = Some(pinned.clone());
+    context.bound_session_account = Some(pinned.clone());
     state.apply_preference(&mut context);
+    assert_eq!(context.bound_session_account.as_ref(), Some(&pinned));
     assert_eq!(context.preferred_account.as_ref(), Some(&pinned));
     assert_eq!(
         state.claim_binding(&pinned, false, true).account_id(),

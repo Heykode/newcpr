@@ -33,22 +33,24 @@ use std::{sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
 pub(crate) struct CredentialService {
+    pub(crate) clients: Arc<crate::transport::ClientPool>,
     pub(super) kind: ProviderKind,
     pub(super) accounts: Arc<dyn ProviderAccountStore>,
     pub(super) leases: Arc<dyn ProviderLeasePort>,
     pub(super) runtime_policy: Arc<dyn ProviderRuntimePolicyPort>,
     pub(super) credential_state: Arc<dyn ProviderCredentialStatePort>,
-    pub(super) oauth: Arc<GoogleOAuth>,
+    pub(super) oauth: Option<GoogleOAuth>,
     pub(super) release: Arc<crate::profile::ReleaseService>,
 }
 impl CredentialService {
     pub(crate) fn new(
         kind: ProviderKind,
         ports: &gateway_core::provider_ports::ProviderStorePorts,
-        oauth: Arc<GoogleOAuth>,
+        oauth: Option<GoogleOAuth>,
         release: Arc<crate::profile::ReleaseService>,
     ) -> Self {
         Self {
+            clients: Default::default(),
             kind,
             accounts: ports.accounts(),
             leases: ports.leases(),
@@ -58,6 +60,17 @@ impl CredentialService {
             release,
         }
     }
+    pub(crate) fn oauth_configured(&self) -> bool {
+        self.oauth.is_some()
+    }
+
+    pub(super) fn oauth(&self) -> Result<&GoogleOAuth, ProviderAdminError> {
+        self.oauth.as_ref().ok_or_else(|| {
+            error(Kind::Unavailable)
+                .with_public_message("请先配置有效的 Antigravity OAuth 客户端注册信息")
+        })
+    }
+
     pub(crate) async fn background_refresh_enabled(&self) -> Result<bool, ProviderAdminError> {
         let settings = self
             .runtime_policy
@@ -111,11 +124,15 @@ impl CredentialService {
         }
     }
     pub(crate) fn material(&self, current: &LoadedCredential) -> Result<Material, ProviderError> {
+        let oauth = self
+            .oauth
+            .as_ref()
+            .ok_or_else(|| unsent(ProviderErrorKind::ProviderInfrastructureUnavailable))?;
         let material: Material = serde_json::from_value(serde_json::Value::Object(
             current.credential.expose_to_provider().clone(),
         ))
         .map_err(|_| unsent(ProviderErrorKind::ProviderInfrastructureUnavailable))?;
-        if material.registration != self.oauth.registration()
+        if material.registration != oauth.registration()
             || current.account.upstream_user_id() != Some(material.subject.as_str())
             || current
                 .account
@@ -271,6 +288,8 @@ impl CredentialService {
         &self,
         current: &LoadedCredential,
     ) -> Result<PreparedCredentialRotation, ProviderAdminError> {
+        // 部署配置缺失不是账号失效，不能写退避或作废凭据。
+        let oauth = self.oauth()?;
         let guards = self.lock_rotation(&current.account).await?;
         let previous: Material = serde_json::from_value(Value::Object(
             current.credential.expose_to_provider().clone(),
@@ -280,8 +299,7 @@ impl CredentialService {
             return Err(error(Kind::Conflict));
         }
         let profile = self.request_profile().await?;
-        let grant = match self
-            .oauth
+        let grant = match oauth
             .refresh(&previous, current.account.outbound_proxy(), &profile)
             .await
         {

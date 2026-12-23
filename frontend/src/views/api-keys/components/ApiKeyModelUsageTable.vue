@@ -129,7 +129,7 @@ const columns = computed(() => defineTableColumns<KeyModelRow>([
         {{ t('common.actions.refresh') }}
       </ZButton>
     </div>
-    <ZTable resizable class="h-80 min-w-0" :class="{ 'min-h-40!': !rows.length }" :columns="columns" :rows="rows" :loading="pending || loading" row-key="model" size="sm" show-header-when-empty>
+    <ZTable class="h-80 min-w-0" :class="{ 'min-h-40!': !rows.length }" :columns="columns" :rows="rows" :loading="pending || loading" row-key="model" size="sm" show-header-when-empty>
       <template #empty>
         <span v-if="!error && result" class="text-cp-sm text-cp-text-secondary">{{ t('keys.statistics.empty') }}</span>
       </template>

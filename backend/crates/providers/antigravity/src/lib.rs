@@ -7,6 +7,7 @@ mod profile;
 mod provider;
 mod transport;
 
+pub use credential::oauth::AntigravityConfig;
 use gateway_admin::ports::provider::ProviderBundle;
 use gateway_core::{provider_ports::ProviderStorePorts, routing::ProviderKind};
 use std::{path::PathBuf, sync::Arc};
@@ -18,10 +19,23 @@ pub struct ConfigError;
 pub async fn initialize(
     ports: ProviderStorePorts,
     artifact_dir: PathBuf,
+    config: Option<AntigravityConfig>,
 ) -> Result<ProviderBundle, ConfigError> {
     let kind = ProviderKind::new("antigravity").map_err(|_| ConfigError)?;
-    let oauth = Arc::new(credential::GoogleOAuth::for_provider()?);
-    let origin = oauth.resource_origin().clone();
+    let oauth = match config
+        .map(credential::GoogleOAuth::for_provider)
+        .transpose()
+    {
+        Ok(oauth) => oauth,
+        Err(_) => {
+            tracing::warn!("Antigravity OAuth 客户端注册配置无效，已暂停该平台的账号请求");
+            None
+        }
+    };
+    let origin = match &oauth {
+        Some(client) => client.resource_origin().clone(),
+        None => credential::GoogleOAuth::provider_origin()?,
+    };
     let release = Arc::new(profile::ReleaseService::new(
         ports.artifact_profiles(),
         artifact_dir,
@@ -30,14 +44,13 @@ pub async fn initialize(
     let credentials = Arc::new(credential::CredentialService::new(
         kind.clone(),
         &ports,
-        oauth.clone(),
+        oauth,
         release.clone(),
     ));
     let catalog = Arc::new(credential::catalog::CatalogService::new(
         kind.clone(),
         ports.accounts(),
         credentials.clone(),
-        oauth.registration(),
         origin.clone(),
     ));
     let quota = Arc::new(credential::quota::QuotaService::new(
@@ -62,7 +75,6 @@ pub async fn initialize(
         authorization: credential::AuthorizationService {
             kind,
             credentials: credentials.clone(),
-            oauth,
             store: ports.oauth_pending(),
         },
         catalog: catalog.clone(),

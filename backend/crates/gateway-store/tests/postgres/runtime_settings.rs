@@ -1051,6 +1051,40 @@ async fn legacy_probe_proxy_is_preserved_but_never_resolved_by_runtime_snapshot(
 }
 
 #[tokio::test]
+async fn affinity_upgrade_changes_only_the_mode_and_preserves_the_settings_row() {
+    let old = settings_migrator_through(127);
+    for (mode, expected) in [
+        ("strict", "strict"),
+        ("preferred", "preferred"),
+        ("relaxed", "strict"),
+    ] {
+        let Some(db) = TestDatabase::create_with_migrator("affinity_upgrade", &old).await else {
+            return;
+        };
+        sqlx::query("update runtime_settings set account_affinity=$1, max_concurrent_per_account=50, session_affinity_ttl_hours=37 where id=1")
+            .bind(mode).execute(&db.pool).await.unwrap();
+        let read = || {
+            sqlx::query_scalar::<_, Value>("select to_jsonb(s) from runtime_settings s where id=1")
+                .fetch_one(&db.pool)
+        };
+        let mut row = read().await.unwrap();
+        assert_eq!(
+            row.as_object_mut().unwrap().remove("account_affinity"),
+            Some(json!(mode))
+        );
+        row["account_affinity_json"] = json!({"mode":expected});
+        super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+        assert_eq!(read().await.unwrap(), row);
+        let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
+            .load_runtime_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(snapshot.settings.account_affinity.as_str(), expected);
+        db.close().await;
+    }
+}
+
+#[tokio::test]
 async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_snapshot() {
     use gateway_core::account::AccountAffinity;
     let Some(db) = TestDatabase::create("account_affinity").await else {
@@ -1065,11 +1099,12 @@ async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_s
             .account_affinity,
         AccountAffinity::Strict
     );
-    for mode in [
-        AccountAffinity::Relaxed,
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-    ] {
+    sqlx::query("update runtime_settings set account_affinity_json = $1 where id=1")
+        .bind(json!({"mode":"strict","extension":{"keep":true}}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let before = settings.load_runtime_settings().await.unwrap();
         let mut update = settings_with_margin(300);
         update.account_affinity = Some(mode);
@@ -1081,6 +1116,15 @@ async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_s
             .unwrap();
         let loaded = settings.load_runtime_settings().await.unwrap();
         assert_eq!(loaded.account_affinity, mode);
+        let document: Value =
+            sqlx::query_scalar("select account_affinity_json from runtime_settings where id=1")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            document,
+            json!({"mode":mode.as_str(),"extension":{"keep":true}})
+        );
         assert!(loaded.config_revision > before.config_revision);
         let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
             .load_runtime_snapshot()
@@ -1097,12 +1141,26 @@ async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_s
         );
         assert_eq!(loaded.session_affinity_ttl_hours, 24);
     }
-    assert!(
-        sqlx::query("update runtime_settings set account_affinity = 'invalid' where id = 1")
-            .execute(&db.pool)
-            .await
-            .is_err()
-    );
+    for invalid in [
+        json!({}),
+        json!([]),
+        json!({"mode": null}),
+        json!({"mode": 123}),
+    ] {
+        assert!(
+            sqlx::query("update runtime_settings set account_affinity_json = $1 where id = 1")
+                .bind(invalid)
+                .execute(&db.pool)
+                .await
+                .is_err()
+        );
+    }
+    sqlx::query("update runtime_settings set account_affinity_json = $1 where id = 1")
+        .bind(json!({"mode":"relaxed"}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(settings.load_runtime_settings().await.is_err());
     db.close().await;
 }
 

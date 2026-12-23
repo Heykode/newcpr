@@ -46,9 +46,9 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
         turn_metadata: request.turn_metadata.as_deref(),
         version: request.version.as_deref(),
         codex_window_id: request.codex_window_id.as_deref(),
-        session_id: Some("session-fingerprint"),
-        thread_id: Some("thread-fingerprint"),
-        client_request_id: Some("request-fingerprint"),
+        session_id: Some("019b1234-5678-7abc-8def-0123456789ab"),
+        thread_id: Some("019b1234-5679-7abc-8def-0123456789ab"),
+        client_request_id: Some("019b1234-5678-7abc-8def-0123456789ab"),
         installation_id: Some("3b11bc82-c666-417d-b9ff-2a34fd040385"),
         ..request_context("req_wire_fingerprint", Some("account-fingerprint"))
     };
@@ -99,7 +99,7 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             reference_correlation(
                 None,
                 "3b11bc82-c666-417d-b9ff-2a34fd040385",
-                "thread-fingerprint"
+                context.thread_id.unwrap()
             )
             .as_str()
         )
@@ -136,7 +136,7 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
                 reference_correlation(
                     None,
                     "3b11bc82-c666-417d-b9ff-2a34fd040385",
-                    "thread-fingerprint"
+                    context.thread_id.unwrap()
                 )
                 .as_str()
             ),

@@ -234,6 +234,7 @@ where
             engine: Arc::clone(&self.engine),
             request_id,
             request_started_at: request.started_at,
+            request_reasoning_effort: request.reasoning_effort.clone(),
             client_api_key_ref,
             client_ip: request.client_ip,
             endpoint: request.endpoint.clone(),
@@ -297,6 +298,7 @@ where
             provider_attempt_outcomes: Vec::new(),
             pending_terminal_failure: None,
             pending_stream_failure: None,
+            provider_denial: None,
             session_protection: None,
             client_retry: None,
         };
@@ -397,6 +399,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     engine: Arc<GatewayEngine<S>>,
     request_id: ModelRequestId,
     request_started_at: SystemTime,
+    request_reasoning_effort: Option<String>,
     client_api_key_ref: crate::policy::ClientApiKeyId,
     observation: ResponseObservation,
     costs: AttemptCosts,
@@ -467,6 +470,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     /// 原子失败批次已交给协议层、但尚待下游提交后收敛的原 Provider 错误。
     pending_terminal_failure: Option<PendingTerminalFailure>,
     pending_stream_failure: Option<PendingStreamFailure>,
+    provider_denial: Option<Arc<super::ProviderDenial>>,
     session_protection: Option<SessionGuard>,
     client_retry: Option<ClientRetryGuard>,
 }
@@ -492,6 +496,14 @@ impl<S: ?Sized> ResponseExecutionSession<S>
 where
     S: ExecutionStore + 'static,
 {
+    pub(super) fn with_provider_denial(
+        mut self,
+        denial: Option<Arc<super::ProviderDenial>>,
+    ) -> Self {
+        self.provider_denial = denial;
+        self
+    }
+
     pub(super) fn with_session_protection(mut self, guard: Option<SessionGuard>) -> Self {
         self.session_protection = guard;
         self
@@ -1102,6 +1114,12 @@ where
             .await?;
             return Err(EngineError::EmptyRoutingPlan);
         };
+        // 首次请求、续接和重试都按实际候选检查，拒绝时不触发上游故障重试
+        if let Some(denial) = &self.provider_denial
+            && candidate.provider() == &denial.provider
+        {
+            return Err(EngineError::ClientAccess(denial.error.clone()));
+        }
         let next_attempt = self
             .attempts
             .checked_add(1)
@@ -1419,6 +1437,10 @@ where
             ));
         }
         let attempt_record = AttemptRecord {
+            reasoning_effort: self
+                .request_reasoning_effort
+                .clone()
+                .or_else(|| metadata.default_reasoning_effort().map(str::to_owned)),
             observed_plan: metadata.observed_plan().cloned(),
             request_id: self.request_id.clone(),
             attempt_count: next_attempt,
@@ -2315,6 +2337,7 @@ where
         }
         self.response_commit.finish();
         let (outcome, gateway_error) = match error {
+            EngineError::ClientAccess(error) => (ExecutionOutcome::Failed, error.clone()),
             EngineError::Cancelled => (
                 ExecutionOutcome::Cancelled,
                 GatewayError::new(

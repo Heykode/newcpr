@@ -126,7 +126,6 @@ function canDelete(record: BackupRecord): boolean {
 
     <div class="flex min-h-0 flex-1 flex-col">
       <BaseTable
-        resizable
         class="min-h-0 flex-1"
         :columns="columns"
         :rows="records"

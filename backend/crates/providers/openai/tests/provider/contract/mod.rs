@@ -622,6 +622,53 @@ fn required_websocket_fixture_preserves_body_and_account_session() {
     );
 }
 
+#[tokio::test]
+async fn http_preserves_raw_frames_and_delivers_unterminated_completion_once() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let upstream = MockServer::start().await;
+    let created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_tail\",\"model\":\"gpt-5.4\"}}\n\n";
+    let future =
+        "id: 7\r\ndata: { \"type\": \"future.event\", \"extension\": \"\\u0061\" }\r\n\r\n";
+    let completed = r#"data: {"type":"response.completed","response":{"id":"resp_tail","model":"gpt-5.4","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#;
+    let limits =
+        r#"data: {"type":"codex\u002erate_limits","rate_limits":{"primary":{"used_percent":50}}}"#;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!("{created}{future}{limits}\n\n{completed}"),
+            "text/event-stream",
+        ))
+        .expect(1)
+        .mount(&upstream)
+        .await;
+    let mut stream = provider_with_base_url(&store, upstream.uri())
+        .execute(
+            planned_request("openai", http_generate_operation()),
+            context("req_tail", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    let mut delivered = Vec::new();
+    let mut completions = 0;
+    while let Some(event) = stream.next().await {
+        let event = event.unwrap();
+        completions += event
+            .canonical_facts()
+            .iter()
+            .filter(|fact| matches!(fact, GatewayEvent::Completed(_)))
+            .count();
+        if let Some(raw) = event.wire_event().and_then(|wire| wire.raw_sse_frame()) {
+            delivered.push(raw.clone());
+        }
+    }
+    assert_eq!(
+        delivered,
+        [created.as_bytes(), future.as_bytes(), completed.as_bytes()]
+    );
+    assert_eq!(completions, 1);
+}
+
 fn http_generate_operation() -> Operation {
     let payload = ProtocolPayload::json_object(
         "openai",
@@ -823,12 +870,12 @@ fn context_with_account_scope(
     context_with_policy(request_id, cancellation, account_scope, account_policy())
 }
 
-fn relaxed_context(request_id: &str, cancellation: CancellationToken) -> AttemptContext {
+fn soft_context(request_id: &str, cancellation: CancellationToken) -> AttemptContext {
     context_with_policy(
         request_id,
         cancellation,
         contract_account_scope(),
-        account_policy().with_account_affinity(gateway_core::account::AccountAffinity::Relaxed),
+        account_policy().with_account_affinity(gateway_core::account::AccountAffinity::Preferred),
     )
 }
 
@@ -1435,7 +1482,8 @@ async fn paused_chunked_sse_server(
     let (first_chunk_sender, first_chunk_sent) = oneshot::channel();
     let server = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.expect("accept chunked SSE request");
-        read_http_request(&mut stream).await;
+        // 读完正文再正常结束 SSE，避免关闭时因未读请求数据触发连接重置
+        crate::transport::read_http_request_with_body(&mut stream).await;
         stream
             .write_all(
                 b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n",
@@ -2154,7 +2202,7 @@ async fn search_and_images_should_share_responses_affinity_and_existing_busy_fai
 }
 
 #[tokio::test]
-async fn child_search_and_images_share_the_migrated_root_binding() {
+async fn child_search_and_images_keep_the_primary_root_after_spillover() {
     assert_cross_endpoint_affinity(Some("child-thread")).await;
 }
 
@@ -2267,7 +2315,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
     let mut fallback = provider
         .execute(
             planned_provider_endpoint_request("openai", search),
-            relaxed_context("req_cross_endpoint_busy", CancellationToken::new()),
+            soft_context("req_cross_endpoint_busy", CancellationToken::new()),
         )
         .await
         .expect("busy fallback");
@@ -2280,7 +2328,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
         .await
         .expect("first event")
         .expect("successful JSON response");
-    drop(fallback); // 只消费一个事件也必须完成绑定迁移。
+    drop(fallback); // 临时分流成功不改变主绑定。
     leases.busy_accounts.lock().expect("busy accounts").clear();
     store.set_scheduling(
         first_account.as_str(),
@@ -2298,8 +2346,8 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
         .expect("resumed responses");
     assert_eq!(
         resumed.metadata().provider_account_id().as_str(),
-        other_account,
-        "successful failover is shared back to Responses"
+        first_account.as_str(),
+        "preferred spillover leaves the primary Responses binding intact"
     );
     drop(resumed);
     for kind in [ImageRequestKind::Generation, ImageRequestKind::Edit] {
@@ -2335,7 +2383,7 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
             .expect("image selection");
         assert_eq!(
             selected_image.metadata().provider_account_id().as_str(),
-            other_account
+            first_account.as_str()
         );
         drop(selected_image);
     }
@@ -2349,10 +2397,10 @@ async fn assert_cross_endpoint_affinity(thread_id: Option<&str>) {
                 ),
             )
             .await
-            .expect("root after child migration");
+            .expect("root after child spillover");
         assert_eq!(
             root_stream.metadata().provider_account_id().as_str(),
-            other_account
+            first_account.as_str()
         );
         drop(root_stream);
         assert_eq!(
@@ -2460,7 +2508,7 @@ async fn standalone_search_preserves_wire_and_scopes_turn_metadata_to_the_select
     let request = requests.first().expect("single search request");
     let body: Value = serde_json::from_slice(&request.body).unwrap();
     let id = body["id"].as_str().unwrap();
-    uuid::Uuid::parse_str(id).unwrap();
+    assert_eq!(hex::decode(id).unwrap().len(), 32);
     assert_ne!(id, "search-session");
     assert_eq!(
         std::str::from_utf8(&request.body).unwrap(),
@@ -2473,7 +2521,7 @@ async fn standalone_search_preserves_wire_and_scopes_turn_metadata_to_the_select
     let metadata: Value = serde_json::from_slice(&metadata_values[0]).expect("turn metadata JSON");
     for (field, original) in [("session_id", "session"), ("thread_id", "thread")] {
         let scoped = metadata[field].as_str().unwrap();
-        uuid::Uuid::parse_str(scoped).unwrap();
+        assert_eq!(hex::decode(scoped).unwrap().len(), 32);
         assert_ne!(scoped, original);
     }
     assert_eq!(metadata.get("future"), Some(&json!(true)));
@@ -2540,7 +2588,7 @@ async fn standalone_search_returns_the_exact_upstream_error_response() {
     let requests = server.received_requests().await.unwrap();
     let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
     let id = body["id"].as_str().unwrap();
-    uuid::Uuid::parse_str(id).unwrap();
+    assert_eq!(hex::decode(id).unwrap().len(), 32);
     assert_eq!(
         std::str::from_utf8(&requests[0].body).unwrap(),
         std::str::from_utf8(request_body)
@@ -5042,10 +5090,10 @@ async fn cross_account_scope_removes_only_account_bound_body_fields() {
         .as_str()
         .expect("projected conversation");
     assert_ne!(projected, "client-correlation");
-    assert!(uuid::Uuid::parse_str(projected).is_ok());
+    assert_eq!(hex::decode(projected).unwrap().len(), 32);
     assert!(body.get("prompt_cache_key").is_none());
-    assert!(!request.headers.contains_key("thread-id"));
-    assert!(!request.headers.contains_key("conversation_id"));
+    assert_eq!(request.headers["thread-id"], projected);
+    assert_eq!(request.headers["conversation_id"], projected);
     assert_eq!(body["x-client-request-id"], projected);
     assert_eq!(request.headers["x-client-request-id"], projected);
     assert_eq!(
@@ -5487,6 +5535,287 @@ async fn missing_affinity_continuation_should_require_client_replay_without_an_u
         Some("previous_response_not_found")
     );
     assert!(requests.is_empty());
+}
+
+fn assert_input_fingerprints(evidence: &Value, input: &Value) {
+    use gateway_core::diagnostics::body_fingerprint;
+    let items = input.as_array().map_or(&[][..], Vec::as_slice);
+    let fingerprint = |value: &Value| body_fingerprint(&serde_json::to_vec(value).unwrap());
+    assert_eq!(evidence["fingerprint"], fingerprint(input));
+    assert_eq!(
+        evidence["itemHashes"],
+        json!(items.iter().take(64).map(fingerprint).collect::<Vec<_>>())
+    );
+    assert_eq!(
+        evidence["blockHashes"],
+        json!(
+            items
+                .chunks(16)
+                .take(32)
+                .map(|block| body_fingerprint(&serde_json::to_vec(block).unwrap()))
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+#[tokio::test]
+async fn request_evidence_matches_each_stage_after_normalization() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_provider_contract").await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CAPTURE_COMPLETED_SSE, "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+
+    let build_history = |len: usize, breakpoint_at: usize| {
+        let mut items = (0..len)
+            .map(|index| {
+                json!({
+                    "role": "user",
+                    "content": format!("中文\n{index}\""),
+                    "extension": [null, 9007199254740993_u64]
+                })
+            })
+            .collect::<Vec<_>>();
+        items[breakpoint_at]["prompt_cache_breakpoint"] = json!({"mode": "explicit"});
+        Value::Array(items)
+    };
+
+    for (input, expect_changed) in [
+        (json!("private-input"), false),
+        (json!([]), false),
+        (build_history(15, 14), true),
+        (build_history(16, 15), true),
+        (build_history(33, 20), true),
+        (build_history(82, 81), true),
+    ] {
+        let trace = gateway_core::diagnostics::TraceContext::new("req_evidence");
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("input".to_owned(), input.clone()),
+            ]),
+        )
+        .unwrap()
+        .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+        let request = RequestAttemptContext::new(
+            ModelRequestId::new("req_evidence").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_trace(trace.clone());
+        let mut stream = provider_with_base_url(&store, server.uri())
+            .execute(
+                planned_request(
+                    "openai",
+                    Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                ),
+                context_for_request(request, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let sent = captured_request_body(server.received_requests().await.unwrap().last().unwrap());
+        if expect_changed {
+            assert_ne!(sent["input"], input);
+        }
+        let snapshot = trace.snapshot().unwrap();
+        for (stage, expected) in [
+            ("provider.request.input", &input),
+            ("provider.request.outbound", &sent["input"]),
+        ] {
+            let event = snapshot["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["stage"] == stage)
+                .unwrap();
+            assert_input_fingerprints(&event["data"]["input"], expected);
+        }
+    }
+
+    // 跨账号切换移除未引用的加密 reasoning 后，移位项与后续完整块摘要仍与实际出站一致
+    let mut switched_history = (0..50)
+        .map(|index| json!({"role": "user", "content": format!("turn-{index}")}))
+        .collect::<Vec<_>>();
+    switched_history.insert(
+        2,
+        json!({
+            "type": "reasoning",
+            "id": "rs_unreferenced",
+            "summary": [],
+            "encrypted_content": "switched-ciphertext"
+        }),
+    );
+    let switched_input = Value::Array(switched_history);
+    let switched_trace = gateway_core::diagnostics::TraceContext::new("req_switched_evidence");
+    let switched_payload = ProtocolPayload::json_object(
+        "openai",
+        Map::from_iter([
+            ("model".to_owned(), json!("gpt-5.4")),
+            ("input".to_owned(), switched_input.clone()),
+        ]),
+    )
+    .unwrap()
+    .with_context(Map::from_iter([("use_websocket".to_owned(), json!(false))]));
+    let switched_owner = ProviderAccountStateOwner::new(
+        ProviderKind::new("openai").unwrap(),
+        ProviderAccountId::new("acct_previous_owner").unwrap(),
+    );
+    let switched_ctx = AttemptContext::new(
+        RequestAttemptContext::new(
+            ModelRequestId::new("req_switched_evidence").unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        )
+        .with_trace(switched_trace.clone()),
+        NonZeroU32::new(1).unwrap(),
+        SystemTime::now() + Duration::from_secs(30),
+        account_policy(),
+        AccountAttemptContext::new(BTreeSet::new(), None, Some(switched_owner))
+            .with_account_scope(contract_account_scope()),
+        None,
+        CancellationToken::new(),
+    );
+    let switched_operation =
+        Operation::Generate(GenerateRequest::from_protocol_payload(switched_payload));
+    let mut stream = provider_with_base_url(&store, server.uri())
+        .execute(planned_request("openai", switched_operation), switched_ctx)
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    let switched_sent =
+        captured_request_body(server.received_requests().await.unwrap().last().unwrap());
+    assert_eq!(switched_sent["input"].as_array().unwrap().len(), 50);
+    let switched_snapshot = switched_trace.snapshot().unwrap();
+    for (stage, expected) in [
+        ("provider.request.input", &switched_input),
+        ("provider.request.outbound", &switched_sent["input"]),
+    ] {
+        let event = switched_snapshot["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["stage"] == stage)
+            .unwrap();
+        assert_input_fingerprints(&event["data"]["input"], expected);
+    }
+
+    // 连接池增量续接裁掉历史前缀后，入站与出站阶段分别对应完整输入和增量尾部
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ws_base = format!("http://{}", listener.local_addr().unwrap());
+    let ws_server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = accept_codex_test_websocket(stream).await;
+        let first_msg = socket.next().await.unwrap().unwrap();
+        let first_frame: Value = serde_json::from_str(first_msg.to_text().unwrap()).unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "response.completed",
+                    "response": {"id": "resp_ws_turn_1", "model": "gpt-5.4", "status": "completed", "output": []}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let second_msg = socket.next().await.unwrap().unwrap();
+        let second_frame: Value = serde_json::from_str(second_msg.to_text().unwrap()).unwrap();
+        socket
+            .send(Message::Text(
+                json!({
+                    "type": "response.completed",
+                    "response": {"id": "resp_ws_turn_2", "model": "gpt-5.4", "status": "completed", "output": []}
+                })
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        (first_frame, second_frame)
+    });
+    let ws_provider = Arc::new(provider_with_base_url(&store, ws_base));
+    let full_items = (0..36)
+        .map(|index| json!({"role": "user", "content": format!("ws-item-{index}")}))
+        .collect::<Vec<_>>();
+    let session_state = ProviderSessionState::new(
+        "openai",
+        Map::from_iter([
+            ("account_id".to_owned(), json!("acct_provider_contract")),
+            ("conversation_id".to_owned(), json!("conv_ws_evidence")),
+            ("continuation_scope".to_owned(), json!("persisted")),
+        ]),
+    )
+    .unwrap();
+    for (req_id, turn_items, trace) in [
+        (
+            "req_ws_turn_1",
+            Value::Array(full_items[..16].to_vec()),
+            gateway_core::diagnostics::TraceContext::new("req_ws_turn_1"),
+        ),
+        (
+            "req_ws_turn_2",
+            Value::Array(full_items.clone()),
+            gateway_core::diagnostics::TraceContext::new("req_ws_turn_2"),
+        ),
+    ] {
+        let payload = ProtocolPayload::json_object(
+            "openai",
+            Map::from_iter([
+                ("model".to_owned(), json!("gpt-5.4")),
+                ("stream".to_owned(), json!(true)),
+                ("store".to_owned(), json!(false)),
+                ("input".to_owned(), turn_items.clone()),
+            ]),
+        )
+        .unwrap();
+        let operation = Operation::Generate(
+            GenerateRequest::from_protocol_payload(payload)
+                .with_provider_session_state(session_state.clone()),
+        );
+        let ctx = context_for_request(
+            RequestAttemptContext::new(
+                ModelRequestId::new(req_id).unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            )
+            .with_trace(trace.clone()),
+            CancellationToken::new(),
+        );
+        let mut stream = Arc::clone(&ws_provider)
+            .execute(planned_request("openai", operation), ctx)
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        if req_id == "req_ws_turn_2" {
+            let (_, second_frame) = ws_server.await.unwrap();
+            assert_eq!(second_frame["previous_response_id"], "resp_ws_turn_1");
+            assert_eq!(second_frame["input"].as_array().unwrap(), &full_items[16..]);
+            let snapshot = trace.snapshot().unwrap();
+            for (stage, expected) in [
+                ("provider.request.input", &turn_items),
+                ("provider.request.outbound", &second_frame["input"]),
+            ] {
+                let event = snapshot["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|event| event["stage"] == stage)
+                    .unwrap();
+                assert_input_fingerprints(&event["data"]["input"], expected);
+            }
+            break;
+        }
+    }
 }
 
 #[tokio::test]
@@ -6129,7 +6458,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
     assert_eq!(requests.len(), 3);
     let first_body = captured_request_body(&requests[0]);
     assert_ne!(first_body["session_id"], session_id);
-    assert!(uuid::Uuid::parse_str(first_body["session_id"].as_str().unwrap()).is_ok());
+    assert_eq!(
+        hex::decode(first_body["session_id"].as_str().unwrap())
+            .unwrap()
+            .len(),
+        32
+    );
     assert_eq!(first_body["prompt_cache_key"], first_body["session_id"]);
     let second_request = &requests[1];
     let body = captured_request_body(second_request);
@@ -6142,9 +6476,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             .get("ws_request_header_oai_client_session")
             .is_none()
     );
-    assert_eq!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
-    assert!(body.get("session_id").is_none());
-    assert!(!second_request.headers.contains_key("session-id"));
+    assert_ne!(body["prompt_cache_key"], first_body["prompt_cache_key"]);
+    assert_eq!(body["prompt_cache_key"], body["session_id"]);
+    assert_eq!(
+        second_request.headers["session-id"],
+        body["session_id"].as_str().unwrap()
+    );
     assert_ne!(
         second_request.headers["x-client-request-id"],
         first_body["session_id"].as_str().unwrap()
@@ -6163,15 +6500,12 @@ async fn affinity_quota_switch_should_clear_old_turn_state_without_a_provider_st
             {"type":"reasoning","summary":[],"encrypted_content":"second-cipher"}
         ])
     );
-    assert_eq!(third_body["session_id"], first_body["session_id"]);
+    assert_eq!(third_body["session_id"], body["session_id"]);
     assert_eq!(
         requests[2].headers["session-id"],
-        first_body["session_id"].as_str().unwrap()
+        body["session_id"].as_str().unwrap()
     );
-    assert_eq!(
-        third_body["prompt_cache_key"],
-        first_body["prompt_cache_key"]
-    );
+    assert_eq!(third_body["prompt_cache_key"], body["prompt_cache_key"]);
     assert_eq!(
         third_body["client_metadata"]["ws_request_header_oai_client_session"],
         "old-client-session"
@@ -6217,7 +6551,7 @@ async fn thread_spawn_children_share_the_root_binding_but_keep_client_and_root_i
         let stream = provider
             .execute(
                 planned_request("openai", operation),
-                relaxed_context(request_id, CancellationToken::new()),
+                soft_context(request_id, CancellationToken::new()),
             )
             .await
             .expect("prepare provider stream");
@@ -6262,7 +6596,7 @@ async fn thread_spawn_children_share_the_root_binding_but_keep_client_and_root_i
                     NonZeroU32::MIN,
                     SystemTime::now() + Duration::from_secs(30),
                     account_policy()
-                        .with_account_affinity(gateway_core::account::AccountAffinity::Relaxed),
+                        .with_account_affinity(gateway_core::account::AccountAffinity::Preferred),
                     AccountAttemptContext::new(BTreeSet::new(), None, None)
                         .with_account_scope(contract_account_scope()),
                     None,
@@ -6282,7 +6616,7 @@ async fn thread_spawn_children_share_the_root_binding_but_keep_client_and_root_i
 }
 
 #[tokio::test]
-async fn relaxed_child_migration_preserves_running_parent_and_late_completion_cannot_restore_old_root()
+async fn preferred_child_migration_preserves_running_parent_and_late_completion_cannot_restore_old_root()
  {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
@@ -6319,7 +6653,7 @@ async fn relaxed_child_migration_preserves_running_parent_and_late_completion_ca
     let mut parent = parent_provider
         .execute(
             planned_request("openai", operation("parent-session")),
-            relaxed_context("req_parent_running", CancellationToken::new()),
+            soft_context("req_parent_running", CancellationToken::new()),
         )
         .await
         .expect("parent selection");
@@ -6332,7 +6666,8 @@ async fn relaxed_child_migration_preserves_running_parent_and_late_completion_ca
             ),
             NonZeroU32::MIN,
             SystemTime::now() + Duration::from_secs(30),
-            account_policy().with_account_affinity(gateway_core::account::AccountAffinity::Relaxed),
+            account_policy()
+                .with_account_affinity(gateway_core::account::AccountAffinity::Preferred),
             AccountAttemptContext::new(
                 BTreeSet::new(),
                 None,
@@ -6362,6 +6697,7 @@ async fn relaxed_child_migration_preserves_running_parent_and_late_completion_ca
         .expect("parent start timeout")
         .expect("parent started");
 
+    store.set_enabled(&root_account, false).await.unwrap();
     create_account(&store, "acct_subagent_b").await;
     store.set_scheduling(
         "acct_subagent_b",
@@ -6394,7 +6730,7 @@ async fn relaxed_child_migration_preserves_running_parent_and_late_completion_ca
     assert_eq!(
         child.metadata().provider_account_id().as_str(),
         "acct_subagent_b",
-        "Relaxed uses normal weight order and migrates the shared binding at admission"
+        "a disabled owner is replaced at admission"
     );
     drop(child);
 
@@ -6485,7 +6821,7 @@ async fn relaxed_child_migration_preserves_running_parent_and_late_completion_ca
 }
 
 #[tokio::test]
-async fn failed_relaxed_child_does_not_undo_the_binding_already_migrated_at_admission() {
+async fn failed_preferred_child_does_not_undo_the_binding_already_migrated_at_admission() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
     let affinity = Arc::new(MemorySessionAffinity::default());
@@ -6512,7 +6848,7 @@ async fn failed_relaxed_child_does_not_undo_the_binding_already_migrated_at_admi
                     "openai",
                     Operation::Generate(generate_with_session_context("root", thread, None)),
                 ),
-                relaxed_context("req_seed_child_failure", CancellationToken::new()),
+                soft_context("req_seed_child_failure", CancellationToken::new()),
             )
             .await
             .expect("initial binding");
@@ -6528,6 +6864,10 @@ async fn failed_relaxed_child_does_not_undo_the_binding_already_migrated_at_admi
         .lock()
         .expect("busy accounts")
         .insert(ProviderAccountId::new("acct_subagent_a").expect("account ID"));
+    store
+        .set_enabled(&ProviderAccountId::new("acct_subagent_a").unwrap(), false)
+        .await
+        .unwrap();
     let search = Operation::Search(StandaloneSearchRequest::from_raw_json(
         RawJsonPayload::new(
             "openai",
@@ -6538,7 +6878,7 @@ async fn failed_relaxed_child_does_not_undo_the_binding_already_migrated_at_admi
     let mut child = provider
         .execute(
             planned_provider_endpoint_request("openai", search),
-            relaxed_context("req_failed_child", CancellationToken::new()),
+            soft_context("req_failed_child", CancellationToken::new()),
         )
         .await
         .expect("child fallback selection");

@@ -84,6 +84,7 @@ impl CredentialService {
         &self,
         input: PrepareCredentialImport,
     ) -> Result<PreparedCredentialImport, ProviderAdminError> {
+        let oauth = self.oauth()?;
         let doc = Value::Object(input.document.into_provider_data().into_inner());
         let mut entries = Vec::new();
         if doc.get("provider").is_some() || doc.get("version").is_some() {
@@ -141,8 +142,7 @@ impl CredentialService {
         let mut subjects = HashSet::new();
         let profile = self.request_profile().await?;
         for (name, token, proxy, policy) in entries {
-            let grant = self
-                .oauth
+            let grant = oauth
                 .verify_import(&token, proxy.as_ref(), &profile)
                 .await?;
             if !subjects.insert(grant.material.subject.clone()) {
@@ -168,6 +168,7 @@ impl CredentialService {
         {
             return Err(error(Kind::Invalid));
         }
+        let oauth = self.oauth()?;
         let account_id =
             ProviderAccountId::new(input.account.id).map_err(|_| error(Kind::Invalid))?;
         let current = self.current(&account_id).await?;
@@ -180,8 +181,7 @@ impl CredentialService {
         .map_err(|_| error(Kind::Invalid))?;
         let guards = self.lock_rotation(&current.account).await?;
         let profile = self.request_profile().await?;
-        let grant = self
-            .oauth
+        let grant = oauth
             .verify_import(
                 &entry.refresh_token,
                 current.account.outbound_proxy(),
@@ -196,6 +196,7 @@ impl CredentialService {
         &self,
         credentials: Vec<ProviderExportCredentialInput>,
     ) -> Result<ProviderExport, ProviderAdminError> {
+        let oauth = self.oauth()?;
         let mut account_ids = Vec::with_capacity(credentials.len());
         let mut accounts = Vec::with_capacity(credentials.len());
         for input in credentials {
@@ -208,7 +209,7 @@ impl CredentialService {
                 input.provider_material.into_provider_data().into_inner(),
             ))
             .map_err(|_| error(Kind::Invalid))?;
-            if material.registration != self.oauth.registration()
+            if material.registration != oauth.registration()
                 || input.account.upstream_user_id.as_deref() != Some(material.subject.as_str())
                 || !valid_token(&material.refresh_token)
             {

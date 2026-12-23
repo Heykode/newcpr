@@ -177,7 +177,7 @@ watch(resize.editing, (editing) => {
 
 function measureWidths() {
   const cells = tableRef.value?.tHead?.rows[0]?.cells
-  if (!cells || motion.isMoving() || !(props.resizable || props.ruler))
+  if (!cells || motion.isMoving() || !props.ruler)
     return
   const widths = Array.from(cells, cell => cell.offsetWidth)
   if (widths.some((width, i) => width !== measured.value[i]) || measured.value.length !== widths.length)
@@ -396,11 +396,6 @@ defineExpose({
                     {{ column.label }}
                   </slot>
                 </div>
-                <TableResizeHandle
-                  v-if="resize.headerHandles.value && resize.canResize(column)"
-                  :resize="resize" :column="column" :width="measured[columnIndex] ?? column.basisWidth"
-                  @reset="resetColumnWidth(column.key)"
-                />
               </th>
             </tr>
           </thead>

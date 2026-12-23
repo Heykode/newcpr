@@ -14,16 +14,17 @@ use gateway_core::{
 };
 use std::{collections::BTreeMap, time::SystemTime};
 
-pub(super) enum Project {
-    Catalog(String),
-    Discover,
-}
-
 pub(super) struct CandidatePool {
     pub(super) accounts: Vec<AccountCandidate>,
-    pub(super) projects: BTreeMap<ProviderAccountId, (CredentialRevision, Project)>,
     pub(super) quotas: BTreeMap<ProviderAccountId, CandidateQuota>,
     pub(super) selection: AccountSelectionContext,
+    pub(super) models: BTreeMap<ProviderAccountId, CatalogModel>,
+}
+
+pub(super) struct CatalogModel {
+    revision: CredentialRevision,
+    pub(super) route: Option<crate::transport::Route>,
+    pub(super) reasoning_effort: Option<String>,
 }
 
 impl AntigravityProvider {
@@ -32,11 +33,12 @@ impl AntigravityProvider {
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
+        method: &'static str,
         bound_account: Option<&ProviderAccountId>,
     ) -> Result<CandidatePool, ProviderError> {
         let required = ctx.required_account();
         let diagnostic = ctx.is_diagnostic_required_account();
-        let (accounts, projects) = if diagnostic {
+        let (accounts, models) = if diagnostic {
             if search {
                 return Err(ProviderError::invalid_request(
                     "Web search requires an account model catalog.",
@@ -50,11 +52,18 @@ impl AntigravityProvider {
                 .map_err(super::unavailable)?
                 .filter(|account| account.provider() == &self.kind)
                 .ok_or_else(|| unsent(Kind::NoEligibleAccount))?;
-            let projects = BTreeMap::from([(id.clone(), (account.revision(), Project::Discover))]);
-            (vec![account], projects)
+            let revisions = BTreeMap::from([(
+                id.clone(),
+                CatalogModel {
+                    revision: account.revision(),
+                    reasoning_effort: None,
+                    route: None,
+                },
+            )]);
+            (vec![account], revisions)
         } else {
-            let projects = self.catalog_projects(model, ctx, search).await?;
-            let ids: Vec<_> = projects.keys().cloned().collect();
+            let revisions = self.catalog_revisions(model, ctx, search, method).await?;
+            let ids: Vec<_> = revisions.keys().cloned().collect();
             let accounts = self
                 .accounts
                 .list_for_provider_accounts(&self.kind, &ids)
@@ -80,7 +89,7 @@ impl AntigravityProvider {
             if ids.is_empty() {
                 return Err(unsent(Kind::NoEligibleAccount));
             }
-            (accounts, projects)
+            (accounts, revisions)
         };
         let ids: Vec<_> = accounts
             .iter()
@@ -124,9 +133,9 @@ impl AntigravityProvider {
         let mut candidates = Vec::new();
         let mut model_exhausted = false;
         for account in accounts {
-            if projects
+            if models
                 .get(account.id())
-                .is_none_or(|(revision, _)| *revision != account.revision())
+                .is_none_or(|model| model.revision != account.revision())
                 || (!diagnostic && !account.model_access().allows(model.as_str()))
                 || ctx.excludes_proxy(account.outbound_proxy())
             {
@@ -169,42 +178,51 @@ impl AntigravityProvider {
             now,
             excluded_accounts: excluded,
             waiting_counts: Default::default(),
-            allow_codex_quota_overdraft: false,
             preferred_account: required.cloned(),
-            bound_session_account: None,
+            bound_session_account: bound_account.cloned(),
             preferred_account_overrides_weight: false,
             round_robin_cursor: scheduling.round_robin_cursor(),
             eligibility: ctx.account_eligibility(),
             account_scope: ctx.account_scope().cloned(),
+            allow_codex_quota_overdraft: false,
             reserved_concurrency: 0,
         };
         Ok(CandidatePool {
             accounts: candidates,
-            projects,
             quotas,
             selection,
+            models,
         })
     }
 
-    async fn catalog_projects(
+    async fn catalog_revisions(
         &self,
         model: &UpstreamModelId,
         ctx: &AttemptContext,
         search: bool,
-    ) -> Result<BTreeMap<ProviderAccountId, (CredentialRevision, Project)>, ProviderError> {
+        method: &'static str,
+    ) -> Result<BTreeMap<ProviderAccountId, CatalogModel>, ProviderError> {
         let required = ctx.required_account();
-        let mut projects = BTreeMap::new();
+        let mut revisions = BTreeMap::new();
         for (observations, catalog) in self.catalog.catalogs().await? {
             let supports = if search {
                 catalog
                     .web_search_model()
                     .is_some_and(|id| id == model.as_str())
             } else {
-                catalog.models.contains_key(model.as_str())
+                catalog
+                    .models
+                    .get(model.as_str())
+                    .is_some_and(|model| model.supports_method(method))
             };
             if !supports {
                 continue;
             }
+            let reasoning_effort = catalog
+                .models
+                .get(model.as_str())
+                .and_then(crate::transport::Model::thinking_level)
+                .map(str::to_ascii_lowercase);
             for observation in observations {
                 let account_id = observation.account_id;
                 if required.is_none_or(|id| id == &account_id)
@@ -212,16 +230,17 @@ impl AntigravityProvider {
                         scope.allows_model(&account_id, model.as_str())
                     })
                 {
-                    projects.insert(
+                    revisions.insert(
                         account_id,
-                        (
-                            observation.revision,
-                            Project::Catalog(catalog.project.clone()),
-                        ),
+                        CatalogModel {
+                            revision: observation.revision,
+                            route: Some(catalog.route.clone()),
+                            reasoning_effort: reasoning_effort.clone(),
+                        },
                     );
                 }
             }
         }
-        Ok(projects)
+        Ok(revisions)
     }
 }

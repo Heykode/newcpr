@@ -88,7 +88,7 @@ fn explicit_zero_multiplier_remains_an_observed_zero_cost() {
 #[test]
 fn builtin_prices_cover_public_models_and_reference_mappings_without_prefix_guessing() {
     let defaults = crate::billing::defaults();
-    assert_eq!(defaults.len(), 32);
+    assert_eq!(defaults.len(), 33);
     assert_eq!(crate::billing::source_models().len(), defaults.len());
     for (model, price) in defaults {
         price.validate().unwrap();
@@ -111,7 +111,6 @@ fn builtin_prices_cover_public_models_and_reference_mappings_without_prefix_gues
         "tab_flash_lite_preview",
         "gemini-4-hydrogen-sonar",
         "gemini-4-hydrogen-tiered-high",
-        "gemini-3.8-flash-tiered",
         "claude-opus-5-5-unknown",
         "gemini-4-neon-future",
     ] {
@@ -153,6 +152,37 @@ fn builtin_prices_are_used_without_manual_configuration_and_preserve_multiplier_
             .canonical(),
         "0.0002492"
     );
+}
+
+#[test]
+fn argon_and_carbon_charge_the_updated_input_output_and_cache_rates() {
+    let usage = Usage {
+        input_tokens: Some(1_000_000),
+        cached_tokens: Some(500_000),
+        output_tokens: Some(100_000),
+        ..Usage::new()
+    };
+    for family in ["argon", "carbon"] {
+        for level in ["low", "medium", "high"] {
+            let model = format!("gemini-4-{family}-{level}");
+            let cost = crate::billing::calculate(&model, &usage, None).unwrap();
+            // 0.5 * 4 + 0.5 * 0.2 + 0.1 * 20
+            assert_eq!(cost.total_amount().amount().canonical(), "4.1", "{model}");
+        }
+    }
+}
+
+#[test]
+fn flash_experience_prices_observed_cache_usage_without_double_counting_thinking() {
+    let usage = Usage {
+        input_tokens: Some(8_534),
+        output_tokens: Some(35),
+        cached_tokens: Some(6_487),
+        reasoning_tokens: Some(34),
+        ..Usage::new()
+    };
+    let cost = crate::billing::calculate("gemini-3.8-flash-tiered", &usage, None).unwrap();
+    assert_eq!(cost.total_amount().amount().canonical(), "0.002153025");
 }
 
 #[test]

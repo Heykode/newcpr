@@ -320,7 +320,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
                     audit_retention_days, min_codex_desktop_version,
                     min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
                     overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
-                    account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity, migrate_session_on_account_loss, require_codex_client, session_error_protection_json
+                    account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, require_codex_client, session_error_protection_json
              from runtime_settings where id = 1",
         )
     .fetch_optional(pool)
@@ -486,7 +486,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 audit_retention_days, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
                 overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
-                account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity, migrate_session_on_account_loss, require_codex_client, session_error_protection_json
+                account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, require_codex_client, session_error_protection_json
          from runtime_settings where id = 1",
     )
     .fetch_optional(&mut **transaction)
@@ -579,7 +579,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                  codex_quota_overdraft_enabled = $24,
                  codex_quota_overdraft_probe_model = $25,
                  session_affinity_ttl_hours = coalesce($26, session_affinity_ttl_hours),
-                 account_affinity = coalesce($27, account_affinity),
+                 account_affinity_json = coalesce(jsonb_set(account_affinity_json, '{mode}', to_jsonb($27::text)), account_affinity_json),
                  quota_reset_window_weights_json = $28,
                  openai_request_settings_json = $29,
                  openai_websocket_pool_json = $30,

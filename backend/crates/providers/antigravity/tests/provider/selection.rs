@@ -372,11 +372,7 @@ async fn request_interval_spillover_keeps_only_the_preferred_primary_binding() {
     use crate::support::context_with_scope;
     use gateway_core::account::AccountAffinity;
     use std::time::SystemTime;
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let fixture = Fixture::with_two_accounts("http://127.0.0.1:1");
         let select = || {
             fixture.provider.execute(
@@ -424,7 +420,7 @@ async fn request_interval_also_waits_before_count_tokens() {
         engine::provider::ProviderRequest,
         operation::{Operation, RawJsonPayload, TokenCountRequest},
     };
-    let fixture = Fixture::new("http://127.0.0.1:1");
+    let fixture = Fixture::with_project("http://127.0.0.1:1");
     *fixture.store.primary().last_started_at.lock().unwrap() = Some(std::time::SystemTime::now());
     let input = ProviderRequest::new(
         Operation::CountTokens(TokenCountRequest::from_raw_json(

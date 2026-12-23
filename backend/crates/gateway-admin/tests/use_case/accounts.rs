@@ -4656,7 +4656,7 @@ pub(super) fn document() -> ProviderDocument {
     ProviderDocument::new(OpaqueProviderData::new(Default::default()))
 }
 
-fn empty_quota() -> ProviderQuota {
+pub(super) fn empty_quota() -> ProviderQuota {
     ProviderQuota {
         shift_usage: None,
         paused_windows: Default::default(),

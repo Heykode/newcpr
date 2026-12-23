@@ -460,10 +460,10 @@ fn assert_live_correlation(headers: &reqwest::header::HeaderMap) {
     assert_eq!(headers["x-codex-turn-id"], "live-turn-reference");
     let session = headers["session-id"].to_str().unwrap();
     assert_ne!(session, "client-session");
-    uuid::Uuid::parse_str(session).unwrap();
+    assert_eq!(hex::decode(session).unwrap().len(), 32);
     let thread = headers["thread-id"].to_str().unwrap();
     assert_ne!(thread, "client-session");
-    uuid::Uuid::parse_str(thread).unwrap();
+    assert_eq!(hex::decode(thread).unwrap().len(), 32);
     // 官方统一映射域：相同原值保持相等，后续请求复用 bootstrap 的关联 ID。
     assert_eq!(thread, session);
     assert_eq!(headers["openai-alpha"], "live-test");

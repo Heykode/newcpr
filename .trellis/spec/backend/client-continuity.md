@@ -581,11 +581,11 @@ App `loopback_reauthorization_rebinds_selected_account_and_rejects_incomplete_id
   selection. UA null follows verified CPR releases; custom values remain fixed.
   Both other choices are mandatory. Parsing Desktop/CLI does not select TLS.
   Keep legacy mode semantics, migration 0012, and frozen auxiliary Desktop state.
-- Derive QX session/thread from length-prefixed, domain-separated SHA-256 over
-  trusted Key ID, durable installation, workspace, and original anchors. Preserve
+- Derive outbound QX session/thread from the trusted Key ID, selected local
+  account ID and original anchors as specified in section 17. Preserve
   raw seeds across projection and owned session restoration. Genuine RFC4122
   UUIDv7 inputs preserve their first six timestamp bytes and scope the random
-  portion; other inputs use deterministic UUIDv4, without invented timestamps.
+  portion; other inputs use the full lowercase hexadecimal digest.
 - Pool key equality/hash, routing owners, logical matches and tombstones include
   a non-reversible caller-scope digest. QX opening profiles also include projected
   session/thread; new threads must not inherit another opening's immutable headers.
@@ -854,11 +854,10 @@ Correct: use the pump's recorded reason while preserving transport recovery rule
 
 ## 17. Client Key Correlation Scope
 
-Follow upstream `26a0ea235e3c` at the outbound-copy boundary. Normal model
-requests derive identifiers from the trusted Client Key ID and the original
-anchor using `codex-client-key-correlation-v1\0`, key, `\0`, anchor and SHA-256.
-Changing the selected account or its installation does not change the mapping
-of identifiers retained on the wire.
+Follow upstream `15b22b2` at the outbound-copy boundary. Normal model requests
+use SHA-256 over `codex-client-account-correlation-v1\0`, Client Key ID, `\0`,
+local provider account ID, `\0`, original anchor. Changing either ID changes
+the mapping. Refreshing credentials, UA or installation does not.
 Requests without a caller Key (such as background warmup), and fixed-account Live use
 `codex-account-correlation-v1\0`, installation, `\0`, anchor instead. Diagnostic Provider requests retain their authoritative internal Key and continuation ownership. No plaintext
 API secret is used. Preserve genuine UUIDv7 timestamps and local original IDs.
@@ -866,27 +865,25 @@ Scheduling receives the original request; credentials, device identity, connecti
 pool ownership, TLS and egress remain account-scoped. Cross-account continuation
 cleanup still runs, including the reviewed local object-metadata cleanup.
 
-- Per `ee26bd93`, only `RequestAccountScope::Different` omits session, thread
-  and window IDs on the current Responses send. Cover HTTP and WS headers,
-  protocol metadata (including encoded and WS copies), automatic Desktop Git
-  contexts and `ws_request_header_oai_client_session`. Never rebuild omitted
-  headers from frozen local seeds, compatible aliases or prompt cache keys.
-  Drop request IDs reusing these values; retain independent IDs or map the
-  current gateway request ID. Keep parent references, context window, explicit
-  cache keys and original routing anchors. Test A to B to B: only the middle
-  request omits IDs. An unknown prior owner is not a switch.
+- Map session, thread and window IDs from the first send on each account.
+  Cover HTTP and WS headers, encoded and object metadata, WS copies and
+  automatic Desktop Git contexts. On an explicit switch remove old account
+  state, including `ws_request_header_oai_client_session` and turn state.
+  Test A to B to B: both B requests share mapped IDs distinct from A.
+  An unknown prior owner is not a switch.
 - Equal retained session/thread/parent/cache references use the same mapping.
   Include `prediction_source_thread_id` and `guardian_classifier_source_thread_id`
   in this domain, including encoded metadata; preserve `prediction_source_turn_id`
   like other turn references.
-  Only `window_id`, `x-codex-window-id` and `codexWindowId` with a UUID plus a
+  Only `window_id`, `x-codex-window-id`, `codexWindowId` and MCP `windowId` with a UUIDv7 plus a
   canonical u64 suffix preserve a composite thread window. `context_window_id`
   is independent; malformed windows map as opaque values. Do not force metadata
   aliases onto a different root identity or hash an already projected value.
 - Ordinary explicit prompt cache keys are independent of thread identity; equal
-  keys may share across sessions within the same Client Key scope. Only link
-  `guardian:<uuid>` for a reviewer matching the original metadata parent and
-  `guardian-v2:<uuid>` for a classifier matching its encoded source thread.
+  keys may share across sessions within the same Client Key and account. Link
+  `guardian:<uuidv7>` for a reviewer matching the original metadata parent,
+  `guardian-v2:<uuidv7>` for a classifier matching its encoded source thread,
+  and `memory_consolidation:<uuidv7>` for the matching non-Guardian subagent and parent.
   Use the decoded role, not the model-dependent header. Preserve the prefix
   and scope its UUID once; treat all other keys as opaque, even on reprojection.
   Omitted keys remain omitted. Local frozen seeds still stabilize wire session
@@ -909,8 +906,8 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   On the HTTP/WS copy, sync existing string/null appServerVersion and appVersion
   from the frozen Responses profile first (null application version for CLI).
   In passthrough mode retain the supplied versions, including null.
-  Then map only sessionId and threadId as correlations, or remove them on
-  explicit account switches, before explicit rules.
+  Then map only sessionId and threadId as correlations before explicit rules,
+  including on explicit account switches.
   Each pass enforces the 1 MiB limit on its own input and output, so a shorter
   version can leave room for expanded IDs.
   Leave turnId, workspace paths and other content intact by default. Historical
@@ -923,7 +920,7 @@ cleanup still runs, including the reviewed local object-metadata cleanup.
   duplicate Search IDs, metadata objects and frozen profile publication.
 
 This contract follows upstream session continuity semantics. A shared downstream
-Key shares this scope; it does not establish lower upstream risk controls, fewer
+Key shares this scope only on the same account; it does not establish lower upstream risk controls, fewer
 account bans or different rate limits.
 
 ## Turn-State 全量回传
@@ -944,7 +941,7 @@ account bans or different rate limits.
 - 只设置种子使用 `{"inherit":{"installationSeed":"UUID"}}`，保持继承当前全局画像；完整自定义画像保持自身 UA 配置。全局 UA 不接受种子。生成仅改草稿，保存后生效，清空仍按 Provider null 补丁删除。
 - 迁移0086把旧 `installationId` 配置转换为种子，已有 Key 的有效身份会重新派生，相关连接/缓存自然隔离；账号设备记录不改写。
 - 同一个 Key 和账号跨请求/进程/UA版本得到同一派生身份；更换 Key、账号或种子得到不同身份。HTTP、WS、目录和 Live 共用此派生入口，Live 续接沿用创建时冻结画像。
-- 模型请求的 session/thread/window/cache 按第 17 节使用 Client Key；改变安装种子只改变设备与新连接身份，不改变同 Key 同原始会话的缓存标识。Live 仍使用冻结安装身份。不改真实 turn ID、出口或 credential revision。
+- 模型请求的 session/thread/window/cache 按第 17 节使用 Client Key 和所选账号；改变安装种子只改变设备与新连接身份，不改变同 Key 同账号同原始会话的缓存标识。Live 仍使用冻结安装身份。不改真实 turn ID、出口或 credential revision。
 
 ## Guardian Parent Routing Snapshot
 

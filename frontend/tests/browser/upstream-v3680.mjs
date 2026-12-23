@@ -76,6 +76,7 @@ async function check(page) {
   await page.waitForFunction(() => !document.querySelector('[data-cp-placement][role=dialog]'))
   assert.equal(await page.evaluate(() => window.qa.renderMarkdown('<b title="duplicate">hint</b><svg><title>extra</title></svg>').content.querySelectorAll('title, [title]').length), 0)
   const header = page.locator('thead [data-column-key=model]')
+  assert.equal(await page.locator('thead [role=separator], tfoot [role=separator]').count(), 0)
   const handle = page.locator('tfoot [data-column-key=model] [role=separator]')
   const width = () => header.evaluate(el => el.offsetWidth)
   const settled = () => page.locator('table').evaluate(async (table) => {
@@ -86,6 +87,7 @@ async function check(page) {
     await page.getByRole('button', { name: 'Columns' }).click()
     await page.getByText('调整列宽', { exact: true }).click()
     await handle.waitFor()
+    assert.equal(await page.locator('thead [role=separator]').count(), 0)
     assert.equal(await page.locator('tfoot [role=separator]').count(), 2)
     assert.equal(Number(await handle.getAttribute('aria-valuenow')), await width())
   }

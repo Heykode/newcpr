@@ -1,4 +1,4 @@
-//! Outbound Client Key conversation identity, independent from account and UA syntax.
+//! Outbound conversation identity scoped to the Client Key and selected account, independent of UA syntax.
 
 use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -100,29 +100,13 @@ fn wire_identity(
     })
 }
 
-/// Only for pool matching. Never put the omitted identifiers back in the handshake.
-pub(super) fn switched_opening_identity(
-    request: &CodexResponsesRequest,
-    context: CodexRequestContext<'_>,
-) -> Option<[String; 3]> {
-    let switch = request.account_switch.as_ref()?;
-    let ids = wire_identity(
-        request,
-        CodexRequestContext {
-            codex_window_id: context.codex_window_id.or(switch.window_id.as_deref()),
-            ..context
-        },
-    )?;
-    Some([ids.session, ids.thread, ids.window])
-}
-
 /// Project only the outbound copy; account selection and continuation anchors remain original.
 pub fn project_response_request(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexResponsesRequest {
     let mut projected = request.clone();
-    project_response_copy(&mut projected, context, None, false);
+    project_response_copy(&mut projected, context, None);
     projected
 }
 
@@ -130,7 +114,6 @@ pub(super) fn project_response_copy(
     projected: &mut CodexResponsesRequest,
     context: CodexRequestContext<'_>,
     profile: Option<&CodexWireProfile>,
-    match_history: bool,
 ) {
     if projected.identity_seed.is_none() {
         projected.identity_seed = Some(identity_seed(projected, context.request_id));
@@ -138,13 +121,7 @@ pub(super) fn project_response_copy(
     let mapped = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let mut body = Value::Object(std::mem::take(projected.body_mut()));
     let scope = correlation_scope(projected, context).map(|scope| scope.recording(&mapped));
-    project_body(
-        &mut body,
-        profile,
-        scope,
-        projected.guardian_role,
-        projected.account_switch.is_some() && !match_history,
-    );
+    project_body(&mut body, profile, scope, projected.guardian_role);
     if scope.is_some() {
         projected.correlation_originals = mapped.into_inner();
     }
@@ -165,7 +142,6 @@ pub(super) fn project_response_body(
         Some(profile),
         correlation_scope(request, context),
         request.guardian_role,
-        request.account_switch.is_some(),
     );
 }
 
@@ -174,16 +150,13 @@ fn project_body(
     profile: Option<&CodexWireProfile>,
     scope: Option<AccountCorrelation<'_>>,
     guardian: Option<CodexGuardianRole>,
-    omit_session_ids: bool,
 ) {
     // Each pass enforces the snapshot byte limit. Sync versions before expanding short IDs.
     if let Some(profile) = profile {
         profile.apply_response_identity(body);
     }
-    if scope.is_some() || omit_session_ids {
-        super::correlation::scope_git_context(body, scope.filter(|_| !omit_session_ids));
-    }
     let Some(scope) = scope else { return };
+    super::correlation::scope_git_context(body, scope);
     let Some(body) = body.as_object_mut() else {
         return;
     };
@@ -203,6 +176,7 @@ fn correlation_scope<'a>(
     Some(
         AccountCorrelation::for_request(
             request.client_api_key_id.as_deref(),
+            context.provider_account_id.map(|id| id.as_str()),
             nonblank(context.installation_id),
         )?
         .with_originals(&request.correlation_originals),
@@ -244,15 +218,6 @@ pub fn apply_response_headers(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
 ) -> CodexClientResult<()> {
-    if request.account_switch.is_some() {
-        // 兼容头不能从本地续接锚点重建旧会话。保留已筛选的独立请求 ID 或网关回退值。
-        headers.remove("session_id");
-        headers.remove("conversation_id");
-        if let Some(scope) = correlation_scope(request, context) {
-            scope.scope_endpoint_headers(headers);
-        }
-        return Ok(());
-    }
     let conversation = protocol_value(request.client_conversation_id.as_deref());
     let ids = wire_identity(request, context);
     let session = ids

@@ -198,7 +198,11 @@ impl CodexCredentialSelector {
             if !self
                 .preferred_primary_needs_migration(
                     primary,
-                    policy,
+                    if request.is_cache_preference() {
+                        policy.with_migrate_session_on_account_loss(true)
+                    } else {
+                        policy
+                    },
                     Duration::from_secs(
                         request
                             .attempt

@@ -1,4 +1,4 @@
-//! Client Key scoped outbound correlations; background and Live retain installation scope.
+//! Client Key and account scoped outbound correlations; background and Live retain installation scope.
 //! Local scheduling and opaque response/call IDs stay original.
 
 use bytes::Bytes;
@@ -11,7 +11,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 
 #[derive(Clone, Copy)]
 enum CorrelationScope<'a> {
-    ClientKey(&'a str),
+    ClientAccount(&'a str, &'a str),
     AccountInstallation(&'a str),
 }
 
@@ -22,11 +22,23 @@ pub(crate) struct AccountCorrelation<'a> {
     mapped: Option<&'a RefCell<BTreeMap<String, String>>>,
 }
 
+fn uuid_v7(value: &str) -> Option<uuid::Uuid> {
+    uuid::Uuid::parse_str(value).ok().filter(|id| {
+        id.get_version() == Some(uuid::Version::SortRand)
+            && id.get_variant() == uuid::Variant::RFC4122
+    })
+}
+
 impl<'a> AccountCorrelation<'a> {
-    pub(crate) fn for_request(key: Option<&'a str>, installation: Option<&'a str>) -> Option<Self> {
+    pub(crate) fn for_request(
+        key: Option<&'a str>,
+        account: Option<&'a str>,
+        installation: Option<&'a str>,
+    ) -> Option<Self> {
         let scope = key
             .filter(|value| !value.trim().is_empty())
-            .map(CorrelationScope::ClientKey)
+            .zip(account.filter(|value| !value.trim().is_empty()))
+            .map(|(key, account)| CorrelationScope::ClientAccount(key, account))
             .or_else(|| installation.map(CorrelationScope::AccountInstallation))?;
         Some(Self {
             scope,
@@ -65,9 +77,11 @@ impl<'a> AccountCorrelation<'a> {
         let anchor = self.original(anchor);
         let mut hash = Sha256::new();
         match self.scope {
-            CorrelationScope::ClientKey(key) => {
-                hash.update(b"codex-client-key-correlation-v1\0");
+            CorrelationScope::ClientAccount(key, account) => {
+                hash.update(b"codex-client-account-correlation-v1\0");
                 hash.update(key.as_bytes());
+                hash.update(b"\0");
+                hash.update(account.as_bytes());
             }
             CorrelationScope::AccountInstallation(installation) => {
                 hash.update(b"codex-account-correlation-v1\0");
@@ -76,22 +90,20 @@ impl<'a> AccountCorrelation<'a> {
         }
         hash.update(b"\0");
         hash.update(anchor.as_bytes());
-        let mut bytes: [u8; 16] = hash.finalize()[..16].try_into().expect("SHA-256 prefix");
-        if let Some(id) = uuid::Uuid::parse_str(anchor).ok().filter(|id| {
-            id.get_version() == Some(uuid::Version::SortRand)
-                && id.get_variant() == uuid::Variant::RFC4122
-        }) {
-            // Official UUIDv7: keep creation time and scope only its random component.
-            bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
-            bytes[6] = (bytes[6] & 0x0f) | 0x70;
-        } else {
-            bytes[6] = (bytes[6] & 0x0f) | 0x40;
-        }
+        let hash = hash.finalize();
+        let Some(id) = uuid_v7(anchor) else {
+            return self.record(anchor, hex::encode(hash));
+        };
+        // Official UUIDv7: keep creation time and scope only its random component.
+        let mut bytes: [u8; 16] = hash[..16].try_into().expect("SHA-256 prefix");
+        bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
+        bytes[6] = (bytes[6] & 0x0f) | 0x70;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         self.record(anchor, uuid::Uuid::from_bytes(bytes).to_string())
     }
 
     pub(crate) fn field(self, name: &str, value: &str) -> Option<String> {
+        let name = name.strip_prefix("ws_request_header_").unwrap_or(name);
         if value.is_empty() {
             return None;
         }
@@ -126,10 +138,10 @@ impl<'a> AccountCorrelation<'a> {
             return None;
         }
         let original = self.original(value);
-        // Only official composite windows carry a thread UUID and a canonical u64.
+        // Only official composite windows carry a thread UUIDv7 and a canonical u64.
         if matches!(name, "window_id" | "x-codex-window-id" | "codexWindowId")
             && let Some((thread_id, number)) = original.split_once(':')
-            && uuid::Uuid::parse_str(thread_id).is_ok()
+            && uuid_v7(thread_id).is_some()
             && number
                 .parse::<u64>()
                 .is_ok_and(|value| value.to_string() == number)
@@ -139,23 +151,28 @@ impl<'a> AccountCorrelation<'a> {
         Some(self.derive(value))
     }
 
-    fn guardian_cache_key(
+    fn internal_cache_key(
         self,
         body: &Map<String, Value>,
-        role: CodexGuardianRole,
+        role: Option<CodexGuardianRole>,
     ) -> Option<String> {
         let cache = self.original(gateway_protocol::request::prompt_cache_key(body)?);
         let (prefix, thread) = cache.split_once(':')?;
-        uuid::Uuid::parse_str(thread).ok()?;
+        uuid_v7(thread)?;
         let metadata = body.get("client_metadata")?;
         let matches = match (role, prefix) {
-            (CodexGuardianRole::Reviewer, "guardian") => {
+            (Some(CodexGuardianRole::Reviewer), "guardian") => {
                 self.original(metadata.get("x-codex-parent-thread-id")?.as_str()?) == thread
             }
-            (CodexGuardianRole::Classifier, "guardian-v2") => {
+            (Some(CodexGuardianRole::Classifier), "guardian-v2") => {
                 let turn: Value =
                     serde_json::from_str(metadata.get("x-codex-turn-metadata")?.as_str()?).ok()?;
                 self.original(turn.get("guardian_classifier_source_thread_id")?.as_str()?) == thread
+            }
+            (None, "memory_consolidation")
+                if metadata.get("x-openai-subagent")?.as_str()? == "memory_consolidation" =>
+            {
+                self.original(metadata.get("x-codex-parent-thread-id")?.as_str()?) == thread
             }
             _ => return None,
         };
@@ -168,7 +185,7 @@ impl<'a> AccountCorrelation<'a> {
         guardian: Option<CodexGuardianRole>,
     ) {
         // Resolve the composite key against unmodified metadata, never against a projected ID.
-        let mut cache = guardian.and_then(|role| self.guardian_cache_key(object, role));
+        let mut cache = self.internal_cache_key(object, guardian);
         for (key, value) in object {
             let Value::String(raw) = value else { continue };
             if key == "prompt_cache_key"
@@ -227,50 +244,8 @@ impl<'a> AccountCorrelation<'a> {
     }
 }
 
-pub(super) fn switched_turn_metadata_profile(
-    value: &HeaderValue,
-    switch: &super::protocol::responses::AccountSwitch,
-    scope: AccountCorrelation<'_>,
-) -> Option<String> {
-    if switch.turn_ids.is_empty() {
-        return None;
-    }
-    let mut metadata = serde_json::from_slice::<Map<String, Value>>(value.as_bytes()).ok()?;
-    for (index, name, id) in &switch.turn_ids {
-        if !metadata.contains_key(name) {
-            let id = if id.is_empty() {
-                String::new()
-            } else {
-                scope.field(name, id)?
-            };
-            metadata.shift_insert(
-                (*index).min(metadata.len()),
-                name.clone(),
-                Value::String(id),
-            );
-        }
-    }
-    super::request::encode_turn_metadata(&metadata)
-}
-
-pub(super) fn omit_git_session_ids(fields: &mut Map<String, Value>) {
-    let mut body = Value::Object(std::mem::take(fields));
-    scope_git_context(&mut body, None);
-    if let Value::Object(restored) = body {
-        *fields = restored;
-    }
-}
-
-pub(super) fn scope_git_context(body: &mut Value, scope: Option<AccountCorrelation<'_>>) {
+pub(super) fn scope_git_context(body: &mut Value, scope: AccountCorrelation<'_>) {
     crate::automatic_context::map_git_contexts(body, |git| {
-        let Some(scope) = scope else {
-            return git.as_object_mut().map_or(0, |object| {
-                let before = object.len();
-                object.remove("sessionId");
-                object.remove("threadId");
-                before - object.len()
-            });
-        };
         let mut changed = 0;
         for name in ["sessionId", "threadId"] {
             if let Some(Value::String(raw)) = git.get_mut(name)
@@ -289,8 +264,11 @@ pub(crate) fn scope_file_thread(
     raw: &serde_json::value::RawValue,
     original: &str,
     key: &ClientApiKeyId,
+    account: &gateway_core::account::ProviderAccountId,
 ) -> Bytes {
-    let identity = AccountCorrelation::for_request(Some(key.as_str()), None).expect("client key");
+    let identity =
+        AccountCorrelation::for_request(Some(key.as_str()), Some(account.as_str()), None)
+            .expect("client key");
     replace_body_fragment(
         body,
         raw.get(),
@@ -308,8 +286,14 @@ pub(crate) fn replace_body_fragment(body: &[u8], raw: &str, replacement: &str) -
     scoped.into()
 }
 
-pub(crate) fn scope_mcp_metadata(meta: &mut Map<String, Value>, key: &ClientApiKeyId) {
-    let identity = AccountCorrelation::for_request(Some(key.as_str()), None).expect("client key");
+pub(crate) fn scope_mcp_metadata(
+    meta: &mut Map<String, Value>,
+    key: &ClientApiKeyId,
+    account: &gateway_core::account::ProviderAccountId,
+) {
+    let identity =
+        AccountCorrelation::for_request(Some(key.as_str()), Some(account.as_str()), None)
+            .expect("client key");
     for (name, field) in [
         ("threadId", "threadId"),
         ("sessionId", "sessionId"),

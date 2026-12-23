@@ -127,13 +127,14 @@ const tuningValues = {
     title="通用与 Codex 配置"
     description="配置请求节奏、并发、重试、账号切换和 Codex 连接参数。"
   >
-    <BaseForm class="max-w-6xl sm:grid-cols-2">
+    <BaseForm class="max-w-6xl sm:grid-cols-2 sm:items-end">
       <BaseFormItem prop="accountAffinity" label="账号亲和模式" description="适用于 Codex、xAI 与 Antigravity">
         <BaseSegmented
           v-model="accountAffinity"
+          class="w-full [&>button]:px-2"
           label="账号亲和模式"
           :disabled="disabled"
-          :options="[{ label: '严格', value: 'strict' }, { label: '优先', value: 'preferred' }, { label: '宽松', value: 'relaxed' }]"
+          :options="[{ label: '严格', value: 'strict' }, { label: '优先', value: 'preferred' }]"
         />
       </BaseFormItem>
       <BaseFormItem prop="migrateSessionOnAccountLoss" :label="t('settings.affinity.accountLoss')">

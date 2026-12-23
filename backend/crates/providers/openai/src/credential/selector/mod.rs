@@ -170,10 +170,6 @@ impl CredentialSelectionInput<'_> {
 
     fn discard_optional_cache_preference(&self) -> bool {
         let optional = self.is_cache_preference()
-            && self
-                .attempt
-                .account_selection_policy()
-                .migrate_session_on_account_loss()
             && self.attempt.account_selection_policy().account_affinity()
                 == gateway_core::account::AccountAffinity::Preferred;
         if optional {
@@ -1073,11 +1069,9 @@ impl CodexCredentialSelector {
         let policy = request.attempt.account_selection_policy();
 
         loop {
-            let preferred = pinned_account.clone().or_else(|| {
-                (policy.account_affinity() != gateway_core::account::AccountAffinity::Relaxed)
-                    .then(|| affinity.preferred_account().cloned())
-                    .flatten()
-            });
+            let preferred = pinned_account
+                .clone()
+                .or_else(|| affinity.preferred_account().cloned());
             let mut context = AccountSelectionContext {
                 waiting_counts: Default::default(),
                 policy,
@@ -1459,6 +1453,7 @@ impl CodexCredentialSelector {
     ) -> Result<(), CredentialSelectionError> {
         let policy = request.attempt.account_selection_policy();
         if policy.migrate_session_on_account_loss()
+            || request.is_cache_preference()
             || request.attempt.is_diagnostic_required_account()
         {
             return Ok(());

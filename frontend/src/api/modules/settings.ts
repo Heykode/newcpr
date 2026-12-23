@@ -66,7 +66,7 @@ export type RequestTuningOverrides = { accountErrorProtection?: AccountErrorProt
   [Key in keyof RequestTuning]?: RequestTuning[Key] | null
 }
 
-export type AccountAffinity = 'strict' | 'preferred' | 'relaxed'
+export type AccountAffinity = 'strict' | 'preferred'
 
 export type OpenAiRequestCountry = { mode: 'follow_location' | 'default' | 'passthrough' } | { mode: 'custom', country: string }
 

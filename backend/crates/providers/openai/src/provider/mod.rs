@@ -688,9 +688,9 @@ impl Provider for CodexProvider {
                 .get("instructions")
                 .is_none_or(Value::is_null);
         let direct_model = candidate.requires_direct_authentication();
-        let allow_preference = context.account_selection_policy().account_affinity()
-            != gateway_core::account::AccountAffinity::Relaxed
-            && context.continuation_attempt() == ContinuationAttempt::None
+        let allow_preference = context.continuation_attempt() == ContinuationAttempt::None
+            && !context.is_diagnostic_required_account()
+            && context.required_account().is_none()
             && !direct_model;
         let chat_affinity = crate::credential::derive_chat_session_affinity(
             generate.protocol_payload(),
@@ -824,19 +824,14 @@ impl Provider for CodexProvider {
                 .as_ref()
                 .is_some_and(|state| state.reviewer_model.is_some()))
         .then(|| upstream_model.as_str().to_owned());
-        crate::transport::evidence::record_request(
-            &context.trace(),
-            "provider.request.input",
-            generate.protocol_payload().body(),
-            "provider_input",
-            None,
-        );
+        let evidence = crate::transport::evidence::record_input(&context.trace(), generate);
         let mut upstream_request = encode_generate_request(generate, upstream_model.as_str(), None)
             .map_err(map_request_error)?;
         if is_chat {
             upstream_request.history_protocol = HistoryProtocol::Chat;
             upstream_request.apply_response_exclusion_defaults();
         }
+        upstream_request.input_evidence = evidence;
         upstream_request.quality_probe = generate.quality_probe().cloned();
         quality_probe::initialize(
             &mut upstream_request,
@@ -959,10 +954,7 @@ impl Provider for CodexProvider {
                 || (trigger == ClientReplayTrigger::AccountQueueTimeout
                     && !context.freeze_provider_route(
                         gateway_core::account::ResponsesUpstream::Codex.as_str(),
-                    ))
-                || (trigger == ClientReplayTrigger::RetryAfterExceeded
-                    && context.account_selection_policy().account_affinity()
-                        == gateway_core::account::AccountAffinity::Relaxed))
+                    )))
         {
             return Err(provider_error(
                 ProviderErrorKind::NoEligibleAccount,

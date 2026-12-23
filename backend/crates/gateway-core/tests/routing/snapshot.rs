@@ -1291,7 +1291,7 @@ fn disabled_or_unrelated_group_fast_modes_do_not_change_selected_account_policy(
 fn affinity_ttl_and_guardian_policy_are_validated_and_frozen_together() {
     use gateway_core::account::{AccountAffinity, parse_session_affinity_ttl_hours};
     for (hours, affinity) in [
-        (1, AccountAffinity::Relaxed),
+        (1, AccountAffinity::Preferred),
         (24, AccountAffinity::Strict),
         (720, AccountAffinity::Strict),
     ] {
