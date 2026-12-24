@@ -7,14 +7,14 @@ import BaseTable from '@/components/base/BaseTable/index.vue'
 import IconHintPopover from '@/components/IconHintPopover.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
 import { t } from '@/i18n'
-import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
+import AccountIdentityCell from '@/views/accounts/components/AccountIdentityCell.vue'
+import AccountSecondaryText from '@/views/accounts/components/AccountSecondaryText.vue'
 import { usageDisplayOutcome } from '../utils/errors'
 import {
   usageAuthenticationKind,
   usageIsCompact,
   usageUserAgent,
 } from '../utils/records'
-import UsageAccountCell from './UsageAccountCell.vue'
 import UsageBillingCell from './UsageBillingCell.vue'
 import UsageClientIpCell from './UsageClientIpCell.vue'
 import UsageErrorCell from './UsageErrorCell.vue'
@@ -32,15 +32,28 @@ withDefaults(
     columnLayout?: TableColumnLayout
     rows: UsageDisplayRecord[]
     loading?: boolean
+    showAccountAvatar?: boolean
     emptyText?: string
   }>(),
   {
     loading: false,
+    showAccountAvatar: true,
     emptyText: '暂无使用记录',
   },
 )
 
 const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
+
+function accountDetails(row: UsageDisplayRecord, title: string) {
+  const name = row.accountName?.trim()
+  const email = row.accountEmail?.trim()
+  const details = []
+  if (name && name !== title && name !== email)
+    details.push({ text: name, label: t('accounts.credentials.accountName') })
+  if (email && email !== title)
+    details.push({ text: email, label: t('accounts.identity.email') })
+  return details
+}
 </script>
 
 <template>
@@ -72,30 +85,40 @@ const emit = defineEmits<{ filter: [value: UsageFilterParams] }>()
     </template>
 
     <template #accountEmail="{ row }">
-      <button
-        type="button"
-        :disabled="!row.accountId"
-        class="block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left font-mono text-cp-sm leading-none font-bold text-cp-text hover:underline"
-
-        @click="emit('filter', { accountIds: row.accountId || undefined })"
+      <AccountIdentityCell
+        v-if="row.accountId || row.accountName?.trim() || row.accountCustomName?.trim() || row.accountEmail?.trim()"
+        :account="{
+          id: row.accountId ?? '',
+          email: row.accountEmail,
+          name: row.accountName ?? undefined,
+          customName: row.accountCustomName?.trim() || row.accountName?.trim() || null,
+          authenticationKind: row.authenticationKind ?? undefined,
+          planType: row.accountPlanType ?? null,
+          planTypeDisplay: row.accountPlanTypeDisplay ?? '',
+        }"
+        title-mode="email"
+        meta-size="xs"
+        :show-avatar="showAccountAvatar"
+        :show-plan="Boolean(row.accountPlanTypeDisplay || row.authenticationKind === 'siwc')"
       >
-        <UsageAccountCell :record="row" />
-      </button>
-      <AccountPlanBadge
-        v-if="row.accountPlanTypeDisplay || row.authenticationKind === 'siwc'"
-        wrap
-        class="mt-1"
-        :authentication-kind="row.authenticationKind"
-        :plan-type="row.accountPlanType"
-        :plan-type-display="row.accountPlanTypeDisplay || ''"
-        size="xs"
-      />
-      <span
-        v-if="row.accountCustomName?.trim()"
-        class="mt-1 block max-w-full truncate text-cp-xs font-emphasis text-cp-text-quaternary"
-      >
-        {{ row.accountCustomName }}
-      </span>
+        <template #title="{ title }">
+          <button
+            type="button"
+            data-overflow-tooltip
+            :disabled="!row.accountId"
+            class="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-cp-sm font-bold text-cp-text hover:underline"
+            @click="emit('filter', { accountIds: row.accountId || undefined })"
+          >
+            {{ title }}
+          </button>
+        </template>
+        <template #secondary="{ title }">
+          <div v-for="detail in accountDetails(row, title)" :key="detail.text" class="mt-0.5 truncate font-mono text-cp-xs font-emphasis text-cp-text-secondary">
+            <AccountSecondaryText :text="detail.text" :label="detail.label" />
+          </div>
+        </template>
+      </AccountIdentityCell>
+      <span v-else>—</span>
     </template>
 
     <template #clientApiKeyName="{ row }">

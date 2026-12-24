@@ -509,7 +509,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         accounts: &[CoreProviderAccountId],
     ) -> Result<BTreeMap<CoreProviderAccountId, SystemTime>, CoreStoreError> {
-        use gateway_admin::model::reset_credits::{AutoResetConfig, AutoResetInventory};
+        use crate::postgres::PgResetCreditsStore;
         if accounts.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -517,38 +517,16 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             .iter()
             .map(CoreProviderAccountId::as_str)
             .collect::<Vec<_>>();
-        let rows = sqlx::query_as::<_, (String, sqlx::types::Json<AutoResetConfig>, sqlx::types::Json<AutoResetInventory>)>(
-            "select a.id, p.config, p.inventory from account_auto_reset_policies p
-             join provider_accounts a on a.id=p.account_id
-             where a.id=any($1) and a.enabled and a.provider_kind='openai'
-               and a.authentication_kind='oauth' and a.responses_upstream='codex'
-               and p.config->>'enabled'='true' and p.config->>'expiryEnabled'='true'
-               and p.inventory is not null
-               and p.identity=jsonb_build_array(a.provider_kind,a.upstream_user_id,a.upstream_account_id,extract(epoch from a.created_at))
-               and not exists(select 1 from account_reset_consumptions c where c.account_id=a.id
-                   and (c.status in ('running','unknown')
-                       or (c.identity=p.identity and c.result->>'code' in ('reset','already_redeemed')
-                           and (coalesce(c.result->'credit'->>'id',c.credit_id)=p.inventory->'credit'->>'id'
-                               or (coalesce(c.result->'credit'->>'id',c.credit_id) is null
-                                   and c.updated_at >= (p.inventory->>'checkedAt')::timestamptz)))))
-               and not exists(select 1 from account_reset_batches b, jsonb_array_elements(b.document->'items') item
-                   where item->>'accountId'=a.id and item->>'status' in ('queued','running','unknown'))"
-        ).bind(ids).fetch_all(&self.pool).await
-            .map_err(|error| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, error))?;
-        let now = Utc::now();
-        rows.into_iter()
-            .filter_map(|(id, config, inventory)| {
-                if config.on_low_weekly_quota || config.max_weekly_remaining_percent.is_some() {
-                    return None;
-                }
-                let at = config.planned_consumption(&id, inventory.credit.as_ref()?)?;
-                (at > now).then(|| {
-                    CoreProviderAccountId::new(id)
-                        .map(|id| (id, SystemTime::from(at)))
-                        .map_err(|error| {
-                            CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, error)
-                        })
-                })
+        PgResetCreditsStore::planned_expiries(&self.pool, &ids, true)
+            .await
+            .map_err(|error| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, error))?
+            .into_iter()
+            .map(|(id, at)| {
+                CoreProviderAccountId::new(id)
+                    .map(|id| (id, SystemTime::from(at)))
+                    .map_err(|error| {
+                        CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, error)
+                    })
             })
             .collect()
     }

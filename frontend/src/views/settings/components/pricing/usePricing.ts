@@ -4,6 +4,7 @@ import { getPricing, previewPricingSync, syncPricing, updatePricing } from '@/ap
 import { toast } from '@/components/base/BaseToast'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { useRequestState } from '@/composables/useRequestState'
+import { useTablePageSize } from '@/composables/useTablePageSize'
 import { t } from '@/i18n'
 import { pricingProviders, pricingRows } from './model'
 
@@ -20,7 +21,7 @@ export function usePricing() {
   const search = ref('')
   const source = ref('all')
   const page = ref(1)
-  const pageSize = ref(20)
+  const pageSize = useTablePageSize('pricing', 20)
   const selected = ref<string[]>([])
   const loadState = useRequestState()
   const error = loadState.error

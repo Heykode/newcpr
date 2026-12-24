@@ -70,17 +70,40 @@ async fn automatic_policy_rejects_invalid_thresholds_and_payloads_before_store_a
         assert_eq!(response.status(), expected, "{invalid}");
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     }
-    for threshold in [0, 100, 75500, 100000] {
-        let response = app.clone().oneshot(Request::builder()
-            .method("POST")
-            .uri("/api/admin/accounts/reset-credits/automatic")
-            .header(header::COOKIE, "cpr_admin_session=reset-session")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("x-request-id", "reset-fixture")
-            .body(Body::from(serde_json::json!({
-                "accountId": "acct_fixture", "revision": 0,
-                "config": {"enabled": true, "fiveHourUsedMillis": threshold, "sevenDayUsedMillis": 0}
-            }).to_string())).unwrap()).await.unwrap();
+    for (threshold, mixed) in [
+        (0, false),
+        (100, false),
+        (75500, false),
+        (100000, false),
+        (0, true),
+    ] {
+        let mut config = serde_json::json!({"enabled": true, "fiveHourUsedMillis": threshold, "sevenDayUsedMillis": 0});
+        if mixed {
+            config["onLowWeeklyQuota"] = true.into();
+            config["alsoOnExpiry"] = true.into();
+            config["expiryLeadMinutes"] = 30.into();
+            config["maxWeeklyRemainingPercent"] = 10.into();
+        }
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/accounts/reset-credits/automatic")
+                    .header(header::COOKIE, "cpr_admin_session=reset-session")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-request-id", "reset-fixture")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "accountId": "acct_fixture", "revision": 0,
+                            "config": config
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(
             response.status(),
             StatusCode::SERVICE_UNAVAILABLE,

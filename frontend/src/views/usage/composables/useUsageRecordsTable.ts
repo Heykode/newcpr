@@ -8,6 +8,7 @@ import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import {
   getUsageRecords,
 } from '@/api'
+import { useTablePageSize } from '@/composables/useTablePageSize'
 import { withMinimumDuration } from '@/utils/async'
 import { usageSearchParam } from '../utils/search'
 import { useUsageInsights } from './useUsageInsights'
@@ -34,7 +35,8 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const error = shallowRef('')
   const records = shallowRef<UsageDisplayRecord[]>([])
   const currentPage = shallowRef(1)
-  const pageSize = shallowRef(10)
+  const preferred = useTablePageSize('usage', 10)
+  const pageSize = shallowRef(preferred.value)
   const totalRecords = shallowRef(0)
   const searchQuery = shallowRef('')
   const search = computed(() => usageSearchParam(searchQuery.value))
@@ -124,6 +126,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
       totalRecords.value = result.total
       currentPage.value = result.currentPage
       confirmed = { page: result.currentPage, size: result.pageSize }
+      preferred.value = result.pageSize
     }
     catch {
       if (requestId === tableRequestId) {

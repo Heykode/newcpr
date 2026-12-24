@@ -560,7 +560,7 @@ async fn in_flight_quota_query_keeps_newer_rejections_until_a_later_query() {
 
 #[tokio::test]
 async fn model_group_quota_capabilities_exclude_account_forecasts() {
-    let f = Fixture::new("http://127.0.0.1");
+    let f = Fixture::with_registered_catalog();
     let bundle = provider_antigravity::initialize(
         f.store.ports(),
         std::env::temp_dir(),
@@ -588,7 +588,7 @@ async fn model_group_quota_capabilities_exclude_account_forecasts() {
 async fn platform_query_settings_select_new_accounts_in_a_mixed_commit() {
     use gateway_admin::ports::provider::AccountFactsChange;
     use gateway_core::account::{OpaqueProviderData, ProviderAccountId};
-    let f = Fixture::new("http://127.0.0.1");
+    let f = Fixture::with_registered_catalog();
     let bundle = provider_antigravity::initialize(
         f.store.ports(),
         std::env::temp_dir(),

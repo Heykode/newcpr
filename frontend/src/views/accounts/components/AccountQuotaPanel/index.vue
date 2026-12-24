@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import type { AccountRow } from '../../constants'
-import { RefreshCw, UserRound } from '@lucide/vue'
+import { MonitorSmartphone, RefreshCw, UserRound } from '@lucide/vue'
 import { computed, shallowRef } from 'vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 
 import { t } from '@/i18n'
 import { formatRelativeTime } from '@/utils/relative-time'
 import { groupedAccountQuotaWindows, orderedPanelQuotaWindows, panelQuotaWindows } from '../../constants'
+import AccountDevicesModal from '../AccountDevicesModal/index.vue'
 import AccountPlanBadge from '../AccountPlanBadge.vue'
 import AccountProfileModal from '../AccountProfileModal/index.vue'
 import AccountQuotaOverdraftStatus from '../AccountQuotaOverdraft/Status.vue'
@@ -33,6 +34,7 @@ const hasProfile = computed(() => props.account.capabilities
   ? props.account.capabilities.profile || props.account.capabilities.subscription
   : props.account.provider === 'openai' && props.account.authenticationKind === 'oauth')
 const profileOpen = shallowRef(false)
+const devicesOpen = shallowRef(false)
 const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
   ? t('accounts.quota.lastRefreshed', {
       refreshedAtDisplay: formatRelativeTime(props.account.quota.refreshedAtRelative, props.account.quota.refreshedAtDisplay),
@@ -69,6 +71,16 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
           @click="profileOpen = true"
         >
           <UserRound class="size-3.5" />
+        </BaseIconButton>
+        <BaseIconButton
+          v-if="account.capabilities?.devices"
+          :label="t('accounts.devices.title')"
+          :pressed="devicesOpen"
+          aria-haspopup="dialog"
+          size="sm"
+          @click="devicesOpen = true"
+        >
+          <MonitorSmartphone class="size-3.5" />
         </BaseIconButton>
         <QuotaSettings v-if="account.quotaSettingsSupported" :key="account.id" :account="account" @account-updated="emit('accountUpdated', $event)" />
         <AccountResetCredits
@@ -118,6 +130,7 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
     </div>
   </section>
 
+  <AccountDevicesModal v-if="account.capabilities?.devices" v-model="devicesOpen" :account="account" />
   <AccountProfileModal
     v-if="hasProfile"
     v-model="profileOpen"

@@ -41,7 +41,9 @@ const presentation = computed(() =>
     errorMessage: props.errorMessage,
     rateLimitedUntil: props.rateLimitedUntil,
     nextRefreshAt: props.nextRefreshAt,
-    now: now.value.getTime(),
+    get now() {
+      return now.value.getTime()
+    },
   }),
 )
 </script>

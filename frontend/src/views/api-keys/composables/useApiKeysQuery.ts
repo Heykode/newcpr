@@ -15,6 +15,7 @@ export function useApiKeysQuery() {
   let cursors: (string | undefined)[] = [undefined]
   let cursorSize = 20
   const table = usePagedQuery({
+    tableId: 'keys',
     initialPageSize: 20,
     async load({ page, pageSize }, options) {
       const query = {

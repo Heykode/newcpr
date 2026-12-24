@@ -846,6 +846,15 @@ pub(super) fn context(request_id: &str, cancellation: CancellationToken) -> Atte
     context_with_account_scope(request_id, cancellation, contract_account_scope())
 }
 
+pub(super) fn context_with_session_ttl(ttl: Duration) -> AttemptContext {
+    context_with_policy(
+        "req_affinity_ttl",
+        CancellationToken::new(),
+        contract_account_scope(),
+        account_policy().with_session_affinity_ttl(ttl),
+    )
+}
+
 pub(super) fn context_for_request(
     request: RequestAttemptContext,
     cancellation: CancellationToken,
@@ -10316,6 +10325,8 @@ async fn exhausted_account_pool_returns_usage_limit_before_http_or_websocket_net
         assert_eq!(error.upstream_status(), None);
         let gateway = gateway_core::error::GatewayError::from_provider(&error);
         assert_eq!(gateway.kind().as_str(), "account_pool_quota_exhausted");
+        assert_eq!(gateway.quota_reset_at(), None);
+        assert_eq!(gateway.retry_after(), None);
         assert_eq!(
             gateway.diagnostic().map(|diagnostic| diagnostic.as_str()),
             Some("网关可选账号的额度均已用完")

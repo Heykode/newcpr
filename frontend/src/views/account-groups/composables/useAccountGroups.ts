@@ -52,6 +52,7 @@ export function useAccountGroups() {
   const updatingStatusGroups = useIdSet<string>()
 
   const query = usePagedQuery({
+    tableId: 'groups',
     initialPageSize: 20,
     load: ({ page, pageSize }, options) =>
       getAccountGroups({

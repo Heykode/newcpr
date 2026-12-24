@@ -108,11 +108,11 @@ mod failure;
 mod guardian;
 mod images;
 mod live;
+mod media;
 mod observation;
 mod quality_probe;
 mod request_proxy;
 mod resources;
-mod video;
 mod workers;
 pub(crate) use live::CodexLiveGateway;
 use resources::ResourceBindings;
@@ -664,7 +664,7 @@ impl Provider for CodexProvider {
                 request.endpoint(),
                 "video-files" | "video-uploaded" | "video-mcp"
             ) {
-                return self.execute_video(request, context).await;
+                return self.execute_media(request, context).await;
             }
             return self
                 .execute_live_call(request.clone(), candidate.upstream_model(), context)

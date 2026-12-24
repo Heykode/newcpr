@@ -33,6 +33,7 @@ export interface AutoResetConfig {
   fiveHourUsedMillis: number
   sevenDayUsedMillis: number
   onLowWeeklyQuota: boolean
+  alsoOnExpiry: boolean
   expiryEnabled: boolean
   expiryLeadMinutes: number
   maxWeeklyRemainingPercent: number | null
@@ -42,6 +43,7 @@ export interface AutoResetPolicy {
   revision: number
   config: AutoResetConfig
   checkedAt: string | null
+  nextConsumeAt: string | null
   message: string | null
 }
 export function getAutoResetPolicy(accountId: string, options: RequestOptions = {}) {

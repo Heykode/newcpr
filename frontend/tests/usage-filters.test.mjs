@@ -45,7 +45,7 @@ function harness() {
         if (name === 'vue-router')
           return { useRoute: () => route, useRouter: () => router }
         if (name === '@vueuse/core')
-          return { watchDebounced: (source, fn) => vue.watch(source, fn, { flush: 'post' }) }
+          return { useStorage: (_, initial) => vue.shallowRef(initial), watchDebounced: (source, fn) => vue.watch(source, fn, { flush: 'post' }) }
         if (name === '@/utils/async')
           return { withMinimumDuration: action => action(), errorMessage: error => error.message }
         if (name.startsWith('@/') || name.startsWith('.')) {

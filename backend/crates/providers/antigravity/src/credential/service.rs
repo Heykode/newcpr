@@ -16,8 +16,8 @@ use gateway_admin::{
 };
 use gateway_core::{
     account::{
-        AccountErrorReason, AccountStateChange, CredentialState, LoadedCredential,
-        OpaqueProviderData, OutboundProxy, ProviderAccount, ProviderAccountId,
+        AccountErrorReason, AccountStateChange, CredentialRevision, CredentialState,
+        LoadedCredential, OpaqueProviderData, OutboundProxy, ProviderAccount, ProviderAccountId,
         ProviderAccountStore,
     },
     error::{ProviderError, ProviderErrorKind, StoreErrorKind},
@@ -34,6 +34,8 @@ use uuid::Uuid;
 
 pub(crate) struct CredentialService {
     pub(crate) clients: Arc<crate::transport::ClientPool>,
+    pub(super) refreshes:
+        super::query::Queries<CredentialRevision, (ProviderAccountId, CredentialRevision)>,
     pub(super) kind: ProviderKind,
     pub(super) accounts: Arc<dyn ProviderAccountStore>,
     pub(super) leases: Arc<dyn ProviderLeasePort>,
@@ -51,6 +53,7 @@ impl CredentialService {
     ) -> Self {
         Self {
             clients: Default::default(),
+            refreshes: Default::default(),
             kind,
             accounts: ports.accounts(),
             leases: ports.leases(),

@@ -1822,7 +1822,10 @@ fn native_continuation_surfaces_the_original_accounts_quota_status_to_the_coordi
         )
         .expect_err("the selector must surface the unavailable native account");
 
-    assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
+    assert!(matches!(
+        error,
+        CredentialSelectionError::QuotaExhausted { reset_at: None }
+    ));
 }
 
 #[test]
@@ -1894,7 +1897,10 @@ fn native_continuation_surfaces_the_original_accounts_quota_signal_to_the_coordi
         )
         .expect_err("the selector must surface the quota-limited native account");
 
-    assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
+    assert!(matches!(
+        error,
+        CredentialSelectionError::QuotaExhausted { reset_at: None }
+    ));
 }
 
 #[test]
@@ -3825,10 +3831,11 @@ async fn capacity_wait_never_classifies_non_capacity_blockers_as_busy() {
         leases.capacity.set_load("acct_primary", 1);
         let mut exclusions = BTreeSet::new();
         let cooldowns = Arc::new(MemoryCooldownPort::new());
+        let expected_reset = SystemTime::now() + Duration::from_secs(3600);
         match blocked {
             "disabled" => store.set_enabled(&id, false).await.unwrap(),
             "invalid" => persist_credential_state(&store, &account, CredentialState::Invalid),
-            "quota" => persist_quota_exhaustion(&store, &account, None),
+            "quota" => persist_quota_exhaustion(&store, &account, Some(expected_reset)),
             "excluded" => {
                 exclusions.insert(id.clone());
             }
@@ -3874,7 +3881,9 @@ async fn capacity_wait_never_classifies_non_capacity_blockers_as_busy() {
             .await
             .expect_err("a blocked account cannot be leased");
         if blocked == "quota" {
-            assert!(matches!(error, CredentialSelectionError::QuotaExhausted));
+            assert!(
+                matches!(error, CredentialSelectionError::QuotaExhausted { reset_at: Some(at) } if at == expected_reset)
+            );
         } else {
             assert!(
                 matches!(error, CredentialSelectionError::NoEligibleCredential),

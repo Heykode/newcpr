@@ -1,8 +1,8 @@
-//! 在同一 OAuth 租约下建立短期视频工具会话，向调用者交付对应的 JSON-RPC 响应
+//! 在同一 OAuth 租约下建立短期媒体工具会话，向调用者交付对应的 JSON-RPC 响应
 
 use std::time::{Duration, Instant};
 
-use super::VideoMcp;
+use super::AppsMcp;
 use bytes::Bytes;
 use gateway_protocol::openai::mcp::{self, CLIENT_NAME, ServerMessage};
 use gateway_protocol::openai::sse::{MAX_SSE_EVENT_BUFFER_BYTES, SseEventDecoder};
@@ -51,7 +51,7 @@ fn mcp_client_version<'a>(headers: &'a HeaderMap, profile: &'a CodexWireProfile)
 }
 
 // 上游会话与进度游标只能来自本次握手，不能复用调用方的连接
-pub(super) fn clear_video_transport_headers(headers: &mut HeaderMap) {
+pub(super) fn clear_media_transport_headers(headers: &mut HeaderMap) {
     for name in [
         SESSION,
         VERSION,
@@ -68,22 +68,43 @@ fn protocol_error() -> CodexClientError {
 }
 
 // 归属和工具权限在选号前已核验，隐私规则不得把请求改成另一次调用。
-pub(super) fn check_tool_identity(before: &Value, after: &Value) -> CodexClientResult<()> {
-    for field in [
-        "/jsonrpc",
-        "/method",
-        "/id",
-        "/params/name",
-        "/params/arguments/source_ref",
-        "/params/arguments/path/file_id",
-        "/params/arguments/path/download_url",
-        "/params/_meta/_codex_apps",
-    ] {
+pub(super) fn check_media_identity(
+    endpoint: super::JsonEndpoint<'_>,
+    before: &Value,
+    after: &Value,
+) -> CodexClientResult<()> {
+    let fields: &[&str] = match endpoint {
+        super::JsonEndpoint::MediaFile(_) => &[
+            "/codex_connector_id",
+            "/codex_action_name",
+            "/codex_model",
+            "/codex_thread_id",
+        ],
+        super::JsonEndpoint::AppsMcp(_, AppsMcp::Call { .. }) => &[
+            "/jsonrpc",
+            "/method",
+            "/id",
+            "/params/name",
+            "/params/arguments/source_ref",
+            "/params/arguments/path/file_id",
+            "/params/arguments/path/download_url",
+            "/params/arguments/task_id",
+            "/params/arguments/retry_task_id",
+            "/params/arguments/source_state",
+            "/params/arguments/voice_id",
+            "/params/arguments/source",
+            "/params/arguments/after",
+            "/params/arguments/limit",
+            "/params/_meta/_codex_apps",
+        ],
+        _ => return Ok(()),
+    };
+    for field in fields {
         if before.pointer(field) != after.pointer(field) {
             return Err(CodexClientError::Privacy(
                 gateway_core::settings::privacy::PrivacyError {
                     rule_index: 0,
-                    reason: "隐私规则不能改写视频工具调用身份或文件引用",
+                    reason: "隐私规则不能改写媒体调用身份或资源引用",
                 },
             ));
         }
@@ -119,7 +140,7 @@ impl CodexBackendClient {
                         Some(ServerMessage::Elicitation(remote_id)) => {
                             // 网关没有交互窗口，不代用户提交表单或确认授权
                             let cancel = control_body(mcp::cancel_elicitation(remote_id))?;
-                            self.video_rpc_post(url, headers, cancel).await?;
+                            self.mcp_post(url, headers, cancel).await?;
                         }
                         None => {}
                     }
@@ -142,11 +163,11 @@ impl CodexBackendClient {
         Err(protocol_error())
     }
 
-    pub(crate) fn video_url(&self, path: &str) -> Result<url::Url, url::ParseError> {
+    pub(crate) fn media_url(&self, path: &str) -> Result<url::Url, url::ParseError> {
         url::Url::parse(&endpoint_url(&self.base_url, path))
     }
 
-    async fn video_rpc_post(
+    async fn mcp_post(
         &self,
         url: &str,
         headers: &HeaderMap,
@@ -172,7 +193,7 @@ impl CodexBackendClient {
         Ok((response, metrics))
     }
 
-    async fn video_rpc_response(
+    async fn mcp_response(
         &self,
         url: &str,
         headers: &HeaderMap,
@@ -197,27 +218,28 @@ impl CodexBackendClient {
         })
     }
 
-    async fn list_video_tools(
+    async fn list_media_tools(
         &self,
         url: &str,
         headers: &HeaderMap,
+        filter: mcp::ToolFilter,
         id: &Value,
     ) -> CodexClientResult<EndpointResponse> {
-        let mut tools = mcp::VideoTools::default();
+        let mut tools = mcp::ToolPages::default();
         let mut cursor = None;
         let mut seen = HashSet::new();
         let mut request_id = mcp::INITIALIZE_ID;
         loop {
             request_id += 1;
             let body = control_body(mcp::list_tools(request_id, cursor))?;
-            let post = self.video_rpc_post(url, headers, body).await?;
+            let post = self.mcp_post(url, headers, body).await?;
             let mut response = self
-                .video_rpc_response(url, headers, post, &Value::from(request_id))
+                .mcp_response(url, headers, post, &Value::from(request_id))
                 .await?;
             let EndpointBody::Json(raw) = &response.body else {
                 return Err(protocol_error());
             };
-            let Some(next) = tools.read_page(raw).map_err(|_| protocol_error())? else {
+            let Some(next) = tools.read_page(raw, filter).map_err(|_| protocol_error())? else {
                 response.body = EndpointBody::Json(control_body(tools.into_reply(id))?);
                 return Ok(response);
             };
@@ -228,10 +250,10 @@ impl CodexBackendClient {
         }
     }
 
-    pub(super) async fn video_mcp(
+    pub(super) async fn apps_mcp(
         &self,
         url: &str,
-        request: VideoMcp<'_>,
+        request: AppsMcp<'_>,
         body: Bytes,
         mut headers: HeaderMap,
         profile: &CodexWireProfile,
@@ -244,33 +266,44 @@ impl CodexBackendClient {
         headers.insert(PRODUCT, HeaderValue::from_static("codex"));
         let version = mcp_client_version(&headers, profile);
         let init = control_body(mcp::initialize(version))?;
-        let post = self.video_rpc_post(url, &headers, init).await?;
+        let post = self.mcp_post(url, &headers, init).await?;
         if let Some(value) = post.0.headers().get(SESSION) {
             headers.insert(SESSION, value.clone());
         }
         let result = async {
             let mut handshake = self
-                .video_rpc_response(url, &headers, post, &Value::from(mcp::INITIALIZE_ID))
+                .mcp_response(url, &headers, post, &Value::from(mcp::INITIALIZE_ID))
                 .await?;
             let EndpointBody::Json(init) = &handshake.body else {
                 return Err(protocol_error());
             };
             let version = mcp::negotiated_version(init).ok_or_else(protocol_error)?;
             headers.insert(VERSION, HeaderValue::from_str(&version)?);
-            self.video_rpc_post(url, &headers, control_body(mcp::initialized())?)
+            self.mcp_post(url, &headers, control_body(mcp::initialized())?)
                 .await?;
             match request {
-                VideoMcp::Discover(mcp::Discovery::Initialize(id)) => {
+                AppsMcp::Discover(mcp::Discovery::Initialize(id), _) => {
                     let reply = mcp::initialize_reply(id, init).map_err(|_| protocol_error())?;
                     handshake.body = EndpointBody::Json(control_body(reply)?);
                     Ok(handshake)
                 }
-                VideoMcp::Discover(mcp::Discovery::ListTools(id)) => {
-                    self.list_video_tools(url, &headers, id).await
+                AppsMcp::Discover(mcp::Discovery::ListTools(id), filter) => {
+                    self.list_media_tools(url, &headers, filter, id).await
                 }
-                VideoMcp::Call(id) => {
-                    let post = self.video_rpc_post(url, &headers, body).await?;
-                    self.video_rpc_response(url, &headers, post, id).await
+                AppsMcp::Call { id, preflight } => {
+                    if let Some(check) = preflight {
+                        let check_id = if id == 1 { 2 } else { 1 };
+                        let control = control_body(check.request(check_id))?;
+                        let (response, _) = self.mcp_post(url, &headers, control).await?;
+                        let reply = self
+                            .rpc_body(url, &headers, response, &Value::from(check_id))
+                            .await?;
+                        check
+                            .validate(&reply)
+                            .map_err(|error| CodexClientError::MediaPreflight(Box::new(error)))?;
+                    }
+                    let post = self.mcp_post(url, &headers, body).await?;
+                    self.mcp_response(url, &headers, post, id).await
                 }
             }
         }

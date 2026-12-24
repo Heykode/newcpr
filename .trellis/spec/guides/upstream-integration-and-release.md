@@ -140,11 +140,18 @@ checks because this project does not authorize extra CI quota.
 
 ### Development Guidance Adaptation
 
-Official `839054cd` reply guidance applies to issue/PR communication: state the
-verified behavior, reasoning and actionable next step directly. Avoid repetitive
-process narration or courtesy that obscures disagreement. Keep uncertainty and
-validation limits explicit; never promise an absence of defects. This does not
-replace local skills, agent configuration or authorization boundaries.
+Official `839054cd` and `530e99e` apply to issue/PR communication. Write as an
+individual maintainer, use first person for decisions and describe product behavior
+directly. Give the relevant entry point or verified outcome, explain tradeoffs in
+the reporter's scenario and offer a usable alternative when one exists. Only ask
+for evidence that changes the decision and cannot be gathered independently.
+Keep uncertainty and validation limits explicit; never promise an absence of defects.
+
+During review and again before commit (`bbed7db`), identify supported version
+combinations and actual callers before retaining compatibility logic. Update the
+in-scope contracts, consumers and tests together. Do not treat hypothetical
+downgrades or excluded plugins as defects. Explain callers, impact and options
+and obtain explicit authorization before expanding compatibility commitments.
 
 The useful review rules from official `abae4a63` are native project guidance:
 

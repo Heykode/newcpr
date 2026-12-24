@@ -3,6 +3,7 @@ import { clamp } from 'es-toolkit'
 import { shallowRef } from 'vue'
 
 import { useRequestState } from './useRequestState'
+import { useTablePageSize } from './useTablePageSize'
 
 interface PageResult {
   items: unknown[]
@@ -24,13 +25,15 @@ export interface PagedQueryExecution {
 }
 
 export function usePagedQuery<Result extends PageResult>(options: {
+  tableId?: string
   initialPageSize: number
   load: (pagination: { page: number, pageSize: number }, options: RequestOptions) => Promise<Result>
   onSuccess?: (result: Result) => void
   onError?: (error: unknown) => void
 }) {
   const page = shallowRef(1)
-  const pageSize = shallowRef(options.initialPageSize)
+  const preferred = options.tableId ? useTablePageSize(options.tableId, options.initialPageSize) : undefined
+  const pageSize = shallowRef(preferred?.value ?? options.initialPageSize)
   const total = shallowRef(0)
   const items = shallowRef<Result['items'][number][]>([])
   const request = useRequestState(options.onError)
@@ -75,6 +78,8 @@ export function usePagedQuery<Result extends PageResult>(options: {
       total.value = result.page.total
       confirmedPagination = { page: page.value, pageSize: pageSize.value }
       options.onSuccess?.(result)
+      if (preferred)
+        preferred.value = pageSize.value
       return true
     }
     catch (cause: unknown) {

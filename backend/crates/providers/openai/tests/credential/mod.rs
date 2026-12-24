@@ -2,6 +2,7 @@ mod admin;
 mod catalog;
 mod contract;
 mod cookie;
+mod devices;
 mod native_catalog_local;
 mod oauth;
 mod profile_statistics;

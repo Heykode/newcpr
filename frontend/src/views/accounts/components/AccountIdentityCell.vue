@@ -27,6 +27,7 @@ const props = withDefaults(
     account: AccountIdentity
     hasTotp?: boolean
     mobile?: boolean
+    showAvatar?: boolean
     size?: 'md' | 'lg'
     scheduleDuty?: AccountRow['scheduleDuty']
     showPlan?: boolean
@@ -37,6 +38,7 @@ const props = withDefaults(
   {
     size: 'md',
     hasTotp: false,
+    showAvatar: true,
     showPlan: false,
     titleMode: 'local-part',
     metaPosition: 'title',
@@ -84,7 +86,7 @@ const avatarToneClass = computed(() => {
     <div v-if="mobile" class="col-start-1 row-start-1 flex min-h-8 items-center [&>label]:min-h-8 [&>label]:min-w-6">
       <slot name="selection" />
     </div>
-    <span class="relative inline-flex shrink-0" :class="mobile ? 'col-start-1 row-start-3' : undefined">
+    <span v-if="showAvatar" class="relative inline-flex shrink-0" :class="mobile ? 'col-start-1 row-start-3' : undefined">
       <span
         data-account-avatar
         data-swipe-select-handle
@@ -122,9 +124,11 @@ const avatarToneClass = computed(() => {
     </span>
     <div class="min-w-0 flex-1" :class="{ contents: mobile }" data-swipe-select-ignore>
       <div class="flex min-w-0 items-center gap-x-2 gap-y-1" :class="{ 'col-start-2 row-start-1 min-h-8': mobile, 'max-sm:flex-wrap': showPlan }">
-        <span data-overflow-tooltip class="min-w-0 truncate text-cp font-heavy text-cp-text">
-          {{ displayTitle }}
-        </span>
+        <slot name="title" :title="displayTitle">
+          <span data-overflow-tooltip class="min-w-0 truncate text-cp font-heavy text-cp-text">
+            {{ displayTitle }}
+          </span>
+        </slot>
         <BasePopover v-if="account.daybreak?.length" class="shrink-0" trigger="hover-click" placement="top" role="tooltip" :hover-delay="180">
           <template #trigger="{ id, open }">
             <button type="button" class="flex min-h-6 items-center" :aria-label="tierLabel" :aria-expanded="open" :aria-describedby="open ? id : undefined">
@@ -153,7 +157,8 @@ const avatarToneClass = computed(() => {
         <slot name="meta" />
         <AccountPlanBadge v-if="showPlan" :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" :size="metaSize" />
       </div>
-      <div v-if="secondaryText && (customName || metaPosition !== 'secondary' || (!showPlan && !$slots.meta))" :class="mobile ? 'col-span-3 col-start-1 row-start-2 min-w-0 break-all text-xs leading-4 text-cp-text-secondary' : ['truncate font-emphasis', secondaryClass]">
+      <slot v-if="$slots.secondary" name="secondary" :title="displayTitle" />
+      <div v-else-if="secondaryText && (customName || metaPosition !== 'secondary' || (!showPlan && !$slots.meta))" :class="mobile ? 'col-span-3 col-start-1 row-start-2 min-w-0 break-all text-xs leading-4 text-cp-text-secondary' : ['truncate font-emphasis', secondaryClass]">
         <span v-if="mobile">{{ secondaryText }}</span>
         <AccountSecondaryText v-else :text="secondaryText" label="邮箱" />
       </div>

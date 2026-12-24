@@ -948,6 +948,44 @@ async fn capacity_client_replay_preserves_recovery_status_and_failure_correlatio
 }
 
 #[tokio::test]
+async fn only_future_pool_resets_produce_retry_hints() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now();
+    let future = now + Duration::from_secs(3600);
+    for reset in [None, Some(now - Duration::from_secs(1)), Some(future)] {
+        let mut provider = ProviderError::new(
+            ProviderErrorKind::AccountPoolQuotaExhausted,
+            UpstreamSendState::NotSent,
+        );
+        if let Some(at) = reset {
+            provider = provider.with_quota_reset_at(at);
+        }
+        let response = engine_error_response(&EngineError::Provider(provider));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let retry = response.headers().get("retry-after").cloned();
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        let detail = &body["error"];
+        assert_eq!(detail["type"], "usage_limit_reached");
+        assert_eq!(detail["code"], "usage_limit_reached");
+        if reset == Some(future) {
+            let seconds: u64 = retry.unwrap().to_str().unwrap().parse().unwrap();
+            assert!((3598..=3600).contains(&seconds));
+            assert_eq!(
+                detail["resets_at"],
+                future.duration_since(UNIX_EPOCH).unwrap().as_secs()
+            );
+            assert_eq!(detail["resets_in_seconds"], seconds);
+        } else {
+            assert!(retry.is_none());
+            assert!(detail.get("resets_at").is_none());
+            assert!(detail.get("resets_in_seconds").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn local_pool_exhaustion_is_distinct_from_upstream_quota_and_key_limits() {
     for (kind, gateway_kind, code) in [
         (

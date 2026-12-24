@@ -141,7 +141,8 @@ cache rates; distinguish missing samples from measured zero.
 
 - 复用既有业务组件和处理函数，布局与操作位置以当前批准设计为准。标题、按钮只写名称或动作，不重复字段值、
   状态和已清楚的交互；详细规则放已有 Popover，关键错误与不可逆后果就近展示。
-- 自编 UI 文案用短语，不用句号、分号；URL、版本、数值、原始日志和用户输入不改。
+- 自编 UI 文案用短语或短句，结尾不加句号，省去分号；完整句子之间可以用句号。
+  同步检查弹层、提示、错误和各语言资源，保留缩写、URL、版本、小数、代码、原始日志和用户输入中的标点。
 - Tooltip 放短名称，Popover 放多段说明或链接，帮助入口兼容键盘与触屏。
 - 官方 ZPopover 的 `reference` 插槽接入本地 BasePopover 时使用 `trigger`；帮助内容保留命名 dialog，
   图标放既有 FormItem `label-extra`，按现有 BaseIconButton 的 `label`/`size` 接口适配。浏览器须确认入口真实出现且能打开，不能仅凭类型检查。

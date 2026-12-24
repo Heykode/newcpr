@@ -146,9 +146,9 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/openai/backend-api/files` | [视频直传与读取](#视频直传与读取)，创建文件并获取上传地址 |
+| `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)，获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 由创建文件的账号确认上传 |
-| `POST` | `/v1/openai/backend-api/ps/mcp` | 发现和调用视频元数据、画面及音频工具 |
+| `POST` | `/v1/openai/backend-api/ps/mcp` | 发现和调用视频工具和 [Sound](#sound-声音生成) |
 | `POST` | `/v1/images/generations` | 原生图像生成；`stream:true` 支持逐帧 SSE，也接受上游返回的完整 JSON |
 | `POST` | `/v1/images/edits` | JSON 原样转发；multipart 文件转换为现有 JSON 图片输入 |
 | `GET` | `/v1/models` | 当前 Client Key 范围内的公开模型；支持 OpenAI、Codex 和 Messages 三种格式 |
@@ -169,13 +169,13 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 网关只选择该 Key 有权使用的 OpenAI OAuth 账号，视频权限由上游决定。
 客户端自行调用工具并按需将结果交给模型。原版 Codex 的工具发现和 `/v1/responses` 输入格式保持不变。
 
-1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（仅 `connector_openai_video_tool`）和 `codex_action_name`（`get_metadata` 或 `video_view`）。有模型访问限制时请指定 `codex_model`。
+1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（默认 `connector_openai_video_tool`）和 `codex_action_name`（视频用 `get_metadata` 或 `video_view`）。有模型访问限制时请指定 `codex_model`。
 2. 保存 `file_id`，直接向返回的 `upload_url` PUT 视频，带上 `upload_headers`、`x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。上传和下载地址含临时授权，避免写入日志。
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常为 `{}`。收到 `status: "retry"` 时稍后再确认。成功后保存最新的 `download_url`。
 4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。仅通知和 `ping` 在本地处理。初始化返回上游协商的版本和服务信息。每次调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
 
-`tools/list` 在同一上游会话内合并分页，仅返回上游提供的 `video_understanding.get_metadata` 和
-`video_understanding.video_view`。保留各工具的参数定义和 `_meta`（包括连接器、文件参数等），
+`tools/list` 在同一上游会话内合并分页，按白名单、所选账号资格和上游实际目录返回 `video_understanding.get_metadata`、
+`video_understanding.video_view` 以及符合条件的 Sound 工具。保留工具参数定义和 `_meta`（包括连接器、文件参数等），
 不返回分页游标或页面级 `_meta`。发现工具不绑定文件，调用时仍使用文件所属账号。
 
 获取元数据时使用已确认的文件 ID 和下载地址。结果包含 `source_ref`、时长、尺寸和音轨信息。
@@ -214,6 +214,16 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 视频文件由客户端直接上传，上传流量不经过网关的账号代理。
 归属无效、文件尚未确认或下载地址不匹配返回 `400 video_file_unavailable`。
 其他连接器、未开放的工具或缺少必要文件引用返回 `400 invalid_video_request`。
+
+### Sound 声音生成
+
+与视频共用 MCP 和文件端点。工具发现优先选择可用的付费 OpenAI OAuth 账号，免费或未知套餐仍可发现视频工具。
+直接调用同样校验权限，不因跳过发现而开放其他工具。生成结果可能保存在上游账号中。
+
+- `sound.generate_audio` 创建任务，`sound.get_audio_result` 使用 `task_id` 查询。`retry_task_id` 只能引用当前 Client Key 在原账号上的任务。生成与延长不自动重放。
+- `sound.extend_audio` 二选一传 `voice_id` 或 `source_state`。状态文件照视频流程直传，创建时指定 `codex_connector_id: "connector_openai_audiogen"` 和 `codex_action_name: "extend_audio"`，确认后传 `{file_id,download_url}`。同时引用任务和文件时二者必须属于同一账号。
+- `sound.list_voices` 只接受公共目录 `source: "voicecaster"`，不接受 `after` 或 `limit`。`sound.get_voice` 和使用音色的延长请求会在同一会话中核对公共目录，不提供私人音色、个人生成历史或创建音色。
+- 无效参数、任务归属不符和非公共音色分别返回 `invalid_sound_request`、`sound_task_unavailable` 和 `sound_voice_unavailable`。隐私规则不得改写已校验的媒体路由和资源标识。
 
 ### Live 请求
 
@@ -487,6 +497,13 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 明确额度耗尽继续走现有账号隔离与安全换号流程，
 包括 WebSocket 握手返回的 429；不会因其长 `Retry-After` 而转入同账号传输恢复等待。
 
+本地 Codex 可用范围内的账号池因额度耗尽而拒绝时，返回 `429 usage_limit_reached`。
+同一账号取所有阻塞窗口中最晚的重置时刻，池内取最早的完整未来时间；
+未知或已过期的提示不参与计算。存在有效时间时，错误对象增加 `resets_at`（Unix 秒）和
+`resets_in_seconds`（向上取整），HTTP 返回对应的 `Retry-After`。
+已发保活的 Responses SSE 和 WebSocket 在错误事件内附带建议，不修改已交付的 HTTP 状态。
+真实上游错误保留原有透传逻辑；提示时间不改变后台额度复查时间、计费或周额预测。
+
 ## 4. 管理员认证
 
 | 方法 | 路由 | 请求 | 说明 |
@@ -537,6 +554,9 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 访问 Provider 并刷新额度，同时同步额度所属状态 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 OpenAI/Codex 官方个人资料、累计活动与订阅信息，不更新额度或 credential |
 | `GET` | `/api/admin/accounts/reset-credits` | `accountId` | 查询 OpenAI 上游主动额度重置卡，不读取本地库存 |
+| `GET` | `/api/admin/accounts/devices` | `accountId` | 按需查询 OpenAI OAuth 登录设备和版本 |
+| `POST` | `/api/admin/accounts/devices/sign-out` | `accountId`、`version`、`scope` 和对应确认字段 | 登出单台或全部设备 |
+| `GET` / `POST` | `/api/admin/accounts/reset-credits/automatic` | 查询传 `accountId`，保存另传 `revision`、`config` | 读取或更新单账号自动用卡策略 |
 | `POST` | `/api/admin/accounts/reset-credits` | `{ accountId, creditId?, redeemRequestId }` | 使用 UUIDv4 幂等键消费一张 OpenAI 上游重置卡 |
 | `GET` | `/api/admin/accounts/models` | `accountId` | 优先读取 Provider 模型目录缓存，缺失时有限实时拉取；返回 `{ models, observedAt, observedAtDisplay }` |
 | `POST` | `/api/admin/accounts/models/refresh` | `{ accountId }` | 强制拉取最新模型并覆盖缓存，响应结构与模型目录查询相同 |
@@ -1213,11 +1233,29 @@ Antigravity 接受 `User-Agent` 和 `x-goog-api-client`。没有传入的标识�
 上游失败或未提供有效周期时返回未知，不据此标记免费、过期或禁用；请求期间账号身份或 credential
 revision 变化时丢弃结果。
 
+### OpenAI 登录设备
+
+仅管理端按需调用。查询返回 `version`、`checkedAt`、`checkedAtDisplay` 和 `devices`，设备 ID 为摘要。
+列表不返回原始会话标识。操作使用维护出口，复核原账号和凭据版本，状态过期需刷新。
+
+- `scope: "one"` 传 `deviceId`，只能操作 `canSignOut` 为真的设备。重新查询确认设备消失后才计入 `completed`。
+- `scope: "all"` 需 `confirmed: true`，包括当前设备。`allRequested: true` 仅表示上游已受理，不代表所有设备已即时退出。
+- 同时查看 `problem` 的 `code`、`message`。账号变化、会话提前失效或登出结果未确认时，管理端清空旧列表并在弹窗内保留错误；刷新只重查列表，不重发登出请求。
+
 ### OpenAI 主动额度重置卡
 
-`GET /api/admin/accounts/reset-credits?accountId=...` 每次都查询 OpenAI 上游；后端不把卡片列表写入
-PostgreSQL 或 Redis。管理端只在用户打开弹窗或点击刷新时调用，并在当前浏览器会话内缓存最近一次成功
-结果，用于账号行上的 `xN` 提示。
+`GET /api/admin/accounts/reset-credits?accountId=...` 每次都查询 OpenAI 上游。它与批量库存缓存、
+自动检查和消费账本分开。查看设置不会开启自动消费。
+
+`/api/admin/accounts/reset-credits/automatic` 使用账号级配置，默认关闭。以当前 `revision` 保存，
+返回 `config`、`revision`、`checkedAt`、`message` 和可选的未来临期用卡时间 `nextConsumeAt`。
+
+- 停用账号保留可编辑的自动用卡策略，不再显示未来用卡时间，不发起新检查或放行尚未获准的自动消费。重新启用后按原策略检查。已获消费许可的操作不撤销，未决结果仍须用原请求确认。
+- `onLowWeeklyQuota=false` 保留 5 小时及 7 天已用阈值、`expiryEnabled` 和可选周剩余上限。
+- `onLowWeeklyQuota=true` 使用账号级周剩余阈值 `maxWeeklyRemainingPercent`（缺省为 0），满额不触发。确认消费后，周条件等待新观测确认恢复。
+- 周模式额外开启 `alsoOnExpiry` 后，临期可独立触发，不受周阈值、周额度查询失败或恢复等待限制。`expiryLeadMinutes` 为 1 至 1440 分钟，默认 10 分钟，实际计划含稳定错峰。旧配置缺失新开关时保持关闭，隐藏的 `expiryEnabled` 不作为授权。
+- 周额度任务排队后原卡进入独立临期，即使原周窗口已切换也按当前时间复核；仍要求同卡和有效观测。检查失败时保留更早的计划，已临期且未过期则按剩余时间缩短下一次检查的等待，不重发消费请求。
+- 两条件同时满足也只处理一张卡。发送前复核身份、策略版本、库存和原卡；未决操作不允许换卡或换请求号。临期计划可提前周额度排序，不会使额度耗尽的账号立即可用。
 
 查询响应：
 
@@ -1236,7 +1274,7 @@ PostgreSQL 或 Redis。管理端只在用户打开弹窗或点击刷新时调用
 
 消费请求的 `redeemRequestId` 必须是小写、带连字符的 canonical UUIDv4；`creditId` 可省略，由上游选择
 可用卡。一次请求发出后若传输结果不明确，重试必须复用完全相同的 `redeemRequestId`、`creditId` 和
-账号。服务在单副本进程内按账号串行消费，并在 credential 需要刷新时以同一命令重试一次；它不会对不明
+账号。服务通过 PostgreSQL 按账号协调消费，并在 credential 需要刷新时以同一命令重试一次；它不会对不明
 结果自动创建新消费。
 
 若服务无法确认不可逆消费是否完成，返回 HTTP `502` / 业务码 `50202`；客户端应先刷新卡片与额度状态，
@@ -1460,9 +1498,10 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 ### 自动重置卡的周额度模式
 
 每账号自动重置设置增加 `onLowWeeklyQuota`，默认关闭。开启后，以账号级七天窗口剩余
-百分比不高于 `maxWeeklyRemainingPercent`（0–100，未填按 0）为触发条件，不再由旧的
-5 小时已用阈值或卡片临期触发；满额、未知用量和无有效重置边界不消费卡片。
-只有确认消费成功或已兑换后才等待周额度恢复；新鲜观测回到阈值以上或满额后允许下一次。
+百分比不高于 `maxWeeklyRemainingPercent`（0–100，未填按 0）为提前用卡条件，忽略旧的
+5 小时、7 天已用阈值与 `expiryEnabled`。满额、未知用量和无有效重置边界不触发周额度用卡。
+只有确认消费成功或已兑换后才等待周额度恢复；新鲜观测回到阈值以上或满额后允许下一次周额度触发。
+只有另行开启 `alsoOnExpiry`，临期卡才可独立触发，不受上述周额度条件和恢复等待限制。
 重置时间变动本身不能解除等待，同身份编辑设置保留等待；身份改变后重新保存才清旧等待。
 不可确认的消费结果仍保留既有去重保护。
 
@@ -1619,7 +1658,7 @@ Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号
 已识别周期使用本次重置窗口的剩余比例，未分类窗口使用账号整体剩余比例，未知取 50%。
 同分先选较早重置，再按并发占用率、上次启动时间、账号 ID 比较；
 全无有效时间时仅使用后三项。更新后新请求使用新快照，已有计划保持不变。
-OpenAI OAuth 的临期自动用卡已启用、未附加剩余周额度条件且库存身份有效时，未来计划用卡可提前周窗口排序时间；取计划与自然重置中较早者，分流使用周窗口余额。计划到期、卡已消费或执行结果待确认时不采用该计划。实际用卡仍由原后台任务执行，不解除额度耗尽限制。
+OpenAI OAuth 的临期自动用卡不依赖周剩余额度且库存身份有效时，未来计划可提前周窗口排序时间。这包括周额度模式另行开启 `alsoOnExpiry` 的情况。取计划与自然重置中较早者，分流使用周窗口余额。计划到期、卡已消费、已排队或执行结果待确认时不采用该计划。实际用卡仍由原后台任务执行，不解除额度耗尽限制。
 
 Codex Responses 最终 HTTP/WS 请求按官方移除 `max_tokens`、`max_output_tokens`、
 `max_completion_tokens`，不再把这些值当输出上限传给上游；`temperature` 和 `prompt_cache_retention`

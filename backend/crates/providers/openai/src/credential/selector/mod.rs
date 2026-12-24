@@ -108,7 +108,7 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
     pub upstream_model: Option<&'a str>,
     pub image_request: bool,
     pub search_request: bool,
-    pub video_request: bool,
+    pub media_access: Option<super::MediaAccess>,
     pub file_account: Option<&'a ProviderAccountId>,
     /// 本端点只接受 OAuth 凭据时排除 API Key 账号，避免混合池选中后必然失败。
     pub requires_oauth: bool,
@@ -129,7 +129,7 @@ struct CredentialSelectionInput<'a> {
         Mutex<HashMap<ProviderAccountId, (CredentialRevision, super::ResponsesTransport)>>,
     image_request: bool,
     search_request: bool,
-    video_request: bool,
+    media_access: Option<super::MediaAccess>,
     file_account: Option<&'a ProviderAccountId>,
     requires_oauth: bool,
     request_url: &'a Url,
@@ -142,6 +142,28 @@ struct CredentialSelectionInput<'a> {
 }
 
 impl CredentialSelectionInput<'_> {
+    fn prefer_paid_discovery(
+        &self,
+        candidates: &[AccountCandidate],
+        context: &mut AccountSelectionContext,
+    ) {
+        if self.media_access != Some(super::MediaAccess::Discovery)
+            || context.preferred_account.is_some()
+        {
+            return;
+        }
+        let mut paid = context.clone();
+        paid.excluded_accounts.extend(
+            candidates
+                .iter()
+                .filter(|c| !super::MediaAccess::PaidOAuth.allows(&c.account))
+                .map(|c| c.account.id().clone()),
+        );
+        context.preferred_account = AccountSelector
+            .select(candidates, &paid)
+            .map(|choice| choice.candidate().account.id().clone());
+    }
+
     // 普通选号和等待重扫必须遵守相同的固定账号约束。文件归属不代表续接会话。
     fn pinned_account(
         &self,
@@ -469,6 +491,27 @@ impl CodexCredentialSelector {
         self
     }
 
+    fn quota_error(
+        &self,
+        candidates: &[AccountCandidate],
+        excluded: &BTreeSet<ProviderAccountId>,
+        context: &AccountSelectionContext,
+    ) -> CredentialSelectionError {
+        let reset_at = candidates
+            .iter()
+            .filter(|c| !excluded.contains(c.account.id()) && context.allows_shift(c))
+            .filter(|c| {
+                context
+                    .account_scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.allows(c.account.id()))
+            })
+            .filter_map(|c| self.quota.exhausted_reset_at(&c.account))
+            .filter(|at| *at > context.now)
+            .min();
+        CredentialSelectionError::QuotaExhausted { reset_at }
+    }
+
     fn account_in_scope(
         &self,
         account: &ProviderAccount,
@@ -479,6 +522,9 @@ impl CodexCredentialSelector {
             && upstream == gateway_core::account::ResponsesUpstream::Codex
             && account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
             && !request.upstream_model.is_some_and(super::requires_api_key)
+            && request
+                .media_access
+                .is_none_or(|access| access.allows(account))
             && (!(request.image_request || request.requires_oauth)
                 || !account
                     .plan_type()
@@ -490,7 +536,9 @@ impl CodexCredentialSelector {
             && (request.attempt.is_diagnostic_required_account()
                 || request.attempt.account_scope().is_some_and(|scope| {
                     match (
-                        request.image_request || request.search_request || request.video_request,
+                        request.image_request
+                            || request.search_request
+                            || request.media_access.is_some(),
                         request.upstream_model,
                     ) {
                         (_, Some(model)) => scope.allows_model(account.id(), model),
@@ -541,7 +589,7 @@ impl CodexCredentialSelector {
             transport_by_revision: Mutex::default(),
             image_request: false,
             search_request: false,
-            video_request: false,
+            media_access: None,
             file_account: None,
             requires_oauth: false,
             request_url: request.request_url,
@@ -571,7 +619,7 @@ impl CodexCredentialSelector {
             transport_by_revision: Mutex::default(),
             image_request: request.image_request,
             search_request: request.search_request,
-            video_request: request.video_request,
+            media_access: request.media_access,
             file_account: request.file_account,
             requires_oauth: request.requires_oauth,
             request_url: request.request_url,
@@ -641,7 +689,7 @@ impl CodexCredentialSelector {
                                     CredentialSelectionError::CapacityUnavailable { .. }
                                         | CredentialSelectionError::NoEligibleCredential
                                         | CredentialSelectionError::WebSocketUnavailable { .. }
-                                        | CredentialSelectionError::QuotaExhausted
+                                        | CredentialSelectionError::QuotaExhausted { .. }
                                 )
                             },
                         )
@@ -716,7 +764,7 @@ impl CodexCredentialSelector {
                     result,
                     Err(CredentialSelectionError::NoEligibleCredential
                         | CredentialSelectionError::WebSocketUnavailable { .. }
-                        | CredentialSelectionError::QuotaExhausted
+                        | CredentialSelectionError::QuotaExhausted { .. }
                         | CredentialSelectionError::SessionPolicyRestricted
                         | CredentialSelectionError::QuotaPolicyFiltered
                         | CredentialSelectionError::CapacityUnavailable { .. })
@@ -1118,6 +1166,7 @@ impl CodexCredentialSelector {
             }
             let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
             capacity_unavailable |= AccountSelector.has_busy_candidate(&candidates, &context);
+            request.prefer_paid_discovery(&candidates, &mut context);
             let selection = AccountSelector.select(&candidates, &context);
             request
                 .attempt
@@ -1161,7 +1210,7 @@ impl CodexCredentialSelector {
                         retry_after: shortest_retry,
                     })
                 } else if quota_exhausted && !websocket_rejected {
-                    Err(CredentialSelectionError::QuotaExhausted)
+                    Err(self.quota_error(&candidates, &base_excluded, &context))
                 } else if session_policy_excludes_all(
                     cyber_policy_scope.as_ref(),
                     &candidates,
@@ -2739,7 +2788,7 @@ pub enum CredentialSelectionError {
     #[error("account quota policy prevents scheduling for this session")]
     QuotaPolicyFiltered,
     #[error("all eligible Codex accounts have exhausted their quota")]
-    QuotaExhausted,
+    QuotaExhausted { reset_at: Option<SystemTime> },
     #[error("Codex account capacity is unavailable")]
     CapacityUnavailable { retry_after: Option<Duration> },
     #[error("Codex account data is invalid")]

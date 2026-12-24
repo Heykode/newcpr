@@ -5,7 +5,7 @@ pub(crate) mod profile;
 
 use crate::{
     credential::catalog::CatalogService,
-    credential::{CredentialService, GoogleOAuth},
+    credential::{CredentialService, GoogleOAuth, local_oauth},
     profile::ReleaseService,
     provider::AntigravityProvider,
 };
@@ -147,7 +147,15 @@ pub(crate) fn client_registration() -> serde_json::Value {
 
 impl Fixture {
     pub(crate) fn new(origin: &str) -> Self {
-        Self::with_accounts(origin, &["fixture"])
+        Self::with_accounts(origin, &["fixture"], local_oauth(origin))
+    }
+
+    // Bundle initialization derives its own registration from client_registration().
+    pub(crate) fn with_registered_catalog() -> Self {
+        let oauth =
+            GoogleOAuth::for_provider(serde_json::from_value(client_registration()).unwrap())
+                .unwrap();
+        Self::with_accounts("http://127.0.0.1", &["fixture"], oauth)
     }
 
     pub(crate) fn with_project(origin: &str) -> Self {
@@ -165,14 +173,11 @@ impl Fixture {
     }
 
     pub(crate) fn with_two_accounts(origin: &str) -> Self {
-        Self::with_accounts(origin, &["fixture", "standby"])
+        Self::with_accounts(origin, &["fixture", "standby"], local_oauth(origin))
     }
 
-    fn with_accounts(origin: &str, names: &[&str]) -> Self {
+    fn with_accounts(origin: &str, names: &[&str], oauth: GoogleOAuth) -> Self {
         let kind = ProviderKind::new("antigravity").unwrap();
-        let oauth =
-            GoogleOAuth::for_provider(serde_json::from_value(client_registration()).unwrap())
-                .unwrap();
         let accounts = names
             .iter()
             .map(|name| {
@@ -194,7 +199,9 @@ impl Fixture {
                     None,
                     None,
                 );
-                let account = account.with_profile(None, None, Some(format!("{name}-tier")));
+                let account = account
+                    .with_refresh_schedule(true, None)
+                    .with_profile(None, None, Some(format!("{name}-tier")));
                 let observation = AccountCatalogObservation {
                     account_id: id.clone(),
                     revision: account.revision(),

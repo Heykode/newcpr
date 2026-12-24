@@ -81,7 +81,7 @@ function loadSource(filename) {
       if (name === 'vue')
         return { ...vue, onMounted: () => {} }
       if (name === '@vueuse/core')
-        return { watchDebounced: vue.watch }
+        return { useStorage: (_, initial) => vue.shallowRef(initial), watchDebounced: vue.watch }
       if (name === '@lucide/vue')
         return { ChevronLeft: icon, ChevronRight: icon, CornerDownRight: icon }
       if (name === '@/utils/async')

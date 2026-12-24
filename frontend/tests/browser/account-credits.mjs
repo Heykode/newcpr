@@ -27,6 +27,7 @@ async function main() {
         const errors = []
         const unexpected = []
         let resetReads = 0
+        let deviceReads = 0
         let autoPolicy = { accountId: accounts[0].id, revision: 0, config: { enabled: false, fiveHourUsedMillis: 100000, sevenDayUsedMillis: 100000 }, checkedAt: null, message: null }
         let autoWrites = 0
         let failSave = false
@@ -34,7 +35,7 @@ async function main() {
         row.provider = provider
         row.authenticationKind = 'oauth'
         if (provider === 'openai')
-          row.capabilities = { automaticReset: true, resetCredits: true, quotaCredits: true }
+          row.capabilities = { automaticReset: true, resetCredits: true, quotaCredits: true, devices: true, profile: true, quotaRefresh: true }
         row.autoUseQuotaCredits = false
         const creditLabel = provider === 'antigravity' ? 'Google AI 点数' : 'Codex 点数'
         let creditWrites = 0
@@ -92,6 +93,10 @@ async function main() {
             case '/api/admin/accounts/import-tasks': return fulfill(route, { items: [] })
             case '/api/admin/accounts/reset-credits/cache': return fulfill(route, [])
             case '/api/admin/accounts/reset-credits/batches': return fulfill(route, [])
+            case '/api/admin/accounts/devices':
+              deviceReads++
+              assert.equal(url.searchParams.get('accountId'), row.id)
+              return fulfill(route, { version: 'a'.repeat(64), checkedAtDisplay: '12:00', devices: [] })
             case '/api/admin/relogin': return fulfill(route, { items: [], settings: { concurrency: 1, paused: false } })
             case '/api/admin/accounts/reset-credits':
               resetReads++
@@ -123,11 +128,16 @@ async function main() {
           const bounds = await credits.getByText('123.45', { exact: true }).boundingBox()
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, 'balance must be inside the viewport, not merely in the DOM')
           await page.screenshot({ path: `${output}/credits-${width}.png` })
+          const devices = panel.getByRole('button', { name: '登录设备', exact: true })
+          assert.equal(deviceReads, 0)
           if (provider === 'antigravity') {
+            assert.equal(await devices.count(), 0)
             const toggle = panel.getByRole('switch', { name: '自动使用额度点数', exact: true })
             assert.equal(await toggle.isChecked(), false)
             assert.equal(creditWrites, 0)
+            const saved = page.waitForResponse(response => response.url().endsWith('/accounts/batch-update') && response.request().method() === 'POST')
             await toggle.locator('..').click()
+            assert.equal((await saved).status(), 200)
             await panel.locator('input[role="switch"]:checked').waitFor({ state: 'attached' })
             assert.equal(row.autoUseQuotaCredits, true)
             assert.equal(creditWrites, 1)
@@ -140,6 +150,12 @@ async function main() {
             process.stdout.write(`PASS Antigravity ${width}px: Google credits, toggle persistence, no reset-card calls.\n`)
             continue
           }
+          await devices.click()
+          const deviceDialog = page.getByRole('dialog', { name: '登录设备', exact: true })
+          await deviceDialog.getByText('12:00', { exact: false }).waitFor()
+          assert.equal(deviceReads, 1)
+          await page.keyboard.press('Escape')
+          await deviceDialog.waitFor({ state: 'hidden' })
           await panel.getByRole('button', { name: '查看主动重置卡', exact: true }).click()
           await page.getByRole('dialog').getByText('可用 0 次', { exact: true }).waitFor()
           const auto = page.getByRole('dialog').getByRole('region', { name: '自动使用重置卡' })
@@ -153,7 +169,7 @@ async function main() {
           await auto.getByRole('spinbutton', { name: '7 天已用阈值', exact: true }).fill('0')
           await auto.getByRole('button', { name: '保存自动重置', exact: true }).click()
           await auto.getByText('设置已保存；已发送的重置请求不受关闭操作影响。').waitFor()
-          assert.deepEqual(autoPolicy.config, { enabled: true, fiveHourUsedMillis: 75500, sevenDayUsedMillis: 0, maxWeeklyRemainingPercent: null, onLowWeeklyQuota: false, expiryEnabled: false, expiryLeadMinutes: 10 })
+          assert.deepEqual(autoPolicy.config, { enabled: true, fiveHourUsedMillis: 75500, sevenDayUsedMillis: 0, maxWeeklyRemainingPercent: null, onLowWeeklyQuota: false, alsoOnExpiry: false, expiryEnabled: false, expiryLeadMinutes: 10 })
           assert.ok(await auto.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
           await auto.scrollIntoViewIfNeeded()
           await page.screenshot({ path: `${output}/auto-reset-${width}.png`, animations: 'disabled' })
@@ -167,6 +183,39 @@ async function main() {
           await auto.getByRole('alert').waitFor({ state: 'hidden' })
           await auto.locator('input[role="switch"]:checked').waitFor({ state: 'attached' })
           assert.equal(await toggle.isChecked(), true, 'fresh authoritative policy wins after uncertain save')
+          await auto.getByRole('switch', { name: '周额度不足时使用重置卡' }).locator('..').click()
+          const combined = auto.getByRole('switch', { name: '临期也使用，不受周额度限制' })
+          assert.equal(await combined.isChecked(), false)
+          assert.equal(await auto.getByText('到期提前量', { exact: true }).count(), 0)
+          await combined.locator('..').click()
+          for (const label of ['到期提前量', '周剩余额度不高于']) {
+            const heading = auto.getByText(label, { exact: true })
+            assert.ok(await heading.isVisible(), `missing visible label: ${label}`)
+            assert.ok(await heading.locator('..').getByRole('spinbutton', { name: label }).isVisible())
+          }
+          assert.ok(await auto.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+          await auto.getByRole('spinbutton', { name: '到期提前量' }).fill('30')
+          await auto.getByRole('spinbutton', { name: '周剩余额度不高于' }).fill('12')
+          await auto.getByRole('button', { name: '保存自动重置' }).click()
+          await auto.getByText('设置已保存；已发送的重置请求不受关闭操作影响。').waitFor()
+          assert.equal(autoPolicy.config.alsoOnExpiry, true)
+          assert.equal(autoPolicy.config.expiryLeadMinutes, 30)
+          assert.equal(autoPolicy.config.maxWeeklyRemainingPercent, 12)
+          assert.equal(autoPolicy.config.onLowWeeklyQuota, true)
+          assert.equal(autoPolicy.config.fiveHourUsedMillis, 75500)
+          autoPolicy.nextConsumeAt = new Date(Date.now() + 3600000).toISOString()
+          await auto.getByRole('button', { name: '刷新自动重置设置' }).click()
+          await auto.getByText(/临期用卡时间/).waitFor()
+          await auto.getByRole('switch', { name: '周额度不足时使用重置卡' }).locator('..').click()
+          assert.equal(await auto.getByRole('switch', { name: '限制消费时的周剩余额度' }).isChecked(), false)
+          assert.equal(await auto.getByText(/临期用卡时间/).count(), 0)
+          assert.equal(await auto.getByText('到期提前量', { exact: true }).count(), 0)
+          assert.equal(await auto.getByText('周剩余额度不高于', { exact: true }).count(), 0)
+          for (const name of ['到期前自动使用', '限制消费时的周剩余额度'])
+            await auto.getByRole('switch', { name }).locator('..').click()
+          assert.ok(await auto.getByText('到期提前量', { exact: true }).isVisible())
+          assert.ok(await auto.getByText('周剩余额度不高于', { exact: true }).isVisible())
+          assert.ok(await auto.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
           assert.equal(resetReads, 1)
           assert.equal(await credits.getByText('123.45', { exact: true }).count(), 1)
 
@@ -207,12 +256,14 @@ async function main() {
             assert.ok(valueBounds.x >= 0 && valueBounds.x + valueBounds.width <= width)
           }
           row.provider = 'xai'
+          row.capabilities = { automaticReset: false, resetCredits: false, quotaCredits: false }
           await page.reload()
           await tableRow.waitFor()
           assert.equal(await tableRow.getByLabel(creditLabel, { exact: true }).count(), 0)
           await tableRow.getByRole('button', { name: '展开统计', exact: true }).click()
           await panel.waitFor()
           assert.equal(await panel.getByLabel(creditLabel, { exact: true }).count(), 0)
+          assert.equal(await panel.getByRole('button', { name: '查看主动重置卡', exact: true }).count(), 0)
           assert.deepEqual(errors, [])
           assert.deepEqual(unexpected, [])
           process.stdout.write(`PASS ${width}px: list/panel, no reset card, zero/unknown/unlimited/precision, provider isolation; no account writes.\n`)

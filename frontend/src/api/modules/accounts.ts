@@ -242,6 +242,7 @@ export interface AccountCapabilities {
   subscription: boolean
   avatar: boolean
   resetCredits: boolean
+  devices: boolean
   automaticReset: boolean
   consumeResetCredit: boolean
 }
@@ -564,7 +565,7 @@ interface AccountListParams {
   sortDirection?: string
 }
 
-interface AccountIdParam {
+export interface AccountIdParam {
   accountId: string
 }
 

@@ -466,6 +466,8 @@ impl fmt::Debug for CodexClientVisibleUpstreamResponse {
 /// Codex 上游 HTTP 客户端错误。
 #[derive(Error)]
 pub enum CodexClientError {
+    #[error("media preflight rejected the request")]
+    MediaPreflight(Box<gateway_core::error::ProviderError>),
     #[error("invalid video MCP response")]
     VideoProtocol,
     #[error("privacy policy rejected the request: {0}")]
@@ -577,6 +579,7 @@ impl fmt::Debug for CodexClientError {
             Self::InvalidHeaderValue(_) => {
                 formatter.write_str("CodexClientError::InvalidHeaderValue([REDACTED])")
             }
+            Self::MediaPreflight(_) => formatter.write_str("CodexClientError::MediaPreflight"),
             Self::VideoProtocol => formatter.write_str("CodexClientError::VideoProtocol"),
             Self::InvalidSse(_) => formatter.write_str("CodexClientError::InvalidSse([REDACTED])"),
             Self::ModelCatalog(error) => formatter
@@ -623,7 +626,9 @@ impl CodexClientError {
             | Self::StreamIdleTimeout { .. }
             | Self::InvalidSse(_)
             | Self::ModelCatalog(_) => Some(CodexBackendTransport::HttpSse),
-            Self::HttpJson(_) | Self::VideoProtocol => Some(CodexBackendTransport::HttpJson),
+            Self::HttpJson(_) | Self::VideoProtocol | Self::MediaPreflight(_) => {
+                Some(CodexBackendTransport::HttpJson)
+            }
             Self::WebSocket(_) => Some(CodexBackendTransport::WebSocket),
             Self::Upstream { transport, .. } | Self::ErrorBodyRead { transport, .. } => {
                 Some(*transport)

@@ -996,11 +996,17 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
             Some("websocket_account_unavailable".to_owned()),
             None,
         )),
-        CredentialSelectionError::QuotaExhausted => provider_error(
+        CredentialSelectionError::QuotaExhausted { reset_at } => {
+            let error = provider_error(
             ProviderErrorKind::AccountPoolQuotaExhausted,
             UpstreamSendState::NotSent,
         )
-        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完")),
+        .with_diagnostic(ProviderDiagnostic::new("网关可选账号的额度均已用完"));
+            match reset_at {
+                Some(at) => error.with_quota_reset_at(*at),
+                None => error,
+            }
+        }
         CredentialSelectionError::InvalidCredential(_)
         | CredentialSelectionError::AccountSnapshotChanged
         | CredentialSelectionError::AccountAdmissionChanged

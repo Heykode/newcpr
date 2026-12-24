@@ -24,16 +24,16 @@ use wiremock::{
     matchers::{body_partial_json, header, method, path},
 };
 
-use super::contract::{
+use super::super::contract::{
     context_for_request, create_account, planned_provider_endpoint_request,
     provider_with_affinity_and_base_url_and_leases, provider_with_base_url,
 };
 use crate::support::{MemoryAccountStore, MemorySessionAffinity, TestLeaseCoordinator};
 
-const FIRST: &str = "acct_provider_contract";
-const SECOND: &str = "acct_scope_new";
-const KEY: &str = "key_video";
-const FILE: &str = "file_test";
+pub(super) const FIRST: &str = "acct_provider_contract";
+pub(super) const SECOND: &str = "acct_scope_new";
+pub(super) const KEY: &str = "key_video";
+pub(super) const FILE: &str = "file_test";
 
 fn attempt(key: &str, cancel: CancellationToken) -> AttemptContext {
     context_for_request(
@@ -104,7 +104,7 @@ fn check_forwarded_headers(req: &wiremock::Request) {
     );
 }
 
-fn request(endpoint: &str, body: Value) -> ProviderRequest {
+pub(in crate::provider) fn request(endpoint: &str, body: Value) -> ProviderRequest {
     raw_request(endpoint, Bytes::from(body.to_string()))
 }
 
@@ -169,11 +169,11 @@ fn create() -> ProviderRequest {
     )
 }
 
-fn confirm() -> ProviderRequest {
+pub(super) fn confirm() -> ProviderRequest {
     request("video-uploaded", json!({}))
 }
 
-fn call(name: &str, arguments: Value) -> ProviderRequest {
+pub(in crate::provider) fn call(name: &str, arguments: Value) -> ProviderRequest {
     request(
         "video-mcp",
         json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
@@ -189,7 +189,7 @@ fn view() -> ProviderRequest {
     )
 }
 
-async fn send(
+pub(in crate::provider) async fn send(
     provider: &dyn Provider,
     request: ProviderRequest,
     key: &str,
@@ -197,7 +197,7 @@ async fn send(
     send_with_context(provider, request, attempt(key, CancellationToken::new())).await
 }
 
-async fn send_with_context(
+pub(super) async fn send_with_context(
     provider: &dyn Provider,
     request: ProviderRequest,
     context: AttemptContext,
@@ -443,7 +443,7 @@ async fn queued_confirmation_and_tool_wait_for_the_creator_only() {
     let leases = Arc::new(TestLeaseCoordinator::default());
     leases.capacity.enabled.store(true, Ordering::SeqCst);
     let upstream = MockServer::start().await;
-    let provider = super::contract::waiting_provider(&store, leases.clone(), upstream.uri());
+    let provider = super::super::contract::waiting_provider(&store, leases.clone(), upstream.uri());
     for (url, body) in [
         (
             "/files",
@@ -655,6 +655,55 @@ fn privacy_attempt(policy: gateway_core::settings::privacy::CodexPrivacyPolicy) 
         )),
         CancellationToken::new(),
     )
+}
+
+#[tokio::test]
+async fn privacy_preserves_checked_sound_routes_and_resources_before_any_network_call() {
+    use crate::transport::privacy::{policy, rule};
+    use gateway_core::settings::privacy::{PrivacyAction, PrivacyScope};
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, FIRST).await;
+    let server = MockServer::start().await;
+    let provider = provider_with_base_url(&store, server.uri());
+    let upload = || {
+        request(
+            "video-files",
+            json!({
+                "file_name":"state.dat","file_size":100,"use_case":"codex",
+                "codex_connector_id":"connector_openai_audiogen","codex_action_name":"extend_audio",
+                "codex_model":"gpt-6.3-astra","codex_thread_id":"test-thread"
+            }),
+        )
+    };
+    for (selector, req) in [
+        ("$.codex_connector_id", upload()),
+        ("$.codex_action_name", upload()),
+        ("$.codex_model", upload()),
+        ("$.codex_thread_id", upload()),
+        (
+            "$.params.arguments.voice_id",
+            call("sound.get_voice", json!({"voice_id":"voice_public"})),
+        ),
+        (
+            "$.params.arguments.source",
+            call("sound.list_voices", json!({"source":"voicecaster"})),
+        ),
+    ] {
+        let rules = policy(vec![rule(
+            PrivacyScope::RequestBody,
+            selector,
+            PrivacyAction::RemoveField,
+        )]);
+        let err = send_with_context(&provider, req, privacy_attempt(rules))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ProviderErrorKind::InvalidRequest, "{selector}");
+        assert_eq!(
+            err.send_state(),
+            gateway_core::upstream::UpstreamSendState::NotSent
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -956,6 +1005,10 @@ async fn api_key_accounts_cannot_create_video_files_or_discover_tools() {
     let provider = provider_with_base_url(&store, upstream.uri());
     for operation in [
         create(),
+        call(
+            "sound.generate_audio",
+            json!({"caption":{"description":"rain"},"seconds":1}),
+        ),
         request(
             "video-mcp",
             json!({"jsonrpc":"2.0","id":1,"method":"initialize"}),

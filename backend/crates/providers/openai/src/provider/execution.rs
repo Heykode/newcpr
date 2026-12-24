@@ -143,26 +143,26 @@ impl CodexProvider {
         .await
     }
 
-    pub(super) async fn execute_video(
+    pub(super) async fn execute_media(
         &self,
         request: &gateway_core::operation::ProviderHttpRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        let video = self
+        let media = self
             .resources
-            .prepare_video(request, context.client_api_key_ref())
+            .prepare_media(request, context.client_api_key_ref())
             .await?;
-        let session_affinity = video.affinity(request, context.client_api_key_ref());
+        let session_affinity = media.affinity(request, context.client_api_key_ref());
         let response_origin = self
             .client
-            .video_url(&video.path)
+            .media_url(&media.path)
             .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
         self.execute_raw_json_endpoint(
             context,
             RawJsonEndpointRequest {
                 response_origin,
                 body: Bytes::new(),
-                target: JsonTarget::Video(Box::new(video)),
+                target: JsonTarget::Media(Box::new(media)),
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(
                     request.payload().context(),
                 ),
@@ -194,7 +194,7 @@ impl CodexProvider {
                     .flatten();
                 (image, search, model, None)
             }
-            JsonTarget::Video(video) => (false, false, video.model.clone(), video.owner()),
+            JsonTarget::Media(media) => (false, false, media.model.clone(), media.owner()),
         };
         let selection_started_at = Instant::now();
         let session_affinity = self
@@ -230,7 +230,10 @@ impl CodexProvider {
                         upstream_model: endpoint_model.as_ref().map(|model| model.as_str()),
                         image_request,
                         search_request,
-                        video_request: matches!(request.target, JsonTarget::Video(_)),
+                        media_access: match &request.target {
+                            JsonTarget::Media(media) => Some(media.access()),
+                            _ => None,
+                        },
                         file_account,
                         requires_oauth: false,
                     })
@@ -286,8 +289,8 @@ impl CodexProvider {
             crate::transport::request::scope_raw_turn_metadata(metadata, &installation_id)
         });
         let mut body = match &request.target {
-            JsonTarget::Video(video) => {
-                video.scoped_body(context.client_api_key_ref(), lease.account_id())?
+            JsonTarget::Media(media) => {
+                media.scoped_body(context.client_api_key_ref(), lease.account_id())?
             }
             JsonTarget::Native(_) => request.body,
         };
@@ -315,7 +318,7 @@ impl CodexProvider {
             .and_then(CodexSessionAffinity::persistence_hash);
         let exit_session = match &mut request.target {
             JsonTarget::Native(_) => session,
-            JsonTarget::Video(video) => video.exit_session(session),
+            JsonTarget::Media(media) => media.exit_session(session),
         };
         let client =
             self.account_exit_client(&context, lease.account(), exit_session)?
@@ -360,7 +363,7 @@ impl CodexProvider {
 
 pub(super) enum JsonTarget {
     Native(&'static str),
-    Video(Box<video::VideoRequest>),
+    Media(Box<media::MediaRequest>),
 }
 
 pub(super) struct RawJsonEndpointRequest {
@@ -617,9 +620,9 @@ pub(super) async fn create_json_attempt(
     use crate::transport::JsonEndpoint;
     let endpoint = match &request.target {
         JsonTarget::Native(path) => JsonEndpoint::Native(path),
-        JsonTarget::Video(video) => {
+        JsonTarget::Media(media) => {
             request_context.trace = None;
-            video.endpoint()
+            media.endpoint(account)
         }
     };
     tokio::select! {
@@ -671,7 +674,7 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
             request.lease.escape_reason(),
             request.lease.account_switch(),
         );
-        if let JsonTarget::Video(video) = &request.target {
+        if let JsonTarget::Media(media) = &request.target {
             let ttl = request.context.account_selection_policy().session_affinity_ttl();
             tokio::select! {
                 biased;
@@ -681,7 +684,7 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
                 _ = request.context.deadline().wait() => Err(provider_error(
                     ProviderErrorKind::Timeout, UpstreamSendState::NotSent,
                 )),
-                result = video.admit(&active_account, ttl) => result,
+                result = media.admit(&active_account, ttl) => result,
             }?;
         }
         let response = create_json_attempt(
@@ -705,6 +708,12 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
                     yield ProviderEvent::observation(observation);
                 }
                 apply_failure(&failure_context, &active_account, &failure).await;
+                // 生成与续写可能已经消耗额度，发送结果不确定时也不允许自动重放
+                if matches!(&request.target, JsonTarget::Media(media) if media.prohibits_replay())
+                    && failure.error.send_state() != UpstreamSendState::NotSent
+                {
+                    failure.error = failure.error.with_retry_prohibited();
+                }
                 Err(failure.error)?;
                 return;
             }
@@ -741,8 +750,8 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
         if transport == CodexBackendTransport::HttpJson {
             metrics.first_event_ms = Some(elapsed_ms());
         }
-        if let (JsonTarget::Video(video), EndpointBody::Json(body)) = (&mut request.target, &response.body) {
-            video.observe(
+        if let (JsonTarget::Media(media), EndpointBody::Json(body)) = (&mut request.target, &response.body) {
+            media.observe(
                 &active_account,
                 request.context.client_api_key_ref(),
                 request.context.account_selection_policy().session_affinity_ttl(),

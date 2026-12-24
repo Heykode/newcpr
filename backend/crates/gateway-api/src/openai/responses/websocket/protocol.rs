@@ -2,6 +2,7 @@
 
 use axum::http::{HeaderValue, StatusCode};
 use gateway_core::engine::EngineError;
+use gateway_core::error::GatewayError;
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
 use serde_json::{Map, Value, json};
@@ -195,7 +196,6 @@ pub(super) fn initial_engine_error_event(
     response_headers: &[ProviderResponseHeader],
 ) -> String {
     let gateway = gateway_error_from_engine(error);
-    let (default_status, default_type, default_code) = gateway_error_contract(gateway.kind());
     let provider = match error {
         EngineError::Provider(provider) => Some(provider),
         _ => None,
@@ -210,14 +210,12 @@ pub(super) fn initial_engine_error_event(
         response_event_headers(response_headers)
     };
     if upstream.is_none() {
-        if let Some(seconds) = crate::openai::error::retry_after_seconds(&gateway) {
-            headers.insert("retry-after".to_owned(), Value::String(seconds.to_string()));
-        }
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头。
         for name in RESPONSE_REQUEST_ID_HEADERS {
             headers.remove(name);
         }
     }
+    let (default_status, _, _) = gateway_error_contract(gateway.kind());
     let mut status = upstream
         .map(|response| response.status())
         .or_else(|| provider.and_then(|error| error.upstream_status()))
@@ -240,15 +238,39 @@ pub(super) fn initial_engine_error_event(
         headers.insert("x-request-id".to_owned(), Value::String(value.to_owned()));
     }
     // 只桥接 Provider 已提取的结构化错误；原始 HTML/文本正文不成为安全 fallback 的 message。
-    error_event(
-        status,
+    gateway_error_event(
+        &gateway,
+        Some(status),
+        request_id,
+        headers,
+        upstream.is_none(),
+    )
+}
+
+pub(super) fn gateway_error_event(
+    gateway: &GatewayError,
+    status: Option<StatusCode>,
+    request_id: &str,
+    headers: Map<String, Value>,
+    local_advice: bool,
+) -> String {
+    let (default_status, default_type, default_code) = gateway_error_contract(gateway.kind());
+    let mut event = error_value(
+        status.unwrap_or(default_status),
         gateway.client_error_type().unwrap_or(default_type),
         gateway.client_error_code().unwrap_or(default_code),
         gateway.client_message(),
         gateway.client_error_param(),
         Some(request_id),
         headers,
-    )
+    );
+    if local_advice
+        && let Some(seconds) =
+            crate::openai::error::apply_retry_advice(gateway, &mut event["error"])
+    {
+        event["headers"]["retry-after"] = seconds.to_string().into();
+    }
+    event.to_string()
 }
 
 fn has_request_id(headers: &Map<String, Value>) -> bool {
@@ -262,8 +284,23 @@ pub(super) fn error_event(
     message: &str,
     param: Option<&str>,
     request_id: Option<&str>,
-    mut headers: Map<String, Value>,
+    headers: Map<String, Value>,
 ) -> String {
+    error_value(
+        status, error_type, code, message, param, request_id, headers,
+    )
+    .to_string()
+}
+
+fn error_value(
+    status: StatusCode,
+    error_type: &str,
+    code: &str,
+    message: &str,
+    param: Option<&str>,
+    request_id: Option<&str>,
+    mut headers: Map<String, Value>,
+) -> Value {
     let mut error = Map::new();
     error.insert("type".to_owned(), Value::String(error_type.to_owned()));
     error.insert("code".to_owned(), Value::String(code.to_owned()));
@@ -297,9 +334,7 @@ pub(super) fn error_event(
         event.insert("headers".to_owned(), Value::Object(headers));
     }
     let event = Value::Object(event);
-    capacity_error_for_client(&event)
-        .unwrap_or(event)
-        .to_string()
+    capacity_error_for_client(&event).unwrap_or(event)
 }
 
 pub(super) fn connection_limit_event() -> String {

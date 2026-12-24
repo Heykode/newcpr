@@ -12,6 +12,7 @@ fn expiry_policy_is_opt_in_and_legacy_payload_keeps_existing_behavior() {
     }))
     .unwrap();
     assert!(!legacy.expiry_enabled);
+    assert!(!legacy.also_on_expiry);
     assert_eq!(legacy.expiry_lead_minutes, 10);
     assert_eq!(legacy.max_weekly_remaining_percent, None);
     let now = Utc::now();
@@ -283,6 +284,83 @@ fn automatic_evidence_rejects_stale_partial_named_and_duplicate_windows() {
 }
 
 #[test]
+fn mixed_expiry_bounds_weekly_refresh_even_when_the_deadline_has_just_passed() {
+    use gateway_admin::model::reset_credits::AutoResetConfig;
+    let now = Utc::now();
+    let credit = card("expiring", 1, "codex");
+    let mut config = AutoResetConfig {
+        enabled: true,
+        expiry_enabled: true,
+        on_low_weekly_quota: true,
+        ..Default::default()
+    };
+    assert_eq!(config.quota_refresh_budget("account-a", &credit, now), None);
+    config.also_on_expiry = true;
+    let due = config.planned_consumption("account-a", &credit).unwrap();
+    assert_eq!(
+        config.quota_refresh_budget("account-a", &credit, now),
+        Some((due - now).to_std().unwrap())
+    );
+    for at in [due, due + Duration::microseconds(1)] {
+        assert_eq!(
+            config.quota_refresh_budget("account-a", &credit, at),
+            Some(std::time::Duration::ZERO)
+        );
+    }
+    assert_eq!(
+        config.quota_refresh_budget("account-a", &credit, credit.expires_at.unwrap()),
+        None
+    );
+    config.on_low_weekly_quota = false;
+    assert_eq!(config.quota_refresh_budget("account-a", &credit, due), None);
+}
+
+#[test]
+fn mixed_expiry_short_retry_is_only_for_failed_reads_with_a_live_card() {
+    use gateway_admin::model::reset_credits::AutoResetConfig;
+    let mut config = AutoResetConfig {
+        enabled: true,
+        on_low_weekly_quota: true,
+        also_on_expiry: true,
+        expiry_lead_minutes: 1,
+        ..Default::default()
+    };
+    let credit = card("expiring", 1, "codex");
+    let end = credit.expires_at.unwrap();
+    let planned = config.planned_consumption("account-a", &credit).unwrap();
+    for failed in [true, false] {
+        assert_eq!(
+            config.expiry_check_at("account-a", &credit, planned - Duration::seconds(1), failed),
+            Some(planned)
+        );
+        assert_eq!(
+            config.expiry_check_at("account-a", &credit, end, failed),
+            None
+        );
+    }
+    let now = end - Duration::seconds(12);
+    assert_eq!(
+        config.expiry_check_at("account-a", &credit, now, true),
+        Some(now + Duration::seconds(4))
+    );
+    assert_eq!(
+        config.expiry_check_at("account-a", &credit, now, false),
+        None
+    );
+    config.also_on_expiry = false;
+    assert_eq!(
+        config.expiry_check_at("account-a", &credit, now, true),
+        None
+    );
+    config.on_low_weekly_quota = false;
+    config.expiry_enabled = true;
+    assert_eq!(
+        config.expiry_check_at("account-a", &credit, now, true),
+        None
+    );
+}
+
+#[test]
 fn low_weekly_mode_uses_official_remaining_boundary_and_ignores_legacy_triggers() {
     use gateway_admin::model::reset_credits::AutoResetConfig;
     let now = Utc::now();
@@ -292,6 +370,13 @@ fn low_weekly_mode_uses_official_remaining_boundary_and_ignores_legacy_triggers(
         expiry_enabled: true,
         ..Default::default()
     };
+    let mut credit = card("soon", 1, "codex");
+    credit.expires_at = Some(now + Duration::minutes(4));
+    assert!(!config.expiry_due("account-a", &credit, now));
+    config.also_on_expiry = true;
+    assert!(config.expiry_due("account-a", &credit, now));
+    assert!(!config.expiry_due("account-a", &credit, now + Duration::minutes(4)));
+    config.also_on_expiry = false;
     for (used, expected) in [
         (0.0, false),
         (79.99, false),

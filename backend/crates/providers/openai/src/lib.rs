@@ -200,6 +200,16 @@ async fn initialize_with_request_tuning_mode(
         Some(runtime) => quota.with_egress_runtime(Arc::clone(runtime)),
         None => quota,
     });
+    let devices = Arc::new(
+        crate::credential::CodexCredentialDevicesService::new(
+            repository.clone(),
+            profile.clone(),
+            http.clone(),
+            config.base_url().to_owned(),
+            Arc::clone(&runtime_policy),
+        )
+        .with_runtime(egress_runtime.clone()),
+    );
     let profile_statistics = CodexCredentialProfileService::new(
         repository.clone(),
         profile.clone(),
@@ -300,6 +310,7 @@ async fn initialize_with_request_tuning_mode(
         OpenAiAdminServices {
             credentials: credential_admin,
             oauth: oauth_admin,
+            devices,
             profile_statistics,
             quota: Arc::clone(&quota),
             catalog: Arc::clone(&catalog),
