@@ -18,6 +18,7 @@ withDefaults(
   },
 )
 
+const requireCodexClient = defineModel<boolean>('requireCodexClient', { required: true })
 const minCodexDesktopVersion = defineModel<string>('minCodexDesktopVersion', { required: true })
 const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required: true })
 
@@ -33,6 +34,7 @@ const {
 
 <template>
   <ClientVersionPolicyCard
+    v-model:require-codex-client="requireCodexClient"
     v-model:min-codex-desktop-version="minCodexDesktopVersion"
     v-model:min-codex-cli-version="minCodexCliVersion"
     :loading="loading"

@@ -169,7 +169,7 @@ Chat ingress must retain validated supplemental scheduling hints through
 `OpenAiRequestHeaders::session_context`, without forwarding those local headers.
 Before target conversion, Codex selection derives explicit account sessions and
 supplemental hints in the existing tenant-scoped namespaces and applies the current
-strict/preferred/relaxed policy. This is account affinity, not native response or
+strict/preferred policy. This is account affinity, not native response or
 WebSocket ownership. Request observations and actual admission must use the same
 key; checking only the ingress context cannot prove that the selector consumes it.
 
@@ -569,9 +569,10 @@ events, then use the existing encoder and single execution finalization.
 
 - 在入口合并身份之前保存结构化 Guardian 角色；HTTP 正文/头各自必须完整且不冲突，
   重复或错误类型标记拒绝推断；WS 仅当前帧正文参与识别，不沿用握手身份。
-- 仅在原始角色、缓存前缀和来源 UUID 都匹配时保留复合缓存键前缀。审核角色取
+- 仅在原始角色、缓存前缀和来源 UUIDv7 都匹配时保留复合缓存键前缀。审核角色取
   `client_metadata` 中的 `x-codex-parent-thread-id`，分类角色取其字符串
   `x-codex-turn-metadata` 中的 `guardian_classifier_source_thread_id`。
+  非 Guardian 的 `memory_consolidation` 只在同名子任务、前缀与父线程一致时保留前缀。
   该规则独立于专用模型和角色头选择，不反写选号、亲和或续接锚点。
 - reviewer 的专用模型 hook 在 Core 规划中生效，尊重显式映射、账号目录、分组与账号
   模型限制及续接 owner。无合格原生账号则按普通模型规划；不得转入 Excel。

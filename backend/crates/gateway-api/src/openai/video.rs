@@ -17,7 +17,7 @@ use gateway_core::{
 use gateway_protocol::openai::{OPENAI_PROTOCOL, mcp};
 
 use super::{
-    auth::{authenticate_client, client_access_error_response},
+    auth::{authenticate_openai_client, client_access_error_response},
     endpoint::collect_raw_json_response,
     error::gateway_error_response,
     responses::{OpenAiRequestHeaders, request_client_context},
@@ -44,7 +44,7 @@ async fn video(
     body: Bytes,
 ) -> Response {
     let service = state.openai();
-    let client = match authenticate_client(service, &headers) {
+    let client = match authenticate_openai_client(service, &headers) {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

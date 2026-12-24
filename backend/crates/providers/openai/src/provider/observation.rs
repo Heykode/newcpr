@@ -805,6 +805,7 @@ pub(super) fn codex_request_context<'a>(
         trace: None,
         authorization: authorization.expose_secret(),
         account_id: account.upstream_account_id(),
+        provider_account_id: Some(account.id()),
         request_id,
         turn_state: None,
         turn_metadata: None,
@@ -910,6 +911,7 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
         CredentialSelectionError::PinnedAccount { .. } => {
             unreachable!("pinned selection was unwrapped")
         }
+        CredentialSelectionError::SessionMigrationBlocked => ProviderError::session_migration_blocked(),
         CredentialSelectionError::ContinuationOwnerChanged => {
             super::failure::continuation_replay_required_error("scope_unavailable")
         }

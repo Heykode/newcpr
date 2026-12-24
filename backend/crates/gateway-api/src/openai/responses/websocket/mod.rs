@@ -176,7 +176,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
             expire_connection(&mut connection).await;
             break;
         }
-        if !protocol::is_response_create(&payload) {
+        let Ok(body) = protocol::parse_response_create(&payload) else {
             let request_id = Arc::<str>::from(service.next_request_id());
             if send_control(&mut connection, &control, &payload, &request_id).await
                 == ForwardOutcome::Disconnect
@@ -184,12 +184,12 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
                 break;
             }
             continue;
-        }
+        };
         request_count = request_count.saturating_add(1);
         let correlation_id = Arc::<str>::from(service.next_request_id());
         let request_headers = OpenAiRequestHeaders::from_headers(&raw_headers)
             .with_downstream_websocket_connection_id(connection.id().to_owned());
-        let decoded = match replay.decode(&payload, &request_headers) {
+        let decoded = match replay.decode(body, &request_headers) {
             Ok(decoded) => decoded.with_client_context(client_ip, user_agent.clone()),
             Err(error) => {
                 trace_rejected_request(

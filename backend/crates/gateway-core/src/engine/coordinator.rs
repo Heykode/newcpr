@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use super::client_retry::{ClientRetryGuard, ClientRetryKey};
 use super::observation::ResponseObservation;
 
+use super::session_protection::SessionGuard;
 use crate::engine::continuation::{
     ContinuationBinding, NativeContinuationPin, NativeContinuationScope, PreviousResponseId,
 };
@@ -211,6 +212,7 @@ where
                 "accountPolicy": {
                     "strategy": plan.account_selection_policy().strategy().as_str(),
                     "affinity": plan.account_selection_policy().account_affinity().as_str(),
+                    "migrateSessionOnAccountLoss": plan.account_selection_policy().migrate_session_on_account_loss(),
                     "maxAccountRotations": plan.request_tuning().max_account_switches,
                     "maxSameAccountRetries": plan.request_tuning().max_same_account_retries,
                     "maxRoutingAttempts": plan.max_attempts().get(),
@@ -232,6 +234,7 @@ where
             engine: Arc::clone(&self.engine),
             request_id,
             request_started_at: request.started_at,
+            request_reasoning_effort: request.reasoning_effort.clone(),
             client_api_key_ref,
             client_ip: request.client_ip,
             endpoint: request.endpoint.clone(),
@@ -295,6 +298,8 @@ where
             provider_attempt_outcomes: Vec::new(),
             pending_terminal_failure: None,
             pending_stream_failure: None,
+            provider_denial: None,
+            session_protection: None,
             client_retry: None,
         };
 
@@ -394,6 +399,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     engine: Arc<GatewayEngine<S>>,
     request_id: ModelRequestId,
     request_started_at: SystemTime,
+    request_reasoning_effort: Option<String>,
     client_api_key_ref: crate::policy::ClientApiKeyId,
     observation: ResponseObservation,
     costs: AttemptCosts,
@@ -464,6 +470,8 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     /// 原子失败批次已交给协议层、但尚待下游提交后收敛的原 Provider 错误。
     pending_terminal_failure: Option<PendingTerminalFailure>,
     pending_stream_failure: Option<PendingStreamFailure>,
+    provider_denial: Option<Arc<super::ProviderDenial>>,
+    session_protection: Option<SessionGuard>,
     client_retry: Option<ClientRetryGuard>,
 }
 
@@ -474,8 +482,9 @@ struct PendingTerminalFailure {
 }
 
 struct PendingStreamFailure {
-    completion: BoxFuture<'static, ()>,
+    completion: BoxFuture<'static, bool>,
     outcome: StreamErrorOutcome,
+    trace: serde_json::Value,
 }
 
 enum RequestFinalization {
@@ -487,6 +496,19 @@ impl<S: ?Sized> ResponseExecutionSession<S>
 where
     S: ExecutionStore + 'static,
 {
+    pub(super) fn with_provider_denial(
+        mut self,
+        denial: Option<Arc<super::ProviderDenial>>,
+    ) -> Self {
+        self.provider_denial = denial;
+        self
+    }
+
+    pub(super) fn with_session_protection(mut self, guard: Option<SessionGuard>) -> Self {
+        self.session_protection = guard;
+        self
+    }
+
     pub(super) fn with_account_wait_budget(
         mut self,
         budget: Arc<super::AccountWaitBudget>,
@@ -918,6 +940,9 @@ where
                         Ok(events) if events.is_empty() => continue,
                         Ok(events) => {
                             // 成功终态交付后客户端即可续发工具结果，不能等流 EOF 或异步观测再清理
+                            if terminal && let Some(guard) = &mut self.session_protection {
+                                guard.success().await;
+                            }
                             if terminal && let Some(guard) = &mut self.client_retry {
                                 guard.success().await;
                             }
@@ -1089,6 +1114,12 @@ where
             .await?;
             return Err(EngineError::EmptyRoutingPlan);
         };
+        // 首次请求、续接和重试都按实际候选检查，拒绝时不触发上游故障重试
+        if let Some(denial) = &self.provider_denial
+            && candidate.provider() == &denial.provider
+        {
+            return Err(EngineError::ClientAccess(denial.error.clone()));
+        }
         let next_attempt = self
             .attempts
             .checked_add(1)
@@ -1406,6 +1437,10 @@ where
             ));
         }
         let attempt_record = AttemptRecord {
+            reasoning_effort: self
+                .request_reasoning_effort
+                .clone()
+                .or_else(|| metadata.default_reasoning_effort().map(str::to_owned)),
             observed_plan: metadata.observed_plan().cloned(),
             request_id: self.request_id.clone(),
             attempt_count: next_attempt,
@@ -1487,6 +1522,17 @@ where
             return self
                 .finish_retained_failure(original.with_retry_prohibited())
                 .await;
+        }
+        let frozen = match self
+            .session_protection
+            .as_mut()
+            .and_then(|guard| guard.failure(candidate.provider().as_str(), &error))
+        {
+            Some(feedback) => feedback.await,
+            None => false,
+        };
+        if frozen {
+            error = error.with_retry_prohibited();
         }
         if matches!(
             self.continuation_attempt,
@@ -1716,6 +1762,17 @@ where
                 self.observe_response(observation.clone());
             }
         }
+        // Count this attempt, never a retained response from an earlier one.
+        let provider = self
+            .current
+            .as_ref()
+            .ok_or(EngineError::NoActiveAttempt)?
+            .metadata
+            .provider();
+        let session_feedback = self
+            .session_protection
+            .as_mut()
+            .and_then(|guard| guard.failure(provider.as_str(), &error));
         if self.retains_connection_failure(&error)
             && let Some(previous) = self.last_retryable_failure.take()
         {
@@ -1805,8 +1862,7 @@ where
         if used != budget.used {
             self.account_retry_counts.insert(account.clone(), used);
         }
-        self.trace.attempt(current.index.get()).record("retry.decided", json!({
-            "retryable": retry.is_some(),
+        let trace = json!({
             "phase": "execute",
             "continuationRetry": plan.continuation.is_some(),
             "sameAccountRetry": plan.same_account, "accountRotationRetry": plan.explicit_rotation,
@@ -1842,7 +1898,7 @@ where
             "endpointConnectRetriesUsed": used.endpoint_connect,
             "credentialRecoveryAttempted": budget.credential_recovery_attempted,
             "sendState": format!("{attempt_send_state:?}"),
-        }));
+        });
         let mut intermediate = None;
         let outcome = if let Some(retry) = retry {
             for event in &atomic_client_events {
@@ -1943,6 +1999,7 @@ where
         let persisted = self.request_persisted;
         self.pending_stream_failure = Some(PendingStreamFailure {
             outcome,
+            trace,
             completion: Box::pin(async move {
                 if persisted {
                     best_effort_store_write(
@@ -1952,6 +2009,11 @@ where
                     )
                     .await;
                 }
+                if let Some(feedback) = session_feedback
+                    && feedback.await
+                {
+                    return true;
+                }
                 if let Some(intermediate) = intermediate {
                     best_effort_store_write(
                         "record_intermediate_failure",
@@ -1960,18 +2022,29 @@ where
                     )
                     .await;
                 }
+                false
             }),
         });
         Ok(())
     }
 
+    // 反馈完成或取消收尾时才确定是否重试。取走待决状态保证每次尝试只记录一次。
+    fn take_stream_failure(&mut self, allow_retry: bool) -> Option<StreamErrorOutcome> {
+        let mut pending = self.pending_stream_failure.take()?;
+        pending.trace["retryable"] =
+            json!(allow_retry && matches!(pending.outcome, StreamErrorOutcome::AttemptDiscarded));
+        self.trace
+            .attempt(self.attempts)
+            .record("retry.decided", pending.trace);
+        Some(pending.outcome)
+    }
+
     fn retain_pending_terminal_failure(&mut self) {
-        if let Some(pending) = self.pending_stream_failure.take()
-            && let StreamErrorOutcome::TerminalFailure {
-                events,
-                error,
-                send_state,
-            } = pending.outcome
+        if let Some(StreamErrorOutcome::TerminalFailure {
+            events,
+            error,
+            send_state,
+        }) = self.take_stream_failure(false)
         {
             self.pending_terminal_failure = Some(PendingTerminalFailure {
                 error: Arc::new(error),
@@ -1986,16 +2059,28 @@ where
             .pending_stream_failure
             .as_mut()
             .ok_or(EngineError::NoActiveAttempt)?;
-        pending.completion.as_mut().await;
-        let pending = self
-            .pending_stream_failure
-            .take()
+        let frozen = pending.completion.as_mut().await;
+        let outcome = self
+            .take_stream_failure(!frozen)
             .ok_or(EngineError::NoActiveAttempt)?;
-        if matches!(pending.outcome, StreamErrorOutcome::AttemptDiscarded) {
+        if matches!(outcome, StreamErrorOutcome::AttemptDiscarded) {
+            if frozen {
+                let error = self
+                    .last_retryable_failure
+                    .take()
+                    .ok_or(EngineError::NoActiveAttempt)?;
+                let mut events = std::mem::take(&mut self.last_retryable_failure_events);
+                self.observe_atomic_terminal_events(&mut events);
+                return Ok(PullOutcome::TerminalFailure {
+                    events,
+                    error: error.with_retry_prohibited(),
+                    send_state: self.current_send_state(),
+                });
+            }
             self.current.take();
             self.reset_uncommitted_observations();
         }
-        Ok(pending.outcome.into_pull_outcome())
+        Ok(outcome.into_pull_outcome())
     }
 
     async fn next_terminal_failure(&mut self) -> Result<Option<CoordinatedEvent>, EngineError> {
@@ -2085,6 +2170,9 @@ where
     async fn finish_success(&mut self) -> Result<(), EngineError> {
         if self.is_finalized() {
             return Ok(());
+        }
+        if let Some(guard) = &mut self.session_protection {
+            guard.success().await;
         }
         if let Some(guard) = &mut self.client_retry {
             guard.success().await;
@@ -2249,6 +2337,7 @@ where
         }
         self.response_commit.finish();
         let (outcome, gateway_error) = match error {
+            EngineError::ClientAccess(error) => (ExecutionOutcome::Failed, error.clone()),
             EngineError::Cancelled => (
                 ExecutionOutcome::Cancelled,
                 GatewayError::new(

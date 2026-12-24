@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FormRule } from '@/components/base/BaseForm/types'
-import { Plus, Trash2 } from '@lucide/vue'
+import { Plus, Trash2, Workflow } from '@lucide/vue'
 import { computed } from 'vue'
 import ZButton from '@/components/base/BaseButton.vue'
 import ZCard from '@/components/base/BaseCard.vue'
@@ -46,7 +46,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
     :title="t('settings.modelMapping')"
     :description="t('settings.routing.modelMapHelp')"
   >
-    <div class="grid gap-4">
+    <div class="@container grid min-w-0 gap-4">
       <div class="flex flex-wrap items-center gap-3">
         <ZButton :disabled="loading" @click="emit('addMapping')">
           <template #icon>
@@ -63,11 +63,11 @@ const uniqueModelRule = computed<FormRule>(() => ({
       >
         {{ t('settings.loadingModelMapping') }}
       </div>
-      <div v-else-if="mappings.length > 0" class="grid max-w-6xl gap-3">
+      <div v-else-if="mappings.length > 0" class="grid min-w-0 grid-cols-1 gap-3 @5xl:grid-cols-2">
         <div
           v-for="(row, index) in mappings"
           :key="index"
-          class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-cp-card bg-cp-fill-quaternary p-3 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
+          class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-4.5 rounded-cp-card bg-cp-fill-quaternary p-3 @lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto]"
         >
           <ZFormItem :prop="`modelMappings.${index}.requestedModel`" :rules="[requiredRule, uniqueModelRule]" :show-message="Boolean(row.requestedModel.trim())">
             <ZInput
@@ -77,8 +77,8 @@ const uniqueModelRule = computed<FormRule>(() => ({
               @update:model-value="emit('updateMapping', index, 'requestedModel', $event)"
             />
           </ZFormItem>
-          <span class="hidden text-cp-text-quaternary sm:block" aria-hidden="true">→</span>
-          <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" :show-message="false" class="col-start-1 row-start-2 sm:col-start-auto sm:row-start-auto">
+          <Workflow class="hidden size-4 text-cp-text-quaternary @lg:block" aria-hidden="true" />
+          <ZFormItem :prop="`modelMappings.${index}.upstreamModel`" :rules="requiredRule" :show-message="false" class="col-start-1 row-start-2 @lg:col-start-auto @lg:row-start-auto">
             <ZInput
               :model-value="row.upstreamModel"
               :placeholder="t('settings.upstreamModel')"
@@ -87,7 +87,7 @@ const uniqueModelRule = computed<FormRule>(() => ({
             />
           </ZFormItem>
           <ZIconButton
-            class="col-start-2 row-span-2 row-start-1 sm:col-start-auto sm:row-span-1 sm:row-start-auto"
+            class="col-start-2 row-span-2 row-start-1 @lg:col-start-auto @lg:row-span-1 @lg:row-start-auto"
             :label="t('settings.deleteMapping')"
             @click="emit('removeMapping', index)"
           >

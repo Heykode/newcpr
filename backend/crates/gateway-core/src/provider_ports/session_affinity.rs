@@ -3,8 +3,30 @@
 use super::{ProviderSessionAffinityBinding, ProviderSessionAffinityKey, ProviderSessionClaim};
 use crate::account::{
     AccountAffinity, AccountCandidate, AccountSelectionContext, AccountSelectionPolicy,
-    AccountSelector, ProviderAccountId,
+    AccountSelector, ProviderAccount, ProviderAccountId, ProviderAccountStore,
 };
+use crate::error::StoreError;
+use crate::identity::ProviderKind;
+
+/// 调度候选可能因模型、权限或排班被过滤，缺席时核对原账号，不能直接判为失效
+pub async fn session_migration_blocked(
+    policy: AccountSelectionPolicy,
+    provider: &ProviderKind,
+    bound: Option<&ProviderAccountId>,
+    accounts: &[ProviderAccount],
+    store: &dyn ProviderAccountStore,
+) -> Result<bool, StoreError> {
+    let Some(id) = bound.filter(|_| !policy.migrate_session_on_account_loss()) else {
+        return Ok(false);
+    };
+    if let Some(account) = accounts.iter().find(|account| account.id() == id) {
+        return Ok(!account.can_retain_session(provider));
+    }
+    Ok(store
+        .get_account(id)
+        .await?
+        .is_none_or(|account| !account.can_retain_session(provider)))
+}
 
 /// 一次选号观察到的绑定；CAS 冲突后须释放租约并重新读取
 pub struct ProviderSessionAffinityState<'a> {
@@ -34,14 +56,9 @@ impl<'a> ProviderSessionAffinityState<'a> {
             .map(ProviderSessionAffinityBinding::account_id)
     }
 
-    /// 原生续接的固定账号由调用方优先设置，不以软亲和覆盖
+    /// 只设置选号偏好，原生续接与会话归属由 Provider 根据请求身份确认
     pub fn apply_preference(&self, context: &mut AccountSelectionContext) {
-        if context.bound_session_account.is_none() {
-            context.bound_session_account = self.bound_account().cloned();
-        }
-        if self.policy.account_affinity() != AccountAffinity::Relaxed
-            && context.preferred_account.is_none()
-        {
+        if context.preferred_account.is_none() {
             context.preferred_account = self.bound_account().cloned();
             context.preferred_account_overrides_weight =
                 self.policy.account_affinity() == AccountAffinity::Strict;

@@ -990,6 +990,8 @@ pub struct NewModelRequest {
 /// 每次真实上游发送前对同一 `model_requests` 行的更新。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptRecord {
+    /// 客户端显式档位优先，否则使用本次选定账号的目录默认值
+    pub reasoning_effort: Option<String>,
     /// Provider 在选择账号时取得的套餐事实；None 表示没有独立观测。
     pub observed_plan: Option<(Option<String>, Option<String>)>,
     pub request_id: ModelRequestId,
@@ -1239,8 +1241,16 @@ impl CoordinatedEvent {
     }
 }
 
+/// 仅在当前请求实际选中对应平台时生效
+struct ProviderDenial {
+    provider: ProviderKind,
+    error: GatewayError,
+}
+
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("client access denied for the selected provider")]
+    ClientAccess(GatewayError),
     #[error("execution store failed")]
     Store(#[from] StoreError),
     #[error("provider `{provider}` is not registered")]
@@ -1326,3 +1336,4 @@ impl<S: ?Sized> GatewayEngine<S> {
 }
 
 mod account_protection;
+pub mod session_protection;

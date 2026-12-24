@@ -366,6 +366,7 @@ struct GeneratePayload {
     wire_facts: RequestFacts,
     source_requirements: Option<CapabilityRequirements>,
     protocol_payload: ProtocolPayload,
+    client_session_id: Option<String>,
     client_turn: Option<ClientTurn>,
     provider_session_state: Option<ProviderSessionState>,
     quality_probe: Option<quality_probe::QualityProbeStep>,
@@ -379,11 +380,13 @@ pub struct ClientTurn {
     turn_id: String,
 }
 
+fn valid_client_identity(value: &str) -> bool {
+    validate_text(value, 256, false, None).is_ok() && !value.trim().is_empty()
+}
+
 impl ClientTurn {
     pub fn new(thread_id: String, turn_id: String) -> Option<Self> {
-        if [&thread_id, &turn_id].iter().any(|value| {
-            value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control)
-        }) {
+        if !valid_client_identity(&thread_id) || !valid_client_identity(&turn_id) {
             return None;
         }
         Some(Self { thread_id, turn_id })
@@ -457,6 +460,7 @@ impl GenerateRequest {
                 wire_facts: request_facts(protocol_payload.protocol(), protocol_payload.body()),
                 source_requirements: None,
                 protocol_payload,
+                client_session_id: None,
                 client_turn: None,
                 provider_session_state: None,
                 quality_probe: None,
@@ -480,6 +484,18 @@ impl GenerateRequest {
     #[must_use]
     pub fn daybreak(&self) -> Option<Daybreak> {
         self.payload.wire_facts.daybreak
+    }
+
+    #[must_use]
+    pub fn with_client_session_id(mut self, id: Option<String>) -> Self {
+        Arc::make_mut(&mut self.payload).client_session_id =
+            id.filter(|value| valid_client_identity(value));
+        self
+    }
+
+    #[must_use]
+    pub fn client_session_id(&self) -> Option<&str> {
+        self.payload.client_session_id.as_deref()
     }
 
     /// 附着同一客户端连接上一轮由 Provider 返回的不透明状态。

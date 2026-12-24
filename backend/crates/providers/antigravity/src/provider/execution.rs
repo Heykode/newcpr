@@ -1,7 +1,7 @@
 //! 冻结账号事实后返回惰性出站流，等待 Core 完成范围检查再发送
 
-use super::{AntigravityProvider, candidates::Project};
-use crate::transport::unsent;
+use super::AntigravityProvider;
+use crate::transport::{UpstreamResponse, unsent};
 use futures::StreamExt;
 use gateway_core::{
     account::AccountEligibilityPolicy,
@@ -43,8 +43,13 @@ impl AntigravityProvider {
         let affinity =
             super::affinity::session_key(request.operation(), ctx.client_api_key_ref(), &model);
         let search = request.candidate().uses_dedicated_web_search();
+        let method = if matches!(request.operation(), Operation::CountTokens(_)) {
+            "countTokens"
+        } else {
+            "generateContent"
+        };
         let selected = self
-            .select_account(&model, &ctx, affinity.as_ref(), search)
+            .select_account(&model, &ctx, affinity.as_ref(), search, method)
             .await?;
         let selection = ProviderSelectionObservation::new(
             u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -65,6 +70,21 @@ impl AntigravityProvider {
         )
         .with_credential_revision(selected.account.revision())
         .with_selection_observation(selection)
+        .with_default_reasoning_effort(selected.reasoning_effort.filter(|_| {
+            let Operation::Generate(generate) = request.operation() else {
+                return false;
+            };
+            let body = generate.protocol_payload().body();
+            // 自定义思考配置（包括只给 budget）不再继承体验的默认档位
+            !["generationConfig", "generation_config"]
+                .into_iter()
+                .any(|key| {
+                    body.get(key).is_some_and(|config| {
+                        config.get("thinkingConfig").is_some()
+                            || config.get("thinking_config").is_some()
+                    })
+                })
+        }))
         .with_observed_plan(selected.observed_plan);
         let cancellation = ctx.cancellation().clone();
         let deadline = ctx.deadline();
@@ -95,14 +115,15 @@ impl AntigravityProvider {
                     affinity
                         .as_ref()
                         .filter(|_| operation_model.as_str().starts_with("gemini-") && !search)
-                        .and_then(|session| match &selected.project {
-                            Project::Catalog(project) => Some(super::chat_replay::Replay::new(
-                                feedback.replay.clone(),
-                                session,
-                                &selected.account,
-                                project,
-                            )),
-                            Project::Discover => None,
+                        .and_then(|session| {
+                            selected.route.as_ref().map(|route| {
+                                super::chat_replay::Replay::new(
+                                    feedback.replay.clone(),
+                                    session,
+                                    &selected.account,
+                                    &route.replay_scope(feedback.origin.as_str()),
+                                )
+                            })
                         }),
                 )?;
                 (operation, translator, None)
@@ -156,21 +177,35 @@ impl AntigravityProvider {
                 };
                 feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
             };
+            let quota_started_at = std::time::SystemTime::now();
             let response = tokio::select! {
                 biased;
                 _ = cancellation.cancelled() => Err(ProviderError::new(Kind::Cancelled, UpstreamSendState::Ambiguous)),
                 _ = deadline.wait() => Err(ProviderError::new(Kind::Timeout, UpstreamSendState::Ambiguous)),
                 response = async {
                     let token = &selected.material.access_token;
-                    if counted {
-                        return resource.count_tokens(token, &body, &headers).await;
-                    }
-                    let project = match selected.project {
-                        Project::Catalog(project) => project,
-                        // 固定探测使用该账号实际授权的项目，包括尚无公开目录的停用账号
-                        Project::Discover => resource.account_info(token).await?.project,
-                    };
-                    resource.generate(&project, model.as_str(), token, &body, if search { crate::transport::GenerateMode::WebSearch } else if translated_chat { crate::transport::GenerateMode::Chat { stream } } else { stream.into() }, &headers).await
+                    let discovered;
+                            let route = match selected.route.as_ref() {
+                                Some(route) => route,
+                                None => {
+                                    // 连接测试允许没有目录的账号，只在实际出站后做发现
+                                    discovered = resource.discover(token, false).await?.route;
+                                    &discovered
+                                }
+                            };
+                            if counted {
+                                return resource.count_tokens(route, token, &body, &headers).await.map(UpstreamResponse::Count);
+                            }
+                            let mode = if search {
+                                crate::transport::GenerateMode::WebSearch
+                            } else if translated_chat {
+                                crate::transport::GenerateMode::Chat { stream }
+                            } else {
+                                crate::transport::GenerateMode::from(stream)
+                            };
+                            resource.generate(route, selected.account.plan_type(), crate::transport::Generation {
+                                model: model.as_str(), token, body: &body, mode, headers: &headers,
+                            }).await
                 } => response,
             };
             let response = match response {
@@ -181,12 +216,23 @@ impl AntigravityProvider {
                     stream, model: model.clone(), deadline, cancel: cancellation,
                     token: selected.material.access_token, pricing, started_at,
                 };
-            let mut events: gateway_core::engine::provider::EventStream = if counted {
-                Box::pin(crate::transport::count_events(response, context))
-            } else {
-                Box::pin(crate::transport::events(response, context))
-            };
-            while let Some(event) = events.next().await {
+                    let mut events = response.events(context);
+                    let mut pending_credit = None;
+                    while let Some(event) = events.next().await {
+                        if let Ok(event) = &event
+                            && records_account_feedback
+                            && let Some(credit) = crate::transport::account::remaining_credit(event)
+                        {
+                            pending_credit = Some(credit);
+                        }
+                        let terminal = event.as_ref().map_or(true, |event| event.canonical_facts().iter().any(|fact| matches!(fact, gateway_core::event::GatewayEvent::Completed(_))));
+                        if terminal && let Some(credit) = pending_credit.take() {
+                            // 正文立即交付，只在终态前合并一次余额写入，不创建脱离请求的任务
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(100),
+                                feedback.quota.record_credit(&selected.account, &credit, quota_started_at),
+                            ).await;
+                        }
                 match event {
                     Ok(event) => yield event,
                     Err(error) => Err(record_failure(error).await)?,

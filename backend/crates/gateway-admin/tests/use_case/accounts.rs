@@ -1694,6 +1694,9 @@ impl SettingsStore for StaticSettingsStore {
             rotation_strategy: RotationStrategy::Smart,
             account_affinity: Default::default(),
             session_affinity_ttl_hours: 24,
+            migrate_session_on_account_loss: true,
+            require_codex_client: false,
+            session_error_protection: Default::default(),
             min_codex_desktop_version: None,
             min_codex_cli_version: None,
             usage_retention_days: 30,
@@ -4653,7 +4656,7 @@ pub(super) fn document() -> ProviderDocument {
     ProviderDocument::new(OpaqueProviderData::new(Default::default()))
 }
 
-fn empty_quota() -> ProviderQuota {
+pub(super) fn empty_quota() -> ProviderQuota {
     ProviderQuota {
         shift_usage: None,
         paused_windows: Default::default(),

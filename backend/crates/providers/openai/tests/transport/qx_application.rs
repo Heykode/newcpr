@@ -447,20 +447,31 @@ fn guardian_cache_reprojection_uses_the_original_anchor_and_frozen_role() {
     let generate = GenerateRequest::from_protocol_payload(payload);
     let mut request = encode_generate_request_with_location(&generate, "gpt-test", None).unwrap();
     let mut previous = request.clone();
+    let account = gateway_core::account::ProviderAccountId::new("acct_guardian").unwrap();
+    let mut selected = context();
+    selected.provider_account_id = Some(&account);
     for key in [None, Some("key-a"), Some("key-a"), Some("key-b")] {
         request.client_api_key_id = key.map(str::to_owned);
         previous
             .client_api_key_id
             .clone_from(&request.client_api_key_id);
-        let projected = project_response_request(&previous, context());
-        let expected = reference_correlation(key, INSTALLATION, thread);
+        let projected = project_response_request(&previous, selected);
+        let expected = reference_correlation(
+            key,
+            if key.is_some() {
+                account.as_str()
+            } else {
+                INSTALLATION
+            },
+            thread,
+        );
         assert_eq!(
             projected.body()["prompt_cache_key"],
             format!("guardian-v2:{expected}")
         );
         assert_eq!(
             projected.body(),
-            project_response_request(&request, context()).body()
+            project_response_request(&request, selected).body()
         );
         assert_eq!(request.prompt_cache_key(), Some(cache.as_str()));
         previous = projected;
@@ -549,19 +560,19 @@ fn account_scoped_projection_is_stable_and_does_not_feed_back_into_local_identit
     let session = headers["session-id"].to_str().unwrap();
     assert_ne!(thread, "original-thread");
     assert_ne!(session, thread);
-    assert_eq!(uuid::Uuid::parse_str(thread).unwrap().get_version_num(), 4);
+    assert_eq!(hex::decode(thread).unwrap().len(), 32);
     assert_ne!(projected.prompt_cache_key(), Some(thread));
     assert_eq!(
-        uuid::Uuid::parse_str(projected.prompt_cache_key().unwrap())
+        hex::decode(projected.prompt_cache_key().unwrap())
             .unwrap()
-            .get_version_num(),
-        4
+            .len(),
+        32
     );
     assert_eq!(projected.body()["client_metadata"]["thread_id"], thread);
     assert_eq!(projected.body()["client_metadata"]["session_id"], session);
     assert_eq!(headers["x-client-request-id"], thread);
     let window = headers["x-codex-window-id"].to_str().unwrap();
-    assert_eq!(uuid::Uuid::parse_str(window).unwrap().get_version_num(), 4);
+    assert_eq!(hex::decode(window).unwrap().len(), 32);
     assert_eq!(
         projected.body()["client_metadata"]["x-codex-window-id"],
         window
@@ -582,30 +593,36 @@ fn account_scoped_projection_is_stable_and_does_not_feed_back_into_local_identit
 
 #[test]
 fn client_keys_scope_ids_independently_of_account_installations() {
+    let account = gateway_core::account::ProviderAccountId::new("acct_primary").unwrap();
+    let alternative = gateway_core::account::ProviderAccountId::new("acct_alternative").unwrap();
+    let mut selected = context();
+    selected.provider_account_id = Some(&account);
     let request = scoped_request("key-a");
-    let original = project_response_request(&request, context());
+    let original = project_response_request(&request, selected);
     let metadata = &original.body()["client_metadata"];
     assert_eq!(
         metadata["prediction_source_thread_id"],
         metadata["thread_id"]
     );
     assert_eq!(metadata["prediction_source_turn_id"], "original-turn");
-    let other_key = project_response_request(&scoped_request("key-b"), context());
+    let other_key = project_response_request(&scoped_request("key-b"), selected);
     assert_ne!(
         metadata["prediction_source_thread_id"],
         other_key.body()["client_metadata"]["prediction_source_thread_id"]
     );
-    assert_ne!(
-        original.prompt_cache_key(),
-        project_response_request(&scoped_request("key-b"), context()).prompt_cache_key()
-    );
-    let mut other_account = context();
+    assert_ne!(original.prompt_cache_key(), other_key.prompt_cache_key());
+    let mut other_account = selected;
     other_account.account_id = Some("other-workspace");
     assert_eq!(
         original.prompt_cache_key(),
         project_response_request(&request, other_account).prompt_cache_key()
     );
-    let mut other_installation = context();
+    other_account.provider_account_id = Some(&alternative);
+    assert_ne!(
+        original.prompt_cache_key(),
+        project_response_request(&request, other_account).prompt_cache_key()
+    );
+    let mut other_installation = selected;
     other_installation.installation_id = Some("844efdf0-bd69-49b1-a13a-cb101c4d0162");
     assert_eq!(
         original.prompt_cache_key(),

@@ -902,6 +902,7 @@ enum Script {
 }
 
 struct ScriptedProvider {
+    reasoning_efforts: Mutex<VecDeque<Option<String>>>,
     name: &'static str,
     scripts: Mutex<VecDeque<Script>>,
     contexts: Mutex<Vec<AttemptContext>>,
@@ -922,6 +923,7 @@ impl ScriptedProvider {
     fn new(scripts: Vec<Script>) -> Self {
         Self {
             name: "openai",
+            reasoning_efforts: Mutex::default(),
             scripts: Mutex::new(scripts.into()),
             contexts: Mutex::new(Vec::new()),
             operations: Mutex::new(Vec::new()),
@@ -1032,6 +1034,9 @@ impl Provider for ScriptedProvider {
                         .expect("model route candidate"),
                     ProviderAccountId::new(account_id).expect("account id"),
                     UpstreamTransport::new("http_sse").expect("transport"),
+                )
+                .with_default_reasoning_effort(
+                    self.reasoning_efforts.lock().unwrap().pop_front().flatten(),
                 )
                 .with_upstream_request_id(OpaqueUpstreamValue::new("upstream-request"));
                 Ok(ProviderStream::new(
@@ -1443,6 +1448,49 @@ fn terminal_non_idempotent_failure(
         gateway_core::engine::EngineError::Provider(_)
     ));
     (store, provider)
+}
+
+#[test]
+fn attempt_reasoning_effort_preserves_explicit_values_and_replaces_catalog_defaults() {
+    for explicit in [None, Some("high")] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_one",
+                items: vec![Err(ProviderError::new(
+                    ProviderErrorKind::Unauthorized,
+                    UpstreamSendState::Sent,
+                )
+                .with_replay_safe())],
+            },
+            Script::Stream {
+                account_id: "acct_two",
+                items: complete_stream(Some(12)),
+            },
+        ]);
+        *provider.reasoning_efforts.lock().unwrap() = VecDeque::from([Some("low".into()), None]);
+        let mut request = model_request(&operation, SystemTime::now() + Duration::from_secs(30));
+        request.reasoning_effort = explicit.map(str::to_owned);
+        let mut session = block_on(coordinator.start(
+            request,
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        block_on(session.collect_uncommitted()).unwrap();
+        block_on(session.commit_downstream(Some(200))).unwrap();
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.attempts.len(), 2);
+        assert_eq!(
+            state.attempts[0].reasoning_effort.as_deref(),
+            explicit.or(Some("low"))
+        );
+        assert_eq!(state.attempts[1].reasoning_effort.as_deref(), explicit);
+    }
 }
 
 #[test]
@@ -7950,6 +7998,8 @@ fn interrupted_stream_failure_releases_lease_and_keeps_single_attempt() {
             let mut waiting = Box::pin(session.next_event());
             assert!(futures::poll!(waiting.as_mut()).is_pending());
             drop(waiting);
+            let trace = session.trace();
+            assert!(trace.snapshot().unwrap()["stageCounts"]["retry.decided"].is_null());
             assert_eq!(provider.released_leases.load(Ordering::SeqCst), 1);
             if cancel {
                 session.cancel_and_finalize().await.unwrap();
@@ -7960,6 +8010,15 @@ fn interrupted_stream_failure_releases_lease_and_keeps_single_attempt() {
                 assert!(session.next_event().await.is_err());
             }
             assert!(session.is_finalized());
+            let snapshot = trace.snapshot().unwrap();
+            assert_eq!(snapshot["stageCounts"]["retry.decided"], 1);
+            let decision = snapshot["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|event| event["stage"] == "retry.decided")
+                .unwrap();
+            assert_eq!(decision["data"]["retryable"], false);
             assert_eq!(provider.contexts.lock().unwrap().len(), 1);
             let state = store.state.lock().unwrap();
             assert_eq!(state.finalizations.len(), 1);

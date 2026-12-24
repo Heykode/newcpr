@@ -26,6 +26,9 @@ pub struct RuntimeSettings {
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
     pub account_affinity: gateway_core::account::AccountAffinity,
     pub session_affinity_ttl_hours: u32,
+    pub migrate_session_on_account_loss: bool,
+    pub require_codex_client: bool,
+    pub session_error_protection: gateway_core::account::SessionErrorProtection,
     pub config_revision: Revision,
     pub settings_revision: Revision,
     pub admin_api_key: Option<String>,
@@ -119,6 +122,9 @@ pub struct RuntimeSettingsUpdate {
     pub codex_privacy_policy: Option<gateway_core::settings::privacy::CodexPrivacyPolicy>,
     pub account_affinity: Option<gateway_core::account::AccountAffinity>,
     pub session_affinity_ttl_hours: Option<u32>,
+    pub migrate_session_on_account_loss: Option<bool>,
+    pub require_codex_client: Option<bool>,
+    pub session_error_protection: Option<gateway_core::account::SessionErrorProtection>,
     pub turn_state_injection_enabled: Option<bool>,
     pub turn_state_models: Vec<String>,
     pub excel_default_models: gateway_core::account::ExcelModels,
@@ -214,6 +220,10 @@ impl RuntimeSettingsUpdate {
             || RotationStrategy::parse(&self.rotation_strategy).is_none()
             || self.openai_request_settings.validate().is_err()
             || self.openai_websocket_pool.validate().is_err()
+            || self
+                .session_error_protection
+                .as_ref()
+                .is_some_and(|policy| policy.validate().is_err())
             || !self.request_tuning.validate()
         {
             return Err(StoreError::InvalidData {
@@ -310,7 +320,7 @@ pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResul
                     audit_retention_days, min_codex_desktop_version,
                     min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
                     overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
-                    account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity
+                    account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, require_codex_client, session_error_protection_json
              from runtime_settings where id = 1",
         )
     .fetch_optional(pool)
@@ -476,7 +486,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
                 audit_retention_days, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
                 overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, openai_request_settings_json, openai_websocket_pool_json,
-                account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity
+                account_warmup_enabled, account_warmup_cron, account_warmup_model, codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model, session_affinity_ttl_hours, account_affinity_json ->> 'mode' as account_affinity, migrate_session_on_account_loss, require_codex_client, session_error_protection_json
          from runtime_settings where id = 1",
     )
     .fetch_optional(&mut **transaction)
@@ -569,7 +579,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                  codex_quota_overdraft_enabled = $24,
                  codex_quota_overdraft_probe_model = $25,
                  session_affinity_ttl_hours = coalesce($26, session_affinity_ttl_hours),
-                 account_affinity = coalesce($27, account_affinity),
+                 account_affinity_json = coalesce(jsonb_set(account_affinity_json, '{mode}', to_jsonb($27::text)), account_affinity_json),
                  quota_reset_window_weights_json = $28,
                  openai_request_settings_json = $29,
                  openai_websocket_pool_json = $30,
@@ -579,6 +589,12 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                  provider_settings_json = provider_settings_json || $33::jsonb,
                  overload_wait_action = $34,
                  overload_retry_delays_seconds = $35,
+                 migrate_session_on_account_loss = coalesce($36, migrate_session_on_account_loss),
+                 require_codex_client = coalesce($37, require_codex_client),
+                 session_error_protection_revision = case
+                    when $38::jsonb is not null and (session_error_protection_json - 'message') is distinct from ($38::jsonb - 'message')
+                    then config_revision + 1 else session_error_protection_revision end,
+                 session_error_protection_json = coalesce($38::jsonb, session_error_protection_json),
                  updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -622,6 +638,9 @@ pub(crate) async fn update_runtime_settings_in_transaction(
         .map(|(kind, value)| (kind.as_str(), value.expose_to_provider())).collect::<BTreeMap<_, _>>()))
     .bind(update.overload_wait_action.as_str())
     .bind(update.overload_retry_delays_seconds.iter().copied().map(i64::from).collect::<Vec<_>>())
+    .bind(update.migrate_session_on_account_loss)
+    .bind(update.require_codex_client)
+    .bind(update.session_error_protection.as_ref().map(sqlx::types::Json))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| postgres_unavailable("update runtime settings in transaction").with_source(error))?
@@ -733,6 +752,7 @@ struct RuntimeSettingsRow {
     usage_retention_days: i64,
     ops_event_retention_days: i64,
     audit_retention_days: i64,
+    require_codex_client: bool,
     min_codex_desktop_version: Option<String>,
     min_codex_cli_version: Option<String>,
     request_tuning_json: Option<sqlx::types::Json<RequestTuningOverrides>>,
@@ -747,6 +767,8 @@ struct RuntimeSettingsRow {
     codex_quota_overdraft_probe_model: String,
     session_affinity_ttl_hours: i64,
     account_affinity: String,
+    migrate_session_on_account_loss: bool,
+    session_error_protection_json: sqlx::types::Json<gateway_core::account::SessionErrorProtection>,
 }
 
 fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSettings> {
@@ -822,6 +844,9 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
         codex_quota_overdraft_probe_model: row.codex_quota_overdraft_probe_model,
         updated_at: row.updated_at,
         session_affinity_ttl_hours: to_u32(row.session_affinity_ttl_hours)?,
+        migrate_session_on_account_loss: row.migrate_session_on_account_loss,
+        require_codex_client: row.require_codex_client,
+        session_error_protection: row.session_error_protection_json.0,
     })
 }
 
@@ -937,6 +962,18 @@ pub(super) fn changed_settings(
         (
             before.codex_privacy_policy != saved.codex_privacy_policy,
             "codex_privacy_policy_json",
+        ),
+        (
+            before.migrate_session_on_account_loss != saved.migrate_session_on_account_loss,
+            "migrate_session_on_account_loss",
+        ),
+        (
+            before.require_codex_client != saved.require_codex_client,
+            "require_codex_client",
+        ),
+        (
+            before.session_error_protection != saved.session_error_protection,
+            "session_error_protection",
         ),
         (
             before.account_affinity != saved.account_affinity,

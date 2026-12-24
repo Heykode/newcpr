@@ -64,11 +64,28 @@ impl fmt::Debug for GrokSessionBinding {
 
 /// 下游租户与显式会话共同派生的账号亲和键。
 #[derive(Clone, PartialEq, Eq)]
-pub struct GrokSessionAffinityKey([u8; 32]);
+pub struct GrokSessionAffinityKey {
+    digest: [u8; 32],
+    explicit: bool,
+}
 
 impl GrokSessionAffinityKey {
-    pub(crate) const fn from_digest(digest: [u8; 32]) -> Self {
-        Self(digest)
+    pub(super) const fn from_session(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            explicit: true,
+        }
+    }
+
+    pub(super) const fn from_content(digest: [u8; 32]) -> Self {
+        Self {
+            digest,
+            explicit: false,
+        }
+    }
+
+    pub(crate) const fn is_explicit(&self) -> bool {
+        self.explicit
     }
 
     pub(crate) fn store_key(
@@ -78,7 +95,7 @@ impl GrokSessionAffinityKey {
         gateway_core::provider_ports::ProviderStoreError,
     > {
         gateway_core::provider_ports::ProviderSessionAffinityKey::try_new(
-            self.0
+            self.digest
                 .iter()
                 .map(|byte| format!("{byte:02x}"))
                 .collect::<String>(),
@@ -489,6 +506,8 @@ pub enum GrokSessionSelectorError {
     NoEligibleSession,
     #[error("native continuation owner is off duty")]
     OffDutyContinuation,
+    #[error("the original session account is unavailable and migration is disabled")]
+    SessionMigrationBlocked,
     /// 所有可用会话当前均被租出或处于限速间隔
     #[error("Grok Build session capacity is unavailable")]
     CapacityUnavailable {

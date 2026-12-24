@@ -173,6 +173,7 @@ fn request_context<'a>(
         parent_thread_id: None,
         cookie_header: None,
         installation_id: None,
+        provider_account_id: None,
         session_id: None,
         thread_id: None,
         client_request_id: None,
@@ -613,28 +614,34 @@ fn assert_substrings_appear_in_order(haystack: &str, needles: &[&str]) {
     }
 }
 
-// Reference implementation of the fixed upstream correlation format (26a0ea235e3c).
-fn reference_correlation(key: Option<&str>, installation: &str, original: &str) -> String {
+// Client requests use a local account ID; auxiliary calls use an installation.
+fn reference_correlation(
+    key: Option<&str>,
+    account_or_installation: &str,
+    original: &str,
+) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    digest.update(if key.is_some() {
-        &b"codex-client-key-correlation-v1\0"[..]
+    if let Some(key) = key {
+        digest.update(b"codex-client-account-correlation-v1\0");
+        digest.update(key.as_bytes());
+        digest.update(b"\0");
     } else {
-        &b"codex-account-correlation-v1\0"[..]
-    });
-    digest.update(key.unwrap_or(installation).as_bytes());
+        digest.update(b"codex-account-correlation-v1\0");
+    }
+    digest.update(account_or_installation.as_bytes());
     digest.update(b"\0");
     digest.update(original.as_bytes());
-    let mut bytes: [u8; 16] = digest.finalize()[..16].try_into().unwrap();
-    if let Some(id) = uuid::Uuid::parse_str(original)
+    let digest = digest.finalize();
+    let Some(id) = uuid::Uuid::parse_str(original)
         .ok()
-        .filter(|id| id.get_version_num() == 7)
-    {
-        bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
-        bytes[6] = (bytes[6] & 15) | 0x70;
-    } else {
-        bytes[6] = (bytes[6] & 15) | 0x40;
-    }
+        .filter(|id| id.get_version_num() == 7 && id.get_variant() == uuid::Variant::RFC4122)
+    else {
+        return hex::encode(digest);
+    };
+    let mut bytes: [u8; 16] = digest[..16].try_into().unwrap();
+    bytes[..6].copy_from_slice(&id.as_bytes()[..6]);
+    bytes[6] = (bytes[6] & 15) | 0x70;
     bytes[8] = (bytes[8] & 63) | 0x80;
     uuid::Uuid::from_bytes(bytes).to_string()
 }

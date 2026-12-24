@@ -121,14 +121,6 @@ async fn chat_preserves_explicit_account_affinity_before_target_conversion() {
                 assert_eq!(lookups.first(), Some(&expected), "{source} {mode:?}");
             }
             if !explicit_session {
-                let lookups = selection_keys(
-                    &provider,
-                    &bindings,
-                    operation.clone(),
-                    relaxed_context("req_relaxed_header", CancellationToken::new()),
-                )
-                .await;
-                assert!(lookups.is_empty(), "{source} must not bind in relaxed mode");
                 assert_eq!(bindings.alias_count(), 0, "hints must not own turns");
             }
         }

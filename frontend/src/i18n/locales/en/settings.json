@@ -139,6 +139,7 @@
       "sourceHelp": "Fetch community prices from models.dev, keeping custom prices and multipliers",
       "lastSynced": "Last synced: {syncTime}",
       "syncPriceList": "Sync price list",
+      "syncedSource": "Synced",
       "addModel": "Add model",
       "unitHelp": "Prices in USD per million tokens, view pricing details",
       "unitPriceUnitUsdMTokens": "Unit prices in USD per million tokens",
@@ -198,12 +199,10 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "Relaxed",
         "preferred": "Preferred",
         "strict": "Strict",
-        "relaxedHelp": "Relaxed: use the scheduling policy without preferring the session's primary account",
-        "preferredHelp": "Preferred: reuse the primary account, spill over during brief congestion, and migrate the session binding if disabled or persistently unavailable",
-        "strictHelp": "Strict: use one account per session, child threads wait and follow the parent thread's account switches"
+        "preferredHelp": "Preferred mode favors the primary account and allows temporary spillover when busy",
+        "strictHelp": "Strict mode reuses the same account and waits when queuing is enabled"
       },
       "title": "Session affinity",
       "mode": "Mode",
@@ -217,7 +216,14 @@
       "maxAccountSwitches": "Max account switches",
       "switchLimitHelp": "0–31 per request. Zero disables switches for faults.",
       "switchLimitTitle": "Account switch limit",
-      "switchLimitExceptions": "If quota runs out or the account explicitly lacks model access, safe reselection does not count against this limit. Rate limits, capacity issues and connection failures still count."
+      "switchLimitExceptions": "If quota runs out or the account explicitly lacks model access, safe reselection does not count against this limit. Rate limits, capacity issues and connection failures still count.",
+      "accountLoss": "On account loss",
+      "migrationScope": "Bound sessions only",
+      "autoMigrate": "Migrate",
+      "blockMigration": "Block",
+      "migrationTitle": "Session migration rules",
+      "accountLossHelp": "Applies when the account is disabled, deleted or banned, or its credentials cannot be renewed. Rate limits and quota exhaustion are unaffected",
+      "blockMigrationHelp": "Migrate selects another account. Block requires a new session or recovery of the original account while the binding is active"
     },
     "autoDisable": {
       "overloadProtection": "Overload protection",
@@ -583,7 +589,12 @@
       "codexDesktopMinimumVersion": "Codex Desktop minimum version",
       "onlyCheckDesktopVersionEG": "Only check the desktop version, e.g. 26.825.51511",
       "codexCliMinimumVersion": "Codex CLI minimum version",
-      "minimumVersionHelp": "Checks standalone CLI versions only, for example 0.152.0"
+      "minimumVersionHelp": "Checks standalone CLI versions only, for example 0.152.0",
+      "requireCodexClient": "Official only",
+      "official": "Official",
+      "officialHelp": "With “Official” selected, all providers accept model requests only from recognized Codex clients",
+      "allHelp": "With “All” selected, configured minimum versions still apply",
+      "identificationHelp": "The gateway identifies clients by request headers, which can be forged"
     },
     "privacy": {
       "preview": {
@@ -850,7 +861,20 @@
       },
       "moreValues": "{values} OR {count} more",
       "messageHelp": "Contains checks the first 8 KiB of the error message, preserving complete characters, equals compares the full message, longer messages are not treated as missing",
-      "limitsHelp": "Up to 32 rules, 8 conditions per rule, and 16 values per condition, all rule text and the probe model share a 64 KiB UTF-8 limit"
+      "sessionLimitsHelp": "Up to 32 rules, 8 conditions per rule, 16 values per condition, and 64 KiB of UTF-8 rule text and freeze message combined.",
+      "limitsHelp": "Up to 32 rules, 8 conditions per rule, and 16 values per condition, all rule text and the probe model share a 64 KiB UTF-8 limit",
+      "account": "Account protection",
+      "session": "Session protection",
+      "sessionDescription": "Count matching failures by client key and session ID, freezing only the session that reaches the threshold",
+      "enableSession": "Enable session protection",
+      "sessionCooldownHelp": "The session resumes automatically when the cooldown ends, even if requests continue",
+      "message": "Freeze message",
+      "freezeMessageHelp": "Error message sent to the client while the session is frozen",
+      "freezeMessageTitle": "How the freeze message works",
+      "freezeMessageTiming": "The request that triggers the freeze returns the original error\nSubsequent requests receive this message until the freeze ends",
+      "freezeMessageParameter": "Optional countdown in seconds, rounded up\nOther placeholders appear as written",
+      "freezeMessageExample": "Preview with {seconds} seconds left",
+      "invalidMessage": "Enter a single line of 1 to 1,024 characters"
     },
     "units": {
       "days": "days",

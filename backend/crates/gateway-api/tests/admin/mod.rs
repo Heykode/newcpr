@@ -546,6 +546,15 @@ impl SettingsStore for MemorySettingsStore {
             account_affinity: command
                 .account_affinity
                 .unwrap_or(settings.account_affinity),
+            migrate_session_on_account_loss: command
+                .migrate_session_on_account_loss
+                .unwrap_or(settings.migrate_session_on_account_loss),
+            require_codex_client: command
+                .require_codex_client
+                .unwrap_or(settings.require_codex_client),
+            session_error_protection: command
+                .session_error_protection
+                .unwrap_or_else(|| settings.session_error_protection.clone()),
             session_affinity_ttl_hours: command
                 .session_affinity_ttl_hours
                 .unwrap_or(settings.session_affinity_ttl_hours),
@@ -1999,6 +2008,9 @@ fn test_runtime_settings() -> RuntimeSettings {
 
         account_affinity: Default::default(),
         session_affinity_ttl_hours: 24,
+        migrate_session_on_account_loss: true,
+        require_codex_client: false,
+        session_error_protection: Default::default(),
         config_revision: Revision::new(7).expect("revision"),
         turn_state_probe_proxy_id: None,
         turn_state_probe_concurrency: 3,

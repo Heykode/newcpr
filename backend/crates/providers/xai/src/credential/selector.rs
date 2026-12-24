@@ -16,7 +16,7 @@ use gateway_core::provider_ports::{
     ProviderAccountAdmission, ProviderCooldown, ProviderCooldownPort, ProviderCooldownScope,
     ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
     ProviderSchedulingLeaseRequest, ProviderScopedCooldown, ProviderSessionAffinityPort,
-    ProviderSessionAffinityState,
+    ProviderSessionAffinityState, session_migration_blocked,
 };
 use gateway_core::routing::{ProviderKind, UpstreamModelId};
 
@@ -173,6 +173,39 @@ impl GrokAccountSessionSelector {
             {
                 accounts.push(account);
             }
+            let identity = request.affinity().filter(|_| !diagnostic);
+            let affinity_key = identity
+                .map(crate::GrokSessionAffinityKey::store_key)
+                .transpose()
+                .map_err(|_| GrokSessionSelectorError::Unavailable)?;
+            let affinity = match affinity_key.as_ref() {
+                Some(key) => Some(ProviderSessionAffinityState::new(
+                    key,
+                    self.session_affinity
+                        .load_binding(&self.provider_kind, key)
+                        .await
+                        .map_err(|_| GrokSessionSelectorError::Unavailable)?,
+                    request.account_selection_policy(),
+                )),
+                None => None,
+            };
+            // 相同开场内容可以复用缓存，原账号失效时仍可重新选号
+            let session_account = affinity
+                .as_ref()
+                .and_then(ProviderSessionAffinityState::bound_account)
+                .filter(|_| identity.is_some_and(crate::GrokSessionAffinityKey::is_explicit));
+            if session_migration_blocked(
+                request.account_selection_policy(),
+                &self.provider_kind,
+                session_account,
+                &accounts,
+                self.repository.store.as_ref(),
+            )
+            .await
+            .map_err(|_| GrokSessionSelectorError::Unavailable)?
+            {
+                return Err(GrokSessionSelectorError::SessionMigrationBlocked);
+            }
             let catalog_eligible = self.eligible_upstreams(request, accounts).await;
             if catalog_eligible.is_empty() {
                 return Err(GrokSessionSelectorError::NoEligibleSession);
@@ -230,30 +263,17 @@ impl GrokAccountSessionSelector {
                 candidates.retain(|candidate| candidate.account.id() == required);
             }
 
-            let affinity_key = request
-                .affinity()
-                .filter(|_| !diagnostic)
-                .map(crate::GrokSessionAffinityKey::store_key)
-                .transpose()
-                .map_err(|_| GrokSessionSelectorError::Unavailable)?;
-            let affinity = match affinity_key.as_ref() {
-                Some(key) => Some(ProviderSessionAffinityState::new(
-                    key,
-                    self.session_affinity
-                        .load_binding(&self.provider_kind, key)
-                        .await
-                        .map_err(|_| GrokSessionSelectorError::Unavailable)?,
-                    request.account_selection_policy(),
-                )),
-                None => None,
-            };
             let mut context = AccountSelectionContext {
                 waiting_counts: Default::default(),
                 policy: request.account_selection_policy(),
                 now: SystemTime::now(),
                 excluded_accounts: request.excluded_accounts().clone(),
                 preferred_account: request.required_account().cloned(),
-                bound_session_account: request.continuation_owner.clone(),
+                bound_session_account: request
+                    .continuation_owner
+                    .as_ref()
+                    .or(session_account)
+                    .cloned(),
                 preferred_account_overrides_weight: false,
                 round_robin_cursor: scheduling.round_robin_cursor(),
                 eligibility: if diagnostic {

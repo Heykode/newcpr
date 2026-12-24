@@ -16,10 +16,25 @@ use crate::ConfigError;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AntigravityConfig {
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    redirect_uri: Option<String>,
+}
+
+impl fmt::Debug for AntigravityConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AntigravityConfig([REDACTED])")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct OAuthRegistration {
     client_id: String,
     client_secret: String,
     redirect_uri: String,
+    authorization_scopes: Vec<String>,
     resource_scopes: Vec<String>,
     resource_origin: Url,
 }
@@ -54,6 +69,11 @@ impl OAuthRegistration {
             || url.query().is_some()
             || !valid_token(&self.client_id)
             || !valid_token(&self.client_secret)
+            || self.authorization_scopes.is_empty()
+            || self
+                .authorization_scopes
+                .iter()
+                .any(|scope| !valid_token(scope))
             || self.resource_scopes.is_empty()
             || self.resource_scopes.iter().any(|scope| {
                 !valid_token(scope)
@@ -197,14 +217,19 @@ impl TokenResponse {
 }
 
 impl GoogleOAuth {
-    pub(crate) fn for_provider() -> Result<Self, ConfigError> {
-        // 注册参数来自 Antigravity Desktop 2.34.0 的个人账号客户端
-        // client secret 随桌面制品公开分发，不是用户账号凭据
+    pub(crate) fn provider_origin() -> Result<Url, ConfigError> {
+        Url::parse("https://aicode.googleapis.com").map_err(|_| ConfigError)
+    }
+
+    pub(crate) fn for_provider(config: AntigravityConfig) -> Result<Self, ConfigError> {
+        // 只接受部署方的客户端注册，资源端点和业务权限范围仍由 Provider 固定。
         let registration = OAuthRegistration {
-            client_id: "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-                .into(),
-            client_secret: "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".into(),
-            redirect_uri: "http://localhost:8085/auth/callback".into(),
+            client_id: config.client_id.ok_or(ConfigError)?,
+            client_secret: config.client_secret.ok_or(ConfigError)?,
+            redirect_uri: config
+                .redirect_uri
+                .unwrap_or_else(|| "https://antigravity.google/oauth-callback".into()),
+            authorization_scopes: vec!["https://www.googleapis.com/auth/flexible-api".into()],
             resource_scopes: [
                 "https://www.googleapis.com/auth/cloud-platform",
                 "https://www.googleapis.com/auth/cclog",
@@ -213,8 +238,7 @@ impl GoogleOAuth {
             ]
             .map(str::to_owned)
             .into(),
-            resource_origin: Url::parse("https://daily-cloudcode-pa.googleapis.com")
-                .map_err(|_| ConfigError)?,
+            resource_origin: Self::provider_origin()?,
         };
         registration.validate()?;
         Ok(Self::new(registration))
@@ -252,8 +276,9 @@ impl GoogleOAuth {
         let mut digest = Sha256::new();
         let mut scopes: Vec<_> = self
             .config
-            .resource_scopes
+            .authorization_scopes
             .iter()
+            .chain(&self.config.resource_scopes)
             .map(String::as_str)
             .collect();
         scopes.sort_unstable();
@@ -279,14 +304,7 @@ impl GoogleOAuth {
     ) -> Result<String, ProviderAdminError> {
         let mut url =
             Url::parse("https://accounts.google.com/o/oauth2/auth").map_err(|_| unavailable())?;
-        let scopes = [
-            "https://www.googleapis.com/auth/userinfo.email",
-            "https://www.googleapis.com/auth/userinfo.profile",
-        ]
-        .into_iter()
-        .chain(self.config.resource_scopes.iter().map(String::as_str))
-        .collect::<Vec<_>>()
-        .join(" ");
+        let scopes = self.config.authorization_scopes.join(" ");
         url.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
             ("client_id", &self.config.client_id),
@@ -309,6 +327,11 @@ impl GoogleOAuth {
         callback: &str,
         state: &str,
     ) -> Result<String, ProviderAdminError> {
+        let callback = callback.trim();
+        // 官方手动回调页只展示授权码，流程归属与 PKCE 由保存的授权上下文绑定
+        if valid_token(callback) && !callback.contains([':', '?', '#', '&', '=']) {
+            return Ok(callback.to_owned());
+        }
         let mut url = Url::parse(callback).map_err(|_| invalid())?;
         if url.fragment().is_some() {
             return Err(invalid());
@@ -420,11 +443,47 @@ impl GoogleOAuth {
             ("client_id", self.config.client_id.as_str()),
             ("client_secret", self.config.client_secret.as_str()),
         ]);
+        // 统一登录授权范围用于取得 RT，业务 AT 按官方 consumer 范围单独申请
+        let resource_scopes = [
+            "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/userinfo.profile",
+        ]
+        .into_iter()
+        .chain(self.config.resource_scopes.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
+        if !matches!(source, GrantSource::Authorization) {
+            form.push(("scope", &resource_scopes));
+        }
         let mut token: TokenResponse = read_json(
             client.post(&self.token_endpoint).form(&form),
             !matches!(source, GrantSource::Authorization),
         )
         .await?;
+        if matches!(source, GrantSource::Authorization) {
+            if !token.token_type.eq_ignore_ascii_case("Bearer")
+                || !valid_token(&token.access_token)
+                || token.expires_in == 0
+            {
+                return Err(invalid());
+            }
+            let refresh_token = token
+                .refresh_token
+                .filter(|s| valid_token(s))
+                .ok_or_else(|| invalid().with_public_message("未取得可续期凭据，请重新授权"))?;
+            token = read_json(
+                client.post(&self.token_endpoint).form(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", refresh_token.as_str()),
+                    ("client_id", self.config.client_id.as_str()),
+                    ("client_secret", self.config.client_secret.as_str()),
+                    ("scope", resource_scopes.as_str()),
+                ]),
+                true,
+            )
+            .await?;
+            token.refresh_token.get_or_insert(refresh_token);
+        }
         let previous = match source {
             GrantSource::Refresh(previous) => Some(previous),
             GrantSource::Authorization => None,

@@ -32,7 +32,7 @@ flowchart LR
   Registry --> OpenAI[provider-openai]
   Registry --> XAI[provider-xai]
   Registry --> AGY[provider-antigravity]
-  AGY --> GoogleUpstream[Cloud Code upstream]
+  AGY --> GoogleUpstream[Cloud Code / AICode]
   OpenAI --> OpenAIUpstream[OpenAI upstream]
   XAI --> XAIUpstream[xAI upstream]
 
@@ -66,7 +66,7 @@ flowchart LR
 | `gateway-host` | 配置加载、日志、HTTP 生命周期、Worker 监督和系统更新 |
 | `providers/openai` | Codex OAuth、账号选择、目录、额度、Responses/Images/Search transport、Chat 转换 |
 | `providers/xai` | xAI OAuth session、账号选择、目录、额度和 Grok/Responses 转换 |
-| `providers/antigravity` | Google OAuth、账号目录/额度/亲和、Cloud Code transport、GenAI及兼容协议转换 |
+| `providers/antigravity` | Google OAuth、账号目录/额度/亲和、Cloud Code 和 AICode 选路、GenAI 及兼容协议转换 |
 | `frontend` | Vue 管理端，仅通过 Admin API 读写状态 |
 
 依赖方向遵守四条规则：
@@ -202,9 +202,13 @@ sequenceDiagram
 候选顺序和调度策略。
 运行中的请求不再拼接新旧配置，也不在热路径查询分组关系。
 
-Client Key 鉴权完成后，API adapter 从有界请求头识别 Codex Desktop/CLI，Core 使用同一请求冻结的
-`RuntimeSnapshot` 比较对应最低版本。Desktop 优先于其 User-Agent 内嵌的 CLI/Core 标记；未知客户端不
-应用门禁。低版本或已识别但版本不可用时，在进入 Provider 前返回稳定的 `400` 合同。
+Client Key 鉴权完成后，模型入口从有界请求头识别 Desktop、CLI/Core 和手机远控，使用同一
+`RuntimeSnapshot` 检查独立的客户端限制和最低版本。只约束 OpenAI；混合目录过滤该平台，
+生成和重试按选中平台判断，长连接每轮重查。启用仅 Codex 时不识别的客户端返回 `403`；
+有最低版本要求但版本缺失、非法或过低时返回 `400`。只读共享不走模型门禁。
+Responses 上传在鉴权后、读取首帧前校验编码。逻辑会话在 Core 并发准入前检查 Redis 冻结状态，
+不改变请求画像、下游密钥额度或账号保护策略。失效账号的迁移开关则由各 Provider 在选号时执行，
+不改变精确续接的账号和连接归属。
 
 核心不变量：
 
@@ -300,7 +304,9 @@ Chat 身份使用请求入口的 ID、创建时间和原始模型。仅当原事
 恰好一帧且转换器明确确认仍是前导时，Core 才保留标记。Chat 出口在同一请求内去除重试产生的重复角色帧。
 正常 EOF 刷新最后内容并交付终态，尾部用量先于完成；错误或取消不能合成成功终态。
 Chat API 复用统一 generation 的提交、取消和终结生命周期，finish 与 usage 必须等待执行终态确认。
-GenAI 目录与原生 Cloud Code 传输仍由 Antigravity OAuth 及其原有目录、额度和权限合同管理。
+GenAI 目录与原生传输按 Antigravity OAuth 账号发现结果选路。有项目的账号保留 Cloud Code
+目录、额度和计数，生成仅在迁移标记与许可均满足时使用 AICode；无项目账号使用 AICode，
+不提供原生计数。目录刷新时合并同账号同版本的并发查询，不在账号间共用路由或退避状态。
 
 ### 账号出站代理
 
@@ -418,7 +424,7 @@ Chat 在 `HttpHistory::observe` 中同时检查流式字段和完成状态；流
 
 会话绑定由 Store 保存带代次的账号事实，Provider 在取得租约后、发送前执行 CAS；冲突释放租约并重读。
 响应完成只更新健康与 Guardian 观测，不写回主绑定。Strict 开启排队时满载保留绑定，关闭排队或获准错误重试后可迁移；
-Preferred 临时借用保留主账号、持续不可用才迁移；Relaxed 共享绑定但不优先选择绑定账号。
+Preferred 临时借用保留主账号、持续不可用才迁移。升级时旧宽松配置归入 Strict。
 精确 native continuation 有独立 owner；Strict 与当前共享绑定冲突要求完整重放。
 
 RoundRobin 使用按 Client Key 和 Provider 隔离的成功分配游标。立即取得执行槽且未命中亲和时，
@@ -647,7 +653,7 @@ Compose 的 `stop_grace_period` 必须覆盖两段预算之和。请求交接不
 账号执行租约另由官方 `SchedulingLeaseCleanup` 监督，接入实际 Redis 直接申请/晋升和
 `CapacityWaitCleanupWriter`。停止后取消仍持有 guard 的请求、停止续期、释放本实例 member，
 申请闸门覆盖 Redis 写入至登记；Store 最多 drain 2 秒，Host 外层截止仍可更早终止。
-不可达或预算耗尽时依 TTL 回收，不删除其他实例的租约，也不改变在线严格/优先/宽松调度。
+不可达或预算耗尽时依 TTL 回收，不删除其他实例的租约，也不改变在线严格/优先调度。
 
 安全边界：
 
@@ -779,9 +785,9 @@ Codex 异步压缩配置与帮助布局沿上述现有调用链接入；不新�
 
 Responses 的流式交付在普通、错误和终态的背压等待中响应下游取消和 pool shutdown。
 成功终态先保存续接/归还 socket，失败先丢弃，再交付终态；本地代理会话 hold 同步释放。
-Responses、Images、Search 和 compact 的会话/缓存标识在出站副本按可信 Client Key 映射。
-Responses 明确换号时，仅本次出站省略会话、线程和窗口编号，不从本地保存的锚点重建兼容头。
-选号、历史匹配和显式缓存键映射不变；账号设备身份、连接池和原生续接所有权仍独立隔离。后台和 Live 使用安装身份域。
+Responses、Images、Search 和 compact 的会话/缓存标识在出站副本按可信 Client Key 与本地账号映射。
+Responses 换号首包即使用新映射，并清除旧账号状态。选号和历史匹配仍使用原始锚点；
+账号设备身份、连接池和原生续接所有权仍独立隔离。后台和 Live 使用安装身份域。
 关联映射保留 UUIDv7 时间和合法窗口结构，显式缓存键不强制等于线程，
 缺失键不补造；已认证 Responses HTTP/WS 发送有效的账号/下游 Key 隔离安装标识头，Guardian sampler 不新增该头。模型目录、独立 JSON/Images 和 Live 不发送安装标识头；下游同名头不能覆盖账号身份。
 

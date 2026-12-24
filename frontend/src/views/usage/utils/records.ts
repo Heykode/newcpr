@@ -12,7 +12,7 @@ import type {
 } from '@/api'
 
 import { isRecord } from '@/utils/object'
-import { formatDuration } from './format'
+import { formatDuration, formatPercent } from './format'
 
 // Usage 记录的规范化 view model：组件只消费这个形状。
 export interface UsageViewModel {
@@ -183,6 +183,8 @@ export function usageTransportType(transport?: string | null) {
     return 'Excel SSE'
   if (transport === 'http' || transport === 'http_json')
     return 'HTTP'
+  if (transport === 'internal')
+    return 'Internal'
   return transport || '—'
 }
 
@@ -269,15 +271,34 @@ export function usageModelDisplay(record: UsageCommonRecord) {
   return { primary, secondary, routes }
 }
 
+export function usageCacheHitRate(input?: number | null, cached?: number | null) {
+  return input != null && Number.isFinite(input) && input > 0 && cached != null && cached >= 0 && cached <= input
+    ? cached / input
+    : null
+}
+
+export function formatUsageCacheHitRate(rate: number | null) {
+  // 只有真正未命中或全部命中时才显示 0% 或 100%。
+  if (rate != null && rate > 0 && rate < 0.001)
+    return `<${formatPercent(0.001)}`
+  if (rate != null && rate > 0.999 && rate < 1)
+    return `>${formatPercent(0.999)}`
+  return formatPercent(rate)
+}
+
 export function usageTokenDetails(record: UsageCommonRecord) {
   const details = record.tokenDetails
-  if (details.inputTokens === null)
-    return details
-  const inputTokens = Math.max(0, details.inputTokens - (details.cachedTokens ?? 0) - (details.cacheWriteTokens ?? 0))
+  const cacheHitRate = usageCacheHitRate(details.inputTokens, details.cachedTokens)
+  const inputTokens = details.inputTokens == null
+    ? null
+    : Math.max(0, details.inputTokens - (details.cachedTokens ?? 0) - (details.cacheWriteTokens ?? 0))
   return {
     ...details,
+    totalInputTokensDisplay: details.inputTokensDisplay,
     inputTokens,
-    inputTokensDisplay: new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(inputTokens),
+    inputTokensDisplay: inputTokens === null ? details.inputTokensDisplay : new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 }).format(inputTokens),
+    cacheHitRate,
+    cacheHitRateDisplay: formatUsageCacheHitRate(cacheHitRate),
   }
 }
 

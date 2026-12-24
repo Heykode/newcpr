@@ -4,6 +4,7 @@ import { usePreferredReducedMotion } from '@vueuse/core'
 import { gsap } from 'gsap'
 import { computed, onBeforeUnmount, onMounted, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import Scrollbar from '../../BaseScrollbar.vue'
+import { useMenuIndicator } from '../useMenuIndicator'
 import SidebarEntry from './SidebarEntry.vue'
 
 const props = defineProps<{
@@ -78,6 +79,8 @@ watch([() => props.items, activeIndex, () => props.collapse], () => {
     openedMenus.value = [...openedMenus.value, parent.index]
 }, { immediate: true })
 
+useMenuIndicator(activeIndex, useTemplateRef<HTMLElement>('indicator'))
+
 const indicatorStyle = computed(() => {
   const index = props.items.findIndex(isActive)
   const item = props.items[index]
@@ -90,7 +93,8 @@ const indicatorStyle = computed(() => {
     height + (isExpanded(entry) ? (entry.children?.length ?? 0) * 11 : 0), 0)
   const top = index * 11 + expandedHeight + (nested ? 11 + childIndex * 11 : 0)
   return {
-    transform: `translate3d(${nested ? 'calc(var(--spacing) * 6)' : '0px'}, calc(var(--spacing) * ${top}), 0)`,
+    left: nested ? 'calc(var(--spacing) * 6)' : '0px',
+    top: `calc(var(--spacing) * ${top})`,
     width: nested ? 'calc(100% - var(--spacing) * 6)' : '100%',
     height: 'calc(var(--spacing) * 10)',
   }
@@ -153,7 +157,8 @@ defineExpose({ open, close, updateActiveIndex })
       <nav ref="navigation" class="relative grid gap-1" :class="collapse ? 'mx-auto w-10' : 'w-full'" :aria-label="navigationLabel">
         <span
           v-if="indicatorStyle"
-          class="pointer-events-none absolute left-0 top-0 overflow-hidden rounded-cp bg-cp-menu-item-selected-bg bg-(image:--cp-menu-item-selected-bg-image) shadow-cp-menu-item-selected transition-[transform,width,height] duration-260 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+          ref="indicator"
+          class="pointer-events-none absolute left-0 top-0 overflow-hidden rounded-cp bg-cp-menu-item-selected-bg bg-(image:--cp-menu-item-selected-bg-image) shadow-cp-menu-item-selected origin-top-left"
           :style="indicatorStyle"
           aria-hidden="true"
         >

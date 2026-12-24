@@ -68,18 +68,20 @@ impl ProviderAdmin for AntigravityAdmin {
         authentication_kind: &str,
     ) -> gateway_admin::model::accounts::ProviderAccountCapabilities {
         let oauth = authentication_kind == "oauth";
+        let configured = oauth && self.credentials.oauth_configured();
         gateway_admin::model::accounts::ProviderAccountCapabilities {
-            credential_refresh: oauth,
-            reauthorize: oauth,
-            credential_export: oauth,
+            credential_refresh: configured,
+            reauthorize: configured,
+            credential_export: configured,
             quota: oauth,
-            quota_refresh: oauth,
+            quota_refresh: configured,
             quota_credits: oauth,
             ..Default::default()
         }
     }
-    fn plan_type_display(&self, plan: &str) -> Option<String> {
-        crate::credential::quota::team_plan_display(plan).map(str::to_owned)
+    fn plan_type_display(&self, _: &str) -> Option<String> {
+        // 套餐名称只使用许可证观测，不从内部 tier ID 格式化猜测
+        None
     }
     fn supported_pricing_bands(&self) -> &'static [&'static str] {
         crate::billing::SUPPORTED_PRICING_BANDS
@@ -127,6 +129,9 @@ impl ProviderAdmin for AntigravityAdmin {
         &self,
         change: AccountFactsChange<'_>,
     ) -> Vec<ProviderAccountId> {
+        if !self.credentials.oauth_configured() {
+            return Vec::new();
+        }
         if change.ids.iter().all(|id| change.created_ids.contains(id)) {
             return change.ids.to_vec();
         }
@@ -144,6 +149,9 @@ impl ProviderAdmin for AntigravityAdmin {
     }
     async fn account_facts_changed(&self, change: AccountFactsChange<'_>) {
         self.catalog.invalidate();
+        if !self.credentials.oauth_configured() {
+            return;
+        }
         for id in change.ids {
             let _ = self
                 .catalog

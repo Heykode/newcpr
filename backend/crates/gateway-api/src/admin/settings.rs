@@ -46,6 +46,9 @@ pub struct RuntimeSettingsView {
     pub codex_privacy_policy: gateway_core::settings::privacy::CodexPrivacyPolicy,
     pub account_affinity: gateway_core::account::AccountAffinity,
     pub session_affinity_ttl_hours: u32,
+    pub migrate_session_on_account_loss: bool,
+    pub require_codex_client: bool,
+    pub session_error_protection: gateway_core::account::SessionErrorProtection,
     pub model_mappings: ModelMappings,
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u64,
@@ -109,6 +112,12 @@ pub struct UpdateRuntimeSettingsRequest {
         alias = "openaiSessionAffinityTtlHours"
     )]
     pub session_affinity_ttl_hours: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_supplied")]
+    pub migrate_session_on_account_loss: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_supplied")]
+    pub require_codex_client: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_supplied")]
+    pub session_error_protection: Option<gateway_core::account::SessionErrorProtection>,
     pub model_mappings: ModelMappings,
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u64,
@@ -134,6 +143,14 @@ pub struct UpdateRuntimeSettingsRequest {
     pub audit_retention_days: u64,
     #[serde(default)]
     pub request_tuning: RequestTuningOverrides,
+}
+
+fn deserialize_supplied<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 fn deserialize_account_affinity<'de, D>(
@@ -265,6 +282,11 @@ impl UpdateRuntimeSettingsRequest {
                 "requestTuning.maxSameAccountRetries",
             ));
         }
+        if let Some(policy) = &self.session_error_protection {
+            policy
+                .validate()
+                .map_err(|_| WireValidationError::new("sessionErrorProtection"))?;
+        }
         if !self.request_tuning.validate() {
             return Err(WireValidationError::new("requestTuning"));
         }
@@ -321,6 +343,9 @@ impl UpdateRuntimeSettingsRequest {
             codex_privacy_policy: self.codex_privacy_policy,
             account_affinity: self.account_affinity,
             session_affinity_ttl_hours: self.session_affinity_ttl_hours,
+            migrate_session_on_account_loss: self.migrate_session_on_account_loss,
+            require_codex_client: self.require_codex_client,
+            session_error_protection: self.session_error_protection,
             model_mappings: domain_model_mappings(self.model_mappings)?,
             refresh_margin_seconds: self.refresh_margin_seconds,
             refresh_concurrency: u32::try_from(self.refresh_concurrency)
@@ -387,6 +412,9 @@ impl From<RuntimeSettings> for RuntimeSettingsView {
             codex_privacy_policy: settings.codex_privacy_policy,
             account_affinity: settings.account_affinity,
             session_affinity_ttl_hours: settings.session_affinity_ttl_hours,
+            migrate_session_on_account_loss: settings.migrate_session_on_account_loss,
+            require_codex_client: settings.require_codex_client,
+            session_error_protection: settings.session_error_protection,
             model_mappings: wire_model_mappings(settings.model_mappings),
             refresh_margin_seconds: settings.refresh_margin_seconds,
             refresh_concurrency: u64::from(settings.refresh_concurrency),

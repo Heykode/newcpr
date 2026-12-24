@@ -267,6 +267,10 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     )
     .with_account_error_protection(cooldowns.clone())
     .with_budget(Arc::new(budget))
+    .with_session_protection(Arc::new(redis::RedisSessionProtectionRepository::new(
+        redis_connection.clone(),
+        REDIS_NAMESPACE,
+    )?))
     .with_client_retry(Arc::new(redis::RedisClientRetryRepository::new(
         redis_connection.clone(),
         REDIS_NAMESPACE,

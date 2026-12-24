@@ -267,6 +267,9 @@ async fn assert_exchanges(exchanges: Vec<Exchange>) {
         test_wire_profile(),
     )
     .with_websocket_pool(Arc::new(CodexWebSocketPool::default()));
+    let account = gateway_core::account::ProviderAccountId::new("acct_history").unwrap();
+    let mut selected = request_context("req", Some("acct"));
+    selected.provider_account_id = Some(&account);
     for exchange in exchanges {
         let mut body = codex_request_body("model", "instructions", exchange.input);
         body.extend(exchange.request_fields.clone());
@@ -275,7 +278,7 @@ async fn assert_exchanges(exchanges: Vec<Exchange>) {
         request.local_conversation_id = Some("session".into());
         timeout(
             Duration::from_secs(10),
-            backend.create_response(&request, request_context("req", Some("acct"))),
+            backend.create_response(&request, selected),
         )
         .await
         .unwrap()
@@ -307,7 +310,7 @@ async fn assert_exchanges(exchanges: Vec<Exchange>) {
             } else if field == "prompt_cache_key" {
                 json!(reference_correlation(
                     Some("key"),
-                    "",
+                    account.as_str(),
                     value.as_str().unwrap()
                 ))
             } else {

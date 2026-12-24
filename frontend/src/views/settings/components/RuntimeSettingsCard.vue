@@ -23,6 +23,7 @@ const openaiGuardianReservedConcurrency = defineModel<string>('openaiGuardianRes
 const refreshMarginSeconds = defineModel<string>('refreshMarginSeconds', { required: true })
 const refreshConcurrency = defineModel<string>('refreshConcurrency', { required: true })
 const sessionAffinityTtlHours = defineModel<string>('sessionAffinityTtlHours', { required: true })
+const migrateSessionOnAccountLoss = defineModel<boolean>('migrateSessionOnAccountLoss', { required: true })
 const accountAffinity = defineModel<string>('accountAffinity', { required: true })
 const requestTuning = defineModel<RequestTuning>('requestTuning', { required: true })
 const overloadWaitAction = defineModel<OverloadWaitAction>('overloadWaitAction', { required: true })
@@ -126,13 +127,24 @@ const tuningValues = {
     title="通用与 Codex 配置"
     description="配置请求节奏、并发、重试、账号切换和 Codex 连接参数。"
   >
-    <BaseForm class="max-w-6xl sm:grid-cols-2">
+    <BaseForm class="max-w-6xl sm:grid-cols-2 sm:items-end">
       <BaseFormItem prop="accountAffinity" label="账号亲和模式" description="适用于 Codex、xAI 与 Antigravity">
         <BaseSegmented
           v-model="accountAffinity"
+          class="w-full [&>button]:px-2"
           label="账号亲和模式"
           :disabled="disabled"
-          :options="[{ label: '严格', value: 'strict' }, { label: '优先', value: 'preferred' }, { label: '宽松', value: 'relaxed' }]"
+          :options="[{ label: '严格', value: 'strict' }, { label: '优先', value: 'preferred' }]"
+        />
+      </BaseFormItem>
+      <BaseFormItem prop="migrateSessionOnAccountLoss" :label="t('settings.affinity.accountLoss')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.affinity.migrationTitle')" :content="[t('settings.affinity.migrationScope'), t('settings.affinity.accountLossHelp'), t('settings.affinity.blockMigrationHelp')].join('\n\n')" />
+        </template>
+        <BaseSegmented
+          :model-value="migrateSessionOnAccountLoss ? 'allow' : 'block'" :disabled="disabled"
+          :label="t('settings.affinity.accountLoss')" :options="[{ label: t('settings.affinity.autoMigrate'), value: 'allow' }, { label: t('settings.affinity.blockMigration'), value: 'block' }]"
+          @update:model-value="migrateSessionOnAccountLoss = $event === 'allow'"
         />
       </BaseFormItem>
       <BaseFormItem prop="sessionAffinityTtlHours" label="会话账号绑定时长（小时）">

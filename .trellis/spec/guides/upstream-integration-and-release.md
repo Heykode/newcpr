@@ -123,6 +123,14 @@ defaults, compatibility, required migration or manual action and material limits
 Omit internal workflow churn without user impact. Distinguish prepared notes,
 tags, published assets and verified deployments; confirm each before reporting it.
 
+For a separate announcement, verify the full tag, channel, date and matching
+release/deployment links. Mark unreleased previews and omit inactive links.
+Keep backup, migration and downtime warnings visible before any folded text.
+Do not rewrite release notes or trigger publishing for an announcement. Sending
+or editing needs explicit authorization; check identity, destination and the
+original message. Escape markup or use plain text, verify the receipt and
+check the destination before retrying an uncertain send.
+
 Do not describe a local check as approval, a pushed branch as merged, or a
 generated artifact as a deployed instance. Do not add CI jobs, service
 matrices, or new automation merely to increase confidence; reuse the existing

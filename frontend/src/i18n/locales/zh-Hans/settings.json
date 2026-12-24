@@ -139,6 +139,7 @@
       "sourceHelp": "从 models.dev 获取社区价目，保留人工单价与倍率",
       "lastSynced": "最近同步：{syncTime}",
       "syncPriceList": "同步价目",
+      "syncedSource": "已同步",
       "addModel": "添加模型",
       "unitHelp": "价格单位：USD / 百万 Token，查看定价说明",
       "unitPriceUnitUsdMTokens": "单价单位：USD / 1M Tokens",
@@ -198,12 +199,10 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "宽松",
         "preferred": "优先",
         "strict": "严格",
-        "relaxedHelp": "宽松：会话内请求直接按调度策略选号，不优先主账号",
-        "preferredHelp": "优先：会话内请求优先沿用主账号，短时繁忙可临时分流，停用或长期不可用时迁移会话绑定",
-        "strictHelp": "严格：同一会话共用账号，子线程等待当前账号，并跟随主线程换号"
+        "preferredHelp": "优先：优先使用主账号，繁忙时可临时分流",
+        "strictHelp": "严格：优先沿用同一账号，启用排队时等待繁忙账号"
       },
       "title": "亲和策略",
       "mode": "账号亲和",
@@ -211,13 +210,20 @@
       "accountAffinityInstructions": "账号亲和说明",
       "policyHelp": "重新选号仍遵循当前调度策略",
       "duration": "亲和时长",
-      "durationHelp": "账号绑定的保留时间，成功调度后续期",
+      "durationHelp": "成功调度后续期",
       "durationHours": "亲和时长（小时）",
       "hours": "小时",
       "maxAccountSwitches": "最大换号次数",
       "switchLimitHelp": "每请求 0–31 次，0 表示故障时不换号",
       "switchLimitTitle": "最大换号次数说明",
-      "switchLimitExceptions": "额度耗尽或账号明确不支持目标模型时，仍可安全重选，不占故障换号次数。普通限流、容量不足和建连失败仍受限制。"
+      "switchLimitExceptions": "额度耗尽或账号明确不支持目标模型时，仍可安全重选，不占故障换号次数。普通限流、容量不足和建连失败仍受限制。",
+      "accountLoss": "原账号失效时",
+      "migrationScope": "仅影响绑定期内的会话",
+      "autoMigrate": "自动迁移",
+      "blockMigration": "禁止迁移",
+      "migrationTitle": "旧会话迁移说明",
+      "accountLossHelp": "适用于账号被禁用、删除、封禁或凭据无法自动恢复的情况。限流和额度耗尽不受影响",
+      "blockMigrationHelp": "自动迁移会重新选号。禁止迁移时，需新建会话或等待原账号恢复"
     },
     "autoDisable": {
       "overloadProtection": "过载保护",
@@ -583,7 +589,12 @@
       "codexDesktopMinimumVersion": "Codex Desktop 最低版本",
       "onlyCheckDesktopVersionEG": "只检查桌面端应用版本，例如 26.825.51511",
       "codexCliMinimumVersion": "Codex CLI 最低版本",
-      "minimumVersionHelp": "只检查独立终端版本，例如 0.152.0"
+      "minimumVersionHelp": "只检查独立终端版本，例如 0.152.0",
+      "requireCodexClient": "官方客户端",
+      "official": "官方",
+      "officialHelp": "选择「官方」后，所有平台仅允许已识别的 Codex 客户端调用模型",
+      "allHelp": "选择「全部」后，仍会检查已设置的最低版本",
+      "identificationHelp": "网关根据请求头识别客户端，无法防止伪造"
     },
     "privacy": {
       "preview": {
@@ -850,7 +861,20 @@
       },
       "moreValues": "{values} 或其他 {count} 项",
       "messageHelp": "包含匹配检查错误信息的前 8 KiB，保留完整字符，等值匹配比较完整信息，超长信息不会被视为字段缺失",
-      "limitsHelp": "最多 32 条规则，每条 8 个条件，每个条件 16 个候选值，所有规则文本与探测模型合计不超过 64 KiB UTF-8"
+      "sessionLimitsHelp": "最多 32 条规则，每条 8 个条件，每个条件 16 个候选值，所有规则文本与冻结提示合计不超过 64 KiB UTF-8",
+      "limitsHelp": "最多 32 条规则，每条 8 个条件，每个条件 16 个候选值，所有规则文本与探测模型合计不超过 64 KiB UTF-8",
+      "account": "账号保护",
+      "session": "会话保护",
+      "sessionDescription": "按客户端密钥和会话 ID 累计匹配的失败，达到阈值后仅冻结该会话",
+      "enableSession": "开启会话保护",
+      "sessionCooldownHelp": "到期自动解除，期间再次请求不会延长冷却",
+      "message": "冻结提示",
+      "freezeMessageHelp": "冻结期间返回给客户端的错误消息",
+      "freezeMessageTitle": "冻结提示用法",
+      "freezeMessageTiming": "触发冻结的请求仍返回原始错误，只有冻结期间的后续请求会收到此提示",
+      "freezeMessageParameter": "可选，显示向上取整的剩余秒数\n其他占位符原样显示",
+      "freezeMessageExample": "剩余 {seconds} 秒时的提示",
+      "invalidMessage": "请输入 1～1024 个字符的单行提示"
     },
     "units": {
       "days": "天",

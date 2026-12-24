@@ -32,6 +32,10 @@ pub struct SnapshotSettingsFacts {
     codex_privacy_policy: crate::settings::privacy::CodexPrivacyPolicy,
     pricing: crate::metering::PricingOverrides,
     request_profiles: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
+    session_error_protection: crate::account::SessionErrorProtection,
+    session_error_protection_revision: u64,
+    migrate_session_on_account_loss: bool,
+    require_codex_client: bool,
     account_error_protection: crate::account::AccountErrorProtection,
     responses_max_decompressed_body_bytes: u64,
     request_location: Option<crate::account::RequestLocation>,
@@ -65,6 +69,29 @@ impl SnapshotSettingsFacts {
         rules: Vec<crate::settings::prompt_rewrite::PromptRewriteRule>,
     ) -> Self {
         self.prompt_rewrite_rules = rules.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn with_migrate_session_on_account_loss(mut self, enabled: bool) -> Self {
+        self.migrate_session_on_account_loss = enabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_require_codex_client(mut self, required: bool) -> Self {
+        self.require_codex_client = required;
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_error_protection(
+        mut self,
+        policy: crate::account::SessionErrorProtection,
+        revision: u64,
+    ) -> Self {
+        self.session_error_protection = policy;
+        self.session_error_protection_revision = revision;
         self
     }
 
@@ -166,6 +193,10 @@ impl SnapshotSettingsFacts {
             codex_privacy_policy: Default::default(),
             prompt_rewrite_rules: Arc::default(),
             request_profiles: BTreeMap::new(),
+            migrate_session_on_account_loss: true,
+            require_codex_client: false,
+            session_error_protection: Default::default(),
+            session_error_protection_revision: 1,
             account_error_protection: Default::default(),
             responses_max_decompressed_body_bytes:
                 super::DEFAULT_RESPONSES_MAX_DECOMPRESSED_BODY_BYTES,
@@ -803,6 +834,11 @@ async fn compile_runtime_snapshot(
             })
             .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
 
+    if facts.settings.session_error_protection_revision == 0
+        || facts.settings.session_error_protection.validate().is_err()
+    {
+        return Err(RuntimeSnapshotCompileError::InvalidData);
+    }
     let model_mappings = facts.settings.model_mappings;
     let request_tuning = facts.settings.request_tuning;
     if request_tuning.max_same_account_retries >= super::DEFAULT_MAX_REQUEST_ATTEMPTS {
@@ -866,6 +902,7 @@ async fn compile_runtime_snapshot(
     .with_smart_scheduling(request_tuning.smart_scheduling)
     .with_quota_reset_window_weights(facts.settings.quota_reset_window_weights)
     .with_account_affinity(facts.settings.account_affinity)
+    .with_migrate_session_on_account_loss(facts.settings.migrate_session_on_account_loss)
     .with_session_affinity_ttl(
         crate::account::parse_session_affinity_ttl_hours(facts.settings.session_affinity_ttl_hours)
             .ok_or(RuntimeSnapshotCompileError::InvalidData)?,
@@ -991,6 +1028,11 @@ async fn compile_runtime_snapshot(
             .with_pricing(facts.settings.pricing)
             .with_compiled_privacy(privacy_policy, privacy)
             .with_compiled_prompt_rewrite(prompt_rewrite_rules, prompt_rewrite)
+            .with_require_codex_client(facts.settings.require_codex_client)
+            .with_session_error_protection(
+                facts.settings.session_error_protection,
+                facts.settings.session_error_protection_revision,
+            )
             .with_account_error_protection(facts.settings.account_error_protection)
             .with_request_profiles(facts.settings.request_profiles)
             .with_request_tuning(request_tuning)
@@ -1019,6 +1061,8 @@ pub struct RuntimeSnapshot {
     privacy: Option<Arc<dyn crate::settings::privacy::CompiledPrivacyPolicy>>,
     pricing: Arc<crate::metering::PricingOverrides>,
     request_profiles: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
+    require_codex_client: bool,
+    session_error_protection: Option<Arc<crate::account::CompiledSessionProtection>>,
     account_error_protection: Arc<crate::account::CompiledAccountErrorProtection>,
     codex_quota_overdraft_enabled: bool,
     codex_quota_overdraft_probe_model: UpstreamModelId,
@@ -1291,6 +1335,8 @@ impl RuntimeSnapshot {
             overload_retry_delays_seconds: Arc::from([30, 60, 120]),
             openai_request_settings: Default::default(),
             openai_websocket_pool: Default::default(),
+            session_error_protection: None,
+            require_codex_client: false,
             account_selection_policy,
             providers: Arc::new(provider_set),
             provider_models: Arc::new(model_map),
@@ -1315,6 +1361,40 @@ impl RuntimeSnapshot {
     pub fn with_model_mappings(mut self, mappings: BTreeMap<String, String>) -> Self {
         self.model_mappings = Arc::new(mappings);
         self
+    }
+
+    #[must_use]
+    pub const fn with_require_codex_client(mut self, required: bool) -> Self {
+        self.require_codex_client = required;
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_error_protection(
+        mut self,
+        policy: crate::account::SessionErrorProtection,
+        revision: u64,
+    ) -> Self {
+        self.session_error_protection = policy.enabled.then(|| {
+            let rules = crate::account::CompiledProtectionRules::new(&policy.rules);
+            Arc::new(crate::account::CompiledSessionProtection {
+                policy,
+                revision,
+                rules,
+            })
+        });
+        self
+    }
+
+    pub(crate) fn session_protection(
+        &self,
+    ) -> Option<&Arc<crate::account::CompiledSessionProtection>> {
+        self.session_error_protection.as_ref()
+    }
+
+    #[must_use]
+    pub const fn require_codex_client(&self) -> bool {
+        self.require_codex_client
     }
 
     fn with_model_catalog_accounts(mut self, accounts: ModelCatalogAccounts) -> Self {

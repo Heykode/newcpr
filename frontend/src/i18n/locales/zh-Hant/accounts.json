@@ -344,6 +344,9 @@
       "cost": "費用"
     },
     "onboarding": {
+      "authorizationCode": "授權碼",
+      "authorizationCodePlaceholder": "請貼上授權碼",
+      "antigravityCallbackHelp": "完成 Google 授權後，貼上頁面顯示的授權碼。",
       "fileReadingFailedTryAgain": "文件讀取失敗，請重新選擇",
       "uploadFiles": "上傳文件",
       "authorizationExpired": "授權已過期，可重新開始或檢查已完成的授權結果",

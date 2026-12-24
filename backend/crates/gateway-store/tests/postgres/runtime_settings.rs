@@ -785,6 +785,9 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
         turn_state_probe_concurrency: None,
         account_affinity: None,
         session_affinity_ttl_hours: None,
+        migrate_session_on_account_loss: None,
+        require_codex_client: None,
+        session_error_protection: None,
         turn_state_injection_enabled: None,
         excel_default_models: Default::default(),
         turn_state_models: vec![
@@ -1048,6 +1051,40 @@ async fn legacy_probe_proxy_is_preserved_but_never_resolved_by_runtime_snapshot(
 }
 
 #[tokio::test]
+async fn affinity_upgrade_changes_only_the_mode_and_preserves_the_settings_row() {
+    let old = settings_migrator_through(127);
+    for (mode, expected) in [
+        ("strict", "strict"),
+        ("preferred", "preferred"),
+        ("relaxed", "strict"),
+    ] {
+        let Some(db) = TestDatabase::create_with_migrator("affinity_upgrade", &old).await else {
+            return;
+        };
+        sqlx::query("update runtime_settings set account_affinity=$1, max_concurrent_per_account=50, session_affinity_ttl_hours=37 where id=1")
+            .bind(mode).execute(&db.pool).await.unwrap();
+        let read = || {
+            sqlx::query_scalar::<_, Value>("select to_jsonb(s) from runtime_settings s where id=1")
+                .fetch_one(&db.pool)
+        };
+        let mut row = read().await.unwrap();
+        assert_eq!(
+            row.as_object_mut().unwrap().remove("account_affinity"),
+            Some(json!(mode))
+        );
+        row["account_affinity_json"] = json!({"mode":expected});
+        super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+        assert_eq!(read().await.unwrap(), row);
+        let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
+            .load_runtime_snapshot()
+            .await
+            .unwrap();
+        assert_eq!(snapshot.settings.account_affinity.as_str(), expected);
+        db.close().await;
+    }
+}
+
+#[tokio::test]
 async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_snapshot() {
     use gateway_core::account::AccountAffinity;
     let Some(db) = TestDatabase::create("account_affinity").await else {
@@ -1062,14 +1099,16 @@ async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_s
             .account_affinity,
         AccountAffinity::Strict
     );
-    for mode in [
-        AccountAffinity::Relaxed,
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-    ] {
+    sqlx::query("update runtime_settings set account_affinity_json = $1 where id=1")
+        .bind(json!({"mode":"strict","extension":{"keep":true}}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         let before = settings.load_runtime_settings().await.unwrap();
         let mut update = settings_with_margin(300);
         update.account_affinity = Some(mode);
+        update.migrate_session_on_account_loss = Some(mode != AccountAffinity::Preferred);
         settings.update_runtime_settings(update).await.unwrap();
         settings
             .update_runtime_settings(settings_with_margin(300))
@@ -1077,20 +1116,88 @@ async fn account_affinity_defaults_strict_and_round_trips_through_settings_and_s
             .unwrap();
         let loaded = settings.load_runtime_settings().await.unwrap();
         assert_eq!(loaded.account_affinity, mode);
+        let document: Value =
+            sqlx::query_scalar("select account_affinity_json from runtime_settings where id=1")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            document,
+            json!({"mode":mode.as_str(),"extension":{"keep":true}})
+        );
         assert!(loaded.config_revision > before.config_revision);
         let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
             .load_runtime_snapshot()
             .await
             .unwrap();
         assert_eq!(snapshot.settings.account_affinity, mode);
+        assert_eq!(
+            loaded.migrate_session_on_account_loss,
+            mode != AccountAffinity::Preferred
+        );
+        assert_eq!(
+            snapshot.settings.migrate_session_on_account_loss,
+            loaded.migrate_session_on_account_loss
+        );
         assert_eq!(loaded.session_affinity_ttl_hours, 24);
     }
-    assert!(
-        sqlx::query("update runtime_settings set account_affinity = 'invalid' where id = 1")
-            .execute(&db.pool)
-            .await
-            .is_err()
-    );
+    for invalid in [
+        json!({}),
+        json!([]),
+        json!({"mode": null}),
+        json!({"mode": 123}),
+    ] {
+        assert!(
+            sqlx::query("update runtime_settings set account_affinity_json = $1 where id = 1")
+                .bind(invalid)
+                .execute(&db.pool)
+                .await
+                .is_err()
+        );
+    }
+    sqlx::query("update runtime_settings set account_affinity_json = $1 where id = 1")
+        .bind(json!({"mode":"relaxed"}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(settings.load_runtime_settings().await.is_err());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn session_policy_revision_survives_omission_and_message_only_changes() {
+    let Some(db) = TestDatabase::create("session_revision").await else {
+        return;
+    };
+    let settings = PgRuntimeSettingsRepository::new(db.pool.clone());
+    let snapshots = PgRuntimeSnapshotRepository::new(db.pool.clone());
+    let initial = snapshots.load_runtime_snapshot().await.unwrap().settings;
+    assert!(initial.migrate_session_on_account_loss);
+    assert!(!initial.require_codex_client);
+    assert_eq!(initial.session_error_protection, Default::default());
+    let mut policy = initial.session_error_protection;
+    policy.threshold += 1;
+    let mut update = settings_with_margin(300);
+    update.session_error_protection = Some(policy.clone());
+    settings.update_runtime_settings(update).await.unwrap();
+    let revision = snapshots
+        .load_runtime_snapshot()
+        .await
+        .unwrap()
+        .settings
+        .session_error_protection_revision;
+    assert!(revision > initial.session_error_protection_revision);
+    policy.message = "Wait {remaining_seconds} seconds".to_owned();
+    let mut update = settings_with_margin(600);
+    update.session_error_protection = Some(policy.clone());
+    settings.update_runtime_settings(update).await.unwrap();
+    settings
+        .update_runtime_settings(settings_with_margin(900))
+        .await
+        .unwrap();
+    let saved = snapshots.load_runtime_snapshot().await.unwrap().settings;
+    assert_eq!(saved.session_error_protection_revision, revision);
+    assert_eq!(saved.session_error_protection, policy);
     db.close().await;
 }
 
@@ -1191,12 +1298,21 @@ async fn refresh_margin_change_should_preserve_existing_account_refresh_facts() 
 }
 
 #[tokio::test]
-async fn client_min_versions_should_round_trip_as_nullable_settings() {
+async fn codex_client_requirement_and_minimum_versions_round_trip_into_the_snapshot() {
+    use gateway_store::postgres::{PgRuntimeSnapshotRepository, RuntimeSnapshotRepository};
     let Some(database) = TestDatabase::create("client_min_versions").await else {
         return;
     };
     let repository = PgRuntimeSettingsRepository::new(database.pool.clone());
     let mut update = settings_with_margin(3_600);
+    assert!(
+        !repository
+            .load_runtime_settings()
+            .await
+            .unwrap()
+            .require_codex_client
+    );
+    update.require_codex_client = Some(true);
     update.min_codex_desktop_version = Some("26.825.6671".to_owned());
     update.min_codex_cli_version = Some("0.40.0".to_owned());
 
@@ -1209,6 +1325,12 @@ async fn client_min_versions_should_round_trip_as_nullable_settings() {
         .await
         .expect("load client min versions");
 
+    assert!(settings.require_codex_client);
+    let snapshot = PgRuntimeSnapshotRepository::new(database.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    assert!(snapshot.settings.require_codex_client);
     assert_eq!(
         settings.min_codex_desktop_version.as_deref(),
         Some("26.825.6671")
@@ -1873,6 +1995,8 @@ async fn overload_migration_preserves_existing_settings_and_round_trips_ordered_
     let after: Value = sqlx::query_scalar("select to_jsonb(s) - 'overload_wait_action' - 'overload_retry_delays_seconds' from runtime_settings s where id=1")
         .fetch_one(&db.pool).await.unwrap();
     assert_eq!(before, after);
+    // 先验证 0125 的独立变更，再用完整结构测试当前仓库的读写。
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
     let repository = PgRuntimeSettingsRepository::new(db.pool.clone());
     let saved = repository.load_runtime_settings().await.unwrap();
     assert_eq!(

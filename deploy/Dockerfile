@@ -8,7 +8,7 @@ FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e63
 
 WORKDIR /app/frontend
 COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
-RUN npm install --global pnpm@11.7.0 \
+RUN npm install --global pnpm@12.30.1 \
     && pnpm install --frozen-lockfile
 COPY frontend ./
 ARG CPR_WEB_BASE_PATH=/

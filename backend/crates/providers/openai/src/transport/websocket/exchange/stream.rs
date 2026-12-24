@@ -2,7 +2,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use bytes::Bytes;
+use crate::transport::response_stream::{ResponseChunk, ResponseStream};
 use gateway_core::diagnostics::{TraceContext, diagnostic_json};
 use gateway_core::engine::response_control::{ActiveResponseInterrupt, ResponseControl};
 use serde_json::json;
@@ -144,7 +144,7 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
     Ok(CodexWebSocketStreamingExchange {
         routing_affinity: response_metadata.routing_affinity,
         websocket_connection_id,
-        body: Box::pin(body),
+        body: ResponseStream::new(body),
         turn_state: response_metadata.turn_state,
         set_cookie_headers: response_metadata.set_cookie_headers,
         rate_limit_headers: response_metadata.rate_limit_headers,
@@ -175,7 +175,7 @@ struct WebSocketStreamDelivery {
     trace: TraceContext,
     shutdown: CancellationToken,
     downstream_cancellation: Option<gateway_core::lifecycle::CancellationToken>,
-    tx: mpsc::Sender<Result<Bytes, CodexWebSocketExchangeError>>,
+    tx: mpsc::Sender<Result<ResponseChunk, CodexWebSocketExchangeError>>,
 }
 
 impl WebSocketStreamDelivery {
@@ -198,7 +198,7 @@ impl WebSocketStreamDelivery {
 
     async fn send(
         &self,
-        event: Result<Bytes, CodexWebSocketExchangeError>,
+        event: Result<ResponseChunk, CodexWebSocketExchangeError>,
     ) -> Result<(), StreamWebSocketDiscardReason> {
         // 终态与错误也可能被满队列阻塞，所有交付等待都必须响应取消和停机
         tokio::select! {
@@ -313,7 +313,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         let raw = match message {
             tungstenite::Message::Text(text) => {
                 first_reply.take();
-                text.to_string()
+                text
             }
             tungstenite::Message::Binary(bytes) => {
                 drop(active_interrupt.take());
@@ -375,10 +375,10 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
             }
             _ => continue,
         };
-        trace.capture("upstream.event", raw.as_bytes());
         let documents = match parse_websocket_event_documents(&raw) {
             Ok(documents) => documents,
             Err(error) => {
+                trace.capture_parsed("upstream.event", raw.as_bytes(), None);
                 crate::transport::evidence::record_parse_gap(
                     trace,
                     "invalid_event_json",
@@ -405,6 +405,12 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
             }
         };
         let mut documents = documents.peekable();
+        // 拼接帧只记录一次原始消息，不能把第一段的解析结果算作整帧。
+        let parsed = documents.peek().and_then(|(part, value)| {
+            (part.len() == raw.len() && (!value.is_null() || part.trim() == "null"))
+                .then_some(value)
+        });
+        trace.capture_parsed("upstream.event", raw.as_bytes(), parsed);
         while let Some((raw, value)) = documents.next() {
             let reduced =
                 match reduce_websocket_event(raw, &value, &mut metadata, &mut continuation) {
@@ -487,6 +493,8 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                 ExchangeAction::Forward { terminal } => terminal,
                 ExchangeAction::Ignore => continue,
             };
+            let parsed = (!value.is_null() || raw.trim() == "null").then_some(value);
+            let frame = ResponseChunk::websocket(raw.into(), parsed);
             if terminal.is_some() {
                 drop(active_interrupt.take());
             }
@@ -503,9 +511,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                     )
                     .await;
                     drop(session_proxy.take());
-                    let _ = delivery
-                        .send(Ok(Bytes::copy_from_slice(raw.as_bytes())))
-                        .await;
+                    let _ = delivery.send(Ok(frame)).await;
                     return;
                 }
                 match terminal {
@@ -549,15 +555,10 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                 }
                 // 终态资源收尾完成后再交付，满队列不能扣住续接及代理许可。
                 drop(session_proxy.take());
-                let _ = delivery
-                    .send(Ok(Bytes::copy_from_slice(raw.as_bytes())))
-                    .await;
+                let _ = delivery.send(Ok(frame)).await;
                 return;
             }
-            if let Err(reason) = delivery
-                .send(Ok(Bytes::copy_from_slice(raw.as_bytes())))
-                .await
-            {
+            if let Err(reason) = delivery.send(Ok(frame)).await {
                 drop(active_interrupt.take());
                 discard_stream_websocket(websocket, pool_return, reason).await;
                 return;

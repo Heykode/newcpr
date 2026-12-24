@@ -189,24 +189,34 @@ impl CodexCredentialSelector {
             .filter(|_| !request.attempt.is_diagnostic_required_account());
         let policy = request.attempt.account_selection_policy();
         let mut binding_account = image_primary.unwrap_or(account);
-        if policy.account_affinity() == AccountAffinity::Preferred
-            && !binding_off_shift
-            && let Some(primary) = expected
-            && (primary.account_id() == account
-                || pinned
-                || !self
-                    .preferred_primary_needs_migration(
-                        primary,
-                        Duration::from_secs(
-                            request
-                                .attempt
-                                .request_tuning()
-                                .account_concurrency_wait_timeout_seconds,
-                        ),
-                    )
-                    .await?)
-        {
-            binding_account = primary.account_id();
+        if let Some(primary) = expected.filter(|primary| {
+            policy.account_affinity() == AccountAffinity::Preferred
+                && !binding_off_shift
+                && !pinned
+                && primary.account_id() != account
+        }) {
+            if !self
+                .preferred_primary_needs_migration(
+                    primary,
+                    if request.is_cache_preference() {
+                        policy.with_migrate_session_on_account_loss(true)
+                    } else {
+                        policy
+                    },
+                    Duration::from_secs(
+                        request
+                            .attempt
+                            .request_tuning()
+                            .account_concurrency_wait_timeout_seconds,
+                    ),
+                )
+                .await?
+            {
+                binding_account = primary.account_id();
+            }
+        } else {
+            // 优先模式的分流判断已读取真实主账号，其余路径在提交绑定前做同样的终检。
+            self.check_session_owner(request, expected, &[]).await?;
         }
         // Exact continuation is authorized independently and must not restore an old owner.
         if pinned && expected.is_some_and(|binding| binding.account_id() != account) {
@@ -311,6 +321,7 @@ impl CodexCredentialSelector {
     async fn preferred_primary_needs_migration(
         &self,
         binding: &ProviderSessionAffinityBinding,
+        policy: gateway_core::account::AccountSelectionPolicy,
         recovery_window: Duration,
     ) -> Result<bool, CredentialSelectionError> {
         let Some(account) = self
@@ -319,18 +330,14 @@ impl CodexCredentialSelector {
             .get_account(binding.account_id())
             .await
             .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
+            .filter(|account| account.can_retain_session(&self.provider_kind))
         else {
-            return Ok(true);
+            return if policy.migrate_session_on_account_loss() {
+                Ok(true)
+            } else {
+                Err(CredentialSelectionError::SessionMigrationBlocked)
+            };
         };
-        if !account.enabled()
-            || account.provider() != &self.provider_kind
-            || matches!(
-                account.credential_state(),
-                CredentialState::Expired | CredentialState::Banned | CredentialState::Invalid
-            )
-        {
-            return Ok(true);
-        }
         let now = SystemTime::now();
         // 接近 reset 时保留主账号，并给已到 reset 的额度复核同长度的恢复宽限
         Ok(account.quota().is_exhausted()

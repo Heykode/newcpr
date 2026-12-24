@@ -1,6 +1,232 @@
 //! 无显式会话时，选号提示的优先级、隔离边界与完整历史要求
 
 use super::*;
+use gateway_protocol::openai::{
+    OPENAI_SCHEDULING_SESSION_HINT_CONTEXT_KEY, OpenAiSchedulingSessionHint,
+};
+
+fn affinity_attempt(
+    request_id: &str,
+    scope: Arc<FrozenAccountScope>,
+    policy: gateway_core::account::AccountSelectionPolicy,
+    required: Option<ProviderAccountId>,
+) -> AttemptContext {
+    AttemptContext::new(
+        RequestAttemptContext::new(
+            ModelRequestId::new(request_id).unwrap(),
+            ClientApiKeyId::new("key_openai_contract").unwrap(),
+        ),
+        NonZeroU32::MIN,
+        SystemTime::now() + Duration::from_secs(5),
+        policy,
+        AccountAttemptContext::new(BTreeSet::new(), required, None).with_account_scope(scope),
+        None,
+        CancellationToken::new(),
+    )
+}
+
+#[tokio::test]
+async fn client_headers_select_accounts_without_creating_codex_sessions() {
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
+    use gateway_protocol::chat_completions::CHAT_PROTOCOL;
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_affinity").await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity(&store, affinity.clone());
+    let select =
+        async |protocol: &str, mode, session: &str, x_session: &str, conversation: &str| {
+            let before = affinity.lookup_keys().len();
+            let body = if protocol == CHAT_PROTOCOL {
+                json!({"model":"gpt-5.4","messages":[{"role":"user","content":"next turn"}]})
+            } else {
+                json!({"model":"gpt-5.4","input":"hello","prompt_cache_key":"shared"})
+            };
+            let payload = ProtocolPayload::json_object(protocol, body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([
+                    ("session_id".into(), json!(session)),
+                    (
+                        OPENAI_SCHEDULING_SESSION_HINT_CONTEXT_KEY.into(),
+                        OpenAiSchedulingSessionHint::new("x-session-id", x_session)
+                            .or_else(|| {
+                                OpenAiSchedulingSessionHint::new("x-conversation-id", conversation)
+                            })
+                            .unwrap()
+                            .to_context_value(),
+                    ),
+                ]));
+            let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+            let attempt = context_with_policy(
+                "req_header_preference",
+                CancellationToken::new(),
+                contract_account_scope(),
+                account_policy().with_account_affinity(mode),
+            );
+            drop(
+                provider
+                    .execute(planned_request("openai", operation), attempt)
+                    .await
+                    .unwrap(),
+            );
+            affinity.lookup_keys().get(before).cloned()
+        };
+
+    let conversation = select("openai", Strict, "", "  ", "one").await.unwrap();
+    assert_eq!(
+        select(CHAT_PROTOCOL, Preferred, "", "", "one").await,
+        Some(conversation.clone())
+    );
+    assert_ne!(
+        select("openai", Strict, "", "", "two").await.unwrap(),
+        conversation
+    );
+    let session = select("openai", Strict, "", "one", "two").await.unwrap();
+    assert_ne!(session, conversation);
+    assert_eq!(
+        select(CHAT_PROTOCOL, Strict, "", "one", "three").await,
+        Some(session.clone())
+    );
+    let native = select("openai", Strict, "one", "one", "two").await.unwrap();
+    assert_ne!(native, session);
+    assert_eq!(
+        select("openai", Strict, "one", "two", "").await,
+        Some(native)
+    );
+}
+
+#[tokio::test]
+async fn explicit_session_headers_keep_migration_protection_even_with_a_cache_key() {
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
+
+    for header in ["x-session-id", "x-conversation-id"] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_subagent_a").await;
+        let provider = provider_with_affinity(&store, Arc::new(MemorySessionAffinity::default()));
+        let body = json!({"input":"hello", "prompt_cache_key":"shared"});
+        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+            .unwrap()
+            .with_context(Map::from_iter([(
+                OPENAI_SCHEDULING_SESSION_HINT_CONTEXT_KEY.into(),
+                OpenAiSchedulingSessionHint::new(header, "same-session")
+                    .unwrap()
+                    .to_context_value(),
+            )]));
+        let select = |mode| {
+            let operation =
+                Operation::Generate(GenerateRequest::from_protocol_payload(payload.clone()));
+            provider.execute(
+                planned_request("openai", operation),
+                context_with_policy(
+                    "req_header_loss",
+                    CancellationToken::new(),
+                    contract_account_scope(),
+                    account_policy()
+                        .with_account_affinity(mode)
+                        .with_migrate_session_on_account_loss(false),
+                ),
+            )
+        };
+        let primary = select(Preferred)
+            .await
+            .unwrap()
+            .metadata()
+            .provider_account_id()
+            .clone();
+        store.set_enabled(&primary, false).await.unwrap();
+        create_account(&store, "acct_subagent_b").await;
+        for mode in [Preferred, Strict] {
+            let error = select(mode)
+                .await
+                .err()
+                .expect("session migration is disabled");
+            assert_eq!(error.kind(), ProviderErrorKind::SessionPolicyRestricted);
+            assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cache_hints_can_change_accounts_when_session_migration_is_disabled() {
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
+    use gateway_core::provider_ports::ProviderSessionAffinityPort;
+
+    for mode in [Preferred, Strict] {
+        for body in [
+            json!({"input":"hello"}),
+            json!({"input":"hello","prompt_cache_key":"same-prompt"}),
+        ] {
+            let store = Arc::new(MemoryAccountStore::default());
+            create_account(&store, "acct_subagent_a").await;
+            let affinity = Arc::new(MemorySessionAffinity::default());
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/codex/responses"))
+                .and(wiremock::matchers::header(
+                    "chatgpt-account-id",
+                    "chatgpt-acct_subagent_b",
+                ))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("content-type", "text/event-stream")
+                        .set_body_string(CAPTURE_COMPLETED_SSE),
+                )
+                .expect(2)
+                .mount(&server)
+                .await;
+            let provider =
+                provider_with_affinity_and_base_url(&store, affinity.clone(), server.uri());
+            let policy = account_policy()
+                .with_account_affinity(mode)
+                .with_migrate_session_on_account_loss(false);
+            let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([("use_websocket".into(), json!(false))]));
+            let select = |required| {
+                let operation =
+                    Operation::Generate(GenerateRequest::from_protocol_payload(payload.clone()));
+                provider.execute(
+                    planned_request("openai", operation),
+                    affinity_attempt("req_cache_loss", contract_account_scope(), policy, required),
+                )
+            };
+            let primary = ProviderAccountId::new("acct_subagent_a").unwrap();
+            let spare = ProviderAccountId::new("acct_subagent_b").unwrap();
+            // 首次点名探测不应为后续普通请求建立缓存偏好
+            drop(select(Some(primary.clone())).await.unwrap());
+            assert!(affinity.lookup_keys().is_empty());
+            assert_eq!(affinity.binding_count(), 0);
+            assert_eq!(
+                select(None).await.unwrap().metadata().provider_account_id(),
+                &primary
+            );
+            let key = gateway_core::provider_ports::ProviderSessionAffinityKey::try_new(
+                affinity.lookup_keys()[0].clone(),
+            )
+            .unwrap();
+            let provider_kind = ProviderKind::new("openai").unwrap();
+            store.set_enabled(&primary, false).await.unwrap();
+            create_account(&store, "acct_subagent_b").await;
+            let error = select(Some(primary.clone()))
+                .await
+                .err()
+                .expect("disabled account");
+            assert_eq!(error.kind(), ProviderErrorKind::NoEligibleAccount);
+            // 指定 B 只影响本次请求，普通请求随后才能把缓存偏好更新为 B
+            for (required, expected) in [(Some(spare.clone()), &primary), (None, &spare)] {
+                let mut stream = select(required).await.unwrap();
+                while let Some(event) = stream.next().await {
+                    event.unwrap();
+                }
+                assert_eq!(
+                    affinity.load(&provider_kind, &key).await.unwrap().as_ref(),
+                    Some(expected)
+                );
+            }
+            server.verify().await;
+        }
+    }
+}
 
 #[tokio::test]
 async fn cache_preference_keys_follow_client_hints_or_the_opening_messages() {
@@ -113,7 +339,12 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_old").await;
     for waiting in [false, true] {
-        for mode in [AccountAffinity::Preferred, AccountAffinity::Strict] {
+        for (mode, migrate) in [
+            (AccountAffinity::Preferred, true),
+            (AccountAffinity::Preferred, false),
+            (AccountAffinity::Strict, true),
+            (AccountAffinity::Strict, false),
+        ] {
             for affinity in [
                 MemorySessionAffinity::with_operation_delay(Duration::from_secs(1)),
                 MemorySessionAffinity::with_claim_barrier(2),
@@ -140,7 +371,9 @@ async fn cache_preference_storage_timeouts_follow_the_affinity_mode() {
                             "req_cache_store_timeout",
                             CancellationToken::new(),
                             contract_account_scope(),
-                            account_policy().with_account_affinity(mode),
+                            account_policy()
+                                .with_account_affinity(mode)
+                                .with_migrate_session_on_account_loss(migrate),
                         )
                         .with_request_tuning(
                             gateway_core::routing::RequestTuning {
@@ -316,37 +549,6 @@ async fn strict_cache_preference_waits_and_preserves_binding_on_rejected_waits()
             assert!(server.received_requests().await.unwrap().is_empty());
         }
     }
-}
-
-#[tokio::test]
-async fn relaxed_mode_skips_cache_preferences_and_sessionless_turn_aliases() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_affinity").await;
-    let affinity = Arc::new(MemorySessionAffinity::default());
-    let provider = provider_with_affinity(&store, affinity.clone());
-    for hint in [false, true] {
-        let mut body = json!({"input":"hello", "turn_id":"unowned-turn"});
-        if hint {
-            body["prompt_cache_key"] = json!("client-hint");
-        }
-        let payload =
-            ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap();
-        drop(
-            provider
-                .execute(
-                    planned_request(
-                        "openai",
-                        Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
-                    ),
-                    relaxed_context("req_relaxed_cache", CancellationToken::new()),
-                )
-                .await
-                .unwrap(),
-        );
-    }
-    assert!(affinity.lookup_keys().is_empty());
-    assert_eq!(affinity.binding_count(), 0);
-    assert_eq!(affinity.alias_count(), 0);
 }
 
 #[tokio::test]

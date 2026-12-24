@@ -448,48 +448,86 @@ pub(super) fn decode_decompressed(
 /// zstd 回溯窗口独立于输出上限，调大管理设置不能放大解码器内部分配。
 pub(super) const MAX_ZSTD_WINDOW_LOG: u32 = 26;
 
-/// 按 `Content-Encoding` 解压下游请求体。
-///
-/// 未压缩与 `identity` 借用原始正文；压缩正文在读取过程中限制展开大小，
-/// 避免先完整分配再检查。只接受单一编码，重复头和叠加编码不能只解释第一项。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestEncoding {
+    Identity,
+    Gzip,
+    Deflate,
+    Zstd,
+}
+
+impl RequestEncoding {
+    /// 只接受单一编码，重复头和叠加编码不能只解释第一项
+    pub(super) fn from_headers(headers: &HeaderMap) -> Result<Self, RequestDecodeError> {
+        let mut values = headers
+            .get_all(axum::http::header::CONTENT_ENCODING)
+            .iter()
+            .map(|value| {
+                value
+                    .to_str()
+                    .map_err(|_| RequestDecodeError::MalformedJson)
+            });
+        let mut encoding = Cow::Borrowed(values.next().transpose()?.unwrap_or_default());
+        for value in values {
+            encoding.to_mut().push(',');
+            encoding.to_mut().push_str(value?);
+        }
+        let encoding = encoding.trim();
+        if encoding.is_empty() {
+            return Ok(Self::Identity);
+        }
+        [Self::Identity, Self::Gzip, Self::Deflate, Self::Zstd]
+            .into_iter()
+            .find(|known| known.as_str().eq_ignore_ascii_case(encoding))
+            .ok_or_else(|| RequestDecodeError::UnsupportedContentEncoding {
+                encoding: encoding.to_ascii_lowercase(),
+            })
+    }
+
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Identity => "identity",
+            Self::Gzip => "gzip",
+            Self::Deflate => "deflate",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    /// 未压缩时借用原始正文，压缩正文在读取过程中限制展开大小
+    pub(super) fn decompress(
+        self,
+        body: &[u8],
+        max_decompressed_bytes: usize,
+    ) -> Result<Cow<'_, [u8]>, RequestDecodeError> {
+        match self {
+            Self::Identity => Ok(Cow::Borrowed(body)),
+            Self::Gzip => {
+                let decoder = flate2::read::MultiGzDecoder::new(body);
+                read_bounded(decoder, max_decompressed_bytes).map(Cow::Owned)
+            }
+            Self::Deflate => {
+                let decoder = flate2::read::ZlibDecoder::new(body);
+                read_bounded(decoder, max_decompressed_bytes).map(Cow::Owned)
+            }
+            Self::Zstd => {
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(body)
+                    .map_err(|_| RequestDecodeError::MalformedJson)?;
+                decoder
+                    .window_log_max(MAX_ZSTD_WINDOW_LOG)
+                    .map_err(|_| RequestDecodeError::MalformedJson)?;
+                read_bounded(decoder, max_decompressed_bytes).map(Cow::Owned)
+            }
+        }
+    }
+}
+
+/// 按 `Content-Encoding` 解压下游请求体
 pub(in crate::openai) fn decompress_request_body_limit<'a>(
     body: &'a [u8],
     headers: &HeaderMap,
     max_decompressed_bytes: usize,
 ) -> Result<Cow<'a, [u8]>, RequestDecodeError> {
-    let encoding = headers
-        .get_all(axum::http::header::CONTENT_ENCODING)
-        .iter()
-        .map(|value| {
-            value
-                .to_str()
-                .map_err(|_| RequestDecodeError::MalformedJson)
-        })
-        .collect::<Result<Vec<_>, _>>()?
-        .join(",");
-    match encoding.trim().to_ascii_lowercase().as_str() {
-        "" | "identity" => Ok(Cow::Borrowed(body)),
-        "gzip" => {
-            let decoder = flate2::read::MultiGzDecoder::new(body);
-            read_bounded(decoder, max_decompressed_bytes).map(Cow::Owned)
-        }
-        "deflate" => {
-            let decoder = flate2::read::ZlibDecoder::new(body);
-            read_bounded(decoder, max_decompressed_bytes).map(Cow::Owned)
-        }
-        "zstd" => {
-            let mut decoder = zstd::stream::read::Decoder::with_buffer(body)
-                .map_err(|_| RequestDecodeError::MalformedJson)?;
-            // 输出有界之外，也限制压缩帧声明的回溯窗口，防止解码器内部过量分配。
-            decoder
-                .window_log_max(MAX_ZSTD_WINDOW_LOG)
-                .map_err(|_| RequestDecodeError::MalformedJson)?;
-            read_bounded(decoder, max_decompressed_bytes).map(Cow::Owned)
-        }
-        other => Err(RequestDecodeError::UnsupportedContentEncoding {
-            encoding: other.to_owned(),
-        }),
-    }
+    RequestEncoding::from_headers(headers)?.decompress(body, max_decompressed_bytes)
 }
 
 fn read_bounded<R: std::io::Read>(
@@ -581,10 +619,12 @@ pub(super) fn decode_request_object(
 
     let semantics =
         gateway_protocol::openai::codex_responses_request_semantics(&object, &protocol_context);
-    let client_turn = if object.get("generate").and_then(Value::as_bool) != Some(false)
-        && semantics.request_kind.as_deref() == Some("turn")
-        && !semantics.compact
-    {
+    let client_session_id = if semantics.request_kind.as_deref() == Some("prewarm") {
+        None
+    } else {
+        gateway_protocol::openai::codex::codex_account_session_id(&object, &protocol_context)
+    };
+    let client_turn = if semantics.request_kind.as_deref() == Some("turn") && !semantics.compact {
         gateway_protocol::openai::codex::codex_client_turn_ids(&object, &protocol_context)
             .and_then(|(thread, turn)| gateway_core::operation::ClientTurn::new(thread, turn))
     } else {
@@ -597,7 +637,9 @@ pub(super) fn decode_request_object(
         })?
         .with_context(protocol_context);
     let operation = Operation::Generate(
-        GenerateRequest::from_protocol_payload(payload).with_client_turn(client_turn),
+        GenerateRequest::from_protocol_payload(payload)
+            .with_client_session_id(client_session_id)
+            .with_client_turn(client_turn),
     );
     Ok(DecodedResponsesRequest {
         operation,

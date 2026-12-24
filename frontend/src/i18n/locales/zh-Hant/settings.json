@@ -139,6 +139,7 @@
       "sourceHelp": "從 models.dev 獲取社區價目，保留人工單價與倍率",
       "lastSynced": "最近同步：{syncTime}",
       "syncPriceList": "同步價目",
+      "syncedSource": "已同步",
       "addModel": "添加模型",
       "unitHelp": "價格單位：USD / 百萬 Token，查看定價說明",
       "unitPriceUnitUsdMTokens": "單價單位：USD / 1M Tokens",
@@ -198,12 +199,10 @@
     },
     "affinity": {
       "modes": {
-        "relaxed": "寬鬆",
         "preferred": "優先",
         "strict": "嚴格",
-        "relaxedHelp": "寬鬆：會話內請求直接按調度策略選號，不優先主賬號",
-        "preferredHelp": "優先：會話內請求優先沿用主賬號，短時繁忙可臨時分流，停用或長期不可用時遷移會話綁定",
-        "strictHelp": "嚴格：同一會話共用賬號，子線程等待當前賬號，並跟隨主線程換號"
+        "preferredHelp": "優先：優先使用主賬號，繁忙時可暫時分流",
+        "strictHelp": "嚴格：優先沿用同一賬號，啟用排隊時等待繁忙賬號"
       },
       "title": "親和策略",
       "mode": "賬號親和",
@@ -211,13 +210,20 @@
       "accountAffinityInstructions": "賬號親和說明",
       "policyHelp": "重新選號仍遵循當前調度策略",
       "duration": "親和時長",
-      "durationHelp": "賬號綁定的保留時間，成功調度後續期",
+      "durationHelp": "成功調度後續期",
       "durationHours": "親和時長（小時）",
       "hours": "小時",
       "maxAccountSwitches": "最大換號次數",
       "switchLimitHelp": "每個請求 0–31 次，0 表示故障時不換號",
       "switchLimitTitle": "最大換號次數說明",
-      "switchLimitExceptions": "額度耗盡或帳號明確不支援目標模型時，仍可安全重選，不佔故障換號次數。一般限流、容量不足和連線失敗仍受限制。"
+      "switchLimitExceptions": "額度耗盡或帳號明確不支援目標模型時，仍可安全重選，不佔故障換號次數。一般限流、容量不足和連線失敗仍受限制。",
+      "accountLoss": "原賬號失效時",
+      "migrationScope": "僅影響綁定期內的會話",
+      "autoMigrate": "自動遷移",
+      "blockMigration": "禁止遷移",
+      "migrationTitle": "舊會話遷移說明",
+      "accountLossHelp": "適用於賬號被停用、刪除、封禁或憑證無法自動恢復的情況。限流和額度耗盡不受影響",
+      "blockMigrationHelp": "自動遷移會重新選號。禁止遷移時，需建立新會話或等待原賬號恢復"
     },
     "autoDisable": {
       "overloadProtection": "過載保護",
@@ -583,7 +589,12 @@
       "codexDesktopMinimumVersion": "Codex Desktop 最低版本",
       "onlyCheckDesktopVersionEG": "只檢查桌面端應用版本，例如 26.825.51511",
       "codexCliMinimumVersion": "Codex CLI 最低版本",
-      "minimumVersionHelp": "只檢查獨立終端版本，例如 0.152.0"
+      "minimumVersionHelp": "只檢查獨立終端版本，例如 0.152.0",
+      "requireCodexClient": "官方客戶端",
+      "official": "官方",
+      "officialHelp": "選擇「官方」後，所有平台僅允許已識別的 Codex 客戶端呼叫模型",
+      "allHelp": "選擇「全部」後，仍會檢查已設定的最低版本",
+      "identificationHelp": "閘道根據請求標頭識別客戶端，無法防止偽造"
     },
     "privacy": {
       "preview": {
@@ -850,7 +861,20 @@
       },
       "moreValues": "{values} 或其他 {count} 項",
       "messageHelp": "包含匹配檢查錯誤信息的前 8 KiB，保留完整字符，等值匹配比較完整信息，超長信息不會被視爲字段缺失",
-      "limitsHelp": "最多 32 條規則，每條 8 個條件，每個條件 16 個候選值，所有規則文本與探測模型合計不超過 64 KiB UTF-8"
+      "sessionLimitsHelp": "最多 32 條規則，每條 8 個條件，每個條件 16 個候選值，所有規則文本與凍結提示合計不超過 64 KiB UTF-8",
+      "limitsHelp": "最多 32 條規則，每條 8 個條件，每個條件 16 個候選值，所有規則文本與探測模型合計不超過 64 KiB UTF-8",
+      "account": "帳號保護",
+      "session": "工作階段保護",
+      "sessionDescription": "依用戶端金鑰和工作階段 ID 累計符合規則的失敗，達到門檻後僅凍結該工作階段",
+      "enableSession": "啟用工作階段保護",
+      "sessionCooldownHelp": "到期自動解除，期間再次請求不會延長冷卻",
+      "message": "凍結提示",
+      "freezeMessageHelp": "凍結期間回傳給用戶端的錯誤訊息",
+      "freezeMessageTitle": "凍結提示用法",
+      "freezeMessageTiming": "觸發凍結的請求仍會回傳原始錯誤，只有凍結期間的後續請求會收到這則提示",
+      "freezeMessageParameter": "選填，顯示無條件進位的剩餘秒數\n其他預留位置會原樣顯示",
+      "freezeMessageExample": "剩餘 {seconds} 秒時的提示",
+      "invalidMessage": "請輸入 1～1024 個字元的單行提示"
     },
     "units": {
       "days": "天",

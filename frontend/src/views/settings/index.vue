@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { BuiltinProvider } from '@/providers/catalog'
 import { Save } from '@lucide/vue'
-import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
+import { descriptionOverflowKey } from '@/components/base/BaseForm/context'
 import BaseForm from '@/components/base/BaseForm/index.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
@@ -82,6 +83,7 @@ const {
 } = useSettingsForm()
 
 const profileCard = useTemplateRef<InstanceType<typeof OutboundUserAgentCard>>('profileCard')
+const protectionCard = useTemplateRef<InstanceType<typeof AccountErrorProtectionCard>>('protectionCard')
 const settingsForm = useTemplateRef<InstanceType<typeof BaseForm>>('settingsForm')
 const validationModel = computed(() => ({ ...form, modelMappings: mappings.value }))
 const settingsRules = useSettingsFormRules(form)
@@ -94,6 +96,10 @@ async function requestSave() {
   configurationScope.value = 'common'
   await nextTick()
   const first = settingsForm.value?.fields.find(field => field.validateState === 'error')
+  if (first) {
+    protectionCard.value?.showField(first.propString)
+    await nextTick()
+  }
   first?.scrollIntoView({ block: 'center' })
   first?.focus()
 }
@@ -125,6 +131,7 @@ watch(
   },
   { immediate: true },
 )
+provide(descriptionOverflowKey, true)
 </script>
 
 <template>
@@ -193,6 +200,7 @@ watch(
 
         <RuntimeSettingsCard
           v-model:account-affinity="form.accountAffinity"
+          v-model:migrate-session-on-account-loss="form.migrateSessionOnAccountLoss"
           v-model:session-affinity-ttl-hours="sessionAffinityTtlHoursValue"
           v-model:max-concurrent-per-account="maxConcurrentPerAccountValue"
           v-model:openai-guardian-reserved-concurrency="openaiGuardianReservedConcurrencyValue"
@@ -205,7 +213,7 @@ watch(
           :disabled="loading || saving"
         />
 
-        <AccountErrorProtectionCard v-model="form.accountErrorProtection" :disabled="loading || saving" />
+        <AccountErrorProtectionCard ref="protectionCard" v-model:session="form.sessionErrorProtection" v-model="form.accountErrorProtection" :disabled="loading || saving" />
 
         <AccountWarmupCard
           v-model:enabled="form.accountWarmupEnabled"
@@ -221,6 +229,7 @@ watch(
         />
 
         <ClientVersionSettings
+          v-model:require-codex-client="form.requireCodexClient"
           v-model:min-codex-desktop-version="form.minCodexDesktopVersion"
           v-model:min-codex-cli-version="form.minCodexCliVersion"
           :loading="loading"

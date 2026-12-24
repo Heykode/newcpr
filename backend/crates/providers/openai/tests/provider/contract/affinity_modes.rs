@@ -282,7 +282,7 @@ fn native_context(mode: AccountAffinity) -> AttemptContext {
     );
     AttemptContext::new(
         RequestAttemptContext::new(
-            ModelRequestId::new("req_native_relaxed").unwrap(),
+            ModelRequestId::new("req_native_preferred").unwrap(),
             client_key,
         ),
         NonZeroU32::MIN,
@@ -345,49 +345,6 @@ async fn fixture() -> (
 }
 
 #[tokio::test]
-async fn relaxed_child_uses_normal_weight_order_and_migrates_the_shared_root() {
-    for busy in [false, true] {
-        let (provider, affinity, leases, _upstream) = fixture().await;
-        if busy {
-            leases
-                .busy_accounts
-                .lock()
-                .unwrap()
-                .insert(ProviderAccountId::new("acct_subagent_a").unwrap());
-        }
-        let stream = provider
-            .execute(
-                generate("root", Some("child"), None),
-                mode_context(AccountAffinity::Relaxed),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            stream.metadata().provider_account_id().as_str(),
-            "acct_subagent_b"
-        );
-        drop(stream);
-        assert_eq!(
-            affinity.binding_count(),
-            1,
-            "child shares and updates the root binding"
-        );
-        leases.busy_accounts.lock().unwrap().clear();
-        let root = provider
-            .execute(
-                generate("root", None, None),
-                mode_context(AccountAffinity::Relaxed),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            root.metadata().provider_account_id().as_str(),
-            "acct_subagent_b"
-        );
-    }
-}
-
-#[tokio::test]
 async fn child_model_access_timeout_is_explained_without_changing_affinity_modes() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_subagent_a").await;
@@ -443,7 +400,7 @@ async fn child_model_access_timeout_is_explained_without_changing_affinity_modes
     ));
     let scoped = |mode| {
         context_with_policy(
-            "req_relaxed_model_access",
+            "req_preferred_model_access",
             CancellationToken::new(),
             scope.clone(),
             account_policy().with_account_affinity(mode),
@@ -531,7 +488,7 @@ async fn child_model_access_timeout_is_explained_without_changing_affinity_modes
     let child = provider
         .execute(
             generate("root", Some("child"), None),
-            scoped(AccountAffinity::Relaxed),
+            scoped(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
@@ -547,7 +504,7 @@ async fn child_model_access_timeout_is_explained_without_changing_affinity_modes
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(bound.as_str(), "acct_subagent_b");
+    assert_eq!(bound.as_str(), "acct_subagent_a");
     assert_eq!(affinity.binding_count(), 1);
     server.verify().await;
 }
@@ -563,7 +520,7 @@ async fn child_turn_alias_accepts_siblings_across_modes_but_rejects_another_root
     let child = provider
         .execute(
             generate("root", Some("child"), Some("turn-mode")),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
@@ -574,9 +531,8 @@ async fn child_turn_alias_accepts_siblings_across_modes_but_rejects_another_root
     drop(child);
     leases.busy_accounts.lock().unwrap().clear();
     for (mode, expected) in [
-        (AccountAffinity::Strict, "acct_subagent_b"),
-        (AccountAffinity::Preferred, "acct_subagent_b"),
-        (AccountAffinity::Relaxed, "acct_subagent_b"),
+        (AccountAffinity::Strict, "acct_subagent_a"),
+        (AccountAffinity::Preferred, "acct_subagent_a"),
     ] {
         for body in [
             json!({"prompt":"square"}),
@@ -618,7 +574,7 @@ async fn child_turn_alias_accepts_siblings_across_modes_but_rejects_another_root
     let error = provider
         .execute(
             generate("another-root", Some("child"), Some("turn-mode")),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .err()
@@ -627,7 +583,7 @@ async fn child_turn_alias_accepts_siblings_across_modes_but_rejects_another_root
 }
 
 #[tokio::test]
-async fn strict_child_turn_alias_does_not_force_follow_only_after_switching_to_relaxed() {
+async fn strict_child_turn_alias_does_not_force_follow_only_after_switching_to_preferred() {
     let (provider, affinity, leases, upstream) = fixture().await;
     drop(
         provider
@@ -641,13 +597,13 @@ async fn strict_child_turn_alias_does_not_force_follow_only_after_switching_to_r
     let stream = provider
         .execute(
             generate("root", Some("child"), Some("turn-legacy")),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
     assert_eq!(
         stream.metadata().provider_account_id().as_str(),
-        "acct_subagent_b"
+        "acct_subagent_a"
     );
     drop(stream);
     assert_eq!(affinity.binding_count(), 1);
@@ -660,7 +616,7 @@ async fn strict_child_turn_alias_does_not_force_follow_only_after_switching_to_r
     let selected = provider
         .execute(
             generate("root", Some("child"), Some("turn-legacy")),
-            mode_context(AccountAffinity::Relaxed).with_request_tuning(
+            mode_context(AccountAffinity::Preferred).with_request_tuning(
                 gateway_core::routing::RequestTuning {
                     account_concurrency_wait_timeout_seconds: 1,
                     ..Default::default()
@@ -692,7 +648,7 @@ async fn strict_mode_child_alias_reclaims_one_shared_root_after_expiry() {
         provider
             .execute(
                 generate("root", Some("child"), Some("turn-lost-root")),
-                mode_context(AccountAffinity::Relaxed),
+                mode_context(AccountAffinity::Preferred),
             )
             .await
             .unwrap(),
@@ -721,7 +677,7 @@ async fn strict_mode_child_alias_reclaims_one_shared_root_after_expiry() {
     let child = provider
         .execute(
             generate("root", Some("child"), Some("turn-lost-root")),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
@@ -733,7 +689,7 @@ async fn strict_mode_child_alias_reclaims_one_shared_root_after_expiry() {
 }
 
 #[tokio::test]
-async fn relaxed_search_and_compact_update_the_same_root_binding() {
+async fn preferred_search_and_compact_return_to_the_same_root_binding() {
     let (provider, affinity, leases, _upstream) = fixture().await;
     leases
         .busy_accounts
@@ -744,7 +700,7 @@ async fn relaxed_search_and_compact_update_the_same_root_binding() {
         provider
             .execute(
                 generate("root", Some("child"), None),
-                mode_context(AccountAffinity::Relaxed),
+                mode_context(AccountAffinity::Preferred),
             )
             .await
             .unwrap(),
@@ -760,13 +716,13 @@ async fn relaxed_search_and_compact_update_the_same_root_binding() {
     let stream = provider
         .execute(
             planned_provider_endpoint_request("openai", search),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
     assert_eq!(
         stream.metadata().provider_account_id().as_str(),
-        "acct_subagent_b"
+        "acct_subagent_a"
     );
     drop(stream);
     let compact = Operation::Compact(gateway_core::operation::CompactRequest::from_raw_json(
@@ -781,13 +737,13 @@ async fn relaxed_search_and_compact_update_the_same_root_binding() {
     let stream = provider
         .execute(
             planned_request("openai", compact),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
     assert_eq!(
         stream.metadata().provider_account_id().as_str(),
-        "acct_subagent_b"
+        "acct_subagent_a"
     );
     drop(stream);
     assert_eq!(affinity.binding_count(), 1);
@@ -816,7 +772,8 @@ async fn soft_affinity_restored_owner_still_overrides_root_and_turn_alias() {
         ]));
     let restored = GenerateRequest::from_protocol_payload(payload)
         .with_provider_session_state(generation.provider_session_state("openai").unwrap().clone());
-    for mode in [AccountAffinity::Relaxed, AccountAffinity::Preferred] {
+    {
+        let mode = AccountAffinity::Preferred;
         let stream = provider
             .execute(
                 planned_request("openai", Operation::Generate(restored.clone())),
@@ -833,7 +790,7 @@ async fn soft_affinity_restored_owner_still_overrides_root_and_turn_alias() {
 }
 
 #[tokio::test]
-async fn relaxed_native_owner_still_wins_over_a_strict_child_turn() {
+async fn preferred_native_owner_still_wins_over_a_strict_child_turn() {
     let (provider, _affinity, _leases, _upstream) = fixture().await;
     drop(
         provider
@@ -844,7 +801,7 @@ async fn relaxed_native_owner_still_wins_over_a_strict_child_turn() {
             .await
             .unwrap(),
     );
-    let attempt = native_context(AccountAffinity::Relaxed);
+    let attempt = native_context(AccountAffinity::Preferred);
     let stream = provider
         .execute(
             generate("root", Some("child"), Some("turn-native")),
@@ -859,7 +816,7 @@ async fn relaxed_native_owner_still_wins_over_a_strict_child_turn() {
 }
 
 #[tokio::test]
-async fn live_turn_uses_the_shared_root_after_relaxed_migration() {
+async fn live_turn_uses_the_shared_root_after_preferred_spillover() {
     use gateway_core::operation::{
         ProviderHttpHeader, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
     };
@@ -873,16 +830,15 @@ async fn live_turn_uses_the_shared_root_after_relaxed_migration() {
         provider
             .execute(
                 generate("root", Some("child"), Some("turn-live")),
-                mode_context(AccountAffinity::Relaxed),
+                mode_context(AccountAffinity::Preferred),
             )
             .await
             .unwrap(),
     );
     leases.busy_accounts.lock().unwrap().clear();
     for (mode, expected) in [
-        (AccountAffinity::Relaxed, "acct_subagent_b"),
-        (AccountAffinity::Strict, "acct_subagent_b"),
-        (AccountAffinity::Preferred, "acct_subagent_b"),
+        (AccountAffinity::Preferred, "acct_subagent_a"),
+        (AccountAffinity::Strict, "acct_subagent_a"),
     ] {
         let operation = Operation::ProviderHttp(
             ProviderHttpRequest::new(
@@ -933,7 +889,7 @@ async fn live_turn_uses_the_shared_root_after_relaxed_migration() {
 }
 
 #[tokio::test]
-async fn relaxed_capacity_wait_uses_ready_accounts_without_a_sticky_queue() {
+async fn preferred_capacity_wait_uses_ready_accounts_without_a_sticky_queue() {
     use std::sync::atomic::Ordering;
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_scope_old").await;
@@ -971,7 +927,7 @@ async fn relaxed_capacity_wait_uses_ready_accounts_without_a_sticky_queue() {
         .unwrap()
         .last_started_at = None;
     leases.capacity.full.store(true, Ordering::SeqCst);
-    let attempt = mode_context(AccountAffinity::Relaxed).with_request_tuning(
+    let attempt = mode_context(AccountAffinity::Preferred).with_request_tuning(
         gateway_core::routing::RequestTuning {
             account_busy_wait_enabled: true,
             ..Default::default()
@@ -993,7 +949,7 @@ async fn relaxed_capacity_wait_uses_ready_accounts_without_a_sticky_queue() {
 }
 
 #[tokio::test]
-async fn relaxed_compact_forwarding_preserves_business_body_and_rebuilds_account_identity() {
+async fn preferred_compact_forwarding_preserves_business_body_and_rebuilds_account_identity() {
     let (provider, _affinity, leases, upstream) = fixture().await;
     leases
         .busy_accounts
@@ -1017,7 +973,7 @@ async fn relaxed_compact_forwarding_preserves_business_body_and_rebuilds_account
     let mut stream = provider
         .execute(
             planned_request("openai", compact),
-            mode_context(AccountAffinity::Relaxed),
+            mode_context(AccountAffinity::Preferred),
         )
         .await
         .unwrap();
@@ -1036,8 +992,18 @@ async fn relaxed_compact_forwarding_preserves_business_body_and_rebuilds_account
     let sent: Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_ne!(sent["session_id"], "root");
     assert_ne!(sent["thread_id"], "child");
-    uuid::Uuid::parse_str(sent["session_id"].as_str().unwrap()).unwrap();
-    uuid::Uuid::parse_str(sent["thread_id"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        hex::decode(sent["session_id"].as_str().unwrap())
+            .unwrap()
+            .len(),
+        32
+    );
+    assert_eq!(
+        hex::decode(sent["thread_id"].as_str().unwrap())
+            .unwrap()
+            .len(),
+        32
+    );
     assert_eq!(sent["input"][0]["content"], "retain history");
     assert_eq!(sent["future"], json!(9007199254740993u64));
     assert!(sent.get("account_id").is_none());
@@ -1122,11 +1088,7 @@ async fn strict_child_waits_for_root_request_interval_without_switching_accounts
 
 #[tokio::test]
 async fn responses_turn_alias_rejects_root_child_role_changes_across_modes() {
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         for child_first in [false, true] {
             let (provider, affinity, _leases, upstream) = fixture().await;
             drop(
@@ -1156,11 +1118,7 @@ async fn responses_turn_alias_rejects_root_child_role_changes_across_modes() {
 
 #[tokio::test]
 async fn responses_turn_alias_uses_logical_metadata_independently_of_transport_turn() {
-    for mode in [
-        AccountAffinity::Strict,
-        AccountAffinity::Preferred,
-        AccountAffinity::Relaxed,
-    ] {
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
         for same_logical_turn in [false, true] {
             let (provider, affinity, _leases, upstream) = fixture().await;
             let request = |root: &str, logical_turn: &str, transport_turn: &str| {
@@ -1223,11 +1181,7 @@ async fn responses_turn_alias_uses_logical_metadata_independently_of_transport_t
 #[tokio::test]
 async fn quota_pause_preserves_strict_child_owner_and_other_modes_can_use_backup() {
     for wait in [false, true] {
-        for mode in [
-            AccountAffinity::Strict,
-            AccountAffinity::Preferred,
-            AccountAffinity::Relaxed,
-        ] {
+        for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
             let store = Arc::new(MemoryAccountStore::default());
             create_account(&store, "acct_scope_old").await;
             let affinity = Arc::new(MemorySessionAffinity::default());

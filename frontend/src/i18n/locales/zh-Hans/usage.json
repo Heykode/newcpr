@@ -351,7 +351,8 @@
       "upstreamRestarted": "上游服务重启",
       "upstreamBusy": "上游繁忙",
       "connectionLimit": "连接达到上游使用上限",
-      "contextTooLong": "上下文过长"
+      "contextTooLong": "上下文过长",
+      "cyberPolicy": "上游提示潜在网络安全风险"
     },
     "insights": {
       "useStatisticalObservations": "使用统计观测"
@@ -389,7 +390,8 @@
       "incompleteDetails": "明细不完整",
       "total": "总计",
       "requestContent": "请求内容",
-      "inProgress": "进行中"
+      "inProgress": "进行中",
+      "totalInput": "总输入"
     },
     "successfulRequest": "成功请求",
     "withinFilterRange": "筛选范围内",

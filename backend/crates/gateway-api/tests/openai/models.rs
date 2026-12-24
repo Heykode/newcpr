@@ -16,7 +16,7 @@ use gateway_core::routing::{
 };
 use tower::ServiceExt;
 
-use super::{api_router, authenticated_client, authenticated_client_with_min_versions};
+use super::{api_router, authenticated_client, authenticated_client_with_codex_policy};
 
 #[tokio::test]
 async fn anthropic_models_use_explicit_headers_and_cursor_pagination() {
@@ -165,20 +165,20 @@ impl ModelsExecution {
     }
 
     fn with_cli_min() -> Arc<Self> {
-        Arc::new(Self {
-            client: authenticated_client_with_min_versions("sk_models_test", None, Some("0.40.0")),
-            presentation: None,
-            native: None,
-            requested_versions: Mutex::default(),
-        })
+        Self::with_codex_policy(false, None, Some("0.40.0"))
     }
 
-    fn with_desktop_min() -> Arc<Self> {
+    pub(super) fn with_codex_policy(
+        required: bool,
+        desktop: Option<&str>,
+        cli: Option<&str>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            client: authenticated_client_with_min_versions(
+            client: authenticated_client_with_codex_policy(
                 "sk_models_test",
-                Some("26.825.51511"),
-                None,
+                required,
+                desktop,
+                cli,
             ),
             presentation: None,
             native: None,
@@ -629,11 +629,15 @@ async fn models_should_reject_desktop_below_its_configured_min() {
         .header("user-agent", "codex_cli_rs/99.0.0 (Codex Desktop)")
         .body(Body::empty())
         .expect("build models request");
-    let response = api_router(ModelsExecution::with_desktop_min())
-        .await
-        .oneshot(request)
-        .await
-        .expect("list models response");
+    let response = api_router(ModelsExecution::with_codex_policy(
+        true,
+        Some("26.825.51511"),
+        None,
+    ))
+    .await
+    .oneshot(request)
+    .await
+    .expect("list models response");
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -1126,4 +1130,45 @@ async fn retired_excel_routes_do_not_leak_into_codex_fallback_http_catalog() {
 #[tokio::test]
 async fn retired_excel_routes_do_not_leak_into_anthropic_http_catalog() {
     assert_retired_route_http_catalog("anthropic").await;
+}
+
+#[tokio::test]
+async fn required_codex_client_rejects_unknown_clients_before_openai_only_dispatch() {
+    let router = api_router(ModelsExecution::with_codex_policy(true, None, None)).await;
+    for (method, path) in [
+        ("GET", "/v1/models"),
+        ("POST", "/v1/responses"),
+        ("POST", "/v1/chat/completions"),
+        ("POST", "/v1/messages"),
+    ] {
+        let result = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(AUTHORIZATION, "Bearer sk_models_test")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    // 即使 Key 只绑定 OpenAI，GenAI 也先按原生协议检查请求，不在入口做 Codex 拒绝。
+    let response = router
+        .oneshot(
+            Request::post("/v1beta/models/model-a:generateContent")
+                .header(AUTHORIZATION, "Bearer sk_models_test")
+                .header("content-type", "application/json")
+                .body(Body::from("{"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let result: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2048).await.unwrap()).unwrap();
+    assert_eq!(result["error"]["status"], "INVALID_ARGUMENT");
 }

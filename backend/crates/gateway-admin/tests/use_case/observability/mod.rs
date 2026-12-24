@@ -19,10 +19,10 @@ use gateway_admin::{
     model::{
         MutationContext, PageSize, Revision,
         observability::{
-            AccountPoolMetrics, AttemptMetrics, CostCoverage, CurrencyCost, DashboardObservation,
-            DashboardRuntimeSlots, DiagnosticDimension, DiagnosticObservation,
-            DiagnosticObservationPage, DiagnosticPageQuery, Granularity, HealthStatus,
-            LatencyPercentiles, OpsErrorPage, OpsErrorQuery, PercentileMilliseconds,
+            AccountPoolMetrics, AttemptMetrics, CostCoverage, CurrencyCost, DashboardAccountUsage,
+            DashboardObservation, DashboardRuntimeSlots, DiagnosticDimension,
+            DiagnosticObservation, DiagnosticObservationPage, DiagnosticPageQuery, Granularity,
+            HealthStatus, LatencyPercentiles, OpsErrorPage, OpsErrorQuery, PercentileMilliseconds,
             RequestMetricPoint, RequestMetrics, TimeRange, TrendKind, UsageBilling, UsageDetail,
             UsageFilter, UsageListRecord, UsageOverview, UsagePage, UsageQuery, china_day_start,
         },
@@ -323,6 +323,76 @@ async fn health_timeline_should_keep_exactly_china_day_quarter_hour_slots() {
         point.bucket_start <= quarter_hour_start(Utc::now())
             || (point.status == HealthStatus::Future && point.success_requests == 0)
     }));
+}
+
+#[tokio::test]
+async fn dashboard_uses_only_matching_observed_subscription_names() {
+    use super::accounts::{FakeProviderAdmin, empty_quota, events};
+
+    let range = observation_range(Utc::now());
+    let provider = FakeProviderAdmin::new("antigravity", events());
+    let mut quota = empty_quota();
+    quota.plan_type = Some("observed-tier".to_owned());
+    quota.plan_type_display = Some("Team Standard".to_owned());
+    provider.set_quota(quota);
+    let mut store = FixtureObservabilityStore::new(range);
+    for (id, plan) in [
+        ("acct_matching", Some("observed-tier")),
+        ("acct_missing", None),
+        ("acct_different", Some("pro")),
+    ] {
+        store.account_usage.push(DashboardAccountUsage {
+            platform_icon: None,
+            account_id: id.to_owned(),
+            provider_kind: "antigravity".to_owned(),
+            authentication_kind: "oauth".to_owned(),
+            name: id.to_owned(),
+            email: None,
+            plan_type: plan.map(str::to_owned),
+            plan_type_display: None,
+            request_count: 1,
+            success_count: 1,
+            input_tokens: None,
+            output_tokens: None,
+            cached_tokens: None,
+            cache_write_tokens: None,
+            reasoning_tokens: None,
+            image_input_tokens: None,
+            image_output_tokens: None,
+            image_request_count: 0,
+            image_request_failed_count: 0,
+            total_tokens: None,
+            cost_coverage: Default::default(),
+            costs: Vec::new(),
+            last_used_at: None,
+            request_buckets: Vec::new(),
+            quota_used_percent: None,
+            quota_window: None,
+            models: Vec::new(),
+        });
+    }
+    let services = super::AdminHarness::new()
+        .observability(Arc::new(store))
+        .settings(Arc::new(FixtureSettingsStore))
+        .provider(provider.clone())
+        .build()
+        .await;
+    let summary = services
+        .observability()
+        .dashboard_summary(range, TrendKind::Usage)
+        .await
+        .expect("dashboard summary");
+    let rows = summary.observation.account_usage;
+    assert_eq!(rows.len(), 3);
+    for row in &rows[..2] {
+        assert_eq!(row.plan_type.as_deref(), Some("observed-tier"));
+        assert_eq!(row.plan_type_display.as_deref(), Some("Team Standard"));
+    }
+    assert_eq!(rows[2].plan_type.as_deref(), Some("pro"));
+    assert_eq!(rows[2].plan_type_display.as_deref(), Some("Pro"));
+    let reads = provider.quota_requests();
+    assert_eq!(reads.len(), 3);
+    assert!(reads.iter().all(|read| !read.refresh));
 }
 
 #[tokio::test]
@@ -803,6 +873,7 @@ async fn usage_insights_rejects_unavailable_projection_without_partial_costs() {
 
 struct FixtureObservabilityStore {
     accounts: AccountPoolMetrics,
+    account_usage: Vec<DashboardAccountUsage>,
     trend: Mutex<Vec<RequestMetricPoint>>,
     overview: Mutex<UsageOverview>,
     projected_costs: Mutex<Vec<gateway_admin::model::observability::UsageProjectedCostPoint>>,
@@ -827,6 +898,7 @@ impl FixtureObservabilityStore {
     fn new(range: TimeRange) -> Self {
         Self {
             accounts: AccountPoolMetrics::default(),
+            account_usage: Vec::new(),
             trend: Mutex::new(Vec::new()),
             overview: Mutex::new(UsageOverview {
                 analytics: gateway_admin::model::observability::AnalyticsMetadata {
@@ -1021,7 +1093,7 @@ impl ObservabilityStore for FixtureObservabilityStore {
                 .filter(|point| point.bucket_start >= range.start && point.bucket_start < range.end)
                 .cloned()
                 .collect(),
-            account_usage: Vec::new(),
+            account_usage: self.account_usage.clone(),
             recent_requests: Vec::new(),
         })
     }
@@ -1132,6 +1204,9 @@ impl SettingsStore for FixtureSettingsStore {
 
             account_affinity: Default::default(),
             session_affinity_ttl_hours: 24,
+            migrate_session_on_account_loss: true,
+            require_codex_client: false,
+            session_error_protection: Default::default(),
             turn_state_probe_proxy_id: None,
             turn_state_probe_concurrency: 3,
             config_revision: Revision::new(1).expect("revision"),

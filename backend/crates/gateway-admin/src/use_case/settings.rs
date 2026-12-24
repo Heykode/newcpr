@@ -544,6 +544,10 @@ fn validate_settings(command: &ReplaceRuntimeSettings) -> Result<(), AdminError>
         && i64::try_from(command.request_interval_ms).is_ok();
     let valid = valid
         && command.request_tuning.validate()
+        && command
+            .session_error_protection
+            .as_ref()
+            .is_none_or(|policy| policy.validate().is_ok())
         && command.session_affinity_ttl_hours.is_none_or(|hours| {
             gateway_core::account::parse_session_affinity_ttl_hours(hours).is_some()
         });

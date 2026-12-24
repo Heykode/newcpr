@@ -670,6 +670,7 @@ impl CodexCredentialSelector {
                     error,
                     CredentialSelectionError::SessionBound(_)
                         | CredentialSelectionError::ContinuationOwnerChanged
+                        | CredentialSelectionError::SessionMigrationBlocked
                         | CredentialSelectionError::QuotaPolicyFiltered
                         | CredentialSelectionError::SessionPolicyRestricted
                 )
@@ -961,13 +962,6 @@ impl CodexCredentialSelector {
         } else {
             self.resolve_session_affinity(
                 request,
-                request.affinity_key(),
-                request
-                    .session_affinity_observation
-                    .and_then(CodexSessionAffinity::root_key),
-                request
-                    .session_affinity_observation
-                    .and_then(CodexSessionAffinity::migration_key),
                 request
                     .session_affinity_observation
                     .filter(|_| pinned_account.is_none())
@@ -1075,11 +1069,9 @@ impl CodexCredentialSelector {
         let policy = request.attempt.account_selection_policy();
 
         loop {
-            let preferred = pinned_account.clone().or_else(|| {
-                (policy.account_affinity() != gateway_core::account::AccountAffinity::Relaxed)
-                    .then(|| affinity.preferred_account().cloned())
-                    .flatten()
-            });
+            let preferred = pinned_account
+                .clone()
+                .or_else(|| affinity.preferred_account().cloned());
             let mut context = AccountSelectionContext {
                 waiting_counts: Default::default(),
                 policy,
@@ -1429,20 +1421,75 @@ impl CodexCredentialSelector {
         .unwrap_or_default()
     }
 
-    #[expect(clippy::too_many_arguments)]
+    // 旧键可以提供真实的原账号，但 Guardian 的父账号只是调度偏好。
+    async fn inherited_session_binding(
+        &self,
+        request: &CredentialSelectionInput<'_>,
+    ) -> Result<Option<ProviderSessionAffinityBinding>, CredentialSelectionError> {
+        let Some(affinity) = request.session_affinity_observation else {
+            return Ok(None);
+        };
+        for key in [affinity.root_key(), affinity.migration_key()]
+            .into_iter()
+            .flatten()
+        {
+            if Some(key) == request.affinity_key() {
+                continue;
+            }
+            match self.lookup_request_affinity(request, key).await {
+                SessionAffinityLookup::Bound(binding) => return Ok(Some(binding)),
+                SessionAffinityLookup::Unavailable => return Err(binding_unavailable()),
+                SessionAffinityLookup::Missing => {}
+            }
+        }
+        Ok(None)
+    }
+
+    async fn check_session_owner(
+        &self,
+        request: &CredentialSelectionInput<'_>,
+        expected: Option<&ProviderSessionAffinityBinding>,
+        fresh_accounts: &[ProviderAccount],
+    ) -> Result<(), CredentialSelectionError> {
+        let policy = request.attempt.account_selection_policy();
+        if policy.migrate_session_on_account_loss()
+            || request.is_cache_preference()
+            || request.attempt.is_diagnostic_required_account()
+        {
+            return Ok(());
+        }
+        let inherited = if expected.is_none() {
+            self.inherited_session_binding(request).await?
+        } else {
+            None
+        };
+        if gateway_core::provider_ports::session_migration_blocked(
+            policy,
+            &self.provider_kind,
+            expected
+                .or(inherited.as_ref())
+                .map(ProviderSessionAffinityBinding::account_id),
+            fresh_accounts,
+            self.repository.store().as_ref(),
+        )
+        .await
+        .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
+        {
+            return Err(CredentialSelectionError::SessionMigrationBlocked);
+        }
+        Ok(())
+    }
+
     async fn resolve_session_affinity(
         &self,
         request: &CredentialSelectionInput<'_>,
-        key: Option<&ProviderSessionAffinityKey>,
-        root_key: Option<&ProviderSessionAffinityKey>,
-        migration_key: Option<&ProviderSessionAffinityKey>,
         guardian_parent_preference_key: Option<&ProviderSessionAffinityKey>,
         candidates: &[AccountCandidate],
         now: SystemTime,
         allow_codex_quota_overdraft: bool,
         observed: Option<Option<&ProviderSessionAffinityBinding>>,
     ) -> Result<AffinitySelection, CredentialSelectionError> {
-        if let Some(key) = key {
+        if let Some(key) = request.affinity_key() {
             let lookup = match observed {
                 Some(Some(binding)) => SessionAffinityLookup::Bound(binding.clone()),
                 Some(None) => SessionAffinityLookup::Missing,
@@ -1450,6 +1497,8 @@ impl CodexCredentialSelector {
             };
             match lookup {
                 SessionAffinityLookup::Bound(binding) => {
+                    self.check_session_owner(request, Some(&binding), &[])
+                        .await?;
                     return Ok(affinity_selection_for_bound_account(
                         binding,
                         candidates,
@@ -1462,21 +1511,17 @@ impl CodexCredentialSelector {
             }
         }
 
-        for fallback_key in [root_key, migration_key].into_iter().flatten() {
-            match self.lookup_request_affinity(request, fallback_key).await {
-                SessionAffinityLookup::Bound(binding) => {
-                    let mut inherited = affinity_selection_for_bound_account(
-                        binding,
-                        candidates,
-                        now,
-                        allow_codex_quota_overdraft,
-                    );
-                    inherited.inherited = true;
-                    return Ok(inherited);
-                }
-                SessionAffinityLookup::Unavailable => return Err(binding_unavailable()),
-                SessionAffinityLookup::Missing => {}
-            }
+        if let Some(binding) = self.inherited_session_binding(request).await? {
+            self.check_session_owner(request, Some(&binding), &[])
+                .await?;
+            let mut inherited = affinity_selection_for_bound_account(
+                binding,
+                candidates,
+                now,
+                allow_codex_quota_overdraft,
+            );
+            inherited.inherited = true;
+            return Ok(inherited);
         }
 
         if let Some(parent_key) = guardian_parent_preference_key {
@@ -2689,6 +2734,8 @@ pub enum CredentialSelectionError {
     WebSocketUnavailable { quota_exhausted: bool },
     #[error("upstream safety policy temporarily excludes accounts for this session")]
     SessionPolicyRestricted,
+    #[error("the original session account is unavailable and migration is disabled")]
+    SessionMigrationBlocked,
     #[error("account quota policy prevents scheduling for this session")]
     QuotaPolicyFiltered,
     #[error("all eligible Codex accounts have exhausted their quota")]

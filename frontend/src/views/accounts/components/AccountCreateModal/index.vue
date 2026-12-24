@@ -180,7 +180,7 @@ async function importExample() {
           v-model="form.oauthCallback"
           :auth-url="view.oauth.authUrl"
           :panel-title="`${view.providerLabel} OAuth ${reauthorizing ? '重新授权' : '授权'}`"
-          :panel-description="view.isXai ? '生成并打开授权链接、完成浏览器授权、粘贴回调地址或授权码' : '生成并打开授权链接、完成浏览器授权、粘贴完整回调地址（包括 code 和 state）'"
+          :panel-description="view.isAntigravity ? t('accounts.onboarding.antigravityCallbackHelp') : view.isXai ? '生成并打开授权链接、完成浏览器授权、粘贴回调地址或授权码' : '生成并打开授权链接、完成浏览器授权、粘贴完整回调地址（包括 code 和 state）'"
           :loading="oauthLoading"
           :callback-label="view.oauth.callbackLabel"
           :callback-placeholder="view.oauth.callbackPlaceholder"

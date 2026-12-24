@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { AccountGroup } from '@/api'
+import type { ColumnRuler } from '@/components/base/BaseTable/useTableResize'
 import { Download, Pause, Pencil, Play, RotateCcw, Search, Settings2, Trash2, Upload, X } from '@lucide/vue'
-import { computed, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import { MAX_ACCOUNT_BATCH_UPDATE } from '@/api'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
@@ -11,14 +12,18 @@ import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
+import BaseScrollbar from '@/components/base/BaseScrollbar.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
+import RulerActions from '@/components/base/BaseTable/RulerActions.vue'
 import BatchActionMenu from '@/components/BatchActionMenu.vue'
 import ProviderFilterSegmented from '@/components/ProviderFilterSegmented.vue'
 import { t } from '@/i18n'
 import { formatProviderLabel } from '@/utils/providers'
+
 import { accountStatusFilterOptions } from '../constants'
 
 const props = defineProps<{
+  ruler: ColumnRuler
   selectedCount: number
   hideColumns?: boolean
   batchDeleting: boolean
@@ -40,8 +45,10 @@ const emit = defineEmits<{
   setScheduling: [enabled: boolean]
   clearSelected: []
   toggleColumn: [key: string]
+  resetColumns: []
 }>()
 
+const columnMenu = shallowRef(false)
 const search = defineModel<string>('search', { required: true })
 const batchBusy = computed(() => props.templateApplying || props.batchDeleting || props.exportingAccounts || props.schedulingSelected)
 const exceedsLimit = computed(() => props.selectedCount > MAX_ACCOUNT_BATCH_UPDATE)
@@ -130,7 +137,8 @@ function resetFilters() {
       aria-label="账号操作"
     >
       <span class="mr-auto" />
-      <BasePopover v-if="!hideColumns" placement="bottom-start">
+      <RulerActions v-if="!hideColumns && ruler.finish" :ruler="ruler" />
+      <BasePopover v-else-if="!hideColumns" v-model="columnMenu" placement="bottom-start">
         <template #trigger>
           <BaseButton variant="secondary" size="sm" title="列显示设置">
             <Settings2 class="size-3.5" />列显示
@@ -140,7 +148,12 @@ function resetFilters() {
           <p class="m-0 text-cp-sm font-semibold text-cp-text-secondary">
             显示列
           </p>
-          <BaseCheckbox v-for="column in columnOptions" :key="column.key" :model-value="visibleColumnKeys.includes(column.key)" :label="`显示${column.label}`" show-label @update:model-value="emit('toggleColumn', column.key)" />
+          <BaseScrollbar max-height="min(24rem, calc(100dvh - 8rem))">
+            <div class="grid gap-2 px-1 py-1">
+              <BaseCheckbox v-for="column in columnOptions" :key="column.key" :model-value="visibleColumnKeys.includes(column.key)" :label="`显示${column.label}`" show-label @update:model-value="emit('toggleColumn', column.key)" />
+            </div>
+          </BaseScrollbar>
+          <RulerActions :ruler="ruler" @start="columnMenu = false" @reset="emit('resetColumns')" />
         </div>
       </BasePopover>
       <slot name="account-templates" />
@@ -222,11 +235,18 @@ function resetFilters() {
   flex-basis: 230px;
 }
 @container account-filters (max-width: 600px) {
-  .account-filter-fields > .account-filter-search {
+  .account-filter-fields > .account-filter-search,
+  .account-filter-fields > .account-filter-provider {
     flex-basis: 100%;
   }
   .account-filter-fields > * {
     flex-basis: 130px;
+  }
+}
+@container account-filters (width < 21rem) {
+  .account-filter-fields > *,
+  .account-filter-fields > .account-filter-plan {
+    flex-basis: 100%;
   }
 }
 </style>

@@ -63,6 +63,8 @@ const overviewItems = computed(() => [
     value: latencyDetails.value?.firstOutputDisplay ?? '—',
     mono: true,
   },
+  { label: t('usage.request.totalInput'), value: tokenDetails.value?.totalInputTokensDisplay, mono: true },
+  { label: t('usage.page.cacheHitRate'), value: tokenDetails.value?.cacheHitRateDisplay, mono: true },
   { label: '总 Token', value: tokenDetails.value?.totalTokensDisplay, mono: true },
 ])
 
@@ -190,13 +192,13 @@ const tokenChartItems = computed(() => [
     label: '输入',
     value: Number(tokenDetails.value?.inputTokens || 0),
     display: tokenDetails.value?.inputTokensDisplay ?? '—',
-    color: palette.value.info,
+    color: palette.value.success,
   },
   {
     label: '输出',
     value: Number(tokenDetails.value?.outputTokens || 0),
     display: tokenDetails.value?.outputTokensDisplay ?? '—',
-    color: palette.value.success,
+    color: palette.value.info,
   },
   {
     label: '缓存读取',

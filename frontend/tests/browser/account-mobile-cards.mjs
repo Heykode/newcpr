@@ -410,8 +410,20 @@ async function main() {
       await page.setViewportSize({ width: 1440, height: 1000 })
       await page.locator('th[data-column-key="groups"] button').waitFor()
       assert.equal(await page.locator('th[data-column-key="outboundProxy"]').count(), 0)
+      await page.setViewportSize({ width: 1440, height: 490 })
       await page.getByRole('button', { name: '列显示', exact: true }).click()
       await page.getByRole('checkbox', { name: '显示代理', exact: true }).press('Space')
+      const ruler = page.getByRole('button', { name: '调整列宽', exact: true })
+      await page.waitForFunction((button) => {
+        const bounds = button.closest('[data-cp-placement]').getBoundingClientRect()
+        return bounds.top >= 0 && bounds.bottom <= window.innerHeight
+      }, await ruler.elementHandle())
+      await ruler.click()
+      const handle = page.locator('tfoot [data-column-key=identity] [role=separator]')
+      await handle.press('ArrowRight')
+      await page.getByRole('button', { name: '保存', exact: true }).click()
+      await page.waitForFunction(() => JSON.parse(localStorage.getItem('codex-proxy:table-widths:accounts') ?? '{}').identity > 0)
+      await page.setViewportSize({ width: 1440, height: 1000 })
       const proxy = page.locator('td[data-column-key="outboundProxy"]').getByRole('button', { name: 'Fixture egress', exact: true })
       await proxy.waitFor()
       for (const [index, label] of [[1, '固定 IPv6 · 复用连接'], [2, '轮询 IPv6 · 新建连接']]) {

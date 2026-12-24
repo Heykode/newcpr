@@ -197,6 +197,7 @@ async fn codex_backend_client_should_preserve_oversized_compressed_error_respons
         .create_response(
             &request,
             CodexRequestContext {
+                provider_account_id: None,
                 response_control: None,
                 trace: None,
                 authorization: "Bearer access-token",
@@ -298,6 +299,7 @@ async fn codex_backend_client_should_parse_retry_after_from_rate_limit_error_bod
         .create_response(
             &request,
             CodexRequestContext {
+                provider_account_id: None,
                 response_control: None,
                 trace: None,
                 authorization: "Bearer access-token",
@@ -481,6 +483,7 @@ async fn codex_backend_client_should_capture_forwardable_response_metadata() {
         .create_response(
             &request,
             CodexRequestContext {
+                provider_account_id: None,
                 response_control: None,
                 trace: None,
                 authorization: "Bearer access-token",

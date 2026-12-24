@@ -2,12 +2,19 @@
 
 use crate::{
     profile::Selection,
-    transport::{CloudCodeClient, GenerateMode},
+    transport::{GenerateMode, Generation, OAuthClient, Route},
 };
 use serde_json::{Value, json, value::RawValue};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
-async fn setup() -> (CloudCodeClient, MockServer) {
+fn project() -> Route {
+    Route::Project {
+        project: "p".into(),
+        prediction_tier: None,
+    }
+}
+
+async fn setup() -> (OAuthClient, MockServer) {
     let server = MockServer::start().await;
     for (action, media) in [
         ("generateContent", "application/json"),
@@ -19,12 +26,14 @@ async fn setup() -> (CloudCodeClient, MockServer) {
             .mount(&server)
             .await;
     }
-    let client = CloudCodeClient::new(
-        &server.uri().parse().unwrap(),
-        None,
-        &Selection::default().resolve("2.34.0", None),
-    )
-    .unwrap();
+    let client = crate::transport::ClientPool::default()
+        .client(
+            &server.uri().parse().unwrap(),
+            &super::super::client_account(None),
+            &Selection::default().resolve("2.34.0", None),
+            &[],
+        )
+        .unwrap();
     (client, server)
 }
 
@@ -65,7 +74,17 @@ async fn native_gemini_mixed_tools_keep_functions_history_and_selection() {
                 r#"{{"{config}":{{"{flag}":true,"functionCallingConfig":{{"mode":"ANY","allowedFunctionNames":["lookup"]}}}},"contents":{history},"tools":[{{"{search}":{{}}}},{{"{decl}":{functions},"{search}":{{}}}},{{}}]}}"#
             );
             client
-                .generate("p", "gemini-fixture", "fixture", body.as_bytes(), mode, &[])
+                .generate(
+                    &project(),
+                    None,
+                    Generation {
+                        model: "gemini-fixture",
+                        token: "fixture",
+                        body: body.as_bytes(),
+                        mode,
+                        headers: &[],
+                    },
+                )
                 .await
                 .unwrap();
             let raw = received(&server).await;
@@ -109,12 +128,15 @@ async fn native_gemini_mixed_tools_preserve_other_tools_and_out_of_scope_request
         let body = json!({"tools":tools,"toolConfig":flag}).to_string();
         client
             .generate(
-                "p",
-                "gemini-fixture",
-                "fixture",
-                body.as_bytes(),
-                GenerateMode::Json,
-                &[],
+                &project(),
+                None,
+                Generation {
+                    model: "gemini-fixture",
+                    token: "fixture",
+                    body: body.as_bytes(),
+                    mode: GenerateMode::Json,
+                    headers: &[],
+                },
             )
             .await
             .unwrap();
@@ -131,7 +153,17 @@ async fn native_gemini_mixed_tools_preserve_other_tools_and_out_of_scope_request
         ("gemini-fixture", GenerateMode::WebSearch),
     ] {
         client
-            .generate("p", model, "fixture", body.as_bytes(), mode, &[])
+            .generate(
+                &project(),
+                None,
+                Generation {
+                    model,
+                    token: "fixture",
+                    body: body.as_bytes(),
+                    mode,
+                    headers: &[],
+                },
+            )
             .await
             .unwrap();
         let sent: Value = serde_json::from_str(received(&server).await.get()).unwrap();
@@ -139,7 +171,7 @@ async fn native_gemini_mixed_tools_preserve_other_tools_and_out_of_scope_request
         assert_eq!(sent["toolConfig"], flag);
     }
     client
-        .count_tokens("fixture", body.as_bytes(), &[])
+        .count_tokens(&project(), "fixture", body.as_bytes(), &[])
         .await
         .unwrap();
     let counted: Value = serde_json::from_str(received(&server).await.get()).unwrap();

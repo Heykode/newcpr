@@ -59,6 +59,7 @@ impl AntigravityProvider {
         origin: url::Url,
     ) -> Self {
         Self {
+            clients: credentials.clients.clone(),
             credentials,
             quota,
             accounts: ports.accounts(),
@@ -70,7 +71,6 @@ impl AntigravityProvider {
             catalog,
             release,
             origin,
-            clients: Default::default(),
             replay: Default::default(),
             feedback: ports.account_feedback(),
         }

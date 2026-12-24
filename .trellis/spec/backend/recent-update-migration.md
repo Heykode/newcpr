@@ -11,9 +11,9 @@ jobs, cost accounting, log cleanup and existing template catalog.
 
 - Affinity is integrated into the existing selector, not a parallel scheduler.
   Explicit required accounts and native continuation ownership take precedence.
-- `openaiAccountAffinity` defaults to `strict`. Strict children follow the root
-  binding; `relaxed` allows an independent child binding without rewriting the
-  root. Neither mode permits transferring native encrypted state to another
+- `accountAffinity` defaults to `strict`. Strict children follow the root
+  binding; `preferred` permits temporary spillover without replacing the primary
+  binding. Neither mode permits transferring native encrypted state to another
   account or bypassing model permissions, quota, exclusions or concurrency.
 - Preserve official follow-only waiting, including temporarily unavailable,
   cooling, disabled or excluded root owners. Strict children use the existing
@@ -122,7 +122,7 @@ jobs, cost accounting, log cleanup and existing template catalog.
 文档构造；未知业务正文不能宣称完全脱敏。`request.usage` 必须先于 `request.finished`。
 
 Run full workspace tests with isolated PostgreSQL and Redis, not silent store
-skips. Cover old/new binding formats, stale generations, strict/relaxed roots,
+skips. Cover old/new binding formats, stale generations, strict/preferred roots,
 Guardian reservation, Fast legacy updates, refresh classification, Live ownership,
 budget settlement, administrator renewal and import-template revision conflicts.
 Keep the identity, retired-route and state isolation, and retention regressions.

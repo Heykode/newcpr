@@ -26,7 +26,7 @@ Codex 和 xAI 目标是 Responses，AGY 是 GenAI。纯 Messages 转换 helper �
 | 取消与保活 | 公共交付 owner 等待同一任务；15 秒初始保活不代表业务成功，断开只取消并收尾一次 |
 | 原生 Responses | 保留原始交付与本地恢复合同，不使用 Chat 累加器 |
 
-Codex 显式会话和可信补充提示在选号前以原租户命名空间参与 strict/preferred/relaxed；观测与实际选号读取同一身份。这不创建原生 response/WS 续接归属。无显式会话时仍使用原账号调度与目标请求自身的缓存提示，不推断额外持久账号绑定。
+Codex 显式会话和可信补充提示在选号前以原租户命名空间参与 strict/preferred；观测与实际选号读取同一身份。这不创建原生 response/WS 续接归属。无显式会话时仍使用原账号调度与目标请求自身的缓存提示，不推断额外持久账号绑定。
 
 ## 验证与限制
 

@@ -28,7 +28,7 @@ const search = defineModel<string>('search', { required: true })
     role="group"
     :aria-label="t('keys.filters.apiKeyFilteringAndOperations')"
   >
-    <div class="min-w-0 flex-1 md:w-96 md:flex-none">
+    <div class="min-w-32 flex-1 md:w-96 md:flex-none">
       <BaseInput v-model="search" placeholder="搜索名称、标签或 ID" class="w-full">
         <template #prefix>
           <Search class="size-4.5 text-cp-text-tertiary" />
@@ -36,7 +36,8 @@ const search = defineModel<string>('search', { required: true })
       </BaseInput>
     </div>
 
-    <div class="flex shrink-0 items-center justify-end gap-2 md:ml-auto">
+    <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+      <slot name="columns" />
       <BatchActionMenu :count="selectedCount" :loading="batchDeleting">
         <BaseMenuItem :disabled="batchDeleting || selectedCount > 1000" @click="emit('editSelected')">
           <template #icon>

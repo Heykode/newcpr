@@ -28,7 +28,7 @@ use std::{sync::Arc, time::Duration};
 
 use crate::credential::{
     CredentialService,
-    oauth::{GoogleOAuth, error, random_value},
+    oauth::{error, random_value},
 };
 
 const FLOW_TTL: Duration = Duration::from_secs(600);
@@ -93,7 +93,6 @@ impl AuthorizationCommitGuard for Claim {
 pub(crate) struct AuthorizationService {
     pub(crate) kind: ProviderKind,
     pub(crate) credentials: Arc<CredentialService>,
-    pub(crate) oauth: Arc<GoogleOAuth>,
     pub(crate) store: Arc<dyn OAuthPendingFlowPort>,
 }
 
@@ -102,10 +101,10 @@ impl AuthorizationService {
         &self,
         mutation: PendingAuthorizationMutation,
     ) -> Result<AuthorizationStarted, ProviderAdminError> {
-        let oauth = &self.oauth;
         if mutation.provider_kind() != &self.kind {
             return Err(error(Kind::Invalid));
         }
+        let oauth = self.credentials.oauth()?;
         if let AuthorizationMutationTarget::Reauthorize { account_id } = mutation.target() {
             self.credentials.current(account_id).await?;
         }
@@ -147,6 +146,7 @@ impl AuthorizationService {
         &self,
         command: CompleteAuthorization,
     ) -> Result<PreparedAuthorizationCommit, ProviderAdminError> {
+        let oauth = self.credentials.oauth()?;
         let owner = AuthorizationOwnerBinding::from_context(&command.context);
         let guard = Box::new(Claim {
             store: self.store.clone(),
@@ -178,7 +178,6 @@ impl AuthorizationService {
                 .map_err(|_| error(Kind::Internal))?;
             let mutation = PendingAuthorizationMutation::from_storage_v1(pending.mutation)
                 .map_err(|_| error(Kind::Internal))?;
-            let oauth = &self.oauth;
             if mutation.provider_kind() != &self.kind
                 || mutation.owner_binding().owner() != owner.owner()
                 || pending.registration != oauth.registration()

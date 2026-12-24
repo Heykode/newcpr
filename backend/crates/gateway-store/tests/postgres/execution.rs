@@ -200,6 +200,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
     };
     let attempt = ModelRequestAttemptStart {
         observed_plan: None,
+        reasoning_effort: Some("low".into()),
         account_selection_wait_ms: None,
         capacity_used_slots: None,
         capacity_total_slots: None,
@@ -267,6 +268,7 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         .unwrap();
     let second = repository
         .begin_model_request_attempt(ModelRequestAttemptStart {
+            reasoning_effort: Some("high".into()),
             observed_plan: None,
             account_selection_wait_ms: None,
             capacity_used_slots: None,
@@ -283,6 +285,37 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         .await
         .expect("second attempt");
     assert_eq!(second, 2);
+    let effort: Option<String> =
+        sqlx::query_scalar("select reasoning_effort from model_requests where id = 'req_merged'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(effort.as_deref(), Some("high"));
+    repository
+        .begin_model_request_attempt(ModelRequestAttemptStart {
+            reasoning_effort: None,
+            model_request_id: "req_merged".into(),
+            attempt_count: 3,
+            provider_kind: "openai".into(),
+            observed_plan: None,
+            provider_account_id: Some("acct_merged".into()),
+            provider_account_ref: Some("acct_merged".into()),
+            upstream_model_id: None,
+            upstream_transport: "http_json".into(),
+            http_version: None,
+            account_selection_wait_ms: None,
+            capacity_used_slots: None,
+            capacity_total_slots: None,
+        })
+        .await
+        .unwrap();
+    let effort: Option<String> =
+        sqlx::query_scalar("select reasoning_effort from model_requests where id = 'req_merged'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+    assert_eq!(effort, None);
+
     let plan: Option<String> = sqlx::query_scalar(
         "select provider_account_plan_type_snapshot from model_requests where id='req_merged'",
     )

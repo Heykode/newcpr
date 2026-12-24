@@ -58,6 +58,7 @@ pub(crate) struct MemoryPorts {
     pub(crate) reject_next_claim: std::sync::atomic::AtomicBool,
     pub(crate) claims: AtomicUsize,
     pub(crate) scheduling_reads: AtomicUsize,
+    pub(crate) quota_writes: AtomicUsize,
     pub(crate) assignment_cursors: Mutex<BTreeMap<ClientApiKeyId, u64>>,
     pub(crate) admission_barrier: Mutex<Option<Arc<tokio::sync::Barrier>>>,
     pub(crate) request_profile: Mutex<Option<OpaqueProviderData>>,
@@ -140,9 +141,27 @@ impl MemoryPorts {
     }
 }
 
+pub(crate) fn client_registration() -> serde_json::Value {
+    json!({"client_id":"fixture-client","client_secret":"fixture-secret"})
+}
+
 impl Fixture {
     pub(crate) fn new(origin: &str) -> Self {
         Self::with_accounts(origin, &["fixture"])
+    }
+
+    pub(crate) fn with_project(origin: &str) -> Self {
+        let fixture = Self::new(origin);
+        {
+            let mut catalog = fixture.store.primary().catalog.lock().unwrap();
+            let (_, body) = catalog.as_mut().unwrap();
+            let mut value: serde_json::Value = serde_json::from_slice(body).unwrap();
+            value["project"] = json!("fixture-project");
+            value["models"]["fixture-model"]["supportedGenerationMethods"] =
+                json!(["generateContent", "countTokens"]);
+            *body = serde_json::to_vec(&value).unwrap().into();
+        }
+        fixture
     }
 
     pub(crate) fn with_two_accounts(origin: &str) -> Self {
@@ -151,7 +170,9 @@ impl Fixture {
 
     fn with_accounts(origin: &str, names: &[&str]) -> Self {
         let kind = ProviderKind::new("antigravity").unwrap();
-        let oauth = Arc::new(GoogleOAuth::for_provider().unwrap());
+        let oauth =
+            GoogleOAuth::for_provider(serde_json::from_value(client_registration()).unwrap())
+                .unwrap();
         let accounts = names
             .iter()
             .map(|name| {
@@ -173,10 +194,11 @@ impl Fixture {
                     None,
                     None,
                 );
+                let account = account.with_profile(None, None, Some(format!("{name}-tier")));
                 let observation = AccountCatalogObservation {
                     account_id: id.clone(),
                     revision: account.revision(),
-                    plan: None,
+                    plan: Some(format!("{name}-tier")),
                     etag: Some(oauth.registration()),
                     observed_at: SystemTime::now(),
                 };
@@ -188,8 +210,7 @@ impl Fixture {
                     "scopes": ["fixture-resource"]
                 });
                 let catalog = json!({
-                    "project": format!("{name}-project"),
-                    "models": {"fixture-model": {"displayName": "Fixture Model"}}
+                    "models": {"fixture-model": {"displayName": "Fixture Model","supportedGenerationMethods":["generateContent"]}}
                 });
                 (
                     id,
@@ -219,6 +240,7 @@ impl Fixture {
             reject_next_claim: Default::default(),
             claims: AtomicUsize::new(0),
             scheduling_reads: AtomicUsize::new(0),
+            quota_writes: AtomicUsize::new(0),
             assignment_cursors: Mutex::new(BTreeMap::new()),
             admission_barrier: Mutex::new(None),
             request_profile: Mutex::new(None),
@@ -245,7 +267,7 @@ impl Fixture {
         let credentials = Arc::new(CredentialService::new(
             kind.clone(),
             &ports,
-            oauth.clone(),
+            Some(oauth),
             release.clone(),
         ));
         let origin: url::Url = origin.parse().unwrap();
@@ -253,7 +275,6 @@ impl Fixture {
             kind.clone(),
             store.clone(),
             credentials.clone(),
-            oauth.registration(),
             origin.clone(),
         ));
         let quota = Arc::new(crate::credential::quota::QuotaService::new(
@@ -282,7 +303,9 @@ impl Fixture {
     }
 }
 
-fn account_scope(accounts: impl IntoIterator<Item = ProviderAccountId>) -> Arc<FrozenAccountScope> {
+pub(crate) fn account_scope(
+    accounts: impl IntoIterator<Item = ProviderAccountId>,
+) -> Arc<FrozenAccountScope> {
     let kind = ProviderKind::new("antigravity").unwrap();
     Arc::new(FrozenAccountScope::new(
         Arc::new(RuntimeAccountDirectory::new(
@@ -451,4 +474,60 @@ pub(crate) fn account_record() -> gateway_admin::model::accounts::AccountRecord 
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }
+}
+
+/// Build the native AICode experience array from concise fixture model entries.
+pub(crate) fn aicode_config(catalog: impl serde::Serialize) -> serde_json::Value {
+    let mut catalog = serde_json::to_value(catalog).unwrap();
+    let models = catalog["models"].as_object_mut().unwrap();
+    let experiences: Vec<_> = models
+        .iter_mut()
+        .map(|(id, model)| {
+            model.as_object_mut().unwrap().remove("quotaInfo");
+            if model.get("modelId").is_none() {
+                model["modelId"] = serde_json::Value::String(id.clone());
+            }
+            serde_json::json!({"name":id, "model":model})
+        })
+        .collect();
+    let mut surface = serde_json::Map::new();
+    if let Some(sorts) = catalog
+        .get("agentModelSorts")
+        .and_then(serde_json::Value::as_array)
+    {
+        let ids: Vec<_> = sorts
+            .iter()
+            .filter_map(|sort| sort.get("groups")?.as_array())
+            .flatten()
+            .filter_map(|group| group.get("modelIds")?.as_array())
+            .flatten()
+            .cloned()
+            .collect();
+        surface.insert(
+            "agentExperiences".into(),
+            serde_json::json!({"experienceNames":ids}),
+        );
+    }
+    for (from, to) in [
+        ("imageGenerationModelIds", "imageGenerationExperiences"),
+        ("webSearchModelIds", "webSearchExperiences"),
+    ] {
+        if let Some(ids) = catalog.get(from) {
+            surface.insert(to.into(), serde_json::json!({"experienceNames":ids}));
+        }
+    }
+    serde_json::json!({"availableExperiences":experiences, "agySurfaceConfig":surface,
+        "availableModels":catalog.get("availableModels").cloned().unwrap_or_else(|| json!([]))})
+}
+
+/// 未分配 Cloud Code 项目的个人账号，沿用已授权的 AICode 服务
+pub(crate) async fn projectless(server: &wiremock::MockServer) {
+    wiremock::Mock::given(wiremock::matchers::path("/v1internal:loadCodeAssist"))
+        .and(wiremock::matchers::method("POST"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(json!({"allowedTiers":[{"id":"standard-tier"}]})),
+        )
+        .mount(server)
+        .await;
 }

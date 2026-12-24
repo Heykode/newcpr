@@ -20,22 +20,7 @@ pub(crate) fn contributions(
     release: Arc<ReleaseService>,
     quota: Arc<crate::credential::quota::QuotaService>,
 ) -> Result<Vec<WorkerContribution>, WorkerDefinitionError> {
-    let refresh_id = WorkerId::try_new(WorkerKind::OAuthRefresh, "antigravity")?;
     let ttl = Duration::from_secs(900);
-    let refresh = WorkerRegistration::try_new(
-        refresh_id.clone(),
-        WorkerRunnable::Scheduled {
-            schedule: WorkerSchedule::try_new(
-                Duration::from_secs(30),
-                Duration::from_secs(1),
-                Duration::from_secs(60),
-                ttl,
-                Duration::from_secs(300),
-            )?,
-            lease: Some(WorkerLeaseRequest::try_new(refresh_id, ttl)?),
-            task: Box::new(RefreshTask { credentials }),
-        },
-    )?;
     // 发布资料由各实例本地冻结，不共享账号级租约
     let release = WorkerRegistration::try_new(
         WorkerId::try_new(
@@ -52,6 +37,25 @@ pub(crate) fn contributions(
             )?,
             lease: None,
             task: Box::new(ReleaseTask(release)),
+        },
+    )?;
+    // 未配置的实例不争用其他实例的账号任务租约。
+    if !credentials.oauth_configured() {
+        return Ok(vec![WorkerContribution::Registration(release)]);
+    }
+    let refresh_id = WorkerId::try_new(WorkerKind::OAuthRefresh, "antigravity")?;
+    let refresh = WorkerRegistration::try_new(
+        refresh_id.clone(),
+        WorkerRunnable::Scheduled {
+            schedule: WorkerSchedule::try_new(
+                Duration::from_secs(30),
+                Duration::from_secs(1),
+                Duration::from_secs(60),
+                ttl,
+                Duration::from_secs(300),
+            )?,
+            lease: Some(WorkerLeaseRequest::try_new(refresh_id, ttl)?),
+            task: Box::new(RefreshTask { credentials }),
         },
     )?;
     // 每个实例也读取共享目录的观测变化，更新本地代次；目录请求不占 OAuth 刷新租约
@@ -73,10 +77,11 @@ pub(crate) fn contributions(
     let quota = WorkerRegistration::try_new(
         quota_id.clone(),
         WorkerRunnable::Scheduled {
+            // 单账号上游失败独立退避，共享依赖故障仍交宿主监督
             schedule: WorkerSchedule::try_new(
                 Duration::from_secs(30),
-                Duration::from_secs(3),
-                Duration::from_secs(60),
+                crate::credential::quota::QUERY_RETRY_INITIAL,
+                crate::credential::quota::QUERY_RETRY_MAX,
                 ttl,
                 Duration::from_secs(300),
             )?,

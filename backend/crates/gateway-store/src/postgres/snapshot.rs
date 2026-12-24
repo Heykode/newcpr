@@ -33,6 +33,10 @@ pub struct SnapshotRuntimeSettings {
     pub codex_quota_overdraft_enabled: bool,
     pub codex_quota_overdraft_probe_model: String,
     pub session_affinity_ttl_hours: u32,
+    pub session_error_protection_revision: u64,
+    pub migrate_session_on_account_loss: bool,
+    pub require_codex_client: bool,
+    pub session_error_protection: gateway_core::account::SessionErrorProtection,
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
@@ -203,6 +207,12 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 data.settings.openai_request_settings,
                 data.settings.openai_websocket_pool,
             )
+            .with_session_error_protection(
+                data.settings.session_error_protection,
+                data.settings.session_error_protection_revision,
+            )
+            .with_require_codex_client(data.settings.require_codex_client)
+            .with_migrate_session_on_account_loss(data.settings.migrate_session_on_account_loss)
             .with_account_error_protection(
                 data.settings
                     .request_tuning
@@ -407,6 +417,11 @@ async fn load_settings(
         openai_guardian_reserved_concurrency: i64,
         session_affinity_ttl_hours: i64,
         account_affinity: String,
+        migrate_session_on_account_loss: bool,
+        require_codex_client: bool,
+        session_error_protection_revision: i64,
+        session_error_protection_json:
+            sqlx::types::Json<gateway_core::account::SessionErrorProtection>,
         codex_quota_overdraft_enabled: bool,
         codex_quota_overdraft_probe_model: String,
     }
@@ -417,7 +432,8 @@ async fn load_settings(
                 model_mappings_json, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json,
                 responses_max_decompressed_body_bytes,
-                overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, session_affinity_ttl_hours, account_affinity,
+                overload_wait_action, overload_retry_delays_seconds, openai_guardian_reserved_concurrency, session_affinity_ttl_hours, account_affinity_json ->> 'mode' as account_affinity,
+                migrate_session_on_account_loss, require_codex_client, session_error_protection_revision, session_error_protection_json,
                 codex_quota_overdraft_enabled, codex_quota_overdraft_probe_model
          from runtime_settings where id = 1",
     )
@@ -445,6 +461,10 @@ async fn load_settings(
             codex_quota_overdraft_enabled: row.codex_quota_overdraft_enabled,
             codex_quota_overdraft_probe_model: row.codex_quota_overdraft_probe_model,
             session_affinity_ttl_hours: to_u32(row.session_affinity_ttl_hours)?,
+            session_error_protection_revision: to_u64(row.session_error_protection_revision)?,
+            migrate_session_on_account_loss: row.migrate_session_on_account_loss,
+            require_codex_client: row.require_codex_client,
+            session_error_protection: row.session_error_protection_json.0,
             refresh_margin_seconds: to_u64(row.refresh_margin_seconds)?,
             refresh_concurrency: to_u32(row.refresh_concurrency)?,
             max_concurrent_per_account: to_u32(row.max_concurrent_per_account)?,

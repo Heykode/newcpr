@@ -553,7 +553,7 @@ async fn continuation_full_client_replay_selects_another_account() {
 
 #[tokio::test]
 async fn native_queue_recovery_checks_an_immediate_spare_in_each_affinity_mode() {
-    use gateway_core::account::AccountAffinity::{Preferred, Relaxed, Strict};
+    use gateway_core::account::AccountAffinity::{Preferred, Strict};
     use std::sync::atomic::Ordering;
     let owner = ProviderAccountId::new("acct_scope_old").unwrap();
     let spare = ProviderAccountId::new("acct_scope_new").unwrap();
@@ -571,8 +571,6 @@ async fn native_queue_recovery_checks_an_immediate_spare_in_each_affinity_mode()
         (Strict, true, false, "codex"),
         (Preferred, false, false, "codex"),
         (Preferred, true, false, "codex"),
-        (Relaxed, false, false, "codex"),
-        (Relaxed, true, false, "codex"),
         (Strict, true, true, "codex"),
         (Strict, true, false, "excel"),
     ] {

@@ -6,12 +6,21 @@ use futures::future::BoxFuture;
 
 fn assert_scoped_id(actual: &str, original: &str) {
     assert_ne!(actual, original);
-    assert!(uuid::Uuid::parse_str(actual).is_ok());
+    if let Ok(source) = uuid::Uuid::parse_str(original)
+        && source.get_version_num() == 7
+        && source.get_variant() == uuid::Variant::RFC4122
+    {
+        let mapped = uuid::Uuid::parse_str(actual).unwrap();
+        assert_eq!(mapped.get_version_num(), 7);
+        assert_eq!(mapped.get_timestamp(), source.get_timestamp());
+    } else {
+        assert_eq!(hex::decode(actual).unwrap().len(), 32);
+    }
 }
 
 const SESSION_ID: &str = "019b1234-5678-7abc-8def-0123456789ab";
 const THREAD_ID: &str = "019b1234-5679-7def-8abc-0123456789ab";
-const CONTEXT_WINDOW_ID: &str = "3b11bc82-c666-417d-b9ff-2a34fd040385";
+const CONTEXT_WINDOW_ID: &str = "019b1234-567a-7abc-8def-0123456789ab";
 
 fn metadata(window_number: u64) -> Value {
     json!({"session_id":SESSION_ID, "thread_id":THREAD_ID, "turn_id":"source-turn",
@@ -232,7 +241,7 @@ async fn cli_git_snapshot_uses_core_version_without_inherited_desktop_or_tool_ed
 }
 
 #[tokio::test]
-async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
+async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
     let stores = [
         Arc::new(MemoryAccountStore::default()),
         Arc::new(MemoryAccountStore::default()),
@@ -416,6 +425,15 @@ async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
                     metadata["context_window_id"].as_str().unwrap(),
                     CONTEXT_WINDOW_ID,
                 );
+                let window =
+                    uuid::Uuid::parse_str(metadata["context_window_id"].as_str().unwrap()).unwrap();
+                assert_eq!(window.get_version(), Some(uuid::Version::SortRand));
+                assert_eq!(
+                    window.get_timestamp(),
+                    uuid::Uuid::parse_str(CONTEXT_WINDOW_ID)
+                        .unwrap()
+                        .get_timestamp()
+                );
                 assert_ne!(metadata["context_window_id"], metadata["window_id"]);
             }
             assert!(header.get("tool_namespaces_info").is_none());
@@ -499,13 +517,15 @@ async fn client_key_correlation_is_stable_without_a_known_previous_owner() {
     for index in [9, 10, 11] {
         assert_eq!(captures[8], captures[index]);
     }
-    assert_eq!(captures[0].0, captures[8].0);
-    assert_eq!(captures[0].1, captures[8].1);
+    assert_ne!(captures[0].0[0], captures[8].0[0]);
+    assert_ne!(captures[0].0[1], captures[8].0[1]);
+    assert_eq!(captures[0].0[2], captures[8].0[2]);
+    assert_ne!(captures[0].1, captures[8].1);
     assert_eq!(captures[0].2, captures[8].2);
 }
 
 #[tokio::test]
-async fn account_switch_omits_session_fields_from_turn_metadata_and_desktop_git() {
+async fn account_switch_maps_session_fields_consistently_from_the_first_request() {
     let payload = payload(true, 1);
     let mut context = payload.context().clone();
     context.insert("client_request_id".into(), json!(SESSION_ID));
@@ -530,23 +550,16 @@ async fn account_switch_omits_session_fields_from_turn_metadata_and_desktop_git(
     )
     .await;
     assert_switched_metadata(&headers, &frame);
-    assert_eq!(frame["prompt_cache_key"], body["prompt_cache_key"]);
+    assert_ne!(frame["prompt_cache_key"], body["prompt_cache_key"]);
 }
 
 fn assert_switched_metadata(headers: &reqwest::header::HeaderMap, body: &Value) {
     let cache = body["prompt_cache_key"].as_str().unwrap();
     assert_scoped_id(cache, SESSION_ID);
-    assert_ne!(headers["x-client-request-id"], cache);
+    assert_eq!(headers["x-client-request-id"], headers["thread-id"]);
     assert_eq!(headers["x-codex-parent-thread-id"], cache);
-    for name in [
-        "session-id",
-        "session_id",
-        "thread-id",
-        "conversation_id",
-        "x-codex-window-id",
-    ] {
-        assert!(!headers.contains_key(name), "{name}");
-    }
+    assert_eq!(headers["session-id"], cache);
+    assert_scoped_id(headers["thread-id"].to_str().unwrap(), THREAD_ID);
     for encoded in [
         headers["x-codex-turn-metadata"].to_str().unwrap(),
         body["client_metadata"]["x-codex-turn-metadata"]
@@ -554,9 +567,12 @@ fn assert_switched_metadata(headers: &reqwest::header::HeaderMap, body: &Value) 
             .unwrap(),
     ] {
         let turn: Value = serde_json::from_str(encoded).unwrap();
-        for key in ["session_id", "thread_id", "window_id"] {
-            assert!(turn.get(key).is_none(), "{key}");
-        }
+        assert_eq!(turn["session_id"], cache);
+        assert_eq!(turn["thread_id"], headers["thread-id"].to_str().unwrap());
+        assert_eq!(
+            turn["window_id"],
+            format!("{}:1", turn["thread_id"].as_str().unwrap())
+        );
         assert_scoped_id(
             turn["context_window_id"].as_str().unwrap(),
             CONTEXT_WINDOW_ID,
@@ -570,8 +586,8 @@ fn assert_switched_metadata(headers: &reqwest::header::HeaderMap, body: &Value) 
         &body["input"][1]["output"],
     ] {
         let git = desktop_git_state(context.as_str().unwrap());
-        assert!(git.get("sessionId").is_none());
-        assert!(git.get("threadId").is_none());
+        assert_eq!(git["sessionId"], body["prompt_cache_key"]);
+        assert_eq!(git["threadId"], headers["thread-id"].to_str().unwrap());
         assert_eq!(git["clientUserMessageId"], "source-turn");
         assert_eq!(git["path"], "/workspace/project");
     }
@@ -582,6 +598,8 @@ async fn window_aliases_preserve_structure_without_reinterpreting_opaque_ids() {
     for (original, number) in [
         (format!("{THREAD_ID}:0"), Some(0)),
         (format!("{THREAD_ID}:1"), Some(1)),
+        ("3b11bc82-c666-417d-b9ff-2a34fd040385:1".to_owned(), None),
+        (format!("{THREAD_ID}:01"), None),
         ("custom-window".to_owned(), None),
         (format!("{THREAD_ID}:next"), None),
     ] {
@@ -624,9 +642,7 @@ async fn window_aliases_preserve_structure_without_reinterpreting_opaque_ids() {
                 assert_scoped_id(window, &original);
                 assert_eq!(mapped["context_window_id"], window);
             }
-            let context =
-                uuid::Uuid::parse_str(mapped["context_window_id"].as_str().unwrap()).unwrap();
-            assert_eq!(context.get_version(), Some(uuid::Version::Random));
+            assert_scoped_id(mapped["context_window_id"].as_str().unwrap(), &original);
         }
     }
 }
@@ -733,13 +749,20 @@ async fn git_snapshot_versions_free_space_before_scoping_short_thread_ids() {
 }
 
 #[tokio::test]
-async fn guardian_cache_keys_reference_the_scoped_source_thread_on_http_and_websocket() {
+async fn internal_cache_keys_reference_the_scoped_source_thread_on_http_and_websocket() {
     let reviewer = "guardian_review";
     let classifier = "guardian_classifier";
     let parent = SESSION_ID;
     let origin = THREAD_ID;
     for websocket in [false, true] {
         for (source, prefix, source_id, cache_id, linked) in [
+            (
+                "memory_consolidation",
+                "memory_consolidation",
+                origin,
+                parent,
+                true,
+            ),
             (reviewer, "guardian", origin, parent, true),
             (classifier, "guardian-v2", origin, origin, true),
             (classifier, "guardian-v2", parent, parent, true),
@@ -749,14 +772,34 @@ async fn guardian_cache_keys_reference_the_scoped_source_thread_on_http_and_webs
             (reviewer, "guardian", origin, origin, false),
             (reviewer, "guardian-v2", parent, parent, false),
             (classifier, "guardian-v2", "invalid", "invalid", false),
+            (
+                classifier,
+                "guardian-v2",
+                "3b11bc82-c666-417d-b9ff-2a34fd040385",
+                "3b11bc82-c666-417d-b9ff-2a34fd040385",
+                false,
+            ),
+            (
+                "memory_consolidation",
+                "memory_consolidation",
+                origin,
+                origin,
+                false,
+            ),
+            ("ordinary", "memory_consolidation", origin, parent, false),
         ] {
             let cache = format!("{prefix}:{cache_id}");
+            let subagent = if source == "memory_consolidation" {
+                source
+            } else {
+                "guardian"
+            };
             let turn = json!({"thread_source":source,
                 "guardian_classifier_source_thread_id":source_id,
                 "prediction_source_thread_id":source_id});
             let body = capture_downstream_request(
                 json!({"model":"gpt-5.4","input":[],"prompt_cache_key":cache,"client_metadata":{
-                    "x-openai-subagent":"guardian","x-codex-parent-thread-id":parent,
+                    "x-openai-subagent":subagent,"x-codex-parent-thread-id":parent,
                     "x-codex-turn-metadata":turn.to_string()
                 }}),
                 websocket,
@@ -775,7 +818,7 @@ async fn guardian_cache_keys_reference_the_scoped_source_thread_on_http_and_webs
             assert_eq!(turn["prediction_source_thread_id"], mapped_source);
             assert_eq!(mapped_source == mapped_parent, source_id == parent);
             if linked {
-                let expected = if prefix == "guardian" {
+                let expected = if matches!(prefix, "guardian" | "memory_consolidation") {
                     mapped_parent
                 } else {
                     mapped_source
@@ -789,9 +832,7 @@ async fn guardian_cache_keys_reference_the_scoped_source_thread_on_http_and_webs
 }
 
 #[tokio::test]
-async fn cache_key_preserves_explicit_sharing_and_omission_within_an_account() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_provider_contract").await;
+async fn cache_key_preserves_explicit_sharing_and_omission_within_a_client_account() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/codex/responses"))
@@ -800,34 +841,50 @@ async fn cache_key_preserves_explicit_sharing_and_omission_within_an_account() {
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(CAPTURE_COMPLETED_SSE),
         )
-        .expect(4)
+        .expect(16)
         .mount(&server)
         .await;
-    let provider = provider_with_base_url(&store, server.uri());
-    for (index, cache) in [Some("shared"), Some("shared"), None, Some("different")]
-        .into_iter()
-        .enumerate()
-    {
-        let mut body =
-            json!({"model":"gpt-5.4", "input":[], "session_id":format!("session-{index}")});
-        if let Some(cache) = cache {
-            body["prompt_cache_key"] = json!(cache);
-        }
-        let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
-            .unwrap()
-            .with_context(Map::from_iter([("use_websocket".into(), json!(false))]));
-        let mut stream = provider
-            .execute(
-                planned_request(
-                    "openai",
-                    Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
-                ),
-                context("req_cache_scope", CancellationToken::new()),
-            )
-            .await
-            .unwrap();
-        while let Some(event) = stream.next().await {
-            event.unwrap();
+    for (account, key) in [
+        ("acct_scope_same", "key_cache_a"),
+        ("acct_scope_new", "key_cache_a"),
+        ("acct_scope_same", "key_cache_b"),
+        ("acct_scope_same", "key_cache_a"),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, account).await;
+        let provider = provider_with_base_url(&store, server.uri());
+        for (session, cache) in [
+            (SESSION_ID, Some("shared")),
+            (THREAD_ID, Some("shared")),
+            (SESSION_ID, None),
+            (SESSION_ID, Some("different")),
+        ] {
+            let mut body = json!({"model":"gpt-5.4", "input":[], "session_id":session});
+            if let Some(cache) = cache {
+                body["prompt_cache_key"] = json!(cache);
+            }
+            let payload = ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+                .unwrap()
+                .with_context(Map::from_iter([("use_websocket".into(), json!(false))]));
+            let mut stream = provider
+                .execute(
+                    planned_request(
+                        "openai",
+                        Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
+                    ),
+                    context_for_request(
+                        RequestAttemptContext::new(
+                            ModelRequestId::new("req_cache_scope").unwrap(),
+                            ClientApiKeyId::new(key).unwrap(),
+                        ),
+                        CancellationToken::new(),
+                    ),
+                )
+                .await
+                .unwrap();
+            while let Some(event) = stream.next().await {
+                event.unwrap();
+            }
         }
     }
     let bodies: Vec<_> = server
@@ -837,9 +894,18 @@ async fn cache_key_preserves_explicit_sharing_and_omission_within_an_account() {
         .iter()
         .map(captured_request_body)
         .collect();
-    assert_scoped_id(bodies[0]["prompt_cache_key"].as_str().unwrap(), "shared");
-    assert_eq!(bodies[0]["prompt_cache_key"], bodies[1]["prompt_cache_key"]);
-    assert_ne!(bodies[0]["session_id"], bodies[1]["session_id"]);
-    assert!(bodies[2].get("prompt_cache_key").is_none());
-    assert_ne!(bodies[0]["prompt_cache_key"], bodies[3]["prompt_cache_key"]);
+    assert_eq!(bodies.len(), 16);
+    for group in bodies.as_chunks::<4>().0 {
+        assert_scoped_id(group[0]["prompt_cache_key"].as_str().unwrap(), "shared");
+        assert_eq!(group[0]["prompt_cache_key"], group[1]["prompt_cache_key"]);
+        assert_ne!(group[0]["session_id"], group[1]["session_id"]);
+        assert!(group[2].get("prompt_cache_key").is_none());
+        assert_ne!(group[0]["prompt_cache_key"], group[3]["prompt_cache_key"]);
+    }
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[4]["prompt_cache_key"]);
+    assert_ne!(bodies[0]["prompt_cache_key"], bodies[8]["prompt_cache_key"]);
+    assert_eq!(
+        bodies[0]["prompt_cache_key"],
+        bodies[12]["prompt_cache_key"]
+    );
 }

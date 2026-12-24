@@ -21,6 +21,33 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
+#[tokio::test]
+async fn aicode_count_is_unsupported_without_contacting_the_upstream() {
+    use crate::transport::AiCodeClient;
+    let server = MockServer::start().await;
+    let client = AiCodeClient::new(
+        &server.uri().parse().unwrap(),
+        None,
+        &Selection::default().resolve("2.43.0", None),
+    )
+    .unwrap();
+    let error = client
+        .count_tokens("token", br#"{"contents":[]}"#, &[])
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::Unsupported);
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let fixture = Fixture::new(&server.uri());
+    let capabilities = fixture.provider.query_model_capabilities().await.unwrap();
+    assert!(!capabilities.is_empty());
+}
+
+// 旧版 NewCPR 目录只有 project；升级后仍须走该账号的 Cloud Code 计数。
+fn project_fixture(upstream: &MockServer) -> Fixture {
+    Fixture::with_project(&upstream.uri())
+}
+
 fn profile() -> OpaqueProviderData {
     Selection::parse(&object(json!({"client":"cli","platform":"linux","versionMode":"fixed","clientVersion":"1.5.14","arch":null,"systemPrompt":"count identity"}))).unwrap().resolve("9.9.9", None).frozen()
 }
@@ -81,7 +108,7 @@ async fn native_and_provider_count_share_identity_and_never_generate_usage() {
             .expect(1)
             .mount(&upstream)
             .await;
-        let fixture = Fixture::new(&upstream.uri());
+        let fixture = project_fixture(&upstream);
         let stream = fixture
             .provider
             .clone()
@@ -155,7 +182,7 @@ async fn native_and_provider_count_share_identity_and_never_generate_usage() {
 #[tokio::test]
 async fn count_cancellation_before_poll_does_not_send_or_leak() {
     let upstream = MockServer::start().await;
-    let fixture = Fixture::new(&upstream.uri());
+    let fixture = project_fixture(&upstream);
     let cancellation = CancellationToken::new();
     let mut stream = fixture
         .provider
@@ -191,7 +218,7 @@ async fn upstream_count_failure_has_no_local_estimate() {
             .expect(1)
             .mount(&upstream)
             .await;
-        let fixture = Fixture::new(&upstream.uri());
+        let fixture = project_fixture(&upstream);
         let stream = fixture
             .provider
             .clone()
@@ -216,7 +243,7 @@ async fn empty_protobuf_count_response_is_an_explicit_zero() {
         .expect(1)
         .mount(&upstream)
         .await;
-    let fixture = Fixture::new(&upstream.uri());
+    let fixture = project_fixture(&upstream);
     let events = fixture
         .provider
         .clone()
@@ -238,7 +265,7 @@ async fn empty_protobuf_count_response_is_an_explicit_zero() {
 #[tokio::test]
 async fn messages_count_cannot_use_the_genai_native_counter() {
     let upstream = MockServer::start().await;
-    let fixture = Fixture::new(&upstream.uri());
+    let fixture = project_fixture(&upstream);
     let error = fixture
         .provider
         .clone()

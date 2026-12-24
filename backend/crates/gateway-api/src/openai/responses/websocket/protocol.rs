@@ -28,23 +28,22 @@ pub fn decode_response_create_with_context(
     payload: &str,
     request_headers: &OpenAiRequestHeaders,
 ) -> Result<DecodedResponsesRequest, ResponseCreateFrameError> {
-    decode_response_create_for_window(payload, request_headers, None, false)
-        .map(|(request, _, _)| request)
+    decode_response_create_for_window(
+        parse_response_create(payload)?,
+        request_headers,
+        None,
+        false,
+    )
+    .map(|(request, _, _)| request)
 }
 
 pub(super) fn is_response_create(payload: &str) -> bool {
-    serde_json::from_str::<Value>(payload)
-        .ok()
-        .and_then(|value| value.get("type").and_then(Value::as_str).map(str::to_owned))
-        .is_some_and(|kind| kind == "response.create")
+    parse_response_create(payload).is_ok()
 }
 
-pub(super) fn decode_response_create_for_window(
+pub(super) fn parse_response_create(
     payload: &str,
-    request_headers: &OpenAiRequestHeaders,
-    last_window_id: Option<&str>,
-    first_request: bool,
-) -> Result<(DecodedResponsesRequest, Option<String>, bool), ResponseCreateFrameError> {
+) -> Result<Map<String, Value>, ResponseCreateFrameError> {
     let Value::Object(mut body) = serde_json::from_str::<Value>(payload)
         .map_err(|_| ResponseCreateFrameError::InvalidJson)?
     else {
@@ -55,6 +54,15 @@ pub(super) fn decode_response_create_for_window(
         Some(Value::String(message_type)) if message_type == "response.create" => {}
         _ => return Err(ResponseCreateFrameError::UnsupportedType),
     }
+    Ok(body)
+}
+
+pub(super) fn decode_response_create_for_window(
+    mut body: Map<String, Value>,
+    request_headers: &OpenAiRequestHeaders,
+    last_window_id: Option<&str>,
+    first_request: bool,
+) -> Result<(DecodedResponsesRequest, Option<String>, bool), ResponseCreateFrameError> {
     if matches!(body.get("stream"), Some(value) if value.as_bool() != Some(true)) {
         return Err(ResponseCreateFrameError::StreamingRequired);
     }

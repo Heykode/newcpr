@@ -75,7 +75,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
             Duration::ZERO,
         )
         .with_account_affinity(AccountAffinity::Preferred);
-        let select = || {
+        let select = |policy| {
             provider.execute(
                 planned_request("openai", turn_request("root", "availability-turn")),
                 preferred_context_with_policy(
@@ -85,7 +85,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
                 ),
             )
         };
-        drop(select().await.unwrap());
+        drop(select(policy).await.unwrap());
         create_account(&store, "acct_subagent_b").await;
         let primary = ProviderAccountId::new("acct_subagent_a").unwrap();
         let account = store.account(primary.as_str()).unwrap();
@@ -142,10 +142,31 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
                     .unwrap();
             }
         }
-        let fallback = tokio::time::timeout(Duration::from_millis(500), select())
-            .await
-            .unwrap()
-            .unwrap();
+        let protected = policy.with_migrate_session_on_account_loss(false);
+        let lost = matches!(
+            reason,
+            "deleted" | "disabled" | "expired" | "invalid" | "banned"
+        );
+        if lost {
+            let error = select(protected).await.err().expect("lost owner");
+            assert_eq!(
+                error.kind(),
+                ProviderErrorKind::SessionPolicyRestricted,
+                "{reason}"
+            );
+            assert!(error.retry_is_prohibited());
+            assert_eq!(
+                error.client_visible_upstream_error().unwrap().code(),
+                Some("session_migration_blocked")
+            );
+        }
+        let fallback = tokio::time::timeout(
+            Duration::from_millis(500),
+            select(if lost { policy } else { protected }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(
             fallback.metadata().provider_account_id().as_str(),
             "acct_subagent_b",
@@ -177,7 +198,7 @@ async fn preferred_primary_migration_distinguishes_temporary_and_persistent_unav
             .await
             .unwrap();
         assert_eq!(
-            select()
+            select(policy)
                 .await
                 .unwrap()
                 .metadata()
@@ -283,4 +304,176 @@ async fn preferred_spillover_stays_stable_and_concurrent_migration_claims_one_pr
         &migrated
     );
     assert_eq!(affinity.binding_count(), 1);
+}
+
+#[tokio::test]
+async fn queued_session_rechecks_owner_loss_before_switching_accounts() {
+    use futures::FutureExt as _;
+    use gateway_core::account::{AccountAffinity, AccountSelectionPolicy, RotationStrategy};
+    use gateway_core::provider_ports::{ProviderSessionAffinityKey, ProviderSessionAffinityPort};
+    use std::sync::atomic::Ordering;
+
+    for (mode, child, after_acquire, migrate) in [
+        (AccountAffinity::Strict, false, false, false),
+        (AccountAffinity::Strict, true, false, false),
+        (AccountAffinity::Preferred, false, false, false),
+        (AccountAffinity::Preferred, false, true, false),
+        (AccountAffinity::Strict, false, false, true),
+    ] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_scope_old").await;
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        leases.capacity.enabled.store(true, Ordering::SeqCst);
+        let server = MockServer::start().await;
+        let affinity = Arc::new(MemorySessionAffinity::default());
+        let provider = super::scheduling::waiting_provider_with_affinity_and_limit(
+            &store,
+            leases.clone(),
+            server.uri(),
+            Arc::default(),
+            affinity.clone(),
+            NonZeroU32::MIN,
+        );
+        let policy =
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO)
+                .with_account_affinity(mode)
+                .with_migrate_session_on_account_loss(migrate);
+        let select = |session: &str, child: bool| {
+            let thread = child.then_some("child");
+            let operation =
+                Operation::Generate(generate_with_session_context(session, thread, None));
+            provider.execute(
+                planned_request("openai", operation),
+                preferred_context_with_policy("req_queued_loss", contract_account_scope(), policy)
+                    .with_request_tuning(gateway_core::routing::RequestTuning {
+                        account_busy_wait_enabled: true,
+                        ..Default::default()
+                    }),
+            )
+        };
+        let primary = select("root", false)
+            .await
+            .unwrap()
+            .metadata()
+            .provider_account_id()
+            .clone();
+        let key = ProviderSessionAffinityKey::try_new(affinity.lookup_keys()[0].clone()).unwrap();
+        let kind = ProviderKind::new("openai").unwrap();
+        assert_eq!(
+            affinity.load(&kind, &key).await.unwrap().as_ref(),
+            Some(&primary)
+        );
+        create_account(&store, "acct_scope_new").await;
+        leases.capacity.set_load(primary.as_str(), 1);
+        leases.capacity.set_load("acct_scope_new", 1);
+        let waiting = select("root", child);
+        tokio::pin!(waiting);
+        tokio::select! {
+            result = &mut waiting => panic!("expected queue: {:?}", result.err()),
+            () = async {
+                while leases.capacity.waiting.load(Ordering::SeqCst) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            } => {},
+            () = tokio::time::sleep(Duration::from_secs(2)) => panic!("queue was not entered"),
+        }
+        if after_acquire {
+            let store = store.clone();
+            let primary = primary.clone();
+            *leases.capacity.after_acquire.lock().unwrap() = Some(Box::new(move || {
+                store
+                    .set_enabled(&primary, false)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap();
+            }));
+        } else {
+            store.set_enabled(&primary, false).await.unwrap();
+        }
+        leases.capacity.set_load("acct_scope_new", 0);
+        let result = timeout(Duration::from_secs(2), waiting).await.unwrap();
+        assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 0);
+        if migrate {
+            assert_eq!(
+                result.unwrap().metadata().provider_account_id().as_str(),
+                "acct_scope_new"
+            );
+            continue;
+        }
+        let error = result.err().expect("must not migrate the bound session");
+        assert_eq!(error.kind(), ProviderErrorKind::SessionPolicyRestricted);
+        assert!(error.retry_is_prohibited());
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert_eq!(
+            error.client_visible_upstream_error().unwrap().code(),
+            Some("session_migration_blocked")
+        );
+        assert_eq!(
+            affinity.load(&kind, &key).await.unwrap().as_ref(),
+            Some(&primary)
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(
+            select("other", false)
+                .await
+                .unwrap()
+                .metadata()
+                .provider_account_id()
+                .as_str(),
+            "acct_scope_new"
+        );
+        store.set_enabled(&primary, true).await.unwrap();
+        leases.capacity.set_load(primary.as_str(), 0);
+        leases.capacity.set_load("acct_scope_new", 1);
+        let restored = select("root", false).await.unwrap();
+        assert_eq!(restored.metadata().provider_account_id(), &primary);
+    }
+}
+
+#[tokio::test]
+async fn disabled_account_blocks_only_bound_sessions_until_reenabled() {
+    use gateway_core::account::{AccountAffinity, AccountSelectionPolicy, RotationStrategy};
+
+    for mode in [AccountAffinity::Strict, AccountAffinity::Preferred] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_subagent_a").await;
+        let server = MockServer::start().await;
+        let provider = provider_with_affinity_and_base_url(
+            &store,
+            Arc::new(MemorySessionAffinity::default()),
+            server.uri(),
+        );
+        let policy =
+            AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO)
+                .with_account_affinity(mode)
+                .with_migrate_session_on_account_loss(false);
+        let select = |session, turn| {
+            provider.execute(
+                planned_request("openai", turn_request(session, turn)),
+                preferred_context_with_policy("req_account_loss", contract_account_scope(), policy),
+            )
+        };
+        let primary = select("original", "first")
+            .await
+            .unwrap()
+            .metadata()
+            .provider_account_id()
+            .clone();
+        store.set_enabled(&primary, false).await.unwrap();
+        create_account(&store, "acct_subagent_b").await;
+        for turn in ["next", "retry"] {
+            let error = select("original", turn)
+                .await
+                .err()
+                .expect("old session must stop");
+            assert_eq!(error.kind(), ProviderErrorKind::SessionPolicyRestricted);
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let other = select("other", "new").await.unwrap();
+        assert_ne!(other.metadata().provider_account_id(), &primary);
+        drop(other);
+        store.set_enabled(&primary, true).await.unwrap();
+        let recovered = select("original", "recovered").await.unwrap();
+        assert_eq!(recovered.metadata().provider_account_id(), &primary);
+    }
 }

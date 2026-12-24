@@ -482,6 +482,27 @@ fn config_loader_should_reject_invalid_request_location_timezones() {
     assert_rejected(invalid);
 }
 
+#[test]
+fn antigravity_registration_is_optional_and_redacted() {
+    for section in [
+        "",
+        "antigravity:\n  client_id: fixture-client",
+        "antigravity:\n  client_secret: fixture-secret",
+        "antigravity:\n  client_id: fixture-client\n  client_secret: fixture-secret\n  redirect_uri: https://example.org/callback",
+    ] {
+        let (config, _directory) = parse_config(&format!("{}\n{section}\n", valid_config()))
+            .expect("optional provider configuration");
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("fixture-client"));
+        assert!(!debug.contains("fixture-secret"));
+        assert!(!debug.contains("example.org/callback"));
+    }
+    assert_rejected(format!(
+        "{}\nantigravity:\n  token_endpoint: https://example.org\n",
+        valid_config()
+    ));
+}
+
 fn assert_rejected(config: String) {
     assert!(parse_config(&config).is_err());
 }
@@ -794,6 +815,46 @@ fn document(access: &str, id: Option<&str>) -> ProviderDocument {
 }
 
 #[tokio::test]
+async fn configured_antigravity_starts_a_bound_flow_with_the_registered_callback() {
+    let Some((harness, ports)) = Harness::create_with_ports().await else {
+        return;
+    };
+    let registration = serde_json::from_value(json!({
+        "client_id": "fixture-client", "client_secret": "fixture-secret",
+        "redirect_uri": "https://example.org/callback"
+    }))
+    .unwrap();
+    let bundle = provider_antigravity::initialize(
+        ports,
+        harness._runtime.path().join("antigravity"),
+        Some(registration),
+    )
+    .await
+    .unwrap();
+    let started = bundle
+        .admin
+        .start_authorization(PendingAuthorizationMutation::new(
+            ProviderKind::new("antigravity").unwrap(),
+            AuthorizationMutationTarget::Create {
+                name: "Fixture".into(),
+            },
+            AuthorizationOwnerBinding::from_context(&context()),
+        ))
+        .await
+        .unwrap();
+    let url = url::Url::parse(&started.authorization_url).unwrap();
+    let fields = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    assert_eq!(fields["client_id"], "fixture-client");
+    assert_eq!(fields["redirect_uri"], "https://example.org/callback");
+    assert_eq!(fields["code_challenge_method"], "S256");
+    assert!(!started.flow_id.is_empty());
+    assert!(!fields.contains_key("client_secret") && !url.as_str().contains("fixture-secret"));
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refreshing() {
     use gateway_admin::{
         model::{
@@ -815,9 +876,10 @@ async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refresh
     )
     .await
     .unwrap();
-    let agy = provider_antigravity::initialize(ports, harness._runtime.path().join("antigravity"))
-        .await
-        .unwrap();
+    let agy =
+        provider_antigravity::initialize(ports, harness._runtime.path().join("antigravity"), None)
+            .await
+            .unwrap();
     let providers = ProviderAdminRegistry::new([
         harness.provider.admin_provider(),
         xai.admin_provider(),

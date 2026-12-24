@@ -133,8 +133,11 @@ async function main() {
                 data = {
                   items: accounts,
                   page: { page: 1, pageSize: 20, total: accounts.length, totalPages: 1 },
-                  summary: { total: 3, normal: 3, error: 0, rateLimited: 0, disabled: 0, quotaExhausted: 0 },
+                  summary: { total: 3, normal: 3, codexQualityNormal: 3, error: 0, rateLimited: 0, disabled: 0, quotaExhausted: 0, quotaPaused: 0 },
                 }
+                break
+              case '/api/admin/account-groups/monitor':
+                data = { viewerScope: 'sample', generatedAt: new Date().toISOString(), rateWindowSeconds: 60, items: [] }
                 break
               case '/api/admin/account-groups':
                 data = { items: groups, page: { page: 1, pageSize: 200, total: groups.length, totalPages: 1 } }

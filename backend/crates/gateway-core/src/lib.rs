@@ -50,6 +50,7 @@ use task::{WorkerContribution, WorkerDefinitionError};
 #[derive(Clone)]
 pub struct CoreStorePorts {
     account_error_protection: Option<Arc<dyn provider_ports::ProviderCooldownPort>>,
+    session_protection: Option<Arc<dyn engine::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn engine::client_retry::ClientRetryStore>>,
     execution: Arc<dyn ExecutionStore>,
     admissions: Arc<dyn ClientAdmissionPort>,
@@ -70,6 +71,15 @@ impl CoreStorePorts {
         store: Arc<dyn provider_ports::ProviderCooldownPort>,
     ) -> Self {
         self.account_error_protection = Some(store);
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_protection(
+        mut self,
+        store: Arc<dyn engine::session_protection::SessionProtectionStore>,
+    ) -> Self {
+        self.session_protection = Some(store);
         self
     }
 
@@ -107,6 +117,7 @@ impl CoreStorePorts {
             client_api_key_usage,
             budget: None,
             captures: None,
+            session_protection: None,
             client_retry: None,
             account_error_protection: None,
         }
@@ -248,6 +259,9 @@ pub async fn initialize_with_request_tuning(
     }
     if let Some(store) = ports.client_retry {
         service = service.with_client_retry(store);
+    }
+    if let Some(store) = ports.session_protection {
+        service = service.with_session_protection(store);
     }
     if let Some(store) = ports.account_error_protection {
         service = service.with_account_error_protection(store);

@@ -242,6 +242,8 @@ export function useAccountOnboarding(options: {
 
         const callbackUrl = createForm.value.oauthCallback.trim()
         if (!callbackUrl) {
+          if (context.provider === 'antigravity')
+            throw new Error(t('accounts.onboarding.authorizationCodePlaceholder'))
           throw new Error(createForm.value.provider === 'xai'
             ? '请粘贴 OAuth 回调地址、含 code 和 state 的查询字符串或授权码'
             : '请粘贴 OAuth 回调地址')

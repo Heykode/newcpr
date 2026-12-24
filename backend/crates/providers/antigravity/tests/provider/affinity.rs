@@ -322,6 +322,14 @@ async fn select_session(fixture: &Fixture, session: &str, mode: AccountAffinity)
         max_waiting: 1,
         timeout: Duration::from_secs(2),
     });
+    try_select_session(fixture, session, policy).await.unwrap()
+}
+
+async fn try_select_session(
+    fixture: &Fixture,
+    session: &str,
+    policy: AccountSelectionPolicy,
+) -> Result<ProviderStream, gateway_core::error::ProviderError> {
     let ctx = context_with_scope(
         RequestAttemptContext::new(
             ModelRequestId::new("req_affinity").unwrap(),
@@ -346,7 +354,6 @@ async fn select_session(fixture: &Fixture, session: &str, mode: AccountAffinity)
             ctx,
         )
         .await
-        .unwrap()
 }
 
 #[tokio::test]
@@ -374,12 +381,14 @@ async fn strict_session_waits_for_its_primary_while_another_session_uses_the_spa
 async fn preferred_session_can_send_with_the_spare_then_returns_to_its_primary() {
     let upstream = MockServer::start().await;
     for name in ["fixture", "standby"] {
-        Mock::given(path("/v1internal:generateContent"))
+        Mock::given(path("/v1alpha:generateContent"))
             .and(header("authorization", format!("Bearer {name}-access")))
-            .and(body_partial_json(json!({"project": format!("{name}-project")})))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "response": {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-            })))
+            .and(body_partial_json(
+                json!({"entitlement":{"userTier": format!("{name}-tier")}}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+            ))
             .expect(1)
             .mount(&upstream)
             .await;
@@ -434,10 +443,10 @@ async fn preferred_session_can_send_with_the_spare_then_returns_to_its_primary()
 #[tokio::test]
 async fn disabled_primary_migrates_the_session_binding() {
     let upstream = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "response": {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-        })))
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+        ))
         .expect(2)
         .mount(&upstream)
         .await;
@@ -448,6 +457,19 @@ async fn disabled_primary_migrates_the_session_binding() {
     drop(first);
 
     fixture.store.set_enabled(&primary, false).await.unwrap();
+    let protected =
+        AccountSelectionPolicy::new(RotationStrategy::Smart, NonZeroU32::MIN, Duration::ZERO)
+            .with_migrate_session_on_account_loss(false);
+    let error = try_select_session(&fixture, "session-a", protected)
+        .await
+        .err()
+        .expect("disabled owner");
+    assert_eq!(
+        error.kind(),
+        gateway_core::error::ProviderErrorKind::SessionPolicyRestricted
+    );
+    assert!(error.retry_is_prohibited());
+    assert_eq!(fixture.store.active_leases(), 0);
     let replacement = select().await;
     let account = replacement.metadata().provider_account_id().clone();
     assert_ne!(account, primary);
@@ -480,10 +502,10 @@ async fn disabled_primary_migrates_the_session_binding() {
 #[tokio::test]
 async fn sessionless_retry_strips_trace_only_for_a_different_known_state_owner() {
     let upstream = MockServer::start().await;
-    Mock::given(path("/v1internal:generateContent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "response": {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
-        })))
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}),
+        ))
         .expect(3)
         .mount(&upstream)
         .await;

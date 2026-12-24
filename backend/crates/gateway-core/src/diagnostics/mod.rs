@@ -9,7 +9,8 @@ mod stream;
 mod trace;
 
 pub use capture::{
-    body_fingerprint, diagnostic_headers, diagnostic_json, json_fingerprint, response_id_hash,
+    JsonFingerprint, body_fingerprint, diagnostic_headers, diagnostic_json, json_fingerprint,
+    response_id_hash,
 };
 pub use stream::StreamCapture;
 pub use trace::{MAX_TRACE_SNAPSHOT_BYTES, TraceContext};

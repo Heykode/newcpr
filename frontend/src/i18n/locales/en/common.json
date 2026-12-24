@@ -1,5 +1,11 @@
 {
   "common": {
+    "table": {
+      "keyColumns": "API key columns",
+      "ruler": "Resize columns",
+      "resize": "Resize {column}",
+      "rulerHelp": "Drag or use arrow keys to resize. Double-click or press Enter to reset."
+    },
     "batch": {
       "actions": "Batch actions",
       "selected": "{count} selected",

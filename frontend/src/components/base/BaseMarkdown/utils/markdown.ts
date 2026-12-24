@@ -15,7 +15,8 @@ export function renderMarkdown(source?: string | null) {
 
   const content = DOMPurify.sanitize(html, {
     ADD_ATTR: ['target', 'rel'],
-    FORBID_TAGS: ['slot'],
+    FORBID_ATTR: ['title'],
+    FORBID_TAGS: ['slot', 'title'],
     RETURN_DOM_FRAGMENT: true,
   }) ?? document.createDocumentFragment()
   const blocks: { slot: string, text: string }[] = []

@@ -89,7 +89,7 @@ const wrapClasses = computed(() => [
   'min-h-0 max-h-[inherit] overflow-auto outline-none [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&::-webkit-scrollbar]:size-0',
   props.maxHeight != null ? undefined : 'h-full',
 ])
-const verticalTrackClass = computed(() => (props.horizontal && canScrollX.value ? 'bottom-1.5' : 'bottom-0'))
+const verticalTrackClass = computed(() => (props.horizontal && canScrollX.value ? 'bottom-[var(--cp-scrollbar-track-inset-block-end,0.375rem)]' : 'bottom-[var(--cp-scrollbar-track-inset-block-end,0px)]'))
 const horizontalTrackClass = computed(() => (props.vertical && canScrollY.value ? 'right-1.5' : 'right-0'))
 
 function showScrollbar() {

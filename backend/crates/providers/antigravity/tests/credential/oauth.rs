@@ -5,7 +5,7 @@ use serde_json::json;
 use url::Url;
 
 fn registration() -> serde_json::Value {
-    json!({"client_id":"fixture-client","client_secret":"fixture-secret","redirect_uri":"http://127.0.0.1:8020/callback","resource_scopes":["fixture-resource"],"resource_origin":"https://resource.example/"})
+    json!({"client_id":"fixture-client","client_secret":"fixture-secret","redirect_uri":"http://127.0.0.1:8020/callback","authorization_scopes":["fixture-login"],"resource_scopes":["fixture-resource"],"resource_origin":"https://resource.example/"})
 }
 
 #[test]
@@ -13,7 +13,10 @@ fn authorization_link_separates_secret_state_and_pkce() {
     let config: OAuthRegistration = serde_json::from_value(registration()).unwrap();
     assert!(config.validate().is_ok());
     assert!(!format!("{config:?}").contains("fixture-secret"));
-    let oauth = GoogleOAuth::for_provider().unwrap();
+    let oauth = GoogleOAuth::for_provider(
+        serde_json::from_value(crate::support::client_registration()).unwrap(),
+    )
+    .unwrap();
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
     let url = Url::parse(&oauth.authorize_url("state", verifier).unwrap()).unwrap();
     let fields = url
@@ -21,13 +24,10 @@ fn authorization_link_separates_secret_state_and_pkce() {
         .collect::<std::collections::HashMap<_, _>>();
     assert_eq!(url.host_str(), Some("accounts.google.com"));
     assert_eq!(url.path(), "/o/oauth2/auth");
-    assert_eq!(
-        fields["client_id"],
-        "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-    );
+    assert_eq!(fields["client_id"], "fixture-client");
     assert_eq!(
         fields["redirect_uri"],
-        "http://localhost:8085/auth/callback"
+        "https://antigravity.google/oauth-callback"
     );
     assert_eq!(fields["code_challenge_method"], "S256");
     assert_eq!(fields["response_type"], "code");
@@ -42,30 +42,123 @@ fn authorization_link_separates_secret_state_and_pkce() {
         fields["scope"]
             .split_ascii_whitespace()
             .collect::<std::collections::BTreeSet<_>>(),
-        [
-            "https://www.googleapis.com/auth/userinfo.email",
-            "https://www.googleapis.com/auth/userinfo.profile",
-            "https://www.googleapis.com/auth/cloud-platform",
-            "https://www.googleapis.com/auth/cclog",
-            "https://www.googleapis.com/auth/experimentsandconfigs",
-            "https://www.googleapis.com/auth/aicode",
-        ]
-        .into()
+        ["https://www.googleapis.com/auth/flexible-api"].into()
     );
     assert!(!fields.contains_key("client_secret") && !url.as_str().contains(verifier));
+    assert!(!url.as_str().contains("fixture-secret"));
     assert_eq!(
         oauth.resource_origin().as_str(),
-        "https://daily-cloudcode-pa.googleapis.com/"
+        "https://aicode.googleapis.com/"
     );
     assert_eq!(
         oauth
             .callback_code(
-                "http://localhost:8085/auth/callback?state=state&code=code",
+                "https://antigravity.google/oauth-callback?state=state&code=code",
                 "state"
             )
             .unwrap(),
         "code"
     );
+}
+
+#[tokio::test]
+async fn unavailable_registration_is_not_an_account_failure() {
+    use crate::support::{Fixture, account_record};
+    use gateway_admin::{
+        model::{
+            MutationActor, MutationContext,
+            provider_credentials::{
+                AuthorizationMutationTarget, AuthorizationOwnerBinding,
+                PendingAuthorizationMutation, PrepareCredentialRefresh, ProviderQuotaRequest,
+            },
+        },
+        ports::provider::{AccountFactsChange, ProviderAdminErrorKind},
+    };
+    use gateway_core::account::CredentialState;
+    let mut invalid_callback = crate::support::client_registration();
+    invalid_callback["redirect_uri"] = json!("http://example.org/callback");
+    for config in [
+        serde_json::Value::Null,
+        json!({"client_id":"fixture-client"}),
+        json!({"client_secret":"fixture-secret"}),
+        json!({"client_id":"fixture-client", "client_secret":" "}),
+        invalid_callback,
+    ] {
+        let f = Fixture::new("http://127.0.0.1");
+        let directory = tempfile::tempdir().unwrap();
+        let bundle = provider_antigravity::initialize(
+            f.store.ports(),
+            directory.path().into(),
+            serde_json::from_value(config).unwrap(),
+        )
+        .await
+        .unwrap();
+        let before = f.store.primary().loaded.lock().unwrap().account.clone();
+        let id = before.id();
+        let admin = &bundle.admin;
+        let capabilities = admin.account_capabilities(id, "oauth");
+        assert!(capabilities.quota && !capabilities.quota_refresh);
+        assert!(
+            !capabilities.credential_refresh
+                && !capabilities.reauthorize
+                && !capabilities.credential_export
+        );
+        assert_eq!(bundle.workers.len(), 1);
+        assert!(
+            bundle
+                .core
+                .query_model_capabilities()
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            admin
+                .quota_observation_targets(AccountFactsChange::updated(std::slice::from_ref(id)))
+                .await
+                .is_empty()
+        );
+        let quota = |refresh| ProviderQuotaRequest {
+            account_id: id.clone(),
+            refresh,
+            rolling_usage: None,
+        };
+        admin.quota(quota(false)).await.unwrap();
+        let pending = PendingAuthorizationMutation::new(
+            before.provider().clone(),
+            AuthorizationMutationTarget::Create {
+                name: "Fixture".into(),
+            },
+            AuthorizationOwnerBinding::from_context(&MutationContext {
+                actor: MutationActor::System,
+                request_id: "fixture-start".into(),
+            }),
+        );
+        for failure in [
+            admin.start_authorization(pending).await.err(),
+            admin
+                .prepare_refresh(PrepareCredentialRefresh {
+                    account: account_record(),
+                })
+                .await
+                .err(),
+            admin.models(id, true).await.err(),
+            admin.quota(quota(true)).await.err(),
+        ] {
+            let error = failure.expect("unconfigured operation");
+            assert_eq!(error.kind(), ProviderAdminErrorKind::Unavailable);
+            assert!(
+                error
+                    .public_message()
+                    .unwrap()
+                    .contains("Antigravity OAuth")
+            );
+        }
+        let after = f.store.primary().loaded.lock().unwrap();
+        assert_eq!(after.account.revision(), before.revision());
+        assert_eq!(after.account.credential_state(), CredentialState::Ready);
+        assert!(f.store.primary().catalog.lock().unwrap().is_some());
+    }
 }
 
 #[tokio::test]
@@ -95,6 +188,20 @@ async fn exchange_and_refresh_preserve_verified_identity_and_offline_grant() {
             "redirect_uri=http%3A%2F%2F127.0.0.1%3A8020%2Fcallback",
         ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "access_token": "login-access", "refresh_token": "login-refresh", "token_type": "Bearer",
+            "expires_in": 3600, "scope": "fixture-login"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("grant_type=refresh_token"))
+        .and(body_string_contains("refresh_token=login-refresh"))
+        .and(body_string_contains("client_id=fixture-client"))
+        .and(body_string_contains("client_secret=fixture-secret"))
+        .and(body_string_contains("scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile+fixture-resource"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token": "access", "refresh_token": "refresh", "token_type": "Bearer",
             "expires_in": 3600, "scope": "fixture-resource"
         })))
@@ -117,6 +224,7 @@ async fn exchange_and_refresh_preserve_verified_identity_and_offline_grant() {
         .and(body_string_contains("client_id=fixture-client"))
         .and(body_string_contains("client_secret=fixture-secret"))
         .and(body_string_contains("refresh_token=refresh"))
+        .and(body_string_contains("scope="))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "access_token": "new-access", "refresh_token": "new-refresh",
             "token_type": "Bearer", "expires_in": 3600
@@ -145,7 +253,7 @@ async fn exchange_and_refresh_preserve_verified_identity_and_offline_grant() {
 }
 
 #[test]
-fn callback_requires_exact_redirect_and_one_pair() {
+fn callback_accepts_manual_code_and_validates_returned_url() {
     let oauth = GoogleOAuth::new(serde_json::from_value(registration()).unwrap());
     let base = "http://127.0.0.1:8020/callback";
     assert_eq!(
@@ -170,7 +278,91 @@ fn callback_requires_exact_redirect_and_one_pair() {
             .callback_code("http://127.0.0.1:8021/callback?state=s&code=c", "s")
             .is_err()
     );
-    assert!(oauth.callback_code("c", "s").is_err());
+    assert_eq!(
+        oauth.callback_code(" 4/0-valid_code-123 ", "s").unwrap(),
+        "4/0-valid_code-123"
+    );
+    for invalid in ["", "  ", "code with spaces", "?code=c", "code=c&state=s"] {
+        assert!(oauth.callback_code(invalid, "s").is_err());
+    }
+}
+
+#[tokio::test]
+async fn unified_exchange_checks_business_grant_and_keeps_login_refresh_token() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_string_contains, header, method, path},
+    };
+
+    for (scope, accepted) in [
+        (Some("fixture-resource"), true),
+        (None, true),
+        (Some("fixture-login"), false),
+    ] {
+        let server = MockServer::start().await;
+        let profile = crate::profile::Selection::default().resolve("2.43.0", None);
+        let oauth = GoogleOAuth::with_endpoints(
+            serde_json::from_value(registration()).unwrap(),
+            &format!("{}/token", server.uri()),
+            &format!("{}/userinfo", server.uri()),
+            &format!("{}/tokeninfo", server.uri()),
+        );
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "login-access", "refresh_token": "login-refresh",
+                "token_type": "Bearer", "expires_in": 3600, "scope": "fixture-login"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=refresh_token"))
+            .and(body_string_contains("refresh_token=login-refresh"))
+            .and(body_string_contains("scope="))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "business-access", "token_type": "Bearer",
+                "expires_in": 3600, "scope": scope
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/tokeninfo"))
+            .and(wiremock::matchers::query_param(
+                "access_token",
+                "business-access",
+            ))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"scope":"fixture-resource"})),
+            )
+            .expect(u64::from(scope.is_none()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .and(header("authorization", "Bearer business-access"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"subject"})))
+            .expect(u64::from(accepted))
+            .mount(&server)
+            .await;
+        let code = oauth.callback_code("4/0-fixture-code", "state").unwrap();
+        let result = oauth.exchange(&code, "verifier", None, &profile).await;
+        if accepted {
+            let grant = result.unwrap();
+            assert_eq!(grant.material.refresh_token, "login-refresh");
+            assert_eq!(grant.material.access_token, "business-access");
+            assert_eq!(grant.material.scopes, ["fixture-resource"]);
+        } else {
+            assert_eq!(
+                result.err().unwrap().kind(),
+                gateway_admin::ports::provider::ProviderAdminErrorKind::Invalid
+            );
+        }
+        server.verify().await;
+    }
 }
 
 #[test]
@@ -182,6 +374,7 @@ fn registration_fences_client_scope_and_redirect_while_allowing_secret_rotation(
         ("client_id", json!("second")),
         ("resource_origin", json!("https://another.example/")),
         ("resource_scopes", json!(["second"])),
+        ("authorization_scopes", json!(["second"])),
         ("redirect_uri", json!("https://example.org/callback")),
     ] {
         let mut config = initial.clone();
@@ -202,6 +395,8 @@ fn invalid_registration_cannot_request_identity_only_or_use_unsafe_redirect() {
             json!(["https://www.googleapis.com/auth/userinfo.email"]),
         ),
         ("resource_scopes", json!([])),
+        ("authorization_scopes", json!([])),
+        ("authorization_scopes", json!(["contains spaces"])),
         ("client_secret", json!("")),
         ("resource_origin", json!("http://example.org/")),
         ("redirect_uri", json!("http://example.org/callback")),

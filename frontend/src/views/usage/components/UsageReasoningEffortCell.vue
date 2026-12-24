@@ -36,4 +36,5 @@ const effort = computed(() => usageReasoningEffort(props.record))
       <SquareDashedBottomCode class="size-3.25" stroke-width="2.2" aria-hidden="true" />
     </IconHintPopover>
   </span>
+  <span v-else class="text-cp-sm text-cp-text-tertiary">&mdash;</span>
 </template>

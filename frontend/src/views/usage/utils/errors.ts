@@ -35,7 +35,13 @@ export function usageErrorMessage(
 }
 
 // 只解释已记录的事实，不根据错误文案推测关闭原因。
-export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMessage' | 'provider' | 'errorCode' | 'errorKind' | 'websocketCloseCode' | 'continuationUnavailableReason' | 'upstreamConnectionExitReason'>>): string | null {
+export function upstreamCyberPolicy(record: Partial<Pick<UsageListRecord, 'errorCode' | 'errorOrigin'>>) {
+  return record.errorOrigin === 'upstream' && record.errorCode?.trim().toLowerCase() === 'cyber_policy'
+}
+
+export function usageErrorSummary(record: Partial<Pick<UsageListRecord, 'errorMessage' | 'errorOrigin' | 'provider' | 'errorCode' | 'errorKind' | 'websocketCloseCode' | 'continuationUnavailableReason' | 'upstreamConnectionExitReason'>>): string | null {
+  if (upstreamCyberPolicy(record))
+    return t('usage.error.cyberPolicy')
   const codexReason = record.provider === 'openai' ? codexErrorReason(record.errorCode) : undefined
   if (!codexReason) {
     const reason = usageErrorReason(record.errorKind) || usageErrorReason(record.errorCode)

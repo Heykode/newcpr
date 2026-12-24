@@ -79,13 +79,58 @@ pub struct ExecutionRequestMetadata {
     pub previous_response_id: Option<PreviousResponseId>,
 }
 
+type ProviderAccess =
+    dyn Fn(&RuntimeSnapshot) -> Option<(ProviderKind, GatewayError)> + Send + Sync;
+
 #[derive(Clone)]
 pub struct AuthenticatedClient {
     snapshot: Arc<RuntimeSnapshot>,
     policy: ClientPolicy,
+    provider_denial: Option<Arc<super::ProviderDenial>>,
+    provider_access: Option<Arc<ProviderAccess>>,
 }
 
 impl AuthenticatedClient {
+    /// 目录和执行使用各自冻结的快照，长连接不沿用握手时的准入结果。
+    #[must_use]
+    pub fn with_provider_access(
+        mut self,
+        check: impl Fn(&RuntimeSnapshot) -> Option<(ProviderKind, GatewayError)> + Send + Sync + 'static,
+    ) -> Self {
+        self.set_provider_access(Arc::new(check));
+        self
+    }
+
+    fn set_provider_access(&mut self, check: Arc<ProviderAccess>) {
+        self.provider_denial = check(&self.snapshot)
+            .map(|(provider, error)| Arc::new(super::ProviderDenial { provider, error }));
+        self.provider_access = Some(check);
+    }
+
+    #[must_use]
+    pub fn sole_provider_rejection(&self) -> Option<&GatewayError> {
+        self.provider_denial()
+            .filter(|_| self.policy.account_scope().provider_kinds().len() == 1)
+            .map(|denial| &denial.error)
+    }
+
+    pub(super) fn provider_denial(&self) -> Option<&super::ProviderDenial> {
+        let providers = self.policy.account_scope().provider_kinds();
+        self.provider_denial
+            .as_deref()
+            .filter(|rule| providers.contains(&rule.provider))
+    }
+
+    /// 查询目录前先收窄来源，避免请求受限平台的原生目录或遮蔽其他平台的同名模型
+    #[must_use]
+    pub fn catalog_scope(&self) -> Arc<crate::routing::FrozenAccountScope> {
+        let scope = self.policy.account_scope();
+        match self.provider_denial() {
+            Some(denial) => Arc::new(scope.excluding_provider(&denial.provider)),
+            None => Arc::clone(scope),
+        }
+    }
+
     #[must_use]
     pub const fn snapshot(&self) -> &Arc<RuntimeSnapshot> {
         &self.snapshot
@@ -290,6 +335,7 @@ pub trait ProviderCircuitPort: Send + Sync {
 pub struct DefaultExecutionService {
     drain: Arc<ExecutionDrain>,
     account_error_protection: Option<Arc<dyn crate::provider_ports::ProviderCooldownPort>>,
+    session_protection: Option<Arc<dyn super::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn super::client_retry::ClientRetryStore>>,
     captures: Option<Arc<dyn crate::diagnostics::request_capture::RequestCaptureFactory>>,
     snapshots: RuntimeSnapshotHandle,
@@ -319,6 +365,15 @@ impl DefaultExecutionService {
     ) -> Self {
         self.account_error_protection = Some(store);
         self.rebuild_coordinator();
+        self
+    }
+
+    #[must_use]
+    pub fn with_session_protection(
+        mut self,
+        store: Arc<dyn super::session_protection::SessionProtectionStore>,
+    ) -> Self {
+        self.session_protection = Some(store);
         self
     }
 
@@ -372,6 +427,7 @@ impl DefaultExecutionService {
             continuation,
             client_api_key_usage,
             budget: None,
+            session_protection: None,
             client_retry: None,
             account_error_protection: None,
             captures: None,
@@ -438,6 +494,7 @@ impl DefaultExecutionService {
         mut request: PendingStartExecution,
     ) -> Result<StartedExecution, GatewayError> {
         // 长连接每次执行都重新鉴权并冻结当前策略，确保限额和授权变更对新请求生效。
+        let provider_access = request.client.provider_access.take();
         request.client = self
             .authenticate(request.client.policy.plaintext_key().expose_for_auth())
             .map_err(|error| match error {
@@ -449,16 +506,15 @@ impl DefaultExecutionService {
                     "Gateway configuration is unavailable.",
                 ),
             })?;
+        if let Some(check) = provider_access {
+            request.client.set_provider_access(check);
+        }
         let started_at = SystemTime::now();
-        let deadline_at = Deadline::default();
         let guard = self
             .drain
             .register(new_request_id()?)
             .ok_or_else(|| gateway_error_from_engine(&EngineError::Cancelled))?;
         let request_id = &guard.request_id;
-        let routing_context = self
-            .route_context(request.client.policy.account_scope().provider_kinds())
-            .await?;
         let account_scope = Arc::clone(request.client.policy.account_scope());
         if !account_scope.allows_image_generation()
             && request.operation.image_generation_requested()
@@ -484,6 +540,18 @@ impl DefaultExecutionService {
             )
             .with_client_code("subagents_disabled"));
         }
+        let session_protection = if let Some(store) = &self.session_protection {
+            super::session_protection::SessionGuard::admit(
+                store,
+                &request.client.snapshot,
+                request.client.policy.key_id(),
+                &request.operation,
+            )
+            .await?
+        } else {
+            None
+        };
+        let routing_context = self.route_context(account_scope.provider_kinds()).await?;
         let continuation = match request.metadata.previous_response_id.as_ref() {
             Some(previous) => {
                 let resolve = self
@@ -636,8 +704,15 @@ impl DefaultExecutionService {
             }
             attach_continuation_session_state(&mut request.operation, pin);
         }
-        self.start_without_continuation(request, guard, started_at, deadline_at, plan, continuation)
-            .await
+        self.start_without_continuation(
+            request,
+            guard,
+            started_at,
+            session_protection,
+            plan,
+            continuation,
+        )
+        .await
     }
 
     async fn start_without_continuation(
@@ -645,7 +720,7 @@ impl DefaultExecutionService {
         request: PendingStartExecution,
         guard: ExecutionGuard,
         started_at: SystemTime,
-        deadline_at: Deadline,
+        session_protection: Option<super::session_protection::SessionGuard>,
         plan: crate::routing::RoutingPlan,
         continuation: Option<ContinuationBinding>,
     ) -> Result<StartedExecution, GatewayError> {
@@ -655,6 +730,7 @@ impl DefaultExecutionService {
             operation,
             metadata,
         } = request;
+        let deadline_at = Deadline::default();
         let admission_started_at = Instant::now();
         let request_id = guard.request_id.clone();
         let cancellation = guard.cancellation.clone();
@@ -747,7 +823,10 @@ impl DefaultExecutionService {
             )
             .await
         {
-            Ok(core) => core.with_account_wait_budget(wait_budget),
+            Ok(core) => core
+                .with_account_wait_budget(wait_budget)
+                .with_provider_denial(client.provider_denial.clone())
+                .with_session_protection(session_protection),
             Err(error) => {
                 if let Some(budget) = &self.budget {
                     settle_budget(
@@ -1407,13 +1486,25 @@ impl ExecutionService for DefaultExecutionService {
             .cloned()
             .ok_or(ClientAuthenticationError::InvalidKey)?;
         self.client_api_key_usage.record_used(policy.key_id());
-        Ok(AuthenticatedClient { snapshot, policy })
+        Ok(AuthenticatedClient {
+            snapshot,
+            policy,
+            provider_denial: None,
+            provider_access: None,
+        })
     }
 
     fn public_models(&self, client: &AuthenticatedClient) -> Vec<PublicModelId> {
-        client
-            .snapshot
-            .public_models_for_scope(client.policy.account_scope())
+        let scope = client.catalog_scope();
+        let snapshot = client.snapshot();
+        let mut models = snapshot.public_models_for_scope(&scope);
+        if let Some(denial) = client.provider_denial() {
+            models.retain(|model| {
+                !snapshot.contains_public_model_for_provider(model, &denial.provider)
+                    || snapshot.contains_public_model_for_scope(model, &scope)
+            });
+        }
+        models
     }
 
     fn client_model_catalog<'a>(
@@ -1423,7 +1514,7 @@ impl ExecutionService for DefaultExecutionService {
         client_version: &'a str,
     ) -> BoxFuture<'a, Result<Vec<PublicModelDescriptor>, ProviderCatalogUnavailable>> {
         Box::pin(async move {
-            let scope = client.policy.account_scope();
+            let scope = &client.catalog_scope();
             let mut result = Vec::new();
             let mut seen = BTreeSet::new();
             for kind in scope.provider_kinds() {
@@ -1522,7 +1613,7 @@ impl ExecutionService for DefaultExecutionService {
     fn contains_public_model(&self, client: &AuthenticatedClient, model: &PublicModelId) -> bool {
         client
             .snapshot
-            .contains_public_model_for_scope(model, client.policy.account_scope())
+            .contains_public_model_for_scope(model, &client.catalog_scope())
     }
 
     fn start(
@@ -2070,6 +2161,7 @@ pub fn gateway_error_from_engine(error: &EngineError) -> GatewayError {
         EngineError::Deadline => {
             GatewayError::new(GatewayErrorKind::Timeout, "Request deadline elapsed.")
         }
+        EngineError::ClientAccess(error) => error.clone(),
         EngineError::Provider(provider) => GatewayError::from_provider(provider),
         EngineError::Store(source) => {
             GatewayError::new(GatewayErrorKind::Internal, "Request execution failed.")

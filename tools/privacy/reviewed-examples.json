@@ -4230,5 +4230,13 @@
     "file_sha256": "0f694775e81dc034e48eb649fe98fe64bd148d4b889e42ab40f5a041fed580d1",
     "line_sha256": "82748d73b28f5672950cab759ddc9564c5bb35e9f0347d2d66361086be90f7fd",
     "reason": "Reviewed the synthetic CLI binary marker. A four-part version must not match a three-part version suffix. The fixture is not a network address."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "611465903474f00909c7a9b30238b8e199c722d6eca9c23c6c4466cbec99d9fb",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Re-reviewed the unchanged synthetic loopback database URL in config_loader_should_reject_embedded_database_password after adding optional provider bootstrap tests. The parser rejects this fixture without connecting."
   }
 ]

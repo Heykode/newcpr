@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::ApiState;
 use crate::openai::{
-    auth::{authenticate_client, client_access_error_response},
+    auth::{authenticate_openai_client, client_access_error_response},
     endpoint::collect_raw_json_response,
     error::{gateway_error_response, protocol_error_response},
     responses::{OpenAiRequestHeaders, RequestDecodeError, request_client_context},
@@ -70,7 +70,7 @@ async fn handle_image_request(
     let service = state.openai();
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
-    let client = match authenticate_client(service, &headers) {
+    let client = match authenticate_openai_client(service, &headers) {
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };

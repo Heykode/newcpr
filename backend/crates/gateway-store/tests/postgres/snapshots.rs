@@ -584,6 +584,7 @@ async fn diagnostics_should_fallback_to_name_then_ref_for_missing_snapshots() {
             new_request("req_snap_legacy", started_at + chrono::Duration::seconds(1)),
             ModelRequestAttemptStart {
                 observed_plan: None,
+                reasoning_effort: None,
                 account_selection_wait_ms: None,
                 capacity_used_slots: None,
                 capacity_total_slots: None,
@@ -887,6 +888,7 @@ async fn api_key_diagnostics_keeps_snapshot_after_delete_and_falls_back_for_lega
         request.client_api_key_ref = "key_diag".to_owned();
         let attempt = ModelRequestAttemptStart {
             observed_plan: None,
+            reasoning_effort: None,
             account_selection_wait_ms: None,
             capacity_used_slots: None,
             capacity_total_slots: None,
@@ -1255,6 +1257,7 @@ fn new_request(id: &str, started_at: DateTime<Utc>) -> NewModelRequest {
 fn attempt(id: &str, count: u32, account_id: &str) -> ModelRequestAttemptStart {
     ModelRequestAttemptStart {
         observed_plan: None,
+        reasoning_effort: None,
         account_selection_wait_ms: None,
         capacity_used_slots: None,
         capacity_total_slots: None,

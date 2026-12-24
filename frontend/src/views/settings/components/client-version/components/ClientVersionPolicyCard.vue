@@ -6,6 +6,8 @@ import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseForm from '@/components/base/BaseForm/index.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
+import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
 
 defineOptions({ name: 'ClientVersionPolicyCard' })
@@ -27,6 +29,7 @@ const emit = defineEmits<{
   help: []
 }>()
 
+const requireCodexClient = defineModel<boolean>('requireCodexClient', { required: true })
 const minCodexDesktopVersion = defineModel<string>('minCodexDesktopVersion', { required: true })
 const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required: true })
 </script>
@@ -51,6 +54,16 @@ const minCodexCliVersion = defineModel<string>('minCodexCliVersion', { required:
     </template>
 
     <BaseForm class="max-w-6xl sm:grid-cols-2">
+      <BaseFormItem class="col-span-full" prop="requireCodexClient" :label="t('settings.clientVersion.requireCodexClient')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.clientVersion.requireCodexClient')" :content="[t('settings.clientVersion.officialHelp'), t('settings.clientVersion.allHelp'), t('settings.clientVersion.identificationHelp')].join('\n\n')" />
+        </template>
+        <BaseSegmented
+          :model-value="requireCodexClient ? 'official' : 'all'" :disabled="loading"
+          :label="t('settings.clientVersion.requireCodexClient')" :options="[{ label: t('common.values.all'), value: 'all' }, { label: t('settings.clientVersion.official'), value: 'official' }]"
+          @update:model-value="requireCodexClient = $event === 'official'"
+        />
+      </BaseFormItem>
       <BaseFormItem
         prop="minCodexDesktopVersion"
         :label="t('settings.clientVersion.codexDesktopMinimumVersion')"

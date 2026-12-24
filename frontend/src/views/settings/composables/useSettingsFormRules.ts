@@ -2,7 +2,7 @@ import type { useSettingsForm } from './useSettingsForm'
 import type { FormRule, FormRules } from '@/components/base/BaseForm/types'
 import { computed } from 'vue'
 import { t } from '@/i18n'
-import { protectionRulesError, trimProtectionText } from '../components/error-protection/form'
+import { protectionRulesError, protectionSettingsError, trimProtectionText } from '../components/error-protection/form'
 import { settingsLimits, validOverloadDelays } from '../constants'
 import { validWarmupExpressions, warmupScheduleBytes } from '../utils/warmup-schedule'
 
@@ -59,6 +59,24 @@ export function useSettingsFormRules(form: SettingsForm) {
       transform: value => value.trim(),
       trigger: ['blur', 'change'],
       message: '请填写不超过 128 个字符的预热模型',
+    },
+    'sessionErrorProtection.threshold': integer(settingsLimits.threshold),
+    'sessionErrorProtection.windowSeconds': integer(settingsLimits.windowSeconds),
+    'sessionErrorProtection.durationSeconds': integer(settingsLimits.durationSeconds),
+    'sessionErrorProtection.message': {
+      required: true,
+      pattern: /^\P{Cc}+$/u,
+      max: 1024,
+      transform: trimProtectionText,
+      trigger: ['blur', 'change'],
+      message: t('settings.errorProtection.invalidMessage'),
+    },
+    'sessionErrorProtection.rules': {
+      trigger: [],
+      validator: () => {
+        const error = protectionSettingsError(form.sessionErrorProtection)
+        return error ? new Error(error) : true
+      },
     },
     'accountErrorProtection.threshold': integer(settingsLimits.threshold),
     'accountErrorProtection.windowSeconds': integer(settingsLimits.windowSeconds),

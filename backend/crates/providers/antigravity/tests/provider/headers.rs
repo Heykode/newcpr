@@ -11,6 +11,12 @@ use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 use crate::support::{Fixture, context, request};
 
+fn assert_consumer_track(req: &wiremock::Request) {
+    let mut track = req.headers.get_all("x-aicode-account-track").iter();
+    assert_eq!(track.next().unwrap(), "consumer");
+    assert!(track.next().is_none());
+}
+
 #[tokio::test]
 async fn native_and_translated_requests_forward_business_headers_with_account_identity() {
     let server = MockServer::start().await;
@@ -27,25 +33,17 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             gateway_core::lifecycle::CancellationToken::new(),
         )
     };
-    let reply = json!({"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}});
-    for (route, body, media) in [
-        ("generateContent", reply.to_string(), "application/json"),
-        (
-            "streamGenerateContent",
-            format!("data: {reply}\n\n"),
-            "text/event-stream",
-        ),
-        (
-            "countTokens",
-            json!({"totalTokens":2}).to_string(),
-            "application/json",
-        ),
-    ] {
-        Mock::given(path(format!("/v1internal:{route}")))
-            .respond_with(ResponseTemplate::new(200).set_body_raw(body, media))
-            .mount(&server)
-            .await;
-    }
+    let reply = json!({"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]});
+    Mock::given(path("/v1alpha:generateContent"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(path("/v1internal:countTokens"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"totalTokens":2})))
+        .expect(1)
+        .mount(&server)
+        .await;
     let forbidden = [
         "authorization",
         "cookie",
@@ -117,6 +115,7 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             .await
             .unwrap();
     }
+    // 只有项目账号具备 Cloud Code 的原生计数能力。
     let input = ProviderRequest::new(
         Operation::CountTokens(TokenCountRequest::from_raw_json(
             RawJsonPayload::new(
@@ -128,9 +127,8 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
         )),
         request(false).candidate().clone(),
     );
-    fixture
+    Fixture::with_project(&server.uri())
         .provider
-        .clone()
         .execute(input, ctx())
         .await
         .unwrap()
@@ -140,9 +138,11 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 3);
     for request in requests {
+        assert_consumer_track(&request);
         let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
-        assert!(body["request"].get("hasFingerprintSet").is_none());
-        assert!(body["request"].get("has_fingerprint_set").is_none());
+        let body = body.get("request").unwrap_or(&body);
+        assert!(body.get("hasFingerprintSet").is_none());
+        assert!(body.get("has_fingerprint_set").is_none());
         let values: Vec<_> = request
             .headers
             .get_all("x-business-extension")
@@ -159,7 +159,10 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
             "antigravity/cli/1.6.1 (aidev_client; os_type=linux; arch=amd64; cl=1048171266; auth_method=consumer)"
         );
         for name in forbidden {
-            if !matches!(name, "authorization" | "content-length") {
+            if !matches!(
+                name,
+                "authorization" | "content-length" | "x-aicode-account-track"
+            ) {
                 assert!(!request.headers.contains_key(name), "unexpected {name}");
             }
         }
@@ -169,7 +172,7 @@ async fn native_and_translated_requests_forward_business_headers_with_account_id
 #[tokio::test]
 async fn passthrough_forwards_only_supplied_client_headers_and_keeps_account_credentials() {
     let server = MockServer::start().await;
-    let fixture = Fixture::new(&server.uri());
+    let fixture = Fixture::with_project(&server.uri());
     let options = crate::profile::options();
     let mut pass = options.expose_to_provider()["passthroughConfiguration"].clone();
     pass["systemPrompt"] = json!("Retain prompt");
@@ -197,7 +200,8 @@ async fn passthrough_forwards_only_supplied_client_headers_and_keeps_account_cre
             ["user-agent", STANDARD.encode("downstream/2.1")],
             ["x-goog-api-client", STANDARD.encode("test-sdk/2")],
             ["x-goog-user-project", STANDARD.encode("other-project")],
-            ["x-aicode-account-track", STANDARD.encode("forbidden")],
+            ["X-Aicode-Account-Track", STANDARD.encode("forbidden")],
+            ["X-Http-Session-Id", STANDARD.encode("forbidden")],
             ["X-Goog-Authenticated-User-ID", STANDARD.encode("forbidden")],
             ["x-goog-authuser", STANDARD.encode("forbidden")],
             ["x-session-id", STANDARD.encode("forbidden")],
@@ -234,10 +238,11 @@ async fn passthrough_forwards_only_supplied_client_headers_and_keeps_account_cre
     assert!(!requests[1].headers.contains_key("x-goog-api-client"));
     for req in requests {
         assert!(!req.headers.contains_key("x-goog-user-project"));
+        assert_consumer_track(&req);
         for name in [
-            "x-aicode-account-track",
             "x-goog-authenticated-user-id",
             "x-goog-authuser",
+            "x-http-session-id",
             "x-session-id",
             "x-forwarded-for",
         ] {

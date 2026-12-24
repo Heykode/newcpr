@@ -323,13 +323,6 @@ impl CodexCredentialSelector {
             .run(async {
                 self.resolve_session_affinity(
                     request,
-                    request.affinity_key(),
-                    request
-                        .session_affinity_observation
-                        .and_then(CodexSessionAffinity::root_key),
-                    request
-                        .session_affinity_observation
-                        .and_then(CodexSessionAffinity::migration_key),
                     request
                         .session_affinity_observation
                         .filter(|_| pinned.is_none())
@@ -455,15 +448,9 @@ impl CodexCredentialSelector {
                 policy: request.attempt.account_selection_policy(),
                 now: SystemTime::now(),
                 excluded_accounts: excluded,
-                preferred_account: pinned.clone().or_else(|| {
-                    (request
-                        .attempt
-                        .account_selection_policy()
-                        .account_affinity()
-                        != gateway_core::account::AccountAffinity::Relaxed)
-                        .then(|| affinity.preferred_account().cloned())
-                        .flatten()
-                }),
+                preferred_account: pinned
+                    .clone()
+                    .or_else(|| affinity.preferred_account().cloned()),
                 preferred_account_overrides_weight: true,
                 round_robin_cursor: Self::session_round_robin_cursor(
                     request,
@@ -491,22 +478,15 @@ impl CodexCredentialSelector {
         // actual account snapshot conflicts consume the upstream retry bound.
         let mut reload = false;
         'rescan: loop {
-            let refresh_affinity = reload;
-            if reload {
-                self.invalidate_projection(&state.projection);
-                state.projection.candidates = None;
-                (candidates, _) = control
-                    .run(self.reload_wait_pool(request, &mut state))
-                    .await?;
-            }
-            reload = true;
             if request.is_cache_preference() && request.affinity_key().is_none() {
                 state.observed_affinity = None;
                 state.observed_affinity_binding = None;
                 state.affinity = AffinitySelection::default();
             }
+            // 先读取当前绑定代次，再校验账号，避免根绑定变更后误判旧账号。
+            let mut refreshed = None;
             if ((!explicitly_pinned && request.follows_root())
-                || (refresh_affinity && state.pinned.is_none()))
+                || (reload && state.pinned.is_none()))
                 && let Some(key) = request.affinity_key()
             {
                 match control
@@ -519,12 +499,7 @@ impl CodexCredentialSelector {
                         }
                         state.observed_affinity = Some(binding.account_id().clone());
                         state.observed_affinity_binding = Some(binding.clone());
-                        state.affinity = affinity_selection_for_bound_account(
-                            binding,
-                            &candidates,
-                            SystemTime::now(),
-                            request.attempt.codex_quota_overdraft_eligible(),
-                        );
+                        refreshed = Some(binding);
                     }
                     SessionAffinityLookup::Unavailable => {
                         return Err(binding_unavailable());
@@ -536,6 +511,26 @@ impl CodexCredentialSelector {
                         state.affinity = AffinitySelection::default();
                     }
                 }
+            }
+            if reload {
+                self.invalidate_projection(&state.projection);
+                state.projection.candidates = None;
+                (candidates, _) = control
+                    .run(self.reload_wait_pool(request, &mut state))
+                    .await?;
+            } else if let Some(binding) = refreshed.as_ref() {
+                control
+                    .run(self.check_session_owner(request, Some(binding), &[]))
+                    .await?;
+            }
+            reload = true;
+            if let Some(binding) = refreshed {
+                state.affinity = affinity_selection_for_bound_account(
+                    binding,
+                    &candidates,
+                    SystemTime::now(),
+                    request.attempt.codex_quota_overdraft_eligible(),
+                );
             }
             state.image_primary = control
                 .run(
@@ -595,12 +590,10 @@ impl CodexCredentialSelector {
                 candidates.retain(|candidate| candidate.account.id() == pin);
             }
             state.context.now = SystemTime::now();
-            state.context.preferred_account = state.pinned.clone().or_else(|| {
-                (state.context.policy.account_affinity()
-                    != gateway_core::account::AccountAffinity::Relaxed)
-                    .then(|| state.affinity.preferred_account().cloned())
-                    .flatten()
-            });
+            state.context.preferred_account = state
+                .pinned
+                .clone()
+                .or_else(|| state.affinity.preferred_account().cloned());
             state.context.bound_session_account = continuation.clone().or_else(|| {
                 state
                     .observed_affinity_binding
@@ -1263,6 +1256,8 @@ impl CodexCredentialSelector {
             .into_iter()
             .filter(|account| state.universe.contains(account.id()))
             .collect::<Vec<_>>();
+        self.check_session_owner(request, state.observed_affinity_binding.as_ref(), &accounts)
+            .await?;
         let ids = accounts
             .iter()
             .map(|account| account.id().clone())
@@ -1281,13 +1276,19 @@ impl CodexCredentialSelector {
         request: &CredentialSelectionInput<'_>,
         state: &mut WaitingSelection,
     ) -> Result<Option<AccountCandidate>, CredentialSelectionError> {
-        let Some(account) = self
+        let account = self
             .repository
             .store()
             .get_account(id)
             .await
-            .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
-        else {
+            .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?;
+        self.check_session_owner(
+            request,
+            state.observed_affinity_binding.as_ref(),
+            account.as_slice(),
+        )
+        .await?;
+        let Some(account) = account else {
             return Ok(None);
         };
         let signals = self
@@ -1586,6 +1587,12 @@ impl CodexCredentialSelector {
                     let candidate = if state.universe.contains(id) {
                         self.reload_wait_target(id, request, state).await?
                     } else {
+                        self.check_session_owner(
+                            request,
+                            state.observed_affinity_binding.as_ref(),
+                            &[],
+                        )
+                        .await?;
                         None
                     };
                     let Some(candidate) = candidate else {

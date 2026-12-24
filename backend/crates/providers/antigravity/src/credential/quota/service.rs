@@ -4,7 +4,6 @@ use super::document::Document;
 use crate::{
     credential::catalog::CatalogService,
     credential::{CredentialService, oauth::error},
-    transport::CloudCodeClient,
 };
 use futures::{StreamExt, stream};
 use gateway_admin::{
@@ -33,6 +32,7 @@ use std::{
 enum Observation<'a> {
     Full(&'a Document),
     Rejected { model: &'a str, until: SystemTime },
+    Credit(&'a crate::transport::account::Credit),
 }
 
 pub(crate) struct CandidateQuota {
@@ -45,12 +45,22 @@ pub(crate) struct CandidateQuota {
 struct WindowRefresh {
     version: QuotaObservationVersion,
     due_at: Option<SystemTime>,
+    sampled_at: SystemTime,
 }
 
 impl WindowRefresh {
     fn is_due(&self, now: SystemTime) -> bool {
         self.due_at.is_some_and(|at| at <= now)
     }
+}
+
+struct RetryState {
+    revision: gateway_core::account::CredentialRevision,
+    proxy: Option<gateway_core::account::OutboundProxy>,
+    failures: u32,
+    observed_at: SystemTime,
+    after: tokio::time::Instant,
+    error: ProviderAdminError,
 }
 
 pub(crate) struct QuotaService {
@@ -60,6 +70,8 @@ pub(crate) struct QuotaService {
     catalog: Arc<CatalogService>,
     origin: url::Url,
     cursor: AtomicUsize,
+    queries: super::super::query::Queries<()>,
+    retries: std::sync::Mutex<BTreeMap<ProviderAccountId, RetryState>>,
     window_refreshes: tokio::sync::Mutex<BTreeMap<ProviderAccountId, WindowRefresh>>,
 }
 
@@ -147,6 +159,8 @@ impl QuotaService {
             catalog,
             origin,
             cursor: AtomicUsize::new(0),
+            queries: Default::default(),
+            retries: Default::default(),
             window_refreshes: Default::default(),
         }
     }
@@ -178,49 +192,154 @@ impl QuotaService {
     }
 
     pub(crate) async fn refresh(&self, id: &ProviderAccountId) -> Result<(), ProviderAdminError> {
+        self.credentials.oauth()?;
         let current = self.credentials.current(id).await?;
+        let profile = self.credentials.request_profile().await?;
+        self.queries
+            .run(
+                super::super::query::QueryIdentity::new(&current.account, &profile),
+                async {
+                    if let Some(error) = self.retry_error(&current.account) {
+                        return Err(error);
+                    }
+                    self.refresh_current(&current, &profile).await
+                },
+            )
+            .await
+    }
+
+    fn retry_error(&self, account: &ProviderAccount) -> Option<ProviderAdminError> {
+        self.retries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(account.id())
+            .filter(|retry| {
+                retry.revision == account.revision()
+                    && retry.proxy.as_ref() == account.outbound_proxy()
+                    && retry.after > tokio::time::Instant::now()
+            })
+            .map(|retry| retry.error.clone())
+    }
+
+    async fn refresh_current(
+        &self,
+        current: &gateway_core::account::LoadedCredential,
+        profile: &crate::profile::ClientProfile,
+    ) -> Result<(), ProviderAdminError> {
         let material = self
             .credentials
-            .material(&current)
+            .material(current)
             .map_err(|e| error(Kind::CredentialRefreshRequired).with_source(e))?;
-        let profile = self.credentials.request_profile().await?;
-        let client = CloudCodeClient::new(&self.origin, current.account.outbound_proxy(), &profile)
+        let client = self
+            .credentials
+            .clients
+            .client(&self.origin, &current.account, profile, &[])
             .map_err(upstream)?;
-        // 用查询开始时间隔离交错返回的旧结果，失败不覆盖已有快照
         let observed_at = SystemTime::now();
-        let info = self
+        let token = &material.access_token;
+        let discovery = self
             .upstream_result(
                 &current.account,
-                client.account_info(&material.access_token).await,
+                observed_at,
+                client.discover(token, true).await,
             )
             .await?;
-        let (catalog, summary) = tokio::join!(
-            client.catalog_for_project(&material.access_token, info.project.clone()),
-            client.quota_summary(&material.access_token, &info.project),
-        );
-        let catalog = self.upstream_result(&current.account, catalog).await?;
-        let doc = self
-            .upstream_result(&current.account, summary)
-            .await
-            .and_then(|summary| {
-                Document::from_upstream(info, &catalog, summary)
-                    .map_err(|e| error(Kind::Unavailable).with_source(e))
+        let route = discovery.route;
+        let (doc, fetched) = if let Some(project) = route.project() {
+            // Cloud Code 的逐模型额度随目录返回，持久目录已剥离这些短期值
+            let (fetched, summary) = tokio::join!(
+                client.catalog(token, &route),
+                client.cloud.quota_summary(token, project)
+            );
+            // 项目目录也属于额度查询，限流或解析失败须遵守同一账号的退避
+            let catalog = self
+                .upstream_result(&current.account, observed_at, fetched)
+                .await?;
+            let result = summary.and_then(|summary| {
+                Document::from_cloud(discovery.plan, &catalog, summary).map_err(|e| {
+                    crate::transport::sent(gateway_core::error::ProviderErrorKind::Protocol)
+                        .with_source(e)
+                })
             });
+            let doc = self
+                .upstream_result(&current.account, observed_at, result)
+                .await;
+            (doc, Some(catalog))
+        } else {
+            // AICode 提供独立额度桶，目录只在缺失、过期或套餐变化后重查
+            let info = self
+                .upstream_result(
+                    &current.account,
+                    observed_at,
+                    client.aicode.license(token).await,
+                )
+                .await?;
+            let previous = self
+                .accounts
+                .get_quotas(std::slice::from_ref(current.account.id()))
+                .await
+                .map_err(unavailable)?;
+            let confirmed = previous.iter().any(|quota| {
+                quota.expected_revision == current.account.revision()
+                    && quota.plan_type.as_deref() == Some(info.user_tier.as_str())
+            });
+            let cached = if confirmed {
+                self.catalog
+                    .fresh(&current.account, &info.user_tier)
+                    .await?
+            } else {
+                None
+            };
+            let (fetched, summary) = tokio::join!(
+                async {
+                    if cached.is_none() {
+                        Some(client.catalog(token, &route).await)
+                    } else {
+                        None
+                    }
+                },
+                client.aicode.quota(token)
+            );
+            let summary = self
+                .upstream_result(&current.account, observed_at, summary)
+                .await;
+            let fetched = match fetched {
+                Some(Ok(catalog)) => Some(catalog),
+                Some(Err(failure)) => {
+                    // 体验目录失败仍可使用独立的额度桶，目录由后台任务恢复
+                    super::super::record_account_failure(
+                        self.accounts.as_ref(),
+                        &current.account,
+                        &failure,
+                    )
+                    .await;
+                    tracing::warn!(account_id = %current.account.id(), error_kind = ?failure.kind(), "Antigravity 模型目录刷新失败");
+                    None
+                }
+                None => None,
+            };
+            let empty = crate::transport::Catalog {
+                route: Default::default(),
+                models: Default::default(),
+                metadata: Default::default(),
+            };
+            let catalog = cached.as_deref().or(fetched.as_ref()).unwrap_or(&empty);
+            let doc = summary.map(|summary| Document::from_upstream(info, catalog, summary));
+            (doc, fetched)
+        };
         let doc = match doc {
             Ok(doc) => doc,
             Err(failure) => {
-                // 额度缺失或格式异常时，已确认的模型目录仍可用于路由
-                if let Err(error) = self
-                    .catalog
-                    .publish(
-                        &current.account,
-                        current.account.plan_type().map(str::to_owned),
-                        catalog,
-                        observed_at,
-                    )
-                    .await
-                {
-                    tracing::warn!(account_id = %id, catalog_error = ?error.kind(), "保存 Antigravity 模型目录失败");
+                if let Some(catalog) = fetched {
+                    let _ = self
+                        .catalog
+                        .publish(
+                            &current.account,
+                            current.account.plan_type().map(str::to_owned),
+                            catalog,
+                            observed_at,
+                        )
+                        .await;
                 }
                 return Err(failure);
             }
@@ -228,15 +347,24 @@ impl QuotaService {
         let plan = doc.plan_type();
         self.merge_observation(&current.account, observed_at, Observation::Full(&doc))
             .await?;
-        // 套餐与目录来自同次查询，保存当前套餐的目录避免新套餐短暂失去路由资格
-        self.catalog
-            .publish(
-                &current.account,
-                plan.or_else(|| current.account.plan_type().map(str::to_owned)),
-                catalog,
-                observed_at,
-            )
-            .await?;
+        {
+            let mut retries = self
+                .retries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if retries.get(current.account.id()).is_some_and(|retry| {
+                retry.revision == current.account.revision()
+                    && retry.proxy.as_ref() == current.account.outbound_proxy()
+                    && retry.observed_at <= observed_at
+            }) {
+                retries.remove(current.account.id());
+            }
+        }
+        if let Some(catalog) = fetched {
+            self.catalog
+                .publish(&current.account, plan, catalog, observed_at)
+                .await?;
+        }
         Ok(())
     }
 
@@ -248,6 +376,16 @@ impl QuotaService {
         until: SystemTime,
     ) -> Result<bool, ProviderAdminError> {
         self.merge_observation(account, at, Observation::Rejected { model, until })
+            .await
+    }
+
+    pub(crate) async fn record_credit(
+        &self,
+        account: &ProviderAccount,
+        credit: &crate::transport::account::Credit,
+        at: SystemTime,
+    ) -> Result<bool, ProviderAdminError> {
+        self.merge_observation(account, at, Observation::Credit(credit))
             .await
     }
 
@@ -283,6 +421,7 @@ impl QuotaService {
                     let mut doc = fresh.clone();
                     if let Some(previous) = previous {
                         doc.retain_newer_denials(&previous, at);
+                        doc.retain_newer_credits(&previous, at);
                     }
                     doc
                 }
@@ -294,6 +433,19 @@ impl QuotaService {
                         return Ok(true);
                     }
                     if !doc.record_rejection(model, at, until) {
+                        return Ok(false);
+                    }
+                    doc.sampled_at = sampled;
+                    doc
+                }
+                Observation::Credit(credit) => {
+                    let Some(mut doc) = previous else {
+                        return Ok(false);
+                    };
+                    if sampled.is_some_and(|s| s > at)
+                        || doc.credits_sampled_at.is_some_and(|s| s > at)
+                        || !doc.replace_credit(credit.clone(), at)
+                    {
                         return Ok(false);
                     }
                     doc.sampled_at = sampled;
@@ -339,12 +491,56 @@ impl QuotaService {
     async fn upstream_result<T>(
         &self,
         account: &gateway_core::account::ProviderAccount,
+        observed_at: SystemTime,
         result: Result<T, gateway_core::error::ProviderError>,
     ) -> Result<T, ProviderAdminError> {
-        if let Err(failure) = &result {
-            super::super::record_account_failure(self.accounts.as_ref(), account, failure).await;
+        match result {
+            Ok(value) => Ok(value),
+            Err(failure) => {
+                super::super::record_account_failure(self.accounts.as_ref(), account, &failure)
+                    .await;
+                let retry_after = failure.retry_after();
+                let failure = upstream(failure);
+                let mut retries = self
+                    .retries
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if retries
+                    .get(account.id())
+                    .is_some_and(|retry| retry.observed_at > observed_at)
+                {
+                    return Err(failure);
+                }
+                let count = retries
+                    .get(account.id())
+                    .filter(|r| {
+                        r.revision == account.revision()
+                            && r.proxy.as_ref() == account.outbound_proxy()
+                    })
+                    .map_or(1, |r| r.failures.saturating_add(1));
+                let delay = super::QUERY_RETRY_INITIAL
+                    .saturating_mul(2_u32.saturating_pow(count.saturating_sub(1)))
+                    .min(super::QUERY_RETRY_MAX)
+                    .max(retry_after.unwrap_or_default());
+                let now = tokio::time::Instant::now();
+                retries.insert(
+                    account.id().clone(),
+                    RetryState {
+                        revision: account.revision(),
+                        proxy: account.outbound_proxy().cloned(),
+                        failures: count,
+                        observed_at,
+                        after: now
+                            .checked_add(delay)
+                            .unwrap_or(now + super::QUERY_RETRY_MAX),
+                        // 退避只保留安全分类，不长时间持有上游响应和诊断正文
+                        error: error(failure.kind())
+                            .with_public_message("Antigravity 额度查询正在退避，请稍后刷新"),
+                    },
+                );
+                Err(failure)
+            }
         }
-        result.map_err(upstream)
     }
 
     pub(crate) async fn scheduling(
@@ -419,13 +615,16 @@ impl QuotaService {
                 {
                     continue;
                 }
-                let due_at = match parse(&observation) {
-                    Ok(doc) => doc.next_window_refresh(version.observed_at),
+                let (due_at, sampled_at) = match parse(&observation) {
+                    Ok(doc) => (
+                        doc.next_window_refresh(version.observed_at),
+                        doc.sampled_at(version.observed_at),
+                    ),
                     Err(e) => {
                         outcome =
                             Err(WorkerTaskError::safe("解析 Antigravity 额度窗口失败")
                                 .with_source(e));
-                        None
+                        (None, version.observed_at)
                     }
                 };
                 refreshes.insert(
@@ -433,6 +632,7 @@ impl QuotaService {
                     WindowRefresh {
                         version: version.clone(),
                         due_at,
+                        sampled_at,
                     },
                 );
             }
@@ -463,6 +663,20 @@ impl QuotaService {
                         | gateway_core::account::CredentialState::Banned
                 )
         });
+        {
+            let mut retries = self
+                .retries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            retries.retain(|id, retry| {
+                accounts.iter().any(|a| {
+                    a.id() == id
+                        && a.revision() == retry.revision
+                        && a.outbound_proxy() == retry.proxy.as_ref()
+                })
+            });
+        }
+        accounts.retain(|account| self.retry_error(account).is_none());
         let ids: Vec<_> = accounts.iter().map(|a| a.id().clone()).collect();
         let mut observations: BTreeMap<_, _> = self
             .accounts
@@ -495,7 +709,14 @@ impl QuotaService {
                 {
                     due.push(account.id().clone())
                 }
-                Some(s) if !account.quota().is_exhausted() && s.observed_at <= stale_before => {
+                Some(mut s)
+                    if !account.quota().is_exhausted()
+                        && refreshes
+                            .get(account.id())
+                            .is_some_and(|entry| entry.sampled_at <= stale_before) =>
+                {
+                    // 积分余额与拒绝反馈不会刷新窗口百分比，使用记录应与全量查询时间比较
+                    s.observed_at = refreshes[account.id()].sampled_at;
                     stale.push(s)
                 }
                 Some(_) => {}
@@ -519,25 +740,28 @@ impl QuotaService {
         let offset = self.cursor.fetch_add(32, Ordering::Relaxed) % due.len();
         due.rotate_left(offset);
         due.truncate(32);
-        // 只推迟本轮选中的窗口，失败后避免每轮重试，成功时由新版本重算
-        for id in &due {
-            if let Some(entry) = refreshes.get_mut(id)
-                && entry.is_due(now)
-            {
-                entry.due_at = Some(now + interval);
-            }
-        }
         drop(refreshes);
         let mut results = stream::iter(due)
-            .map(|id| async move { self.refresh(&id).await })
+            .map(|id| async move {
+                let result = self.refresh(&id).await;
+                (id, result)
+            })
             .buffer_unordered(4);
-        while let Some(result) = results.next().await {
+        while let Some((id, result)) = results.next().await {
             if let Err(e) = result
                 && !matches!(e.kind(), Kind::Conflict | Kind::CredentialRefreshRequired)
                 && outcome.is_ok()
             {
-                outcome =
-                    Err(WorkerTaskError::safe("部分 Antigravity 额度刷新失败").with_source(e));
+                if self
+                    .retries
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&id)
+                {
+                    tracing::warn!(account_id = %id, error_kind = ?e.kind(), "Antigravity 额度查询失败，等待账号退避");
+                } else {
+                    outcome = Err(WorkerTaskError::safe("Antigravity 额度存储失败").with_source(e));
+                }
             }
         }
         outcome

@@ -27,6 +27,8 @@ mod rate_limits;
 pub mod request;
 pub mod reset_credits;
 mod response_meta;
+mod response_stream;
+pub(crate) use response_stream::ResponseChunk;
 pub(crate) mod routing_affinity;
 pub(crate) mod session;
 mod session_proxy;

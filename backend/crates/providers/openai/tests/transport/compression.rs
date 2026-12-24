@@ -144,10 +144,10 @@ async fn http_compression_at_every_size_preserves_identity_and_bytes_across_prof
                 read_header_value(head, "thread-id")
             );
             assert_eq!(
-                uuid::Uuid::parse_str(body["prompt_cache_key"].as_str().unwrap())
+                hex::decode(body["prompt_cache_key"].as_str().unwrap())
                     .unwrap()
-                    .get_version_num(),
-                4
+                    .len(),
+                32
             );
             assert_ne!(body["prompt_cache_key"], "original-cache");
         }
