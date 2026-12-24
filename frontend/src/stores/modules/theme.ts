@@ -27,6 +27,7 @@ import {
   resolveThemeName,
 } from '@/theme'
 import { normalizeHexColor } from '@/utils/color'
+import { prepareThemeSnapshot } from '@/utils/themeSnapshot'
 
 interface ThemeTransitionOrigin {
   x: number
@@ -69,15 +70,21 @@ export const useThemeStore = defineStore(
     let themeTransitionRequested = false
 
     const effectiveTheme = computed(() => resolveThemeName(themeMode.value, preferredDark.value))
-    const resolvedTheme = computed(() =>
-      createTheme({
-        name: effectiveTheme.value,
+    // 明暗模式分别缓存，任一主题配置变化时由 computed 自动失效。
+    function themeFor(scheme: 'light' | 'dark') {
+      return computed(() => createTheme({
+        name: scheme,
         preset: themePreset.value,
         colorId: themeColor.value,
         primaryColor: customThemeColor.value,
         customization: themeCustomization.value,
-      }),
-    )
+      }))
+    }
+    const themes = {
+      light: themeFor('light'),
+      dark: themeFor('dark'),
+    }
+    const resolvedTheme = computed(() => themes[effectiveTheme.value].value)
 
     const { start: startFallbackTransitionTimer, stop: stopFallbackTransitionTimer } = useTimeoutFn(
       () => {
@@ -93,6 +100,13 @@ export const useThemeStore = defineStore(
     function initializeTheme(): void {
       normalizePersistedTheme()
       syncTheme(resolvedTheme.value)
+      // 空闲时预先计算另一个模式的配色，减少首次切换的等待。
+      globalThis.requestIdleCallback?.(() => {
+        const otherScheme = effectiveTheme.value === 'dark'
+          ? 'light'
+          : 'dark'
+        void themes[otherScheme].value
+      })
     }
 
     function normalizePersistedTheme(): void {
@@ -149,8 +163,8 @@ export const useThemeStore = defineStore(
 
     function runThemeTransition(theme: ResolvedTheme): void {
       const transitionDocument = document as ViewTransitionDocument
-      const shrinkingDarkLayer
-        = document.documentElement.dataset.theme === 'dark' && theme.name === 'light'
+      const root = document.documentElement
+      const shrinkingDarkLayer = root.dataset.theme === 'dark' && theme.name === 'light'
 
       if (!transitionDocument.startViewTransition) {
         runFallbackThemeTransition(theme)
@@ -164,15 +178,25 @@ export const useThemeStore = defineStore(
       const maxX = Math.max(origin.x, window.innerWidth - origin.x)
       const maxY = Math.max(origin.y, window.innerHeight - origin.y)
       const radius = Math.hypot(maxX, maxY)
-      document.documentElement.classList.toggle('theme-view-transition-shrink', shrinkingDarkLayer)
       themeTransitioning.value = true
       let transition: ViewTransition
+      let snapshot: ReturnType<typeof prepareThemeSnapshot> | undefined
+
+      function finishTransition() {
+        snapshot?.finish()
+        root.classList.remove('theme-view-transition-shrink')
+        themeTransitioning.value = false
+      }
       try {
-        transition = transitionDocument.startViewTransition(() => commitTheme(theme))
+        transition = transitionDocument.startViewTransition(() => {
+          // 旧画面已捕获，和新主题一起提交，避免快照前额外计算一次全页样式。
+          snapshot = prepareThemeSnapshot()
+          root.classList.toggle('theme-view-transition-shrink', shrinkingDarkLayer)
+          commitTheme(theme)
+        })
       }
       catch {
-        document.documentElement.classList.remove('theme-view-transition-shrink')
-        themeTransitioning.value = false
+        finishTransition()
         runFallbackThemeTransition(theme)
         return
       }
@@ -183,12 +207,12 @@ export const useThemeStore = defineStore(
         .finally(() => {
           // 旧快照移除后再取消裁剪，避免深色图层在最后一帧重新铺满页面。
           activeAnimation?.cancel()
-          document.documentElement.classList.remove('theme-view-transition-shrink')
-          themeTransitioning.value = false
+          finishTransition()
         })
       void transition.ready
         .then(() => {
-          activeAnimation = document.documentElement.animate(
+          snapshot?.resume()
+          activeAnimation = root.animate(
             {
               clipPath: shrinkingDarkLayer
                 ? [

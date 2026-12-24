@@ -156,17 +156,7 @@ impl ResetCreditsStore for PgResetCreditsStore {
         request: Uuid,
     ) -> AdminStoreResult<Option<(AutoResetConfig, AutoResetObservation)>> {
         let mut tx = self.locked().await?;
-        Self::validate_auto_send(&mut tx, request, false).await?;
-        let row: Option<(Value, Value)> = sqlx::query_as(
-            "select p.config,j.observation from account_auto_reset_jobs j
-            join account_auto_reset_policies p on p.account_id=j.account_id where j.request_id=$1",
-        )
-        .bind(request)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-        row.map(|(config, observation)| Ok((decode(config)?, decode(observation)?)))
-            .transpose()
+        Self::validate_auto_send(&mut tx, request, false, None).await
     }
     async fn inventories(&self, ids: &[String]) -> AdminStoreResult<Vec<ResetInventory>> {
         let values: Vec<Value> = sqlx::query_scalar(
@@ -396,7 +386,7 @@ impl ResetCreditsStore for PgResetCreditsStore {
                         Self::write_batch(&mut tx, &batch).await?;
                         continue;
                     }
-                    if Self::validate_auto_send(&mut tx, item.redeem_request_id, item.retry)
+                    if Self::validate_auto_send(&mut tx, item.redeem_request_id, item.retry, None)
                         .await
                         .is_err()
                     {
@@ -444,7 +434,7 @@ impl ResetCreditsStore for PgResetCreditsStore {
     ) -> AdminStoreResult<ResetConsumePermit> {
         let mut tx = self.locked().await?;
         let identity = Self::identity(&mut tx, command.account_id.as_str()).await?;
-        Self::validate_auto_send(&mut tx, command.redeem_request_id, true).await?;
+        Self::validate_auto_send(&mut tx, command.redeem_request_id, true, Some(command)).await?;
         let planned: Option<Value> = sqlx::query_scalar(
             "select identities->($2::text) from account_reset_batches
              where document->'items' @> jsonb_build_array(jsonb_build_object('redeemRequestId',$1::text))",

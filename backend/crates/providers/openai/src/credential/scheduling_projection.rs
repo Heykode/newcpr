@@ -30,7 +30,7 @@ pub(super) struct SchedulingProjectionKey {
     pub allow_codex_quota_overdraft: bool,
     pub image_request: bool,
     pub search_request: bool,
-    pub video_request: bool,
+    pub media_access: Option<super::MediaAccess>,
     pub requires_oauth: bool,
 }
 

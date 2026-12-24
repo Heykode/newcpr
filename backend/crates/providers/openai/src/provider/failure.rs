@@ -1041,7 +1041,10 @@ pub(super) fn map_client_error(
     if let Some(failure) = error.upstream_failure() {
         return map_upstream_failure(failure, observation, ReplayBoundary::BeforeSemanticOutput);
     }
-    let mut failure = match &error {
+    let mut failure = match error {
+        CodexClientError::MediaPreflight(rejection) => {
+            return MappedProviderFailure::plain(*rejection);
+        }
         CodexClientError::Privacy(_) => MappedProviderFailure::plain(
             provider_error(
                 ProviderErrorKind::InvalidRequest,
@@ -1087,9 +1090,9 @@ pub(super) fn map_client_error(
             UpstreamSendState::Sent,
         )),
         CodexClientError::ErrorBodyRead {
-            source,
+            ref source,
             status,
-            diagnostics,
+            ref diagnostics,
             ..
         } => {
             // 已知响应头只补充观测事实；不将残缺响应重新分类成可换号重放的上游拒绝。
@@ -1108,7 +1111,7 @@ pub(super) fn map_client_error(
             }
             MappedProviderFailure::plain(error)
         }
-        CodexClientError::Http(error) | CodexClientError::HttpJson(error) => {
+        CodexClientError::Http(ref error) | CodexClientError::HttpJson(ref error) => {
             let send_state = if error.is_connect() {
                 UpstreamSendState::NotSent
             } else {
@@ -1133,7 +1136,9 @@ pub(super) fn map_client_error(
             }
             MappedProviderFailure::plain(mapped)
         }
-        CodexClientError::WebSocket(error) if error.continuation_unavailable_reason().is_some() => {
+        CodexClientError::WebSocket(ref error)
+            if error.continuation_unavailable_reason().is_some() =>
+        {
             let mut failure = MappedProviderFailure::plain(continuation_replay_error(
                 continuation_unavailable_reason.unwrap_or("scope_unavailable"),
                 websocket_send_state(error),
@@ -1147,7 +1152,7 @@ pub(super) fn map_client_error(
             }
             failure
         }
-        CodexClientError::WebSocket(error) => {
+        CodexClientError::WebSocket(ref error) => {
             let close_code = error.close_before_terminal().and_then(|close| close.code());
             let client_visible_error = websocket_client_visible_error(error);
             let mut failure = MappedProviderFailure::plain(provider_error(
@@ -1282,6 +1287,7 @@ pub(super) fn client_diagnostic(
     uses_account_proxy: bool,
 ) -> Option<ProviderDiagnostic> {
     let (stage, code, message) = match error {
+        CodexClientError::MediaPreflight(_) => return None,
         CodexClientError::Privacy(error) => (
             "prepare",
             "privacy_policy_rejected",

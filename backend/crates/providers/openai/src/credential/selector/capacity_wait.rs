@@ -781,6 +781,7 @@ impl CodexCredentialSelector {
                 let mut context = state.context.clone();
                 context.now = SystemTime::now();
                 context.prefer_retained_shift_owner(&candidates);
+                request.prefer_paid_discovery(&candidates, &mut context);
                 let limits = self.wait_limits()?;
                 if request.attempt.is_quality_check()
                     && let Some((id, delay)) = candidates.iter().find_map(|candidate| {
@@ -1088,7 +1089,7 @@ impl CodexCredentialSelector {
                     } else if saw_full {
                         CredentialSelectionError::AccountWait(AccountWaitFailure::QueueFull)
                     } else if quota_exhausted && !websocket_rejected {
-                        CredentialSelectionError::QuotaExhausted
+                        self.quota_error(&candidates, &state.context.excluded_accounts, &context)
                     } else if session_policy_excludes_all(
                         state.cyber_policy_scope.as_ref(),
                         &candidates,

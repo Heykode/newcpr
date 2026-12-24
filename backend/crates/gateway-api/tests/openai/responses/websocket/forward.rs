@@ -961,10 +961,14 @@ async fn native_queue_timeout_projects_the_same_recovery_on_http_and_websocket()
 
 #[tokio::test]
 async fn account_selection_errors_distinguish_quota_from_websocket_requirements() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let reset = SystemTime::now() + Duration::from_secs(3600);
     let exhausted = ProviderError::new(
         ProviderErrorKind::AccountPoolQuotaExhausted,
         UpstreamSendState::NotSent,
-    );
+    )
+    .with_quota_reset_at(reset);
     let incompatible = ProviderError::new(
         ProviderErrorKind::NoEligibleAccount,
         UpstreamSendState::NotSent,
@@ -987,7 +991,21 @@ async fn account_selection_errors_distinguish_quota_from_websocket_requirements(
         assert_eq!(error["status"], status);
         assert_eq!(error["error"]["type"], kind);
         assert_eq!(error["error"]["code"], code);
-        if status == 503 {
+        if status == 429 {
+            assert_eq!(
+                error["error"]["message"],
+                "The usage limit has been reached."
+            );
+            assert_eq!(
+                error["error"]["resets_at"],
+                reset.duration_since(UNIX_EPOCH).unwrap().as_secs()
+            );
+            let seconds = error["error"]["resets_in_seconds"].as_u64().unwrap();
+            assert!((1..=3600).contains(&seconds));
+            assert_eq!(error["headers"]["retry-after"], seconds.to_string());
+        } else {
+            assert!(error["error"].get("resets_at").is_none());
+            assert!(error["headers"].get("retry-after").is_none());
             assert_eq!(
                 error["error"]["message"],
                 "This request requires an upstream WebSocket."

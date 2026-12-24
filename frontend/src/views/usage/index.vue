@@ -199,6 +199,7 @@ watch(timeRange, () => {
             </p>
             <UsageRecordsTable
               :key="tableStatus === 'error' ? 'error' : 'usage'"
+              :show-account-avatar="false"
               :ruler="ruler"
               class="min-h-0 flex-1"
               :columns="columns.visibleColumns.value"

@@ -10,14 +10,15 @@ use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::operation::ProviderSessionState;
 use tokio::time::Instant;
 
-use crate::openai::error::{gateway_error_contract, gateway_error_from_engine};
+use crate::openai::error::gateway_error_from_engine;
 
 use super::{
     super::{DecodedResponsesRequest, OpenAiResponsesEncoder, PendingExecution, ProtocolErrorBody},
     connection::{ConnectionEvent, FramePhase, ResponsesWebSocketConnection, WriteContext},
     interrupt::ResponseInterrupt,
     protocol::{
-        error_event, initial_engine_error_event, is_response_create, response_metadata_event,
+        error_event, gateway_error_event, initial_engine_error_event, is_response_create,
+        response_metadata_event,
     },
 };
 
@@ -505,18 +506,11 @@ async fn send_engine_error(
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
     let gateway = gateway_error_from_engine(error);
-    let (status, default_type, default_code) = gateway_error_contract(gateway.kind());
+    let headers = crate::openai::error::upstream_retry_headers(error);
     send_error_message(
         connection,
-        error_event(
-            status,
-            gateway.client_error_type().unwrap_or(default_type),
-            gateway.client_error_code().unwrap_or(default_code),
-            gateway.client_message(),
-            gateway.client_error_param(),
-            Some(request_id),
-            crate::openai::error::upstream_retry_headers(error),
-        ),
+        gateway_error_event(&gateway, None, request_id, headers,
+            !matches!(error, EngineError::Provider(p) if p.client_visible_upstream_response().is_some())),
         request_id,
     )
     .await
@@ -527,22 +521,9 @@ pub(super) async fn send_gateway_error(
     error: &GatewayError,
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
-    let (status, default_type, default_code) = gateway_error_contract(error.kind());
-    let mut headers = serde_json::Map::new();
-    if let Some(seconds) = crate::openai::error::retry_after_seconds(error) {
-        headers.insert("retry-after".to_owned(), seconds.to_string().into());
-    }
     send_error_message(
         connection,
-        error_event(
-            status,
-            error.client_error_type().unwrap_or(default_type),
-            error.client_error_code().unwrap_or(default_code),
-            error.client_message(),
-            error.client_error_param(),
-            Some(request_id),
-            headers,
-        ),
+        gateway_error_event(error, None, request_id, serde_json::Map::new(), true),
         request_id,
     )
     .await

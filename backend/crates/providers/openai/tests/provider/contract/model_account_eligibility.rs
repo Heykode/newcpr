@@ -3,6 +3,133 @@ use gateway_core::account::ResponsesUpstream;
 use gateway_core::routing::RequestTuning;
 use std::sync::atomic::Ordering;
 
+#[tokio::test]
+async fn sound_accepts_the_official_extended_paid_plan_names() {
+    use super::super::media::{call, handshake, send};
+    let server = MockServer::start().await;
+    handshake(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"method":"tools/call"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":7,"result":{"content":[]}})),
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+    for plan in ["promax", "edu_plus", "edu_pro"] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let mut verified = profile("chatgpt-acct_provider_contract");
+        verified.plan_type = Some(plan.to_owned());
+        store
+            .seed_oauth_credential(ImportCodexOAuthCredential {
+                account_id: "acct_provider_contract".into(),
+                name: "test".into(),
+                secret: secret("at-acct_provider_contract"),
+                verified_account: verified,
+                next_refresh_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+                enabled: true,
+            })
+            .await;
+        let provider = provider_with_base_url(&store, server.uri());
+        let request = call(
+            "sound.generate_audio",
+            json!({"seconds":1,"caption":{"description":"rain"}}),
+        );
+        send(&provider, request, "key_eligibility")
+            .await
+            .unwrap_or_else(|err| panic!("{plan}: {:?}", err.kind()));
+    }
+}
+
+#[tokio::test]
+async fn discovery_prefers_paid_oauth_and_sound_is_denied_without_it() {
+    use super::super::media::{call, handshake, request, send};
+    let server = MockServer::start().await;
+    handshake(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"method":"tools/list"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "jsonrpc":"2.0","id":1,"result":{"tools":[
+                {"name":"video_understanding.get_metadata","inputSchema":{"type":"object"}},
+                {"name":"sound.generate_audio","inputSchema":{"type":"object"}}
+            ]}
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    for (id, plan) in [
+        ("acct_provider_contract", Some("free")),
+        ("acct_subagent_a", None),
+        ("acct_subagent_b", Some("unknown")),
+    ] {
+        let mut verified = profile(&format!("chatgpt-{id}"));
+        verified.plan_type = plan.map(str::to_owned);
+        store
+            .seed_oauth_credential(ImportCodexOAuthCredential {
+                account_id: id.into(),
+                name: id.into(),
+                secret: secret(&format!("at-{id}")),
+                verified_account: verified,
+                next_refresh_at: Some(Utc::now() + chrono::Duration::minutes(30)),
+                enabled: true,
+            })
+            .await;
+        store.set_scheduling(id, None, AccountWeight::new(100).unwrap());
+    }
+    let provider = provider_with_base_url(&store, server.uri());
+    let list = || {
+        request(
+            "video-mcp",
+            json!({"jsonrpc":"2.0","id":7,"method":"tools/list"}),
+        )
+    };
+    let sound = || {
+        call(
+            "sound.generate_audio",
+            json!({"seconds":1,"caption":{"description":"rain"}}),
+        )
+    };
+    let key = "key_eligibility";
+    let reply = send(&provider, list(), key).await.unwrap();
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        send(&provider, sound(), key).await.unwrap_err().kind(),
+        ProviderErrorKind::NoEligibleAccount
+    );
+    create_account(&store, "acct_scope_new").await;
+    let reply = send(&provider, list(), key).await.unwrap();
+    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 2);
+    Mock::given(method("POST"))
+        .and(path("/ps/mcp"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"method":"tools/call"}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"jsonrpc":"2.0","id":7,"result":{"content":[]}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    send(&provider, sound(), key).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 9);
+    for request in &requests[3..] {
+        assert_eq!(
+            request.headers["chatgpt-account-id"],
+            "chatgpt-acct_scope_new"
+        );
+    }
+}
+
 fn operation(model: &str, websocket: bool) -> Operation {
     let payload = ProtocolPayload::json_object(
         "openai",

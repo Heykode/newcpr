@@ -40,6 +40,7 @@ const searchPending = shallowRef(false)
 const activeTab = shallowRef('regular')
 const tabs = [{ id: 'regular', label: '普通代理' }, { id: 'subscriptions', label: '订阅管理' }, { id: 'dynamic', label: '动态代理' }, { id: 'nodes', label: '节点管理' }, { id: 'kernel', label: '内核与规则' }]
 const query = usePagedQuery({
+  tableId: 'proxies',
   initialPageSize: 20,
   load: (pagination, options) => getProxies({ ...pagination, search: search.value.trim() || undefined }, options),
 })

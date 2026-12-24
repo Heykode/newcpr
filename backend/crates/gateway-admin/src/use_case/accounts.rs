@@ -210,6 +210,23 @@ pub trait AccountsService: Send + Sync {
         account_ids: Vec<ProviderAccountId>,
     ) -> Vec<(String, Result<Vec<LearnedQuotaWindow>, AdminError>)>;
 
+    async fn devices(
+        &self,
+        _account_id: &ProviderAccountId,
+    ) -> Result<crate::model::account_devices::AccountDevices, AdminError> {
+        Err(AdminError::invalid("该服务商不支持登录设备管理"))
+    }
+
+    async fn sign_out_devices(
+        &self,
+        _context: &MutationContext,
+        _account_id: &ProviderAccountId,
+        _version: &str,
+        _operation: crate::model::account_devices::DeviceSignOut,
+    ) -> Result<crate::model::account_devices::DeviceSignOutResult, AdminError> {
+        Err(AdminError::invalid("该服务商不支持登录设备管理"))
+    }
+
     async fn personal_info(
         &self,
         _account_id: &ProviderAccountId,
@@ -1608,6 +1625,31 @@ impl AccountsService for DefaultAccountsService {
             .buffer_unordered(2)
             .collect()
             .await
+    }
+
+    async fn devices(
+        &self,
+        account_id: &ProviderAccountId,
+    ) -> Result<crate::model::account_devices::AccountDevices, AdminError> {
+        let (_, provider) = self.provider_for_account(account_id).await?;
+        provider
+            .devices(account_id)
+            .await
+            .map_err(|error| map_provider_error(error, "provider devices"))
+    }
+
+    async fn sign_out_devices(
+        &self,
+        _context: &MutationContext,
+        account_id: &ProviderAccountId,
+        version: &str,
+        operation: crate::model::account_devices::DeviceSignOut,
+    ) -> Result<crate::model::account_devices::DeviceSignOutResult, AdminError> {
+        let (_, provider) = self.provider_for_account(account_id).await?;
+        provider
+            .sign_out_devices(account_id, version, operation)
+            .await
+            .map_err(|error| map_provider_error(error, "provider device sign out"))
     }
 
     async fn personal_info(

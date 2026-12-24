@@ -212,6 +212,7 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
         body["error"]["current_version"] = json!(rejection.current);
         body["error"]["min_version"] = json!(rejection.minimum);
     }
+    let retry_after = apply_retry_advice(error, &mut body["error"]);
     let mut response = (status, Json(body)).into_response();
     response.extensions_mut().insert(error.clone());
     if let Some(code) = error.client_access_code() {
@@ -222,7 +223,7 @@ pub fn gateway_error_response(error: &GatewayError) -> Response {
     if let Some(request_id) = error.observed_request_id() {
         response = super::with_model_request_id(response, request_id);
     }
-    if let Some(seconds) = retry_after_seconds(error)
+    if let Some(seconds) = retry_after
         && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
     {
         response
@@ -400,11 +401,22 @@ pub const fn gateway_error_contract(
     }
 }
 
-pub(crate) fn retry_after_seconds(error: &GatewayError) -> Option<u64> {
-    error.retry_after().map(|delay| {
-        delay
+pub(crate) fn apply_retry_advice(
+    error: &GatewayError,
+    detail: &mut serde_json::Value,
+) -> Option<u64> {
+    let delay = error.retry_after()?;
+    let seconds = delay
+        .as_secs()
+        .saturating_add(u64::from(delay.subsec_nanos() > 0))
+        .max(1);
+    if let Some(at) = error.quota_reset_at() {
+        detail["resets_at"] = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
             .as_secs()
-            .saturating_add(u64::from(delay.subsec_nanos() > 0))
-            .max(1)
-    })
+            .into();
+        detail["resets_in_seconds"] = seconds.into();
+    }
+    Some(seconds)
 }

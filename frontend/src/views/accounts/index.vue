@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AccountRow } from './constants'
-import { CalendarClock, ChevronRight, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
+import { CalendarClock, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
 import { useElementSize, useLocalStorage, useMediaQuery } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
@@ -32,6 +32,7 @@ import AccountConnectionTestModal from './components/AccountConnectionTestModal.
 import AccountCreateModal from './components/AccountCreateModal/index.vue'
 import AccountEditModal from './components/AccountEditModal.vue'
 import AccountEnrollmentProgress from './components/AccountEnrollmentProgress.vue'
+import AccountExpandButton from './components/AccountExpandButton.vue'
 import AccountFilters from './components/AccountFilters.vue'
 import AccountHealthTimeline from './components/AccountHealthTimeline.vue'
 import AccountIdentityCell from './components/AccountIdentityCell.vue'
@@ -295,7 +296,6 @@ const {
 } = useAccountConnectionTest({ reload: refreshAccountsSilently })
 
 const {
-  expandedAccountIds,
   allSelected,
   indeterminate,
   selectedRowKeys,
@@ -452,7 +452,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
     planTypeQuery.value,
     sort.value,
     visibleColumnKeys.value,
-    expandedRowKeys.value,
+    expandedRowKeys,
   ])),
 })
 </script>
@@ -582,21 +582,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
             @mousedown="onMouseDown"
           >
             <template #expander="{ row }">
-              <BaseIconButton
-                size="sm"
-                class="inline-flex size-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-cp-text-secondary transition hover:bg-cp-bg-text-hover hover:text-cp-text"
-                :class="isMobile ? 'size-8!' : undefined"
-                :label="expandedAccountIds.has(row.id) ? '收起统计' : '展开统计'"
-                :aria-label="expandedAccountIds.has(row.id) ? '收起统计' : '展开统计'"
-                :aria-expanded="expandedAccountIds.has(row.id)"
-                :aria-controls="isMobile && expandedAccountIds.has(row.id) ? `account-details-${row.id}` : undefined"
-                @click.stop="toggleExpanded(row.id)"
-              >
-                <ChevronRight
-                  class="size-4 transition-transform"
-                  :class="expandedAccountIds.has(row.id) && 'rotate-90'"
-                />
-              </BaseIconButton>
+              <AccountExpandButton :account-id="row.id" :expanded-ids="expandedRowKeys" :mobile="isMobile" @toggle="toggleExpanded" />
             </template>
 
             <template #header-selection>

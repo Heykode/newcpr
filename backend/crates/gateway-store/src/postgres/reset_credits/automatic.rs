@@ -11,13 +11,18 @@ struct AutoPolicyRow {
 }
 
 impl PgResetCreditsStore {
-    async fn auto_eligible(tx: &mut Transaction<'_, Postgres>, id: &str) -> AdminStoreResult<bool> {
+    // A disabled native account can still edit its policy. Lock its current state only
+    // for the short admission transaction, never across a provider request.
+    async fn native_account_enabled(
+        tx: &mut Transaction<'_, Postgres>,
+        id: &str,
+    ) -> AdminStoreResult<Option<bool>> {
         sqlx::query_scalar(
-            "select exists(select 1 from provider_accounts where id=$1 and provider_kind='openai'
-            and authentication_kind='oauth' and responses_upstream='codex')",
+            "select enabled from provider_accounts where id=$1 and provider_kind='openai'
+            and authentication_kind='oauth' and responses_upstream='codex' for share",
         )
         .bind(id)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(unavailable)
     }
@@ -36,6 +41,7 @@ impl PgResetCreditsStore {
                 revision: 0,
                 config: AutoResetConfig::default(),
                 checked_at: None,
+                next_consume_at: None,
                 message: None,
             });
         };
@@ -50,13 +56,62 @@ impl PgResetCreditsStore {
             revision: row.revision,
             config,
             checked_at: row.checked_at,
+            next_consume_at: None,
             message,
         })
     }
 
+    // Only scheduling requires an unconditional expiry. Neither caller may
+    // advertise disabled accounts or late inventory after redemption.
+    pub(in crate::postgres) async fn planned_expiries<'e>(
+        executor: impl sqlx::PgExecutor<'e>,
+        ids: &[&str],
+        for_scheduling: bool,
+    ) -> Result<Vec<(String, DateTime<Utc>)>, sqlx::Error> {
+        let rows = sqlx::query_as::<_, (String, sqlx::types::Json<AutoResetConfig>, sqlx::types::Json<AutoResetInventory>)>(
+            "select a.id, p.config, p.inventory from account_auto_reset_policies p
+             join provider_accounts a on a.id=p.account_id
+             where a.id=any($1) and a.enabled and a.provider_kind='openai'
+               and a.authentication_kind='oauth' and a.responses_upstream='codex'
+               and p.config->>'enabled'='true'
+               and (p.config->>'expiryEnabled'='true' or p.config->>'alsoOnExpiry'='true')
+               and p.inventory is not null
+               and p.identity=jsonb_build_array(a.provider_kind,a.upstream_user_id,a.upstream_account_id,extract(epoch from a.created_at))
+               and not exists(select 1 from account_reset_consumptions c where c.account_id=a.id
+                   and (c.status in ('running','unknown')
+                       or (c.identity=p.identity and c.result->>'code' in ('reset','already_redeemed')
+                           and (coalesce(c.result->'credit'->>'id',c.credit_id)=p.inventory->'credit'->>'id'
+                               or (coalesce(c.result->'credit'->>'id',c.credit_id) is null
+                                   and c.updated_at >= (p.inventory->>'checkedAt')::timestamptz)))))
+               and not exists(select 1 from account_reset_batches b, jsonb_array_elements(b.document->'items') item
+                   where item->>'accountId'=a.id and item->>'status' in ('queued','running','unknown'))"
+        ).bind(ids).fetch_all(executor).await?;
+        let now = Utc::now();
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, config, inventory)| {
+                if for_scheduling
+                    && !config.independent_expiry()
+                    && config.max_weekly_remaining_percent.is_some()
+                {
+                    return None;
+                }
+                let at = config.planned_consumption(&id, inventory.credit.as_ref()?)?;
+                (at > now).then_some((id, at))
+            })
+            .collect())
+    }
+
     pub(super) async fn auto_policy_inner(&self, id: &str) -> AdminStoreResult<AutoResetPolicy> {
         let mut tx = self.locked().await?;
-        let policy = Self::read_auto(&mut tx, id).await?;
+        let mut policy = Self::read_auto(&mut tx, id).await?;
+        if policy.config.enabled && policy.config.expiry_active() {
+            policy.next_consume_at = Self::planned_expiries(&mut *tx, &[id], false)
+                .await
+                .map_err(unavailable)?
+                .pop()
+                .map(|(_, at)| at);
+        }
         tx.commit().await.map_err(unavailable)?;
         Ok(policy)
     }
@@ -72,7 +127,7 @@ impl PgResetCreditsStore {
             .validate()
             .map_err(|e: AdminError| conflict(e.message()))?;
         let mut tx = self.locked().await?;
-        if config.enabled && !Self::auto_eligible(&mut tx, id).await? {
+        if config.enabled && Self::native_account_enabled(&mut tx, id).await?.is_none() {
             return Err(conflict("自动重置仅适用于原生 Codex OAuth 账号"));
         }
         let current = Self::read_auto(&mut tx, id).await?;
@@ -104,14 +159,14 @@ impl PgResetCreditsStore {
         }
         let id: Option<String> = sqlx::query_scalar("select p.account_id from account_auto_reset_policies p
             join provider_accounts a on a.id=p.account_id
-            where p.config->>'enabled'='true' and p.next_check_at<=now() and (p.check_until is null or p.check_until<=now())
+            where a.enabled and p.config->>'enabled'='true' and p.next_check_at<=now() and (p.check_until is null or p.check_until<=now())
             and (p.config->>'fiveHourUsedMillis'<>'0' or p.config->>'sevenDayUsedMillis'<>'0' or p.config->>'expiryEnabled'='true' or p.config->>'onLowWeeklyQuota'='true')
             and a.provider_kind='openai' and a.authentication_kind='oauth' and a.responses_upstream='codex'
             and p.identity=jsonb_build_array(a.provider_kind,a.upstream_user_id,a.upstream_account_id,extract(epoch from a.created_at))
             and not exists(select 1 from account_reset_consumptions c where c.account_id=p.account_id and c.status in ('running','unknown'))
             and not exists(select 1 from account_reset_batches b, jsonb_array_elements(b.document->'items') item
                 where item->>'accountId'=p.account_id and item->>'status' in ('queued','running','unknown'))
-            order by p.next_check_at,p.account_id limit 1")
+            order by p.next_check_at,p.account_id limit 1 for share of a")
             .fetch_optional(&mut *tx).await.map_err(unavailable)?;
         let Some(id) = id else {
             return Ok(None);
@@ -152,24 +207,40 @@ impl PgResetCreditsStore {
         let Some((identity, last_trigger, mut awaiting_weekly_recovery_since)) = row else {
             return Ok(());
         };
-        if Self::identity(&mut tx, id).await? != identity
-            || !Self::auto_eligible(&mut tx, id).await?
+        if Self::native_account_enabled(&mut tx, id).await? != Some(true)
+            || Self::identity(&mut tx, id).await? != identity
         {
-            return Ok(());
+            sqlx::query("update account_auto_reset_policies set check_claim=null,check_until=null,next_check_at=now()
+                where account_id=$1 and check_claim=$2")
+                .bind(id).bind(check.claim_id).execute(&mut *tx).await.map_err(unavailable)?;
+            return tx.commit().await.map_err(unavailable);
         }
         let mut previous: Vec<AutoResetWindow> = decode(last_trigger)?;
         let mut message = message.to_owned();
+        let config = &check.policy.config;
+        // A quota timeout must not lose the independent inventory or its earlier wake-up.
+        let inventory = observation
+            .as_ref()
+            .and_then(|o| o.inventory.as_ref())
+            .or(check.inventory.as_ref());
+        let wake_at = inventory
+            .and_then(|v| v.credit.as_ref())
+            .and_then(|card| config.expiry_check_at(id, card, Utc::now(), observation.is_none()));
+        if let Some(inventory) = inventory.filter(|v| v.checked_at >= check.started_at) {
+            sqlx::query(
+                "update account_auto_reset_policies set inventory=$2 where account_id=$1
+                and not exists(select 1 from account_reset_consumptions where account_id=$1
+                    and (status in ('running','unknown') or updated_at >= $3))",
+            )
+            .bind(id)
+            .bind(encode(inventory)?)
+            .bind(check.started_at)
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        }
         if let Some(observation) = observation {
-            if let Some(inventory) = observation.inventory.as_ref() {
-                sqlx::query(
-                    "update account_auto_reset_policies set inventory=$2 where account_id=$1",
-                )
-                .bind(id)
-                .bind(encode(inventory)?)
-                .execute(&mut *tx)
-                .await
-                .map_err(unavailable)?;
-            }
+            let independent = config.independent_expiry() && observation.expiry_triggered;
             let blocked: bool = sqlx::query_scalar(
                 "select exists(select 1 from account_reset_consumptions where account_id=$1
                 and (status in ('running','unknown') or updated_at >= $2))",
@@ -179,13 +250,20 @@ impl PgResetCreditsStore {
             .fetch_one(&mut *tx)
             .await
             .map_err(unavailable)?;
+            let now = Utc::now();
             let fresh = observation.started_at >= check.started_at
                 && observation.observed_at >= observation.started_at
-                && observation.observed_at <= Utc::now()
-                && Utc::now() - observation.observed_at <= Duration::seconds(90);
+                && observation.observed_at <= now
+                && now - observation.observed_at <= Duration::seconds(90);
             if blocked || !fresh {
                 message = "额度观测已失效或有其他重置操作，本次未消费".into();
-            } else if check.policy.config.on_low_weekly_quota && observation.all_below {
+            } else if independent
+                && !credit.as_ref().is_some_and(|card| {
+                    config.expiry_due(id, card, now) && observation.has_fresh_card(card, now)
+                })
+            {
+                message = "卡片库存或有效期已变化，本次未消费".into();
+            } else if !independent && config.on_low_weekly_quota && observation.all_below {
                 // Official recovery fence requires a newer observation above the trigger,
                 // not merely a changed reset timestamp or a new card.
                 if awaiting_weekly_recovery_since
@@ -194,11 +272,12 @@ impl PgResetCreditsStore {
                     awaiting_weekly_recovery_since = None;
                     previous.clear();
                 }
-            } else if check.policy.config.on_low_weekly_quota
+            } else if !independent
+                && config.on_low_weekly_quota
                 && awaiting_weekly_recovery_since.is_some()
             {
                 message = "等待周额度恢复，未重复消费".into();
-            } else if !observation.weekly_condition_met {
+            } else if !independent && !observation.weekly_condition_met {
                 message = "周剩余额度高于设定值，本次未消费".into();
             } else if observation.all_below && !observation.expiry_triggered {
                 previous.clear();
@@ -242,8 +321,8 @@ impl PgResetCreditsStore {
             }
         }
         sqlx::query("update account_auto_reset_policies set check_claim=null,check_until=null,checked_at=now(),
-            next_check_at=now()+interval '60 seconds',message=$2,last_trigger=$3,awaiting_weekly_recovery_since=$4 where account_id=$1")
-            .bind(id).bind(message).bind(encode(&previous)?).bind(awaiting_weekly_recovery_since).execute(&mut *tx).await.map_err(unavailable)?;
+            next_check_at=least(now()+interval '60 seconds',$5),message=$2,last_trigger=$3,awaiting_weekly_recovery_since=$4 where account_id=$1")
+            .bind(id).bind(message).bind(encode(&previous)?).bind(awaiting_weekly_recovery_since).bind(wake_at).execute(&mut *tx).await.map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)
     }
 
@@ -252,11 +331,12 @@ impl PgResetCreditsStore {
         tx: &mut Transaction<'_, Postgres>,
         request: Uuid,
         retry: bool,
-    ) -> AdminStoreResult<()> {
-        let job: Option<(String, i64, Value)> = sqlx::query_as("select account_id,policy_revision,observation from account_auto_reset_jobs where request_id=$1")
+        command: Option<&ConsumeProviderResetCredit>,
+    ) -> AdminStoreResult<Option<(AutoResetConfig, AutoResetObservation)>> {
+        let job: Option<(String, i64, Value, Uuid)> = sqlx::query_as("select account_id,policy_revision,observation,batch_id from account_auto_reset_jobs where request_id=$1")
             .bind(request).fetch_optional(&mut **tx).await.map_err(unavailable)?;
-        let Some((id, revision, observation)) = job else {
-            return Ok(());
+        let Some((id, revision, observation, batch_id)) = job else {
+            return Ok(None);
         };
         // An explicit continuation resolves the original irreversible operation, even after disabling automation.
         if retry {
@@ -268,25 +348,47 @@ impl PgResetCreditsStore {
             .await
             .map_err(unavailable)?;
             if exists {
-                return Ok(());
+                return Ok(None);
             }
+        }
+        if Self::native_account_enabled(tx, &id).await? != Some(true) {
+            return Err(conflict("账号已停用或通道已变化，本次未消费"));
         }
         let observation: AutoResetObservation = decode(observation)?;
         let policy = Self::read_auto(tx, &id).await?;
+        let batch = Self::read_batch(tx, batch_id).await?;
+        let card = batch
+            .items
+            .iter()
+            .find(|item| item.account_id == id && item.redeem_request_id == request)
+            .and_then(|item| item.credit.as_ref())
+            .ok_or_else(|| conflict("自动重置原卡不存在，本次未消费"))?;
+        if command.is_some_and(|cmd| {
+            cmd.account_id.as_str() != id || cmd.credit_id.as_ref() != Some(&card.id)
+        }) {
+            return Err(conflict("自动重置账号或卡片不匹配，本次未消费"));
+        }
+        // A weekly job can cross the expiry boundary while queued or refreshing quota.
+        // Only the original, freshly observed card can authorize the independent path.
+        let now = Utc::now();
+        let due = policy.config.expiry_due(&id, card, now);
+        let independent = policy.config.independent_expiry() && due;
         if !policy.config.enabled
             || policy.revision != revision
-            || !Self::auto_eligible(tx, &id).await?
-            || Utc::now() - observation.observed_at > Duration::seconds(90)
-            || !observation.weekly_condition_met
-            || (!observation.expiry_triggered
-                && observation
-                    .triggered
-                    .iter()
-                    .any(|w| w.reset_at <= Utc::now()))
+            || card.expires_at.is_none_or(|at| at <= now)
+            || observation.observed_at < observation.started_at
+            || observation.observed_at > now
+            || now - observation.observed_at > Duration::seconds(90)
+            || (observation.expiry_triggered && !due)
+            || (!independent && !observation.weekly_condition_met)
+            || (independent && !observation.has_fresh_card(card, now))
+            || (!independent
+                && !observation.expiry_triggered
+                && observation.triggered.iter().any(|w| w.reset_at <= now))
         {
             return Err(conflict("自动重置授权或额度观测已失效，本次未消费"));
         }
-        if policy.config.on_low_weekly_quota {
+        if policy.config.on_low_weekly_quota && !independent {
             let awaiting: bool = sqlx::query_scalar("select awaiting_weekly_recovery_since is not null from account_auto_reset_policies where account_id=$1")
                 .bind(&id).fetch_one(&mut **tx).await.map_err(unavailable)?;
             if awaiting {
@@ -306,6 +408,6 @@ impl PgResetCreditsStore {
         if changed {
             return Err(conflict("观测后已有其他重置操作，本次未消费"));
         }
-        Ok(())
+        Ok(Some((policy.config, observation)))
     }
 }

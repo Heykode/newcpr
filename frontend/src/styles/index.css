@@ -4,6 +4,18 @@
 @import './transitions.css';
 @import './markdown-alert.css';
 
+/* 圆形切换直接揭示新配色，避免组件在新画面里各自从旧颜色渐变。 */
+html.theme-snapshot *,
+html.theme-snapshot *::before,
+html.theme-snapshot *::after {
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+}
+
+.theme-snapshot-placeholder > td {
+  display: none;
+}
+
 @theme inline {
   /* 基础 */
   --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;

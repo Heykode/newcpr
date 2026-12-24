@@ -368,6 +368,10 @@ Never infer principal identity from email or erase usage while editing a price.
   Use ordinary escaped text and truncation; full names remain available in account
   editing and secondary identity details. Do not change avatar
   identity, sort semantics, credential documents or email-based relogin matching.
+- `UsageRecordsTable` supplies its own secondary slot. The title prefers the current
+  custom name, then the request-time name, email and account ID. Keep distinct
+  historical name and email visible after trimming, once each, even when the
+  secondary slot has no content. Only the title filters by the original account ID.
 - Edit and reauthorization share `AccountIdentityCard`. Keep the actual account
   copy action in the reauthorization slot. On narrow screens, wrap the plan and
   icons before squeezing out the title, including in the connection test. A
@@ -1193,6 +1197,11 @@ match window statistics by exact stable window key.
 - Concurrency details grow with actual request rows. Keep an accessible modal and viewport scrolling;
   do not restore a fixed empty inner height to satisfy an older layout assertion.
 - Weekly reset opt-in and threshold remain in the existing per-account AutoReset panel.
+  Both expiry lead and weekly remainder have visible labels, accessible names and
+  units in legacy and combined modes. Hidden fields must not leave visible labels.
+- Device sign-out with changed identity, invalidated session or unconfirmed result
+  clears stale devices and keeps the error in the dialog. Refresh only the list,
+  never replay a mutation. Ignore late results across close/reopen or account changes.
 - Warmup edits a `string[]` with `BaseInputTag`; read legacy/saved strings by splitting on `;`,
   and persist independent five-field rules joined by `;` (255 UTF-8 bytes total). Commas remain
   field lists. Enter and blur commit drafts before save; invalid/empty rules and line breaks are rejected.

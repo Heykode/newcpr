@@ -169,13 +169,19 @@ impl AntigravityProvider {
                 Err(unsent(Kind::Timeout))?;
             }
             let token = selected.material.access_token.clone();
-            let record_failure = async |error| {
+            let record_failure = async |error, before_output: bool| {
                 let error = match ctx.account_eligibility() {
                     AccountEligibilityPolicy::BypassForDiagnostic => crate::transport::connection_test_error(error, &token),
                     AccountEligibilityPolicy::Enforce => crate::transport::client_error(error, &token, native_error),
                     _ => error,
                 };
-                feedback.record_failure(&selected.account, &model, records_account_feedback, error).await
+                let recover = before_output
+                    && ctx.account_eligibility() == AccountEligibilityPolicy::Enforce
+                    && !ctx.credential_recovery_attempted()
+                    && !ctx.cancellation().is_cancelled()
+                    && !ctx.deadline().is_elapsed();
+                feedback.record_failure(&selected.account, &model, records_account_feedback,
+                    recover.then_some(token.as_str()), error).await
             };
             let quota_started_at = std::time::SystemTime::now();
             let response = tokio::select! {
@@ -210,7 +216,7 @@ impl AntigravityProvider {
             };
             let response = match response {
                 Ok(response) => response,
-                Err(error) => Err(record_failure(error).await)?,
+                Err(error) => Err(record_failure(error, true).await)?,
             };
             let context = crate::transport::ResponseContext {
                     stream, model: model.clone(), deadline, cancel: cancellation,
@@ -218,6 +224,7 @@ impl AntigravityProvider {
                 };
                     let mut events = response.events(context);
                     let mut pending_credit = None;
+                    let mut before_output = true;
                     while let Some(event) = events.next().await {
                         if let Ok(event) = &event
                             && records_account_feedback
@@ -234,8 +241,11 @@ impl AntigravityProvider {
                             ).await;
                         }
                 match event {
-                    Ok(event) => yield event,
-                    Err(error) => Err(record_failure(error).await)?,
+                    Ok(event) => {
+                        before_output = false;
+                        yield event
+                    },
+                    Err(error) => Err(record_failure(error, before_output).await)?,
                 }
             }
         };

@@ -391,6 +391,108 @@ fn automatic_command(item: &ResetBatchItem) -> ConsumeProviderResetCredit {
     }
 }
 
+async fn set_account_enabled(db: &TestDatabase, enabled: bool) {
+    sqlx::query("update provider_accounts set enabled=$1 where id='acct_reset_1'")
+        .bind(enabled)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn paused_account_keeps_policy_without_scanning_or_queueing() {
+    let Some(db) = TestDatabase::create("auto_pause_scan").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let id = "acct_reset_1";
+    set_account_enabled(&db, false).await;
+    let config = AutoResetConfig {
+        enabled: true,
+        expiry_enabled: true,
+        ..Default::default()
+    };
+    store
+        .save_auto_policy(id, 1, config.clone(), &context())
+        .await
+        .unwrap();
+    assert!(store.claim_auto_check().await.unwrap().is_none());
+    set_account_enabled(&db, true).await;
+    let check = store.claim_auto_check().await.unwrap().unwrap();
+    set_account_enabled(&db, false).await;
+    enqueue_auto(&store, &check, evidence(&check)).await;
+    assert!(store.batches().await.unwrap().is_empty());
+    assert_eq!(store.auto_policy(id).await.unwrap().config, config);
+    set_account_enabled(&db, true).await;
+    due(&db).await;
+    let check = store.claim_auto_check().await.unwrap().unwrap();
+    let mut observed = evidence(&check);
+    observed.triggered.clear();
+    observed.inventory = Some(AutoResetInventory {
+        checked_at: Utc::now(),
+        credit: batch(1).items[0].credit.clone(),
+    });
+    store
+        .finish_auto_check(&check, Some(observed), None, "plan")
+        .await
+        .unwrap();
+    assert!(
+        store
+            .auto_policy(id)
+            .await
+            .unwrap()
+            .next_consume_at
+            .is_some()
+    );
+    set_account_enabled(&db, false).await;
+    assert!(
+        store
+            .auto_policy(id)
+            .await
+            .unwrap()
+            .next_consume_at
+            .is_none()
+    );
+    assert!(matches!(
+        store
+            .begin_consume(&command("manual"), &context())
+            .await
+            .unwrap(),
+        ResetConsumePermit::Execute(_)
+    ));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn paused_account_blocks_queued_and_claimed_auto_work() {
+    let Some(db) = TestDatabase::create("auto_pause_send").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let check = store.claim_auto_check().await.unwrap().unwrap();
+    enqueue_auto(&store, &check, evidence(&check)).await;
+    set_account_enabled(&db, false).await;
+    assert!(store.claim().await.unwrap().is_none());
+    assert_eq!(
+        store.batches().await.unwrap()[0].items[0].status,
+        ResetItemStatus::Skipped
+    );
+    set_account_enabled(&db, true).await;
+    due(&db).await;
+    let check = store.claim_auto_check().await.unwrap().unwrap();
+    enqueue_auto(&store, &check, evidence(&check)).await;
+    let (_, item) = store.claim().await.unwrap().unwrap();
+    set_account_enabled(&db, false).await;
+    assert!(store.auto_execution(item.redeem_request_id).await.is_err());
+    assert!(
+        store
+            .begin_consume(&automatic_command(&item), &context())
+            .await
+            .is_err()
+    );
+    db.close().await;
+}
+
 #[tokio::test]
 async fn automatic_policy_and_check_leases_are_durable_and_identity_bound() {
     let Some(db) = TestDatabase::create("auto_policy").await else {
@@ -526,6 +628,7 @@ async fn automatic_unknown_result_blocks_new_card_and_only_explicit_original_can
         .execute(&db.pool)
         .await
         .unwrap();
+    set_account_enabled(&db, false).await;
     assert!(
         matches!(
             store.begin_consume(&cmd, &context()).await.unwrap(),
@@ -894,6 +997,329 @@ async fn weekly_reset_fence_requires_confirmed_consumption_and_fresh_recovery() 
 }
 
 #[tokio::test]
+async fn mixed_expiry_rechecks_before_a_short_window_closes_after_timeout() {
+    let Some(db) = TestDatabase::create("mixed_timeout").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let config = AutoResetConfig {
+        enabled: true,
+        on_low_weekly_quota: true,
+        also_on_expiry: true,
+        expiry_lead_minutes: 1,
+        ..Default::default()
+    };
+    store
+        .save_auto_policy("acct_reset_1", 1, config, &context())
+        .await
+        .unwrap();
+    for remaining in [50, 12, -1] {
+        due(&db).await;
+        let mut check = store.claim_auto_check().await.unwrap().unwrap();
+        let mut card = batch(1).items[0].credit.clone().unwrap();
+        card.expires_at = Some(check.started_at + Duration::seconds(remaining));
+        check.inventory = Some(AutoResetInventory {
+            checked_at: check.started_at - Duration::minutes(1),
+            credit: Some(card),
+        });
+        store
+            .finish_auto_check(&check, None, None, "timeout")
+            .await
+            .unwrap();
+        let delay: i64 = sqlx::query_scalar(
+            "select extract(epoch from next_check_at-checked_at)::bigint from account_auto_reset_policies where account_id='acct_reset_1'",
+        ).fetch_one(&db.pool).await.unwrap();
+        if remaining > 0 {
+            assert!((1..=remaining / 2).contains(&delay), "retry delay: {delay}");
+        } else {
+            assert_eq!(delay, 60);
+        }
+        assert!(store.batches().await.unwrap().is_empty());
+    }
+    db.close().await;
+}
+
+#[tokio::test]
+async fn mixed_expiry_revalidates_the_frozen_card_across_a_weekly_rollover() {
+    let Some(db) = TestDatabase::create("mixed_rollover").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let id = "acct_reset_1";
+    let config = AutoResetConfig {
+        enabled: true,
+        on_low_weekly_quota: true,
+        also_on_expiry: true,
+        expiry_lead_minutes: 1,
+        ..Default::default()
+    };
+    store
+        .save_auto_policy(id, 1, config.clone(), &context())
+        .await
+        .unwrap();
+    let check = store.claim_auto_check().await.unwrap().unwrap();
+    let mut card = batch(1).items[0].credit.clone().unwrap();
+    card.expires_at = Some(Utc::now() + Duration::seconds(75));
+    let mut observed = evidence(&check);
+    observed.triggered[0].seconds = 604_800;
+    observed.triggered[0].reset_at = observed.observed_at + Duration::seconds(10);
+    observed.inventory = Some(AutoResetInventory {
+        checked_at: Utc::now(),
+        credit: Some(card.clone()),
+    });
+    assert!(!config.expiry_due(id, &card, observed.observed_at));
+    store
+        .finish_auto_check(&check, Some(observed.clone()), Some(card.clone()), "weekly")
+        .await
+        .unwrap();
+    let queued = store.batches().await.unwrap().pop().unwrap();
+    let request = queued.items[0].redeem_request_id;
+    // Advance both persisted snapshots by 30 seconds without sleeping in the worker.
+    let elapsed = Duration::seconds(30);
+    observed.started_at -= elapsed;
+    observed.observed_at -= elapsed;
+    observed.triggered[0].reset_at -= elapsed;
+    let inventory = observed.inventory.as_mut().unwrap();
+    inventory.checked_at -= elapsed;
+    card.expires_at = card.expires_at.map(|at| at - elapsed);
+    inventory.credit = Some(card.clone());
+    assert!(config.expiry_due(id, &card, Utc::now()));
+    sqlx::query("update account_auto_reset_jobs set observation=$1 where request_id=$2")
+        .bind(sqlx::types::Json(&observed))
+        .bind(request)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        store.auto_execution(request).await.is_err(),
+        "card snapshots must match"
+    );
+    sqlx::query("update account_reset_batches set document=jsonb_set(document,'{items,0,credit}',$1) where id=$2")
+        .bind(sqlx::types::Json(&card)).bind(queued.id).execute(&db.pool).await.unwrap();
+    for invalid in ["missing", "before-check", "stale"] {
+        let mut changed = observed.clone();
+        match invalid {
+            "missing" => changed.inventory = None,
+            "before-check" => {
+                changed.inventory.as_mut().unwrap().checked_at =
+                    changed.started_at - Duration::seconds(1);
+            }
+            _ => {
+                changed.started_at -= Duration::minutes(2);
+                changed.observed_at -= Duration::minutes(2);
+            }
+        }
+        sqlx::query("update account_auto_reset_jobs set observation=$1 where request_id=$2")
+            .bind(sqlx::types::Json(&changed))
+            .bind(request)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(store.auto_execution(request).await.is_err(), "{invalid}");
+    }
+    sqlx::query("update account_auto_reset_jobs set observation=$1 where request_id=$2")
+        .bind(sqlx::types::Json(&observed))
+        .bind(request)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("update account_auto_reset_policies set awaiting_weekly_recovery_since=now() where account_id=$1")
+        .bind(id).execute(&db.pool).await.unwrap();
+    let (_, item) = store
+        .claim()
+        .await
+        .unwrap()
+        .expect("independent expiry is now due");
+    assert_eq!(item.credit.as_ref(), Some(&card));
+    assert!(store.auto_execution(request).await.unwrap().is_some());
+    let mut cmd = automatic_command(&item);
+    cmd.credit_id = Some("other-card".into());
+    assert!(store.begin_consume(&cmd, &context()).await.is_err());
+    assert!(matches!(
+        store
+            .begin_consume(&automatic_command(&item), &context())
+            .await
+            .unwrap(),
+        ResetConsumePermit::Execute(_)
+    ));
+    db.close().await;
+}
+
+#[tokio::test]
+async fn mixed_expiry_preserves_the_earlier_plan_when_weekly_refresh_fails() {
+    use gateway_core::account::ProviderAccountStore;
+    use gateway_store::postgres::PgProviderAccountRepository;
+    let Some(db) = TestDatabase::create("mixed_expiry_wake").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    let id = ProviderAccountId::new("acct_reset_1").unwrap();
+    let config = AutoResetConfig {
+        enabled: true,
+        on_low_weekly_quota: true,
+        also_on_expiry: true,
+        expiry_lead_minutes: 1,
+        max_weekly_remaining_percent: Some(10),
+        ..Default::default()
+    };
+    store
+        .save_auto_policy(id.as_str(), 1, config.clone(), &context())
+        .await
+        .unwrap();
+    let mut check = store.claim_auto_check().await.unwrap().unwrap();
+    let mut card = batch(1).items[0].credit.clone().unwrap();
+    card.expires_at = Some(Utc::now() + Duration::seconds(90));
+    let planned = config.planned_consumption(id.as_str(), &card).unwrap();
+    check.inventory = Some(AutoResetInventory {
+        checked_at: Utc::now().max(check.started_at),
+        credit: Some(card),
+    });
+    store
+        .finish_auto_check(&check, None, None, "quota unavailable")
+        .await
+        .unwrap();
+    assert!(store.claim().await.unwrap().is_none());
+    let wake: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "select next_check_at from account_auto_reset_policies where account_id=$1",
+    )
+    .bind(id.as_str())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(wake.timestamp_micros(), planned.timestamp_micros());
+    assert_eq!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at,
+        Some(planned)
+    );
+    let hints = PgProviderAccountRepository::new(db.pool.clone())
+        .planned_weekly_resets(std::slice::from_ref(&id))
+        .await
+        .unwrap();
+    assert_eq!(hints.get(&id).copied(), Some(planned.into()));
+    // Switching back to conditional expiry keeps a visible plan but not a sorting hint.
+    let conditional = AutoResetConfig {
+        on_low_weekly_quota: false,
+        also_on_expiry: false,
+        expiry_enabled: true,
+        five_hour_used_millis: 0,
+        seven_day_used_millis: 0,
+        ..config
+    };
+    store
+        .save_auto_policy(id.as_str(), 2, conditional, &context())
+        .await
+        .unwrap();
+    let next = store.claim_auto_check().await.unwrap().unwrap();
+    let mut observed = evidence(&next);
+    observed.triggered.clear();
+    observed.weekly_condition_met = false;
+    observed.inventory = Some(AutoResetInventory {
+        checked_at: Utc::now().max(next.started_at),
+        credit: check.inventory.unwrap().credit,
+    });
+    store
+        .finish_auto_check(&next, Some(observed), None, "conditional plan")
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at,
+        Some(planned)
+    );
+    assert!(
+        PgProviderAccountRepository::new(db.pool.clone())
+            .planned_weekly_resets(std::slice::from_ref(&id))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store
+        .save_auto_policy(id.as_str(), 3, AutoResetConfig::default(), &context())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at,
+        None
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn mixed_expiry_requires_fresh_card_but_not_weekly_recovery() {
+    let Some(db) = TestDatabase::create("mixed_expiry").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    store
+        .save_auto_policy(
+            "acct_reset_1",
+            1,
+            AutoResetConfig {
+                enabled: true,
+                on_low_weekly_quota: true,
+                also_on_expiry: true,
+                max_weekly_remaining_percent: Some(10),
+                ..Default::default()
+            },
+            &context(),
+        )
+        .await
+        .unwrap();
+    sqlx::query("update account_auto_reset_policies set awaiting_weekly_recovery_since=now() where account_id='acct_reset_1'")
+        .execute(&db.pool).await.unwrap();
+    let mut card = batch(1).items[0].credit.clone().unwrap();
+    card.expires_at = Some(Utc::now() + Duration::minutes(3));
+    for fresh in [false, true] {
+        due(&db).await;
+        let check = store.claim_auto_check().await.unwrap().unwrap();
+        let mut observation = evidence(&check);
+        observation.triggered.clear();
+        observation.weekly_condition_met = false;
+        observation.expiry_triggered = true;
+        observation.inventory = fresh.then(|| AutoResetInventory {
+            checked_at: Utc::now(),
+            credit: Some(card.clone()),
+        });
+        store
+            .finish_auto_check(&check, Some(observation), Some(card.clone()), "mixed")
+            .await
+            .unwrap();
+        if !fresh {
+            assert!(store.claim().await.unwrap().is_none());
+        }
+    }
+    let (_, item) = store.claim().await.unwrap().unwrap();
+    assert_eq!(item.credit.as_ref(), Some(&card));
+    assert!(
+        store
+            .auto_execution(item.redeem_request_id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(matches!(
+        store
+            .begin_consume(&automatic_command(&item), &context())
+            .await
+            .unwrap(),
+        ResetConsumePermit::Execute(_)
+    ));
+    assert!(store.claim_auto_check().await.unwrap().is_none());
+    db.close().await;
+}
+
+#[tokio::test]
 async fn weekly_recovery_fence_survives_policy_edits_but_not_identity_changes() {
     let Some(db) = TestDatabase::create("weekly_identity").await else {
         return;
@@ -1006,6 +1432,15 @@ async fn planned_weekly_reset_is_only_a_future_unconsumed_identity_bound_hint() 
     else {
         panic!()
     };
+    assert_eq!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at,
+        None,
+        "a running manual operation blocks the panel's planned use"
+    );
     assert!(
         repository
             .planned_weekly_resets(std::slice::from_ref(&id))
@@ -1014,6 +1449,15 @@ async fn planned_weekly_reset_is_only_a_future_unconsumed_identity_bound_hint() 
             .is_empty()
     );
     store.finish_consume(&manual, claim, None).await.unwrap();
+    assert_eq!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at,
+        None,
+        "an unknown operation still blocks the panel's planned use"
+    );
     assert!(
         repository
             .planned_weekly_resets(std::slice::from_ref(&id))
@@ -1087,6 +1531,15 @@ async fn planned_reset_rejects_a_consumed_card_restored_by_a_late_inventory_read
         .execute(&db.pool)
         .await
         .unwrap();
+    assert_eq!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at,
+        None,
+        "the account panel must not show a consumed card from late inventory"
+    );
     assert!(
         repository
             .planned_weekly_resets(std::slice::from_ref(&id))
@@ -1103,6 +1556,15 @@ async fn planned_reset_rejects_a_consumed_card_restored_by_a_late_inventory_read
         .execute(&db.pool)
         .await
         .unwrap();
+    assert!(
+        store
+            .auto_policy(id.as_str())
+            .await
+            .unwrap()
+            .next_consume_at
+            .is_some(),
+        "a different card must still appear in the account panel"
+    );
     assert!(
         repository
             .planned_weekly_resets(std::slice::from_ref(&id))

@@ -209,7 +209,7 @@
       "modelRestrictionMode": "Model restrictions",
       "catalogHelpTitle": "Model catalog details",
       "catalogObservedAtHelp": "The time shows when the upstream catalog was last successfully fetched",
-      "catalogDescription": "The catalog lists model IDs and tiers reported by the upstream. A connection test only verifies the endpoint it uses.",
+      "catalogDescription": "The catalog lists model IDs and tiers reported by the upstream. A connection test only verifies the endpoint it uses",
       "searchOrAddModels": "Search or add models",
       "searchOrEnterIdAndPressEnter": "Search or enter ID and press Enter to add",
       "selectModel": "Select model",
@@ -266,7 +266,7 @@
       "boundAccounts": "{count} linked account | {count} linked accounts",
       "testExit": "Test egress",
       "selectToTest": "Select an egress route to test",
-      "disabledUsesDefault": "Proxy disabled; the test uses the deployment default",
+      "disabledUsesDefault": "The test uses the deployment default because the proxy is disabled",
       "connected": "Egress connected · {latencyMs} ms",
       "testIncomplete": "No test result received, run the test again"
     },
@@ -402,10 +402,10 @@
       "partialSubmission": "Some import tasks were created, retry with the same input to submit the rest",
       "accountName": "{provider} account",
       "failedToStartAuthorization": "Failed to start authorization",
-      "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar.",
+      "fullCallbackHelp": "After authorizing, paste the full callback URL from your browser’s address bar",
       "fullCallbackPlaceholder": "Paste the full callback URL containing code and state",
       "notesPlaceholder": "Up to 500 characters",
-      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports."
+      "namePlaceholder": "Leave blank to keep the original name. Applies to single-account imports"
     },
     "importTasks": {
       "needProcessing": "Need processing",
@@ -602,7 +602,8 @@
       "resetNotNeeded": "This quota window does not need a reset",
       "upstreamDeclined": "The upstream service did not reset the quota: {code}",
       "setTiming": "Set when to use credits",
-      "weeklyThreshold": "Weekly quota remaining ≤ {percent}%"
+      "weeklyThreshold": "Weekly quota left ≤ {percent}%",
+      "alsoOnExpiry": "Also use near expiry regardless of weekly quota"
     },
     "status": {
       "accountStatus": "Account status",
@@ -619,7 +620,7 @@
       "rateLimitedHelp": "The upstream service rate limited this account, cooldown is in progress",
       "limitedModels": "Limited models",
       "modelRateLimited": "Rate limited",
-      "modelLimitScope": "Only the models below are affected. Other models remain available.",
+      "modelLimitScope": "Only the models below are affected. Other models remain available",
       "modelCooldownRemaining": "{seconds} seconds remaining",
       "modelCooldownEnded": "Cooldown ended",
       "cooldownHelp": "Scheduling resumes automatically after cooldown",
@@ -824,7 +825,7 @@
       "selected": "{count} selected",
       "overlaps": "{incoming} proposed changes overlap {conflicts} existing shifts",
       "removeTitle": "Remove {name}?",
-      "removeCount": "This removes {count} shifts.",
+      "removeCount": "This removes {count} shifts",
       "dailyTime": "Daily · {time}",
       "addFor": "Add shift for {name}",
       "discardTitle": "Unsaved schedule changes",
@@ -837,6 +838,26 @@
       "clearAllDetail": "Remove all {count} accounts and groups and their shifts. Save to restore default routing",
       "unknownPlan": "Unknown plan",
       "disable": "Schedule off"
+    },
+    "devices": {
+      "title": "Signed-in devices",
+      "description": "Trusted devices can receive security notifications such as sign-in approval requests",
+      "loading": "Loading signed-in devices",
+      "empty": "No signed-in devices to display",
+      "unknown": "Unknown device",
+      "current": "Current device",
+      "credentialSession": "CPR session",
+      "trusted": "Trusted",
+      "signedIn": "Signed in {time}",
+      "checked": "Checked {time}",
+      "signOut": "Log out",
+      "signOutAll": "Log out all devices",
+      "currentProtected": "Use “Log out all devices” to log out the current device",
+      "confirmAll": "You’ll need to sign in again on all devices, including this one",
+      "allRequested": "Logging out of all devices may take up to 30 minutes",
+      "completed": "Logged out of {count} device | Logged out of {count} devices",
+      "requestUnconfirmed": "{message}\nCould not confirm logout, please refresh the list before trying again",
+      "confirmAllTitle": "Log out of all devices?"
     }
   }
 }

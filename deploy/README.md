@@ -267,6 +267,20 @@ goals = true
 客户端到代理、代理到上游是两段独立连接。客户端关闭 WebSocket 后，
 服务端仍可能用 WebSocket 访问上游；客户端开关不控制服务端连接池和 HTTP 回退策略。
 
+### Sound 和视频工具
+
+只配置模型 Provider 不会自动连接媒体 MCP。按需为客户端单独配置服务，在启动环境提供
+Client Key 对应的 `CPR_KEY`，将示例域名替换为实际 HTTPS 网关，再重启客户端。
+
+```toml
+[mcp_servers.cpr]
+url = "https://gateway.example.invalid/v1/openai/backend-api/ps/mcp"
+bearer_token_env_var = "CPR_KEY"
+```
+
+在 `/mcp` 查看工具。[Sound](../docs/api.md#sound-声音生成) 需要有权限的付费 OAuth 账号，
+生成结果可能保存在上游账号。文件上传见[视频直传与读取](../docs/api.md#视频直传与读取)。
+
 ### 旧版配置
 
 仅含代理密钥的 `auth.json` 配合 `requires_openai_auth = true` 仍可用于已有请求，

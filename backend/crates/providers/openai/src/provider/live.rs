@@ -260,7 +260,7 @@ impl CodexProvider {
                 upstream_model: Some(upstream_model.as_str()),
                 image_request: false,
                 search_request: false,
-                video_request: false,
+                media_access: None,
                 file_account: None,
                 // realtime calls 端点绑定 ChatGPT OAuth 身份；在候选阶段就排除
                 // API Key 账号，避免混合账号池选中不支持语音的账号后必然失败。

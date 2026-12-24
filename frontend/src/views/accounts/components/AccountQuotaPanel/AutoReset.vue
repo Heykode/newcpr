@@ -17,6 +17,7 @@ const fiveHour = ref(100)
 const sevenDay = ref(100)
 const expiryEnabled = ref(false)
 const onLowWeeklyQuota = ref(false)
+const alsoOnExpiry = ref(false)
 const expiryLeadMinutes = ref(10)
 const weeklyConditionEnabled = ref(false)
 const maxWeeklyRemainingPercent = ref(0)
@@ -25,6 +26,14 @@ const saving = ref(false)
 const error = ref('')
 const uncertain = ref(false)
 const saved = ref(false)
+const nextUse = computed(() => {
+  const current = policy.value
+  if (!current?.nextConsumeAt || !enabled.value || current.config.onLowWeeklyQuota !== onLowWeeklyQuota.value
+    || !(onLowWeeklyQuota.value ? alsoOnExpiry.value : expiryEnabled.value) || current.config.expiryLeadMinutes !== expiryLeadMinutes.value) {
+    return null
+  }
+  return formatDateTime(current.nextConsumeAt)
+})
 const valid = computed(() => [fiveHour.value, sevenDay.value].every(n => Number.isFinite(n) && (n === 0 || (n >= 0.1 && n <= 100)))
   && Number.isInteger(expiryLeadMinutes.value) && expiryLeadMinutes.value >= 1 && expiryLeadMinutes.value <= 1440
   && (!(onLowWeeklyQuota.value || weeklyConditionEnabled.value) || (Number.isInteger(maxWeeklyRemainingPercent.value) && maxWeeklyRemainingPercent.value >= 0 && maxWeeklyRemainingPercent.value <= 100)))
@@ -37,8 +46,9 @@ function apply(value: AutoResetPolicy) {
   sevenDay.value = value.config.sevenDayUsedMillis / 1000
   expiryEnabled.value = value.config.expiryEnabled ?? false
   onLowWeeklyQuota.value = value.config.onLowWeeklyQuota ?? false
+  alsoOnExpiry.value = value.config.alsoOnExpiry ?? false
   expiryLeadMinutes.value = value.config.expiryLeadMinutes ?? 10
-  weeklyConditionEnabled.value = value.config.maxWeeklyRemainingPercent != null
+  weeklyConditionEnabled.value = !onLowWeeklyQuota.value && value.config.maxWeeklyRemainingPercent != null
   maxWeeklyRemainingPercent.value = value.config.maxWeeklyRemainingPercent ?? 0
 }
 async function load() {
@@ -77,6 +87,7 @@ async function save() {
       sevenDayUsedMillis: Math.round(sevenDay.value * 1000),
       expiryEnabled: expiryEnabled.value,
       onLowWeeklyQuota: onLowWeeklyQuota.value,
+      alsoOnExpiry: onLowWeeklyQuota.value && alsoOnExpiry.value,
       expiryLeadMinutes: expiryLeadMinutes.value,
       maxWeeklyRemainingPercent: onLowWeeklyQuota.value || weeklyConditionEnabled.value ? maxWeeklyRemainingPercent.value : null,
     })
@@ -135,17 +146,22 @@ onBeforeUnmount(() => {
         <BaseNumberInput v-model="sevenDay" label="7 天已用阈值" :min="0" :max="100" :step="0.1" unit="%" :disabled="loading || saving" />
       </div>
       <BaseSwitch v-model="onLowWeeklyQuota" label="周额度不足时使用重置卡" show-label :disabled="loading || saving" />
-      <p v-if="onLowWeeklyQuota" class="m-0 text-cp-xs text-cp-text-secondary">
-        按周剩余额度触发，不等待卡片临期；额度恢复前不会连续消费，满额窗口不消耗卡片。
-      </p>
-      <BaseSwitch v-if="!onLowWeeklyQuota" v-model="expiryEnabled" label="到期前自动使用" show-label :disabled="loading || saving" />
-      <BaseNumberInput v-if="!onLowWeeklyQuota && expiryEnabled" v-model="expiryLeadMinutes" label="到期提前量" :min="1" :max="1440" :step="1" unit="分钟" :disabled="loading || saving" />
+      <BaseSwitch v-if="onLowWeeklyQuota" v-model="alsoOnExpiry" :label="t('accounts.quotaReset.alsoOnExpiry')" show-label :disabled="loading || saving" />
+      <BaseSwitch v-else v-model="expiryEnabled" label="到期前自动使用" show-label :disabled="loading || saving" />
+      <div v-if="onLowWeeklyQuota ? alsoOnExpiry : expiryEnabled" class="flex flex-wrap items-center justify-between gap-2 text-cp-sm">
+        <span>到期提前量</span>
+        <BaseNumberInput v-model="expiryLeadMinutes" label="到期提前量" :min="1" :max="1440" :step="1" unit="分钟" :disabled="loading || saving" />
+      </div>
       <BaseSwitch v-if="!onLowWeeklyQuota" v-model="weeklyConditionEnabled" label="限制消费时的周剩余额度" show-label :disabled="loading || saving" />
-      <BaseNumberInput v-if="onLowWeeklyQuota || weeklyConditionEnabled" v-model="maxWeeklyRemainingPercent" label="周剩余额度不高于" :min="0" :max="100" :step="1" unit="%" :disabled="loading || saving" />
+      <div v-if="onLowWeeklyQuota || weeklyConditionEnabled" class="flex flex-wrap items-center justify-between gap-2 text-cp-sm">
+        <span>周剩余额度不高于</span>
+        <BaseNumberInput v-model="maxWeeklyRemainingPercent" label="周剩余额度不高于" :min="0" :max="100" :step="1" unit="%" :disabled="loading || saving" />
+      </div>
       <p v-if="!valid" role="alert" class="text-cp-xs text-cp-error">
         请检查额度阈值、提前分钟数与周剩余额度。
       </p>
       <div class="grid gap-1 text-cp-xs text-cp-text-secondary" role="status">
+        <span v-if="nextUse">{{ t('accounts.quotaReset.nextUse', { nextConsumeAtDisplay: nextUse }) }}</span>
         <span v-if="policy.checkedAt">最近检查：{{ formatDateTime(policy.checkedAt) }}</span>
         <span v-if="policy.message" class="break-words">{{ policy.message }}</span>
         <span v-if="saved">设置已保存；已发送的重置请求不受关闭操作影响。</span>

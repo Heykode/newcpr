@@ -269,12 +269,23 @@ impl ResetCreditsService {
                 .await
                 .map_err(|e| map_store_error(e, "auto reset admission"))?
             {
-                let current = self.fresh_auto_observation(&account_id, &config).await?;
-                if !current.weekly_condition_met
-                    || !(current.overlaps(&previous.triggered)
-                        || (previous.expiry_triggered
-                            && config.expiry_due(&item.account_id, credit, Utc::now())))
-                {
+                let due = || config.expiry_due(&item.account_id, credit, Utc::now());
+                let independent = || config.independent_expiry() && due();
+                let eligible = if independent() {
+                    true
+                } else {
+                    let quota = self
+                        .fresh_auto_observation(&account_id, &config, Some(credit))
+                        .await;
+                    // The same card may have entered its expiry window during the refresh.
+                    independent() || {
+                        let current = quota?;
+                        current.weekly_condition_met
+                            && (current.overlaps(&previous.triggered)
+                                || (previous.expiry_triggered && due()))
+                    }
+                };
+                if !eligible {
                     return Ok((
                         ResetItemStatus::Skipped,
                         "额度窗口已恢复或变化，本次未消费".into(),

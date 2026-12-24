@@ -161,11 +161,18 @@ async function main() {
     }
     const check = row => row.getByRole('checkbox', { name: '选择账号', exact: true }).locator('..').click()
     const selectAll = () => page.getByRole('checkbox', { name: '选择当前页账号', exact: true }).locator('..').click()
-    const chooseSort = async (name) => {
-      const response = page.waitForResponse(result => result.url().includes('/api/admin/accounts?') && result.url().includes('sortBy='))
+    const chooseSort = async (name, key) => {
       await page.getByRole('combobox', { name: '账号排序', exact: true }).click()
-      await page.getByRole('option', { name, exact: true }).click()
-      await response
+      // 调度操作后的回读和定时轮询也带 sortBy，必须等到本次选中的排序返回。
+      const [response] = await Promise.all([
+        page.waitForResponse((result) => {
+          const url = new URL(result.url())
+          return url.pathname === '/dev/api/admin/accounts' && url.searchParams.get('sortBy') === key
+        }),
+        page.getByRole('option', { name, exact: true }).click(),
+      ])
+      assert.ok(response.ok())
+      assert.equal(await response.finished(), null)
     }
     try {
       await page.goto(`${base}/accounts`)
@@ -379,9 +386,9 @@ async function main() {
       await page.getByRole('button', { name: '批量操作', exact: true }).waitFor({ state: 'hidden' })
       assert.deepEqual(writes.at(-1), { accountIds: rows.slice(0, 4).map(row => row.id), enabled: true })
       assert.equal(await autoStopped.getByRole('switch').isDisabled(), true)
-      await chooseSort('账号分组')
+      await chooseSort('账号分组', 'groups')
       assert.equal(reads.at(-1).sortBy, 'groups')
-      await chooseSort('账号')
+      await chooseSort('账号', 'name')
       await page.waitForFunction(() => !document.querySelector('[data-account-mobile-list][aria-busy="true"]'))
       assert.equal(reads.at(-1).sortBy, 'name')
       const sorted = page.waitForResponse(response => response.url().includes('sortDirection=desc') && response.url().includes('/api/admin/accounts?'))

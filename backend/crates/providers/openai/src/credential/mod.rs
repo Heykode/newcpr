@@ -4,6 +4,22 @@ mod admin;
 mod affinity;
 mod catalog;
 mod cookie;
+mod devices;
+pub(crate) use devices::CodexCredentialDevicesService;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MediaAccess {
+    OAuth,
+    PaidOAuth,
+    Discovery,
+}
+
+impl MediaAccess {
+    pub(crate) fn allows(self, account: &gateway_core::account::ProviderAccount) -> bool {
+        account.authentication_kind() == CODEX_AUTHENTICATION_KIND_OAUTH
+            && (self != Self::PaidOAuth || account.plan_type().is_some_and(types::known_paid_plan))
+    }
+}
 mod oauth;
 mod profile_statistics;
 mod quota;

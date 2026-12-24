@@ -75,6 +75,9 @@ function createHarness(t) {
   const pagedQuery = loadModule(new URL('../src/composables/usePagedQuery.ts', import.meta.url), {
     vue,
     './useRequestState': requestState,
+    './useTablePageSize': loadModule(new URL('../src/composables/useTablePageSize.ts', import.meta.url), {
+      '@vueuse/core': { useStorage },
+    }),
   })
   const requests = []
   const errors = []

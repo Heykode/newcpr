@@ -16,6 +16,7 @@ function harness(api) {
     'vue': { ...vue, onMounted() {} },
     'es-toolkit': { clamp },
     '@vueuse/core': {
+      useStorage: (_, initial) => vue.shallowRef(initial),
       watchDebounced: vue.watch,
       refDebounced: value => value,
       useDocumentVisibility: () => visibility,

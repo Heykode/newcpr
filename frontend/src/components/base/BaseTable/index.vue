@@ -221,7 +221,7 @@ onMounted(async () => {
   await nextTick()
   measureHorizontalScroll()
 })
-useResizeObserver(() => [scrollbarRef.value?.wrapRef, tableRef.value].filter(Boolean), measureHorizontalScroll)
+useResizeObserver(() => [scrollbarRef.value?.wrapRef, tableRef.value?.tHead].filter(Boolean), measureHorizontalScroll)
 watch([() => displayRows.value.length, () => props.columns], async () => {
   await nextTick()
   measureHorizontalScroll()
@@ -253,9 +253,11 @@ function isRowSelected(row: Row, index: number) {
   return props.selectedRowKeys.includes(getRowKey(row, index))
 }
 
-function isRowExpanded(row: Row, index: number) {
-  return props.expandedRowKeys.includes(getRowKey(row, index))
-}
+const expandedKeys = computed(() => new Set(props.expandedRowKeys))
+const rowExpanded = computed(() => displayRows.value.map((row, index) => {
+  const key = getRowKey(row, index)
+  return computed(() => expandedKeys.value.has(key))
+}))
 
 function rowBackgroundClass(row: Row, index: number) {
   if (isRowSelected(row, index))
@@ -401,7 +403,7 @@ defineExpose({
           </thead>
           <tbody>
             <template v-for="(row, index) in displayRows" :key="getRowKey(row, index)">
-              <tr :class="rowClass(row, index)" :data-row-key="getRowKey(row, index)" :aria-selected="isRowSelected(row, index) || undefined">
+              <tr :class="[rowClass(row, index), slots.expanded && 'will-change-transform']" :data-row-key="getRowKey(row, index)" :aria-selected="isRowSelected(row, index) || undefined">
                 <td
                   v-for="(column, columnIndex) in computedColumns"
                   :key="column.key"
@@ -436,8 +438,8 @@ defineExpose({
                   </div>
                 </td>
               </tr>
-              <Transition :css="false" @enter="expandMotion.enter" @leave="expandMotion.leave">
-                <tr v-if="isRowExpanded(row, index)">
+              <Transition v-if="slots.expanded" :css="false" @enter="expandMotion.enter" @leave="expandMotion.leave">
+                <tr v-if="rowExpanded[index]!.value">
                   <td
                     :colspan="computedColumns.length"
                     class="rounded-cp border-y-transparent bg-cp-fill-quaternary bg-clip-padding p-0"

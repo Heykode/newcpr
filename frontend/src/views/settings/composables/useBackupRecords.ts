@@ -27,6 +27,7 @@ export function useBackupRecords(isTabActive: () => boolean) {
 
   const awaitingCreatedBackup = shallowRef(false)
   const paged = usePagedQuery({
+    tableId: 'backups',
     initialPageSize: 10,
     load: ({ page, pageSize }, options) => getBackupRecords({ page, pageSize }, options),
     onSuccess(result) {

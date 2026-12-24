@@ -245,13 +245,16 @@ Images 与 standalone Search 是 OpenAI Provider 自有端点：两者都不参�
 的账号范围确实包含 OpenAI 账号时生成单一 OpenAI 候选。Images 不要求模型字段；Search body 中的模型
 及其他字段保持原始 bytes 并由上游解释。
 
-OpenAI 的[视频直传与读取](api.md#视频直传与读取)和 [Live 通话](api.md#live-请求)同样走 Provider 自有端点。
+OpenAI 的[视频直传与读取](api.md#视频直传与读取)、[Sound](api.md#sound-声音生成)和 [Live 通话](api.md#live-请求)同样走 Provider 自有端点。
 API 处理入口鉴权、已初始化通知和 ping。Provider 负责选号、身份隔离、上游握手和分页发现，
-协议层使用锁定的 rmcp 解析与生成消息。文件确认和工具调用仍要求原文件归属。视频字节由客户端直传。
+协议层使用锁定的 rmcp 解析与生成消息。文件确认和引用操作要求原文件归属，文件字节由客户端直传。
+[白名单](../backend/crates/providers/openai/src/provider/media/allowlist.rs) 与
+[准入策略](../backend/crates/providers/openai/src/provider/media/policy.rs) 共同约束发现与直调。
+`media/sound.rs` 处理任务归属和公共音色检查，`transport/client_video.rs` 在同一租约内先预检再调用。
 创建后用资源类型和 ID 的摘要在共享 Redis 中绑定创建 Key、账号与 OAuth 身份摘要。
 Store 原子比较记录版本，文件确认只更新下载地址摘要并保留准入时的到期时间。
 Live 事件连接使用 30 秒独占租约，每 10 秒续租，续租和释放同时核对占用令牌，失去租约时停止中继。
-文件和通话不会随会话换号，归属读取失败时拒绝访问。
+文件、Sound 任务和通话不会随会话换号，归属读取失败时拒绝访问。
 
 管理端在启动时注册唯一的隐私策略实现和安装种子处理方。保存、预览和运行快照共用同一编译器；
 批量编辑 Client Key 在行锁内逐把合并，不能把种子写给其他平台。数据面入站和 Provider 出站
@@ -574,6 +577,9 @@ credential 与 quota 是两组独立事实：credential refresh 不等于 quota 
 - quota refresh、正常推理返回的 rate-limit headers 和后台健康任务汇入同一额度事实；套餐只用于展示与
   目录 cache 隔离，不创建套餐专属状态机。
 
+Antigravity 在首次交付前收到 401 时，与后台续期按账号和凭据版本合并刷新。已发起的交换独立完成写回。
+只有同一身份已有不同且有效的凭据时，Core 才能依据交付状态、副作用及剩余预算决定是否在原账号重试。
+
 OpenAI 订阅周期属于按需个人信息，不是额度事实。Admin 账号用例通过现有 Provider 管理端口并发读取
 个人资料统计与订阅，汇聚为一次只读响应；Provider 继续拥有各自的认证、出站代理与上游协议处理。
 订阅不由 quota、导入或后台任务触发，不持久化。汇聚结果返回前核对账号身份与 credential revision，
@@ -584,6 +590,7 @@ OpenAI 订阅周期属于按需个人信息，不是额度事实。Admin 账号�
 本地 PostgreSQL 保存已观察库存、身份绑定策略及消费账本，同一账号通过持久消费许可协调。
 消费请求携带调用方生成的 UUIDv4 幂等键，发送结果不明确时必须复用原键。确认消费在同事务清除对应旧库存，再按现有流程刷新卡片与 quota，不能直接改本地重置时间。
 未来临期计划只为周额度优先排序提供提示，和执行器共用确定性偏移；身份不匹配、待确认或已消费的卡不参与，读取失败沿用自然重置排序。
+混合模式取周额度检查和临期计划中的较早时间。临期独立于周额度，不绕过原卡、身份、未决请求或版本复核。
 
 ### 额度预测
 

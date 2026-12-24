@@ -11,6 +11,8 @@ pub struct AutoResetConfig {
     pub expiry_enabled: bool,
     #[serde(default)]
     pub on_low_weekly_quota: bool,
+    #[serde(default)]
+    pub also_on_expiry: bool,
     #[serde(default = "default_expiry_lead_minutes")]
     pub expiry_lead_minutes: u32,
     #[serde(default)]
@@ -29,6 +31,7 @@ impl Default for AutoResetConfig {
             seven_day_used_millis: 100_000,
             expiry_enabled: false,
             on_low_weekly_quota: false,
+            also_on_expiry: false,
             expiry_lead_minutes: default_expiry_lead_minutes(),
             max_weekly_remaining_percent: None,
         }
@@ -36,6 +39,18 @@ impl Default for AutoResetConfig {
 }
 
 impl AutoResetConfig {
+    pub fn independent_expiry(&self) -> bool {
+        self.on_low_weekly_quota && self.also_on_expiry
+    }
+
+    pub fn expiry_active(&self) -> bool {
+        if self.on_low_weekly_quota {
+            self.also_on_expiry
+        } else {
+            self.expiry_enabled
+        }
+    }
+
     pub fn validate(&self) -> Result<(), AdminError> {
         if !(1..=1440).contains(&self.expiry_lead_minutes)
             || self.max_weekly_remaining_percent.is_some_and(|n| n > 100)
@@ -178,6 +193,45 @@ impl AutoResetConfig {
             && credit.expires_at.is_some_and(|at| at > now)
     }
 
+    /// Only an independently authorized expiry can interrupt a weekly quota read.
+    pub fn quota_refresh_budget(
+        &self,
+        account_id: &str,
+        credit: &super::super::provider_credentials::ProviderResetCredit,
+        now: DateTime<Utc>,
+    ) -> Option<std::time::Duration> {
+        if !self.independent_expiry() || credit.expires_at? <= now {
+            return None;
+        }
+        let planned = self.planned_consumption(account_id, credit)?;
+        Some((planned - now).to_std().unwrap_or_default())
+    }
+
+    /// Keep an upcoming independent expiry ahead of the normal scan. If a
+    /// read failed inside the window, leave room for another inventory check.
+    pub fn expiry_check_at(
+        &self,
+        account_id: &str,
+        credit: &super::super::provider_credentials::ProviderResetCredit,
+        now: DateTime<Utc>,
+        failed: bool,
+    ) -> Option<DateTime<Utc>> {
+        if !self.independent_expiry() {
+            return None;
+        }
+        let planned = self.planned_consumption(account_id, credit)?;
+        if planned > now {
+            return Some(planned);
+        }
+        let remaining = credit.expires_at? - now;
+        if !failed || remaining <= chrono::Duration::seconds(1) {
+            return None;
+        }
+        let delay =
+            (remaining / 3).clamp(chrono::Duration::seconds(1), chrono::Duration::seconds(60));
+        Some(now + delay)
+    }
+
     /// Same planned time for scheduling and execution; spread the first 10% of the lead window.
     pub fn planned_consumption(
         &self,
@@ -185,7 +239,7 @@ impl AutoResetConfig {
         credit: &super::super::provider_credentials::ProviderResetCredit,
     ) -> Option<DateTime<Utc>> {
         use sha2::{Digest as _, Sha256};
-        if self.on_low_weekly_quota || !self.expiry_enabled {
+        if !self.expiry_active() {
             return None;
         }
         let lead = i64::from(self.expiry_lead_minutes) * 60;
@@ -216,6 +270,8 @@ pub struct AutoResetPolicy {
     pub revision: i64,
     pub config: AutoResetConfig,
     pub checked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub next_consume_at: Option<DateTime<Utc>>,
     pub message: Option<String>,
 }
 
@@ -254,6 +310,19 @@ fn default_weekly_condition() -> bool {
 }
 
 impl AutoResetObservation {
+    pub fn has_fresh_card(
+        &self,
+        card: &super::super::provider_credentials::ProviderResetCredit,
+        now: DateTime<Utc>,
+    ) -> bool {
+        self.inventory.as_ref().is_some_and(|v| {
+            v.checked_at >= self.started_at
+                && v.checked_at <= now
+                && now - v.checked_at <= chrono::Duration::seconds(90)
+                && v.credit.as_ref() == Some(card)
+        })
+    }
+
     pub fn overlaps(&self, previous: &[AutoResetWindow]) -> bool {
         self.triggered.iter().any(|current| {
             previous.iter().any(|old| {
