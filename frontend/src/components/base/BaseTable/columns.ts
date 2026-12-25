@@ -46,6 +46,8 @@ export interface BaseTableSort {
   direction: 'asc' | 'desc'
 }
 
+export type BaseTableSortState = Record<string, BaseTableSort['direction']>
+
 export interface BaseTableProps<Row extends TableRow> {
   columns: BaseTableColumn<Row>[]
   rows: Row[]
@@ -61,6 +63,7 @@ export interface BaseTableProps<Row extends TableRow> {
   emptyText?: string
   scrollbarAlwaysVisible?: boolean
   sort?: BaseTableSort
+  sortState?: BaseTableSortState
   columnLayout?: TableColumnLayout
   ruler?: ColumnRuler
 }

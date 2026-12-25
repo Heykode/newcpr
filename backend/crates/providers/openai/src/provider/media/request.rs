@@ -11,7 +11,7 @@ use crate::credential::{CodexSessionAffinity, MediaAccess, derive_video_session_
 use crate::transport::{AppsMcp, JsonEndpoint};
 use bytes::Bytes;
 use gateway_core::{
-    account::{ProviderAccount, ProviderAccountId},
+    account::{GroupPermissions, ProviderAccount, ProviderAccountId},
     error::ProviderError,
     operation::{ProviderHttpMethod, ProviderHttpRequest},
     policy::ClientApiKeyId,
@@ -52,7 +52,7 @@ enum Action {
         connector: Connector,
     },
     Confirm(FileOwner),
-    Discover(mcp::Discovery),
+    Discover(mcp::Discovery, GroupPermissions),
     Call(CheckedCall),
 }
 
@@ -70,6 +70,7 @@ impl ResourceBindings {
         &self,
         request: &ProviderHttpRequest,
         key: &ClientApiKeyId,
+        permissions: GroupPermissions,
     ) -> Result<MediaRequest, ProviderError> {
         if request.method() != ProviderHttpMethod::Post
             || request.payload().protocol() != OPENAI_PROTOCOL
@@ -87,6 +88,9 @@ impl ResourceBindings {
                     context.codex_action_name.as_deref(),
                 )
                 .ok_or_else(invalid)?;
+                connector
+                    .authorize(permissions)
+                    .map_err(ProviderError::group_feature_denied)?;
                 let model = context
                     .codex_model
                     .map(PublicModelId::new)
@@ -112,6 +116,12 @@ impl ResourceBindings {
                     .and_then(Value::as_str)
                     .ok_or_else(invalid)?;
                 let owner = self.lookup_file(id, key).await?;
+                owner
+                    .record
+                    .data
+                    .connector
+                    .authorize(permissions)
+                    .map_err(ProviderError::group_feature_denied)?;
                 let model = owner.record.data.model()?;
                 (
                     Action::Confirm(owner),
@@ -121,13 +131,21 @@ impl ResourceBindings {
             }
             "video-mcp" => {
                 let (action, model) = match mcp::client_request(body).ok_or_else(invalid)? {
-                    mcp::ClientRequest::Discover(request) => (Action::Discover(request), None),
+                    mcp::ClientRequest::Discover(request) => {
+                        (Action::Discover(request, permissions), None)
+                    }
                     mcp::ClientRequest::Call { id, params } => {
                         let tool: ToolParams<'_> =
                             serde_json::from_str(params).map_err(|_| invalid())?;
-                        let call =
-                            CheckedCall::prepare(id, &tool.name, tool.arguments.get(), self, key)
-                                .await?;
+                        let call = CheckedCall::prepare(
+                            id,
+                            &tool.name,
+                            tool.arguments.get(),
+                            self,
+                            key,
+                            permissions,
+                        )
+                        .await?;
                         let model = call.model()?;
                         (Action::Call(call), model)
                     }
@@ -203,8 +221,10 @@ impl MediaRequest {
 
     pub(in crate::provider) fn access(&self) -> MediaAccess {
         match &self.action {
-            Action::Discover(mcp::Discovery::ListTools(_)) => MediaAccess::Discovery,
-            Action::Discover(_) => MediaAccess::OAuth,
+            Action::Discover(mcp::Discovery::ListTools(_), permissions) if permissions.sound => {
+                MediaAccess::Discovery
+            }
+            Action::Discover(..) => MediaAccess::OAuth,
             Action::Create { connector, .. } => connector.access(),
             Action::Confirm(owner) => owner.record.data.connector.access(),
             Action::Call(call) => call.tool.connector().access(),
@@ -240,7 +260,7 @@ impl MediaRequest {
             Action::Call(call) => call
                 .file()
                 .and_then(|file| file.record.data.exit_session.as_deref()),
-            Action::Discover(_) => None,
+            Action::Discover(..) => None,
         }
     }
 
@@ -267,9 +287,9 @@ impl MediaRequest {
 
     pub(in crate::provider) fn endpoint(&self, account: &ProviderAccount) -> JsonEndpoint<'_> {
         match &self.action {
-            Action::Discover(request) => JsonEndpoint::AppsMcp(
+            Action::Discover(request, permissions) => JsonEndpoint::AppsMcp(
                 &self.path,
-                AppsMcp::Discover(request, discovery_filter(account)),
+                AppsMcp::Discover(request, discovery_filter(account, *permissions)),
             ),
             Action::Call(call) => JsonEndpoint::AppsMcp(
                 &self.path,
@@ -299,7 +319,7 @@ impl MediaRequest {
             }
             Action::Confirm(owner) => self.resources.record_confirmation(owner, body).await,
             Action::Call(call) => call.observe(&self.resources, account, key, ttl, body).await,
-            Action::Discover(_) => Ok(()),
+            Action::Discover(..) => Ok(()),
         }
     }
 }

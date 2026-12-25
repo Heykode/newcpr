@@ -4238,5 +4238,37 @@
     "file_sha256": "611465903474f00909c7a9b30238b8e199c722d6eca9c23c6c4466cbec99d9fb",
     "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
     "reason": "Re-reviewed the unchanged synthetic loopback database URL in config_loader_should_reject_embedded_database_password after adding optional provider bootstrap tests. The parser rejects this fixture without connecting."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "7af7e1d179196f553d098484ccc1fd949ce8d9e72f0c705264d79fb3465f4288",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Rechecked the unchanged loopback fixture rejected by the configuration parser without a connection. Only the separate native plan sort test switched to a list of sort fields."
+  },
+  {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin/mod.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1980,
+    "file_sha256": "2c24f3ba4b1de1985dd9924ad3f0100b00aa797b4b753630d569f0907540bfe9",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Manually compared the pending-enrollment persistence test with the prior reviewed file. Its public test vector is unchanged; only the earlier relogin count sort fixture now uses a list."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/privacy/workspace.rs",
+    "rule": "personal-home-path",
+    "line": 315,
+    "file_sha256": "5ba90408861347ecbecdff9efe3c88e4ff9657636dfa1bd860c3ea89985a9c9d",
+    "line_sha256": "6480edf9b23deb425302299b4790ebd6498453e14a153a1314cf6680fe370f90",
+    "reason": "Verified the entire cancellation regression against upstream 81ff5a5. The in-memory request uses a synthetic workspace key for anonymization, not a local filesystem path read from the machine."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/privacy/workspace.rs",
+    "rule": "personal-home-path",
+    "line": 333,
+    "file_sha256": "5ba90408861347ecbecdff9efe3c88e4ff9657636dfa1bd860c3ea89985a9c9d",
+    "line_sha256": "813bf9d8832b6fa661ea53c29b590158d550084b3b056e5a07003303b10640f8",
+    "reason": "Reviewed the matching upstream 81ff5a5 rollback assertion. It looks up the same synthetic JSON key to prove cancellation left the original request intact."
   }
 ]

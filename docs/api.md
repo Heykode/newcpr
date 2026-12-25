@@ -166,15 +166,15 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 ### 视频直传与读取
 
 第三方客户端用同一把 `Authorization: Bearer <Client Key>` 调用三个 JSON 接口。
-网关只选择该 Key 有权使用的 OpenAI OAuth 账号，视频权限由上游决定。
+网关先按[分组功能权限](#分组功能权限)检查视频理解，只选择该 Key 有权使用的 OpenAI OAuth 账号。上游仍须允许视频工具。
 客户端自行调用工具并按需将结果交给模型。原版 Codex 的工具发现和 `/v1/responses` 输入格式保持不变。
 
-1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（默认 `connector_openai_video_tool`）和 `codex_action_name`（视频用 `get_metadata` 或 `video_view`）。有模型访问限制时请指定 `codex_model`。
+1. 向 `/v1/openai/backend-api/files` POST 文件信息，例如 `{"file_name":"clip.mp4","file_size":95737,"use_case":"codex"}`。文件大小限制由上游决定。可选字段包括 `codex_model`、`codex_thread_id`、`codex_connector_id`（默认 `connector_openai_video_tool`）和 `codex_action_name`（视频用 `get_metadata` 或 `video_view`）。指定 `codex_model` 后，创建、确认和使用文件时均检查账号与分组的模型限制。
 2. 保存 `file_id`，直接向返回的 `upload_url` PUT 视频，带上 `upload_headers`、`x-ms-blob-type: BlockBlob` 和准确的 `Content-Length`。不要向存储服务发送 Client Key、OAuth 凭据或 Cookie。上传和下载地址含临时授权，避免写入日志。
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常为 `{}`。收到 `status: "retry"` 时稍后再确认。成功后保存最新的 `download_url`。
 4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。仅通知和 `ping` 在本地处理。初始化返回上游协商的版本和服务信息。每次调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
 
-`tools/list` 在同一上游会话内合并分页，按白名单、所选账号资格和上游实际目录返回 `video_understanding.get_metadata`、
+`tools/list` 在同一上游会话内合并分页，按分组权限、白名单、所选账号资格和上游实际目录返回 `video_understanding.get_metadata`、
 `video_understanding.video_view` 以及符合条件的 Sound 工具。保留工具参数定义和 `_meta`（包括连接器、文件参数等），
 不返回分页游标或页面级 `_meta`。发现工具不绑定文件，调用时仍使用文件所属账号。
 
@@ -217,7 +217,7 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 
 ### Sound 声音生成
 
-与视频共用 MCP 和文件端点。工具发现优先选择可用的付费 OpenAI OAuth 账号，免费或未知套餐仍可发现视频工具。
+与视频共用 MCP 和文件端点。分组允许 Sound 时，工具发现优先选择可用的付费 OpenAI OAuth 账号，免费或未知套餐仍可发现获准的视频工具。
 直接调用同样校验权限，不因跳过发现而开放其他工具。生成结果可能保存在上游账号中。
 
 - `sound.generate_audio` 创建任务，`sound.get_audio_result` 使用 `task_id` 查询。`retry_task_id` 只能引用当前 Client Key 在原账号上的任务。生成与延长不自动重放。
@@ -227,7 +227,7 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 
 ### Live 请求
 
-Live 通话引导继续校验 Key、模型与账号范围并复用既有准入。后续操作绑定原账号和
+Live 通话引导和每次事件连接都检查 [Live 分组权限](#分组功能权限)、Key、模型与账号范围。后续操作绑定原账号和
 创建通话的 Key，复核当前账号权限，使用当前凭据与出口，并保留通话创建时的画像。
 引导、事件连接和挂断均使用账号当前的业务出口。选择 Mihomo 或普通代理池时，沿用引导时的会话摘要，无可信会话时使用临时绑定。代理池不可用时返回 503，不回退到固定代理或直连。
 `GET /v1/realtime?call_id=...` 是 sideband 别名；不带 call ID 的直接连接不受支持。
@@ -596,7 +596,12 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
   `groups`、`addedAt`（或 `createdAt`）、`expiresAt`；
 - `sortDirection`: `asc`、`desc`。
 
-账号目录先筛选、排序，再分页。省略排序时按本地创建时间 `addedAt` 降序，时间相同按本地 ID
+账号目录先筛选、排序，再分页。`sortBy` 与 `sortDirection` 同时省略或成对传入，可使用等长的逗号列表，
+例如 `sortBy=status,usage&sortDirection=asc,desc` 先按状态升序，同状态按用量降序。
+不允许空项、未知值或重复字段（`createdAt` 与 `addedAt` 是同一字段）。所有指定条件相同时才按末列方向
+比较本地 ID；若末列是套餐或分组，先比较创建时间。下游 Key 列表仍只支持单列。
+
+省略排序时按本地创建时间 `addedAt` 降序，时间相同按本地 ID
 降序（新号在前）。`sortBy=planType` 按套餐展示名排序，同名时依次比较创建时间和本地 ID，
 三项均遵循 `sortDirection`。没有可用名称的账号
 按“未知套餐”归组。`planType` 筛选仍匹配账号保存的原始值；`openai:<原始值>` 匹配同名别名组，
@@ -1331,9 +1336,28 @@ HTTP 和每轮 WebSocket 请求都按实际所选账号及映射后的模型判�
 旧 `disableFast` 字段继续兼容：创建时旧字段为 true 保留关闭意图；更新时显式
 `fastMode` 优先，否则旧 true/false 映射为关闭/默认，两字段均省略则保留原设置。
 
-创建和更新另支持 `allowSubagents`（默认 true）和 `modelAccess: { mode, models }`（默认 all）；省略时保留旧设置。
+创建和更新另支持下列五项功能开关和 `modelAccess: { mode, models }`（默认 all）；更新时省略的设置保持原值。
 `mode` 为 all/allowlist/denylist，规则沿用账号模型限制。受限 Key 必须存在同时授权所选账号和映射后模型的有效分组，不能跨两个组拼接权限；账号自身限制继续生效。多个绑定分组的功能权限按拒绝优先合并。
 `GET /api/admin/account-groups/models` 返回可配置模型目录，供分组编辑器使用。
+
+### 分组功能权限
+
+五项开关均默认 `true`。任一绑定分组（包括停用分组）关闭某项功能，整个 Client Key 都不能使用该功能。
+停用分组不贡献候选账号。未绑定分组的普通 Key 不受这些开关限制。允许功能不替代套餐、账号、额度和上游授权。
+以下拒绝码以请求已到达相应检查为前提；空池可能先返回 `503 no_available_provider`。
+
+| 开关 | 禁用后的行为 |
+| --- | --- |
+| `allowImageGeneration` | 原生生图、编辑及明确请求生图工具返回 `403 image_generation_disabled`，不限制图片输入 |
+| `allowSubagents` | 可识别的协作子代理请求返回 `403 subagents_disabled`，模型目录的 `multi_agent_version` 为 `disabled` |
+| `allowSound` | 隐藏 Sound 工具，直接调用、创建文件、确认上传返回 `403 sound_disabled` |
+| `allowVideoUnderstanding` | 隐藏视频工具，直接调用、创建文件、确认上传返回 `403 video_understanding_disabled` |
+| `allowLive` | 创建返回 `403 live_disabled`，重连返回 `403 realtime_call_scope_mismatch`，不主动断开现有通话，创建方仍可挂断 |
+
+无模型的 MCP 握手、发现、调用和文件操作不使用模型黑白名单，仍校验功能、账号范围和资源归属。
+两种工具均被禁用时，成功的 `tools/list` 返回空列表。创建文件时未指定连接器按视频处理。
+
+### 分组列表和监控
 
 列表数据为 `{ items, page, configRevision }`，其中 item 返回 `memberCount`、按 Provider 聚合的
 `providerCounts` 和 `clientKeyCount`。查询分组成员使用账号列表的 `groupId` 筛选，
@@ -1506,7 +1530,11 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 每账号自动重置设置增加 `onLowWeeklyQuota`，默认关闭。开启后，以账号级七天窗口剩余
 百分比不高于 `maxWeeklyRemainingPercent`（0–100，未填按 0）为提前用卡条件，忽略旧的
 5 小时、7 天已用阈值与 `expiryEnabled`。满额、未知用量和无有效重置边界不触发周额度用卡。
-只有确认消费成功或已兑换后才等待周额度恢复；新鲜观测回到阈值以上或满额后允许下一次周额度触发。
+自动用卡只有在 `reset` 或 `already_redeemed` 确认后才等待周额度恢复。先持久化首次复查，再立即回读。
+若仍未恢复，在确认后第 10、30、60、120 秒安排复查，之后每 5 分钟一次；错过的时点不补发。
+即使用掉最后一张卡也继续检查。只刷新额度，不重发消费。只有确认之后的新观测回到阈值以上或满额，
+且 Provider 不再等待周窗口二次确认，才允许下一次周额度触发。仅临期模式的恢复条件是周剩余为正；
+其他窗口仍耗尽不延长周复查，也不会因周恢复而解除其他窗口的限制。
 只有另行开启 `alsoOnExpiry`，临期卡才可独立触发，不受上述周额度条件和恢复等待限制。
 重置时间变动本身不能解除等待，同身份编辑设置保留等待；身份改变后重新保存才清旧等待。
 不可确认的消费结果仍保留既有去重保护。
@@ -1910,8 +1938,11 @@ Desktop 三段 SemVer 门禁，也不会自动回写最低版本设置。门禁�
 | POST | `/api/admin/settings/pricing/sync` | 按确认的预览与选中模型重新校验后保存 |
 | POST | `/api/admin/settings/privacy/preview` | 预览隐私规则，执行策略通过运行设置保存 |
 
-`codexPrivacyPolicy` 默认关闭；规则按请求快照编译，预览不写配置。启用时在 HTTP/WS 最终出站副本上执行，
+`codexPrivacyPolicy` 默认关闭；规则按请求快照编译，预览不写配置。启用时在 HTTP/WS 最终出站正文上执行，
 先于 WebSocket 历史复用判断。新建预设默认不启用，不自动追加步骤到已保存的旧规则。
+隐私规则不再以整份正文超过 32 MiB 为由拒绝请求。单个目标文本、正则替换结果及编码后的上下文各限
+1 MiB，累计处理输入文本限 16 MiB，字段选择、目标处理和匹配合计最多 10000 步。定位自动上下文时
+跳过普通历史和图片不扣步骤。预览、入口和传输层的独立限制不变。
 
 「按账号与会话匿名化工作区」依次执行以下六步。「清理 Git 元数据」只执行第 3 至 6 步，保留原路径。
 

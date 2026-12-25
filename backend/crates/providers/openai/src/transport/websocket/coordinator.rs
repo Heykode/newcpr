@@ -313,7 +313,7 @@ impl PreparedWebSocket {
     pub(crate) fn prepare_continuation(
         &mut self,
         request: Option<&mut CodexResponsesRequest>,
-        prefix: &mut Vec<serde_json::Value>,
+        prefix: &mut Option<Vec<serde_json::Value>>,
         preserve_response_id: bool,
     ) {
         if preserve_response_id {

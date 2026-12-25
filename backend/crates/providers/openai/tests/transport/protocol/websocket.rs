@@ -1,4 +1,6 @@
-use provider_openai::transport::protocol::responses::CodexResponsesRequest;
+use provider_openai::transport::protocol::responses::{
+    CodexResponsesRequest, transport_requirement,
+};
 use provider_openai::transport::protocol::websocket::{
     OpeningAuditSnapshot, websocket_audit_artifact_from_attempt, websocket_event_to_sse_frame,
     websocket_metadata_turn_state, websocket_payload_audit_snapshot,
@@ -131,8 +133,11 @@ fn required_websocket_audit_should_forbid_http_fallback() {
         .clone(),
     );
     let payload = websocket_payload_audit_snapshot(&request);
-    let artifact =
-        websocket_audit_artifact_from_attempt(&request, OpeningAuditSnapshot::default(), payload);
+    let artifact = websocket_audit_artifact_from_attempt(
+        transport_requirement(&request),
+        OpeningAuditSnapshot::default(),
+        payload,
+    );
 
     assert_eq!(artifact.transport_mode, "explicit_websocket_warmup");
     assert!(!artifact.fallback_allowed);
@@ -309,7 +314,11 @@ fn websocket_audit_artifact_should_record_opening_and_redacted_payload() {
     };
     let payload = websocket_payload_audit_snapshot(&request);
 
-    let artifact = websocket_audit_artifact_from_attempt(&request, opening.clone(), payload);
+    let artifact = websocket_audit_artifact_from_attempt(
+        transport_requirement(&request),
+        opening.clone(),
+        payload,
+    );
 
     assert_eq!(artifact.opening, Some(opening));
     assert_eq!(

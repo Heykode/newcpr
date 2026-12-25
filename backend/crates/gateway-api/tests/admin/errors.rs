@@ -640,6 +640,7 @@ mod provider {
             in_flight: None,
             health_timeline: Vec::new(),
             quota: ProviderQuota {
+                weekly_recovery_pending: false,
                 shift_usage: None,
                 paused_windows: Default::default(),
                 credits: None,

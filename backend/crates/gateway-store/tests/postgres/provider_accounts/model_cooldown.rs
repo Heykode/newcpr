@@ -92,7 +92,7 @@ async fn overdraft_model_cooldown_keeps_status_filter_summary_and_detail_consist
                             search: None,
                             status: Some(expected),
                             plan_type: None,
-                            sort: None,
+                            sort: Vec::new(),
                         },
                         runtime.clone().into(),
                     )
@@ -180,7 +180,7 @@ async fn model_cooldown_status_filter_and_details_share_revision_and_expiry_rule
                 search: None,
                 status: Some(AccountStatus::RateLimited),
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             runtime.clone().into(),
         )

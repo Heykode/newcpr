@@ -1,21 +1,23 @@
-import type { BaseTableSort } from '@/components/base/BaseTable/columns'
+import type { MaybeRefOrGetter } from 'vue'
 import { useDocumentVisibility, useIntervalFn, watchDebounced } from '@vueuse/core'
 
 import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
-import { useTableSort } from '@/composables/useTableSort'
+import { useTableSortState } from '@/composables/useTableSort'
 import { accountColumns } from '../constants'
 
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
 
-export function useAccountsQuery() {
+export function useAccountsQuery(visibleColumns: MaybeRefOrGetter<typeof accountColumns> = accountColumns) {
   const searchQuery = shallowRef('')
   const providerQuery = shallowRef('')
   const statusQuery = shallowRef('')
   const groupQuery = shallowRef('')
   const planTypeQuery = shallowRef('')
-  const sort = useTableSort(accountColumns, 'accounts')
+  const sort = useTableSortState(visibleColumns, 'accounts')
+  const sortBy = computed(() => Object.keys(sort.value).join(',') || 'addedAt')
+  const sortDirection = computed(() => Object.values(sort.value).join(',') || 'desc')
   const activeRequests = shallowRef(0)
   let loadedQueryKey: string | undefined
   let disposed = false
@@ -49,8 +51,8 @@ export function useAccountsQuery() {
           status: statusQuery.value || undefined,
           planType: planTypeQuery.value || undefined,
           groupId: groupQuery.value || undefined,
-          sortBy: sort.value?.key ?? 'addedAt',
-          sortDirection: sort.value?.direction ?? 'desc',
+          sortBy: sortBy.value,
+          sortDirection: sortDirection.value,
         }, options)
         return { ...result, queryKey }
       }
@@ -73,14 +75,14 @@ export function useAccountsQuery() {
       statusQuery.value,
       groupQuery.value,
       planTypeQuery.value,
-      sort.value?.key ?? 'addedAt',
-      sort.value?.direction ?? 'desc',
+      sortBy.value,
+      sortDirection.value,
     ])
   }
 
   function preservesList(previous: AccountRow, updated: AccountRow) {
     // Only known stable sorts qualify; usage/last-used ordering remains server-owned.
-    if (!['addedAt', 'createdAt', 'email', 'status', 'planType'].includes(sort.value?.key ?? 'addedAt'))
+    if (Object.keys(sort.value).some(key => !['addedAt', 'createdAt', 'name', 'status', 'planType'].includes(key)))
       return false
     const fields: (keyof AccountRow)[] = [
       'name',
@@ -147,10 +149,9 @@ export function useAccountsQuery() {
     void query.execute({ page: 1, pageSize })
   }
 
-  function handleSortChange(nextSort: BaseTableSort | undefined) {
-    sort.value = nextSort
+  watch(sort, () => {
     void query.reloadFromStart()
-  }
+  }, { flush: 'sync' })
 
   async function refreshScheduling(accountIds: string[], enabled: boolean): Promise<'refreshed' | 'filtered' | 'superseded' | 'failed'> {
     if (disposed)
@@ -253,6 +254,5 @@ export function useAccountsQuery() {
     replaceAccount,
     handlePageChange,
     handlePageSizeChange,
-    handleSortChange,
   }
 }

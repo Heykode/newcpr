@@ -146,6 +146,7 @@ fn automatic_quota(
 ) -> gateway_admin::model::provider_credentials::ProviderQuota {
     use gateway_admin::model::provider_credentials::*;
     ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         plan_type_display: None,
@@ -174,6 +175,32 @@ fn automatic_quota(
             })
             .collect(),
     }
+}
+
+#[test]
+fn weekly_recovery_requires_new_weekly_evidence_not_short_window_availability() {
+    use gateway_admin::model::reset_credits::AutoResetConfig;
+    let now = Utc::now();
+    let mut config = AutoResetConfig {
+        on_low_weekly_quota: true,
+        max_weekly_remaining_percent: Some(10),
+        ..Default::default()
+    };
+    let mut quota = automatic_quota(now, 100.0, 89.0);
+    quota.limit_reached = true;
+    quota.weekly_recovery_pending = true;
+    assert!(!config.weekly_recovered(&quota, now));
+    quota.weekly_recovery_pending = false;
+    assert!(config.weekly_recovered(&quota, now));
+    quota.windows[1].used_percent = Some(90.0);
+    assert!(!config.weekly_recovered(&quota, now));
+    config.on_low_weekly_quota = false;
+    config.expiry_enabled = true;
+    assert!(config.weekly_recovered(&quota, now));
+    quota.windows[1].used_percent = Some(100.0);
+    assert!(!config.weekly_recovered(&quota, now));
+    quota.windows.pop();
+    assert!(!config.weekly_recovered(&quota, now));
 }
 
 #[test]
@@ -281,6 +308,52 @@ fn automatic_evidence_rejects_stale_partial_named_and_duplicate_windows() {
             .triggered
             .is_empty()
     );
+}
+
+#[test]
+fn legacy_expiry_rechecks_cached_card_even_below_both_usage_thresholds() {
+    use gateway_admin::model::reset_credits::{
+        AutoResetCheck, AutoResetConfig, AutoResetInventory, AutoResetPolicy,
+    };
+    let config = AutoResetConfig {
+        enabled: true,
+        expiry_enabled: true,
+        ..Default::default()
+    };
+    let credit = card("cached", 1, "codex");
+    let due = config.planned_consumption("account-a", &credit).unwrap();
+    let now = due - Duration::seconds(1);
+    let quota = config
+        .observation(&automatic_quota(now, 25.0, 50.0), now, now)
+        .unwrap();
+    assert!(quota.triggered.is_empty());
+    let mut check = AutoResetCheck {
+        policy: AutoResetPolicy {
+            account_id: "account-a".into(),
+            revision: 1,
+            config,
+            checked_at: None,
+            next_consume_at: None,
+            message: None,
+        },
+        claim_id: uuid::Uuid::new_v4(),
+        recovery_check_at: None,
+        cached_recovery_at: None,
+        started_at: now,
+        inventory: Some(AutoResetInventory {
+            checked_at: now - Duration::minutes(5),
+            credit: Some(credit),
+        }),
+    };
+    assert!(!check.needs_inventory_after_quota(now, Some(&quota)));
+    assert!(check.needs_inventory_after_quota(due, Some(&quota)));
+    check.policy.config.expiry_enabled = false;
+    assert!(!check.needs_inventory_after_quota(due, Some(&quota)));
+    check.policy.config.on_low_weekly_quota = true;
+    check.recovery_check_at = Some(now);
+    assert!(!check.needs_inventory_after_quota(due, Some(&quota)));
+    check.policy.config.also_on_expiry = true;
+    assert!(check.needs_inventory_after_quota(due, None));
 }
 
 #[test]

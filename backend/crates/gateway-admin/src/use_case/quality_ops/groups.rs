@@ -167,7 +167,7 @@ impl QualityOpsService {
                                 search: None,
                                 status,
                                 plan_type: None,
-                                sort: None,
+                                sort: Vec::new(),
                             },
                             runtime.clone().into(),
                         )

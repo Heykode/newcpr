@@ -350,6 +350,7 @@ async fn auto_setup(db: &TestDatabase) -> PgResetCreditsStore {
 
 fn evidence(check: &AutoResetCheck) -> AutoResetObservation {
     AutoResetObservation {
+        weekly_recovered: false,
         started_at: Utc::now().max(check.started_at),
         observed_at: Utc::now().max(check.started_at),
         triggered: vec![AutoResetWindow {
@@ -913,6 +914,51 @@ async fn automatic_stale_checks_and_pre_refresh_manual_actions_cannot_enqueue() 
 }
 
 #[tokio::test]
+async fn early_cached_recovery_never_queues_a_card_or_delays_the_deadline() {
+    let Some(db) = TestDatabase::create("early_cached_recovery").await else {
+        return;
+    };
+    let store = auto_setup(&db).await;
+    store
+        .save_auto_policy(
+            "acct_reset_1",
+            1,
+            AutoResetConfig {
+                enabled: true,
+                on_low_weekly_quota: true,
+                ..Default::default()
+            },
+            &context(),
+        )
+        .await
+        .unwrap();
+    let (since, deadline): (chrono::DateTime<Utc>, chrono::DateTime<Utc>) = sqlx::query_as(
+        "update account_auto_reset_policies set awaiting_weekly_recovery_since=now()-interval '30 seconds',
+         recovery_check_at=now()+interval '30 seconds',next_check_at=now()
+         returning awaiting_weekly_recovery_since,recovery_check_at"
+    ).fetch_one(&db.pool).await.unwrap();
+    for cached in [None, Some(since), Some(since + Duration::seconds(10))] {
+        due(&db).await;
+        let mut check = store.claim_auto_check().await.unwrap().unwrap();
+        assert_eq!(check.recovery_check_at, Some(deadline));
+        check.cached_recovery_at = cached;
+        store
+            .finish_auto_check(&check, None, None, "early")
+            .await
+            .unwrap();
+        let (pending, next): (bool, chrono::DateTime<Utc>) = sqlx::query_as(
+            "select awaiting_weekly_recovery_since is not null, next_check_at from account_auto_reset_policies where account_id='acct_reset_1'"
+        ).fetch_one(&db.pool).await.unwrap();
+        assert_eq!(pending, cached.is_none_or(|at| at <= since));
+        if pending {
+            assert_eq!(next, deadline);
+        }
+        assert!(store.batches().await.unwrap().is_empty());
+    }
+    db.close().await;
+}
+
+#[tokio::test]
 async fn weekly_reset_fence_requires_confirmed_consumption_and_fresh_recovery() {
     let Some(db) = TestDatabase::create("weekly_reset_fence").await else {
         return;
@@ -966,6 +1012,74 @@ async fn weekly_reset_fence_requires_confirmed_consumption_and_fresh_recovery() 
         store.finish_item(batch.id, item).await.unwrap();
         let awaiting: bool = sqlx::query_scalar("select awaiting_weekly_recovery_since is not null from account_auto_reset_policies where account_id='acct_reset_1'").fetch_one(&db.pool).await.unwrap();
         assert_eq!(awaiting, code == "reset");
+        if awaiting {
+            let planned:bool=sqlx::query_scalar("select recovery_check_at=awaiting_weekly_recovery_since+interval '10 seconds' and next_check_at=recovery_check_at from account_auto_reset_policies where account_id='acct_reset_1'")
+                .fetch_one(&db.pool).await.unwrap();
+            assert!(planned);
+            use gateway_admin::model::provider_credentials::{
+                ProviderQuota, ProviderQuotaWindow, QuotaLocalUsageAttribution,
+            };
+            let mut quota = ProviderQuota {
+                observed_at: Some(Utc::now()),
+                weekly_recovery_pending: true,
+                windows: vec![ProviderQuotaWindow {
+                    key: "weekly".into(),
+                    group: "codex".into(),
+                    label: "Weekly".into(),
+                    limit_id: None,
+                    limit_name: None,
+                    role: None,
+                    local_usage_attribution: QuotaLocalUsageAttribution::AccountWide,
+                    window_seconds: Some(604_800),
+                    used_percent: Some(0.0),
+                    reset_at: Some(Utc::now() + Duration::days(7)),
+                    limit_reached: false,
+                    local_usage: None,
+                    provider_data: None,
+                }],
+                ..Default::default()
+            };
+            store
+                .observe_redemption(cmd.redeem_request_id, &quota)
+                .await
+                .unwrap();
+            quota.weekly_recovery_pending = false;
+            store
+                .observe_redemption(Uuid::new_v4(), &quota)
+                .await
+                .unwrap();
+            let waiting: bool = sqlx::query_scalar("select recovery_check_at is not null from account_auto_reset_policies where account_id='acct_reset_1'")
+                .fetch_one(&db.pool).await.unwrap();
+            assert!(
+                waiting,
+                "pending weekly evidence and unrelated requests must not clear the fence"
+            );
+            store
+                .observe_redemption(cmd.redeem_request_id, &quota)
+                .await
+                .unwrap();
+            let cleared: bool = sqlx::query_scalar("select recovery_check_at is null and awaiting_weekly_recovery_since is null from account_auto_reset_policies where account_id='acct_reset_1'")
+                .fetch_one(&db.pool).await.unwrap();
+            assert!(cleared, "confirmed weekly recovery stops the follow-up");
+        }
+    }
+    for (elapsed, next) in [(12, 30), (40, 60), (61, 120), (125, 425)] {
+        sqlx::query("update account_auto_reset_policies set awaiting_weekly_recovery_since=now()-make_interval(secs=>$1),recovery_check_at=now(),next_check_at=now(),inventory=null")
+            .bind(f64::from(elapsed)).execute(&db.pool).await.unwrap();
+        let check = store.claim_auto_check().await.unwrap().unwrap();
+        assert!(check.recovery_check_at.unwrap() <= check.started_at && check.inventory.is_none());
+        let mut pending = evidence(&check);
+        pending.triggered.clear();
+        pending.all_below = true;
+        pending.weekly_condition_met = false;
+        store
+            .finish_auto_check(&check, Some(pending), None, "pending")
+            .await
+            .unwrap();
+        let delay:f64=sqlx::query_scalar("select extract(epoch from (next_check_at-awaiting_weekly_recovery_since))::float8 from account_auto_reset_policies where account_id='acct_reset_1'")
+            .fetch_one(&db.pool).await.unwrap();
+        assert!((delay - f64::from(next)).abs() < 3.0);
+        assert!(store.claim().await.unwrap().is_none());
     }
     due(&db).await;
     let check = store.claim_auto_check().await.unwrap().unwrap();
@@ -984,6 +1098,7 @@ async fn weekly_reset_fence_requires_confirmed_consumption_and_fresh_recovery() 
     let mut recovered = evidence(&check);
     recovered.triggered.clear();
     recovered.all_below = true;
+    recovered.weekly_recovered = true;
     recovered.weekly_condition_met = false;
     store
         .finish_auto_check(&check, Some(recovered), None, "recovered")

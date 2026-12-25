@@ -380,8 +380,8 @@ test('both refresh paths preserve current paging, all filters and sort, updating
   }
   query.handlePageSizeChange(50)
   await h.settle(accountResponse({ pageSize: 50, total: 125 }))
-  const sort = { key: 'name', direction: 'asc' }
-  query.handleSortChange(sort)
+  const sort = { name: 'asc' }
+  query.sort.value = sort
   await h.settle(accountResponse({ pageSize: 50, total: 125 }))
   query.handlePageChange(3)
   let accepted = accountResponse({ page: 3, pageSize: 50, total: 125 })
@@ -624,19 +624,19 @@ test('sorting can ascend, descend or clear while refresh preserves the selected 
   const { query, requests } = h
   await mountLoaded(h)
 
-  for (const sort of [{ key: 'addedAt', direction: 'asc' }, { key: 'addedAt', direction: 'desc' }, undefined]) {
+  for (const sort of [{ addedAt: 'asc' }, { addedAt: 'desc' }, {}]) {
     query.page.value = 3
-    query.handleSortChange(sort)
+    query.sort.value = sort
     assert.equal(query.page.value, 1)
-    assert.equal(query.sort.value, sort, 'the table must be able to leave descending order')
-    assert.equal(requests.at(-1).params.sortDirection, sort?.direction ?? 'desc')
+    assert.deepEqual(Object.entries(query.sort.value), Object.entries(sort), 'the table must be able to leave descending order')
+    assert.equal(requests.at(-1).params.sortDirection, sort.addedAt ?? 'desc')
     assert.equal(query.refreshing.value, true)
     await h.settle()
 
     const manual = query.refreshAccounts()
     assert.equal(requests.at(-1).params.sortBy, 'addedAt')
-    assert.equal(requests.at(-1).params.sortDirection, sort?.direction ?? 'desc')
-    assert.equal(query.sort.value, sort, 'refresh must not force a cleared UI sort back to descending')
+    assert.equal(requests.at(-1).params.sortDirection, sort.addedAt ?? 'desc')
+    assert.deepEqual(Object.entries(query.sort.value), Object.entries(sort), 'refresh must not force a cleared UI sort back to descending')
     await h.settle()
     assert.equal(await manual, true)
     assert.equal(query.refreshing.value, false)
@@ -684,7 +684,7 @@ test('complete rows silently reconcile changed status, groups, identity or order
     initial.items[0].groups = [{ id: 'grp_before' }]
     await mountLoaded(h, initial)
     if (scenario === 'sort') {
-      h.query.handleSortChange({ key: 'usage', direction: 'desc' })
+      h.query.sort.value = { name: 'asc', usage: 'desc' }
       await h.settle(initial)
     }
     const updated = { ...initial.items[0] }

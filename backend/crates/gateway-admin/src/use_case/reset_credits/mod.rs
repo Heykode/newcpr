@@ -199,8 +199,10 @@ impl ResetCreditsService {
         };
         let result =
             tokio::time::timeout(Duration::from_secs(100), self.execute(&batch, &item)).await;
+        let mut confirmed = false;
         match result {
-            Ok(Ok((status, message))) => {
+            Ok(Ok((status, message, redeemed))) => {
+                confirmed = redeemed;
                 item.status = status;
                 item.message = message;
             }
@@ -223,22 +225,28 @@ impl ResetCreditsService {
             ResetItemStatus::Succeeded | ResetItemStatus::Skipped
         ) && let Some(context) = batch.context.as_ref()
         {
+            if confirmed && let Ok(id) = ProviderAccountId::new(item.account_id.clone()) {
+                match tokio::time::timeout(Duration::from_secs(15), self.accounts.quota(&id, true))
+                    .await
+                {
+                    Ok(Ok(account)) => {
+                        if store
+                            .observe_redemption(item.redeem_request_id, &account.quota)
+                            .await
+                            .is_err()
+                        {
+                            item.message.push_str("；额度恢复状态待复查");
+                        }
+                    }
+                    _ => item.message.push_str("；额度刷新失败"),
+                }
+            }
             if !matches!(tokio::time::timeout(
                 Duration::from_secs(15),
                 self.refresh(vec![item.account_id.clone()], context),
             ).await, Ok(Ok(rows)) if rows.iter().all(|row| row.error.is_none()))
             {
                 item.message.push_str("；次数刷新失败");
-            }
-            if item.status == ResetItemStatus::Succeeded
-                && let Ok(id) = ProviderAccountId::new(item.account_id.clone())
-                && !matches!(
-                    tokio::time::timeout(Duration::from_secs(15), self.accounts.quota(&id, true))
-                        .await,
-                    Ok(Ok(_))
-                )
-            {
-                item.message.push_str("；额度刷新失败");
             }
         }
         store
@@ -251,7 +259,7 @@ impl ResetCreditsService {
         &self,
         batch: &ResetBatch,
         item: &ResetBatchItem,
-    ) -> Result<(ResetItemStatus, String), AdminError> {
+    ) -> Result<(ResetItemStatus, String, bool), AdminError> {
         let context = batch
             .context
             .as_ref()
@@ -289,6 +297,7 @@ impl ResetCreditsService {
                     return Ok((
                         ResetItemStatus::Skipped,
                         "额度窗口已恢复或变化，本次未消费".into(),
+                        false,
                     ));
                 }
             }
@@ -302,6 +311,7 @@ impl ResetCreditsService {
                     return Ok((
                         ResetItemStatus::Skipped,
                         "卡片库存或有效期已变化，请重新预览；本次未消费".into(),
+                        false,
                     ));
                 }
             }
@@ -334,6 +344,7 @@ impl ResetCreditsService {
                 ResetItemStatus::Skipped
             },
             message,
+            matches!(result.code.as_str(), "reset" | "already_redeemed"),
         ))
     }
 }

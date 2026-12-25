@@ -150,7 +150,14 @@ impl CodexProvider {
     ) -> Result<ProviderStream, ProviderError> {
         let media = self
             .resources
-            .prepare_media(request, context.client_api_key_ref())
+            .prepare_media(
+                request,
+                context.client_api_key_ref(),
+                context
+                    .account_scope()
+                    .map(|scope| scope.permissions())
+                    .unwrap_or_default(),
+            )
             .await?;
         let session_affinity = media.affinity(request, context.client_api_key_ref());
         let response_origin = self
@@ -196,6 +203,19 @@ impl CodexProvider {
             }
             JsonTarget::Media(media) => (false, false, media.model.clone(), media.owner()),
         };
+        if !context.is_diagnostic_required_account()
+            && matches!(request.target, JsonTarget::Media(_))
+            && let Some(model) = &endpoint_model
+            && context
+                .account_scope()
+                .is_some_and(|scope| scope.groups_deny_model(Some(model.as_str())))
+        {
+            return Err(provider_error(
+                ProviderErrorKind::RequestPolicyDenied,
+                UpstreamSendState::NotSent,
+            )
+            .with_retry_prohibited());
+        }
         let selection_started_at = Instant::now();
         let session_affinity = self
             .resolve_turn_affinity(request.session_affinity, &context)

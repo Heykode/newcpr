@@ -142,25 +142,33 @@ impl CodexBackendClient {
         }
         // 在异步压缩与发送前归还借用字段，重试只读取原始请求。
         let (body, trace) = {
-            let mut projection = BodyProjection::new(
-                upstream_request,
-                self.privacy.as_ref().map(|(policy, ..)| policy.as_ref()),
-            );
-            let serde_json::Value::Object(body) = &mut projection.body else {
-                unreachable!("a Responses request starts as an object");
-            };
-            normalize_generate_upstream_body(body);
-            // 下游非流式响应由 API 层收集，Codex 上游始终要求 SSE。
-            body.insert("stream".to_owned(), serde_json::Value::Bool(true));
-            body.entry("store")
-                .or_insert(serde_json::Value::Bool(false));
-            super::qx_application::project_response_body(
+            let mut projection = BodyProjection::new(upstream_request);
+            let body = projection.body.as_object_mut().expect("Responses body");
+            normalize_generate_upstream_body(body, &mut projection.edits);
+            if body.get("stream") != Some(&serde_json::Value::Bool(true)) {
+                projection
+                    .edits
+                    .set("", body, "stream", serde_json::Value::Bool(true));
+            }
+            if !body.contains_key("store") {
+                projection
+                    .edits
+                    .set("", body, "store", serde_json::Value::Bool(false));
+            }
+            super::client_projection::project_context(
                 &mut projection.body,
-                projection.original,
-                context,
-                &profile,
-            );
-            self.apply_privacy(&mut projection.body, &mut headers)?;
+                Some(&profile),
+                super::qx_application::correlation_scope(projection.original, context),
+                projection.original.guardian_role,
+                &mut projection.edits,
+                &mut projection.privacy,
+                self.privacy.as_ref().map(|(_, token, _)| token),
+            )?;
+            self.apply_privacy(
+                &mut projection.body,
+                &mut headers,
+                Some(&mut projection.privacy),
+            )?;
             let upstream_body = projection.body.as_object_mut().ok_or_else(|| {
                 CodexClientError::Privacy(gateway_core::settings::privacy::PrivacyError {
                     rule_index: 0,
@@ -170,7 +178,7 @@ impl CodexBackendClient {
             crate::compat::normalize_codex_outbound_input(
                 upstream_body,
                 projection.original.account_switched,
-                projection.input_edits.as_mut(),
+                Some(&mut projection.input_edits),
             );
             let trace = context
                 .trace
@@ -411,26 +419,33 @@ impl CodexBackendClient {
             });
         }
 
-        // Preserve the original seed for the subsequent opening-header projection too.
-        let WebSocketProjection {
-            projection,
-            frame: websocket_request,
-        } = &mut WebSocketProjection::new(
-            request,
-            self.privacy.as_ref().map(|(policy, ..)| policy.as_ref()),
-        );
-        let request = &*projection.original;
-        let context = context.with_request(request);
-        project_websocket_request(websocket_request);
+        // Freeze body-dependent routing before moving the request into the temporary frame.
         let can_reduce_history = requirement == TransportRequirement::NewChain
             && (request.stream() || request.history_protocol == HistoryProtocol::Chat)
             && !request.websocket_frame
             && request.downstream_websocket_connection_id.is_none();
+
+        let conversation_id = request
+            .local_conversation_id
+            .as_deref()
+            .or(request.previous_response_id())
+            .map(str::to_owned);
+        let WebSocketProjection {
+            projection,
+            frame: websocket_request,
+        } = &mut WebSocketProjection::new(request);
+        let request = &*projection.original;
+        let context = context.with_request(request);
+        let start_ms = now_unix_timestamp_millis().to_string();
+        project_websocket_request(websocket_request, &start_ms, &mut projection.edits);
         super::qx_application::project_response_copy(
             websocket_request,
             context,
             Some(&self.profile.snapshot()),
-        );
+            &mut projection.edits,
+            &mut projection.privacy,
+            self.privacy.as_ref().map(|(_, token, _)| token),
+        )?;
         let mut headers =
             self.request_headers_for_websocket_response(websocket_request, context)?;
         if let Some(affinity) = &self.routing_affinity {
@@ -439,27 +454,24 @@ impl CodexBackendClient {
                 &mut headers,
             );
         }
-        let initial_start_ms = websocket_request
-            .body()
-            .get("client_metadata")
-            .and_then(|m| {
-                m.get(super::client::X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
-            })
-            .cloned();
         let original_headers = self.privacy.as_ref().map(|_| headers.clone());
-        let mut privacy_body =
-            serde_json::Value::Object(std::mem::take(websocket_request.body_mut()));
-        let privacy_result = self.apply_privacy(&mut privacy_body, &mut headers);
-        let serde_json::Value::Object(privacy_body) = privacy_body else {
+        projection.body = serde_json::Value::Object(std::mem::take(websocket_request.body_mut()));
+        self.apply_privacy(
+            &mut projection.body,
+            &mut headers,
+            Some(&mut projection.privacy),
+        )?;
+        if !projection.body.is_object() {
             return Err(CodexClientError::Privacy(
                 gateway_core::settings::privacy::PrivacyError {
                     rule_index: 0,
                     reason: "WS 请求正文必须是对象",
                 },
             ));
-        };
-        *websocket_request.body_mut() = privacy_body;
-        privacy_result?;
+        }
+        if let serde_json::Value::Object(fields) = projection.body.take() {
+            *websocket_request.body_mut() = fields;
+        }
         let mut websocket_create = CodexWebSocketConnection::response_create_opening(
             &self.base_url,
             &generate_key(),
@@ -491,6 +503,7 @@ impl CodexBackendClient {
             request,
             context,
             pool_account_id,
+            conversation_id.as_deref(),
             &connection_profile,
             websocket_create.connection.headers(),
         );
@@ -551,7 +564,7 @@ impl CodexBackendClient {
         crate::compat::normalize_codex_outbound_input(
             websocket_request.body_mut(),
             request.account_switched,
-            projection.input_edits.as_mut(),
+            Some(&mut projection.input_edits),
         );
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
@@ -612,7 +625,7 @@ impl CodexBackendClient {
             .and_then(|m| {
                 m.get_mut(super::client::X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY)
             })
-            && Some(&*stamp) == initial_start_ms.as_ref()
+            && stamp.as_str() == Some(&start_ms)
         {
             *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
         }
@@ -638,7 +651,7 @@ impl CodexBackendClient {
         // 且位于首字节前的关键路径上。
         if websocket_audit_dir().is_some() {
             let artifact = websocket_audit_artifact_from_attempt(
-                request,
+                requirement,
                 websocket_create.connection().opening_audit_snapshot(),
                 websocket_payload_audit_snapshot(websocket_request),
             );
@@ -759,6 +772,10 @@ impl CodexBackendClient {
             request,
             context,
             pool_account_id,
+            request
+                .local_conversation_id
+                .as_deref()
+                .or(request.previous_response_id()),
             &profile_key,
             &opening_headers,
         );
@@ -964,6 +981,7 @@ impl CodexBackendClient {
         request: &CodexResponsesRequest,
         context: CodexRequestContext<'_>,
         pool_account_id: Option<&str>,
+        conversation_id: Option<&str>,
         connection_profile: &str,
         opening_headers: &[(String, String)],
     ) -> Option<CodexWebSocketPoolKey> {
@@ -981,10 +999,7 @@ impl CodexBackendClient {
             );
         }
         let account_id = pool_account_id.or(context.account_id)?;
-        let conversation_id = request
-            .local_conversation_id
-            .as_deref()
-            .or(request.previous_response_id())?;
+        let conversation_id = conversation_id?;
         let mut key = CodexWebSocketPoolKey::new(&self.base_url, account_id, conversation_id)
             .with_client_scope(request.client_api_key_id.as_deref().unwrap_or_default())
             .with_egress_key(&self.egress_key)

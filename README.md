@@ -4,6 +4,7 @@
 使用 Antigravity 前需在部署端[配置 Google OAuth 客户端](deploy/README.md#antigravity-oauth)。
 Codex/xAI 提供原生 Responses，Antigravity 提供原生 GenAI；Chat Completions 按所选平台转换。
 模型、Token 计数、额度及现有兼容路由的使用边界见 [接口文档](docs/api.md)。
+账号分组可分别限定模型范围和[功能权限](docs/api.md#分组功能权限)。
 
 ## 问题反馈
 

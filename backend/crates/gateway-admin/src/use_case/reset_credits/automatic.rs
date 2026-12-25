@@ -95,29 +95,46 @@ impl ResetCreditsService {
             .map_err(|_| AdminError::invalid("账号标识不合法"))?;
         let config = &check.policy.config;
         let started_at = Utc::now();
-        let stale = check.inventory.as_ref().is_none_or(|inventory| {
-            started_at - inventory.checked_at >= chrono::Duration::hours(24)
-                || inventory
-                    .credit
-                    .as_ref()
-                    .is_some_and(|credit| credit.expires_at.is_some_and(|at| at <= started_at))
-        });
-        let due = |inventory: &AutoResetInventory| {
-            inventory
-                .credit
-                .as_ref()
-                .is_some_and(|credit| config.expiry_due(id.as_str(), credit, Utc::now()))
-        };
+        let stale = check.inventory_stale(started_at);
         // Cached dates only wake the worker. An independent expiry needs fresh inventory,
         // never a successful weekly quota read or a synthetic recovery observation.
         let independent = config.independent_expiry();
+        let expiry_only = config.expiry_only();
+        let recovering = check.recovering();
         let mut refreshed = false;
-        if independent && (stale || check.inventory.as_ref().is_some_and(due)) {
-            check.inventory = Some(self.inspect_inventory(check, &id).await?);
-            refreshed = true;
+        if (independent || expiry_only) && (stale || check.expiry_due(started_at)) {
+            let inventory = self.inspect_inventory(check, &id).await;
+            match inventory {
+                Ok(current) => {
+                    check.inventory = Some(current);
+                    refreshed = true;
+                }
+                // Discovery must not suppress a due recovery check or authorize a stale card.
+                Err(_) if recovering && stale && !check.expiry_due(Utc::now()) => {}
+                Err(error) => return Err(error),
+            }
         }
         let card = check.inventory.as_ref().and_then(|v| v.credit.as_ref());
-        let quota = self.fresh_auto_observation(&id, config, card);
+        let expiry_due = refreshed && check.expiry_due(Utc::now());
+        if expiry_only && !expiry_due && !recovering {
+            return Err(AdminError::invalid("等待卡片临期"));
+        }
+        let early = recovering
+            && !expiry_due
+            && check
+                .recovery_check_at
+                .is_some_and(|at| at > check.started_at);
+        let quota = async {
+            if early {
+                if let Ok(cached) = self.accounts.current_quota(&id).await
+                    && config.weekly_recovered(&cached, Utc::now())
+                {
+                    check.cached_recovery_at = cached.observed_at.filter(|at| *at <= Utc::now());
+                }
+                return Err(AdminError::invalid("等待周额度复查"));
+            }
+            self.fresh_auto_observation(&id, config, card).await
+        };
         let near_expiry = card
             .and_then(|card| config.quota_refresh_budget(id.as_str(), card, started_at))
             .is_some_and(|budget| budget <= CHECK_TIMEOUT);
@@ -129,20 +146,17 @@ impl ResetCreditsService {
         } else {
             quota.await
         };
-        if !refreshed
-            && ((stale && (config.expiry_enabled || config.on_low_weekly_quota))
-                || (independent && check.inventory.as_ref().is_some_and(due))
-                || quota.as_ref().is_ok_and(|o| !o.triggered.is_empty()))
-        {
+        if !refreshed && check.needs_inventory_after_quota(Utc::now(), quota.as_ref().ok()) {
             check.inventory = Some(self.inspect_inventory(check, &id).await?);
             refreshed = true;
         }
         let inventory = check.inventory.as_ref();
-        let expiry_triggered = inventory.is_some_and(due);
+        let expiry_triggered = refreshed && check.expiry_due(Utc::now());
         let mut observation = if let Some(current) =
             inventory.filter(|_| independent && refreshed && expiry_triggered)
         {
             AutoResetObservation {
+                weekly_recovered: false,
                 started_at,
                 observed_at: current.checked_at,
                 triggered: Vec::new(),
@@ -158,7 +172,8 @@ impl ResetCreditsService {
         let credit = inventory
             .filter(|_| {
                 (independent && expiry_triggered)
-                    || (observation.weekly_condition_met
+                    || ((!recovering || expiry_only)
+                        && observation.weekly_condition_met
                         && (!observation.triggered.is_empty() || expiry_triggered))
             })
             .and_then(|v| v.credit.clone());

@@ -289,10 +289,9 @@ async fn group(pool: &sqlx::PgPool) -> AccountGroupId {
     PgAccountGroupRepository::new(pool.clone())
         .create_account_group(
             NewAccountGroup {
-                allow_subagents: true,
                 model_access: Default::default(),
 
-                allow_image_generation: true,
+                permissions: Default::default(),
                 id: id.clone(),
                 name: format!("Synthetic {}", id.as_str()),
                 description: None,

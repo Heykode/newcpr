@@ -383,7 +383,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
                 search: Some("local batch".into()),
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -1627,10 +1627,10 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
         search: None,
         status: None,
         plan_type: None,
-        sort: Some(AccountSort {
+        sort: vec![AccountSort {
             field: AccountSortField::Status,
             direction: SortDirection::Asc,
-        }),
+        }],
     };
     for (suffix, _, status) in scenarios {
         let page = store
@@ -1700,10 +1700,10 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                     AccountListQuery {
                         page,
                         page_size: PageSize::new(2).unwrap(),
-                        sort: Some(AccountSort {
+                        sort: vec![AccountSort {
                             field: AccountSortField::Status,
                             direction,
-                        }),
+                        }],
                         ..query.clone()
                     },
                     runtime.clone().into(),
@@ -1825,19 +1825,19 @@ async fn terminal_admin_list_sorts_created_at_before_pagination_with_stable_ties
     }
     let store = admin_account_store(&database.pool);
     for (sort, expected) in [
-        (None, ["acct_b", "acct_a", "acct_m", "acct_z"]),
+        (Vec::new(), ["acct_b", "acct_a", "acct_m", "acct_z"]),
         (
-            Some(AccountSort {
+            vec![AccountSort {
                 field: AccountSortField::CreatedAt,
                 direction: SortDirection::Desc,
-            }),
+            }],
             ["acct_b", "acct_a", "acct_m", "acct_z"],
         ),
         (
-            Some(AccountSort {
+            vec![AccountSort {
                 field: AccountSortField::CreatedAt,
                 direction: SortDirection::Asc,
-            }),
+            }],
             ["acct_z", "acct_m", "acct_a", "acct_b"],
         ),
     ] {
@@ -1853,7 +1853,7 @@ async fn terminal_admin_list_sorts_created_at_before_pagination_with_stable_ties
                         search: None,
                         status: None,
                         plan_type: None,
-                        sort,
+                        sort: sort.clone(),
                     },
                     Default::default(),
                 )
@@ -1982,10 +1982,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -2039,10 +2039,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                         search: None,
                         status: None,
                         plan_type: None,
-                        sort: Some(AccountSort {
+                        sort: vec![AccountSort {
                             field,
                             direction: SortDirection::Desc,
-                        }),
+                        }],
                     },
                     Default::default(),
                 )
@@ -2073,10 +2073,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 group_filter: None,
                 search: None,
                 status: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Name,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -2101,10 +2101,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::LastUsedAt,
                     direction: SortDirection::Desc,
-                }),
+                }],
             },
             Default::default(),
         )
@@ -2129,7 +2129,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 search: Some("ALPHA@EXAMPLE".to_owned()),
                 status: Some(AccountStatus::Normal),
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -2150,7 +2150,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 search: None,
                 status: Some(AccountStatus::RateLimited),
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             AccountRuntimeSnapshot {
                 model_cooldowns: BTreeMap::new(),
@@ -2181,7 +2181,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                 search: Some("example.invalid".to_owned()),
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )
@@ -2199,7 +2199,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
                     search: Some(search.to_owned()),
                     status: None,
                     plan_type: None,
-                    sort: None,
+                    sort: Vec::new(),
                 },
                 Default::default(),
             )
@@ -2216,7 +2216,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         group_filter: None,
         search: None,
         status: Some(AccountStatus::Error),
-        sort: None,
+        sort: Vec::new(),
     };
     let error_accounts = store
         .list_accounts(error_filter.clone(), Default::default())
@@ -2242,10 +2242,10 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         .list_accounts(
             AccountListQuery {
                 page_size: PageSize::new(1).expect("page size"),
-                sort: Some(AccountSort {
+                sort: vec![AccountSort {
                     field: AccountSortField::Usage,
                     direction: SortDirection::Desc,
-                }),
+                }],
                 ..error_filter
             },
             Default::default(),
@@ -3197,7 +3197,7 @@ async fn transport_edit_only_changes_preference_and_rejects_stale_forms_atomical
                     search: None,
                     status: None,
                     plan_type: None,
-                    sort: None,
+                    sort: Vec::new(),
                 },
                 Default::default(),
             )

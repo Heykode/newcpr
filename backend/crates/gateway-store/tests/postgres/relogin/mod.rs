@@ -1684,10 +1684,10 @@ async fn relogin_count_sorts_before_pagination_and_list_detail_read_the_same_sta
                         search: None,
                         status: None,
                         plan_type: None,
-                        sort: Some(AccountSort {
+                        sort: vec![AccountSort {
                             field: AccountSortField::ReloginCount,
                             direction,
-                        }),
+                        }],
                     },
                     Default::default(),
                 )

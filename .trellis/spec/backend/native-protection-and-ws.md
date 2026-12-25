@@ -184,3 +184,4 @@ Do not synthesize retry headers from internal backoff durations or strip them fr
 errors. Keep existing status/code mapping and original diagnostic/accounting facts.
 
 - 隐私规则先在完整出站请求执行，再匹配同 Key/账号/连接的已清洗历史。稳定规则允许增量，规则结果或其他请求配置改变时保留完整输入，不能复用未清洗历史。
+- HTTP/WS 临时取走正文，按修改记录逆序还原，错误、取消、换号和 WS 回退均须恢复。不得复制整份未触碰的大字段；隐私规则不按正文总量拒绝。保留单目标 1 MiB、累计输入文本 16 MiB、10000 步、取消检查及预览限制。自动上下文扫描跳过无关历史和图片不消耗规则步数。

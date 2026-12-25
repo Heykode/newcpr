@@ -519,11 +519,7 @@ impl DefaultExecutionService {
         if !account_scope.allows_image_generation()
             && request.operation.image_generation_requested()
         {
-            return Err(GatewayError::new(
-                GatewayErrorKind::PolicyDenied,
-                "Image generation is not allowed by the API key's account groups.",
-            )
-            .with_client_code("image_generation_disabled"));
+            return Err(crate::error::DeniedGroupFeature::ImageGeneration.into());
         }
         if !account_scope.allows_subagents()
             && let Operation::Generate(generate) = &request.operation
@@ -534,11 +530,7 @@ impl DefaultExecutionService {
                 |_| None,
             )
         {
-            return Err(GatewayError::new(
-                GatewayErrorKind::PolicyDenied,
-                "Collaborative subagents are not allowed by the API key's account groups.",
-            )
-            .with_client_code("subagents_disabled"));
+            return Err(crate::error::DeniedGroupFeature::CollaborativeSubagents.into());
         }
         let session_protection = if let Some(store) = &self.session_protection {
             super::session_protection::SessionGuard::admit(

@@ -2544,7 +2544,7 @@ async fn accounts_list_should_return_complete_directory_semantics() {
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("complete account directory");
@@ -2727,7 +2727,7 @@ async fn accounts_should_fill_missing_plan_from_quota_without_overriding_known_s
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .expect("account list");
@@ -2754,6 +2754,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     let events = events();
     let openai = FakeProviderAdmin::new("openai", events.clone());
     openai.set_quota(ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -2806,7 +2807,7 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("one failing quota must not fail the directory page");
@@ -3014,7 +3015,7 @@ async fn accounts_list_should_prefer_credential_error_over_quota_exhaustion() {
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("usage-limited account directory");
@@ -3044,7 +3045,7 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("unknown account directory");
@@ -3059,6 +3060,7 @@ async fn accounts_list_should_map_unknown_credential_to_error_not_normal() {
 async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -3097,7 +3099,7 @@ async fn accounts_list_should_not_derive_rate_limited_from_provider_quota_view()
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("account directory with display quota cooldown");
@@ -3176,6 +3178,7 @@ async fn retired_state_metadata_is_absent_from_account_list_and_detail_in_every_
 async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
     let provider = FakeProviderAdmin::new("openai", events());
     provider.set_quota(ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -3214,7 +3217,7 @@ async fn accounts_list_should_not_derive_exhaustion_from_provider_quota_view() {
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("account directory with display quota limit");
@@ -4180,6 +4183,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::hours(1);
     provider.set_quota(ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -4223,7 +4227,7 @@ async fn accounts_list_should_attach_local_usage_to_quota_windows() {
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("quota window usage");
@@ -4308,7 +4312,7 @@ async fn accounts_list_and_quota_refresh_should_select_the_same_weekly_or_monthl
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .expect("list accounts");
@@ -4343,6 +4347,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
     let provider = FakeProviderAdmin::new("openai", events());
     let reset_at = Utc::now() + TimeDelta::days(7);
     let mut quota = ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -4421,7 +4426,7 @@ async fn account_windows_attach_only_the_usage_allowed_by_the_provider() {
             search: None,
             status: None,
             plan_type: None,
-            sort: None,
+            sort: Vec::new(),
         })
         .await
         .expect("quota window usage");
@@ -4658,6 +4663,7 @@ pub(super) fn document() -> ProviderDocument {
 
 pub(super) fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -4717,7 +4723,7 @@ fn account_list_query() -> AccountListQuery {
         search: None,
         status: None,
         plan_type: None,
-        sort: None,
+        sort: Vec::new(),
     }
 }
 
@@ -5176,7 +5182,7 @@ async fn accounts_list_and_detail_keep_recent_week_usage_separate_from_group_quo
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             })
             .await
             .unwrap();

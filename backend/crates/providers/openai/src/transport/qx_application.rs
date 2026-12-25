@@ -106,7 +106,15 @@ pub fn project_response_request(
     context: CodexRequestContext<'_>,
 ) -> CodexResponsesRequest {
     let mut projected = request.clone();
-    project_response_copy(&mut projected, context, None);
+    project_response_copy(
+        &mut projected,
+        context,
+        None,
+        &mut Default::default(),
+        &mut Default::default(),
+        None,
+    )
+    .expect("projection without cancellation");
     projected
 }
 
@@ -114,14 +122,25 @@ pub(super) fn project_response_copy(
     projected: &mut CodexResponsesRequest,
     context: CodexRequestContext<'_>,
     profile: Option<&CodexWireProfile>,
-) {
+    edits: &mut super::edits::BodyEdits,
+    privacy: &mut gateway_core::settings::privacy::PrivacyProjection,
+    cancellation: Option<&gateway_core::lifecycle::CancellationToken>,
+) -> Result<(), gateway_core::settings::privacy::PrivacyError> {
     if projected.identity_seed.is_none() {
         projected.identity_seed = Some(identity_seed(projected, context.request_id));
     }
     let mapped = std::cell::RefCell::new(std::collections::BTreeMap::new());
     let mut body = Value::Object(std::mem::take(projected.body_mut()));
     let scope = correlation_scope(projected, context).map(|scope| scope.recording(&mapped));
-    project_body(&mut body, profile, scope, projected.guardian_role);
+    let result = super::client_projection::project_context(
+        &mut body,
+        profile,
+        scope,
+        projected.guardian_role,
+        edits,
+        privacy,
+        cancellation,
+    );
     if scope.is_some() {
         projected.correlation_originals = mapped.into_inner();
     }
@@ -129,47 +148,10 @@ pub(super) fn project_response_copy(
         unreachable!("context projection preserves the request object");
     };
     *projected.body_mut() = body;
+    result
 }
 
-pub(super) fn project_response_body(
-    body: &mut Value,
-    request: &CodexResponsesRequest,
-    context: CodexRequestContext<'_>,
-    profile: &CodexWireProfile,
-) {
-    project_body(
-        body,
-        Some(profile),
-        correlation_scope(request, context),
-        request.guardian_role,
-    );
-}
-
-fn project_body(
-    body: &mut Value,
-    profile: Option<&CodexWireProfile>,
-    scope: Option<AccountCorrelation<'_>>,
-    guardian: Option<CodexGuardianRole>,
-) {
-    // Each pass enforces the snapshot byte limit. Sync versions before expanding short IDs.
-    if let Some(profile) = profile {
-        profile.apply_response_identity(body);
-    }
-    let Some(scope) = scope else { return };
-    super::correlation::scope_git_context(body, scope);
-    let Some(body) = body.as_object_mut() else {
-        return;
-    };
-    project_identity_fields(body, scope, guardian);
-    if let Some(metadata) = body
-        .get_mut("client_metadata")
-        .and_then(Value::as_object_mut)
-    {
-        project_identity_fields(metadata, scope, None);
-    }
-}
-
-fn correlation_scope<'a>(
+pub(super) fn correlation_scope<'a>(
     request: &'a CodexResponsesRequest,
     context: CodexRequestContext<'a>,
 ) -> Option<AccountCorrelation<'a>> {
@@ -183,20 +165,26 @@ fn correlation_scope<'a>(
     )
 }
 
-fn project_identity_fields(
+pub(super) fn project_identity_fields(
     fields: &mut Map<String, Value>,
     scope: AccountCorrelation<'_>,
     guardian: Option<CodexGuardianRole>,
+    path: &str,
+    edits: &mut super::edits::BodyEdits,
 ) {
-    scope.scope_fields(fields, guardian);
+    scope.project_fields(fields, guardian, path, edits);
     for key in ["turn_metadata", "turnMetadata", "x-codex-turn-metadata"] {
         match fields.get_mut(key) {
-            Some(Value::Object(metadata)) => scope.scope_fields(metadata, None),
+            Some(Value::Object(metadata)) => {
+                scope.project_fields(metadata, None, &format!("{path}/{key}"), edits)
+            }
             Some(Value::String(raw)) => {
                 if let Ok(Value::Object(mut metadata)) = serde_json::from_str(raw) {
                     scope.scope_fields(&mut metadata, None);
-                    if let Some(encoded) = super::request::encode_turn_metadata(&metadata) {
-                        *raw = encoded;
+                    if let Some(encoded) = super::request::encode_turn_metadata(&metadata)
+                        && *raw != encoded
+                    {
+                        edits.save_text(format!("{path}/{key}"), std::mem::replace(raw, encoded));
                     }
                 }
             }
@@ -286,7 +274,7 @@ pub fn apply_response_headers(
             .and_then(|value| value.to_str().ok())
             && let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(raw)
         {
-            project_identity_fields(&mut fields, scope, None);
+            project_identity_fields(&mut fields, scope, None, "", &mut Default::default());
             if let Some(raw) = super::request::encode_turn_metadata(&fields) {
                 headers.insert("x-codex-turn-metadata", HeaderValue::from_str(&raw)?);
             }

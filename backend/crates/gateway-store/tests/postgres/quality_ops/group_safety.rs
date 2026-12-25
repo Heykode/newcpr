@@ -296,7 +296,7 @@ async fn quality_group_candidates_follow_real_account_group_and_status_transitio
         status: Some(AccountStatus::Normal),
         search: None,
         plan_type: None,
-        sort: None,
+        sort: Vec::new(),
     };
     assert!(
         accounts

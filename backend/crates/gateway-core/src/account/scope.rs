@@ -312,8 +312,7 @@ impl ClientRoutingScope {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrozenAccountScope {
     request_profiles: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
-    allow_image_generation: bool,
-    allow_subagents: bool,
+    permissions: crate::account::GroupPermissions,
     directory: Arc<RuntimeAccountDirectory>,
     client_scope: ClientRoutingScope,
     fast_mode_override: Option<FastMode>,
@@ -377,30 +376,34 @@ impl FrozenAccountScope {
     }
 
     #[must_use]
-    pub const fn with_image_generation(mut self, allowed: bool) -> Self {
-        self.allow_image_generation = allowed;
+    pub const fn with_permissions(mut self, permissions: crate::account::GroupPermissions) -> Self {
+        self.permissions = permissions;
         self
     }
+    #[must_use]
+    pub const fn with_image_generation(mut self, allowed: bool) -> Self {
+        self.permissions.image_generation = allowed;
+        self
+    }
+    pub const fn permissions(&self) -> crate::account::GroupPermissions {
+        self.permissions
+    }
     pub const fn allows_image_generation(&self) -> bool {
-        self.allow_image_generation
+        self.permissions.image_generation
     }
 
     #[must_use]
     pub const fn allows_subagents(&self) -> bool {
-        self.allow_subagents
+        self.permissions.subagents
     }
 
     /// 与 Key 授权范围一同冻结；具体字段只由对应 Provider 解释
     #[must_use]
-    pub const fn new(
-        directory: Arc<RuntimeAccountDirectory>,
-        client_scope: ClientRoutingScope,
-    ) -> Self {
+    pub fn new(directory: Arc<RuntimeAccountDirectory>, client_scope: ClientRoutingScope) -> Self {
         Self {
             directory,
             request_profiles: BTreeMap::new(),
-            allow_image_generation: true,
-            allow_subagents: true,
+            permissions: Default::default(),
             client_scope,
             fast_mode_override: None,
             quality_model_account: None,
@@ -411,7 +414,7 @@ impl FrozenAccountScope {
 
     #[must_use]
     pub const fn with_subagents(mut self, allowed: bool) -> Self {
-        self.allow_subagents = allowed;
+        self.permissions.subagents = allowed;
         self
     }
 

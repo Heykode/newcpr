@@ -184,16 +184,29 @@ impl<'a> AccountCorrelation<'a> {
         object: &mut Map<String, Value>,
         guardian: Option<CodexGuardianRole>,
     ) {
+        self.project_fields(object, guardian, "", &mut Default::default());
+    }
+
+    pub(super) fn project_fields(
+        self,
+        object: &mut Map<String, Value>,
+        guardian: Option<CodexGuardianRole>,
+        path: &str,
+        edits: &mut super::edits::BodyEdits,
+    ) {
         // Resolve the composite key against unmodified metadata, never against a projected ID.
         let mut cache = self.internal_cache_key(object, guardian);
         for (key, value) in object {
             let Value::String(raw) = value else { continue };
-            if key == "prompt_cache_key"
-                && let Some(scoped) = cache.take()
+            let next = if key == "prompt_cache_key" {
+                cache.take()
+            } else {
+                None
+            };
+            if let Some(scoped) = next.or_else(|| self.field(key, raw))
+                && scoped != *raw
             {
-                *raw = scoped;
-            } else if let Some(scoped) = self.field(key, raw) {
-                *raw = scoped;
+                edits.save_text(format!("{path}/{key}"), std::mem::replace(raw, scoped));
             }
         }
     }
@@ -244,19 +257,17 @@ impl<'a> AccountCorrelation<'a> {
     }
 }
 
-pub(super) fn scope_git_context(body: &mut Value, scope: AccountCorrelation<'_>) {
-    crate::automatic_context::map_git_contexts(body, |git| {
-        let mut changed = 0;
-        for name in ["sessionId", "threadId"] {
-            if let Some(Value::String(raw)) = git.get_mut(name)
-                && let Some(mapped) = scope.field(name, raw)
-            {
-                *raw = mapped;
-                changed += 1;
-            }
+pub(super) fn scope_git_fields(git: &mut Value, scope: AccountCorrelation<'_>) -> usize {
+    let mut changed = 0;
+    for name in ["sessionId", "threadId"] {
+        if let Some(Value::String(raw)) = git.get_mut(name)
+            && let Some(mapped) = scope.field(name, raw)
+        {
+            *raw = mapped;
+            changed += 1;
         }
-        changed
-    });
+    }
+    changed
 }
 
 pub(crate) fn scope_file_thread(

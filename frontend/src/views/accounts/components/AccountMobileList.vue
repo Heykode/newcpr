@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountRow } from '../constants'
-import type { BaseTableProps, BaseTableSort } from '@/components/base/BaseTable/columns'
-import { ArrowDown, ArrowUp } from '@lucide/vue'
+import type { BaseTableProps, BaseTableSortState } from '@/components/base/BaseTable/columns'
+import { ArrowDown, ArrowUp, Plus, X } from '@lucide/vue'
 import { computed, shallowRef, watch } from 'vue'
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
@@ -20,7 +20,9 @@ const props = withDefaults(defineProps<BaseTableProps<AccountRow> & {
   expandedRowKeys: () => [],
   emptyText: '暂无账号数据',
 })
-const emit = defineEmits<{ sortChange: [sort: BaseTableSort | undefined] }>()
+const emit = defineEmits<{ 'update:sortState': [state: BaseTableSortState] }>()
+const rules = computed(() => Object.entries(props.sortState ?? {}))
+const adding = shallowRef(false)
 const retainedRows = shallowRef<AccountRow[]>([])
 watch([() => props.rows, () => props.loading], ([rows, loading]) => {
   if (rows.length || !loading)
@@ -55,8 +57,27 @@ const tones = {
   quota_exhausted: 'border-l-cp-warning',
 }
 
-function changeSort(key: string | undefined) {
-  emit('sortChange', key ? { key, direction: props.sort?.direction ?? 'asc' } : undefined)
+function options(index: number) {
+  return sortOptions.value.filter(({ value }) => value
+    ? value === rules.value[index]?.[0] || !Object.hasOwn(props.sortState ?? {}, value)
+    : index === 0)
+}
+
+function changeSort(index: number, key?: string) {
+  const next = [...rules.value]
+  adding.value = false
+  if (key)
+    next[index] = [key, next[index]?.[1] ?? 'asc']
+  else if (index === 0 && key === '')
+    next.length = 0
+  else next.splice(index, 1)
+  emit('update:sortState', Object.fromEntries(next))
+}
+
+function reverse(index: number) {
+  const rule = rules.value[index]
+  if (rule)
+    emit('update:sortState', { ...props.sortState, [rule[0]]: rule[1] === 'asc' ? 'desc' : 'asc' })
 }
 </script>
 
@@ -68,23 +89,32 @@ function changeSort(key: string | undefined) {
         <span>当前页</span>
         <span v-if="selectedRowKeys.length" class="text-cp-primary-text">已选 {{ selectedRowKeys.length }}</span>
       </div>
-      <div class="flex min-w-0 items-center gap-1">
-        <BaseSelect
-          class="w-32"
-          aria-label="账号排序"
-          :model-value="sort?.key ?? ''"
-          :options="sortOptions"
-          :disabled="loading"
-          @update:model-value="changeSort"
-        />
-        <BaseIconButton
-          :label="sort?.direction === 'desc' ? '切换为升序' : '切换为降序'"
-          :disabled="!sort || loading"
-          @click="sort && emit('sortChange', { key: sort.key, direction: sort.direction === 'asc' ? 'desc' : 'asc' })"
-        >
-          <ArrowDown v-if="sort?.direction === 'desc'" class="size-4" />
-          <ArrowUp v-else class="size-4" />
-        </BaseIconButton>
+      <div class="grid min-w-0 gap-1">
+        <div v-for="n in Math.max(1, rules.length + Number(adding))" :key="n" class="flex min-w-0 items-center gap-1">
+          <span v-if="rules.length > 1 || adding" class="text-cp-xs text-cp-text-secondary tabular-nums">{{ n }}</span>
+          <BaseSelect
+            class="w-32"
+            :aria-label="n === 1 ? '账号排序' : `第 ${n} 排序条件`"
+            :model-value="rules[n - 1]?.[0] ?? ''"
+            :options="options(n - 1)"
+            :disabled="loading"
+            @update:model-value="changeSort(n - 1, $event ?? '')"
+          />
+          <BaseIconButton
+            :label="rules[n - 1]?.[1] === 'desc' ? '切换为升序' : '切换为降序'"
+            :disabled="!rules[n - 1] || loading"
+            @click="reverse(n - 1)"
+          >
+            <ArrowDown v-if="rules[n - 1]?.[1] === 'desc'" class="size-4" />
+            <ArrowUp v-else class="size-4" />
+          </BaseIconButton>
+          <BaseIconButton v-if="n > 1 || rules.length > 1" :label="`移除第 ${n} 排序条件`" :disabled="loading" @click="rules[n - 1] ? changeSort(n - 1) : adding = false">
+            <X class="size-4" />
+          </BaseIconButton>
+          <BaseIconButton v-if="n === rules.length && !adding && options(rules.length).length" label="添加排序条件" :disabled="loading" @click="adding = true">
+            <Plus class="size-4" />
+          </BaseIconButton>
+        </div>
       </div>
     </div>
     <div v-loading="loading" class="relative grid min-h-24 min-w-0 gap-2">

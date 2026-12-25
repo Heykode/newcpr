@@ -216,7 +216,30 @@ async fn live_sideband_rejects_revoked_scope_without_claiming_call() {
     ));
     let key = ClientApiKeyId::new("key_openai_contract").unwrap();
     // 同一 call 连续拒绝不能遗留 claim，后续请求仍应得到权限错误而不是 busy
-    for account_scope in [&absent_account, &absent_account] {
+    let denied_live = Arc::new(scope().as_ref().clone().with_permissions(
+        gateway_core::account::GroupPermissions {
+            live: false,
+            ..Default::default()
+        },
+    ));
+    let disabled = super::contract::context_for_scope(
+        gateway_core::engine::RequestAttemptContext::new(
+            gateway_core::engine::ModelRequestId::new("req_live_disabled").unwrap(),
+            key.clone(),
+        ),
+        CancellationToken::new(),
+        denied_live.clone(),
+    );
+    let error = provider
+        .execute(live_request(), disabled)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        gateway_core::error::GatewayError::from_provider(&error).client_error_code(),
+        Some("live_disabled")
+    );
+    for account_scope in [&absent_account, &denied_live, &absent_account] {
         let error = gateway
             .open_sideband(LiveSidebandRequest {
                 session_affinity_ttl: std::time::Duration::from_hours(24),

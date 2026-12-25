@@ -1588,6 +1588,11 @@ fn group_feature_permissions_merge_independently_with_deny_precedence() {
                             "Restricted".to_owned(),
                             group_enabled,
                         )
+                        .with_permissions(gateway_core::account::GroupPermissions {
+                            sound: allowed,
+                            video_understanding: !allowed,
+                            ..Default::default()
+                        })
                         .with_image_generation(allowed)
                         .with_subagents(!allowed),
                         SnapshotAccountGroupFacts::new(
@@ -1595,6 +1600,11 @@ fn group_feature_permissions_merge_independently_with_deny_precedence() {
                             "Open".to_owned(),
                             true,
                         )
+                        .with_permissions(gateway_core::account::GroupPermissions {
+                            sound: other_allowed,
+                            live: other_allowed,
+                            ..Default::default()
+                        })
                         .with_image_generation(other_allowed)
                         .with_subagents(!other_allowed),
                     ],
@@ -1622,6 +1632,12 @@ fn group_feature_permissions_merge_independently_with_deny_precedence() {
                     .account_scope()
                     .clone();
                 assert!(scope.allows(&account_id));
+                assert_eq!(
+                    scope.permissions().sound,
+                    !bound || (allowed && other_allowed)
+                );
+                assert_eq!(scope.permissions().video_understanding, !bound || !allowed);
+                assert_eq!(scope.permissions().live, !bound || other_allowed);
                 assert_eq!(
                     scope.allows_subagents(),
                     !bound || (!allowed && !other_allowed)

@@ -1976,6 +1976,7 @@ fn project_overdraft(
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Vec::new(),
         credits: None,

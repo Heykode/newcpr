@@ -930,7 +930,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
         };
         Ok(project_quota(
             snapshot,
-            account.quota().is_exhausted(),
+            account.quota(),
             account.quota_settings(),
         ))
     }
@@ -991,7 +991,7 @@ impl ProviderAdmin for OpenAiAdminProvider {
                 };
                 Ok(project_quota(
                     snapshot,
-                    request.account.quota.is_exhausted(),
+                    request.account.quota,
                     &request.account.quota_settings,
                 ))
             })
@@ -1522,6 +1522,7 @@ fn account_matches_record(account: &ProviderAccount, record: &AccountRecord) -> 
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Vec::new(),
         plan_type_display: None,
@@ -1537,7 +1538,7 @@ fn empty_quota() -> ProviderQuota {
 
 fn project_quota(
     snapshot: Option<CodexAccountQuotaSnapshot>,
-    limit_reached: bool,
+    state: gateway_core::account::QuotaState,
     limits: &gateway_core::account::AccountQuotaSettings,
 ) -> ProviderQuota {
     let paused_windows = snapshot
@@ -1550,14 +1551,17 @@ fn project_quota(
         })
         .unwrap_or_default();
     let mut quota = snapshot
-        .map(project_quota_snapshot)
+        .map(|snapshot| project_quota_snapshot(snapshot, state))
         .unwrap_or_else(empty_quota);
-    quota.limit_reached = limit_reached;
+    quota.limit_reached = state.is_exhausted();
     quota.paused_windows = paused_windows;
     quota
 }
 
-fn project_quota_snapshot(snapshot: CodexAccountQuotaSnapshot) -> ProviderQuota {
+fn project_quota_snapshot(
+    snapshot: CodexAccountQuotaSnapshot,
+    state: gateway_core::account::QuotaState,
+) -> ProviderQuota {
     let mut provider_data = Map::new();
     provider_data.insert(
         "remaining_percent".to_owned(),
@@ -1594,10 +1598,8 @@ fn project_quota_snapshot(snapshot: CodexAccountQuotaSnapshot) -> ProviderQuota 
             provider_data: None,
         })
         .collect();
-    // 快照级 limit_reached 只看滚动后的窗口触顶：顶层标记是观测事实，不能
-    // 在窗口全部过期后继续维持限流。
-    let limit_reached = quota_windows_limit_reached(&windows);
     ProviderQuota {
+        weekly_recovery_pending: snapshot.weekly_recovery_pending(state),
         shift_usage: snapshot.shift_usage(),
         paused_windows: Vec::new(),
         plan_type_display: None,
@@ -1610,7 +1612,7 @@ fn project_quota_snapshot(snapshot: CodexAccountQuotaSnapshot) -> ProviderQuota 
             unlimited: credits.unlimited,
             balance: credits.balance.clone(),
         }),
-        limit_reached,
+        limit_reached: state.is_exhausted(),
         provider_data: Some(ProviderDocument::new(OpaqueProviderData::new(
             provider_data,
         ))),
@@ -1706,10 +1708,6 @@ fn should_project_quota_window(window: &CodexQuotaWindow) -> bool {
         || window.reset_at().is_some()
         || window.used_percent().is_some_and(|used| used > 0.0)
         || window.limit_reached()
-}
-
-fn quota_windows_limit_reached(windows: &[ProviderQuotaWindow]) -> bool {
-    windows.iter().any(|window| window.limit_reached)
 }
 
 const fn quota_group(kind: CodexQuotaWindowKind) -> &'static str {

@@ -89,38 +89,28 @@ fn stable_cli_version(value: &str) -> Option<semver::Version> {
 }
 
 impl CodexWireProfile {
-    pub(crate) fn apply_response_identity(&self, body: &mut Value) {
-        if self.passthrough {
-            return;
-        }
-        if let Some(Value::String(originator)) = body
-            .get_mut("client_metadata")
-            .and_then(|metadata| metadata.get_mut("originator"))
-        {
-            originator.clone_from(&self.originator);
-        }
+    pub(crate) fn apply_git_versions(&self, git: &mut Value) -> usize {
         // CLI 原始 UA 可携带继承的 Desktop 发布资料，不能把它当作实际应用版本。
         let desktop = !self.desktop_version.is_empty()
             && (self.raw_user_agent.is_none() || self.originator == baseline::DESKTOP_ORIGINATOR);
-        crate::automatic_context::map_git_contexts(body, |git| {
-            let mut changed = 0;
-            for (name, version) in [
-                ("appServerVersion", Some(&self.codex_version)),
-                ("appVersion", desktop.then_some(&self.desktop_version)),
-            ] {
-                let Some(current) = git.get_mut(name) else {
-                    continue;
-                };
-                if current.is_string() || current.is_null() {
-                    let next = version.cloned().map_or(Value::Null, Value::String);
-                    if *current != next {
-                        *current = next;
-                        changed += 1;
-                    }
+
+        let mut changed = 0;
+        for (name, version) in [
+            ("appServerVersion", Some(&self.codex_version)),
+            ("appVersion", desktop.then_some(&self.desktop_version)),
+        ] {
+            let Some(current) = git.get_mut(name) else {
+                continue;
+            };
+            if current.is_string() || current.is_null() {
+                let next = version.cloned().map_or(Value::Null, Value::String);
+                if *current != next {
+                    *current = next;
+                    changed += 1;
                 }
             }
-            changed
-        });
+        }
+        changed
     }
 
     fn set_cli_version(&mut self, version: &str) {

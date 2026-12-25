@@ -24,11 +24,10 @@ pub(crate) trait McpPreflight: Sync {
     fn validate(&self, body: &[u8]) -> Result<(), gateway_core::error::ProviderError>;
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum AppsMcp<'a> {
     Discover(
         &'a gateway_protocol::openai::mcp::Discovery,
-        gateway_protocol::openai::mcp::ToolFilter,
+        Box<gateway_protocol::openai::mcp::ToolFilter>,
     ),
     Call {
         id: &'a serde_json::Value,
@@ -36,7 +35,6 @@ pub(crate) enum AppsMcp<'a> {
     },
 }
 
-#[derive(Clone, Copy)]
 pub(crate) enum JsonEndpoint<'a> {
     Native(&'a str),
     MediaFile(&'a str),
@@ -88,15 +86,29 @@ impl CodexBackendClient {
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
-            let original = value.clone();
-            self.apply_privacy(&mut value, &mut headers)?;
-            if value == original {
-                body
+            let identity = super::client_video::media_identity(&endpoint, &value);
+            let mut projection = gateway_core::settings::privacy::PrivacyProjection::default();
+            self.apply_privacy(&mut value, &mut headers, Some(&mut projection))?;
+            if let Some(restore) = projection.restore {
+                if identity != super::client_video::media_identity(&endpoint, &value) {
+                    return Err(CodexClientError::Privacy(
+                        gateway_core::settings::privacy::PrivacyError {
+                            rule_index: 0,
+                            reason: "隐私规则不能改写媒体调用身份或资源引用",
+                        },
+                    ));
+                }
+                let edited =
+                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?;
+                restore(&mut value);
+                // 多步改写可能互相抵消，保留未变化的原始空白及重复字段
+                if matches_encoded_json(&value, &edited) {
+                    body
+                } else {
+                    Bytes::from(edited)
+                }
             } else {
-                super::client_video::check_media_identity(endpoint, &original, &value)?;
-                Bytes::from(
-                    serde_json::to_vec(&value).map_err(CodexClientError::RequestBodyEncode)?,
-                )
+                body
             }
         } else {
             body
@@ -184,6 +196,26 @@ impl CodexBackendClient {
             transport_metrics,
         })
     }
+}
+
+/// 对照已编码的结果，不为原始图片或媒体请求再分配一份完整正文
+fn matches_encoded_json(original: &serde_json::Value, encoded: &[u8]) -> bool {
+    struct Compare<'a>(&'a [u8]);
+    impl std::io::Write for Compare<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .strip_prefix(bytes)
+                .ok_or_else(|| std::io::Error::other("JSON differs"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = Compare(encoded);
+    serde_json::to_writer(&mut writer, original).is_ok() && writer.0.is_empty()
 }
 
 pub(super) async fn http_json_upstream_error(

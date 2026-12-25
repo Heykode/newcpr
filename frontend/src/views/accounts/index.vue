@@ -86,6 +86,17 @@ function openQuotaForecast(account: AccountRow) {
   forecastOpen.value = true
 }
 
+const visibleColumnKeys = useLocalStorage<string[]>(
+  'cpr.accounts.visible-columns',
+  [...defaultAccountColumnKeys],
+  { serializer: { read: readAccountColumnKeys, write: writeAccountColumnKeys } },
+)
+const usageColumn = accountColumns.find(column => column.key === 'usage')
+const visibleAccountColumns = computed(() => accountColumns.filter(column =>
+  ['expander', 'selection', 'actions'].includes(column.key)
+  || visibleColumnKeys.value.includes(column.key),
+))
+
 const {
   loading,
   refreshing,
@@ -105,8 +116,7 @@ const {
   replaceAccount: replaceAccountQuery,
   handlePageChange,
   handlePageSizeChange,
-  handleSortChange,
-} = useAccountsQuery()
+} = useAccountsQuery(() => isMobile.value ? accountColumns : visibleAccountColumns.value)
 const { selectedAccountsById, getSelectedAccounts } = useSelectedAccounts(accounts, selectedIds)
 
 const {
@@ -378,16 +388,6 @@ const {
 })
 
 const ruler = useColumnRuler('accounts')
-const visibleColumnKeys = useLocalStorage<string[]>(
-  'cpr.accounts.visible-columns',
-  [...defaultAccountColumnKeys],
-  { serializer: { read: readAccountColumnKeys, write: writeAccountColumnKeys } },
-)
-const usageColumn = accountColumns.find(column => column.key === 'usage')
-const visibleAccountColumns = computed(() => accountColumns.filter(column =>
-  ['expander', 'selection', 'actions'].includes(column.key)
-  || visibleColumnKeys.value.includes(column.key),
-))
 const { width: tableWidth } = useElementSize(useTemplateRef<HTMLElement>('tableArea'))
 const tableColumns = computed(() => {
   if (isMobile.value)
@@ -567,6 +567,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
           <component
             :is="isMobile ? AccountMobileList : AccountDesktopTable"
             ref="accountTable"
+            v-model:sort-state="sort"
             :class="[isMobile ? undefined : 'account-table min-h-100 flex-1 [--cp-table-row-height:72px] contain-size @lg/page:min-h-48', { 'select-none': isDragging }]"
             v-bind="isMobile ? { hasTotp: hasReloginTotp } : {}"
             column-layout="content"
@@ -576,9 +577,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
             :loading="loading"
             :selected-row-keys="selectedRowKeys"
             :expanded-row-keys="expandedRowKeys"
-            :sort="sort"
             :empty-text="t('accounts.page.noAccountDataYet')"
-            @sort-change="handleSortChange"
             @mousedown="onMouseDown"
           >
             <template #expander="{ row }">
@@ -961,6 +960,12 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
 .account-table :deep(th[data-column-key='status'] [data-sort-button]),
 .account-table :deep(th[data-column-key='planType'] [data-sort-button]) {
   position: relative;
+}
+
+.account-table :deep(th[data-column-key='status'] [data-sort-priority]),
+.account-table :deep(th[data-column-key='planType'] [data-sort-priority]) {
+  position: absolute;
+  inset-inline-end: calc(100% + 4px);
 }
 
 .account-table :deep(th[data-column-key='status'] [data-sort-indicator]),

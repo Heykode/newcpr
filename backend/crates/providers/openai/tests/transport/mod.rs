@@ -567,7 +567,7 @@ pub(crate) async fn read_http_request_with_body(stream: &mut TcpStream) -> Vec<u
     request
 }
 
-async fn write_completed_sse_response(stream: &mut TcpStream) {
+pub(crate) async fn write_completed_sse_response(stream: &mut TcpStream) {
     let body = concat!(
         "event: response.created\n",
         "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_http_fallback\",\"model\":\"gpt-test\"}}\n\n",

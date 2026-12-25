@@ -250,6 +250,8 @@ API 处理入口鉴权、已初始化通知和 ping。Provider 负责选号、�
 协议层使用锁定的 rmcp 解析与生成消息。文件确认和引用操作要求原文件归属，文件字节由客户端直传。
 [白名单](../backend/crates/providers/openai/src/provider/media/allowlist.rs) 与
 [准入策略](../backend/crates/providers/openai/src/provider/media/policy.rs) 共同约束发现与直调。
+`FrozenAccountScope` 对全部绑定组逐项取交集，只有启用组贡献账号和模型授权。`media/request` 的上传和确认
+复用连接器权限；无模型 MCP 和文件按账号范围检查，绑定模型的文件及 Live 还需模型资格。拒绝不重试。
 `media/sound.rs` 处理任务归属和公共音色检查，`transport/client_video.rs` 在同一租约内先预检再调用。
 创建后用资源类型和 ID 的摘要在共享 Redis 中绑定创建 Key、账号与 OAuth 身份摘要。
 Store 原子比较记录版本，文件确认只更新下载地址摘要并保留准入时的到期时间。
@@ -259,6 +261,12 @@ Live 事件连接使用 30 秒独占租约，每 10 秒续租，续租和释放�
 管理端在启动时注册唯一的隐私策略实现和安装种子处理方。保存、预览和运行快照共用同一编译器；
 批量编辑 Client Key 在行锁内逐把合并，不能把种子写给其他平台。数据面入站和 Provider 出站
 共用 `gateway_protocol::request` 的客户端凭据识别规则，透传画像不放行客户端凭据或原始安装标识。
+Responses 通过 `transport/client_projection` 临时移出正文，出站结束、取消和出错时逆序恢复输入、
+续接前缀、隐私及身份改写。HTTP 回退以恢复后的原请求重新投影，不叠加上一次处理。
+
+重置卡确认由 Store 在消费事务内登记 `recovery_check_at`，Admin 复用现有检查租约，
+按[复查计划](api.md#自动重置卡的周额度模式)主动读额度。Provider 只报告对应耗尽记录的周窗口是否仍待确认；
+库存、独立临期和旧阈值检查不充当恢复证据。计划不凭空写回可用额度。
 
 过载等待策略由运行设置快照冻结到路由计划。仅当 Provider 明确标记容量拒绝且上游建议等待时间
 超过 `maxRetryAfterSeconds` 时才使用该策略。未超限时继续遵循上游等待建议。

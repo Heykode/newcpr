@@ -1,4 +1,4 @@
-import type { AccountGroup, AccountModelAccess, GroupFastMode } from '@/api'
+import type { AccountGroup, AccountGroupPermissions, AccountModelAccess, GroupFastMode } from '@/api'
 import { watchDebounced } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 
@@ -21,10 +21,10 @@ import { formatDateTime } from '@/utils/date'
 import { accountModelAccessError } from '@/views/accounts/utils/modelAccess'
 import { DEFAULT_ACCOUNT_GROUP_COLOR } from '../constants'
 
-export interface AccountGroupFormValue {
-  allowSubagents: boolean
+const permissionKeys = ['allowImageGeneration', 'allowSubagents', 'allowSound', 'allowVideoUnderstanding', 'allowLive'] as const
+
+export interface AccountGroupFormValue extends AccountGroupPermissions {
   modelAccess: AccountModelAccess | undefined
-  allowImageGeneration: boolean
   fastMode: GroupFastMode
   name: string
   description: string
@@ -64,6 +64,7 @@ export function useAccountGroups() {
 
   const groups = computed(() => query.items.value.map(group => ({
     ...group,
+    allowImageGeneration: group.allowImageGeneration ?? true,
     fastMode: group.fastMode ?? (group.disableFast ? 'disabled' : 'default'),
     updatedAtDisplay: formatDateTime(group.updatedAt),
   })))
@@ -129,8 +130,11 @@ export function useAccountGroups() {
     form.value = {
       fastMode: group.fastMode ?? (group.disableFast ? 'disabled' : 'default'),
       allowImageGeneration: group.allowImageGeneration ?? true,
-      allowSubagents: group.allowSubagents,
-      modelAccess: structuredClone(group.modelAccess),
+      allowSubagents: group.allowSubagents ?? true,
+      allowSound: group.allowSound ?? true,
+      allowVideoUnderstanding: group.allowVideoUnderstanding ?? true,
+      allowLive: group.allowLive ?? true,
+      modelAccess: group.modelAccess && { ...group.modelAccess, models: [...group.modelAccess.models] },
       name: group.name,
       description: group.description ?? '',
       color: group.color,
@@ -162,15 +166,19 @@ export function useAccountGroups() {
       const updating = Boolean(editingGroup.value)
       const description = form.value.description.trim() || null
       const fastMode = form.value.fastMode
+      const changed: Partial<AccountGroupPermissions> = {}
+      for (const key of permissionKeys) {
+        if (!editingGroup.value || form.value[key] !== (editingGroup.value[key] ?? true))
+          changed[key] = form.value[key]
+      }
       if (editingGroup.value) {
-        await updateAccountGroup({ id: editingGroup.value.id, name, description, color, fastMode, allowSubagents: form.value.allowSubagents, modelAccess: form.value.modelAccess, allowImageGeneration: form.value.allowImageGeneration })
+        await updateAccountGroup({ id: editingGroup.value.id, name, description, color, fastMode, modelAccess: form.value.modelAccess, ...changed })
       }
       else {
         await createAccountGroup({
           fastMode,
-          allowSubagents: form.value.allowSubagents,
+          ...changed,
           modelAccess: form.value.modelAccess,
-          allowImageGeneration: form.value.allowImageGeneration,
           name,
           description,
           color,
@@ -334,5 +342,5 @@ export function useAccountGroups() {
 }
 
 function emptyForm(): AccountGroupFormValue {
-  return { name: '', description: '', color: DEFAULT_ACCOUNT_GROUP_COLOR, fastMode: 'default', disableFast: false, allowImageGeneration: true, allowSubagents: true, modelAccess: { mode: 'all', models: [] } }
+  return { name: '', description: '', color: DEFAULT_ACCOUNT_GROUP_COLOR, fastMode: 'default', disableFast: false, allowImageGeneration: true, allowSubagents: true, allowSound: true, allowVideoUnderstanding: true, allowLive: true, modelAccess: { mode: 'all', models: [] } }
 }

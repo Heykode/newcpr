@@ -975,6 +975,8 @@ pub struct ProviderQuotaReadRequest<'a> {
 /// Provider 已解析的 quota 结果及其不透明差异字段。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderQuota {
+    /// 周窗口的恢复仍待确认；其他窗口的耗尽不能延长自动用卡复查。
+    pub weekly_recovery_pending: bool,
     /// 与 Provider 选号使用同一账号级周额度观测，不依据预计重置时间推断恢复
     pub shift_usage: Option<gateway_core::account::duty::ShiftUsage>,
     pub paused_windows: Vec<String>,

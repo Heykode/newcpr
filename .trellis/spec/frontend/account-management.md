@@ -615,7 +615,12 @@ pagination.
   formatting; precision and expiry semantics remain unchanged.
 - A cleared table sort remains cleared in UI state. Apply the default newest
   first order in request construction, not by forcing UI state back to `desc`.
-- Persist account and downstream-Key sorting separately through `useTableSort`.
+- Persist account multi-sort through `useTableSortState`, and downstream-Key
+  single-sort separately through `useTableSort`. Preserve legacy `{ key, direction }`
+  preferences. Use mapped sortable fields in insertion order, drop hidden columns,
+  and reset paging for any rule change. Only the first rule sets `aria-sort`;
+  announce priority and direction for compound ordering. Mobile can change or
+  remove each rule without losing the remaining rules.
   Accept only current sortable keys and `asc`/`desc`; corrupt or obsolete values
   fall back to the existing request defaults. Clearing removes the saved value.
   Do not react to other tabs' storage changes while a paginated query is active:
@@ -1261,9 +1266,10 @@ SQL matches the stored account plan, trims grouped values, and applies the alias
 set and provider intersection before counting/paging. This change does not add
 quota-snapshot fallback to filtering. Raw queries retain single-value matching.
 
-`sortBy=planType` is independent of the filter. The server orders all matching
-rows by displayed plan, creation time and ID in the requested direction before
-paging. Do not re-sort a page locally.
+`sortBy=planType` is independent of the filter. Send paired comma-separated
+`sortBy` and `sortDirection` values. The server applies all keys in sequence
+before paging. Only a final displayed plan or group rule adds a creation-time
+tie break before ID. Do not re-sort a page locally.
 Persist the choice on desktop and mobile. A changed plan or display name on
 quota refresh requires reloading the current page, even if the ID is unchanged.
 
@@ -1312,7 +1318,10 @@ prefix for backend routes and rewrite Cookie Path and relative Location, includi
 
 ## v3.54.0 Native Admin Integration
 
-- Group forms persist modelAccess, allowSubagents and ultrafast through the real API.
+- Group forms persist modelAccess, Fast/Ultrafast and five independent permission
+  fields (`allowImageGeneration`, `allowSubagents`, `allowSound`,
+  `allowVideoUnderstanding`, `allowLive`). Default absent flags to true. Send
+  only changed permission fields on update; explain Key-wide denials on demand.
   Model shortcuts add gpt-image-2 and gpt-image-1.5 with exact-ID deduplication.
 - Client Key batch editing resets the draft when reopened and sends only selected
   patch fields. Closing statistics/alignment invalidates pending loads before the

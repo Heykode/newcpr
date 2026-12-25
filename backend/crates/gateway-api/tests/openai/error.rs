@@ -12,6 +12,30 @@ use gateway_api::openai::error::{
 };
 
 #[tokio::test]
+async fn media_group_denials_reach_http_without_retry_or_generic_policy_code() {
+    use gateway_core::error::DeniedGroupFeature;
+    for (feature, code) in [
+        (DeniedGroupFeature::Sound, "sound_disabled"),
+        (
+            DeniedGroupFeature::VideoUnderstanding,
+            "video_understanding_disabled",
+        ),
+        (DeniedGroupFeature::Live, "live_disabled"),
+    ] {
+        let provider = ProviderError::group_feature_denied(feature);
+        assert_eq!(provider.send_state(), UpstreamSendState::NotSent);
+        assert!(provider.retry_is_prohibited());
+        let response = engine_error_response(&EngineError::Provider(provider));
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get("retry-after").is_none());
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["code"], code);
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+    }
+}
+
+#[tokio::test]
 async fn client_content_error_param_reaches_http_json_without_changing_status() {
     for param in [
         None,

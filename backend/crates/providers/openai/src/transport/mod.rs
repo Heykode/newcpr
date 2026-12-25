@@ -11,6 +11,7 @@ mod client_live;
 mod client_projection;
 mod client_sse;
 mod correlation;
+mod edits;
 pub(crate) use correlation::{replace_body_fragment, scope_file_thread, scope_mcp_metadata};
 pub(crate) mod devices;
 pub mod diagnostics;

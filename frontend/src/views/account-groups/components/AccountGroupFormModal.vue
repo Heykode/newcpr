@@ -14,6 +14,7 @@ import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import BaseTextarea from '@/components/base/BaseTextarea.vue'
+import HelpPopover from '@/components/HelpPopover.vue'
 import ProviderSettingsSection from '@/components/ProviderSettingsSection.vue'
 import { t } from '@/i18n'
 import AccountModelAccessField from '@/views/accounts/components/AccountModelAccessField.vue'
@@ -44,18 +45,21 @@ async function requestSave() {
   if (!props.saving && await formRef.value?.validate().catch(() => false))
     emit('save')
 }
-const title = computed(() => props.group ? '编辑分组' : '创建分组')
-const description = computed(() => props.group
-  ? '修改分组名称和用途说明。'
-  : '创建后，可在账号管理中将账号加入这个分组。')
+const title = computed(() => props.group ? t('groups.actions.editGroup') : t('groups.filters.createGroup'))
+const permissions = computed(() => [
+  { key: 'allowImageGeneration', label: t('groups.editor.imageGeneration'), help: t('groups.editor.imageGenerationHelp') },
+  { key: 'allowSubagents', label: t('groups.editor.subagents'), help: t('groups.editor.subagentsHelp') },
+  { key: 'allowSound', label: t('groups.editor.sound'), help: t('groups.editor.soundHelp') },
+  { key: 'allowVideoUnderstanding', label: t('groups.editor.videoUnderstanding'), help: t('groups.editor.videoUnderstandingHelp') },
+  { key: 'allowLive', label: t('groups.editor.live'), help: t('groups.editor.liveHelp') },
+] as const)
 </script>
 
 <template>
   <BaseModal
     v-model="open"
     :title="title"
-    :description="description"
-    size="md"
+    size="lg"
     :dismissible="!saving"
   >
     <BaseForm ref="formElement" :model="form" :rules="rules" scroll-to-error focus-on-error novalidate class="grid gap-5" @submit="requestSave">
@@ -80,16 +84,18 @@ const description = computed(() => props.group
         <BaseTextarea
           v-model="form.description"
           :aria-label="t('groups.editor.groupDescription')"
-          :rows="4"
+          :rows="2"
           :placeholder="t('groups.editor.describePurposeOfThisGroup')"
           :disabled="saving"
         />
       </BaseFormItem>
       <AccountModelAccessField v-model="form.modelAccess" group-catalog :image-model-presets="commonImageModels" :disabled="saving" />
-      <BaseSwitch v-model="form.allowImageGeneration" label="允许生图" show-label :disabled="saving" />
       <ProviderSettingsSection v-model="provider" :disabled="saving">
         <div v-if="provider === 'openai'" class="grid gap-4">
           <BaseFormItem :label="t('usage.billing.fastMode')">
+            <template #label-extra>
+              <HelpPopover icon="question" :label="t('common.form.fieldHelp', { label: t('usage.billing.fastMode') })" :content="t('groups.editor.fastModeHelp')" />
+            </template>
             <BaseSelect
               v-model="form.fastMode"
               class="w-full"
@@ -103,10 +109,31 @@ const description = computed(() => props.group
               :disabled="saving"
             />
           </BaseFormItem>
-          <BaseSwitch v-model="form.allowSubagents" label="允许子代理" show-label :disabled="saving" />
+          <BaseFormItem :label="t('groups.editor.allowedFeatures')">
+            <template #label-extra>
+              <HelpPopover wide icon="question" :label="t('common.form.fieldHelp', { label: t('groups.editor.allowedFeatures') })">
+                <p class="mb-2">
+                  {{ t('groups.editor.allowedFeaturesHelp') }}
+                </p>
+                <dl class="m-0 grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-x-3 gap-y-2">
+                  <template v-for="item in permissions" :key="item.key">
+                    <dt class="font-medium text-cp-text">
+                      {{ item.label }}
+                    </dt>
+                    <dd class="m-0">
+                      {{ item.help }}
+                    </dd>
+                  </template>
+                </dl>
+              </HelpPopover>
+            </template>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <BaseSwitch v-for="item in permissions" :key="item.key" v-model="form[item.key]" :label="item.label" show-label :disabled="saving" />
+            </div>
+          </BaseFormItem>
         </div>
         <p v-else class="m-0 text-cp-sm text-cp-text-tertiary">
-          此平台暂无独立分组设置
+          {{ t('groups.editor.noProviderSettings') }}
         </p>
       </ProviderSettingsSection>
     </BaseForm>

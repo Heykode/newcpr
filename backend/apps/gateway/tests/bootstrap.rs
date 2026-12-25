@@ -1004,10 +1004,10 @@ async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refresh
                         search: None,
                         status: None,
                         plan_type: None,
-                        sort: Some(AccountSort {
+                        sort: vec![AccountSort {
                             field: AccountSortField::PlanType,
                             direction,
-                        }),
+                        }],
                     },
                     AccountListContext {
                         plan_sort: Some(&providers),

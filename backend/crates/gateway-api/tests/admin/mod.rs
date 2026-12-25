@@ -669,10 +669,9 @@ impl MemoryAccountGroupStore {
             (
                 primary_id.clone(),
                 AccountGroupRecord {
-                    allow_subagents: true,
                     model_access: Default::default(),
 
-                    allow_image_generation: true,
+                    permissions: Default::default(),
                     id: primary_id,
                     name: "Alpha routing".to_owned(),
                     description: Some("Primary traffic".to_owned()),
@@ -696,10 +695,9 @@ impl MemoryAccountGroupStore {
             (
                 secondary_id.clone(),
                 AccountGroupRecord {
-                    allow_subagents: true,
                     model_access: Default::default(),
 
-                    allow_image_generation: true,
+                    permissions: Default::default(),
                     id: secondary_id,
                     name: "Beta routing".to_owned(),
                     description: None,
@@ -895,10 +893,8 @@ impl AccountGroupStore for MemoryAccountGroupStore {
             command.fast_mode
         };
         let record = AccountGroupRecord {
-            allow_subagents: true,
-            model_access: Default::default(),
-
-            allow_image_generation: true,
+            model_access: command.model_access,
+            permissions: command.permissions,
             id: command.id.clone(),
             name: command.name,
             description: command.description,
@@ -932,6 +928,20 @@ impl AccountGroupStore for MemoryAccountGroupStore {
         record.name = command.name;
         record.description = command.description;
         record.color = command.color;
+        let patch = command.permissions;
+        let permissions = &mut record.permissions;
+        permissions.image_generation = patch
+            .image_generation
+            .unwrap_or(permissions.image_generation);
+        permissions.subagents = patch.subagents.unwrap_or(permissions.subagents);
+        permissions.video_understanding = patch
+            .video_understanding
+            .unwrap_or(permissions.video_understanding);
+        permissions.live = patch.live.unwrap_or(permissions.live);
+        permissions.sound = patch.sound.unwrap_or(permissions.sound);
+        if let Some(access) = command.model_access {
+            record.model_access = access;
+        }
         if let Some(fast_mode) = command.fast_mode.or_else(|| {
             command.disable_fast.map(|disabled| {
                 if disabled {
@@ -1179,9 +1189,11 @@ impl AccountStore for UnusedStore {
         query: AccountListQuery,
         context: gateway_admin::ports::store::AccountListContext<'_>,
     ) -> AdminStoreResult<AccountPage> {
-        if query.sort.is_some_and(|sort| {
-            sort.field == gateway_admin::model::accounts::AccountSortField::PlanType
-        }) {
+        if query
+            .sort
+            .iter()
+            .any(|sort| sort.field == gateway_admin::model::accounts::AccountSortField::PlanType)
+        {
             assert!(context.plan_sort.is_some());
         }
         let account = self

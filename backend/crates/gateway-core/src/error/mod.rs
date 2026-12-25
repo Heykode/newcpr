@@ -529,6 +529,7 @@ pub struct ProviderError {
     continuation_recovery_disposition: Option<ContinuationRecoveryDisposition>,
     failure_observation: Option<Box<ProviderErrorFailureObservation>>,
     replay_safe: bool,
+    denied_feature: Option<DeniedGroupFeature>,
     retry_prohibited: bool,
     same_account_retry_blocked: bool,
     connection_rotation_allowed: bool,
@@ -572,6 +573,16 @@ struct RequestErrorDetails {
 }
 
 impl ProviderError {
+    pub fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
+        let mut error = Self::new(
+            ProviderErrorKind::RequestPolicyDenied,
+            UpstreamSendState::NotSent,
+        )
+        .with_retry_prohibited();
+        error.denied_feature = Some(feature);
+        error
+    }
+
     /// 原生 Responses 的历史由客户端负责重发。
     #[must_use]
     pub fn responses_replay_required(reason: &'static str, send_state: UpstreamSendState) -> Self {
@@ -638,6 +649,7 @@ impl ProviderError {
             continuation_recovery_disposition: None,
             failure_observation: None,
             replay_safe: false,
+            denied_feature: None,
             retry_prohibited: false,
             same_account_retry_blocked: false,
             connection_rotation_allowed: false,
@@ -1262,6 +1274,7 @@ impl Clone for ProviderError {
             continuation_recovery_disposition: self.continuation_recovery_disposition,
             failure_observation: self.failure_observation.clone(),
             replay_safe: self.replay_safe,
+            denied_feature: self.denied_feature,
             retry_prohibited: self.retry_prohibited,
             same_account_retry_blocked: self.same_account_retry_blocked,
             connection_rotation_allowed: self.connection_rotation_allowed,
@@ -1617,6 +1630,9 @@ impl GatewayError {
     /// 将 Provider 错误归一为客户端无关错误。
     #[must_use]
     pub fn from_provider(error: &ProviderError) -> Self {
+        if let Some(feature) = error.denied_feature {
+            return feature.into();
+        }
         let gateway = match error.kind() {
             ProviderErrorKind::RequestPolicyDenied => {
                 Self::new(GatewayErrorKind::PolicyDenied, "Request blocked by policy.")
@@ -1881,5 +1897,42 @@ impl StoreError {
     #[must_use]
     pub const fn kind(&self) -> StoreErrorKind {
         self.kind
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum DeniedGroupFeature {
+    ImageGeneration,
+    CollaborativeSubagents,
+    Sound,
+    VideoUnderstanding,
+    Live,
+}
+
+impl From<DeniedGroupFeature> for GatewayError {
+    fn from(feature: DeniedGroupFeature) -> Self {
+        let (code, message) = match feature {
+            DeniedGroupFeature::ImageGeneration => (
+                "image_generation_disabled",
+                "Image generation is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::CollaborativeSubagents => (
+                "subagents_disabled",
+                "Collaborative subagents are not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Sound => (
+                "sound_disabled",
+                "Sound is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::VideoUnderstanding => (
+                "video_understanding_disabled",
+                "Video understanding is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Live => (
+                "live_disabled",
+                "Live calls are not allowed by the API key's account groups.",
+            ),
+        };
+        Self::new(GatewayErrorKind::PolicyDenied, message).with_client_code(code)
     }
 }
