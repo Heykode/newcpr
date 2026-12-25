@@ -509,6 +509,14 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
         // 0120 versions both empty credential documents without changing their owners.
         assert_eq!(account["provider_credentials_json"], json!({}));
         account["provider_credentials_json"] = json!({"schema_version": 2});
+        // 0131 must not infer a group limit from whole-account exhaustion alone.
+        assert!(
+            account
+                .as_object_mut()
+                .unwrap()
+                .insert("quota_group_limited_until".into(), Value::Null)
+                .is_none()
+        );
     }
     assert_eq!(accounts_after, expected_accounts);
     let deadlines: Vec<(String,bool)> = sqlx::query_as("select id,case when provider_kind='antigravity' then quota_exhaustion_deadline=quota_access_observed_at+interval '5 minutes' else quota_exhaustion_deadline is null end from provider_accounts order by id").fetch_all(&db.pool).await.unwrap();

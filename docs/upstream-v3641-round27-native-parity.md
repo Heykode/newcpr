@@ -57,3 +57,24 @@ Antigravity 51、xAI 2，共 228 项全部通过。按用例名核对覆盖首�
 `account-row-refresh` 在 1440 和 390 像素下以模拟接口检查单行刷新、组恢复时间去重、弹层宽度、
 测试成功状态更新和移出当前列表后隐藏旧状态。390×480 下同时存在多组限制及模型冷却时，旧版弹层高 684 像素；
 修复后验证上下边界、两列表末项、底部建议和 Escape 关闭。未用真实上游账号测试。
+
+### 发布前历史数据库回归
+
+在候选 `fc5fde1f3878ac75d85d7118f669945728728d27` 上，CI 的排班升级测试失败，隔离库复现。
+从 `0113` 升级后，两条账号记录均新增 `quota_group_limited_until`，旧预期缺少该列。
+现明确要求旧行不含该列、升级后该列为空，继续比较完整账号记录、排班和整号耗尽时间。
+
+修正后扩大回归，24 项中 23 项通过。剩余的 `siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kinds`
+在 `0121` 中间状态调用了需要 `0131` 新列的当前账号查询。改用 `fetch_one` 读取当时已存在的
+`upstream_account_id`，仍要求账号存在且该字段为空。保留费用、身份隔离和 `0122` 归档断言。
+两项均只调整历史库测试，不修改运行时查询或已冻结的迁移。
+
+修复后在隔离 PostgreSQL、Redis 上串行验证，以下 65 项全部通过，无忽略项。两处测试文件的
+`rustfmt --check`、迁移文件集合和冻结摘要检查通过。
+
+```sh
+cargo test -j1 -p gateway-store --test main -- postgres::native_settings:: \
+  postgres::provider_accounts::purchase_costs:: _upgrade_ migration \
+  quota_group_limit_backfills_latest_deadline_and_clears_with_snapshot \
+  permissions_migrate_independent_denials_and_merge_partial_writes --test-threads=1
+```
