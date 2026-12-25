@@ -79,10 +79,10 @@ async fn quota_windows_reconcile_moved_requests_and_pending_deletions_without_wa
         search: None,
         status: None,
         plan_type: None,
-        sort: Some(AccountSort {
+        sort: vec![AccountSort {
             field,
             direction: SortDirection::Desc,
-        }),
+        }],
     };
     let ranked = store
         .list_accounts(ranked_query(AccountSortField::Usage), Default::default())

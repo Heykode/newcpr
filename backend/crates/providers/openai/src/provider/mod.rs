@@ -99,7 +99,6 @@ use crate::transport::{
     CodexWebSocketPool, endpoint_url,
 };
 
-mod cache_diagnostics;
 mod chat;
 mod compact;
 mod encrypted_history;
@@ -145,6 +144,7 @@ pub enum CodexProviderConfigError {
     InvalidBaseUrl,
 }
 
+#[derive(Clone)]
 pub struct CodexProvider {
     selector: Arc<CodexCredentialSelector>,
     catalog: Arc<CodexCredentialCatalogService>,
@@ -824,14 +824,13 @@ impl Provider for CodexProvider {
                 .as_ref()
                 .is_some_and(|state| state.reviewer_model.is_some()))
         .then(|| upstream_model.as_str().to_owned());
-        let evidence = crate::transport::evidence::record_input(&context.trace(), generate);
+        crate::transport::evidence::record_input(&context.trace(), generate);
         let mut upstream_request = encode_generate_request(generate, upstream_model.as_str(), None)
             .map_err(map_request_error)?;
         if is_chat {
             upstream_request.history_protocol = HistoryProtocol::Chat;
             upstream_request.apply_response_exclusion_defaults();
         }
-        upstream_request.input_evidence = evidence;
         upstream_request.quality_probe = generate.quality_probe().cloned();
         quality_probe::initialize(
             &mut upstream_request,
@@ -1186,6 +1185,11 @@ impl Provider for CodexProvider {
             trace.record_evidence(
                 "provider.request.account_scope",
                 serde_json::json!({
+                    "scope": match account_scope {
+                        RequestAccountScope::Same => "same",
+                        RequestAccountScope::Different => "different",
+                        RequestAccountScope::Unknown => "unknown",
+                    },
                     "accountStateReusable": account_scope.can_reuse_account_state(),
                     "before": before,
                     "after": crate::transport::evidence::request_state(&upstream_request),

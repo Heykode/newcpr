@@ -1,6 +1,8 @@
 {
   "common": {
     "table": {
+      "priorityAscending": "Sort priority {priority}, ascending",
+      "priorityDescending": "Sort priority {priority}, descending",
       "keyColumns": "API key columns",
       "ruler": "Resize columns",
       "resize": "Resize {column}",

@@ -561,9 +561,28 @@ async fn template_restore_shares_only_changed_routes_across_workspaces() {
         .fetch_one(&db.pool)
     };
     assert_eq!(count("new").await.unwrap(), 2);
+    sqlx::query(
+        "update provider_accounts set provider_quota_json='{}', quota_observed_at=now(),
+         quota_group_limited_until=now()+interval '1 hour', updated_at=greatest(updated_at,now())
+         where upstream_user_id='shared'",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
     let run = scheduled_round(&store, &rule, &[QualityVerdict::Correct]).await;
     assert_eq!(run.action.as_deref(), Some("template_restored"));
     assert_eq!(count("old").await.unwrap(), 2);
+    let cleared: bool = sqlx::query_scalar(
+        "select bool_and(provider_quota_json is null and quota_observed_at is null
+            and quota_group_limited_until is null) from provider_accounts where upstream_user_id='shared'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        cleared,
+        "restoring a different business proxy must invalidate both snapshots"
+    );
     db.close().await;
 }
 

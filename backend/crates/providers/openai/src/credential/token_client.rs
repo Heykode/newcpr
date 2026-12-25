@@ -1,6 +1,6 @@
 //! OpenAI OAuth token exchange 与 Codex PAT 验证的画像传输适配器。
 
-use super::types::CodexOAuthMetadata;
+use super::types::{CodexOAuthMetadata, CodexOAuthSecret};
 
 use crate::transport::{
     headers::build_codex_profile_headers,
@@ -105,8 +105,7 @@ struct PersonalAccessTokenResponse {
     chatgpt_user_id: String,
     chatgpt_account_id: String,
     chatgpt_plan_type: String,
-    #[serde(rename = "chatgpt_account_is_fedramp")]
-    _chatgpt_account_is_fedramp: bool,
+    chatgpt_account_is_fedramp: bool,
 }
 
 /// Token 刷新成功后得到的认证材料。
@@ -260,28 +259,43 @@ impl fmt::Debug for RefreshUpstreamFailure {
     }
 }
 
+/// 只报告实际触发交换的原因，后台任务按访问令牌的到期时间调度
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshReason {
+    Forced,
+    ProactiveExpiry,
+    UnauthorizedRecovery,
+}
+
 /// Codex token 刷新端口。
 #[async_trait]
 pub trait TokenRefresher: Send + Sync + 'static {
-    async fn refresh(&self, refresh_token: &str) -> Result<TokenPair, RefreshFailure>;
+    async fn refresh(
+        &self,
+        refresh_token: &str,
+        reason: RefreshReason,
+    ) -> Result<TokenPair, RefreshFailure>;
     async fn refresh_for_account(
         &self,
         account_id: &ProviderAccountId,
         refresh_token: &str,
+        reason: RefreshReason,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<TokenPair, RefreshFailure> {
         let _ = account_id;
-        self.refresh_with_proxy(refresh_token, proxy).await
+        self.refresh_with_proxy(refresh_token, reason, proxy).await
     }
     async fn refresh_with_proxy(
         &self,
         refresh_token: &str,
+        reason: RefreshReason,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<TokenPair, RefreshFailure> {
         if proxy.is_some() {
             return Err(proxy_refresh_failure());
         }
-        self.refresh(refresh_token).await
+        self.refresh(refresh_token, reason).await
     }
 }
 
@@ -490,11 +504,11 @@ impl OpenAiTokenClient {
         request.send().await.map_err(TokenTransportError)
     }
 
-    pub(crate) async fn personal_access_token_metadata(
+    pub(crate) async fn verify_personal_access_token(
         &self,
         access_token: &str,
         proxy: Option<&gateway_core::account::OutboundProxy>,
-    ) -> Result<CodexOAuthMetadata, PersonalAccessTokenError> {
+    ) -> Result<(CodexOAuthSecret, CodexOAuthMetadata), PersonalAccessTokenError> {
         if !access_token.starts_with("at-")
             || access_token.len() <= 3
             || access_token.len() > MAX_OAUTH_RESPONSE_BYTES
@@ -524,8 +538,7 @@ impl OpenAiTokenClient {
             .client
             .get(endpoint)
             .headers(headers)
-            .bearer_auth(access_token)
-            .header(reqwest::header::ACCEPT, "application/json");
+            .bearer_auth(access_token);
         let response = client
             .send(request)
             .await
@@ -552,7 +565,7 @@ impl OpenAiTokenClient {
         {
             return Err(PersonalAccessTokenError::InvalidResponse);
         }
-        Ok(CodexOAuthMetadata {
+        let metadata = CodexOAuthMetadata {
             email: identity
                 .email
                 .map(|value| value.trim().to_owned())
@@ -560,7 +573,14 @@ impl OpenAiTokenClient {
             chatgpt_user_id: Some(identity.chatgpt_user_id.trim().to_owned()),
             chatgpt_account_id: Some(identity.chatgpt_account_id.trim().to_owned()),
             chatgpt_plan_type: Some(identity.chatgpt_plan_type.trim().to_owned()),
-        })
+        };
+        let secret = CodexOAuthSecret {
+            access_token: SecretString::from(access_token),
+            refresh_token: None,
+            id_token: None,
+            pat_fedramp: identity.chatgpt_account_is_fedramp,
+        };
+        Ok((secret, metadata))
     }
 }
 
@@ -596,6 +616,7 @@ struct RefreshTokenRequest<'a> {
     client_id: &'a str,
     grant_type: &'static str,
     refresh_token: &'a str,
+    refresh_reason: RefreshReason,
 }
 
 #[derive(Deserialize)]
@@ -659,6 +680,7 @@ impl TokenRefresher for OpenAiTokenClient {
         &self,
         account_id: &ProviderAccountId,
         refresh_token: &str,
+        reason: RefreshReason,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<TokenPair, RefreshFailure> {
         let profile = self
@@ -673,21 +695,26 @@ impl TokenRefresher for OpenAiTokenClient {
         selected
             .with_account(account_id, proxy)
             .map_err(|_| proxy_refresh_failure())?
-            .refresh(refresh_token)
+            .refresh(refresh_token, reason)
             .await
     }
 
     async fn refresh_with_proxy(
         &self,
         refresh_token: &str,
+        reason: RefreshReason,
         proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<TokenPair, RefreshFailure> {
         self.with_proxy(proxy)
             .map_err(|_| proxy_refresh_failure())?
-            .refresh(refresh_token)
+            .refresh(refresh_token, reason)
             .await
     }
-    async fn refresh(&self, refresh_token: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(
+        &self,
+        refresh_token: &str,
+        reason: RefreshReason,
+    ) -> Result<TokenPair, RefreshFailure> {
         let profile = self
             .global_profile()
             .await
@@ -707,6 +734,7 @@ impl TokenRefresher for OpenAiTokenClient {
             .json(&RefreshTokenRequest {
                 client_id: self.config.client_id.as_str(),
                 grant_type: "refresh_token",
+                refresh_reason: reason,
                 refresh_token,
             });
         let response = self
@@ -776,24 +804,14 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
         &self,
         grant: AuthorizationCodeGrant,
     ) -> Result<AuthorizationTokenSet, AuthorizationCodeExchangeError> {
-        let profile = self
-            .global_profile()
-            .await
-            .map_err(|_| AuthorizationCodeExchangeError::Unavailable)?
-            .snapshot();
-        let headers = build_codex_profile_headers(&profile)
-            .map_err(|_| AuthorizationCodeExchangeError::Unavailable)?;
-        let request = self
-            .client
-            .post(&self.config.token_endpoint)
-            .headers(headers)
-            .form(&[
-                ("grant_type", "authorization_code"),
-                ("client_id", self.config.client_id.as_str()),
-                ("code", grant.code.expose_secret()),
-                ("redirect_uri", OFFICIAL_CODEX_REDIRECT_URI),
-                ("code_verifier", grant.code_verifier.expose_secret()),
-            ]);
+        // PKCE 表单不附加模型请求的身份头，仍使用所选出口。
+        let request = self.client.post(&self.config.token_endpoint).form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", self.config.client_id.as_str()),
+            ("code", grant.code.expose_secret()),
+            ("redirect_uri", OFFICIAL_CODEX_REDIRECT_URI),
+            ("code_verifier", grant.code_verifier.expose_secret()),
+        ]);
         let response = self.send(request).await.map_err(|error| {
             // 连接阶段包含代理隧道和 TLS 握手，此时授权码尚未发往上游
             if error.0.is_builder() {
@@ -825,6 +843,7 @@ impl AuthorizationCodeExchanger for OpenAiTokenClient {
         let id_token = SecretString::from(tokens.id_token);
         Ok(AuthorizationTokenSet {
             secret: crate::credential::CodexOAuthSecret {
+                pat_fedramp: false,
                 access_token: SecretString::from(tokens.access_token),
                 refresh_token: Some(SecretString::from(tokens.refresh_token)),
                 id_token: None,

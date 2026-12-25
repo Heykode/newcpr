@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -262,9 +262,37 @@ pub struct ProviderStream {
     source: Option<ProviderStreamSource>,
     account_feedback: Option<ProviderStreamAccountFeedback>,
     account_protection: Option<super::account_protection::AttemptProtection>,
+    subrequests: Option<SubrequestProtection>,
     protection_feedback: Option<BoxFuture<'static, Option<Result<ProviderEvent, ProviderError>>>>,
     validator: Result<EventSequenceValidator, crate::event::EventSequenceError>,
     strict_canonical_seen: bool,
+}
+
+struct ProtectionConfig {
+    store: Arc<dyn crate::provider_ports::ProviderCooldownPort>,
+    policy: Arc<crate::account::CompiledAccountErrorProtection>,
+    revision: u64,
+}
+
+/// Core supplies the policy after admission. A combined cold stream applies it
+/// to each real call before polling, never to the combined response itself.
+#[derive(Clone, Default)]
+pub struct SubrequestProtection(Arc<OnceLock<ProtectionConfig>>);
+
+impl SubrequestProtection {
+    #[must_use]
+    pub async fn attach(&self, stream: ProviderStream) -> ProviderStream {
+        let Some(config) = self.0.get() else {
+            return stream;
+        };
+        stream
+            .with_account_error_protection(
+                Arc::clone(&config.store),
+                Arc::clone(&config.policy),
+                config.revision,
+            )
+            .await
+    }
 }
 
 // 事件流内部也可能持有同一租约，结束读取时须一并丢弃
@@ -395,6 +423,14 @@ impl ProviderStream {
         policy: Arc<crate::account::CompiledAccountErrorProtection>,
         policy_revision: u64,
     ) -> Self {
+        if let Some(subrequests) = &self.subrequests {
+            subrequests.0.get_or_init(|| ProtectionConfig {
+                store,
+                policy,
+                revision: policy_revision,
+            });
+            return self;
+        }
         self.account_protection = super::account_protection::AttemptProtection::begin(
             store,
             policy,
@@ -403,6 +439,20 @@ impl ProviderStream {
         )
         .await;
         self
+    }
+
+    #[must_use]
+    pub fn combined<S>(
+        metadata: ProviderCallMetadata,
+        build: impl FnOnce(SubrequestProtection) -> S,
+    ) -> Self
+    where
+        S: Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static,
+    {
+        let subrequests = SubrequestProtection::default();
+        let mut stream = Self::new(metadata, build(subrequests.clone()), ());
+        stream.subrequests = Some(subrequests);
+        stream
     }
 
     /// 组装一次、且仅一次可见上游调用。
@@ -420,6 +470,7 @@ impl ProviderStream {
             native_response_translator: None,
             account_feedback: None,
             account_protection: None,
+            subrequests: None,
             protection_feedback: None,
             validator: Ok(EventSequenceValidator::new()),
             strict_canonical_seen: false,

@@ -124,6 +124,16 @@ async function main() {
           const credits = panel.getByLabel(creditLabel, { exact: true })
           await credits.getByText('123.45', { exact: true }).waitFor()
           await credits.scrollIntoViewIfNeeded()
+          if (provider === 'openai') {
+            const heading = panel.getByRole('heading', { name: '账号额度', exact: true })
+            const title = await heading.boundingBox()
+            const action = await panel.getByRole('button', { name: '登录设备', exact: true }).boundingBox()
+            assert.ok(Math.abs(title.y + title.height / 2 - action.y - action.height / 2) < 2, 'quota tools align with the title')
+            const header = heading.locator('../..')
+            assert.ok(await header.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'quota tools stay inside the panel')
+            const details = await header.locator(':scope > p').boundingBox()
+            assert.ok(details.y >= Math.max(title.y + title.height, action.y + action.height) - 1, 'quota details start below the tools')
+          }
           assert.equal(await credits.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true)
           const bounds = await credits.getByText('123.45', { exact: true }).boundingBox()
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width, 'balance must be inside the viewport, not merely in the DOM')

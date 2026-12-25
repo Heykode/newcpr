@@ -74,6 +74,7 @@
 
 官方 #556：summary、health、performance、cost、diagnostics 独立加载和失败，
 切换指标仅查询所属卡片。只有 load 查询并发；保留本地 scheduling 图与 Key × 模型分页。
+热点诊断保留七个维度；容器小于 48rem 时改用下拉，宽屏分段选项最小宽度为 15rem。
 独立 scheduling 响应未包含请求活动数，空样本保留 null，不能按空 activity 数组补为零。
 API、SQL 与缓存键都必须接收完整筛选，不能只传时间与 Provider。
 带 metric 的 API 不得双层 flatten 严格查询结构；先取出指标，再用原筛选结构解析。

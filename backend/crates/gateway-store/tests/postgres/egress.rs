@@ -467,7 +467,7 @@ async fn ipv6_batch_modes_preserve_identity_and_fixed_bindings_and_support_inher
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )

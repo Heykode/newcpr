@@ -172,7 +172,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
           :label="t('usage.diagnostics.diagnosticDimension')"
           :options="dimensionOptions"
           :disabled="loading"
-          class="@max-[48rem]/diagnostics:hidden"
+          class="min-w-60 @max-[48rem]/diagnostics:hidden"
         />
         <BaseSelect
           v-model="dimension"

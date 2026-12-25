@@ -158,9 +158,8 @@ impl AccountGroupService for DefaultAccountGroupService {
             self.store
                 .create_account_group(
                     NewAccountGroup {
-                        allow_image_generation: command.allow_image_generation,
+                        permissions: command.permissions,
                         fast_mode: command.fast_mode,
-                        allow_subagents: command.allow_subagents,
                         model_access: command.model_access,
                         id,
                         name: command.name,

@@ -84,7 +84,6 @@ impl OpenAiResponseObservationState {
     pub(super) fn from_backend_response(
         response: &CodexBackendStreamingResponse,
         request: &CodexResponsesRequest,
-        trace: &gateway_core::diagnostics::TraceContext,
     ) -> Self {
         let mut response_metadata = response.response_metadata.clone();
         if request.quality_probe.is_some() {
@@ -100,7 +99,7 @@ impl OpenAiResponseObservationState {
             response_metadata,
             metrics: response.transport_metrics.clone(),
             websocket_pool_decision: response.websocket_pool_decision,
-            request_summary: openai_response_request_summary(request, response.transport, trace),
+            request_summary: openai_response_request_summary(request, response.transport),
             stream: request.stream(),
             requested_service_tier: normalize_service_tier(request.service_tier()),
             upstream_service_tier: None,
@@ -454,7 +453,6 @@ pub(super) fn openai_processing_ms(response_metadata: &CodexResponseMetadata) ->
 pub(super) fn openai_response_request_summary(
     request: &CodexResponsesRequest,
     transport: CodexBackendTransport,
-    trace: &gateway_core::diagnostics::TraceContext,
 ) -> Value {
     let body = request.body();
     let input = body.get("input");
@@ -481,9 +479,6 @@ pub(super) fn openai_response_request_summary(
             "forceHttpSse": request.force_http_sse,
         },
     });
-    if trace.is_enabled() {
-        summary["cacheFingerprints"] = super::cache_diagnostics::fingerprints(body);
-    }
     if let Some(requested) = &request.requested_reasoning_effort {
         summary["requestedReasoningEffort"] = json!(requested);
         summary["effectiveReasoningEffort"] = body

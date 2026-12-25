@@ -166,6 +166,9 @@ impl DefaultReloginService {
                     }
                     .to_owned();
                     entry.maintenance.view.message = "上次维护中断，请核对结果".to_owned();
+                    if let Some(action) = entry.maintenance.view.action {
+                        entry.maintenance.view.record_totp_result(action);
+                    }
                     entry.maintenance.queued_login = None;
                     let attempt = if entry
                         .maintenance
@@ -181,6 +184,7 @@ impl DefaultReloginService {
                         && attempt.operation.is_some()
                     {
                         attempt.result = ReloginAttemptResult::Failed;
+                        attempt.effect_unconfirmed = entry.maintenance.view.state == "uncertain";
                         attempt.finished_at = Some(Utc::now());
                         attempt.message = entry.maintenance.view.message.clone();
                     }

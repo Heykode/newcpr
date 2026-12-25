@@ -82,10 +82,11 @@ The yellow detail trigger uses the saved pricing flag and existing theme tokens.
 
 ## 9. Bounded Cache Diagnostics
 
-Only enabled trace capture computes request field fingerprints. The budget is
-64 KiB across fields, 16 KiB per field, 2048 nodes, depth 64, first eight input items.
-Check string and arbitrary-precision number lengths before serialization to bound work as well as allocation;
-mark omitted fields explicitly, never present prefix hashes as complete hashes.
-Retain no raw prompts. Preserve terminal cached/cache-write counters separately
+Request body timeline events record byte counts, never content fingerprints.
+OpenAI records counts from parsed input, redacted correlation and cache key
+identifiers, and the presence of a previous response. Do not infer history
+equality from counts. Keep legacy history comparisons when both records have
+the needed evidence. Connection-local continuation digests and explicitly
+enabled wire capture are independent. Preserve terminal cached/cache-write counters separately
 from truncated metadata, with missing distinct from zero. Existing event size
 limits and disabled diagnostic behavior remain unchanged.

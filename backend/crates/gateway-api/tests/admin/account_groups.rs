@@ -59,6 +59,8 @@ async fn create_route_should_create_an_empty_group() {
         "/api/admin/account-groups/create",
         Some(json!({
             "name": "Gamma routing",
+            "allowSound": false,
+            "allowVideoUnderstanding": false,
             "description": "New traffic pool",
             "color": "#a855f780"
         })),
@@ -74,6 +76,9 @@ async fn create_route_should_create_an_empty_group() {
             .is_some_and(|id| id.starts_with("grp_") && id.len() == 36)
     );
     assert_eq!(value["data"]["record"]["name"], "Gamma routing");
+    assert_eq!(value["data"]["record"]["allowSound"], false);
+    assert_eq!(value["data"]["record"]["allowVideoUnderstanding"], false);
+    assert_eq!(value["data"]["record"]["allowLive"], true);
     assert_eq!(value["data"]["record"]["memberCount"], 0);
     assert_eq!(value["data"]["record"]["color"], "#A855F780");
     assert_eq!(value["data"]["record"]["fastMode"], "default");
@@ -91,6 +96,7 @@ async fn update_route_should_replace_group_fields() {
         Some(json!({
             "id": PRIMARY_GROUP_ID,
             "name": "Renamed routing",
+            "allowLive": false,
             "description": null,
             "color": "#F43F5ECC"
         })),
@@ -101,6 +107,8 @@ async fn update_route_should_replace_group_fields() {
     assert_eq!(response.status(), StatusCode::OK);
     let value = response_json(response).await;
     assert_eq!(value["data"]["record"]["name"], "Renamed routing");
+    assert_eq!(value["data"]["record"]["allowLive"], false);
+    assert_eq!(value["data"]["record"]["allowSound"], true);
     assert!(value["data"]["record"]["description"].is_null());
     assert_eq!(value["data"]["record"]["color"], "#F43F5ECC");
 }

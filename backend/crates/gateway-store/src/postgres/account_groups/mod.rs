@@ -338,8 +338,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                 "description".to_owned(),
                 "disable_fast".to_owned(),
                 "fast_mode".to_owned(),
-                "allow_image_generation".to_owned(),
-                "allow_subagents".to_owned(),
+                "permissions".to_owned(),
                 "model_access".to_owned(),
             ],
         );
@@ -348,8 +347,8 @@ impl AccountGroupStore for PgAccountGroupRepository {
                 Box::pin(async move {
                     sqlx::query(
                         "insert into account_groups
-                         (id, name, description, color, fast_mode, disable_fast, allow_image_generation, allow_subagents, model_access_json, enabled, created_at, updated_at)
-                         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, true, now(), now())",
+                         (id, name, description, color, fast_mode, disable_fast, permissions_json, model_access_json, enabled, created_at, updated_at)
+                         values ($1, $2, $3, $4, $5, $6, $7, $8, true, now(), now())",
                     )
                     .bind(command.id.as_str())
                     .bind(command.name)
@@ -357,8 +356,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     .bind(command.color.as_str())
                     .bind(if command.disable_fast { "disabled" } else { command.fast_mode.as_str() })
                     .bind(command.disable_fast || command.fast_mode == gateway_core::account::FastMode::Disabled)
-                    .bind(command.allow_image_generation)
-                    .bind(command.allow_subagents)
+                    .bind(sqlx::types::Json(command.permissions))
                     .bind(sqlx::types::Json(command.model_access))
                     .execute(&mut **transaction)
                     .await
@@ -391,8 +389,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                 "description".to_owned(),
                 "disable_fast".to_owned(),
                 "fast_mode".to_owned(),
-                "allow_image_generation".to_owned(),
-                "allow_subagents".to_owned(),
+                "permissions".to_owned(),
                 "model_access".to_owned(),
             ],
         );
@@ -406,9 +403,8 @@ impl AccountGroupStore for PgAccountGroupRepository {
                          when $6::boolean is not null then case when $6 then 'disabled' else 'default' end
                          else fast_mode end,
                      disable_fast = coalesce($5 = 'disabled', $6, disable_fast),
-                     allow_image_generation = coalesce($7, allow_image_generation),
-                     allow_subagents = coalesce($8, allow_subagents),
-                     model_access_json = coalesce($9, model_access_json), updated_at = now()
+                     permissions_json = permissions_json || $7::jsonb,
+                     model_access_json = coalesce($8, model_access_json), updated_at = now()
                  where id = $1",
                     )
                     .bind(command.id.as_str())
@@ -417,8 +413,7 @@ impl AccountGroupStore for PgAccountGroupRepository {
                     .bind(command.color.as_str())
                     .bind(command.fast_mode.map(gateway_core::account::FastMode::as_str))
                     .bind(command.disable_fast)
-                    .bind(command.allow_image_generation)
-                    .bind(command.allow_subagents)
+                    .bind(sqlx::types::Json(command.permissions))
                     .bind(command.model_access.map(sqlx::types::Json))
                     .execute(&mut **transaction)
                     .await
@@ -544,7 +539,7 @@ async fn load_member_facts<'e>(
                 account.concurrency_limit,
                 account.weight, account.model_access_json, account.credential_state, account.quota_access_state,
                 account.quota_evidence, account.quota_access_observed_at,
-                account.quota_reset_at, account.quota_exhaustion_deadline, account.quota_limit_window_minutes, account.last_error_reason,
+                account.quota_reset_at, account.quota_exhaustion_deadline, account.quota_group_limited_until, account.quota_limit_window_minutes, account.last_error_reason,
                 coalesce((select status = 'passed' and account.quota_access_state='exhausted' and account_subject=account.upstream_account_id from codex_quota_overdraft_states where account_id=account.id and credential_revision=account.credential_revision and config_revision=settings.config_revision and settings.codex_quota_overdraft_enabled), false) as codex_quota_overdraft_passed, account.auto_use_quota_credits, account.quota_settings, account.quota_paused,
                 account.last_error_message, account.credential_observed_at,
                 account.created_at, account.updated_at, account.relogin_count, account.last_relogin_at,
@@ -593,7 +588,7 @@ async fn load_member_facts<'e>(
 
 fn group_select() -> QueryBuilder<Postgres> {
     QueryBuilder::new(
-        "select g.id, g.name, g.description, g.color, g.enabled, g.disable_fast, g.fast_mode, g.allow_image_generation, g.allow_subagents, g.model_access_json, g.created_at, g.updated_at,
+        "select g.id, g.name, g.description, g.color, g.enabled, g.disable_fast, g.fast_mode, g.permissions_json, g.model_access_json, g.created_at, g.updated_at,
                 coalesce(members.member_count, 0)::bigint as member_count,
                 coalesce(keys.client_key_count, 0)::bigint as client_key_count,
                 coalesce(members.provider_counts, '{}'::jsonb) as provider_counts
@@ -670,12 +665,12 @@ fn group_record(row: &sqlx::postgres::PgRow) -> StoreResult<AccountGroupRecord> 
     let provider_counts = serde_json::from_value::<BTreeMap<String, u64>>(provider_counts)
         .map_err(|_| invalid("invalid provider counts"))?;
     Ok(AccountGroupRecord {
-        allow_image_generation: row
-            .try_get("allow_image_generation")
-            .map_err(|_| invalid("invalid image permission"))?,
-        allow_subagents: row
-            .try_get("allow_subagents")
-            .map_err(|_| invalid("invalid allow_subagents"))?,
+        permissions: row
+            .try_get::<sqlx::types::Json<gateway_core::account::GroupPermissions>, _>(
+                "permissions_json",
+            )
+            .map_err(|_| invalid("invalid group permissions"))?
+            .0,
         model_access: row
             .try_get::<sqlx::types::Json<gateway_core::account::AccountModelAccess>, _>(
                 "model_access_json",

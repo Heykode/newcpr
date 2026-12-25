@@ -1976,6 +1976,7 @@ fn project_overdraft(
 
 fn empty_quota() -> ProviderQuota {
     ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Vec::new(),
         credits: None,
@@ -1993,14 +1994,22 @@ fn quota_usage_window(
     account_id: &str,
     window: &ProviderQuotaWindow,
 ) -> Option<AccountUsageWindowQuery> {
-    let models = match &window.local_usage_attribution {
-        QuotaLocalUsageAttribution::AccountWide => None,
-        QuotaLocalUsageAttribution::Models(ids) => Some(ids.clone()),
-        QuotaLocalUsageAttribution::Unavailable => return None,
-    };
     let reset_at = window.reset_at?;
     let seconds = i64::try_from(window.window_seconds?).ok()?;
-    let start = reset_at.checked_sub_signed(Duration::try_seconds(seconds)?)?;
+    let mut start = reset_at.checked_sub_signed(Duration::try_seconds(seconds)?)?;
+    let models = match &window.local_usage_attribution {
+        QuotaLocalUsageAttribution::AccountWide => None,
+        QuotaLocalUsageAttribution::Models(group) => {
+            if reset_at <= Utc::now() {
+                return None;
+            }
+            if let Some(since) = group.usage_since {
+                start = start.max(since);
+            }
+            Some(group.ids.clone())
+        }
+        QuotaLocalUsageAttribution::Unavailable => return None,
+    };
     let range = TimeRange::new(start, reset_at).ok()?;
     // 上游百分比以该 reset 边界定义；以当前时间回推会让本地 Token 属于另一窗口。
     Some(AccountUsageWindowQuery {

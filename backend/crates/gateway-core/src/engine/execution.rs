@@ -515,30 +515,28 @@ impl DefaultExecutionService {
             .register(new_request_id()?)
             .ok_or_else(|| gateway_error_from_engine(&EngineError::Cancelled))?;
         let request_id = &guard.request_id;
-        let account_scope = Arc::clone(request.client.policy.account_scope());
-        if !account_scope.allows_image_generation()
-            && request.operation.image_generation_requested()
-        {
-            return Err(GatewayError::new(
-                GatewayErrorKind::PolicyDenied,
-                "Image generation is not allowed by the API key's account groups.",
-            )
-            .with_client_code("image_generation_disabled"));
-        }
-        if !account_scope.allows_subagents()
-            && let Operation::Generate(generate) = &request.operation
-            && generate.protocol_payload().protocol() == gateway_protocol::openai::OPENAI_PROTOCOL
-            && gateway_protocol::openai::codex::collaboration_subagent_requested(
-                generate.protocol_payload().body(),
-                generate.protocol_payload().context(),
-                |_| None,
-            )
-        {
-            return Err(GatewayError::new(
-                GatewayErrorKind::PolicyDenied,
-                "Collaborative subagents are not allowed by the API key's account groups.",
-            )
-            .with_client_code("subagents_disabled"));
+        let mut account_scope = Arc::clone(request.client.policy.account_scope());
+        if account_scope.needs_generation_filter() {
+            let mut require = |feature| -> Result<(), crate::error::DeniedGroupFeature> {
+                if !account_scope.common_permissions().allows(feature) {
+                    account_scope = Arc::new(account_scope.for_feature(feature)?);
+                }
+                Ok(())
+            };
+            if request.operation.image_generation_requested() {
+                require(crate::account::GroupFeature::ImageGeneration)?;
+            }
+            if let Operation::Generate(generate) = &request.operation
+                && generate.protocol_payload().protocol()
+                    == gateway_protocol::openai::OPENAI_PROTOCOL
+                && gateway_protocol::openai::codex::collaboration_subagent_requested(
+                    generate.protocol_payload().body(),
+                    generate.protocol_payload().context(),
+                    |_| None,
+                )
+            {
+                require(crate::account::GroupFeature::CollaborativeSubagents)?;
+            }
         }
         let session_protection = if let Some(store) = &self.session_protection {
             super::session_protection::SessionGuard::admit(
@@ -603,7 +601,7 @@ impl DefaultExecutionService {
                             "Continuation does not belong to this client API key.",
                         ));
                     }
-                    Some(pin) if !request.client.policy.account_scope().allows(pin.account()) => {
+                    Some(pin) if !account_scope.allows(pin.account()) => {
                         return Err(GatewayError::new(
                             GatewayErrorKind::PolicyDenied,
                             "Continuation account is outside the client account scope.",

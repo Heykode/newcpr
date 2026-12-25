@@ -68,11 +68,10 @@ fn protocol_error() -> CodexClientError {
 }
 
 // 归属和工具权限在选号前已核验，隐私规则不得把请求改成另一次调用。
-pub(super) fn check_media_identity(
-    endpoint: super::JsonEndpoint<'_>,
-    before: &Value,
-    after: &Value,
-) -> CodexClientResult<()> {
+pub(super) fn media_identity(
+    endpoint: &super::JsonEndpoint<'_>,
+    body: &Value,
+) -> Vec<Option<Value>> {
     let fields: &[&str] = match endpoint {
         super::JsonEndpoint::MediaFile(_) => &[
             "/codex_connector_id",
@@ -97,19 +96,12 @@ pub(super) fn check_media_identity(
             "/params/arguments/limit",
             "/params/_meta/_codex_apps",
         ],
-        _ => return Ok(()),
+        _ => return Vec::new(),
     };
-    for field in fields {
-        if before.pointer(field) != after.pointer(field) {
-            return Err(CodexClientError::Privacy(
-                gateway_core::settings::privacy::PrivacyError {
-                    rule_index: 0,
-                    reason: "隐私规则不能改写媒体调用身份或资源引用",
-                },
-            ));
-        }
-    }
-    Ok(())
+    fields
+        .iter()
+        .map(|field| body.pointer(field).cloned())
+        .collect()
 }
 
 fn control_body(message: impl serde::Serialize) -> CodexClientResult<Bytes> {
@@ -222,7 +214,7 @@ impl CodexBackendClient {
         &self,
         url: &str,
         headers: &HeaderMap,
-        filter: mcp::ToolFilter,
+        filter: &mcp::ToolFilter,
         id: &Value,
     ) -> CodexClientResult<EndpointResponse> {
         let mut tools = mcp::ToolPages::default();
@@ -288,7 +280,8 @@ impl CodexBackendClient {
                     Ok(handshake)
                 }
                 AppsMcp::Discover(mcp::Discovery::ListTools(id), filter) => {
-                    self.list_media_tools(url, &headers, filter, id).await
+                    self.list_media_tools(url, &headers, filter.as_ref(), id)
+                        .await
                 }
                 AppsMcp::Call { id, preflight } => {
                     if let Some(check) = preflight {

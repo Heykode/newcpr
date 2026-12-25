@@ -33,6 +33,16 @@ async fn cache_key_and_first_history_change_are_independent() {
             .compare_replay(&attempt(a), &attempt(b))
     };
     let mut before = outbound("parent");
+    let counts = json!({
+        "fields":{"prompt_cache_key":{"sha256":"key"}},
+        "input":{"items":1,"messages":1,"reasoningItems":0,"firstReasoningIndex":null},
+        "tools":0,"hasPreviousResponse":false
+    });
+    for (a, b) in [(&counts, &counts), (&before, &counts), (&counts, &before)] {
+        let comparison = compare(a, b);
+        assert_eq!(comparison.cache_key_equal, Some(true));
+        assert_eq!(comparison.history, None);
+    }
     let mut first = outbound("first");
     first["input"]["items"] = json!(2);
     first["input"]["itemHashes"] = json!([{"sha256":"one"},{"sha256":"two"}]);

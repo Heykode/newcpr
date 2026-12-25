@@ -206,7 +206,7 @@ impl PgProviderAccountRepository {
         }
         let result = sqlx::query(
             "update provider_accounts
-             set provider_quota_json = $3, quota_observed_at = $4,
+             set provider_quota_json = $3, quota_observed_at = $4, quota_group_limited_until = $16,
                  quality_quota_recovered_at = case
                    when quota_access_state='exhausted' and $5='allowed'
                      and $7::timestamptz is not null
@@ -259,6 +259,7 @@ impl PgProviderAccountRepository {
         .bind(merge_base.and_then(|base| base.observed_at).map(DateTime::<Utc>::from))
         .bind(state.limit_window_minutes().map(i32::from))
         .bind(state.exhaustion_deadline().map(DateTime::<Utc>::from))
+        .bind(state.group_limited_until().map(DateTime::<Utc>::from))
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
@@ -302,7 +303,7 @@ impl PgProviderAccountRepository {
                     access_token_expires_at, next_refresh_at, enabled, turn_state_injection_enabled, responses_upstream, excel_models, excel_models_follow_global, excel_cache_creation_as_input, excel_ignore_encrypted_content, request_proxy_source, excel_auto_disable_on_403, excel_403_action, excel_auto_disabled_at, excel_403_warning_at, excel_mode_disabled_at,
             case when excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else excel_models end as effective_excel_models, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
+                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
                     coalesce((select status = 'passed' and provider_accounts.quota_access_state='exhausted' and account_subject=provider_accounts.upstream_account_id from codex_quota_overdraft_states where account_id = provider_accounts.id and credential_revision = provider_accounts.credential_revision and config_revision = (select config_revision from runtime_settings where id = 1) and exists(select 1 from runtime_settings where id = 1 and codex_quota_overdraft_enabled)), false) as codex_quota_overdraft_passed, auto_use_quota_credits, quota_settings, quota_paused,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at,
                     relogin_count, last_relogin_at
@@ -330,7 +331,7 @@ impl PgProviderAccountRepository {
                     access_token_expires_at, next_refresh_at, enabled, turn_state_injection_enabled, responses_upstream, excel_models, excel_models_follow_global, excel_cache_creation_as_input, excel_ignore_encrypted_content, request_proxy_source, excel_auto_disable_on_403, excel_403_action, excel_auto_disabled_at, excel_403_warning_at, excel_mode_disabled_at,
             case when excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else excel_models end as effective_excel_models, concurrency_limit, weight, model_access_json, credential_state,
                     credential_observed_at, quota_access_state, quota_evidence,
-                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
+                    quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
                     coalesce((select status = 'passed' and provider_accounts.quota_access_state='exhausted' and account_subject=provider_accounts.upstream_account_id from codex_quota_overdraft_states where account_id = provider_accounts.id and credential_revision = provider_accounts.credential_revision and config_revision = (select config_revision from runtime_settings where id = 1) and exists(select 1 from runtime_settings where id = 1 and codex_quota_overdraft_enabled)), false) as codex_quota_overdraft_passed, auto_use_quota_credits, quota_settings, quota_paused,
                     quota_observed_at, last_error_reason, last_error_message, created_at, updated_at,
                     relogin_count, last_relogin_at
@@ -1107,7 +1108,7 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                          when access_token_expires_at <= now() then null
                          else access_token_expires_at
                      end,
-                     provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
+                     provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
                      quota_observed_at = null,
                      quota_access_state = 'allowed',
                      quota_evidence = null,
@@ -1298,15 +1299,22 @@ pub(crate) async fn upsert_provider_account_in_transaction(
            model_access_json = coalesce($21, provider_accounts.model_access_json),
            credential_state = excluded.credential_state,
            quota_warmup_revision = provider_accounts.quota_warmup_revision + 1,
-           quota_warmup_state = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_warmup_state else '{}'::jsonb end,
-           provider_quota_json = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.provider_quota_json else null end,
-           quota_observed_at = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_observed_at else null end,
-           quota_access_state = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_access_state else 'unknown' end,
-           quota_evidence = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_evidence else null end,
-           quota_access_observed_at = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_access_observed_at else null end,
-           quota_reset_at = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_reset_at else null end,
-           quota_exhaustion_deadline = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_exhaustion_deadline else null end,
-           quota_limit_window_minutes = case when ($23 and provider_accounts.authentication_kind = excluded.authentication_kind and ($22 or excluded.outbound_proxy_url is null or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)) then provider_accounts.quota_limit_window_minutes else null end,
+           (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+               select provider_accounts.provider_quota_json, provider_accounts.quota_observed_at,
+                      provider_accounts.quota_group_limited_until
+               where $23 and provider_accounts.authentication_kind = excluded.authentication_kind
+                 and (provider_accounts.quota_paused or $22 or excluded.outbound_proxy_url is null
+                      or provider_accounts.outbound_proxy_url is not distinct from excluded.outbound_proxy_url)
+           ),
+           quota_paused = $23 and provider_accounts.authentication_kind = excluded.authentication_kind and provider_accounts.quota_paused,
+           quota_warmup_state = case when $23 and provider_accounts.authentication_kind = excluded.authentication_kind then provider_accounts.quota_warmup_state else '{}'::jsonb end,
+           quota_access_state = case when $23 and provider_accounts.authentication_kind = excluded.authentication_kind then provider_accounts.quota_access_state else 'unknown' end,
+           (quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes) = (
+               select provider_accounts.quota_evidence, provider_accounts.quota_access_observed_at,
+                      provider_accounts.quota_reset_at, provider_accounts.quota_exhaustion_deadline,
+                      provider_accounts.quota_limit_window_minutes
+               where $23 and provider_accounts.authentication_kind = excluded.authentication_kind
+           ),
            credential_observed_at = excluded.credential_observed_at,
            last_error_reason = null,
            last_error_message = null,
@@ -1377,7 +1385,7 @@ pub(crate) async fn upsert_provider_account_in_transaction(
         if !carried {
             sqlx::query("update provider_accounts set
                 plan_type = $2,
-                provider_quota_json = null, quota_paused = false, quota_warmup_state = '{}'::jsonb,
+                provider_quota_json = null, quota_group_limited_until = null, quota_paused = false, quota_warmup_state = '{}'::jsonb,
                 quota_access_state = 'unknown', quota_evidence = null, quota_access_observed_at = null,
                 quota_reset_at = null, quota_exhaustion_deadline = null, quota_limit_window_minutes = null,
                 quota_observed_at = null where id = $1")
@@ -1413,6 +1421,7 @@ pub(crate) async fn rotate_provider_account_in_transaction(
              quota_warmup_state = case when $17 then quota_warmup_state else '{}'::jsonb end, quota_warmup_revision = provider_accounts.quota_warmup_revision + 1, provider_quota_json = case when $17 then provider_quota_json else null end,
              quota_paused = case when $17 then quota_paused else false end,
              quota_observed_at = case when $17 then quota_observed_at else null end,
+             quota_group_limited_until = case when $17 then quota_group_limited_until else null end,
              quota_access_state = case when $11 then 'unknown' else quota_access_state end,
              quota_evidence = case when $11 then null else quota_evidence end,
              quota_access_observed_at = case when $11 then null else quota_access_observed_at end,
@@ -1635,9 +1644,13 @@ async fn update_provider_accounts_scheduling_in_transaction(
     };
     if outbound_proxy.is_some() || request_proxy_source.is_some() {
         sqlx::query(
-            "update provider_accounts
+            "update provider_accounts a
              set outbound_proxy_url = case when $2 then $3 else outbound_proxy_url end,
                  outbound_proxy_id = case when $2 then $4 else outbound_proxy_id end,
+                 (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+                     select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until
+                     where a.quota_paused or not $2 or a.outbound_proxy_url is not distinct from $3
+                 ),
                  request_proxy_source = coalesce($5, request_proxy_source),
                  updated_at = greatest(now(), updated_at)
              where id = any($1::text[])",
@@ -2139,7 +2152,7 @@ impl PgProviderAccountRepository {
                 .await?;
         if switch_workspace {
             sqlx::query(
-                "update provider_accounts set provider_quota_json=null, quota_observed_at=null,
+                "update provider_accounts set provider_quota_json=null, quota_observed_at=null, quota_group_limited_until=null,
                  quota_access_state='unknown', quota_evidence=null, quota_access_observed_at=null,
                  quota_reset_at=null, quota_limit_window_minutes=null where id=$1",
             )

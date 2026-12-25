@@ -91,7 +91,7 @@ const DIRECTORY_CTES: &str = "with page_parameters as (select $9::bigint, $10::b
                         and overdraft.status='passed'
                         and a.quota_access_state='exhausted' and overdraft.account_subject=a.upstream_account_id
                     ) then 'quota_exhausted'
-                    when a.id = any($1::text[]) or exists (
+                    when a.quota_group_limited_until > $2 or a.id = any($1::text[]) or exists (
                       select 1 from unnest($15::text[], $16::bigint[]) as limits(account_id, revision)
                        where limits.account_id = a.id and limits.revision = a.credential_revision
                     ) then 'rate_limited'
@@ -172,24 +172,25 @@ pub(crate) async fn load_admin_account_page(
     };
     let page_size = i64::from(query.page_size.get());
     let offset = i64::from(query.page - 1).saturating_mul(page_size);
-    let order_by = admin_account_order(query.sort);
-    let sort_field = query.sort.map(|sort| sort.field);
-    let sort_join = match sort_field {
-        Some(AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt) => {
-            "left join unnest($12::text[], $13::bigint[], $14::timestamptz[]) usage(provider_account_ref,total_tokens,last_used_at) on usage.provider_account_ref=a.id"
-        }
-        Some(AdminAccountSortField::Groups) => {
-            "left join (
+    let order_by = admin_account_order(&query.sort);
+    let has = |field| query.sort.iter().any(|rule| rule.field == field);
+    let usage = has(AdminAccountSortField::Usage) || has(AdminAccountSortField::LastUsedAt);
+    let plan = has(AdminAccountSortField::PlanType);
+    let mut sort_join = String::new();
+    if usage {
+        sort_join.push_str("left join unnest($12::text[], $13::bigint[], $14::timestamptz[]) usage(provider_account_ref,total_tokens,last_used_at) on usage.provider_account_ref=a.id");
+    }
+    if has(AdminAccountSortField::Groups) {
+        sort_join.push_str(" left join (
                 select m.provider_account_id, array_agg(lower(g.name) order by lower(g.name)) as label
                 from account_group_accounts m join account_groups g on g.id=m.account_group_id
                 group by m.provider_account_id
-             ) group_values on group_values.provider_account_id=a.id"
-        }
-        Some(AdminAccountSortField::PlanType) => {
-            "join unnest($12::text[], $18::text[]) plans(id,label) on plans.id=a.id"
-        }
-        _ => "",
-    };
+             ) group_values on group_values.provider_account_id=a.id");
+    }
+    if plan {
+        sort_join
+            .push_str(" join unnest($12::text[], $18::text[]) plans(id,label) on plans.id=a.id");
+    }
 
     let protection_revisions = serde_json::Value::Object(
         context
@@ -235,7 +236,7 @@ pub(crate) async fn load_admin_account_page(
                 case when a.excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else a.excel_models end as effective_excel_models,
                 a.concurrency_limit, a.weight, a.model_access_json,
                 a.credential_state, a.quota_access_state, a.quota_evidence,
-                a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_limit_window_minutes, a.last_error_reason,
+                a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_group_limited_until, a.quota_limit_window_minutes, a.last_error_reason,
                 coalesce((select status = 'passed' and a.quota_access_state='exhausted' and account_subject=a.upstream_account_id from codex_quota_overdraft_states where account_id = a.id and credential_revision = a.credential_revision and config_revision = settings.config_revision and settings.codex_quota_overdraft_enabled), false) as codex_quota_overdraft_passed, a.auto_use_quota_credits, a.quota_settings, a.quota_paused,
                 a.last_error_message, a.credential_observed_at, a.created_at, a.updated_at,
                 filtered_total.filtered_total,
@@ -275,60 +276,93 @@ pub(crate) async fn load_admin_account_page(
                         &mut connection,
                     )
                     .await?;
-                let directory = |statement: String, sort_ids: Vec<String>, usage_tokens: Vec<i64>, usage_latest: Vec<Option<DateTime<Utc>>>| {
-                    sqlx::query(sqlx::AssertSqlSafe(statement))
-                    .bind(&active_rate_limited_ids)
-                    .bind(now)
-                    .bind(&provider_kind)
-                    .bind(&search_prefix)
-                    .bind(&status)
-                    .bind(&plan_types)
-                    .bind(group_mode)
-                    .bind(&group_id)
-                    .bind(page_size)
-                    .bind(offset)
-                    .bind(&protection_revisions)
-                    .bind(sort_ids)
-                    .bind(usage_tokens)
-                    .bind(usage_latest)
-                    .bind(&model_account_ids)
-                    .bind(&model_revisions)
-                    .bind(plan_provider)
-                };
-                let page_query = match sort_field {
-                    Some(AdminAccountSortField::Usage | AdminAccountSortField::LastUsedAt) => {
-                        let ids = directory(format!("{DIRECTORY_CTES} select id from filtered"), Vec::new(), Vec::new(), Vec::new())
-                            .try_map(|row| row.try_get::<String, _>("id"))
-                            .fetch_all(&mut *snapshot.tx).await
-                            .map_err(|error| postgres_unavailable("read account usage sort candidates").with_source(error))?;
-                        let (tokens, latest) = super::super::observability::analytics::accounts::account_usage_sort_values(
-                            &mut snapshot, now, &ids,
-                        ).await?;
-                        directory(statement, ids, tokens, latest)
+                let directory =
+                    |statement: String,
+                     sort_ids: Vec<String>,
+                     usage_tokens: Vec<i64>,
+                     usage_latest: Vec<Option<DateTime<Utc>>>| {
+                        sqlx::query(sqlx::AssertSqlSafe(statement))
+                            .bind(&active_rate_limited_ids)
+                            .bind(now)
+                            .bind(&provider_kind)
+                            .bind(&search_prefix)
+                            .bind(&status)
+                            .bind(&plan_types)
+                            .bind(group_mode)
+                            .bind(&group_id)
+                            .bind(page_size)
+                            .bind(offset)
+                            .bind(&protection_revisions)
+                            .bind(sort_ids)
+                            .bind(usage_tokens)
+                            .bind(usage_latest)
+                            .bind(&model_account_ids)
+                            .bind(&model_revisions)
+                            .bind(plan_provider)
+                    };
+                let (ids, labels) = if plan {
+                    let plans = context
+                        .plan_sort
+                        .ok_or_else(|| invalid("missing account plan resolver"))?;
+                    let candidates = directory(
+                        format!("{DIRECTORY_CTES}{PLAN_CANDIDATES}"),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                    .bind(sqlx::types::Json(plans.quota_fields()))
+                    .fetch_all(&mut *snapshot.tx)
+                    .await
+                    .map_err(|error| {
+                        postgres_unavailable("read account plan sort candidates").with_source(error)
+                    })?;
+                    let mut ids = Vec::with_capacity(candidates.len());
+                    let mut labels = Vec::with_capacity(candidates.len());
+                    for row in candidates {
+                        ids.push(get::<String>(&row, "id")?);
+                        labels.push(plans.label(AccountPlan {
+                            provider: get(&row, "provider_kind")?,
+                            authentication: get(&row, "authentication_kind")?,
+                            plan_type: get(&row, "plan_type")?,
+                            observed_type: get(&row, "observed_type")?,
+                            observed_display: get(&row, "observed_display")?,
+                        }));
                     }
-                    Some(AdminAccountSortField::PlanType) => {
-                        let plans = context.plan_sort.ok_or_else(|| invalid("missing account plan resolver"))?;
-                        let candidates = directory(format!("{DIRECTORY_CTES}{PLAN_CANDIDATES}"), Vec::new(), Vec::new(), Vec::new())
-                            .bind(sqlx::types::Json(plans.quota_fields()))
-                            .fetch_all(&mut *snapshot.tx)
-                            .await
-                            .map_err(|error| postgres_unavailable("read account plan sort candidates").with_source(error))?;
-                        let mut ids = Vec::with_capacity(candidates.len());
-                        let mut labels = Vec::with_capacity(candidates.len());
-                        for row in candidates {
-                            ids.push(get::<String>(&row, "id")?);
-                            labels.push(plans.label(AccountPlan {
-                                provider: get(&row, "provider_kind")?,
-                                authentication: get(&row, "authentication_kind")?,
-                                plan_type: get(&row, "plan_type")?,
-                                observed_type: get(&row, "observed_type")?,
-                                observed_display: get(&row, "observed_display")?,
-                            }));
-                        }
-                        directory(statement, ids, Vec::new(), Vec::new()).bind(labels)
-                    }
-                    _ => directory(statement, Vec::new(), Vec::new(), Vec::new()),
+
+                    (ids, Some(labels))
+                } else if usage {
+                    let ids = directory(
+                        format!("{DIRECTORY_CTES} select id from filtered"),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                    .try_map(|row| row.try_get::<String, _>("id"))
+                    .fetch_all(&mut *snapshot.tx)
+                    .await
+                    .map_err(|error| {
+                        postgres_unavailable("read account usage sort candidates")
+                            .with_source(error)
+                    })?;
+
+                    (ids, None)
+                } else {
+                    (Vec::new(), None)
                 };
+                let (tokens, latest) = if usage {
+                    super::super::observability::analytics::accounts::account_usage_sort_values(
+                        &mut snapshot,
+                        now,
+                        &ids,
+                    )
+                    .await?
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                let mut page_query = directory(statement, ids, tokens, latest);
+                if let Some(labels) = labels {
+                    page_query = page_query.bind(labels);
+                }
                 let rows = page_query
                     .fetch_all(&mut *snapshot.tx)
                     .await
@@ -418,45 +452,50 @@ async fn validate_group_filter(
     }
 }
 
-fn admin_account_order(sort: Option<AdminAccountSort>) -> String {
-    let Some(sort) = sort else {
+fn admin_account_order(sort: &[AdminAccountSort]) -> String {
+    let Some(last) = sort.last() else {
         return "a.created_at desc, a.id desc".to_owned();
     };
-    let expression = match sort.field {
-        AdminAccountSortField::Name => {
-            "lower(coalesce(nullif(btrim(a.name), ''), nullif(btrim(a.email), ''), a.upstream_account_id, a.id))"
-        }
-        AdminAccountSortField::Status => {
-            "case filtered.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
-        }
-        AdminAccountSortField::Groups => {
-            return match sort.direction {
-                AdminSortDirection::Asc => {
-                    "group_values.label asc nulls first, a.created_at asc, a.id asc".to_owned()
-                }
-                AdminSortDirection::Desc => {
-                    "group_values.label desc nulls last, a.created_at desc, a.id desc".to_owned()
-                }
-            };
-        }
-        AdminAccountSortField::PlanType => {
-            return match sort.direction {
-                AdminSortDirection::Asc => "plans.label asc, a.created_at asc, a.id asc".to_owned(),
-                AdminSortDirection::Desc => {
-                    "plans.label desc, a.created_at desc, a.id desc".to_owned()
-                }
-            };
-        }
-        AdminAccountSortField::Usage => "usage.total_tokens",
-        AdminAccountSortField::LastUsedAt => "usage.last_used_at",
-        AdminAccountSortField::ReloginCount => "a.relogin_count",
-        AdminAccountSortField::CreatedAt => "a.created_at",
-        AdminAccountSortField::ExpiresAt => "a.access_token_expires_at",
-    };
-    match sort.direction {
-        AdminSortDirection::Asc => format!("{expression} asc nulls first, a.id asc"),
-        AdminSortDirection::Desc => format!("{expression} desc nulls last, a.id desc"),
+    let mut order = String::new();
+    for rule in sort {
+        order.push_str(match rule.field {
+            AdminAccountSortField::Name => {
+                // AccountIdentityCell displays the full custom label, otherwise the local part.
+                "lower(coalesce(nullif(btrim(a.custom_name), ''), split_part(coalesce(
+                    nullif(btrim(a.email), ''), nullif(btrim(a.name), ''),
+                    nullif(btrim(a.upstream_account_id), ''), a.id), '@', 1)))"
+            }
+            AdminAccountSortField::Status => {
+                "case filtered.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"
+            }
+            AdminAccountSortField::PlanType => "plans.label",
+            AdminAccountSortField::Groups => "group_values.label",
+            AdminAccountSortField::Usage => "usage.total_tokens",
+            AdminAccountSortField::LastUsedAt => "usage.last_used_at",
+            AdminAccountSortField::ReloginCount => "a.relogin_count",
+            AdminAccountSortField::CreatedAt => "a.created_at",
+            AdminAccountSortField::ExpiresAt => "a.access_token_expires_at",
+        });
+        order.push_str(match rule.direction {
+            AdminSortDirection::Asc => " asc nulls first, ",
+            AdminSortDirection::Desc => " desc nulls last, ",
+        });
     }
+    // 仅在全部规则相同时沿用末列的稳定顺序，避免提前按 ID 排序遮蔽后续规则
+    if matches!(
+        last.field,
+        AdminAccountSortField::PlanType | AdminAccountSortField::Groups
+    ) {
+        order.push_str(match last.direction {
+            AdminSortDirection::Asc => "a.created_at asc, ",
+            AdminSortDirection::Desc => "a.created_at desc, ",
+        });
+    }
+    order.push_str(match last.direction {
+        AdminSortDirection::Asc => "a.id asc",
+        AdminSortDirection::Desc => "a.id desc",
+    });
+    order
 }
 
 fn literal_contains_pattern(value: &str) -> String {

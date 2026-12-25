@@ -1,4 +1,4 @@
-use super::{CodexBackendClient, CodexRequestContext, test_wire_profile};
+use super::{CodexBackendClient, CodexRequestContext};
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -9,7 +9,7 @@ fn client(base: &str) -> CodexBackendClient {
     CodexBackendClient::new(
         reqwest::Client::builder().no_proxy().build().unwrap(),
         base,
-        test_wire_profile(),
+        provider_openai::OpenAiConfig::default().wire_profile_state(),
     )
 }
 
@@ -22,8 +22,8 @@ async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
         .and(query_param("account_id", account))
         .and(header("chatgpt-account-id", account))
         .and(header("authorization", "Bearer fixture"))
-        .and(header("accept", "application/json"))
-        .and(header("origin", server.uri()))
+        .and(header("accept", "*/*"))
+        .and(header("x-openai-web-frontend", "codex_webview"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id":"subscription-not-account", "plan_type":"enterprise", "secret":"ignored",
             "active_start":"2019-12-02T08:00:00+08:00",
@@ -45,6 +45,9 @@ async fn subscription_uses_exact_bound_account_and_projects_only_safe_facts() {
         )
         .await
         .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests[0].headers.contains_key("origin"));
+    assert!(!requests[0].headers.contains_key("referer"));
     assert_eq!(
         result.starts_at.unwrap().to_rfc3339(),
         "2019-12-02T00:00:00+00:00"

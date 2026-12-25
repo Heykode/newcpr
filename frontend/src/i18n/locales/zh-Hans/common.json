@@ -1,6 +1,8 @@
 {
   "common": {
     "table": {
+      "priorityAscending": "第 {priority} 排序条件，升序",
+      "priorityDescending": "第 {priority} 排序条件，降序",
       "keyColumns": "API 密钥显示列",
       "ruler": "调整列宽",
       "resize": "调整{column}列宽",

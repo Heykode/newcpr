@@ -279,14 +279,6 @@ impl CodexEgressRuntime {
         Ok(())
     }
 
-    pub(crate) fn http_client(
-        &self,
-        route: &CodexEgressRoute,
-        profile: &CodexWireProfile,
-    ) -> Result<Client, CodexEgressError> {
-        self.http_client_with_timeout(route, profile, Duration::from_secs(15))
-    }
-
     pub(crate) fn http_client_with_timeout(
         &self,
         route: &CodexEgressRoute,

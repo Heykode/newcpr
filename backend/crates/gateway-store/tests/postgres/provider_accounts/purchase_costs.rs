@@ -1143,15 +1143,13 @@ async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kin
         )
         .await
         .unwrap();
-    assert!(
-        repo.load_provider_account(id)
+    let upstream_account_id: Option<String> =
+        sqlx::query_scalar("select upstream_account_id from provider_accounts where id=$1")
+            .bind(id)
+            .fetch_one(&db.pool)
             .await
-            .unwrap()
-            .unwrap()
-            .summary
-            .upstream_account_id
-            .is_none()
-    );
+            .unwrap();
+    assert!(upstream_account_id.is_none());
     let before = view(&db.pool, id).await;
     assert_eq!(before.usage_usd, "0");
     assert_eq!(before.sale_price_cny_per_usd, None);

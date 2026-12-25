@@ -198,6 +198,7 @@ impl CodexCredentialSelector {
             if !self
                 .preferred_primary_needs_migration(
                     primary,
+                    request.attempt.account_scope().map(Arc::as_ref),
                     if request.is_cache_preference() {
                         policy.with_migrate_session_on_account_loss(true)
                     } else {
@@ -317,13 +318,19 @@ impl CodexCredentialSelector {
         }
     }
 
-    /// 只按账号整体的当前事实迁移主绑定，临时容量和单模型限制仍允许恢复热缓存
+    /// 只按 Key 分组授权和整号状态迁移，临时容量和单模型限制仍允许恢复热缓存
     async fn preferred_primary_needs_migration(
         &self,
         binding: &ProviderSessionAffinityBinding,
+        scope: Option<&gateway_core::routing::FrozenAccountScope>,
         policy: gateway_core::account::AccountSelectionPolicy,
         recovery_window: Duration,
     ) -> Result<bool, CredentialSelectionError> {
+        if policy.migrate_session_on_account_loss()
+            && scope.is_some_and(|scope| scope.excluded_by_client_groups(binding.account_id()))
+        {
+            return Ok(true);
+        }
         let Some(account) = self
             .repository
             .store()

@@ -19,8 +19,8 @@
 `qx-compatible`、`independent` 及 TLS/session 选择字段不再接受，回读也不再输出
 `tlsProfile`、`sessionPolicy`、`qxDefaultUserAgent`。前后端须同步升级。
 
-Desktop 自定义 UA 的辅助桌面请求使用配套 Desktop 身份；CLI 的辅助请求继续使用
-默认 Desktop 身份。自定义始终固定，恢复默认后才继续自动更新。`verified` 只描述
+额度、重置卡、资料与订阅根据全局 Desktop 或 CLI 选择[账号辅助请求](api.md#codex-账号辅助请求)的请求头。
+设备管理固定使用 WebView。`verified` 只描述
 默认制品 UA 的选择，不表示 TLS、客户端仿真或风控核验。
 
 按官方 `ad7ed6ba`，已认证 Responses HTTP/WS 使用账号/Key 隔离后的有效非空
@@ -154,11 +154,8 @@ QX 模式的 `verified=false`；制品核验与 TLS 等价是不同事实。
   会话派生与归属，不改变额度和 OAuth 各自的请求头协议。
 - Token 请求保留刷新、授权码、PAT 各自语义。可能已经发送的刷新请求不能因底层
   错误类型改变而被当作未发送自动重试。
-- 模型、额度、统计和下载按各自请求类型处理。头像、外部 CDN 及 Desktop 制品
-  请求不能无证据换成 CLI 身份；外部 CDN 不携带 ChatGPT 凭据。
-- QX 的额度服务使用另一个 Chrome 模拟客户端，不是本次参考的聊天 Go TLS。
-  额度、额度重置卡、统计及头像在 QX 选择下仍保留 CPR Desktop 画像和 CPR 原生 HTTP；
-  本次没有引入第三套 Chrome 模拟栈。
+- 模型、额度、统计和下载按各自请求类型处理。Estuary 头像使用当前账号的下载身份，
+  Auth0 公共头像不带 ChatGPT 凭据或路由标记。沿用 CPR 原生 HTTP，不引入独立 Chrome 模拟栈。
 - 显式代理、代理认证、自定义 CA、证书与主机名校验和 IPv6 绑定仍受原有约束。
   代理与本地显式 IPv6 不可同时启用；没有可用 IPv6 不能静默切换 IPv4。
 

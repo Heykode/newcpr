@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 
 use super::{CodexWireProfile, CodexWireProfileState, baseline};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
+    #[default]
     Desktop,
     Cli,
 }
@@ -254,6 +255,7 @@ impl ClientProfileSelection {
         };
         let deployment = state.default_snapshot();
         let mut profile = CodexWireProfile {
+            client_kind: self.client,
             originator: self
                 .originator
                 .clone()

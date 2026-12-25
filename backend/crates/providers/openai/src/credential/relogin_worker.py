@@ -942,12 +942,15 @@ class Login:
         return result
 
     def security(self):
+        self.stage = "totp_recheck" if self.effect_started else "totp_check"
         info = self.body(self.web_api("GET", "/accounts/mfa_info"))
         totp = totp_state(info)
+        self.stage = "password_eligibility"
         password = self.body(self.web_api("GET", "/accounts/change_password/eligibility")).get("eligible")
         if password is False:
             add = self.body(self.web_api("GET", "/accounts/add_password/eligibility")).get("eligible")
             password = False if add is True else None
+        self.stage = self.request.get("action", "security")
         return info, {"totpEnabled": totp if isinstance(totp, bool) else None,
                       "passwordEnabled": password if isinstance(password, bool) else None}
 
@@ -1024,6 +1027,7 @@ class Login:
                 raise LoginError("mfa_factor_missing")
             self.effect_started = True
             response = self.web_api("POST", "/accounts/mfa/user/disable_in_house", {"factor_id": factor_ids[0]})
+            self.stage = "totp_ack"
             # The endpoint also acknowledges with message-only JSON. The subsequent
             # state read, not a particular acknowledgement field, proves disablement.
             acknowledged(response)

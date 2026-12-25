@@ -23,7 +23,7 @@ function storage() {
   }
 }
 
-function mount(t, saved, tableId = 'accounts', window) {
+function mount(t, saved, tableId = 'accounts', window, source) {
   const exports = {}
   const { outputText } = ts.transpileModule(readFileSync(new URL('../src/composables/useTableSort.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2024 },
@@ -34,10 +34,27 @@ function mount(t, saved, tableId = 'accounts', window) {
   }
   runInNewContext(outputText, { exports, require: name => dependencies[name] })
   const scope = vue.effectScope()
-  const sort = scope.run(() => exports.useTableSort(columns, tableId))
+  const sort = scope.run(() => source ? exports.useTableSortState(source, tableId) : exports.useTableSort(columns, tableId))
   t.after(() => scope.stop())
   return { sort, stop: () => scope.stop() }
 }
+
+test('ordered rules keep visible mapped columns and remove hidden or invalid fields', async (t) => {
+  const saved = storage()
+  const key = `${prefix}accounts`
+  saved.setItem(key, JSON.stringify({ addedAt: 'desc', actions: 'asc', name: 'asc', identity: 'asc', obsolete: 'desc' }))
+  const source = vue.shallowRef([...columns, { key: 'alias', sortable: 'name' }])
+  const { sort } = mount(t, saved, 'accounts', undefined, source)
+  assert.deepEqual(Object.entries(sort.value), [['addedAt', 'desc'], ['name', 'asc']])
+  source.value = [columns[0]]
+  await vue.nextTick()
+  assert.deepEqual(Object.entries(sort.value), [['name', 'asc']])
+  assert.deepEqual(JSON.parse(saved.getItem(key)), { key: 'name', direction: 'asc' })
+  source.value = []
+  await vue.nextTick()
+  assert.deepEqual(Object.keys(sort.value), [])
+  assert.equal(saved.getItem(key), null)
+})
 
 test('sort persists across remount and stays isolated between account and key lists', async (t) => {
   const saved = storage()

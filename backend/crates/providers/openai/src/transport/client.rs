@@ -227,7 +227,7 @@ use reqwest::{
     Client, Response as ReqwestResponse, StatusCode,
     header::{HeaderMap, RETRY_AFTER},
 };
-use serde_json::{Value, map::Map};
+use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -1207,6 +1207,10 @@ impl CodexBackendClient {
         )
     }
 
+    pub(super) fn account_download_client(&self) -> CodexClientResult<Client> {
+        self.request_client(&self.profile.snapshot(), UPSTREAM_CONNECT_TIMEOUT)
+    }
+
     fn request_client(
         &self,
         profile: &super::profile::CodexWireProfile,
@@ -1470,45 +1474,55 @@ pub(super) async fn read_error_response_body(
 // 请求辅助函数
 // ---------------------------------------------------------------------------
 
-pub(super) fn project_websocket_request(request: &mut CodexResponsesRequest) {
-    super::request::normalize_generate_upstream_body(request.body_mut());
-    // 上游通过流式事件执行，下游仍按客户端原来的偏好返回响应。
+pub(super) fn project_websocket_request(
+    request: &mut CodexResponsesRequest,
+    start_ms: &str,
+    edits: &mut super::edits::BodyEdits,
+) {
+    super::request::normalize_generate_upstream_body(request.body_mut(), edits);
     if !request.stream() {
-        request
-            .body_mut()
-            .insert("stream".to_owned(), Value::Bool(true));
+        edits.set("", request.body_mut(), "stream", Value::Bool(true));
     }
-    project_websocket_client_metadata(request);
-}
-
-fn project_websocket_client_metadata(request: &mut CodexResponsesRequest) {
-    let mut metadata = match request.client_metadata() {
-        Some(Value::Object(metadata)) => metadata.clone(),
-        None => Map::new(),
-        Some(_) => return,
-    };
-    if let Some(responses_lite) = request.responses_lite.clone() {
-        metadata
-            .entry(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY.to_owned())
-            .or_insert(Value::String(responses_lite));
-    }
+    let responses_lite = request.responses_lite.clone();
     let turn_state = request.turn_state.clone();
-    match turn_state {
-        Some(turn_state) => {
-            metadata.insert(
-                X_CODEX_TURN_STATE_CLIENT_METADATA_KEY.to_owned(),
-                Value::String(turn_state),
-            );
-        }
-        None => {
-            metadata.remove(X_CODEX_TURN_STATE_CLIENT_METADATA_KEY);
-        }
+    let fields = request.body_mut();
+    if !fields.contains_key("client_metadata") {
+        edits.set(
+            "",
+            fields,
+            "client_metadata",
+            Value::Object(Default::default()),
+        );
     }
-    metadata.insert(
-        X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY.to_string(),
-        Value::String(now_unix_timestamp_millis().to_string()),
+    let Some(Value::Object(metadata)) = fields.get_mut("client_metadata") else {
+        return;
+    };
+    const PARENT: &str = "/client_metadata";
+    if let Some(responses_lite) = responses_lite
+        && !metadata.contains_key(WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY)
+    {
+        edits.set(
+            PARENT,
+            metadata,
+            WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY,
+            Value::String(responses_lite),
+        );
+    }
+    match turn_state {
+        Some(turn_state) => edits.set(
+            PARENT,
+            metadata,
+            X_CODEX_TURN_STATE_CLIENT_METADATA_KEY,
+            Value::String(turn_state),
+        ),
+        None => edits.remove(PARENT, metadata, X_CODEX_TURN_STATE_CLIENT_METADATA_KEY),
+    }
+    edits.set(
+        PARENT,
+        metadata,
+        X_CODEX_WS_STREAM_REQUEST_START_MS_CLIENT_METADATA_KEY,
+        Value::String(start_ms.to_owned()),
     );
-    request.set_client_metadata(Some(Value::Object(metadata)));
 }
 
 pub(super) fn now_unix_timestamp_millis() -> u128 {

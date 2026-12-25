@@ -150,8 +150,29 @@ impl CodexProvider {
     ) -> Result<ProviderStream, ProviderError> {
         let media = self
             .resources
-            .prepare_media(request, context.client_api_key_ref())
+            .prepare_media(
+                request,
+                context.client_api_key_ref(),
+                context
+                    .account_scope()
+                    .map(|scope| scope.permissions())
+                    .unwrap_or_default(),
+            )
             .await?;
+        let mut context = context;
+        if let Some(feature) = media.feature() {
+            context.require_group_feature(feature)?;
+        }
+        self.discover_or_execute_media(request, context, media)
+            .await
+    }
+
+    pub(super) async fn execute_media_request(
+        &self,
+        request: &gateway_core::operation::ProviderHttpRequest,
+        context: AttemptContext,
+        media: media::MediaRequest,
+    ) -> Result<ProviderStream, ProviderError> {
         let session_affinity = media.affinity(request, context.client_api_key_ref());
         let response_origin = self
             .client
@@ -196,6 +217,19 @@ impl CodexProvider {
             }
             JsonTarget::Media(media) => (false, false, media.model.clone(), media.owner()),
         };
+        if !context.is_diagnostic_required_account()
+            && matches!(request.target, JsonTarget::Media(_))
+            && let Some(model) = &endpoint_model
+            && context
+                .account_scope()
+                .is_some_and(|scope| scope.groups_deny_model(Some(model.as_str())))
+        {
+            return Err(provider_error(
+                ProviderErrorKind::RequestPolicyDenied,
+                UpstreamSendState::NotSent,
+            )
+            .with_retry_prohibited());
+        }
         let selection_started_at = Instant::now();
         let session_affinity = self
             .resolve_turn_affinity(request.session_affinity, &context)
@@ -942,8 +976,6 @@ pub(super) fn cold_response_stream_once<'a>(
             &cancellation,
         )
         .await;
-        // 发送及可能的 HTTP 回退已结束，释放诊断指纹。
-        request.input_evidence = None;
         let has_previous_response = request.previous_response_id().is_some();
         let websocket_failure_policy = match &response {
             Err(CodexHandshakeAttemptError::Client(error))
@@ -1040,7 +1072,6 @@ pub(super) fn cold_response_stream_once<'a>(
         let mut observation_state = OpenAiResponseObservationState::from_backend_response(
             &response,
             request,
-            &trace,
         );
         let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
             .with_trace(trace.clone())

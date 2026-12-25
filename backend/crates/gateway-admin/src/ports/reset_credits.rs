@@ -18,6 +18,11 @@ pub trait ResetCreditsStore: Send + Sync {
         context: &MutationContext,
     ) -> AdminStoreResult<AutoResetPolicy>;
     async fn claim_auto_check(&self) -> AdminStoreResult<Option<AutoResetCheck>>;
+    async fn observe_redemption(
+        &self,
+        request: Uuid,
+        quota: &crate::model::provider_credentials::ProviderQuota,
+    ) -> AdminStoreResult<()>;
     async fn auto_execution(
         &self,
         request: Uuid,

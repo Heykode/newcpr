@@ -2369,8 +2369,18 @@ pub(crate) fn runtime_policy() -> Arc<dyn ProviderRuntimePolicyPort> {
     Arc::new(StaticRuntimePolicy)
 }
 
+pub(crate) fn fedramp_secret(access_token: &str) -> CodexOAuthSecret {
+    use base64::Engine as _;
+    let mut credential = secret(access_token);
+    let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(br#"{"https://api.openai.com/auth":{"chatgpt_account_is_fedramp":true}}"#);
+    credential.id_token = Some(format!("header.{claims}.signature").into());
+    credential
+}
+
 pub(crate) fn secret(access_token: &str) -> CodexOAuthSecret {
     CodexOAuthSecret {
+        pat_fedramp: false,
         access_token: SecretString::from(access_token.to_owned()),
         refresh_token: Some(SecretString::from(format!("rt-{access_token}"))),
         id_token: None,
@@ -2392,6 +2402,7 @@ type CooldownReadHook =
 pub(crate) struct MemoryCooldownPort {
     before_read: Option<Arc<CooldownReadHook>>,
     pub(crate) cooldowns: Arc<Mutex<BTreeMap<ProviderAccountId, ProviderCooldown>>>,
+    pub(crate) protection_results: Arc<Mutex<Vec<(ProviderAccountId, bool)>>>,
     pub(crate) scoped:
         Arc<Mutex<BTreeMap<(ProviderAccountId, ProviderCooldownScope), ProviderScopedCooldown>>>,
 }
@@ -2434,6 +2445,55 @@ impl MemoryCooldownPort {
 }
 
 impl ProviderCooldownPort for MemoryCooldownPort {
+    fn begin_protection<'a>(
+        &'a self,
+        account_id: &'a ProviderAccountId,
+        revision: CredentialRevision,
+        fingerprint: &'a str,
+        _: gateway_core::routing::ConfigRevision,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<gateway_core::provider_ports::AccountProtectionGuard>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            Ok(Some(gateway_core::provider_ports::AccountProtectionGuard {
+                account_id: account_id.clone(),
+                credential_revision: revision,
+                policy_generation: fingerprint.to_owned(),
+                reset_generation: "test".into(),
+                evidence_version: 0,
+            }))
+        })
+    }
+
+    fn record_protection_success<'a>(
+        &'a self,
+        guard: &'a gateway_core::provider_ports::AccountProtectionGuard,
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            self.protection_results
+                .lock()
+                .unwrap()
+                .push((guard.account_id.clone(), true));
+            Ok(true)
+        })
+    }
+
+    fn record_protection_failure<'a>(
+        &'a self,
+        guard: &'a gateway_core::provider_ports::AccountProtectionGuard,
+        _: &'a gateway_core::account::AccountErrorProtection,
+        _: &'a [gateway_core::account::AccountProtectionMatch],
+    ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
+        Box::pin(async move {
+            self.protection_results
+                .lock()
+                .unwrap()
+                .push((guard.account_id.clone(), false));
+            Ok(true)
+        })
+    }
+
     fn clear_if_observed<'a>(
         &'a self,
         observed: &'a ProviderCooldown,

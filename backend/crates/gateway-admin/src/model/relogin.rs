@@ -344,6 +344,8 @@ pub enum ReloginPushResult {
 #[serde(rename_all = "camelCase")]
 pub struct ReloginAttempt {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub effect_unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub authentication_rejected: bool,
     #[serde(default)]
     pub operation: Option<super::relogin_maintenance::MaintenanceAction>,
@@ -385,6 +387,7 @@ impl ReloginEntry {
             ReloginAttemptSource::Library
         };
         self.last_attempt = Some(ReloginAttempt {
+            effect_unconfirmed: false,
             authentication_rejected: false,
             operation: self
                 .maintenance

@@ -1,0 +1,15 @@
+{
+  "from_version": "3.75.0",
+  "to_version": "3.77.0",
+  "from_migrations_tree": "79e1f48539b8f081823f6f658539b630ffcf96d5",
+  "to_migrations_tree": "71b261b2f0fe0e2fe7d79234a4f12d49e242171d",
+  "added": [
+    "0129_account_group_permissions.sql",
+    "0130_auto_reset_recovery_check.sql",
+    "0131_quota_group_limit.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}

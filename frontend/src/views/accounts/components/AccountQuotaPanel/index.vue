@@ -44,22 +44,11 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
 
 <template>
   <section class="flex min-h-0 flex-col" :class="mobile ? 'min-w-0' : 'rounded-lg bg-cp-bg-container p-4 shadow-cp-tertiary'">
-    <div class="mb-3 flex shrink-0 items-start justify-between gap-3">
+    <div class="mb-3 grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
       <div class="min-w-0">
         <h3 class="m-0 text-cp-lg font-heavy text-cp-text">
           {{ t('accounts.quota.accountLimit') }}
         </h3>
-        <p
-          v-if="account.planType || lastRefreshed"
-          class="m-0 mt-1 flex min-w-0 items-center gap-1.5 text-cp-xs font-emphasis text-cp-text-secondary"
-          :class="mobile ? 'flex-wrap break-all' : undefined"
-        >
-          <template v-if="account.planType">
-            <AccountPlanBadge :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
-            <span v-if="lastRefreshed">·</span>
-          </template>
-          <span v-if="lastRefreshed">{{ lastRefreshed }}</span>
-        </p>
       </div>
       <div class="flex shrink-0 items-center gap-0.5">
         <BaseIconButton
@@ -103,6 +92,17 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
           <RefreshCw class="size-3.5" />
         </BaseIconButton>
       </div>
+      <p
+        v-if="account.planType || lastRefreshed"
+        class="col-span-2 m-0 flex min-w-0 items-center gap-1.5 text-cp-xs font-emphasis text-cp-text-secondary"
+        :class="mobile ? 'flex-wrap break-all' : undefined"
+      >
+        <template v-if="account.planType">
+          <AccountPlanBadge :authentication-kind="account.authenticationKind" :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" />
+          <span v-if="lastRefreshed">·</span>
+        </template>
+        <span v-if="lastRefreshed">{{ lastRefreshed }}</span>
+      </p>
     </div>
 
     <div class="grid min-h-0 gap-3">

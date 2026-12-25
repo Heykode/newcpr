@@ -384,6 +384,7 @@ async fn monitor_reuses_persisted_reference_after_peer_deletion_without_ratio_ta
     store.set_accounts(vec![account_record("openai"), donor]);
     let provider = FakeProviderAdmin::new("openai", events.clone());
     let quota = ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -694,6 +695,7 @@ async fn monitor_updates_unused_fraction_without_relearning_from_unaligned_list_
     let events = Arc::new(Mutex::new(Vec::new()));
     let provider = FakeProviderAdmin::new("openai", events.clone());
     let mut quota = ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: None,
         paused_windows: Default::default(),
         credits: None,
@@ -1022,10 +1024,9 @@ async fn monitor_worker_retries_without_page_reads_on_the_next_ten_second_tick_a
 fn group_record() -> AccountGroupRecord {
     let now = Utc::now();
     AccountGroupRecord {
-        allow_subagents: true,
         model_access: Default::default(),
 
-        allow_image_generation: true,
+        permissions: Default::default(),
         id: group_id(),
         name: "Primary".to_owned(),
         description: None,

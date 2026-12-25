@@ -55,7 +55,7 @@ impl QualityOpsService {
                         search: None,
                         status: None,
                         plan_type: None,
-                        sort: None,
+                        sort: Vec::new(),
                     },
                     runtime.into(),
                 )

@@ -161,7 +161,7 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture("upstream.request.body", &body);
+        trace.capture_request("upstream.request.body", &body);
 
         let headers_started_at = Instant::now();
         let response = self

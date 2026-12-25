@@ -57,8 +57,10 @@ Pinned legacy QX defaults become explicit custom CLI UA; independent null UA
 becomes auto-updating Default. Old mode commands are rejected, not silently
 ignored. Rollback requires a schema-compatible restore as well as the old binary.
 Custom Desktop controls its auxiliary Desktop surface; custom CLI retains the
-default auxiliary Desktop snapshot for legacy consumers. Avatar requests use the current
-global identity and preserve the complete CLI/custom UA; they must not synthesize
+default Desktop reference snapshot for legacy consumers. It is not the CLI account
+request UA. Quota, reset credits, profile statistics and subscriptions use the
+current global client kind; device management always uses WebView headers.
+Avatar requests preserve the complete CLI/custom UA; they must not synthesize
 an incomplete Desktop UA. `verified` describes UA artifact selection,
 not full handshake verification. CA remains additive and never selects a backend.
 
@@ -552,10 +554,9 @@ App `loopback_reauthorization_rebinds_selected_account_and_rejects_incomplete_id
   CLI profile into the default and loses the independent Desktop fallback.
   Test quota/reset/profile-statistics service entry points, not just transport
   helpers, while the live global selection is QX.
-- QX quota's reference client is a separate Chrome impersonation surface. This
-  change does not implement that third backend. Quota/reset, profile statistics,
-  avatars and Desktop artifacts retain CPR's Desktop surface and native HTTP.
-  QX authorization operations use their own UA/originator policy without chat IDs.
+- Do not reintroduce a separate Chrome transport. Account requests use native
+  HTTP and the endpoint rules in `protocol-compatibility.md`. Desktop artifact
+  checks remain independent of the selected account request identity.
 - Add migrations; never rewrite 0009 or other frozen SQL. Global QX selection
   does not imply per-account overrides or import/export support for such overrides.
 - Treat durable UA selection as authoritative even when the save receipt is lost

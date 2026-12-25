@@ -36,7 +36,8 @@ rerun HTTP/WS schema compatibility plus workspace checks after changing it.
 
 ## 媒体 MCP 工具发现
 
-- `tools/list` 只合并同一上游会话中允许的视频和 Sound 工具，按名称去重，保留每个工具的
+- `tools/list` 优先复用一个账号。Sound 账号不在视频授权范围时，释放首个租约再从视频组选号，
+  分别读取分页，只合并各自有权提供的视频和 Sound 工具，按名称去重，保留每个工具的
   `inputSchema` 和 `_meta`，包括 `connector_id`、`openai/fileParams` 及扩展字段。
   分页游标和页面级 `_meta` 不下发，重复游标仍触发协议错误。发现不改变文件归属。
 - 发现和直调共用白名单。Sound 要求付费 OAuth，公共音色目录只开放 `voicecaster`，
@@ -590,8 +591,13 @@ events, then use the existing encoder and single execution finalization.
   HTTP zstd 压缩在 blocking pool 执行，提交前按可用 CPU 数限制并发；取消等待或尚未启动任务可释放资源，已运行任务持有许可直到真实结束，不能声称取消会强杀工作线程。
 - `x-codex-turn-id` 作为普通扩展头透传，不再提取为 typed context.turn_id，也不在 HTTP、WS 或 Live 额外屏蔽；正文、client_metadata 和标准 x-codex-turn-metadata 中的轮次身份继续按既有合同解析。
 - 所选 OAuth ID token（缺失时 access token）的 FedRAMP claim 决定受管理标记；
+  PAT 只信任 `whoami` 的布尔结果，旧记录默认 false，换令牌清除，导出不携带该字段。
   下游不能覆盖该账号的 true。无 claim 的同账号扩展按既有透传合同处理。
   模型目录、预热、Images/Search 和 Live 辅助调用复用账号客户端及池隔离。
+- 后台额度、重置卡、个人资料及订阅使用同一账号快照和全局客户端身份。区分 Desktop WebView 与 CLI，
+  设备固定 WebView；仅额度有品牌和定价头。公开头像无账户凭据、Cookie 和路由标记。
+  PKCE 表单不附加 Core 身份头。RT 导入与手动刷新使用 `forced`；正常临期为 `proactive_expiry`，
+  确认到期时间早于 JWT 原始 `exp` 的提前失效才用 `unauthorized_recovery`。
 - WS opening 不携带 turn-state；在连接就绪后编码本次 payload、填开始时间，
   编码失败丢弃已检出的连接；请求证据来自最终发送正文。
 - HTTP/SSE 回退产生 ReplayRequired 的续接在确认归属后以 NotSent 拒绝，

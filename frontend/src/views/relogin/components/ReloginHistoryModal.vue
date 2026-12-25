@@ -7,7 +7,7 @@ import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { errorMessage } from '@/utils/async'
 import { formatDateTime } from '@/utils/date'
-import { maintenanceLabels } from '../maintenance'
+import { legacySecurityRead, maintenanceLabels } from '../maintenance'
 
 const props = defineProps<{ entry: ReloginEntry | null }>()
 const emit = defineEmits<{ afterLeave: [] }>()
@@ -33,6 +33,10 @@ const pushes = { not_requested: '未推送', pending: '等待自动推送', runn
 let controller: AbortController | undefined
 
 function attemptResultLabel(item: ReloginAttempt) {
+  if (legacySecurityRead(item.operation, item.message))
+    return '当次结果未保留'
+  if (item.effectUnconfirmed)
+    return '结果待核实'
   return (item.operation ? operationResults : results)[item.result]
 }
 
@@ -96,12 +100,12 @@ function afterLeave() {
       <li v-for="item in visibleItems" :key="item.id" class="rounded-cp-lg border border-cp-border p-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <time class="font-medium" :datetime="item.startedAt">{{ formatDateTime(item.startedAt) }}</time>
-          <span :class="item.result === 'succeeded' ? 'text-cp-success' : item.result === 'failed' ? 'text-cp-error' : 'text-cp-text-secondary'">{{ attemptResultLabel(item) }}</span>
+          <span :class="item.effectUnconfirmed || legacySecurityRead(item.operation, item.message) ? 'text-cp-warning' : item.result === 'succeeded' ? 'text-cp-success' : item.result === 'failed' ? 'text-cp-error' : 'text-cp-text-secondary'">{{ attemptResultLabel(item) }}</span>
         </div>
         <p class="mt-1 text-cp-xs text-cp-text-tertiary">
           {{ item.operation ? maintenanceLabels[item.operation] : sources[item.source] }}<span v-if="item.finishedAt"> · 完成 {{ formatDateTime(item.finishedAt) }}</span>
         </p>
-        <p v-if="item.message" class="mt-2 whitespace-pre-wrap break-words text-cp-sm">
+        <p v-if="item.message && !legacySecurityRead(item.operation, item.message)" class="mt-2 whitespace-pre-wrap break-words text-cp-sm">
           {{ item.message }}
         </p>
         <p v-if="item.workspaceId" class="mt-1 break-all text-cp-xs text-cp-text-tertiary">

@@ -39,6 +39,7 @@ use crate::support::{MemoryAccountStore, profile, secret};
 fn wire_profile() -> CodexWireProfileState {
     CodexWireProfileState::new(CodexWireProfile {
         installation_seed: None,
+        client_kind: provider_openai::transport::profile::selection::ClientKind::Cli,
         raw_user_agent: None,
         originator: "codex_cli_rs".to_owned(),
         codex_version: "0.144.0".to_owned(),
@@ -1129,6 +1130,15 @@ async fn quota_background_operations_use_current_global_identity_and_recover_fro
         assert_eq!(requests.len() - before, 3);
         for request in &requests[before..] {
             assert_eq!(request.headers["user-agent"], ua);
+            for name in [
+                "originator",
+                "oai-did",
+                "x-openai-web-frontend",
+                "oai-app-brand",
+                "x-openai-codex-pricing-chooser",
+            ] {
+                assert!(!request.headers.contains_key(name), "unexpected {name}");
+            }
         }
     }
 }

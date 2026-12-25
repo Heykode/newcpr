@@ -1313,6 +1313,7 @@ fn project_quota(
         }
     };
     ProviderQuota {
+        weekly_recovery_pending: false,
         shift_usage: snapshot.as_ref().and_then(GrokQuotaSnapshot::shift_usage),
         paused_windows: Vec::new(),
         credits: None,

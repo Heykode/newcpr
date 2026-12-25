@@ -12,11 +12,11 @@ import { useCopyText } from '@/composables/useCopyText'
 import { errorMessage } from '@/utils/async'
 import { currentTotp } from '../totp'
 
-const props = defineProps<{ entry: ReloginEntry | null }>()
+const props = defineProps<{ entry: ReloginEntry | null, verifyMaterial?: boolean }>()
 const emit = defineEmits<{ afterLeave: [], changed: [] }>()
 const open = defineModel<boolean>({ default: false })
 const content = shallowRef('')
-const format = shallowRef('two_fa')
+const format = shallowRef(props.verifyMaterial ? 'edit' : 'two_fa')
 const formats = [{ label: '2FA', value: 'two_fa' }, { label: 'JSON', value: 'json' }, { label: '编辑资料', value: 'edit' }, { label: '历史版本', value: 'history' }]
 const loading = shallowRef(false)
 const failure = shallowRef('')

@@ -216,7 +216,30 @@ async fn live_sideband_rejects_revoked_scope_without_claiming_call() {
     ));
     let key = ClientApiKeyId::new("key_openai_contract").unwrap();
     // 同一 call 连续拒绝不能遗留 claim，后续请求仍应得到权限错误而不是 busy
-    for account_scope in [&absent_account, &absent_account] {
+    let denied_live = Arc::new(scope().as_ref().clone().with_permissions(
+        gateway_core::account::GroupPermissions {
+            live: false,
+            ..Default::default()
+        },
+    ));
+    let disabled = super::contract::context_for_scope(
+        gateway_core::engine::RequestAttemptContext::new(
+            gateway_core::engine::ModelRequestId::new("req_live_disabled").unwrap(),
+            key.clone(),
+        ),
+        CancellationToken::new(),
+        denied_live.clone(),
+    );
+    let error = provider
+        .execute(live_request(), disabled)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        gateway_core::error::GatewayError::from_provider(&error).client_error_code(),
+        Some("live_disabled")
+    );
+    for account_scope in [&absent_account, &denied_live, &absent_account] {
         let error = gateway
             .open_sideband(LiveSidebandRequest {
                 session_affinity_ttl: std::time::Duration::from_hours(24),
@@ -270,6 +293,67 @@ async fn live_sideband_rejects_revoked_model_access_without_claiming_call() {
         assert_eq!(error.status(), 403);
     }
     upstream.verify().await;
+}
+
+#[tokio::test]
+async fn live_sideband_requires_one_group_authorizing_both_call_and_model() {
+    use gateway_core::account::{AccountModelAccess, AccountModelAccessMode, GroupPermissions};
+    use gateway_core::routing::{AccountGroupId, RoutingGroupSnapshot};
+
+    let (provider, _store, upstream) = bootstrap().await;
+    let gateway = provider.live_gateway().unwrap();
+    let calls = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let models = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+    let account = ProviderAccountId::new(ACCOUNT).unwrap();
+    let kind = ProviderKind::new("openai").unwrap();
+    let groups = BTreeSet::from([calls.clone(), models.clone()]);
+    let directory = RuntimeAccountDirectory::new(BTreeMap::from([(
+        account.clone(),
+        RuntimeAccount::new(kind.clone(), groups.clone()),
+    )]))
+    .with_group_permissions(BTreeMap::from([(
+        models.clone(),
+        GroupPermissions {
+            live: false,
+            ..Default::default()
+        },
+    )]))
+    .with_group_model_access(BTreeMap::from([(
+        calls.clone(),
+        AccountModelAccess::new(AccountModelAccessMode::Denylist, vec![MODEL.into()]).unwrap(),
+    )]));
+    let scope = FrozenAccountScope::new(
+        Arc::new(directory),
+        ClientRoutingScope::restricted(
+            vec![
+                RoutingGroupSnapshot::new(calls, "Calls".into()),
+                RoutingGroupSnapshot::new(models, "Models".into()),
+            ],
+            groups,
+            [kind].into(),
+        )
+        .unwrap(),
+    );
+    assert!(scope.permissions().live);
+    assert!(scope.allows_model(&account, MODEL));
+    let key = ClientApiKeyId::new("key_openai_contract").unwrap();
+    for _ in 0..2 {
+        let error = gateway
+            .open_sideband(LiveSidebandRequest {
+                session_affinity_ttl: std::time::Duration::from_hours(24),
+                call_id: CALL,
+                client_api_key_id: &key,
+                account_scope: &scope,
+                style: LiveSidebandStyle::Live,
+                protocol_headers: Vec::new(),
+                subprotocols: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), LiveGatewayErrorKind::OwnerMismatch);
+        assert_eq!(error.status(), 403);
+    }
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -609,6 +693,7 @@ async fn verify_live_call_identity(managed: bool) {
     let profile = CodexWireProfile {
         installation_seed: Some("3b11bc82-c666-417d-b9ff-2a34fd040385".to_owned()),
         originator: "codex_cli_rs".to_owned(),
+        client_kind: provider_openai::transport::profile::selection::ClientKind::Cli,
         raw_user_agent: Some("codex_cli_rs/0.160.0 (Linux; x86_64) live-test".to_owned()),
         codex_version: "0.160.0".to_owned(),
         residency: Some("us".to_owned()),

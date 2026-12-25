@@ -1,9 +1,10 @@
 <script setup lang="ts" generic="Row extends object = Record<string, unknown>">
-import type { BaseTableProps, BaseTableSort, ResolvedTableColumn } from './columns'
+import type { BaseTableProps, BaseTableSort, BaseTableSortState, ResolvedTableColumn } from './columns'
 
 import { Triangle } from '@lucide/vue'
 import { useEventListener, useResizeObserver, useTimeoutFn } from '@vueuse/core'
 import { computed, nextTick, onMounted, onUpdated, shallowRef, useSlots, useTemplateRef, watch } from 'vue'
+import { t } from '@/i18n'
 import BaseEmpty from '../BaseEmpty.vue'
 import BasePopover from '../BasePopover.vue'
 import BaseScrollbar from '../BaseScrollbar.vue'
@@ -36,7 +37,9 @@ const props = withDefaults(defineProps<BaseTableProps<Row>>(), {
   columnLayout: 'proportional',
 })
 const emit = defineEmits<{
-  sortChange: [sort: BaseTableSort | undefined]
+  'update:sortState': [state: BaseTableSortState]
+  'columnSort': [event: { column: ResolvedTableColumn<Row>, key: string, order: BaseTableSort['direction'] | undefined }]
+  'sortChange': [sort: BaseTableSort | undefined]
 }>()
 const componentSize = useComponentSize(() => props.size ?? (props.density === 'compact' ? 'sm' : props.density === 'default' ? 'md' : undefined))
 const expandMotion = useTableExpandMotion()
@@ -292,21 +295,69 @@ function stickyClass(column: ResolvedTableColumn<Row>, header = false) {
   ]
 }
 
+const sortRanks = computed(() => {
+  if (!props.sortState)
+    return
+  return new Map(Object.keys(props.sortState).map((key, index) => [key, index + 1]))
+})
+
 function columnSortDirection(column: ResolvedTableColumn<Row>) {
-  return props.sort?.key === columnSortKey(column) ? props.sort.direction : undefined
+  if (!column.sortable)
+    return
+  const key = columnSortKey(column)
+  if (props.sortState) {
+    return sortRanks.value?.has(key)
+      ? props.sortState[key]
+      : undefined
+  }
+  return props.sort?.key === key
+    ? props.sort.direction
+    : undefined
+}
+
+function sortPriority(column: ResolvedTableColumn<Row>) {
+  const ranks = sortRanks.value
+  return ranks && ranks.size > 1
+    ? ranks.get(columnSortKey(column))
+    : undefined
+}
+
+function sortDescription(column: ResolvedTableColumn<Row>) {
+  const priority = sortPriority(column)
+  const direction = columnSortDirection(column)
+  if (priority && direction) {
+    return direction === 'asc'
+      ? t('common.table.priorityAscending', { priority })
+      : t('common.table.priorityDescending', { priority })
+  }
 }
 
 function toggleColumnSort(column: ResolvedTableColumn<Row>) {
   const key = columnSortKey(column)
   const direction = columnSortDirection(column)
-  if (!direction)
-    emit('sortChange', { key, direction: 'asc' })
-  else if (direction === 'asc')
-    emit('sortChange', { key, direction: 'desc' })
-  else emit('sortChange', undefined)
+  const order = !direction
+    ? 'asc'
+    : direction === 'asc'
+      ? 'desc'
+      : undefined
+  if (props.sortState) {
+    const next = { ...props.sortState }
+    if (order)
+      next[key] = order
+    else delete next[key]
+    emit('update:sortState', next)
+    emit('columnSort', { column, key, order })
+    return
+  }
+  emit('sortChange', order
+    ? { key, direction: order }
+    : undefined)
 }
 
 function columnAriaSort(column: ResolvedTableColumn<Row>) {
+  // aria-sort 只标记首列，其他已排序列通过按钮描述提供方向和优先级
+  if ((sortPriority(column) ?? 0) > 1)
+    return
   const direction = columnSortDirection(column)
   if (direction === 'asc')
     return 'ascending'
@@ -372,11 +423,13 @@ defineExpose({
                     type="button"
                     class="inline-flex max-w-full touch-manipulation items-center gap-1 border-0 bg-transparent p-0 text-inherit outline-none transition-colors duration-cp-fast ease-cp-standard hover:text-cp-text focus-visible:text-cp-primary-text"
                     :aria-label="sortButtonLabel(column)"
+                    :aria-description="sortDescription(column)"
                     @click="toggleColumnSort(column)"
                   >
                     <span data-column-label class="truncate">
                       <slot :name="`header-${column.key}`" :column="column">{{ column.label }}</slot>
                     </span>
+                    <span v-if="sortPriority(column)" data-sort-priority class="shrink-0 text-cp-xs text-cp-primary-text tabular-nums">{{ sortPriority(column) }}</span>
                     <span data-sort-indicator class="inline-flex shrink-0 flex-col gap-px">
                       <Triangle
                         class="size-1.25 fill-current"

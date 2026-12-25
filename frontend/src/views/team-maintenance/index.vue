@@ -4,7 +4,7 @@ import type { ReloginEntry, ReloginList } from '@/api/modules/relogin'
 import type { ReportSummary } from '@/api/modules/team-desk'
 import type { TeamAction, TeamBatch, TeamCommand, TeamMember, TeamTarget, TeamView } from '@/api/modules/team-maintenance'
 import { ChevronDown, RefreshCw, Settings2, Upload, UserPlus } from '@lucide/vue'
-import { useIntervalFn } from '@vueuse/core'
+import { useEventListener, useIntervalFn } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getQualityMonitoring } from '@/api/modules/quality-ops'
@@ -38,7 +38,7 @@ import ReloginEgress from '../relogin/components/ReloginEgress.vue'
 import ReloginSessionStatus from '../relogin/components/ReloginSessionStatus.vue'
 import { enrollmentPreview } from '../relogin/enrollment-plan'
 import AccountList from '../relogin/index.vue'
-import { maintenanceBusy } from '../relogin/maintenance'
+import { maintenanceBusy, rotatingTotp } from '../relogin/maintenance'
 import { maintenanceProxies } from '../relogin/maintenance-egress'
 import { reloginDisplayName, shortWorkspace } from '../relogin/presentation'
 import MemberHistory from './MemberHistory.vue'
@@ -188,10 +188,16 @@ watch(workspaceId, () => {
   memberPage.value = 1
 })
 onMounted(reload)
-const { pause } = useIntervalFn(() => {
+const trackingRotation = computed(() => tab.value === 'accounts' && !paused.value && entries.value.some(rotatingTotp))
+function pollList() {
   if (!busy.value && !accountBusy.value && !loading.value && !document.hidden)
     void reload(true)
-}, 5000)
+}
+const { pause } = useIntervalFn(pollList, computed(() => trackingRotation.value && !failure.value ? 1500 : 5000))
+useEventListener(document, 'visibilitychange', () => {
+  if (trackingRotation.value)
+    pollList()
+})
 onBeforeUnmount(() => {
   alive = false
   pause()
@@ -257,9 +263,13 @@ async function loadQuality() {
       qualityLoading.value = false
   }
 }
+let lastQualityRefresh = 0
 watch([() => visibleAccountIds.value.join(','), entries], ([ids], [previousIds]) => {
   if (ids !== previousIds)
     quality.value = {}
+  else if (trackingRotation.value && Date.now() - lastQualityRefresh < 5000)
+    return
+  lastQualityRefresh = Date.now()
   void loadQuality()
 }, { flush: 'post' })
 watch(snapshot, (value) => {
@@ -1057,7 +1067,7 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
     </section>
     <AccountList
       v-show="tab === 'accounts'" ref="accountList" v-model:selected="selected" v-model:busy="accountBusy"
-      :list="list" :active="tab === 'accounts'" :loading="loading" :refresh="reload" :member-emails="memberEmails" :members-refreshing="membersRefreshing"
+      :list="list" :active="tab === 'accounts'" :loading="loading" :stale="!!failure" :refresh="reload" :member-emails="memberEmails" :members-refreshing="membersRefreshing"
       :proxy-options="proxyOptions" :proxy-loading="proxyLoading"
       :quality="quality" :quality-loading="qualityLoading" :quality-error="qualityError"
       @refresh-proxies="loadProxies" @visible="visible = $event" @activate="tab = 'accounts'"

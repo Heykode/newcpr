@@ -4,7 +4,7 @@ import { AlertTriangle, CircleCheck, Gauge, Power, Timer } from '@lucide/vue'
 import { t } from '@/i18n'
 import { formatDateTime, parseTimestamp } from '@/utils/date'
 
-import { errorReasonLabels, quotaWindowLabel, statusLabels, statusTones } from '../../constants'
+import { errorReasonLabels, groupedAccountQuotaWindows, quotaWindowLabel, statusLabels, statusTones } from '../../constants'
 
 export type AccountStatusDisplayMode = AccountStatus | 'refresh_backoff'
 
@@ -38,6 +38,7 @@ export interface AccountStatusPresentation {
   errorText: string | null
   nextRefreshDisplay: string | null
   rateLimitRecovery: string | null
+  limitedGroups: { key: string, label: string, untilDisplay: string }[]
   modelRateLimits: { model: string, reason: string, timing: string, untilDisplay: string }[]
   triggerLabel: string
 }
@@ -145,6 +146,13 @@ const errorRecoveryHints: Record<AccountErrorReason, string> = {
 export function resolveAccountStatusPresentation(
   input: AccountStatusPresentationInput,
 ): AccountStatusPresentation {
+  const limitedGroups = groupedAccountQuotaWindows((input.quota?.windows ?? []).filter(window =>
+    window.groupDeniedUntil && Date.parse(window.groupDeniedUntil) > input.now,
+  )).map(({ key, label, windows }) => ({
+    key,
+    label: label ?? quotaWindowLabel(windows[0]!),
+    untilDisplay: windows[0]!.groupDeniedUntilDisplay ?? '—',
+  }))
   const modelRateLimits = (input.quota?.modelRateLimits ?? []).map((limit) => {
     const seconds = Math.max(0, Math.ceil((Date.parse(limit.until) - input.now) / 1000))
     return {
@@ -174,12 +182,28 @@ export function resolveAccountStatusPresentation(
     && nextRefreshTimestamp !== null
     && nextRefreshTimestamp > input.now
   const mode = input.status
-  const definition = mode === 'rate_limited' && modelRateLimits.length && !input.rateLimitedUntil
-    ? {
-        ...displayDefinitions.rate_limited,
-        description: t('accounts.status.modelLimitScope'),
+  let definition = mode === 'normal' && isBackoff ? displayDefinitions.refresh_backoff : displayDefinitions[mode]
+  if (mode === 'quota_exhausted' && limitedGroups.length) {
+    definition = {
+      ...definition,
+      description: t('accounts.status.allGroupsExhausted'),
+      recoveryHint: t('accounts.status.groupLimitRecovery'),
+    }
+  }
+  else if (mode === 'rate_limited' && !input.rateLimitedUntil && !protection) {
+    if (limitedGroups.length) {
+      definition = {
+        ...definition,
+        title: t('accounts.status.groupQuotaLimited'),
+        description: t('accounts.status.groupLimitScope'),
+        recoveryHint: t('accounts.status.groupLimitRecovery'),
+        icon: Gauge,
       }
-    : mode === 'normal' && isBackoff ? displayDefinitions.refresh_backoff : displayDefinitions[mode]
+    }
+    else if (modelRateLimits.length) {
+      definition = { ...definition, description: t('accounts.status.modelLimitScope') }
+    }
+  }
   const paused = mode === 'quota_paused' ? input.quota?.pausedWindows.map(key => input.quota?.windows.find(window => window.key === key)).filter(window => window !== undefined) ?? [] : []
   const description = paused.length ? `已达到 ${paused.map(window => quotaWindowLabel(window)).join(' / ')} 使用上限。` : definition.description
   const nextRefreshDisplay = isBackoff ? formatDateTime(nextRefreshTimestamp) : null
@@ -192,9 +216,9 @@ export function resolveAccountStatusPresentation(
   const recoveryHint = mode === 'error' && input.errorReason
     ? isBackoff && input.errorReason === 'access_token_expired' ? displayDefinitions.refresh_backoff.recoveryHint : errorRecoveryHints[input.errorReason]
     : definition.recoveryHint
-  const hasDetail = !!protectionDetail || mode === 'rate_limited' || modelRateLimits.length > 0 || mode === 'quota_paused' || input.status === 'error' || rateLimitRecovery !== null || isBackoff
+  const hasDetail = !!protectionDetail || mode === 'rate_limited' || modelRateLimits.length > 0 || mode === 'quota_paused' || input.status === 'error' || (mode === 'quota_exhausted' && limitedGroups.length > 0) || isBackoff
   const retry = nextRefreshDisplay ? ` 下次尝试：${nextRefreshDisplay}。` : ''
-  const triggerLabel = `${title === label ? label : `${label} · ${title}`}。${protectionDetail?.title ?? ''}${[description, ...modelRateLimits.map(limit => limit.model)].filter(Boolean).join(' · ')}${retry} 点击或聚焦查看详情。`
+  const triggerLabel = `${title === label ? label : `${label} · ${title}`}。${protectionDetail?.title ?? ''}${[description, ...limitedGroups.map(group => group.label), ...modelRateLimits.map(limit => limit.model)].filter(Boolean).join(' · ')}${retry} 点击或聚焦查看详情。`
 
   return {
     mode,
@@ -210,6 +234,7 @@ export function resolveAccountStatusPresentation(
     nextRefreshDisplay,
     rateLimitRecovery: mode === 'quota_paused' ? paused.map(window => `${quotaWindowLabel(window)}：${window.resetAtDisplay}`).join(' / ') || null : rateLimitRecovery,
     triggerLabel,
+    limitedGroups,
     modelRateLimits,
   }
 }

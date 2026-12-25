@@ -615,7 +615,12 @@ pagination.
   formatting; precision and expiry semantics remain unchanged.
 - A cleared table sort remains cleared in UI state. Apply the default newest
   first order in request construction, not by forcing UI state back to `desc`.
-- Persist account and downstream-Key sorting separately through `useTableSort`.
+- Persist account multi-sort through `useTableSortState`, and downstream-Key
+  single-sort separately through `useTableSort`. Preserve legacy `{ key, direction }`
+  preferences. Use mapped sortable fields in insertion order, drop hidden columns,
+  and reset paging for any rule change. Only the first rule sets `aria-sort`;
+  announce priority and direction for compound ordering. Mobile can change or
+  remove each rule without losing the remaining rules.
   Accept only current sortable keys and `asc`/`desc`; corrupt or obsolete values
   fall back to the existing request defaults. Clearing removes the saved value.
   Do not react to other tabs' storage changes while a paginated query is active:
@@ -1261,9 +1266,10 @@ SQL matches the stored account plan, trims grouped values, and applies the alias
 set and provider intersection before counting/paging. This change does not add
 quota-snapshot fallback to filtering. Raw queries retain single-value matching.
 
-`sortBy=planType` is independent of the filter. The server orders all matching
-rows by displayed plan, creation time and ID in the requested direction before
-paging. Do not re-sort a page locally.
+`sortBy=planType` is independent of the filter. Send paired comma-separated
+`sortBy` and `sortDirection` values. The server applies all keys in sequence
+before paging. Only a final displayed plan or group rule adds a creation-time
+tie break before ID. Do not re-sort a page locally.
 Persist the choice on desktop and mobile. A changed plan or display name on
 quota refresh requires reloading the current page, even if the ID is unchanged.
 
@@ -1312,7 +1318,10 @@ prefix for backend routes and rewrite Cookie Path and relative Location, includi
 
 ## v3.54.0 Native Admin Integration
 
-- Group forms persist modelAccess, allowSubagents and ultrafast through the real API.
+- Group forms persist modelAccess, Fast/Ultrafast and five independent permission
+  fields (`allowImageGeneration`, `allowSubagents`, `allowSound`,
+  `allowVideoUnderstanding`, `allowLive`). Default absent flags to true. Send
+  only changed permission fields on update; explain Key-wide denials on demand.
   Model shortcuts add gpt-image-2 and gpt-image-1.5 with exact-ID deduplication.
 - Client Key batch editing resets the draft when reopened and sends only selected
   patch fields. Closing statistics/alignment invalidates pending loads before the
@@ -1330,6 +1339,10 @@ prefix for backend routes and rewrite Cookie Path and relative Location, includi
   fixtures. Check geometry and interactions, not only classes or source text.
 
 ### 原生平台能力与额度显示
+
+- 状态标签和筛选沿用服务端状态。按所有有效额度窗口汇总组拒绝，同组只列一次恢复时间；不覆盖整号限制或保护信息。截止时回读，返回可见页面时已重置但有本地 Token 的零使用率窗口也需刷新。
+- 状态详情受可视区宽高约束，标题保持可见，正文可滚动。短屏同时显示多组限制和单模型冷却时，验证末项、底部建议均可到达，Escape 后可继续操作。
+- 连接测试弹窗按账号 ID 使用当前列表状态；离开列表后保留原账号身份和测试内容，隐藏过时的状态标签。
 
 - 平台选项包含Antigravity；账号入口、重授权、刷新和导出按后端capabilities，不按平台名猜测。选中账号缺失或不支持导出时阻止执行；打开确认窗和确认时都校验，跨页缓存保留。
 - Codex固定15套餐独立保留；AGY/xAI套餐不混入Codex下拉列表。账号生图预设仅向OpenAI提供；混合平台批选不附加OpenAI预设。

@@ -25,6 +25,64 @@ impl AccountPlanSort for Plans {
 }
 
 #[tokio::test]
+async fn directory_sorts_by_visible_identity_before_secondary_order_and_paging() {
+    let Some(database) = TestDatabase::create("directory_visible_name").await else {
+        return;
+    };
+    let repository = PgProviderAccountRepository::new(database.pool.clone());
+    let store = admin_account_store(&database.pool);
+    for (id, custom, email, name, count) in [
+        ("z", Some("Alpha"), "z@example.com", "last", 1),
+        ("y", None, "alpha@example.org", "omega", 2),
+        ("x", None, "Beta@example.org", "a", 0),
+        ("w", None, "", "charlie", 0),
+        ("v", Some("delta@work"), "a@example.org", "b", 0),
+    ] {
+        repository
+            .insert_provider_account(account(id, id))
+            .await
+            .unwrap();
+        sqlx::query("update provider_accounts set custom_name=$2,email=nullif($3,''),name=$4,relogin_count=$5 where id=$1")
+            .bind(id).bind(custom).bind(email).bind(name).bind(count)
+            .execute(&database.pool).await.unwrap();
+    }
+    for (direction, expected) in [
+        (SortDirection::Asc, ["y", "z", "x", "w", "v"]),
+        (SortDirection::Desc, ["v", "w", "x", "y", "z"]),
+    ] {
+        let mut ids = Vec::new();
+        for page in 1..=3 {
+            let query = AccountListQuery {
+                page,
+                page_size: PageSize::new(2).unwrap(),
+                provider_kind: None,
+                group_filter: None,
+                search: None,
+                status: None,
+                plan_type: None,
+                sort: vec![
+                    AccountSort {
+                        field: AccountSortField::Name,
+                        direction,
+                    },
+                    AccountSort {
+                        field: AccountSortField::ReloginCount,
+                        direction: SortDirection::Desc,
+                    },
+                ],
+            };
+            let result = store
+                .list_accounts(query, Default::default())
+                .await
+                .unwrap();
+            ids.extend(result.items.into_iter().map(|item| item.account.id));
+        }
+        assert_eq!(ids, expected);
+    }
+    database.close().await;
+}
+
+#[tokio::test]
 async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging() {
     let Some(database) = TestDatabase::create("account_directory_order").await else {
         return;
@@ -89,10 +147,13 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
         search: None,
         status: None,
         plan_type: None,
-        sort: direction.map(|direction| AccountSort {
-            field: AccountSortField::PlanType,
-            direction,
-        }),
+        sort: direction
+            .map(|direction| AccountSort {
+                field: AccountSortField::PlanType,
+                direction,
+            })
+            .into_iter()
+            .collect(),
     };
     let missing = store
         .list_accounts(query(1, Some(SortDirection::Asc)), Default::default())
@@ -130,10 +191,10 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
         let mut actual = Vec::new();
         for page in 1..=3 {
             let mut page_query = query(page, None);
-            page_query.sort = Some(AccountSort {
+            page_query.sort = vec![AccountSort {
                 field: AccountSortField::Groups,
                 direction,
-            });
+            }];
             let result = store
                 .list_accounts(page_query, Default::default())
                 .await
@@ -143,6 +204,35 @@ async fn directory_orders_by_creation_and_groups_displayed_plans_before_paging()
         }
         assert_eq!(actual, expected, "{direction:?}");
     }
+    let mut combined = Vec::new();
+    for page in 1..=3 {
+        use AccountSortField::{CreatedAt, Groups, LastUsedAt, PlanType, ReloginCount, Usage};
+        use SortDirection::{Asc, Desc};
+        let mut request = query(page, None);
+        request.sort = [
+            (Usage, Desc),
+            (LastUsedAt, Asc),
+            (Groups, Asc),
+            (PlanType, Asc),
+            (ReloginCount, Desc),
+            (CreatedAt, Desc),
+        ]
+        .into_iter()
+        .map(|(field, direction)| AccountSort { field, direction })
+        .collect();
+        let result = store
+            .list_accounts(
+                request,
+                AccountListContext {
+                    plan_sort: Some(&plans),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        combined.extend(result.items.into_iter().map(|item| item.account.id));
+    }
+    assert_eq!(combined, ["b", "x", "y", "z", "a"]);
     database.close().await;
 }
 
@@ -185,10 +275,10 @@ async fn plan_sort_keeps_large_equal_time_groups_stable_and_filters_on_raw_value
         search: Some("sort_".to_owned()),
         status: Some(AccountStatus::Normal),
         plan_type,
-        sort: Some(AccountSort {
+        sort: vec![AccountSort {
             field: AccountSortField::PlanType,
             direction: SortDirection::Asc,
-        }),
+        }],
     };
     for (page, raw, total, first) in [
         (50, None, 10000, Some(9802)),
@@ -294,10 +384,10 @@ async fn codex_plan_filters_match_aliases_before_paging_and_keep_provider_inters
         search: None,
         status: None,
         plan_type: Some(filter),
-        sort: Some(AccountSort {
+        sort: vec![AccountSort {
             field: AccountSortField::CreatedAt,
             direction: SortDirection::Asc,
-        }),
+        }],
     };
     for aliases in groups {
         let filter = AccountPlanFilter::ProviderPlans {

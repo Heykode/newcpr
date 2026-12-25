@@ -18,7 +18,7 @@ async fn page(db: &TestDatabase, search: Option<&str>, number: u32) -> AccountPa
                 search: search.map(str::to_owned),
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )

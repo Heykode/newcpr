@@ -832,7 +832,7 @@ async fn request_capture_only_errors_redacts_four_stages_and_preserves_retry_sco
     let task = enable(&manager).await;
 
     let success = trace(&manager, "req_success");
-    success.capture(
+    success.capture_request(
         "client.request.body",
         br#"{"input":"normal must not persist"}"#,
     );
@@ -842,7 +842,7 @@ async fn request_capture_only_errors_redacts_four_stages_and_preserves_retry_sco
     assert!(manager.status().await.unwrap().records.is_empty());
 
     let request = trace(&manager, "req_retry");
-    request.capture("client.request.body", br#"{"input":"fixture text","access_token":"never-persist","image_url":"data:image/png;base64,private-media","url":"https://user:$pass@example.invalid/a?key=private-query"}"#);
+    request.capture_request("client.request.body", br#"{"input":"fixture text","access_token":"never-persist","image_url":"data:image/png;base64,private-media","url":"https://user:$pass@example.invalid/a?key=private-query"}"#);
     let first = request.attempt(1);
     select(&first, "capture-owner");
     first.record(
@@ -859,7 +859,7 @@ async fn request_capture_only_errors_redacts_four_stages_and_preserves_retry_sco
             "phase":"private-phase","cause":"private-cause","status":9999
         }),
     );
-    first.capture(
+    first.capture_request(
         "upstream.request.body",
         br#"{"input":"upstream fixture","headers":{"authorization":"never-header"}}"#,
     );
@@ -872,7 +872,7 @@ async fn request_capture_only_errors_redacts_four_stages_and_preserves_retry_sco
     );
     let second = request.attempt(2);
     select(&second, "other-owner");
-    second.capture(
+    second.capture_request(
         "upstream.request.body",
         br#"{"input":"foreign-body-must-not-persist"}"#,
     );

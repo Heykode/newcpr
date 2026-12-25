@@ -350,9 +350,8 @@ impl SnapshotClientPolicyFacts {
 /// Store 读取到的账号分组事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotAccountGroupFacts {
-    allow_subagents: bool,
     model_access: crate::account::AccountModelAccess,
-    allow_image_generation: bool,
+    permissions: crate::account::GroupPermissions,
     id: AccountGroupId,
     name: String,
     enabled: bool,
@@ -362,7 +361,7 @@ pub struct SnapshotAccountGroupFacts {
 impl SnapshotAccountGroupFacts {
     #[must_use]
     pub const fn with_subagents(mut self, allowed: bool) -> Self {
-        self.allow_subagents = allowed;
+        self.permissions.subagents = allowed;
         self
     }
     #[must_use]
@@ -372,15 +371,19 @@ impl SnapshotAccountGroupFacts {
     }
 
     #[must_use]
+    pub const fn with_permissions(mut self, permissions: crate::account::GroupPermissions) -> Self {
+        self.permissions = permissions;
+        self
+    }
+    #[must_use]
     pub const fn with_image_generation(mut self, allowed: bool) -> Self {
-        self.allow_image_generation = allowed;
+        self.permissions.image_generation = allowed;
         self
     }
     #[must_use]
     pub fn new(id: AccountGroupId, name: String, enabled: bool) -> Self {
         Self {
-            allow_image_generation: true,
-            allow_subagents: true,
+            permissions: Default::default(),
             model_access: crate::account::AccountModelAccess::all(),
             id,
             name,
@@ -812,6 +815,16 @@ async fn compile_runtime_snapshot(
                     .map(|(id, group)| (id.clone(), group.model_access.clone()))
                     .collect(),
             )
+            .with_group_permissions(
+                groups
+                    .values()
+                    .filter(|group| {
+                        group.enabled
+                            && group.permissions != crate::account::GroupPermissions::default()
+                    })
+                    .map(|group| (group.id.clone(), group.permissions))
+                    .collect(),
+            )
             .with_group_fast_modes(
                 groups
                     .iter()
@@ -910,8 +923,6 @@ async fn compile_runtime_snapshot(
     .with_openai_guardian_reserved_concurrency(facts.settings.openai_guardian_reserved_concurrency);
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {
-        let mut allow_image_generation = true;
-        let mut allow_subagents = true;
         let account_scope = if policy.group_ids.is_empty() {
             FrozenAccountScope::new(
                 Arc::clone(&account_directory),
@@ -928,8 +939,6 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                allow_image_generation &= group.allow_image_generation;
-                allow_subagents &= group.allow_subagents;
                 bound_groups.push(RoutingGroupSnapshot::new(
                     group.id.clone(),
                     group.name.clone(),
@@ -959,12 +968,7 @@ async fn compile_runtime_snapshot(
             ClientPolicy::new(
                 policy.key_id,
                 policy.plaintext_key,
-                Arc::new(
-                    account_scope
-                        .with_request_profiles(request_profiles)
-                        .with_image_generation(allow_image_generation)
-                        .with_subagents(allow_subagents),
-                ),
+                Arc::new(account_scope.with_request_profiles(request_profiles)),
                 true,
                 policy.limits,
             )

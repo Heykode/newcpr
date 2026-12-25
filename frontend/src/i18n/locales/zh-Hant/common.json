@@ -1,6 +1,8 @@
 {
   "common": {
     "table": {
+      "priorityAscending": "第 {priority} 排序條件，升冪",
+      "priorityDescending": "第 {priority} 排序條件，降冪",
       "keyColumns": "API 金鑰顯示欄位",
       "ruler": "調整欄寬",
       "resize": "調整{column}欄寬",

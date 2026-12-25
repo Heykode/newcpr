@@ -125,6 +125,36 @@ impl PgResetCreditsStore {
 
 #[async_trait]
 impl ResetCreditsStore for PgResetCreditsStore {
+    async fn observe_redemption(
+        &self,
+        request: Uuid,
+        quota: &gateway_admin::model::provider_credentials::ProviderQuota,
+    ) -> AdminStoreResult<()> {
+        let Some(observed) = quota.observed_at else {
+            return Ok(());
+        };
+        let mut tx = self.locked().await?;
+        // Tie immediate readback to this exact confirmation, not a later job on the same account.
+        let row: Option<(String, sqlx::types::Json<AutoResetConfig>)> = sqlx::query_as(
+            "select p.account_id,p.config from account_auto_reset_policies p
+             join account_reset_consumptions c on c.account_id=p.account_id and c.identity=p.identity
+             join account_auto_reset_jobs j on j.request_id=c.request_id and j.policy_revision=p.revision
+             join provider_accounts a on a.id=p.account_id
+             where c.request_id=$1 and p.awaiting_weekly_recovery_since=c.updated_at
+               and p.identity=jsonb_build_array(a.provider_kind,a.upstream_user_id,a.upstream_account_id,extract(epoch from a.created_at))
+               and $2>c.updated_at and $2<=now() and p.config->>'enabled'='true' and a.enabled for share of a")
+            .bind(request).bind(observed).fetch_optional(&mut *tx).await.map_err(unavailable)?;
+        if let Some((id, config)) = row
+            && config.weekly_recovered(quota, Utc::now())
+        {
+            sqlx::query("update account_auto_reset_policies set awaiting_weekly_recovery_since=null,
+                recovery_check_at=null,last_trigger=case when $2 then '[]'::jsonb else last_trigger end,
+                next_check_at=least(next_check_at,now()+interval '60 seconds') where account_id=$1")
+                .bind(id).bind(config.on_low_weekly_quota).execute(&mut *tx).await.map_err(unavailable)?;
+        }
+        tx.commit().await.map_err(unavailable)
+    }
+
     async fn auto_policy(&self, account_id: &str) -> AdminStoreResult<AutoResetPolicy> {
         self.auto_policy_inner(account_id).await
     }
@@ -415,8 +445,22 @@ impl ResetCreditsStore for PgResetCreditsStore {
         if let Some(current) = batch.items.iter_mut().find(|i| {
             i.account_id == item.account_id
                 && i.claim_id == item.claim_id
-                && i.status == ResetItemStatus::Running
+                && i.redeem_request_id == item.redeem_request_id
         }) {
+            // A slow readback can finish after reconciliation. Keep its warnings, but
+            // do not invalidate inventory already refreshed by the follow-up check.
+            if current.status != ResetItemStatus::Running {
+                if current.status == item.status
+                    && matches!(
+                        item.status,
+                        ResetItemStatus::Succeeded | ResetItemStatus::Skipped
+                    )
+                {
+                    current.message = item.message;
+                    Self::write_batch(&mut tx, &batch).await?;
+                }
+                return tx.commit().await.map_err(unavailable);
+            }
             item.updated_at = Utc::now();
             sqlx::query("update account_auto_reset_policies p set message=$2,inventory=null from account_auto_reset_jobs j
                 where j.request_id=$1 and p.account_id=j.account_id and p.revision=j.policy_revision")
@@ -537,7 +581,9 @@ impl ResetCreditsStore for PgResetCreditsStore {
                 and ($2::text is null or p.inventory->'credit'->>'id'=$2)")
                 .bind(command.redeem_request_id).bind(credit_id)
                 .execute(&mut *tx).await.map_err(unavailable)?;
-            sqlx::query("update account_auto_reset_policies p set awaiting_weekly_recovery_since=now()
+            sqlx::query("update account_auto_reset_policies p set awaiting_weekly_recovery_since=now(),
+                recovery_check_at=now()+interval '10 seconds', next_check_at=now()+interval '10 seconds',
+                check_claim=null,check_until=null
                 from account_auto_reset_jobs j where j.request_id=$1 and p.account_id=j.account_id
                 and p.identity=(select identity from account_reset_consumptions where request_id=$1)")
                 .bind(command.redeem_request_id).execute(&mut *tx).await.map_err(unavailable)?;

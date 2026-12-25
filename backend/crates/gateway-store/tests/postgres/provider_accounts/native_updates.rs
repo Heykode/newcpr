@@ -128,7 +128,7 @@ async fn quota_deadline_agrees_across_account_filters_summary_and_detail() {
                     group_filter: None,
                     search: None,
                     status: Some(status),
-                    sort: None,
+                    sort: Vec::new(),
                     plan_type: None,
                 },
                 Default::default(),

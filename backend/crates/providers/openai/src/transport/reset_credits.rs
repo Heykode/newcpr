@@ -85,8 +85,12 @@ impl CodexBackendClient {
         &self,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexRateLimitResetCredits> {
-        let profile = self.profile.desktop_snapshot();
-        let headers = self.account_request_headers(&profile, context)?;
+        let profile = self.profile.snapshot();
+        let headers = self.account_request_headers(
+            &profile,
+            super::headers::AccountEndpoint::ResetCredits,
+            context,
+        )?;
         let response = self
             .send_profiled(&profile, true, |client| {
                 client
@@ -124,8 +128,12 @@ impl CodexBackendClient {
         credit_id: Option<&str>,
         redeem_request_id: Uuid,
     ) -> CodexClientResult<CodexRateLimitResetCreditsConsumeResult> {
-        let profile = self.profile.desktop_snapshot();
-        let headers = self.account_request_headers(&profile, context)?;
+        let profile = self.profile.snapshot();
+        let headers = self.account_request_headers(
+            &profile,
+            super::headers::AccountEndpoint::ResetCredits,
+            context,
+        )?;
         let response = self
             .send_profiled(&profile, true, |client| {
                 client

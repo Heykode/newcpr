@@ -348,6 +348,11 @@ impl ExactIdentity {
         let environment = self.environment.as_ref();
         let deployment = state.snapshot();
         CodexWireProfile {
+            client_kind: if self.originator == "Codex Desktop" {
+                super::selection::ClientKind::Desktop
+            } else {
+                super::selection::ClientKind::Cli
+            },
             originator: self.originator.clone(),
             codex_version: self.codex_version.clone(),
             desktop_version: self.desktop_version.clone().unwrap_or_default(),

@@ -21,6 +21,9 @@
   substituting another card. No automatic new-ID or next-card recovery is allowed.
 - Worker claims are serialized by a short database transaction, with three global execution slots.
   The lock is never held over HTTP. Expired running claims become unknown, not queued.
+  At a due check an interrupted automatic batch may be closed only from a completed
+  redemption matching its job, original identity, request and exact card. Keep
+  unknown ledger entries blocked. Late readback cannot clear newly observed inventory.
   Identity snapshots and claim tokens fence changed accounts and late completions.
 - Readback failure after confirmed consumption cannot become another consume attempt.
   Refresh inventory and quota on bounded deadlines; retain success and show readback warnings.
@@ -49,7 +52,8 @@ Default off, thresholds 100000; integers are thousandths of one percentage point
   Only AccountWide 18000/604800-second windows qualify, not feature buckets.
   Require fresh post-refresh timestamps, finite used percentages and future resets.
 - Durable 120-second check leases, at most three across instances, bounded scans and
-  approximately 60-second due times outside short independent expiry windows.
+  approximately 60-second due times capped by the next planned expiry in all
+  enabled expiry modes. A scheduled wake-up never grants independent consumption.
   Disabled policies and disabled accounts are excluded from new checks. Account
   disablement preserves the editable policy, releases an interrupted check on
   completion, hides future use times and blocks unsent automatic work. Recheck
@@ -107,7 +111,19 @@ Correct: legacy mode fences the durable consume permit; weekly mode fences only 
 - Migration 0090 persists `awaiting_weekly_recovery_since`. Set it only after the matching ledger
   claim confirms `reset` or `already_redeemed`, never at enqueue/begin. `no_credit` and
   `nothing_to_reset` permit later checks; ambiguous results retain existing unknown-operation fencing.
-- A fresh observation above the threshold rearms. A moving reset timestamp alone is not recovery.
+- Migration 0130 adds `recovery_check_at`. Save the first deadline in the same
+  transaction as confirmed automatic redemption, before immediate quota readback.
+  Schedule checks at 10/30/60/120 seconds from confirmation, then five minutes
+  from the latest check. Do not replay missed deadlines or stop on empty stock.
+  Early discovery wakes may end the wait using a confirmed cached weekly
+  observation newer than the redemption. Otherwise retain the deadline. A cached
+  read never authorizes a new use. Independently authorized expiry remains eligible.
+  In legacy mixed mode, recheck a due cached card even below both usage thresholds,
+  retaining the optional weekly condition and the final same-card check.
+- Only a newer observation above the threshold (or a full window) with no pending
+  Provider weekly confirmation rearms the weekly trigger. Expiry-only requires
+  positive weekly remaining. Exhaustion of another window does not extend this
+  check or become an authorization to route. A moving reset timestamp alone is not recovery.
   Policy edits on the same identity preserve the fence; explicit reauthorization of changed upstream
   identity clears old identity's recovery and legacy trigger fences. It does not enable the policy.
 - Reuse existing per-account worker and durable ledger; do not add a second global automation worker.

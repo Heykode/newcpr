@@ -1684,6 +1684,10 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
     sqlx::query("insert into provider_accounts (id, provider_kind, name, upstream_user_id, authentication_kind, provider_credentials_json, credential_revision, has_refresh_token, access_token_expires_at, enabled, credential_state, quota_access_state, quota_access_observed_at, credential_observed_at, created_at, updated_at)
         select 'acct_batch_' || n, 'openai', 'batch_' || n, 'user_' || n, 'oauth', '{}'::jsonb, 1, false, $1 + interval '1 day', true, 'ready', 'allowed', $1, $1, $1, $1 from generate_series(1, 257) n")
         .bind(now).execute(&database.pool).await.unwrap();
+    sqlx::query("update provider_accounts set provider_quota_json='{}', quota_observed_at=$1,
+        quota_group_limited_until=case when id='acct_batch_4' then $1 + interval '1 hour' else $1 end
+        where id in ('acct_batch_4','acct_batch_5')")
+        .bind(now).execute(&database.pool).await.unwrap();
     let mut cooldowns = StaticCooldowns::new([]);
     for (id, revision, minutes) in [(1, 1, 10), (2, 2, 10), (3, 1, -10)] {
         let until = (now + TimeDelta::minutes(minutes)).into();
@@ -1714,8 +1718,8 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
         .dashboard_with_runtime_slots(range, now)
         .await
         .unwrap();
-    assert_eq!(observation.provider_accounts.normal, 256);
-    assert_eq!(observation.provider_accounts.rate_limited, 1);
+    assert_eq!(observation.provider_accounts.normal, 255);
+    assert_eq!(observation.provider_accounts.rate_limited, 2);
     assert_eq!(observation.provider_accounts.available, 257);
     assert_eq!(slots.unwrap().inherited_accounts, 257);
     assert_eq!(
@@ -1736,7 +1740,7 @@ async fn dashboard_reuses_one_bounded_account_snapshot_for_counts_and_slots() {
             .await
             .unwrap();
         let slots = slots.unwrap();
-        assert_eq!(summary.provider_accounts.rate_limited, 1);
+        assert_eq!(summary.provider_accounts.rate_limited, 2);
         assert_eq!(summary.provider_accounts.available, available);
         assert_eq!(slots.inherited_accounts, 256);
         assert_eq!(slots.overridden_slots, overridden);

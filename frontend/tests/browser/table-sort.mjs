@@ -82,6 +82,57 @@ async function main() {
         assert.equal(params.get('sortDirection'), 'asc')
         if (width === 1440)
           assert.equal(await page.locator('th[data-column-key="identity"]').getAttribute('aria-sort'), 'ascending')
+        if (path === 'accounts') {
+          const waitForSort = (fields, directions) => page.waitForRequest((request) => {
+            const params = new URL(request.url()).searchParams
+            return isListRequest(request) && params.get('sortBy') === fields && params.get('sortDirection') === directions
+          })
+          const status = page.locator('th[data-column-key="status"]')
+          const add = waitForSort('name,status', 'asc,asc')
+          if (width === 1440) {
+            await status.locator('[data-sort-button]').click()
+            assert.equal(await status.getAttribute('aria-sort'), null)
+            assert.equal(await status.locator('[data-sort-priority]').textContent(), '2')
+            assert.equal(await status.locator('[data-sort-button]').getAttribute('aria-description'), '第 2 排序条件，升序')
+            await page.evaluate(() => document.fonts.ready)
+            assert.equal(await status.evaluate((cell) => {
+              const bounds = cell.getBoundingClientRect()
+              const label = cell.querySelector('[data-column-label]').getBoundingClientRect()
+              const rank = cell.querySelector('[data-sort-priority]').getBoundingClientRect()
+              const arrow = cell.querySelector('[data-sort-indicator]').getBoundingClientRect()
+              return Math.abs(label.left + label.width / 2 - bounds.left - bounds.width / 2) <= 1
+                && bounds.left <= rank.left && rank.right < label.left && label.right < arrow.left && arrow.right <= bounds.right
+            }), true)
+          }
+          else {
+            await page.getByRole('button', { name: '添加排序条件' }).click()
+            await page.getByRole('combobox', { name: '第 2 排序条件' }).click()
+            await page.getByRole('option', { name: '状态', exact: true }).click()
+          }
+          await add
+          await Promise.all([waitForSort('name,status', 'asc,asc'), page.reload()])
+          const reverse = waitForSort('name,status', 'asc,desc')
+          if (width === 1440)
+            await status.locator('[data-sort-button]').click()
+          else await page.getByRole('button', { name: '切换为降序' }).nth(1).click()
+          await reverse
+          const remove = waitForSort('name', 'asc')
+          if (width === 1440)
+            await status.locator('[data-sort-button]').click()
+          else await page.getByRole('button', { name: '移除第 2 排序条件' }).click()
+          await remove
+          if (width === 390) {
+            const extra = waitForSort('name,status', 'asc,asc')
+            await page.getByRole('button', { name: '添加排序条件' }).click()
+            await page.getByRole('combobox', { name: '第 2 排序条件' }).click()
+            await page.getByRole('option', { name: '状态', exact: true }).click()
+            await extra
+            const promote = waitForSort('status', 'asc')
+            await page.getByRole('button', { name: '移除第 1 排序条件' }).click()
+            await promote
+            assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+          }
+        }
         await page.screenshot({ path: `${output}/${path}-sort-${width}.png`, fullPage: true })
       }
       await page.evaluate(() => localStorage.setItem('codex-proxy:table-sort:accounts', '{broken'))

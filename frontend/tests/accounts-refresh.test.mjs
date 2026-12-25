@@ -89,6 +89,11 @@ function createHarness(t) {
   const constants = loadModule(new URL('../src/views/accounts/constants.ts', import.meta.url), {
     '@/components/base/BaseTable/columns': columns,
   })
+  const usage = loadModule(new URL('../src/views/accounts/components/AccountUsageWindow/presenter.ts', import.meta.url), {
+    '../../constants': constants,
+    '@/utils/number': loadModule(new URL('../src/utils/number.ts', import.meta.url), {}),
+    '@/utils/object': loadModule(new URL('../src/utils/object.ts', import.meta.url), {}),
+  })
   const visibility = vue.shallowRef('visible')
   const accounts = loadModule(new URL('../src/views/accounts/composables/useAccountsQuery.ts', import.meta.url), {
     'vue': { ...vue, onMounted: callback => mounted.push(callback) },
@@ -100,6 +105,7 @@ function createHarness(t) {
     '@/composables/usePagedQuery': pagedQuery,
     '@/composables/useTableSort': tableSort,
     '../constants': constants,
+    '../components/AccountUsageWindow/presenter': usage,
     '@/utils/async': asyncUtils,
   }, browser)
   const scope = vue.effectScope()
@@ -130,6 +136,7 @@ function createHarness(t) {
     requests,
     errors,
     timers,
+    timeouts,
     mount: () => mounted[0](),
     tick: () => {
       assert.equal(timer(), initialTimer, 'refreshing must not restart or add a timer')
@@ -160,6 +167,34 @@ async function mountLoaded(harness, result = accountResponse()) {
   assert.equal(harness.query.refreshing.value, false)
   assert.equal(harness.query.loading.value, false)
 }
+
+test('group expiry and local tokens without upstream usage trigger a silent reload', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse()
+  const groupDeniedUntil = new Date(Date.now() + 30_000).toISOString()
+  initial.items[0].quota.windows = [{ groupDeniedUntil }, { groupDeniedUntil }]
+  await mountLoaded(h, initial)
+  assert.equal(h.timeouts.size, 1)
+  const timer = [...h.timeouts.values()][0]
+  assert.ok(timer.delay > 0 && timer.delay <= 30_100)
+  timer.callback()
+  assert.equal(h.requests.length, 2)
+  assert.equal(h.query.loading.value, false)
+  const next = accountResponse()
+  next.items[0].quota.windows = [{
+    usedPercent: 0,
+    resetAt: new Date(Date.now() - 1000).toISOString(),
+    localUsage: { totalTokens: 12, totalTokensDisplay: '12' },
+  }]
+  await h.settle(next)
+  assert.equal(h.timeouts.size, 0)
+  h.visibility.value = 'hidden'
+  await vue.nextTick()
+  h.visibility.value = 'visible'
+  await vue.nextTick()
+  assert.equal(h.requests.length, 3)
+  await h.settle()
+})
 
 test('failed pagination restores the last accepted page and size with its rows', async (t) => {
   const h = createHarness(t)
@@ -380,8 +415,8 @@ test('both refresh paths preserve current paging, all filters and sort, updating
   }
   query.handlePageSizeChange(50)
   await h.settle(accountResponse({ pageSize: 50, total: 125 }))
-  const sort = { key: 'name', direction: 'asc' }
-  query.handleSortChange(sort)
+  const sort = { name: 'asc' }
+  query.sort.value = sort
   await h.settle(accountResponse({ pageSize: 50, total: 125 }))
   query.handlePageChange(3)
   let accepted = accountResponse({ page: 3, pageSize: 50, total: 125 })
@@ -624,19 +659,19 @@ test('sorting can ascend, descend or clear while refresh preserves the selected 
   const { query, requests } = h
   await mountLoaded(h)
 
-  for (const sort of [{ key: 'addedAt', direction: 'asc' }, { key: 'addedAt', direction: 'desc' }, undefined]) {
+  for (const sort of [{ addedAt: 'asc' }, { addedAt: 'desc' }, {}]) {
     query.page.value = 3
-    query.handleSortChange(sort)
+    query.sort.value = sort
     assert.equal(query.page.value, 1)
-    assert.equal(query.sort.value, sort, 'the table must be able to leave descending order')
-    assert.equal(requests.at(-1).params.sortDirection, sort?.direction ?? 'desc')
+    assert.deepEqual(Object.entries(query.sort.value), Object.entries(sort), 'the table must be able to leave descending order')
+    assert.equal(requests.at(-1).params.sortDirection, sort.addedAt ?? 'desc')
     assert.equal(query.refreshing.value, true)
     await h.settle()
 
     const manual = query.refreshAccounts()
     assert.equal(requests.at(-1).params.sortBy, 'addedAt')
-    assert.equal(requests.at(-1).params.sortDirection, sort?.direction ?? 'desc')
-    assert.equal(query.sort.value, sort, 'refresh must not force a cleared UI sort back to descending')
+    assert.equal(requests.at(-1).params.sortDirection, sort.addedAt ?? 'desc')
+    assert.deepEqual(Object.entries(query.sort.value), Object.entries(sort), 'refresh must not force a cleared UI sort back to descending')
     await h.settle()
     assert.equal(await manual, true)
     assert.equal(query.refreshing.value, false)
@@ -684,7 +719,7 @@ test('complete rows silently reconcile changed status, groups, identity or order
     initial.items[0].groups = [{ id: 'grp_before' }]
     await mountLoaded(h, initial)
     if (scenario === 'sort') {
-      h.query.handleSortChange({ key: 'usage', direction: 'desc' })
+      h.query.sort.value = { name: 'asc', usage: 'desc' }
       await h.settle(initial)
     }
     const updated = { ...initial.items[0] }

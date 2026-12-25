@@ -297,11 +297,15 @@ fn align_web_search_location(tool: &mut Value, location: &CodexRequestLocation) 
 }
 
 /// Normalize only the outbound copy, after account and session identity selection.
-pub(crate) fn normalize_generate_upstream_body(body: &mut Map<String, Value>) {
+pub(super) fn normalize_generate_upstream_body(
+    body: &mut Map<String, Value>,
+    edits: &mut super::edits::BodyEdits,
+) {
     if let Some(Value::String(tier)) = body.get_mut("service_tier") {
         let upstream_tier = generate_upstream_service_tier(tier);
         if upstream_tier != tier.as_str() {
-            *tier = upstream_tier.to_owned();
+            let next = upstream_tier.to_owned();
+            edits.save_text("/service_tier".into(), std::mem::replace(tier, next));
         }
     }
 }

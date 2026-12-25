@@ -18,6 +18,7 @@ type ConnectionTest = ReturnType<typeof useAccountConnectionTest>
 
 defineProps<{
   account: ConnectionTest['testingAccount']['value']
+  showAccountStatus: boolean
   status: ConnectionTest['connectionTestStatus']['value']
   model: string
   logs: ConnectionTest['connectionTestLogs']['value']
@@ -65,7 +66,9 @@ function connectionLogClass(tone: string) {
       >
         <AccountIdentityCell :account="account" size="lg" show-plan />
         <AccountStatusBadge
+          v-if="showAccountStatus"
           :quota="account.quota"
+          :rate-limited-until="account.quota.rateLimitedUntil"
           :error-protection="account.errorProtection"
           :status="account.status"
           :error-reason="account.errorReason"

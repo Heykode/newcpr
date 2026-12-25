@@ -305,7 +305,7 @@ useIntervalFn(() => void load(false, true), 30_000)
         {{ settings.configuration?.mode === 'passthrough' ? t('settings.clientProfile.passthrough') : settings.effectiveUserAgent }}
       </dd>
       <dt class="text-cp-text-secondary">
-        配套的桌面辅助请求 UA
+        桌面端参考 UA
       </dt>
       <dd class="m-0 break-all font-mono text-cp-text">
         {{ settings.effectiveDesktopUserAgent }}

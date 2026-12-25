@@ -22,6 +22,7 @@ async fn reauthorization_preserves_disabled_quota_warmup_and_window_hint() {
         seed.enabled = false;
         repository.insert_provider_account(seed).await.unwrap();
         let observed_at = SystemTime::from(Utc::now());
+        let group_until = SystemTime::from(Utc::now().trunc_subsecs(6) + TimeDelta::hours(1));
         let document = json!({"rate_limit":{"allowed":false,"secondary_window":{"used_percent":42,"limit_window_seconds":604800}}});
         let observation = QuotaObservation {
             merge_base: None,
@@ -30,6 +31,7 @@ async fn reauthorization_preserves_disabled_quota_warmup_and_window_hint() {
             quota: OpaqueProviderData::new(document.as_object().unwrap().clone()),
             observed_at,
             state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, observed_at, None)
+                .with_group_limited_until(Some(group_until))
                 .with_limit_window_minutes(Some(10080)),
             quota_pause: None,
             plan_type: None,
@@ -65,6 +67,10 @@ async fn reauthorization_preserves_disabled_quota_warmup_and_window_hint() {
         assert!(!current.enabled());
         assert_eq!(current.revision().get(), 2);
         assert_eq!(current.plan_type(), Some("team"));
+        assert_eq!(
+            current.quota().group_limited_until(),
+            same_identity.then_some(group_until)
+        );
         assert_eq!(
             repository
                 .compare_and_swap_quota(observation)

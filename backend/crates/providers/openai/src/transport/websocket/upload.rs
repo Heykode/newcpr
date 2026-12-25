@@ -6,7 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use futures::{SinkExt, StreamExt};
+use futures::{SinkExt, Stream, StreamExt};
 use tokio::{sync::mpsc, time::Instant};
 use tungstenite::{
     Error, Message, Utf8Bytes,
@@ -28,37 +28,26 @@ const READ_BATCH: usize = 32;
 pub(super) fn text_frames(
     text: Utf8Bytes,
     compression_threshold: Option<usize>,
-) -> impl Iterator<Item = Message> {
-    let (single, mut remaining) =
+) -> impl Stream<Item = Message> {
+    async_stream::stream! {
         if compression_threshold.is_some_and(|threshold| text.len() < threshold) {
-            (
-                Some(Message::Frame(Frame::message(
-                    text,
-                    OpCode::Data(Data::Text),
-                    true,
-                ))),
-                Bytes::new(),
-            )
+            yield Message::Frame(Frame::message(text, OpCode::Data(Data::Text), true));
+            return;
         } else if text.len() <= FRAGMENT_BYTES {
-            (Some(Message::Text(text)), Bytes::new())
-        } else {
-            (None, Bytes::from(text))
-        };
-    let mut opcode = Data::Text;
-    single.into_iter().chain(std::iter::from_fn(move || {
-        if remaining.is_empty() {
-            return None;
+            yield Message::Text(text);
+            return;
         }
-        let payload = remaining.split_to(remaining.len().min(FRAGMENT_BYTES));
-        let fragment = if remaining.is_empty() {
-            Fragment::Final
-        } else {
-            Fragment::More
-        };
-        let frame = Frame::message_fragment(payload, opcode, fragment);
-        opcode = Data::Continue;
-        Some(Message::Frame(frame))
-    }))
+        let mut remaining = Bytes::from(text);
+        let mut opcode = Data::Text;
+        while remaining.len() > FRAGMENT_BYTES {
+            let payload = remaining.split_to(FRAGMENT_BYTES);
+            yield Message::Frame(Frame::message_fragment(payload, opcode, Fragment::More));
+            // 套接字持续可写时，也让心跳和其他任务有机会在分片之间运行。
+            tokio::task::yield_now().await;
+            opcode = Data::Continue;
+        }
+        yield Message::Frame(Frame::message_fragment(remaining, opcode, Fragment::Final));
+    }
 }
 
 pub(super) struct Upload<'a> {

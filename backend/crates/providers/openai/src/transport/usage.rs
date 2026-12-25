@@ -16,8 +16,12 @@ pub const MAX_CODEX_USAGE_BODY_BYTES: usize = 1024 * 1024;
 impl CodexBackendClient {
     /// 获取 Codex usage JSON。
     pub async fn fetch_usage(&self, context: CodexRequestContext<'_>) -> CodexClientResult<Value> {
-        let profile = self.profile.desktop_snapshot();
-        let headers = self.account_request_headers(&profile, context)?;
+        let profile = self.profile.snapshot();
+        let headers = self.account_request_headers(
+            &profile,
+            super::headers::AccountEndpoint::Usage,
+            context,
+        )?;
         let response = self
             .send_profiled(&profile, false, |client| {
                 client

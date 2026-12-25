@@ -165,8 +165,12 @@ impl CodexBackendClient {
         &self,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<CodexProfileStatistics> {
-        let profile = self.profile.desktop_snapshot();
-        let headers = self.account_request_headers(&profile, context)?;
+        let profile = self.profile.snapshot();
+        let headers = self.account_request_headers(
+            &profile,
+            super::headers::AccountEndpoint::Profile,
+            context,
+        )?;
         let response = self
             .send_profiled(&profile, false, |client| {
                 client

@@ -446,6 +446,7 @@ async fn fetch_preserves_large_model_instructions() {
 
 fn profile() -> CodexWireProfileState {
     CodexWireProfileState::new(CodexWireProfile {
+        client_kind: provider_openai::transport::profile::selection::ClientKind::Cli,
         raw_user_agent: None,
         installation_seed: None,
         originator: "codex_cli_rs".to_owned(),

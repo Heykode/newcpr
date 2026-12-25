@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use gateway_core::{
-    account::{AccountModelAccess, AccountStatusFacts, FastMode},
+    account::{AccountModelAccess, AccountStatusFacts, FastMode, GroupPermissions},
     routing::AccountGroupId,
 };
 
@@ -108,8 +108,7 @@ pub struct AccountGroupListQuery {
 /// Complete account group summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountGroupRecord {
-    pub allow_image_generation: bool,
-    pub allow_subagents: bool,
+    pub permissions: GroupPermissions,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
     pub id: AccountGroupId,
@@ -141,8 +140,7 @@ pub struct AccountGroupPage {
 /// Create an account group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateAccountGroup {
-    pub allow_image_generation: bool,
-    pub allow_subagents: bool,
+    pub permissions: GroupPermissions,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
     pub name: String,
@@ -154,8 +152,7 @@ pub struct CreateAccountGroup {
 /// Store-ready create command with a generated stable ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAccountGroup {
-    pub allow_image_generation: bool,
-    pub allow_subagents: bool,
+    pub permissions: GroupPermissions,
     pub model_access: AccountModelAccess,
     pub fast_mode: FastMode,
     pub id: AccountGroupId,
@@ -165,11 +162,25 @@ pub struct NewAccountGroup {
     pub disable_fast: bool,
 }
 
-/// Update an account group's descriptive fields.
+/// 只写入显式提交的开关，避免并发编辑时覆盖其余权限
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct GroupPermissionsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_generation: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_understanding: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
+}
+
+/// 更新账号分组的描述和策略
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateAccountGroup {
-    pub allow_image_generation: Option<bool>,
-    pub allow_subagents: Option<bool>,
+    pub permissions: GroupPermissionsPatch,
     pub model_access: Option<AccountModelAccess>,
     pub fast_mode: Option<FastMode>,
     pub id: AccountGroupId,

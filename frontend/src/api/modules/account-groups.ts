@@ -27,10 +27,16 @@ export interface AccountGroupUsage {
 
 export type GroupFastMode = 'default' | 'enabled' | 'disabled' | 'ultrafast'
 
-export interface AccountGroup extends AccountGroupRef {
-  allowSubagents: boolean
-  modelAccess: AccountModelAccess
+export interface AccountGroupPermissions {
   allowImageGeneration: boolean
+  allowSound: boolean
+  allowVideoUnderstanding: boolean
+  allowLive: boolean
+  allowSubagents: boolean
+}
+
+export interface AccountGroup extends AccountGroupRef, AccountGroupPermissions {
+  modelAccess: AccountModelAccess
   fastMode: GroupFastMode
   description: string | null
   disableFast: boolean
@@ -70,10 +76,8 @@ interface AccountGroupListParams {
   enabled?: boolean
 }
 
-interface AccountGroupCreateParam {
-  allowSubagents?: boolean
+interface AccountGroupCreateParam extends Partial<AccountGroupPermissions> {
   modelAccess?: AccountModelAccess
-  allowImageGeneration?: boolean
   fastMode: GroupFastMode
   name: string
   description: string | null
@@ -81,10 +85,8 @@ interface AccountGroupCreateParam {
   disableFast: boolean
 }
 
-interface AccountGroupUpdateParam {
-  allowSubagents?: boolean
+interface AccountGroupUpdateParam extends Partial<AccountGroupPermissions> {
   modelAccess?: AccountModelAccess
-  allowImageGeneration?: boolean
   fastMode?: GroupFastMode
   id: string
   name: string

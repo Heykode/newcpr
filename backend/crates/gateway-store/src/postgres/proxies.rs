@@ -487,8 +487,12 @@ impl ProxyStore for PgProxyRepository {
         .map_err(store_error)?;
         // 在同一条更新中校验绑定，避免旧弹窗清除账号后来选择的其他代理。
         let updated = sqlx::query(
-            "update provider_accounts
+            "update provider_accounts a
              set outbound_proxy_id = null, outbound_proxy_url = null,
+                 (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+                     select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until
+                     where a.quota_paused
+                 ),
                  updated_at = greatest(now(), updated_at)
              where id = any($1) and outbound_proxy_id = $2",
         )
@@ -850,6 +854,19 @@ impl ProxyStore for PgProxyRepository {
                 return Err(store_error(conflict(&command.id)));
             }
         }
+        let enabled_changed = if let Some(enabled) = command.enabled {
+            sqlx::query_scalar::<_, bool>(
+                "select enabled <> $2 from outbound_proxies where id = $1 for no key update",
+            )
+            .bind(&command.id)
+            .bind(enabled)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| store_error(unavailable()))?
+            .unwrap_or(false)
+        } else {
+            false
+        };
         let changed = sqlx::query(
             "update outbound_proxies set name = $3, proxy_url = coalesce($4, proxy_url), revision = revision + 1, updated_at = now(),
              auto_location = coalesce($7, auto_location), enabled = coalesce($8, enabled),
@@ -890,8 +907,24 @@ impl ProxyStore for PgProxyRepository {
                 .await
                 .map_err(store_error)?;
         }
-        sqlx::query("update provider_accounts a set outbound_proxy_url = p.proxy_url, updated_at = greatest(now(), a.updated_at) from outbound_proxies p where p.id = $1 and a.outbound_proxy_id = p.id and a.outbound_proxy_url is distinct from p.proxy_url")
-            .bind(&command.id).execute(&mut *transaction).await.map_err(|_| store_error(unavailable()))?;
+        // 开关变化也要锁住绑定行，与在途额度写回串行；额度暂停仍需原快照作为依据。
+        sqlx::query(
+            "update provider_accounts a set outbound_proxy_url = p.proxy_url,
+             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+                 select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until
+                 where a.quota_paused
+             ),
+             updated_at = case when a.outbound_proxy_url is distinct from p.proxy_url
+                                or (not a.quota_paused and a.provider_quota_json is not null)
+                               then greatest(now(), a.updated_at) else a.updated_at end
+             from outbound_proxies p where p.id = $1 and a.outbound_proxy_id = p.id
+               and (a.outbound_proxy_url is distinct from p.proxy_url or $2)",
+        )
+        .bind(&command.id)
+        .bind(enabled_changed)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| store_error(unavailable()))?;
         audit(
             &mut transaction,
             context,
@@ -984,7 +1017,11 @@ impl ProxyStore for PgProxyRepository {
             }
         }
         let account_ids: Vec<String> = sqlx::query_scalar(
-            "update provider_accounts set outbound_proxy_id = null, outbound_proxy_url = null,
+            "update provider_accounts a set outbound_proxy_id = null, outbound_proxy_url = null,
+             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+                 select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until
+                 where a.quota_paused
+             ),
              updated_at = greatest(now(), updated_at) where outbound_proxy_id = $1 returning id",
         )
         .bind(id)

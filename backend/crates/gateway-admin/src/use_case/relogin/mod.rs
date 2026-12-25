@@ -464,6 +464,9 @@ impl DefaultReloginService {
             }
             .to_owned();
             entry.maintenance.view.message = "任务已取消，远端结果需核对".to_owned();
+            if let Some(action) = entry.maintenance.view.action {
+                entry.maintenance.view.record_totp_result(action);
+            }
             let attempt = if entry
                 .maintenance
                 .view
@@ -476,6 +479,7 @@ impl DefaultReloginService {
             };
             if let Some(attempt) = attempt {
                 attempt.result = ReloginAttemptResult::Cancelled;
+                attempt.effect_unconfirmed = entry.maintenance.view.state == "uncertain";
                 attempt.message = entry.maintenance.view.message.clone();
                 attempt.finished_at = Some(Utc::now());
             }

@@ -68,6 +68,7 @@ impl DefaultReloginService {
             let route_entry = entry.clone();
             prepare_authorization(&mut entry, &pool, &command)?;
             entry.maintenance.recovery_preparation = None;
+            entry.maintenance.view.totp_progress = None;
             self.store()?
                 .record_maintenance(&entry.id, Some(command.action), context)
                 .await
@@ -126,6 +127,8 @@ impl DefaultReloginService {
             }
             entry.maintenance.view.action = Some(command.action);
             entry.maintenance.view.state = "running".to_owned();
+            entry.maintenance.view.security_status_stale |=
+                command.action == MaintenanceAction::Security;
             entry.maintenance.view.message = format!("正在{}", command.action.label());
             entry.maintenance.view.checked_at = Some(Utc::now());
             self.save(&mut entry).await?;
@@ -213,6 +216,11 @@ impl DefaultReloginService {
                 let succeeded = outcome.view.state == "succeeded";
                 let previous = current.maintenance.view.clone();
                 let mut view = outcome.view;
+                // A probe can establish that MFA is on, not which key was activated.
+                view.action = Some(action);
+                view.totp_updated_at = previous.totp_updated_at;
+                view.totp_issue = previous.totp_issue;
+                view.totp_progress = previous.totp_progress;
                 // Unrelated reads do not erase established facts or uncertain mutation state.
                 if view.session_state.is_empty() {
                     view.session_state = previous.session_state;
@@ -239,13 +247,11 @@ impl DefaultReloginService {
                         | MaintenanceAction::ActivateTotp
                 ) || !succeeded
                 {
+                    view.security_status_stale = previous.security_status_stale;
                     view.totp_enabled = view.totp_enabled.or(previous.totp_enabled);
                     view.password_enabled = view.password_enabled.or(previous.password_enabled);
-                }
-                // A status probe cannot prove which TOTP secret was activated or a logout completed.
-                if current.maintenance.uncertain {
-                    view.state = "uncertain".to_owned();
-                    view.message = "已读取状态，上次维护结果仍需核实".to_owned();
+                } else {
+                    view.security_status_stale = false;
                 }
                 if let Some(session) = outcome.session {
                     current.maintenance.session = Some(session);
@@ -268,10 +274,11 @@ impl DefaultReloginService {
                     current.maintenance.pending_totp = Some(candidate);
                 }
                 if let Some(secret) = outcome.new_secret {
+                    let activated_at = Utc::now();
                     current.maintenance.material_history.push(MaterialVersion {
                         password: current.password.clone(),
                         mfa_secret: current.mfa_secret.clone(),
-                        saved_at: Utc::now(),
+                        saved_at: activated_at,
                         pending_totp: None,
                     });
                     if current.maintenance.material_history.len() > 10 {
@@ -279,6 +286,7 @@ impl DefaultReloginService {
                     }
                     current.mfa_secret = secret;
                     current.maintenance.pending_totp = None;
+                    view.totp_updated_at = Some(activated_at);
                 }
                 view.pending_totp = current.maintenance.pending_totp.is_some();
                 if view.state == "awaiting_workspace" {
@@ -331,12 +339,18 @@ impl DefaultReloginService {
             current.message = current.maintenance.view.message.clone();
         }
         let continuing = maintenance_queue::advance(&mut current);
+        let view = &mut current.maintenance.view;
+        let effect_unconfirmed = view.state == "uncertain";
+        if !continuing {
+            view.record_totp_result(action);
+        }
         let attempt = if action.authorizes() {
             &mut current.last_attempt
         } else {
             &mut current.maintenance.last_activity
         };
         if let Some(attempt) = attempt {
+            attempt.effect_unconfirmed = effect_unconfirmed;
             attempt.result = if continuing {
                 ReloginAttemptResult::Running
             } else if current.maintenance.view.state == "awaiting_workspace" {
@@ -475,6 +489,9 @@ impl DefaultReloginService {
             entry.maintenance.view.state = "".to_owned();
             entry.maintenance.view.message = "已按人工核实结果更新本地资料".to_owned();
             entry.maintenance.view.totp_enabled = None;
+            entry.maintenance.view.totp_issue = None;
+            entry.maintenance.view.totp_progress = None;
+            entry.maintenance.view.uncertain = false;
             entry.maintenance.view.pending_totp = false;
         }
         entry.stop_reason = None;

@@ -39,6 +39,38 @@ impl Default for AutoResetConfig {
 }
 
 impl AutoResetConfig {
+    fn weekly_status(
+        &self,
+        quota: &ProviderQuota,
+        now: DateTime<Utc>,
+    ) -> Option<(DateTime<Utc>, bool)> {
+        let threshold = if self.on_low_weekly_quota {
+            self.max_weekly_remaining_percent.unwrap_or(0)
+        } else {
+            0
+        };
+        let window = quota.windows.iter().find(|window| {
+            window.window_seconds == Some(604_800)
+                && window.local_usage_attribution == QuotaLocalUsageAttribution::AccountWide
+                && window.reset_at.is_some_and(|end| end > now)
+        })?;
+        let used = window.used_percent.filter(|value| value.is_finite())?;
+        let low = weekly_low(100.0 - used.clamp(0.0, 100.0), u32::from(threshold));
+        Some((window.reset_at?, low))
+    }
+
+    pub fn weekly_recovered(&self, quota: &ProviderQuota, now: DateTime<Utc>) -> bool {
+        !quota.weekly_recovery_pending
+            && self.weekly_status(quota, now).is_some_and(|(_, low)| !low)
+    }
+
+    pub fn expiry_only(&self) -> bool {
+        !self.on_low_weekly_quota
+            && self.expiry_enabled
+            && self.five_hour_used_millis == 0
+            && self.seven_day_used_millis == 0
+    }
+
     pub fn independent_expiry(&self) -> bool {
         self.on_low_weekly_quota && self.also_on_expiry
     }
@@ -84,25 +116,10 @@ impl AutoResetConfig {
             })
             .ok_or_else(|| AdminError::invalid("没有新鲜的额度观测，本次未消费"))?;
         if self.on_low_weekly_quota {
-            let window = quota.windows.iter().find(|window| {
-                window.window_seconds == Some(604_800)
-                    && window.local_usage_attribution == QuotaLocalUsageAttribution::AccountWide
-                    && window.reset_at.is_some_and(|end| end > now)
-            });
-            let remaining = window
-                .and_then(|window| window.used_percent)
-                .filter(|used| used.is_finite())
-                .map(|used| 100.0 - used.clamp(0.0, 100.0));
-            let low = remaining.is_some_and(|remaining| {
-                weekly_low(
-                    remaining,
-                    u32::from(self.max_weekly_remaining_percent.unwrap_or(0)),
-                )
-            });
-            let triggered = window
-                .filter(|_| low)
-                .and_then(|window| window.reset_at)
-                .map(|reset_at| {
+            let status = self.weekly_status(quota, now);
+            let triggered = status
+                .filter(|(_, low)| *low)
+                .map(|(reset_at, _)| {
                     vec![AutoResetWindow {
                         seconds: 604_800,
                         reset_at,
@@ -110,13 +127,15 @@ impl AutoResetConfig {
                 })
                 .unwrap_or_default();
             return Ok(AutoResetObservation {
+                weekly_recovered: !quota.weekly_recovery_pending
+                    && matches!(status, Some((_, false))),
                 started_at,
                 observed_at,
                 triggered,
-                all_below: remaining.is_some() && !low,
+                all_below: matches!(status, Some((_, false))),
                 expiry_triggered: false,
                 inventory: None,
-                weekly_condition_met: low,
+                weekly_condition_met: matches!(status, Some((_, true))),
             });
         }
         let mut triggered = Vec::new();
@@ -155,6 +174,7 @@ impl AutoResetConfig {
             }
         }
         Ok(AutoResetObservation {
+            weekly_recovered: self.weekly_recovered(quota, now),
             observed_at,
             started_at,
             triggered,
@@ -207,8 +227,8 @@ impl AutoResetConfig {
         Some((planned - now).to_std().unwrap_or_default())
     }
 
-    /// Keep an upcoming independent expiry ahead of the normal scan. If a
-    /// read failed inside the window, leave room for another inventory check.
+    /// Wake all enabled expiry modes at the planned time. Only an independent
+    /// expiry can shorten retry backoff after a failed in-window quota read.
     pub fn expiry_check_at(
         &self,
         account_id: &str,
@@ -216,15 +236,12 @@ impl AutoResetConfig {
         now: DateTime<Utc>,
         failed: bool,
     ) -> Option<DateTime<Utc>> {
-        if !self.independent_expiry() {
-            return None;
-        }
         let planned = self.planned_consumption(account_id, credit)?;
         if planned > now {
             return Some(planned);
         }
         let remaining = credit.expires_at? - now;
-        if !failed || remaining <= chrono::Duration::seconds(1) {
+        if !self.independent_expiry() || !failed || remaining <= chrono::Duration::seconds(1) {
             return None;
         }
         let delay =
@@ -277,10 +294,55 @@ pub struct AutoResetPolicy {
 
 #[derive(Debug, Clone)]
 pub struct AutoResetCheck {
+    pub recovery_check_at: Option<DateTime<Utc>>,
+    /// A cached read can end the recovery wait, but cannot authorize a redemption.
+    pub cached_recovery_at: Option<DateTime<Utc>>,
     pub policy: AutoResetPolicy,
     pub claim_id: Uuid,
     pub started_at: DateTime<Utc>,
     pub inventory: Option<AutoResetInventory>,
+}
+
+impl AutoResetCheck {
+    pub(crate) fn recovering(&self) -> bool {
+        let config = &self.policy.config;
+        self.recovery_check_at.is_some() && (config.on_low_weekly_quota || config.expiry_only())
+    }
+
+    pub(crate) fn inventory_stale(&self, now: DateTime<Utc>) -> bool {
+        self.inventory.as_ref().is_none_or(|inventory| {
+            now - inventory.checked_at >= chrono::Duration::hours(24)
+                || inventory
+                    .credit
+                    .as_ref()
+                    .is_some_and(|credit| credit.expires_at.is_some_and(|at| at <= now))
+        })
+    }
+
+    pub(crate) fn expiry_due(&self, now: DateTime<Utc>) -> bool {
+        self.inventory
+            .as_ref()
+            .and_then(|v| v.credit.as_ref())
+            .is_some_and(|credit| {
+                self.policy
+                    .config
+                    .expiry_due(&self.policy.account_id, credit, now)
+            })
+    }
+
+    pub fn needs_inventory_after_quota(
+        &self,
+        now: DateTime<Utc>,
+        quota: Option<&AutoResetObservation>,
+    ) -> bool {
+        let config = &self.policy.config;
+        // The card can become due while quota is being read, including in legacy mixed mode.
+        self.expiry_due(now)
+            || (!self.recovering()
+                && ((self.inventory_stale(now)
+                    && (config.expiry_enabled || config.on_low_weekly_quota))
+                    || quota.is_some_and(|o| !o.triggered.is_empty())))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -293,6 +355,8 @@ pub struct AutoResetWindow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoResetObservation {
+    #[serde(default)]
+    pub weekly_recovered: bool,
     pub started_at: DateTime<Utc>,
     pub observed_at: DateTime<Utc>,
     pub triggered: Vec<AutoResetWindow>,

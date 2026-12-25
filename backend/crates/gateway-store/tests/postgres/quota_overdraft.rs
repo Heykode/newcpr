@@ -24,7 +24,7 @@ async fn assert_account_list_readable(store: &impl AccountStore) {
                 search: None,
                 status: None,
                 plan_type: None,
-                sort: None,
+                sort: Vec::new(),
             },
             Default::default(),
         )

@@ -1,6 +1,14 @@
 use super::*;
 use gateway_admin::model::{AdminError, MutationActor};
 
+fn next_recovery_check(since: DateTime<Utc>, now: DateTime<Utc>) -> DateTime<Utc> {
+    [10, 30, 60, 120]
+        .into_iter()
+        .map(|seconds| since + Duration::seconds(seconds))
+        .find(|at| *at > now)
+        .unwrap_or_else(|| now + Duration::minutes(5))
+}
+
 #[derive(sqlx::FromRow)]
 struct AutoPolicyRow {
     revision: i64,
@@ -138,12 +146,54 @@ impl PgResetCreditsStore {
         sqlx::query("insert into account_auto_reset_policies(account_id,revision,config,identity) values($1,$2,$3,$4)
             on conflict(account_id) do update set revision=$2,config=$3,identity=$4,next_check_at=now(),check_claim=null,check_until=null,inventory=null,
                 last_trigger=case when account_auto_reset_policies.identity=$4 then account_auto_reset_policies.last_trigger else '[]'::jsonb end,
+                recovery_check_at=case when account_auto_reset_policies.identity=$4 then account_auto_reset_policies.recovery_check_at else null end,
                 awaiting_weekly_recovery_since=case when account_auto_reset_policies.identity=$4 then account_auto_reset_policies.awaiting_weekly_recovery_since else null end")
             .bind(id).bind(revision+1).bind(encode(&config)?).bind(identity).execute(&mut *tx).await.map_err(unavailable)?;
         Self::audit(&mut tx, context, "reset_credits.auto_policy", id).await?;
         let result = Self::read_auto(&mut tx, id).await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(result)
+    }
+
+    // A worker can stop between committing the receipt and finishing its readback.
+    // Repair only the matching batch; never release an ambiguous consume permit.
+    async fn reconcile_redemptions(tx: &mut Transaction<'_, Postgres>) -> AdminStoreResult<()> {
+        let receipts: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            r#"select b.id, j.request_id, c.result->>'code'
+               from account_reset_batches b
+               join account_auto_reset_jobs j on j.batch_id=b.id
+               join account_reset_consumptions c on c.request_id=j.request_id and c.account_id=j.account_id
+               join account_auto_reset_policies p on p.account_id=j.account_id and p.identity=c.identity
+               where (b.document->'items' @> '[{"status":"running"}]'
+                   or b.document->'items' @> '[{"status":"unknown"}]')
+                 and p.next_check_at<=now() and b.identities->j.account_id=c.identity
+                 and c.status='completed' and c.result->>'code' in ('reset','already_redeemed')
+                 and c.credit_id is not null and coalesce(c.result->'credit'->>'id',c.credit_id)=c.credit_id
+                 and b.document->'items' @> jsonb_build_array(jsonb_build_object(
+                    'accountId',j.account_id,'redeemRequestId',j.request_id::text,
+                    'credit',jsonb_build_object('id',c.credit_id)))
+               limit 3"#,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+        for (batch_id, request_id, code) in receipts {
+            let mut batch = Self::read_batch(tx, batch_id).await?;
+            if let Some(item) = batch.items.iter_mut().find(|item| {
+                item.redeem_request_id == request_id
+                    && matches!(
+                        item.status,
+                        ResetItemStatus::Running | ResetItemStatus::Unknown
+                    )
+            }) && let Some((status, message)) = item.redemption_outcome(&code)
+            {
+                item.status = status;
+                item.message = message.to_owned();
+                item.updated_at = Utc::now();
+                Self::write_batch(tx, &batch).await?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn claim_auto_inner(&self) -> AdminStoreResult<Option<AutoResetCheck>> {
@@ -157,6 +207,7 @@ impl PgResetCreditsStore {
         if active >= 3 {
             return Ok(None);
         }
+        Self::reconcile_redemptions(&mut tx).await?;
         let id: Option<String> = sqlx::query_scalar("select p.account_id from account_auto_reset_policies p
             join provider_accounts a on a.id=p.account_id
             where a.enabled and p.config->>'enabled'='true' and p.next_check_at<=now() and (p.check_until is null or p.check_until<=now())
@@ -169,6 +220,7 @@ impl PgResetCreditsStore {
             order by p.next_check_at,p.account_id limit 1 for share of a")
             .fetch_optional(&mut *tx).await.map_err(unavailable)?;
         let Some(id) = id else {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(None);
         };
         let claim_id = Uuid::new_v4();
@@ -176,8 +228,8 @@ impl PgResetCreditsStore {
             check_until=now()+interval '120 seconds',next_check_at=now()+interval '60 seconds' where account_id=$1 returning now()")
             .bind(&id).bind(claim_id).fetch_one(&mut *tx).await.map_err(unavailable)?;
         let policy = Self::read_auto(&mut tx, &id).await?;
-        let inventory: Option<Value> = sqlx::query_scalar(
-            "select inventory from account_auto_reset_policies where account_id=$1",
+        let (inventory, recovery_check_at): (Option<Value>, Option<DateTime<Utc>>) = sqlx::query_as(
+            "select inventory, recovery_check_at from account_auto_reset_policies where account_id=$1",
         )
         .bind(&id)
         .fetch_one(&mut *tx)
@@ -185,6 +237,8 @@ impl PgResetCreditsStore {
         .map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         Ok(Some(AutoResetCheck {
+            recovery_check_at,
+            cached_recovery_at: None,
             policy,
             claim_id,
             started_at,
@@ -239,6 +293,22 @@ impl PgResetCreditsStore {
             .await
             .map_err(unavailable)?;
         }
+        // An early wake may observe another worker's confirmed quota. This path cannot queue a card.
+        if observation.is_none()
+            && check
+                .recovery_check_at
+                .is_some_and(|at| at > check.started_at)
+            && let (Some(since), Some(at)) =
+                (awaiting_weekly_recovery_since, check.cached_recovery_at)
+            && at > since
+            && at <= Utc::now()
+        {
+            awaiting_weekly_recovery_since = None;
+            if config.on_low_weekly_quota {
+                previous.clear();
+            }
+            message = "周额度已恢复".into();
+        }
         if let Some(observation) = observation {
             let independent = config.independent_expiry() && observation.expiry_triggered;
             let blocked: bool = sqlx::query_scalar(
@@ -255,6 +325,16 @@ impl PgResetCreditsStore {
                 && observation.observed_at >= observation.started_at
                 && observation.observed_at <= now
                 && now - observation.observed_at <= Duration::seconds(90);
+            if !blocked
+                && fresh
+                && !config.on_low_weekly_quota
+                && !independent
+                && observation.weekly_recovered
+                && awaiting_weekly_recovery_since
+                    .is_some_and(|since| observation.observed_at > since)
+            {
+                awaiting_weekly_recovery_since = None;
+            }
             if blocked || !fresh {
                 message = "额度观测已失效或有其他重置操作，本次未消费".into();
             } else if independent
@@ -266,11 +346,13 @@ impl PgResetCreditsStore {
             } else if !independent && config.on_low_weekly_quota && observation.all_below {
                 // Official recovery fence requires a newer observation above the trigger,
                 // not merely a changed reset timestamp or a new card.
-                if awaiting_weekly_recovery_since
-                    .is_none_or(|since| observation.observed_at > since)
-                {
+                if awaiting_weekly_recovery_since.is_none_or(|since| {
+                    observation.weekly_recovered && observation.observed_at > since
+                }) {
                     awaiting_weekly_recovery_since = None;
                     previous.clear();
+                } else {
+                    message = "等待周额度恢复确认".into();
                 }
             } else if !independent
                 && config.on_low_weekly_quota
@@ -320,9 +402,24 @@ impl PgResetCreditsStore {
                 message = "自动重置已排队".into();
             }
         }
+        let now = Utc::now();
+        let recovery = awaiting_weekly_recovery_since.map(|since| {
+            check
+                .recovery_check_at
+                .filter(|at| *at > check.started_at)
+                .unwrap_or_else(|| next_recovery_check(since, now))
+        });
+        // Legacy five-hour, seven-day and expiry checks keep their existing cadence.
+        let ordinary = now + Duration::seconds(60);
+        let next = match recovery {
+            Some(at) if config.on_low_weekly_quota => at,
+            Some(at) => at.min(ordinary),
+            None => ordinary,
+        };
         sqlx::query("update account_auto_reset_policies set check_claim=null,check_until=null,checked_at=now(),
-            next_check_at=least(now()+interval '60 seconds',$5),message=$2,last_trigger=$3,awaiting_weekly_recovery_since=$4 where account_id=$1")
-            .bind(id).bind(message).bind(encode(&previous)?).bind(awaiting_weekly_recovery_since).bind(wake_at).execute(&mut *tx).await.map_err(unavailable)?;
+            next_check_at=least($5::timestamptz,$6::timestamptz),message=$2,last_trigger=$3,
+            awaiting_weekly_recovery_since=$4,recovery_check_at=$7 where account_id=$1")
+            .bind(id).bind(message).bind(encode(&previous)?).bind(awaiting_weekly_recovery_since).bind(next).bind(wake_at).bind(recovery).execute(&mut *tx).await.map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)
     }
 

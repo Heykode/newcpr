@@ -50,6 +50,9 @@ pub use gateway_core::account::RequestLocation as CodexRequestLocation;
 /// 同一个官方 Desktop ZIP 中核验出的 Core、Desktop 版本及构建号原子替换版本字段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodexWireProfile {
+    /// 区分预设与自定义账号请求，不从可自定义的 UA 字符串反推预设类型。
+    #[serde(default)]
+    pub client_kind: selection::ClientKind,
     /// 仅模型请求可沿用入站客户端标识，后台操作仍使用平台默认画像
     #[serde(default)]
     pub passthrough: bool,
@@ -89,38 +92,28 @@ fn stable_cli_version(value: &str) -> Option<semver::Version> {
 }
 
 impl CodexWireProfile {
-    pub(crate) fn apply_response_identity(&self, body: &mut Value) {
-        if self.passthrough {
-            return;
-        }
-        if let Some(Value::String(originator)) = body
-            .get_mut("client_metadata")
-            .and_then(|metadata| metadata.get_mut("originator"))
-        {
-            originator.clone_from(&self.originator);
-        }
+    pub(crate) fn apply_git_versions(&self, git: &mut Value) -> usize {
         // CLI 原始 UA 可携带继承的 Desktop 发布资料，不能把它当作实际应用版本。
         let desktop = !self.desktop_version.is_empty()
             && (self.raw_user_agent.is_none() || self.originator == baseline::DESKTOP_ORIGINATOR);
-        crate::automatic_context::map_git_contexts(body, |git| {
-            let mut changed = 0;
-            for (name, version) in [
-                ("appServerVersion", Some(&self.codex_version)),
-                ("appVersion", desktop.then_some(&self.desktop_version)),
-            ] {
-                let Some(current) = git.get_mut(name) else {
-                    continue;
-                };
-                if current.is_string() || current.is_null() {
-                    let next = version.cloned().map_or(Value::Null, Value::String);
-                    if *current != next {
-                        *current = next;
-                        changed += 1;
-                    }
+
+        let mut changed = 0;
+        for (name, version) in [
+            ("appServerVersion", Some(&self.codex_version)),
+            ("appVersion", desktop.then_some(&self.desktop_version)),
+        ] {
+            let Some(current) = git.get_mut(name) else {
+                continue;
+            };
+            if current.is_string() || current.is_null() {
+                let next = version.cloned().map_or(Value::Null, Value::String);
+                if *current != next {
+                    *current = next;
+                    changed += 1;
                 }
             }
-            changed
-        });
+        }
+        changed
     }
 
     fn set_cli_version(&mut self, version: &str) {
@@ -220,6 +213,7 @@ impl CodexWireProfile {
         }
         Ok(Self {
             passthrough: false,
+            client_kind: Default::default(),
             raw_user_agent: None,
             installation_seed: None,
             originator: originator.to_owned(),
@@ -263,7 +257,7 @@ impl CodexWireProfile {
     #[must_use]
     pub fn desktop_user_agent(&self) -> String {
         // CLI 和完整自定义 UA 没有独立桌面格式，沿用本轮选定的身份。
-        if self.originator != "Codex Desktop" || self.raw_user_agent.is_some() {
+        if self.client_kind != selection::ClientKind::Desktop || self.raw_user_agent.is_some() {
             return self.user_agent();
         }
         format!(

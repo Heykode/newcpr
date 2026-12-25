@@ -536,9 +536,7 @@ impl CodexCredentialSelector {
             && (request.attempt.is_diagnostic_required_account()
                 || request.attempt.account_scope().is_some_and(|scope| {
                     match (
-                        request.image_request
-                            || request.search_request
-                            || request.media_access.is_some(),
+                        request.image_request || request.search_request,
                         request.upstream_model,
                     ) {
                         (_, Some(model)) => scope.allows_model(account.id(), model),
