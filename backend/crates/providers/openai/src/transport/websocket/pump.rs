@@ -727,9 +727,10 @@ async fn handle_command(
                 return None;
             }
             let mut upload = super::upload::Upload::new(messages, pending.is_some());
-            let mut frames = super::upload::text_frames(text, compression_threshold);
+            let mut frames =
+                std::pin::pin!(super::upload::text_frames(text, compression_threshold));
             let (error, metric_reason) = loop {
-                let Some(frame) = frames.next() else {
+                let Some(frame) = frames.next().await else {
                     let _ = ack.send(Ok(UploadOutcome::Flushed));
                     return None;
                 };
@@ -786,7 +787,7 @@ async fn handle_command(
         return None;
     }
     let is_close = matches!(message, Message::Close(_));
-    let result = inner.send(message).await;
+    let result = write_message(inner, message).await;
     let transport_error = result
         .as_ref()
         .err()
@@ -799,6 +800,22 @@ async fn handle_command(
         }),
         None if is_close => Some(PumpExitReason::LocalClose),
         None => None,
+    }
+}
+
+async fn write_message(
+    inner: &mut RawWsStream,
+    message: Message,
+) -> Result<(), tungstenite::Error> {
+    // Control messages below the compression threshold already arrive as raw frames.
+    if let Message::Text(text) = message {
+        let mut frames = std::pin::pin!(super::upload::text_frames(text, None));
+        while let Some(frame) = frames.next().await {
+            inner.send(frame).await?;
+        }
+        Ok(())
+    } else {
+        inner.send(message).await
     }
 }
 

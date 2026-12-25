@@ -902,13 +902,21 @@ impl fmt::Debug for RotateCredential {
     }
 }
 
+/// 每个模型组窗口的归属、已观测的用量起点及独立拒绝期限。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaModelGroup {
+    pub ids: BTreeSet<String>,
+    pub usage_since: Option<DateTime<Utc>>,
+    pub denied_until: Option<DateTime<Utc>>,
+}
+
 /// 通用账号用量能否可靠归属到一个 Provider quota 窗口
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuotaLocalUsageAttribution {
     /// 窗口覆盖账号的全部请求，可按账号与时间范围聚合。
     AccountWide,
     /// Provider 已确认该窗口覆盖的上游模型 ID
-    Models(BTreeSet<String>),
+    Models(QuotaModelGroup),
     /// 缺少可用于归属本地用量的事实
     Unavailable,
 }

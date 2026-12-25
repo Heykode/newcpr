@@ -263,6 +263,38 @@ test('protection, per-model cooldown and refresh retry remain visible together',
     assert.ok(detail.includes(text), detail)
 })
 
+test('group limits share a recovery time across windows without hiding account-level limits', async () => {
+  popoverOpen.value = true
+  const quota = {
+    windows: [18000, 604800].map(windowSeconds => ({
+      key: String(windowSeconds),
+      windowSeconds,
+      limitId: 'group-a',
+      limitName: 'Group A',
+      groupDeniedUntil: future,
+      groupDeniedUntilDisplay: 'group-recovery-time',
+    })),
+  }
+  const detail = await renderBadge({ status: 'rate_limited', quota })
+  assert.match(detail, /模型额度受限/)
+  assert.match(detail, /其他组仍可用/)
+  assert.equal(detail.match(/group-recovery-time/g)?.length, 1)
+  assert.match(detail, /aria-label="[^"]*Group A/)
+  const all = await renderBadge({ status: 'quota_exhausted', quota })
+  assert.match(all, /所有模型组的额度均已耗尽/)
+  assert.doesNotMatch(all, /其他组仍可用/)
+  const account = await renderBadge({ status: 'rate_limited', rateLimitedUntil: future, quota })
+  assert.match(account, /系统正在冷却该账号/)
+  assert.match(account, /group-recovery-time/)
+  clock.value = new Date(future)
+  try {
+    assert.doesNotMatch(await renderBadge({ status: 'rate_limited', quota }), /group-recovery-time|Group A/)
+  }
+  finally {
+    clock.value = new Date(now)
+  }
+})
+
 test('model-only cooldown lists each model and never claims whole-account recovery', async () => {
   popoverOpen.value = true
   const quota = { modelRateLimits: [{ model: 'gpt-6-astra', until: new Date(now + 7000).toISOString(), untilDisplay: 'fixture recovery' }] }

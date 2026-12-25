@@ -29,11 +29,12 @@ use crate::transport::{
     profile::CodexWireProfileState,
     protocol::{
         responses::{
-            CodexResponsesRequest, HistoryProtocol, TransportRequirement, transport_requirement,
+            CodexResponsesRequest, HistoryProtocol, TransportRequirement, encode_request_body,
+            transport_requirement,
         },
         websocket::{
             websocket_audit_artifact_from_attempt, websocket_connection_limit_failure,
-            websocket_payload_audit_snapshot, websocket_response_create_payload_text_with_capacity,
+            websocket_payload_audit_snapshot, websocket_response_create_payload_text,
         },
     },
     request::normalize_generate_upstream_body,
@@ -195,19 +196,18 @@ impl CodexBackendClient {
                     .iter()
                     .map(|(name, value)| (name.as_str(), value.as_bytes())),
             );
-            let capacity = super::evidence::record_outbound(
+            super::evidence::record_outbound(
                 &trace,
                 "provider.request.outbound",
                 upstream_body,
                 "http_sse",
                 &headers,
-                projection.original.input_evidence.as_deref(),
             );
-            let encoded = encode_json_body(&projection.body, capacity)
+            let encoded = encode_request_body(&projection.body)
                 .map_err(CodexClientError::RequestBodyEncode)?;
             (encoded, trace)
         };
-        trace.capture("upstream.request.body", &body);
+        trace.capture_request("upstream.request.body", &body);
         let compressed = !upstream_request
             .oauth_guardian_role()
             .is_some_and(gateway_protocol::openai::CodexGuardianRole::uses_sampler_transport);
@@ -629,23 +629,20 @@ impl CodexBackendClient {
         {
             *stamp = serde_json::Value::String(now_unix_timestamp_millis().to_string());
         }
-        let capacity = super::evidence::record_outbound(
+        super::evidence::record_outbound(
             &context.trace.cloned().unwrap_or_default(),
             "provider.request.outbound",
             websocket_request.body(),
             "websocket",
             &headers,
-            request.input_evidence.as_deref(),
         );
-        let payload =
-            match websocket_response_create_payload_text_with_capacity(websocket_request, capacity)
-            {
-                Ok(payload) => payload,
-                Err(error) => {
-                    prepared.discard().await;
-                    return Err(CodexClientError::WebSocketEncode(error));
-                }
-            };
+        let payload = match websocket_response_create_payload_text(websocket_request) {
+            Ok(payload) => payload,
+            Err(error) => {
+                prepared.discard().await;
+                return Err(CodexClientError::WebSocketEncode(error));
+            }
+        };
         let websocket_create = websocket_create.with_payload(payload.into());
         // 审计未启用时跳过 artifact 构造：payload 快照会深拷贝整个请求 body，
         // 且位于首字节前的关键路径上。
@@ -1268,18 +1265,6 @@ fn observe_http_sse_rate_limits(
             yield Ok(ResponseChunk::HttpEnd(tail));
         }
     })
-}
-
-fn encode_json_body(
-    body: &serde_json::Value,
-    capacity: usize,
-) -> Result<Vec<u8>, serde_json::Error> {
-    if capacity <= 128 {
-        return serde_json::to_vec(body);
-    }
-    let mut encoded = Vec::with_capacity(capacity);
-    serde_json::to_writer(&mut encoded, body)?;
-    Ok(encoded)
 }
 
 async fn compress_request_body(body: Vec<u8>) -> std::io::Result<Vec<u8>> {

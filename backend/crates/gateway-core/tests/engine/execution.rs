@@ -3751,7 +3751,7 @@ mod quality_trace {
         tracing::subscriber::with_default(LogCount(logs.clone()), || {
             {
                 let ordinary = TraceContext::new("req_ordinary_trace");
-                ordinary.capture("client.request.body", b"{}");
+                ordinary.capture_request("client.request.body", b"{}");
                 assert_eq!(ordinary.snapshot().unwrap()["wireDumpEnabled"], true);
             }
             assert!(
@@ -3761,7 +3761,7 @@ mod quality_trace {
             {
                 let quality = quality_trace();
                 let exchange = quality.attempt(1).exchange("http_sse");
-                exchange.capture("client.request.body", br#"{"input":"synthetic prompt"}"#);
+                exchange.capture_request("client.request.body", br#"{"input":"synthetic prompt"}"#);
                 exchange.headers(
                     "upstream.response.headers",
                     json!({"status":429}),

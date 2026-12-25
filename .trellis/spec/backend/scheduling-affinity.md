@@ -146,6 +146,10 @@ do not replace transport identity, account authorization or billing contracts.
 - Preferred retains a temporarily blocked primary (capacity, interval, cooldown,
   model restriction, quota reset within the recovery window). Unknown/far/stale
   exhausted-quota resets still migrate at admission. Use the official session hash for stable spillover ordering.
+- OpenAI Preferred treats leaving the last enabled group authorized for the Key
+  as primary loss when migration is enabled. Compare against the original
+  group set, not the subset granting this request's features. Use the same CAS
+  at admission; never relax per-request authorization or pinned ownership.
 - `migrateSessionOnAccountLoss` defaults to true in both modes. When false,
   check a real binding against the original account before migration, including
   inherited root and legacy bindings. In all modes recheck the owner on capacity

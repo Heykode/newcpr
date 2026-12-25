@@ -334,6 +334,8 @@ pub struct FrozenAccountScope {
     common_permissions: GroupPermissions,
     directory: Arc<RuntimeAccountDirectory>,
     client_scope: ClientRoutingScope,
+    // 功能只收窄当次请求，不能改变用于判断会话失权的 Key 启用组。
+    request_group_ids: Option<Arc<BTreeSet<AccountGroupId>>>,
     fast_mode_override: Option<FastMode>,
     quality_model_account: Option<ProviderAccountId>,
     restricted_accounts: Option<Arc<BTreeSet<ProviderAccountId>>>,
@@ -421,19 +423,17 @@ impl FrozenAccountScope {
         }
         let mut scope = self.clone();
         if !self.common_permissions.allows(feature)
-            && let ClientRoutingScope::Restricted {
-                enabled_group_ids,
-                provider_kinds,
-                ..
-            } = &mut scope.client_scope
+            && let Some(groups) = &mut scope.request_group_ids
         {
-            let ids = Arc::make_mut(enabled_group_ids);
+            let ids = Arc::make_mut(groups);
             ids.retain(|id| self.directory.permissions_for(id).allows(feature));
             let providers = self.directory.providers_for_groups(ids.iter());
-            Arc::make_mut(provider_kinds).retain(|kind| providers.contains(kind));
-            if let Some(kinds) = &mut scope.catalog_providers {
-                Arc::make_mut(kinds).retain(|kind| providers.contains(kind));
-            }
+            scope.catalog_providers = Some(Arc::new(
+                self.provider_kinds()
+                    .intersection(&providers)
+                    .cloned()
+                    .collect(),
+            ));
             let (mut any, mut all) = GroupPermissions::aggregate(
                 ids.iter().map(|id| self.directory.permissions_for(id)),
             );
@@ -461,6 +461,12 @@ impl FrozenAccountScope {
     /// 与 Key 授权范围一同冻结；具体字段只由对应 Provider 解释
     #[must_use]
     pub fn new(directory: Arc<RuntimeAccountDirectory>, client_scope: ClientRoutingScope) -> Self {
+        let request_group_ids = match &client_scope {
+            ClientRoutingScope::AllAccounts => None,
+            ClientRoutingScope::Restricted {
+                enabled_group_ids, ..
+            } => Some(Arc::clone(enabled_group_ids)),
+        };
         let (permissions, common_permissions) = match &client_scope {
             ClientRoutingScope::AllAccounts => {
                 (GroupPermissions::default(), GroupPermissions::default())
@@ -479,6 +485,7 @@ impl FrozenAccountScope {
             permissions,
             common_permissions,
             client_scope,
+            request_group_ids,
             fast_mode_override: None,
             quality_model_account: None,
             restricted_accounts: None,
@@ -531,6 +538,20 @@ impl FrozenAccountScope {
         scope
     }
 
+    /// 只判断目录中账号是否已离开所有授权组；不能用于请求准入。
+    #[must_use]
+    pub fn excluded_by_client_groups(&self, account_id: &ProviderAccountId) -> bool {
+        let ClientRoutingScope::Restricted {
+            enabled_group_ids, ..
+        } = &self.client_scope
+        else {
+            return false;
+        };
+        self.directory
+            .account(account_id)
+            .is_some_and(|account| account.group_ids().is_disjoint(enabled_group_ids))
+    }
+
     #[must_use]
     pub fn allows(&self, account_id: &ProviderAccountId) -> bool {
         self.allows_with_policy(account_id, |_| true)
@@ -576,12 +597,7 @@ impl FrozenAccountScope {
         account: &'a RuntimeAccount,
         accepts: impl Fn(&AccountModelAccess) -> bool + 'a,
     ) -> impl Iterator<Item = &'a AccountGroupId> {
-        let enabled = match &self.client_scope {
-            ClientRoutingScope::AllAccounts => None,
-            ClientRoutingScope::Restricted {
-                enabled_group_ids, ..
-            } => Some(enabled_group_ids),
-        };
+        let enabled = self.request_group_ids.as_deref();
         account.group_ids().iter().filter(move |id| {
             enabled.is_some_and(|groups| groups.contains(*id))
                 && self
@@ -618,10 +634,7 @@ impl FrozenAccountScope {
     /// 只报告所有已启用绑定分组均明确拒绝模型的情况，空池沿用原路由错误
     #[must_use]
     pub fn groups_deny_model(&self, upstream_model: Option<&str>) -> bool {
-        let ClientRoutingScope::Restricted {
-            enabled_group_ids, ..
-        } = &self.client_scope
-        else {
+        let Some(enabled_group_ids) = &self.request_group_ids else {
             return false;
         };
         !enabled_group_ids.is_empty()

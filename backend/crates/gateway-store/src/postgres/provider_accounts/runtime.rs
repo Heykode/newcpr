@@ -54,7 +54,11 @@ pub(crate) fn account_directory_projection(
         projection.rate_limited_until = Some(until);
     }
     // 目录汇总展示部分模型受限，不将其写入整账号 cooldown 或用于其他模型的调度
-    if !models.is_empty()
+    if (!models.is_empty()
+        || account
+            .quota
+            .group_limited_until()
+            .is_some_and(|until| until > now))
         && matches!(
             projection.status,
             gateway_core::account::AccountStatus::Normal
@@ -167,7 +171,7 @@ pub(crate) async fn load_account_statuses<'e>(
     use super::rows::{account_status_facts_from_row, get};
     let rows = sqlx::query(
         "select id, credential_revision, quota_paused, enabled, concurrency_limit, credential_state, access_token_expires_at,
-                quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_limit_window_minutes,
+                quota_access_state, quota_evidence, quota_access_observed_at, quota_reset_at, quota_exhaustion_deadline, quota_group_limited_until, quota_limit_window_minutes,
                 last_error_reason, last_error_message,
                 exists(select 1 from codex_quota_overdraft_states s cross join runtime_settings r
                         where r.id=1 and r.codex_quota_overdraft_enabled and s.account_id=a.id

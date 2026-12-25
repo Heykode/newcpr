@@ -89,6 +89,11 @@ function createHarness(t) {
   const constants = loadModule(new URL('../src/views/accounts/constants.ts', import.meta.url), {
     '@/components/base/BaseTable/columns': columns,
   })
+  const usage = loadModule(new URL('../src/views/accounts/components/AccountUsageWindow/presenter.ts', import.meta.url), {
+    '../../constants': constants,
+    '@/utils/number': loadModule(new URL('../src/utils/number.ts', import.meta.url), {}),
+    '@/utils/object': loadModule(new URL('../src/utils/object.ts', import.meta.url), {}),
+  })
   const visibility = vue.shallowRef('visible')
   const accounts = loadModule(new URL('../src/views/accounts/composables/useAccountsQuery.ts', import.meta.url), {
     'vue': { ...vue, onMounted: callback => mounted.push(callback) },
@@ -100,6 +105,7 @@ function createHarness(t) {
     '@/composables/usePagedQuery': pagedQuery,
     '@/composables/useTableSort': tableSort,
     '../constants': constants,
+    '../components/AccountUsageWindow/presenter': usage,
     '@/utils/async': asyncUtils,
   }, browser)
   const scope = vue.effectScope()
@@ -130,6 +136,7 @@ function createHarness(t) {
     requests,
     errors,
     timers,
+    timeouts,
     mount: () => mounted[0](),
     tick: () => {
       assert.equal(timer(), initialTimer, 'refreshing must not restart or add a timer')
@@ -160,6 +167,34 @@ async function mountLoaded(harness, result = accountResponse()) {
   assert.equal(harness.query.refreshing.value, false)
   assert.equal(harness.query.loading.value, false)
 }
+
+test('group expiry and local tokens without upstream usage trigger a silent reload', async (t) => {
+  const h = createHarness(t)
+  const initial = accountResponse()
+  const groupDeniedUntil = new Date(Date.now() + 30_000).toISOString()
+  initial.items[0].quota.windows = [{ groupDeniedUntil }, { groupDeniedUntil }]
+  await mountLoaded(h, initial)
+  assert.equal(h.timeouts.size, 1)
+  const timer = [...h.timeouts.values()][0]
+  assert.ok(timer.delay > 0 && timer.delay <= 30_100)
+  timer.callback()
+  assert.equal(h.requests.length, 2)
+  assert.equal(h.query.loading.value, false)
+  const next = accountResponse()
+  next.items[0].quota.windows = [{
+    usedPercent: 0,
+    resetAt: new Date(Date.now() - 1000).toISOString(),
+    localUsage: { totalTokens: 12, totalTokensDisplay: '12' },
+  }]
+  await h.settle(next)
+  assert.equal(h.timeouts.size, 0)
+  h.visibility.value = 'hidden'
+  await vue.nextTick()
+  h.visibility.value = 'visible'
+  await vue.nextTick()
+  assert.equal(h.requests.length, 3)
+  await h.settle()
+})
 
 test('failed pagination restores the last accepted page and size with its rows', async (t) => {
   const h = createHarness(t)

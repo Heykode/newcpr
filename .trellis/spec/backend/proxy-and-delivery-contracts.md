@@ -5,6 +5,14 @@
 - `0072_outbound_proxy_enabled.sql` adds `enabled=true`. Disabling preserves the
   stored binding and credentials but projects no proxy or proxy location for new
   requests. Reenabling restores the stored route. Do not disable the account.
+- A business URL change, unbinding, deletion or actual enablement toggle locks
+  every affected account in the same transaction and invalidates the quota
+  document, observation time and group-limit deadline together. Keep the snapshot
+  for quota-paused accounts. Do not clear account-wide exhaustion, change the
+  credential revision or invalidate a snapshot for a metadata-only edit, unchanged
+  selection or maintenance-only update. Apply this per workspace on template
+  application and recovery. Reimport still requires a matching authentication
+  kind and a verified catalog to carry quota facts across credential revisions.
 - A dedicated maintenance binding is not a business fallback. Retain its ID and
   fail closed when the saved proxy is disabled or missing. Disabled saved proxies reject new bindings/imports;
   omitted update fields preserve state. Keep existing connection-test admission.

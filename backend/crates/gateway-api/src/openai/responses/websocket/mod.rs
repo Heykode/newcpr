@@ -267,7 +267,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         started
             .session
             .trace()
-            .capture("client.request.body", payload.as_bytes());
+            .capture_request("client.request.body", payload.as_bytes());
         drop(payload);
 
         control = started.session.response_control().unwrap_or_default();
@@ -308,7 +308,7 @@ fn trace_rejected_request(
         "client.connection",
         serde_json::json!({"connectionId": connection_id}),
     );
-    trace.capture("client.request.body", payload.as_bytes());
+    trace.capture_request("client.request.body", payload.as_bytes());
     trace.record(
         "client.request.rejected",
         serde_json::json!({

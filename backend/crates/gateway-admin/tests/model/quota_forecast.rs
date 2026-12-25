@@ -2,7 +2,9 @@ use chrono::{DateTime, Duration, Utc};
 use gateway_admin::model::{
     accounts::{AccountCost, AccountUsage},
     observability::CostCoverage,
-    provider_credentials::{ProviderQuota, ProviderQuotaWindow, QuotaLocalUsageAttribution},
+    provider_credentials::{
+        ProviderQuota, ProviderQuotaWindow, QuotaLocalUsageAttribution, QuotaModelGroup,
+    },
     quota_forecast::{AccountQuotaForecast, account_quota_forecasts, current_window_estimate},
     quota_forecast_sampling::{
         QuotaForecastMethod, QuotaForecastPoint, QuotaForecastSample, QuotaForecastUsage,
@@ -146,7 +148,11 @@ fn current_window_estimates_reject_unknown_or_mismatched_facts() {
             "model" => changed.local_usage_attribution = QuotaLocalUsageAttribution::Unavailable,
             "model-group" => {
                 changed.local_usage_attribution =
-                    QuotaLocalUsageAttribution::Models(["fixture-model".to_owned()].into())
+                    QuotaLocalUsageAttribution::Models(QuotaModelGroup {
+                        ids: ["fixture-model".to_owned()].into(),
+                        usage_since: None,
+                        denied_until: None,
+                    })
             }
             _ => unreachable!(),
         }
@@ -285,7 +291,11 @@ fn corresponding_actual_window_takes_priority_and_retains_its_duration() {
 fn short_or_model_specific_windows_are_not_account_capacity() {
     for attribution in [
         QuotaLocalUsageAttribution::Unavailable,
-        QuotaLocalUsageAttribution::Models(["fixture-model".to_owned()].into()),
+        QuotaLocalUsageAttribution::Models(QuotaModelGroup {
+            ids: ["fixture-model".to_owned()].into(),
+            usage_since: None,
+            denied_until: None,
+        }),
     ] {
         let mut model = window("model", 7);
         model.local_usage_attribution = attribution;

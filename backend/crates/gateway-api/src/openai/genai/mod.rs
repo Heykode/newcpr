@@ -234,7 +234,7 @@ async fn generate(
     };
     let trace = started.session.trace();
     trace.headers("client.request", json!({"ingressRequestId": ingress_id.as_ref().and_then(|Extension(id)| id.header_value().to_str().ok())}), headers.iter().map(|(name,value)| (name.as_str(),value.as_bytes())));
-    trace.capture("client.request.body", &body);
+    trace.capture_request("client.request.body", &body);
     let response = if route.stream {
         stream_execution_response_as(started.session, guard, route.endpoint).await
     } else {

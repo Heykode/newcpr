@@ -145,11 +145,24 @@ async fn authentication_unknown_routes_and_method_errors_are_observable() {
     }
 }
 
-#[derive(Clone)]
 struct Recorder {
     dump_enabled: bool,
     ingress_enabled: bool,
     events: Arc<std::sync::Mutex<Vec<std::collections::BTreeMap<String, String>>>>,
+    _baseline: tracing::Dispatch,
+}
+
+impl Recorder {
+    fn new(dump_enabled: bool, ingress_enabled: bool) -> Self {
+        Self {
+            dump_enabled,
+            ingress_enabled,
+            events: Arc::default(),
+            // 只有一个局部订阅器时，tracing 会按首次访问调用点的线程缓存过滤结果。
+            // 保持第二个空分发器存活，逐次按当前线程判断，不替换进程的全局订阅器。
+            _baseline: tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()),
+        }
+    }
 }
 
 impl tracing::Subscriber for Recorder {
@@ -196,15 +209,22 @@ impl tracing::Subscriber for Recorder {
 async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use tracing::instrument::WithSubscriber as _;
-    for (dump_enabled, ingress_enabled) in [(false, true), (true, false), (true, true)] {
+    for (dump_enabled, ingress_enabled) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let enabled = dump_enabled && ingress_enabled;
-        let recorder = Recorder {
-            dump_enabled,
-            ingress_enabled,
-            events: Arc::default(),
-        };
+        let recorder = Recorder::new(dump_enabled, ingress_enabled);
         let events = recorder.events.clone();
         async {
+            if enabled {
+                // 并发的独立捕获可能在没有当前测试订阅器的线程上先触发同一调用点。
+                std::thread::spawn(|| {
+                    gateway_core::diagnostics::TraceContext::audit_only("parallel-capture")
+                        .dump("ingress.request", b"parallel");
+                })
+                .join()
+                .unwrap();
+            }
             let (router, diagnostics) = fixture().await;
             let response = router
                 .clone()
@@ -241,7 +261,11 @@ async fn original_rejected_request_is_dumped_only_when_explicitly_enabled() {
                     .is_some_and(|target| target == "request_dump")
             })
             .collect::<Vec<_>>();
-        assert_eq!(!dumps.is_empty(), enabled);
+        assert_eq!(
+            !dumps.is_empty(),
+            enabled,
+            "dump={dump_enabled}, ingress={ingress_enabled}"
+        );
         if enabled {
             let original = dumps
                 .iter()
@@ -297,11 +321,7 @@ async fn responses_ingress_separates_body_receipt_from_decompression_and_decodin
     use std::io::Write as _;
     use tracing::instrument::WithSubscriber as _;
 
-    let recorder = Recorder {
-        dump_enabled: false,
-        ingress_enabled: true,
-        events: Arc::default(),
-    };
+    let recorder = Recorder::new(false, true);
     let events = recorder.events.clone();
     let decoded = json!({"model":42,"input":"SENSITIVE_CONTENT".repeat(1024)}).to_string();
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());

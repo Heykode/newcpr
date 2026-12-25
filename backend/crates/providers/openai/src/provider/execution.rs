@@ -976,8 +976,6 @@ pub(super) fn cold_response_stream_once<'a>(
             &cancellation,
         )
         .await;
-        // 发送及可能的 HTTP 回退已结束，释放诊断指纹。
-        request.input_evidence = None;
         let has_previous_response = request.previous_response_id().is_some();
         let websocket_failure_policy = match &response {
             Err(CodexHandshakeAttemptError::Client(error))
@@ -1074,7 +1072,6 @@ pub(super) fn cold_response_stream_once<'a>(
         let mut observation_state = OpenAiResponseObservationState::from_backend_response(
             &response,
             request,
-            &trace,
         );
         let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
             .with_trace(trace.clone())

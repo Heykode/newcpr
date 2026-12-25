@@ -377,6 +377,154 @@ async fn credential_maintenance_binding_is_independent_preserved_and_explicitly_
 }
 
 #[tokio::test]
+async fn business_proxy_changes_invalidate_only_unpaused_quota_snapshots() {
+    use gateway_core::account::{
+        OpaqueProviderData, ProviderAccountStore as _, QuotaEvidence, QuotaObservation, QuotaState,
+        QuotaWriteOutcome,
+    };
+    use std::time::{Duration, SystemTime};
+
+    let Some(db) = TestDatabase::create("proxy_quota").await else {
+        return;
+    };
+    let proxies = PgProxyRepository::new(db.pool.clone());
+    let accounts = PgProviderAccountRepository::new(db.pool.clone());
+    let admin = admin_account_store(&db.pool);
+    let mut proxy = proxies
+        .create(
+            NewProxy {
+                auto_location: false,
+                test: Some(success()),
+                request_location: None,
+                name: "Quota".into(),
+                proxy: OutboundProxy::parse("http://proxy.example:8080").unwrap(),
+            },
+            &context(),
+        )
+        .await
+        .unwrap()
+        .record;
+    let id = ProviderAccountId::new("acct_proxy_quota").unwrap();
+    let paused = ProviderAccountId::new("acct_proxy_paused").unwrap();
+    for key in [&id, &paused] {
+        let mut row = account(key.as_str(), key.as_str());
+        row.provider_kind = "antigravity".into();
+        row.outbound_proxy = Some(proxy.proxy.clone());
+        accounts.insert_provider_account(row).await.unwrap();
+    }
+    let now = SystemTime::now();
+    let observation = |key: &ProviderAccountId, expected_revision| QuotaObservation {
+        account_id: key.clone(),
+        expected_revision,
+        merge_base: None,
+        quota_pause: None,
+        plan_type: None,
+        quota: OpaqueProviderData::new(Default::default()),
+        observed_at: now,
+        state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, now, None)
+            .with_group_limited_until(Some(now + Duration::from_secs(3600))),
+    };
+    let initial = accounts.get_account(&paused).await.unwrap().unwrap();
+    accounts
+        .compare_and_swap_quota(observation(&paused, initial.revision()))
+        .await
+        .unwrap();
+    sqlx::query("update provider_accounts set quota_paused=true where id=$1")
+        .bind(paused.as_str())
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for change in [
+        "rename", "disable", "enable", "url", "unbind", "bind", "delete",
+    ] {
+        let before = accounts.get_account(&id).await.unwrap().unwrap();
+        let snapshot = observation(&id, before.revision());
+        assert_eq!(
+            accounts
+                .compare_and_swap_connected_quota(&before, snapshot.clone())
+                .await
+                .unwrap(),
+            QuotaWriteOutcome::Updated
+        );
+        match change {
+            "unbind" => {
+                proxies
+                    .remove_account(&proxy.id, &id, &context())
+                    .await
+                    .unwrap();
+            }
+            "bind" => {
+                admin
+                    .update_account(
+                        update(id.as_str(), AccountProxySelection::Saved(proxy.id.clone())),
+                        &context(),
+                    )
+                    .await
+                    .unwrap();
+            }
+            "delete" => {
+                proxies
+                    .delete(&proxy.id, proxy.revision, &context())
+                    .await
+                    .unwrap();
+            }
+            _ => {
+                proxy = proxies
+                    .update(
+                        UpdateProxy {
+                            id: proxy.id.clone(),
+                            revision: proxy.revision,
+                            name: "Renamed".into(),
+                            proxy: Some(if change == "url" {
+                                OutboundProxy::parse("http://proxy.example:8081").unwrap()
+                            } else {
+                                proxy.proxy.clone()
+                            }),
+                            enabled: Some(change != "disable"),
+                            auto_location: None,
+                            request_location: None,
+                            max_websocket_connections: None,
+                            test: None,
+                        },
+                        &context(),
+                    )
+                    .await
+                    .unwrap()
+                    .record;
+            }
+        }
+        for key in [&id, &paused] {
+            let after = accounts.get_account(key).await.unwrap().unwrap();
+            let keep = key == &paused || change == "rename";
+            assert_eq!(after.revision(), before.revision());
+            assert!(after.quota().is_exhausted());
+            assert_eq!(after.quota_paused(), key == &paused);
+            assert_eq!(
+                after.quota().group_limited_until().is_some(),
+                keep,
+                "{change}"
+            );
+            let rows = accounts
+                .get_quotas(std::slice::from_ref(key))
+                .await
+                .unwrap();
+            assert_eq!(rows.len(), usize::from(keep), "{change}");
+        }
+        if change != "rename" {
+            assert_eq!(
+                accounts
+                    .compare_and_swap_connected_quota(&before, snapshot)
+                    .await
+                    .unwrap(),
+                QuotaWriteOutcome::Conflict,
+                "{change}"
+            );
+        }
+    }
+    db.close().await;
+}
+
+#[tokio::test]
 async fn proxy_disable_projects_direct_and_reenable_restores_unchanged_accounts() {
     use gateway_core::{
         account::{ProviderAccountStore as _, ProviderRefreshQuery, RequestLocation},

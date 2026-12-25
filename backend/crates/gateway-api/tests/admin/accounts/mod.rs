@@ -1440,6 +1440,13 @@ mod response {
                 },
             )
             .collect();
+        account.quota.windows[0].local_usage_attribution = QuotaLocalUsageAttribution::Models(
+            gateway_admin::model::provider_credentials::QuotaModelGroup {
+                ids: ["fixture-model".to_owned()].into(),
+                usage_since: None,
+                denied_until: account.quota.windows[1].reset_at,
+            },
+        );
         *fixture.account.lock().expect("account fixture") = Some(account);
 
         for (method, path, is_list) in [
@@ -1472,6 +1479,13 @@ mod response {
                     "{path}: {key}"
                 );
                 assert_eq!(window["resetAtDisplay"], display, "{path}: {key}");
+                if key == "short" {
+                    assert_eq!(window["groupDeniedUntil"], json!(cases[1].4), "{path}");
+                    assert_eq!(window["groupDeniedUntilDisplay"], cases[1].5, "{path}");
+                } else {
+                    assert!(window.get("groupDeniedUntil").is_none());
+                    assert!(window.get("groupDeniedUntilDisplay").is_none());
+                }
                 assert_eq!(window["usedPercent"], 25.0, "{path}: {key}");
                 assert_eq!(window["usedPercentDisplay"], "25.0%", "{path}: {key}");
                 assert!(window.get("reset_at").is_none());

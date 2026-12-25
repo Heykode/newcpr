@@ -281,6 +281,10 @@ async fn restore(
              request_proxy_source=case when $3 then b.request_proxy_source else a.request_proxy_source end,
              outbound_proxy_id=case when $3 then b.outbound_proxy_id else a.outbound_proxy_id end,
              outbound_proxy_url=case when $3 then b.outbound_proxy_url else a.outbound_proxy_url end,
+             (provider_quota_json, quota_observed_at, quota_group_limited_until) = (
+                 select a.provider_quota_json, a.quota_observed_at, a.quota_group_limited_until
+                 where a.quota_paused or not $3 or a.outbound_proxy_url is not distinct from b.outbound_proxy_url
+             ),
              credential_proxy_id=case when $4 then b.credential_proxy_id else a.credential_proxy_id end,
              updated_at=greatest(now(),a.updated_at)
              from jsonb_populate_record(null::provider_accounts,$2->'account') b where a.id=any($1)",

@@ -5,6 +5,7 @@ import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import { getAccounts } from '@/api'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { useTableSortState } from '@/composables/useTableSort'
+import { quotaWindowTokens } from '../components/AccountUsageWindow/presenter'
 import { accountColumns } from '../constants'
 
 type AccountRow = Awaited<ReturnType<typeof getAccounts>>['items'][number]
@@ -111,9 +112,12 @@ export function useAccountsQuery(visibleColumns: MaybeRefOrGetter<typeof account
     total: query.total.value,
   }))
 
-  watch(() => Math.min(...query.items.value.flatMap(account =>
-    (account.quota.modelRateLimits ?? []).map(limit => Date.parse(limit.until)),
-  )), (until, _previous, onCleanup) => {
+  watch(() => Math.min(...query.items.value.flatMap(({ quota }) => [
+    ...(quota.modelRateLimits ?? []).map(limit => Date.parse(limit.until)),
+    ...(quota.windows ?? []).map(window => window.groupDeniedUntil
+      ? Date.parse(window.groupDeniedUntil)
+      : Infinity),
+  ])), (until, _previous, onCleanup) => {
     const delay = until - Date.now() + 100
     if (!Number.isFinite(delay) || delay > 2_147_483_647)
       return
@@ -132,7 +136,10 @@ export function useAccountsQuery(visibleColumns: MaybeRefOrGetter<typeof account
     lastVisibleCheck = now
     if (query.items.value.some(account => account.scheduleDuty
       || account.quota.windows?.some((window) => {
-        if (!window.resetAt || (!window.limitReached && (window.usedPercent ?? 0) <= 0))
+        if (!window.resetAt)
+          return false
+        // 上游使用率仍为零时，窗口内也可能已经累计本地 Token
+        if (!window.limitReached && (window.usedPercent ?? 0) <= 0 && !quotaWindowTokens(window)?.total)
           return false
         const reset = Date.parse(window.resetAt)
         return reset > since && reset <= now

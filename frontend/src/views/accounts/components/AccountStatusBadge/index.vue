@@ -57,7 +57,7 @@ const presentation = computed(() =>
         :aria-label="presentation.hasDetail ? presentation.triggerLabel : undefined"
         :aria-expanded="presentation.hasDetail ? open : undefined"
         :aria-haspopup="presentation.hasDetail ? 'dialog' : undefined"
-        class="group inline-flex min-w-0 border-0 bg-transparent p-0 text-left outline-none"
+        class="group inline-flex min-w-0 rounded-sm border-0 bg-transparent p-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-cp-control-outline"
         :class="presentation.hasDetail ? 'cursor-pointer' : 'cursor-default'"
       >
         <span
@@ -78,8 +78,8 @@ const presentation = computed(() =>
       </component>
     </template>
 
-    <section class="w-88 max-w-[calc(100vw-2rem)] overflow-hidden rounded-cp-lg">
-      <header class="flex items-start gap-3 bg-cp-popover-header-bg px-4 py-3">
+    <section class="flex max-h-[calc(100dvh-1.5rem)] w-88 max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-cp-lg">
+      <header class="flex shrink-0 items-start gap-3 bg-cp-popover-header-bg px-4 py-3">
         <span
           class="inline-flex size-9 shrink-0 items-center justify-center rounded-cp"
           :class="presentation.statusStyle.icon"
@@ -104,7 +104,7 @@ const presentation = computed(() =>
         </span>
       </header>
 
-      <div class="grid gap-3 px-4 py-3 text-cp-sm leading-5">
+      <div class="grid min-h-0 grid-cols-1 gap-3 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-3 text-cp-sm leading-5 wrap-anywhere">
         <p v-if="presentation.description" class="text-pretty font-emphasis text-cp-text-secondary">
           {{ presentation.description }}
         </p>
@@ -124,6 +124,22 @@ const presentation = computed(() =>
           <span>{{ presentation.protectionDetail.description }}</span>
           <span>{{ presentation.protectionDetail.hint }}</span>
         </div>
+        <div v-if="presentation.limitedGroups.length" class="grid gap-1.5">
+          <span class="text-cp-xs font-emphasis text-cp-text-tertiary">{{ t('accounts.status.limitedGroups') }}</span>
+          <BaseScrollbar max-height="216px">
+            <dl class="m-0 grid gap-2">
+              <div v-for="group in presentation.limitedGroups" :key="group.key" class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-1 rounded-cp bg-cp-fill-quaternary px-3 py-2">
+                <dt class="min-w-0 font-emphasis wrap-anywhere text-cp-text">
+                  {{ group.label }}
+                </dt>
+                <dd class="m-0 font-mono text-cp-xs tabular-nums text-cp-text-secondary">
+                  {{ group.untilDisplay }}
+                </dd>
+              </div>
+            </dl>
+          </BaseScrollbar>
+        </div>
+
         <div v-if="presentation.modelRateLimits.length" class="grid gap-1.5">
           <span class="text-cp-xs font-emphasis text-cp-text-tertiary">{{ t('accounts.status.limitedModels') }}</span>
           <BaseScrollbar max-height="216px">

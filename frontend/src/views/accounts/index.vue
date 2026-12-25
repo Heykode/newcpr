@@ -304,6 +304,7 @@ const {
   handleRefreshConnectionTestModels,
   handleTestConnection,
 } = useAccountConnectionTest({ reload: refreshAccountsSilently })
+const currentTestingAccount = computed(() => accounts.value.find(row => row.id === testingAccount.value?.id))
 
 const {
   allSelected,
@@ -768,7 +769,8 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:selected-model="connectionTestSelectedModel"
       v-model:stream="connectionTestStream"
       v-model:prompt="connectionTestPrompt"
-      :account="testingAccount"
+      :account="currentTestingAccount ?? testingAccount"
+      :show-account-status="!!currentTestingAccount"
       :duration-ms="connectionTestDurationMs"
       :error="connectionTestError"
       :finished-at="connectionTestFinishedAt"

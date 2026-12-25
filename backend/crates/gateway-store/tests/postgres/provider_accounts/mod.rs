@@ -5249,17 +5249,49 @@ async fn reimport_reuses_only_observations_matching_the_verified_catalog() {
         expected_revision: catalog.revision,
         quota: OpaqueProviderData::new(json!({"remaining":0}).as_object().unwrap().clone()),
         observed_at,
-        state: QuotaState::allowed(observed_at),
+        state: QuotaState::exhausted(QuotaEvidence::UsageLimitReached, observed_at, None)
+            .with_group_limited_until(Some(observed_at + Duration::from_secs(3600))),
         merge_base: None,
         quota_pause: None,
         plan_type: None,
     };
     repo.compare_and_swap_quota(quota.clone()).await.unwrap();
-    for (etag, expected_revision) in [("verified-registration", 2), ("different-registration", 3)] {
+    for (expected_revision, etag, paused, proxy) in [
+        (2, "verified-registration", false, None),
+        (
+            3,
+            "verified-registration",
+            true,
+            Some("http://proxy.example:8080"),
+        ),
+        (
+            4,
+            "verified-registration",
+            false,
+            Some("http://proxy.example:8081"),
+        ),
+        (5, "different-registration", true, None),
+    ] {
         let mut reimport = seed();
         reimport.id = "acct_import_candidate".into();
         reimport.plan_type = None;
         reimport.preserve_catalog_etag = Some(etag.into());
+        if etag == "different-registration" {
+            let mut fresh = quota.clone();
+            fresh.expected_revision = CredentialRevision::new(expected_revision - 1).unwrap();
+            assert_eq!(
+                repo.compare_and_swap_quota(fresh).await.unwrap(),
+                QuotaWriteOutcome::Updated
+            );
+        }
+        sqlx::query("update provider_accounts set quota_paused=$2 where id=$1")
+            .bind(id.as_str())
+            .bind(paused)
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        reimport.outbound_proxy =
+            proxy.map(|url| gateway_core::account::OutboundProxy::parse(url).unwrap());
         let result = repo
             .import_provider_accounts(ImportProviderAccounts {
                 settings: None,
@@ -5268,7 +5300,11 @@ async fn reimport_reuses_only_observations_matching_the_verified_catalog() {
                     provider_kind: provider.to_string(),
                 },
                 accounts: vec![reimport],
-                audit: audit(etag, "import", id.as_str()),
+                audit: audit(
+                    &format!("import-{expected_revision}"),
+                    "import",
+                    id.as_str(),
+                ),
             })
             .await
             .unwrap();
@@ -5282,11 +5318,24 @@ async fn reimport_reuses_only_observations_matching_the_verified_catalog() {
             assert_eq!(catalogs[0].document.as_ref(), b"models");
             assert_eq!(catalogs[0].accounts[0].revision, current.revision());
             assert_eq!(catalogs[0].accounts[0].observed_at, observed_at);
-            assert_eq!(snapshots[0].quota, quota.quota);
-            assert_eq!(snapshots[0].expected_revision, current.revision());
+            assert_eq!(current.quota_paused(), paused);
+            assert!(current.quota().is_exhausted());
+            if paused || proxy.is_none() {
+                assert_eq!(
+                    current.quota().group_limited_until(),
+                    quota.state.group_limited_until()
+                );
+                assert_eq!(snapshots[0].quota, quota.quota);
+                assert_eq!(snapshots[0].expected_revision, current.revision());
+            } else {
+                assert!(snapshots.is_empty());
+                assert_eq!(current.quota().group_limited_until(), None);
+            }
         } else {
             assert!(catalogs.is_empty() && snapshots.is_empty());
             assert_eq!(current.plan_type(), None);
+            assert!(!current.quota_paused());
+            assert_eq!(current.quota().group_limited_until(), None);
         }
     }
     database.close().await;

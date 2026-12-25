@@ -1088,6 +1088,7 @@ fn feature_filter_keeps_the_model_and_fast_policy_in_the_granting_group() {
     assert!(scope.allows(&other));
     let selected = scope.for_feature(GroupFeature::ImageGeneration).unwrap();
     assert!(!selected.allows(&other));
+    assert!(!selected.excluded_by_client_groups(&other));
     assert!(selected.allows_model(&shared, "image-model"));
     assert!(!selected.allows_model(&shared, "chat-model"));
     assert!(!selected.allows_unidentified_model(&shared));

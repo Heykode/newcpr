@@ -72,7 +72,7 @@ impl Provider for CaptureProvider {
             "account.selection",
             json!({"selectedAccountId":"acct_api_test"}),
         );
-        trace.capture(
+        trace.capture_request(
             "upstream.request.body",
             &serde_json::to_vec(&json!({"round":round})).unwrap(),
         );

@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn cache_fingerprints_are_opt_in_bounded_and_never_retain_prompt_text() {
+async fn request_diagnostics_keep_counts_without_content_fingerprints() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/codex/responses"))
@@ -94,7 +94,18 @@ async fn cache_fingerprints_are_opt_in_bounded_and_never_retain_prompt_text() {
                 .find(|event| event["stage"] == "provider.request.outbound")
                 .unwrap();
             assert!(outbound["data"]["correlation"]["session-id"]["values"].is_array());
-            assert_eq!(outbound["data"]["input"]["itemKinds"][0], "message");
+            assert_eq!(outbound["data"]["input"]["messages"], 1);
+            assert_eq!(outbound["data"]["tools"], 1);
+            assert!(outbound["data"]["input"].get("fingerprint").is_none());
+            assert!(outbound["data"]["fields"].get("instructions").is_none());
+            assert!(outbound["data"]["fields"]["prompt_cache_key"]["sha256"].is_string());
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["stage"] == "upstream.request.body"
+                        && event["data"]["body"]["bytes"].is_number()
+                        && event["data"]["body"].get("sha256").is_none())
+            );
             for raw in [
                 "synthetic_private_instruction",
                 "synthetic_private_tool",
@@ -119,25 +130,9 @@ async fn cache_fingerprints_are_opt_in_bounded_and_never_retain_prompt_text() {
         assert!(summary.to_string().len() < 4096);
         summaries.push(summary);
     }
-    assert!(summaries[0].get("cacheFingerprints").is_none());
-    let fingerprints = |i: usize| &summaries[i]["cacheFingerprints"];
-    assert_eq!(
-        fingerprints(1)["instructions"],
-        fingerprints(2)["instructions"]
-    );
-    assert_ne!(
-        fingerprints(2)["instructions"],
-        fingerprints(3)["instructions"]
-    );
-    assert_eq!(
-        fingerprints(1)["inputPrefix"],
-        fingerprints(2)["inputPrefix"]
-    );
     assert!(
-        fingerprints(1)["text"].is_null(),
-        "missing values remain unknown"
+        summaries
+            .iter()
+            .all(|s| s.get("cacheFingerprints").is_none())
     );
-    assert_eq!(fingerprints(4)["tools"]["omitted"], "inspection_limit");
-    assert_eq!(fingerprints(4)["maxInspectedBytes"], 65536);
-    assert_eq!(fingerprints(5)["text"]["omitted"], "inspection_limit");
 }

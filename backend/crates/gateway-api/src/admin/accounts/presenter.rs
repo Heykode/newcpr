@@ -489,6 +489,7 @@ pub(crate) fn quota_window_view_with_timezone(
     window: ProviderQuotaWindow,
     timezone: DeploymentTimeZone,
 ) -> AccountQuotaWindowView {
+    use gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution;
     let ProviderQuotaWindow {
         key,
         group,
@@ -507,9 +508,14 @@ pub(crate) fn quota_window_view_with_timezone(
     let label_display = limit_name
         .as_ref()
         .map_or_else(|| label.clone(), |name| format!("{name} · {label}"));
+    let denied_until = match &local_usage_attribution {
+        QuotaLocalUsageAttribution::Models(group) => group.denied_until,
+        _ => None,
+    };
     AccountQuotaWindowView {
-        account_wide: local_usage_attribution
-            == gateway_admin::model::provider_credentials::QuotaLocalUsageAttribution::AccountWide,
+        account_wide: local_usage_attribution == QuotaLocalUsageAttribution::AccountWide,
+        group_denied_until: denied_until,
+        group_denied_until_display: denied_until.map(|value| timezone_datetime(&value, timezone)),
         label_display,
         window_label_display: label,
         key,

@@ -79,7 +79,12 @@ impl PgObservabilityRepository {
             }
             use gateway_core::account::AccountStatus;
             let available = projection.status == AccountStatus::Normal;
-            if runtime.is_some_and(|state| state.model_limited)
+            if (runtime.is_some_and(|state| state.model_limited)
+                || account
+                    .facts
+                    .quota
+                    .group_limited_until()
+                    .is_some_and(|until| until > now))
                 && matches!(
                     projection.status,
                     AccountStatus::Normal | AccountStatus::QuotaPaused
