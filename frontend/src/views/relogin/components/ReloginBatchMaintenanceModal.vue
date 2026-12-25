@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import type { BatchMaintenanceAction, ReloginBatchResult, ReloginEntry } from '@/api/modules/relogin'
-import { computed, shallowRef } from 'vue'
+import { computed, reactive, shallowRef } from 'vue'
 import { maintainReloginBatch } from '@/api/modules/relogin'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { errorMessage } from '@/utils/async'
-import { maintenanceBusy, maintenanceLabels, maintenanceResult } from '../maintenance'
+import { maintenanceBusy, maintenanceLabels, maintenanceMessage, maintenanceResult, rotationProgress, totpStatusLabel } from '../maintenance'
+import ReloginTotpProgress from './ReloginTotpProgress.vue'
+import ReloginTotpStatus from './ReloginTotpStatus.vue'
 import ReloginWorkspaceCard from './ReloginWorkspaceCard.vue'
 
-const props = defineProps<{ ids: string[], entries: ReloginEntry[] }>()
+const props = defineProps<{ ids: string[], entries: ReloginEntry[], now: number, stale: boolean }>()
 const emit = defineEmits<{ close: [], changed: [], maintain: [entry: ReloginEntry, tab: string] }>()
 const open = shallowRef(true)
+const modal = shallowRef<InstanceType<typeof BaseModal>>()
 const tab = shallowRef('session')
 const tabs = [{ label: '登录与授权', value: 'session' }, { label: '设备', value: 'devices' }, { label: '工作区', value: 'workspaces' }, { label: '安全维护', value: 'security' }]
 const actions: Record<string, { action: BatchMaintenanceAction, label: string }[]> = {
@@ -21,14 +24,34 @@ const actions: Record<string, { action: BatchMaintenanceAction, label: string }[
   workspaces: [{ action: 'workspaces', label: '刷新工作区' }],
   security: [{ action: 'security', label: '核对安全状态' }, { action: 'rotate_totp', label: '更换 2FA' }],
 }
+const results = shallowRef<ReloginBatchResult[]>([])
+const submitted = shallowRef<Record<string, number>>({})
+const expanded = reactive(new Set<string>())
+function toggle(id: string, event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open)
+    expanded.add(id)
+  else
+    expanded.delete(id)
+}
 // IDs are frozen when the parent opens this dialog; live rows only refresh progress.
-const rows = computed(() => props.ids.map(id => ({ id, entry: props.entries.find(row => row.id === id) })))
+const rows = computed(() => {
+  const entries = new Map(props.entries.map(row => [row.id, row]))
+  const receipts = new Map(results.value.map(result => [result.id, result]))
+  return props.ids.map((id) => {
+    const entry = entries.get(id)
+    const receipt = receipts.get(id)
+    if (receipt && !receipt.success)
+      return { id, entry, receipt, rejected: true }
+    const awaitingRefresh = receipt?.success && entry && entry.revision <= submitted.value[id]!
+    const summary = awaitingRefresh ? { label: '已受理，等待刷新', tone: 'text-cp-text-secondary' } : entry && maintenanceResult(entry)
+    return { id, entry, receipt, awaitingRefresh, rotation: !awaitingRefresh && rotationProgress(entry?.maintenance), summary }
+  })
+})
 const busy = shallowRef(false)
 const failure = shallowRef('')
 const confirmation = shallowRef(false)
 const pending = shallowRef<{ action: BatchMaintenanceAction, revisions: Record<string, number> } | null>(null)
-const results = shallowRef<ReloginBatchResult[]>([])
-const unavailable = computed(() => busy.value || !rows.value.some(({ entry }) => entry && !maintenanceBusy(entry)))
+const unavailable = computed(() => busy.value || rows.value.some(row => row.awaitingRefresh) || !rows.value.some(({ entry }) => entry && !maintenanceBusy(entry)))
 function choose(action: BatchMaintenanceAction) {
   if (unavailable.value)
     return
@@ -46,7 +69,10 @@ async function run() {
   failure.value = ''
   results.value = []
   try {
+    submitted.value = command.revisions
     results.value = await maintainReloginBatch({ ...command, ...(['logout_all', 'logout_and_relogin', 'rotate_totp'].includes(command.action) ? { confirm: 'maintain_account' } : {}) })
+    if (confirmation.value && open.value)
+      modal.value?.focus()
     confirmation.value = false
     pending.value = null
   }
@@ -60,16 +86,13 @@ async function run() {
     emit('changed')
   }
 }
-function resultFor(id: string) {
-  return results.value.find(row => row.id === id)
-}
 </script>
 
 <template>
-  <BaseModal v-model="open" :title="`批量账号维护 · ${ids.length} 个账号`" description="操作仅用于本次勾选的账号" size="lg" @after-leave="emit('close')">
+  <BaseModal ref="modal" v-model="open" :title="`批量账号维护 · ${ids.length} 个账号`" description="操作仅用于本次勾选的账号" size="lg" @after-leave="emit('close')">
     <BaseSegmented v-model="tab" label="维护项目" :options="tabs" class="mb-5 w-full" />
     <div class="mb-4 flex flex-wrap gap-2">
-      <BaseButton v-for="item in actions[tab]" :key="item.action" :disabled="unavailable" :loading="busy" :variant="item.action === 'rotate_totp' ? 'primary' : 'secondary'" @click="choose(item.action)">
+      <BaseButton v-for="item in actions[tab]" :key="item.action" :disabled="unavailable" :loading="busy && pending?.action === item.action" :variant="item.action === 'rotate_totp' ? 'primary' : 'secondary'" @click="choose(item.action)">
         {{ item.label }}
       </BaseButton>
       <BaseButton :disabled="busy" @click="emit('changed')">
@@ -79,21 +102,26 @@ function resultFor(id: string) {
     <p v-if="failure" role="alert" class="break-words text-cp-error">
       {{ failure }}
     </p>
+    <p v-if="stale" role="status" class="text-cp-sm text-cp-warning-text">
+      进度刷新失败，正在重试
+    </p>
     <p v-if="results.length" role="status" class="text-cp-sm text-cp-text-secondary">
       已受理 {{ results.filter(row => row.success).length }} 个，未受理 {{ results.filter(row => !row.success).length }} 个
     </p>
     <div class="grid gap-3">
-      <details v-for="row in rows" :key="row.id" class="min-w-0 rounded-cp border border-cp-border-secondary p-3">
+      <details v-for="row in rows" :key="row.id" class="min-w-0 rounded-cp border border-cp-border-secondary p-3" @toggle="toggle(row.id, $event)">
         <summary class="cursor-pointer break-words text-cp-sm">
           <strong>{{ row.entry?.displayName || row.entry?.email || '账号已删除' }}</strong>
-          <span v-if="row.entry" class="ml-2" :class="maintenanceResult(row.entry).tone">{{ maintenanceResult(row.entry).label }}</span>
+          <span v-if="row.rejected" class="ml-2 text-cp-error-text">未受理</span>
+          <span v-else-if="row.summary && !(tab === 'security' && row.rotation && expanded.has(row.id))" class="ml-2" :class="row.summary.tone">{{ row.summary.label }}</span>
         </summary>
-        <div class="mt-3 grid min-w-0 gap-3 text-cp-sm">
-          <p v-if="resultFor(row.id) && !resultFor(row.id)?.success" class="m-0 break-words text-cp-error">
-            {{ resultFor(row.id)?.message }}
+        <div v-if="expanded.has(row.id) && !row.awaitingRefresh" class="mt-3 grid min-w-0 gap-3 text-cp-sm">
+          <p v-if="row.rejected" class="m-0 break-words text-cp-error">
+            {{ row.receipt.message }}
           </p>
-          <p v-if="row.entry?.maintenance?.message" class="m-0 break-words text-cp-text-secondary">
-            {{ row.entry.maintenance.message }}
+          <ReloginTotpProgress v-else-if="tab === 'security' && row.rotation" :rotation="row.rotation" :message="row.entry?.maintenance?.message" :now="now" />
+          <p v-else-if="row.entry?.maintenance?.message" class="m-0 break-words text-cp-text-secondary">
+            {{ maintenanceMessage(row.entry.maintenance) }}
           </p>
           <template v-if="tab === 'devices'">
             <div v-for="device in row.entry?.maintenance?.devices ?? []" :key="device.id" class="break-words">
@@ -107,8 +135,9 @@ function resultFor(id: string) {
             </BaseButton>
           </template>
           <template v-else-if="tab === 'security'">
-            <span>2FA {{ row.entry?.maintenance?.totpEnabled == null ? '未核对' : row.entry.maintenance.totpEnabled ? '已启用' : '未启用' }}</span>
-            <BaseButton v-if="row.entry" size="sm" :disabled="busy || maintenanceBusy(row.entry)" @click="emit('maintain', row.entry, 'security')">
+            <span>2FA {{ totpStatusLabel(row.entry?.maintenance) }}</span>
+            <ReloginTotpStatus :view="row.entry?.maintenance" />
+            <BaseButton v-if="row.entry" size="sm" :disabled="busy" @click="emit('maintain', row.entry, 'security')">
               查看单账号维护
             </BaseButton>
           </template>

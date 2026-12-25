@@ -356,6 +356,12 @@ async fn reads_and_local_edits_preserve_uncertain_candidate_until_explicit_resol
     let mut row = h.row(&id).await;
     row.maintenance.uncertain = true;
     row.maintenance.pending_totp = Some(candidate());
+    row.maintenance.view.totp_issue = Some(TotpIssue {
+        action: MaintenanceAction::RotateTotp,
+        step: MaintenanceAction::ActivateTotp,
+        at: Utc::now(),
+        message: "激活未确认".into(),
+    });
     save_private(&h, row).await;
     *h.provider.maintenance_result.lock().unwrap() = Some(outcome());
     h.services
@@ -368,7 +374,12 @@ async fn reads_and_local_edits_preserve_uncertain_candidate_until_explicit_resol
         .unwrap();
     let row = h.row(&id).await;
     assert!(row.maintenance.uncertain);
-    assert_eq!(row.maintenance.view.state, "uncertain");
+    assert_eq!(row.maintenance.view.state, "succeeded");
+    assert!(row.maintenance.view.uncertain && row.maintenance.blocks_login());
+    assert_eq!(
+        row.maintenance.last_activity.unwrap().result,
+        ReloginAttemptResult::Succeeded
+    );
     assert!(
         !h.services
             .relogin()
@@ -401,6 +412,7 @@ async fn reads_and_local_edits_preserve_uncertain_candidate_until_explicit_resol
         .unwrap();
     assert!(h.row(&id).await.maintenance.uncertain);
     let row = h.row(&id).await;
+    assert!(row.maintenance.view.totp_issue.is_some());
     h.services
         .relogin()
         .update_material(
@@ -417,6 +429,8 @@ async fn reads_and_local_edits_preserve_uncertain_candidate_until_explicit_resol
         .unwrap();
     let row = h.row(&id).await;
     assert!(!row.maintenance.uncertain);
+    assert!(!row.maintenance.view.uncertain);
+    assert!(row.maintenance.view.totp_issue.is_none());
     assert!(row.maintenance.pending_totp.is_none());
     assert_eq!(
         row.maintenance

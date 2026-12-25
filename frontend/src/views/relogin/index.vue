@@ -67,13 +67,14 @@ import ReloginSessionStatus from './components/ReloginSessionStatus.vue'
 import ReloginWorkspaceCard from './components/ReloginWorkspaceCard.vue'
 import { canArrange, previewPlanCommand } from './enrollment-plan'
 import { importPreview } from './import-preview'
-import { knownMaintenanceWorkspaces, maintenanceBusy, maintenanceResult, matchesMaintenanceStatus, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt } from './maintenance'
+import { knownMaintenanceWorkspaces, maintenanceBusy, maintenanceMessage, maintenanceResult, matchesMaintenanceStatus, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt, rotatingTotp } from './maintenance'
 import { egressOptions, matchesEgress } from './maintenance-egress'
 import { matchesPool, processingStatus, recoveryCountdown, recoveryLabels, reloginDisplayName, reloginPlanDisplay, reloginPlanOptions, retryProgress, shortWorkspace, statusLabels, workspaceChoices, workspaceId, workspaceLabel } from './presentation'
 
 const props = defineProps<{
   list?: ReloginList
   loading: boolean
+  stale: boolean
   active: boolean
   refresh: () => Promise<void>
   memberEmails: Set<string> | null
@@ -201,6 +202,20 @@ const historyEntry = shallowRef<ReloginEntry | null>(null)
 const historyOpen = shallowRef(false)
 const credentialsEntry = shallowRef<ReloginEntry | null>(null)
 const credentialsOpen = shallowRef(false)
+const verifyMaterial = shallowRef(false)
+function openCredentials(row: ReloginEntry | null, edit = false) {
+  if (!row)
+    return
+  credentialsEntry.value = row
+  verifyMaterial.value = edit
+  credentialsOpen.value = true
+}
+function clearCredentials() {
+  if (credentialsOpen.value)
+    return
+  credentialsEntry.value = null
+  verifyMaterial.value = false
+}
 const failure = shallowRef('')
 function arrangeSelected() {
   if (busy.value || !selected.value.size || selected.value.size > 500)
@@ -818,13 +833,13 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
     <div v-if="failure" class="max-h-24 shrink-0 overflow-auto whitespace-pre-wrap break-words text-cp-sm text-cp-error" role="alert">
       {{ failure }}
     </div>
-    <ReloginMaintenanceModal v-model="maintenanceOpen" :entry="maintenanceEntry" :initial-tab="maintenanceTab" @changed="reload()" @credentials="credentialsEntry = maintenanceEntry; credentialsOpen = true" />
+    <ReloginMaintenanceModal v-model="maintenanceOpen" :entry="maintenanceEntry" :initial-tab="maintenanceTab" :now="maintenanceOpen ? now.getTime() : 0" :stale="stale" @changed="reload()" @credentials="openCredentials(maintenanceEntry, $event)" />
     <ReloginHistoryModal v-model="historyOpen" :entry="historyEntry" @after-leave="!historyOpen && (historyEntry = null)" />
     <EnrollmentPlanModal v-if="arranging" :key="arranging.id" :row="arranging" :paused="paused" @close="arranging = null" @changed="reload()" />
     <EnrollmentPlanModal v-if="importedPlans" :revisions="importedPlans" :paused="paused" @close="importedPlans = null" @changed="reload()" />
-    <ReloginBatchMaintenanceModal v-if="batchMaintenanceIds" :ids="batchMaintenanceIds" :entries="entries" @close="batchMaintenanceIds = null" @changed="reload()" @maintain="(row, tab) => { batchMaintenanceIds = null; openMaintenance(row, tab) }" />
+    <ReloginBatchMaintenanceModal v-if="batchMaintenanceIds" :ids="batchMaintenanceIds" :entries="entries" :now="now.getTime()" :stale="stale" @close="batchMaintenanceIds = null" @changed="reload()" @maintain="(row, tab) => { batchMaintenanceIds = null; openMaintenance(row, tab) }" />
     <EnrollmentPlanModal v-if="batchPlanRows" :batch-rows="batchPlanRows" :paused="paused" @close="batchPlanRows = null" @changed="batchPlansChanged" />
-    <ReloginCredentialsModal v-model="credentialsOpen" :entry="credentialsEntry" @changed="reload()" @after-leave="!credentialsOpen && (credentialsEntry = null)" />
+    <ReloginCredentialsModal v-if="credentialsEntry" :key="`${credentialsEntry.id}:${verifyMaterial}`" v-model="credentialsOpen" :entry="credentialsEntry" :verify-material="verifyMaterial" @changed="reload()" @after-leave="clearCredentials" />
     <section v-if="!mobile" class="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-cp-card border border-cp-border-secondary bg-cp-bg-container">
       <BaseTable ref="table" class="relogin-table min-h-0 flex-1" :columns="columns" :rows="visible" :selected-row-keys="[...selected]" :loading="loading && !entries.length" column-layout="proportional" show-header-when-empty :empty-text="emptyText" @mousedown="onMouseDown">
         <template #header-selection>
@@ -837,7 +852,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
           <div class="flex min-w-0 items-center gap-2">
             <span data-swipe-select-handle class="cursor-ns-resize p-1 text-cp-text-tertiary" title="拖动选择"><GripVertical class="size-4" /></span>
             <div class="min-w-0" data-swipe-select-handle>
-              <button type="button" class="block max-w-full truncate text-left font-semibold text-cp-link hover:underline disabled:text-cp-text disabled:no-underline" title="查看 2FA / JSON" @mousedown.stop @click.stop="credentialsEntry = row; credentialsOpen = true">
+              <button type="button" class="block max-w-full truncate text-left font-semibold text-cp-link hover:underline disabled:text-cp-text disabled:no-underline" title="查看 2FA / JSON" @mousedown.stop @click.stop="openCredentials(row)">
                 <AccountName :row="row" />
               </button>
               <div v-if="profiles.get(row.id)?.name" class="truncate text-cp-xs text-cp-primary" :title="profiles.get(row.id)?.name">
@@ -895,7 +910,10 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
             <button v-if="row.status === 'awaiting_workspace'" type="button" class="block cursor-pointer border-0 bg-transparent p-0 text-left text-cp-sm text-cp-warning underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-50" :disabled="busy || paused || maintenanceBusy(row)" @click="edit(row)">
               待选择工作区
             </button>
-            <span v-else class="block whitespace-normal break-words" :class="maintenanceResult(row).tone" :title="row.maintenance?.message || processingStatus(row).detail">{{ maintenanceResult(row).label }}</span>
+            <button v-if="rotatingTotp(row)" type="button" class="block whitespace-normal break-words text-left hover:underline" :class="maintenanceResult(row).tone" title="查看更换进度" @click="openMaintenance(row, 'security')">
+              {{ maintenanceResult(row).label }}
+            </button>
+            <span v-else-if="row.status !== 'awaiting_workspace'" class="block whitespace-normal break-words" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || processingStatus(row).detail">{{ maintenanceResult(row).label }}</span>
             <button v-if="recentOperationAt(row)" type="button" class="mt-1 block whitespace-nowrap text-cp-xs tabular-nums text-cp-link hover:underline" title="查看操作记录" @click="historyEntry = row; historyOpen = true">
               {{ formatDateTime(recentOperationAt(row)) }}
             </button>
@@ -946,7 +964,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
                   <BaseMenuItem @click="close(); openMaintenance(row, 'workspaces')">
                     工作区
                   </BaseMenuItem>
-                  <BaseMenuItem @click="close(); credentialsEntry = row; credentialsOpen = true">
+                  <BaseMenuItem @click="close(); openCredentials(row)">
                     账号资料与复制
                   </BaseMenuItem>
                   <BaseMenuItem @click="close(); openMaintenance(row, 'security')">
@@ -982,7 +1000,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
         v-for="row in visible" :key="row.id" :row="row" :selected="selected.has(row.id)" :busy="busy" :paused="paused" :can-push="canPush(row)" :now="now.getTime()"
         @select="toggle(row.id, $event)" @automatic="changeAutomatic([row.id], $event)"
         @arrange="arranging = row"
-        @credentials="credentialsEntry = row; credentialsOpen = true" @history="historyEntry = row; historyOpen = true"
+        @credentials="openCredentials(row)" @history="historyEntry = row; historyOpen = true"
         @cancel="cancelTask(row)" @queue="queue([row.id])" @maintain="openMaintenance(row, $event)" @push="confirm('push', [row.id])" @workspace="edit(row)" @delete="confirm('delete', [row.id])"
       >
         <template #quality>

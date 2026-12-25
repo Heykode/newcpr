@@ -12,7 +12,7 @@ import ReloginCountCell from '@/components/ReloginCountCell.vue'
 import { formatDateTime } from '@/utils/date'
 import AccountPlanBadge from '../../accounts/components/AccountPlanBadge.vue'
 import { canArrange } from '../enrollment-plan'
-import { maintenanceBusy, maintenanceResult, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt } from '../maintenance'
+import { maintenanceBusy, maintenanceMessage, maintenanceResult, queueButtonLabel, queueDisabledReason, recentOperation, recentOperationAt, rotatingTotp } from '../maintenance'
 import { recoveryCountdown, reloginDisplayName, reloginPlanDisplay, retryProgress, shortWorkspace, workspaceId, workspaceLabel } from '../presentation'
 import AccountName from './AccountName.vue'
 import EnrollmentPlanStatus from './EnrollmentPlanStatus.vue'
@@ -75,11 +75,14 @@ defineEmits<{
           <span class="min-w-0 flex-1">
             <span class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <span class="break-words font-semibold text-cp-link">{{ recentOperation(row) }}</span>
-              <span v-if="row.status !== 'awaiting_workspace'" class="rounded-full bg-cp-fill-tertiary px-2 py-0.5 text-cp-xs font-medium" :class="maintenanceResult(row).tone" :title="row.maintenance?.message || row.message">{{ maintenanceResult(row).label }}</span>
+              <span v-if="row.status !== 'awaiting_workspace' && !rotatingTotp(row)" class="rounded-full bg-cp-fill-tertiary px-2 py-0.5 text-cp-xs font-medium" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || row.message">{{ maintenanceResult(row).label }}</span>
             </span>
             <span v-if="recentOperationAt(row)" class="mt-1 block text-cp-xs tabular-nums text-cp-text-tertiary">{{ formatDateTime(recentOperationAt(row)) }}</span>
           </span>
           <ChevronRight class="size-4 shrink-0 text-cp-text-tertiary" />
+        </button>
+        <button v-if="rotatingTotp(row)" type="button" class="flex min-h-11 w-full items-center justify-between gap-2 text-left" :class="maintenanceResult(row).tone" title="查看更换进度" @click="$emit('maintain', 'security')">
+          {{ maintenanceResult(row).label }}<ChevronRight class="size-4 shrink-0" />
         </button>
         <BaseButton v-if="row.status === 'awaiting_workspace'" class="mt-1 min-h-11 w-full" variant="soft" :disabled="busy || paused || maintenanceBusy(row)" @click="$emit('workspace')">
           选择工作区并继续

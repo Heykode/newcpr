@@ -129,7 +129,16 @@ impl DefaultReloginService {
                 entry.maintenance.view.action = Some(command.action);
                 entry.maintenance.view.state = "queued".into();
                 entry.maintenance.view.message = "已加入维护队列".into();
-                entry.maintenance.view.checked_at = Some(Utc::now());
+                let now = Utc::now();
+                entry.maintenance.view.checked_at = Some(now);
+                entry.maintenance.view.totp_progress =
+                    (command.action == MaintenanceAction::RotateTotp).then_some(TotpProgress {
+                        queued_at: now,
+                        started_at: None,
+                        finished_at: None,
+                        step: None,
+                        disable_skipped: false,
+                    });
                 self.save(&mut entry).await
             }
             .await;
@@ -186,6 +195,7 @@ impl DefaultReloginService {
                 entry.maintenance.job = None;
                 entry.maintenance.view.state = "failed".into();
                 entry.maintenance.view.message = error.message().to_owned();
+                entry.maintenance.view.finish_totp_progress();
                 if job.action.authorizes() {
                     entry.status = ReloginStatus::Failed;
                     entry.message = error.message().to_owned();
@@ -206,8 +216,14 @@ impl DefaultReloginService {
             entry.last_attempt = previous;
         }
         entry.maintenance.view.state = "running".into();
+        entry.maintenance.view.security_status_stale |= job.step == MaintenanceAction::Security;
         entry.maintenance.view.message = format!("正在{}", job.step.label());
-        entry.maintenance.view.checked_at = Some(Utc::now());
+        let now = Utc::now();
+        entry.maintenance.view.checked_at = Some(now);
+        if let Some(progress) = &mut entry.maintenance.view.totp_progress {
+            progress.started_at = Some(now);
+            progress.step = Some(job.step);
+        }
         // Persist the phase BEFORE submitting anything to the provider.
         self.save(entry).await?;
         Ok(Some(request))
@@ -320,6 +336,12 @@ pub(super) fn advance(entry: &mut ReloginEntry) -> bool {
         _ => None,
     };
     if let Some(step) = next {
+        if let Some(progress) = &mut entry.maintenance.view.totp_progress {
+            progress.disable_skipped |=
+                job.step == MaintenanceAction::Security && step == MaintenanceAction::PrepareTotp;
+            progress.step = Some(step);
+            entry.maintenance.view.checked_at = Some(Utc::now());
+        }
         job.step = step;
         entry.maintenance.view.state = "running".into();
         entry.maintenance.view.message = format!("更换 2FA：正在{}", step.label());
@@ -336,16 +358,23 @@ pub(super) fn interrupt(entry: &mut ReloginEntry, message: &str) {
         return;
     };
     let running = entry.maintenance.view.state == "running";
-    entry.maintenance.uncertain |= running && job.step.destructive();
+    let unconfirmed = running && job.step.destructive();
+    entry.maintenance.uncertain |= unconfirmed;
     entry.maintenance.view.uncertain = entry.maintenance.uncertain;
-    entry.maintenance.view.state = if entry.maintenance.uncertain {
+    entry.maintenance.view.state = if unconfirmed {
         "uncertain"
     } else {
         "cancelled"
     }
     .into();
-    entry.maintenance.view.message = message.into();
     entry.maintenance.view.checked_at = Some(Utc::now());
+    if !running && job.action == MaintenanceAction::RotateTotp {
+        entry.maintenance.view.message = "已取消排队，未执行更换".into();
+        entry.maintenance.view.finish_totp_progress();
+        return;
+    }
+    entry.maintenance.view.message = message.into();
+    entry.maintenance.view.record_totp_result(job.step);
     if running {
         let attempt = if job.action.authorizes() {
             &mut entry.last_attempt
@@ -355,7 +384,8 @@ pub(super) fn interrupt(entry: &mut ReloginEntry, message: &str) {
         if let Some(attempt) = attempt {
             attempt.result = ReloginAttemptResult::Cancelled;
             attempt.finished_at = Some(Utc::now());
-            attempt.message = message.into();
+            attempt.effect_unconfirmed = unconfirmed;
+            attempt.message = entry.maintenance.view.message.clone();
         }
     }
 }

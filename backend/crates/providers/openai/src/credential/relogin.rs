@@ -290,7 +290,13 @@ pub(crate) async fn maintain(
     .to_owned();
     if !succeeded {
         let code = payload.get("code").and_then(Value::as_str).unwrap_or("");
+        let uncertain = view.state == "uncertain";
         view.message = match code {
+            "session_response_invalid" if uncertain => "会话响应格式异常",
+            "session_missing" if uncertain => "尚无 Web 会话",
+            "session_expired" if uncertain => "Web 会话已失效",
+            "reauthentication_required" if uncertain => "上游要求重新验证身份",
+            "rate_limited" if uncertain => "上游限流",
             "workspace_ambiguous" => "发现多个同级工作区，请选择工作区后继续授权",
             "session_response_invalid" => "会话响应格式异常，请稍后重新检测",
             "session_missing" => "尚无 Web 会话，请先重登",
@@ -302,11 +308,21 @@ pub(crate) async fn maintain(
             "workspace_missing" => "工作区目录未返回目标空间，请查看最新工作区列表",
             "workspace_unavailable" => "目标工作区明确不可访问，未切换其他空间",
             "device_missing" => "设备不存在或是当前设备，请刷新列表",
-            "totp_already_enabled" => "上游仍启用 2FA，请先核对并停用旧密钥",
+            "totp_already_enabled" => "上游仍启用 2FA，请先核对当前状态",
             "totp_enroll_missing" => "没有待激活的 2FA，请先准备密钥",
-            "totp_activation_unconfirmed" | "totp_disable_unconfirmed" => {
-                "2FA 操作结果未确认，请核对上游状态，勿重复提交"
-            }
+            "totp_activation_unconfirmed" => "未收到新 2FA 激活确认，原资料未替换",
+            "totp_disable_unconfirmed" => "复查未能确认 2FA 已停用",
+            "totp_enroll_invalid" => "上游返回的新 2FA 资料不完整或格式异常",
+            "operation_unconfirmed" => "上游未返回可确认的操作回执",
+            "upstream_rejected" => "上游返回错误响应",
+            "unexpected_redirect" => "上游返回非预期跳转，未继续操作",
+            "transport_failed" => "维护请求或响应处理异常",
+            "response_too_large" => "上游响应过大，无法核实结果",
+            "timeout" => "维护请求超时",
+            "runtime_missing" => "维护运行环境缺少依赖",
+            "invalid_session" => "保存的维护会话格式异常",
+            "invalid_material" => "本地登录资料格式异常",
+            "account_banned" => "上游拒绝访问，账号已受限",
             "password_interaction_required" => {
                 "密码维护需要上游再次验证，请在官方安全设置中完成后更新本地资料"
             }
@@ -322,9 +338,19 @@ pub(crate) async fn maintain(
             "password_rejected" => "密码验证失败，请检查本地资料",
             "mfa_rejected" => "2FA 验证失败，请检查密钥与服务器时间",
             "rate_limited" => "上游限流，请稍后重试",
-            _ => "维护未完成，请检查网络或在官方页面核对",
+            _ => "维护未完成，未能确定原因，请在官方页面核对",
         }
         .to_owned();
+        // Only fixed descriptions leave the worker boundary, never arbitrary response data.
+        if let Some(stage) = match payload.get("stage").and_then(Value::as_str) {
+            Some("totp_check") => Some("读取 2FA 状态"),
+            Some("totp_recheck") => Some("停用后复查"),
+            Some("password_eligibility") => Some("核对密码状态"),
+            Some("totp_ack") => Some("核验停用回执"),
+            _ => None,
+        } {
+            view.message = format!("{stage}：{}", view.message);
+        }
         if code == "session_expired" {
             view.session_state = "expired".to_owned();
         }

@@ -656,6 +656,12 @@ OpenAI 原位替换接受重登文档中的 `email`、`account_id`、`type: code
 邮箱和工作区必须与新令牌声明一致，元数据不能代替令牌主体或覆盖原设备身份。
 
 重登列表另有 `lastAttemptAt`，表示最近一次尝试开始时间，包括失败；不改变成功统计。
+`maintenance.securityStatusStale` 为 `true` 时，`totpEnabled` 与 `passwordEnabled`
+是未重新确认的缓存，不能作为当前状态或分步操作的依据。查询设备等操作不重置该标记。
+`maintenance.totpProgress` 只包含排队、开始、结束时间、步骤和是否跳过停用。
+排队时取消或领取失败时，`startedAt` 和 `step` 均为 `null`，不新增 `totpIssue`。
+旧记录可能没有这些字段，不能据此推断操作成功。
+
 `POST /api/admin/relogin/history` 接受 `{id,before?}`，按尝试 ID 倒序返回至多 50 条
 `items` 和 `nextCursor`。记录包含 `source`、`startedAt`、`finishedAt`、`result`、
 `message`、`accountId`、`workspaceId`、`pushResult`、`pushMessage`、`pushedAt`。

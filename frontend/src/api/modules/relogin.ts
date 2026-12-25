@@ -71,6 +71,7 @@ export interface ReloginEntry {
   updatedAt: string
 }
 export interface ReloginAttempt {
+  effectUnconfirmed?: boolean
   operation?: MaintenanceAction | null
   id: string
   source: 'library' | 'account_menu' | 'automatic' | 'enrollment'
@@ -171,6 +172,13 @@ export function configureRelogin(data: ReloginSettingsUpdate) {
 export type MaintenanceAction = 'edit_material' | 'check_session' | 'devices' | 'workspaces' | 'security' | 'revoke_device' | 'logout_all' | 'logout_and_relogin' | 'authorize' | 'force_login' | 'switch_workspace' | 'prepare_totp' | 'activate_totp' | 'disable_totp' | 'rotate_totp'
 export interface MaintenanceDevice { id: string, sessionId: string | null, deviceIdHash: string | null, name: string, platform: string, current: boolean, trusted: boolean, lastActiveAt: number | null }
 export interface MaintenanceWorkspace { id: string, name: string, planType: string | null, available: boolean }
+export interface TotpProgress {
+  queuedAt: string
+  startedAt: string | null
+  finishedAt: string | null
+  step: 'security' | 'disable_totp' | 'prepare_totp' | 'activate_totp' | null
+  disableSkipped: boolean
+}
 export interface MaintenanceView {
   recoveryRunning?: boolean
   action: MaintenanceAction | null
@@ -182,6 +190,10 @@ export interface MaintenanceView {
   devices: MaintenanceDevice[]
   workspaces: MaintenanceWorkspace[]
   totpEnabled: boolean | null
+  securityStatusStale?: boolean
+  totpUpdatedAt?: string | null
+  totpIssue?: { action: MaintenanceAction, step: MaintenanceAction, at: string, message: string } | null
+  totpProgress?: TotpProgress | null
   passwordEnabled: boolean | null
   pendingTotp: boolean
   uncertain: boolean

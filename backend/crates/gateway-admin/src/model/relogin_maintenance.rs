@@ -114,7 +114,7 @@ impl MaintenanceAction {
             Self::SwitchWorkspace => "切换工作区并授权",
             Self::PrepareTotp => "准备 2FA",
             Self::ActivateTotp => "激活 2FA",
-            Self::DisableTotp => "停用旧 2FA",
+            Self::DisableTotp => "停用当前 2FA",
             Self::RotateTotp => "更换 2FA",
         }
     }
@@ -165,6 +165,26 @@ pub struct MaintenanceJob {
     pub route: Option<super::relogin::ReloginTarget>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpIssue {
+    pub action: MaintenanceAction,
+    pub step: MaintenanceAction,
+    pub at: DateTime<Utc>,
+    pub message: String,
+}
+
+/// Public projection only. The private job remains the sole execution cursor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpProgress {
+    pub queued_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub step: Option<MaintenanceAction>,
+    pub disable_skipped: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MaintenanceView {
@@ -179,11 +199,54 @@ pub struct MaintenanceView {
     pub devices: Vec<MaintenanceDevice>,
     pub workspaces: Vec<MaintenanceWorkspace>,
     pub totp_enabled: Option<bool>,
+    /// A failed read must not present cached flags as fresh or relax login guards.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub security_status_stale: bool,
+    pub totp_updated_at: Option<DateTime<Utc>>,
+    pub totp_issue: Option<TotpIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub totp_progress: Option<TotpProgress>,
     pub password_enabled: Option<bool>,
     pub pending_totp: bool,
     pub uncertain: bool,
     pub login_paused: bool,
 }
+
+impl MaintenanceView {
+    pub(crate) fn finish_totp_progress(&mut self) {
+        if self.action == Some(MaintenanceAction::RotateTotp)
+            && let Some(progress) = &mut self.totp_progress
+        {
+            let now = Utc::now();
+            progress.finished_at = Some(now);
+            self.checked_at = Some(now);
+        }
+    }
+
+    pub(crate) fn record_totp_result(&mut self, step: MaintenanceAction) {
+        use MaintenanceAction::{ActivateTotp, DisableTotp, PrepareTotp, RotateTotp};
+        let Some(action @ (RotateTotp | DisableTotp | PrepareTotp | ActivateTotp)) = self.action
+        else {
+            return;
+        };
+        self.finish_totp_progress();
+        if self.state == "succeeded" {
+            self.totp_issue = None;
+            return;
+        }
+        if self.state == "uncertain" && matches!(step, DisableTotp | ActivateTotp) {
+            self.totp_enabled = None;
+        }
+        self.message = format!("{}：{}", step.label(), self.message);
+        self.totp_issue = Some(TotpIssue {
+            action,
+            step,
+            at: Utc::now(),
+            message: self.message.clone(),
+        });
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MaintenanceDevice {

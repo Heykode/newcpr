@@ -1,48 +1,58 @@
 <script setup lang="ts">
 import type { MaintenanceAction, MaintenanceView, ReloginEntry } from '@/api/modules/relogin'
-import { computed, shallowRef, watch } from 'vue'
-import { getRelogin, maintainRelogin } from '@/api/modules/relogin'
+import { computed, reactive, shallowRef, watch } from 'vue'
+import { maintainRelogin } from '@/api/modules/relogin'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import { errorMessage } from '@/utils/async'
 import { formatDateTime } from '@/utils/date'
-import { maintenanceBusy, maintenanceLabels, sessionLabel } from '../maintenance'
+import { confirmedTotpEnabled, maintenanceBusy, maintenanceLabels, maintenanceMessage, passwordStatusLabel, rotationProgress, sessionLabel, totpStatusLabel } from '../maintenance'
 import ReloginEgress from './ReloginEgress.vue'
+import ReloginTotpProgress from './ReloginTotpProgress.vue'
+import ReloginTotpStatus from './ReloginTotpStatus.vue'
 import ReloginWorkspaceCard from './ReloginWorkspaceCard.vue'
 
-const props = defineProps<{ entry: ReloginEntry | null, initialTab?: string }>()
-const emit = defineEmits<{ changed: [], afterLeave: [], credentials: [] }>()
+const props = defineProps<{ entry: ReloginEntry | null, initialTab?: string, now: number, stale: boolean }>()
+const emit = defineEmits<{ changed: [], afterLeave: [], credentials: [edit: boolean] }>()
 const open = defineModel<boolean>({ default: false })
+const modal = shallowRef<InstanceType<typeof BaseModal>>()
 const tab = shallowRef('session')
 const tabs = [{ label: '登录与授权', value: 'session' }, { label: '设备', value: 'devices' }, { label: '工作区', value: 'workspaces' }, { label: '安全维护', value: 'security' }]
 const current = shallowRef<ReloginEntry | null>(null)
 const result = shallowRef<MaintenanceView | undefined>()
-const busy = shallowRef(false)
+const submittingIds = reactive(new Set<string>())
+const busy = computed(() => !!current.value && submittingIds.has(current.value.id))
 const failure = shallowRef('')
 const confirmation = shallowRef(false)
 const pending = shallowRef<{ action: MaintenanceAction, target?: string, deviceIdHash?: string, revision: number } | null>(null)
 const view = computed(() => result.value ?? current.value?.maintenance)
-const taskBusy = computed(() => busy.value || (!!current.value && maintenanceBusy(current.value)))
+const confirmedTotp = computed(() => confirmedTotpEnabled(view.value))
+const rotation = computed(() => tab.value === 'security' ? rotationProgress(view.value) : null)
+const taskBusy = computed(() => busy.value || !!result.value || (!!current.value && maintenanceBusy(current.value)))
+const loginBlocked = computed(() => taskBusy.value || view.value?.uncertain || view.value?.pendingTotp || view.value?.totpEnabled === false)
+const changingTotp = computed(() => !!view.value?.action?.endsWith('_totp') && ['queued', 'running'].includes(view.value.state))
 let generation = 0
 watch([() => open.value, () => props.entry?.id, () => props.initialTab], ([visible]) => {
   generation++
   failure.value = ''
+  confirmation.value = false
+  pending.value = null
   if (visible) {
     current.value = props.entry
     result.value = undefined
     tab.value = props.initialTab ?? 'session'
   }
-  else {
-    confirmation.value = false
-  }
 }, { flush: 'sync' })
-watch(() => props.entry, (value) => {
-  if (open.value && value?.id === current.value?.id && !busy.value) {
-    current.value = value
-    result.value = undefined
-  }
+watch([() => props.entry, busy], ([value, submitting]) => {
+  if (!open.value || !value || !current.value || value.id !== current.value.id || submitting || value.revision < current.value.revision)
+    return
+  // Keep the receipt until the shared list has caught up to this submission.
+  if (result.value && value.revision === current.value.revision)
+    return
+  current.value = value
+  result.value = undefined
 })
 function ask(action: MaintenanceAction, target?: string, deviceIdHash?: string) {
   if (!current.value || taskBusy.value)
@@ -50,37 +60,37 @@ function ask(action: MaintenanceAction, target?: string, deviceIdHash?: string) 
   pending.value = { action, target, deviceIdHash, revision: current.value.revision }
   confirmation.value = true
 }
-function showCredentials() {
+function showCredentials(edit = false) {
   open.value = false
-  emit('credentials')
+  emit('credentials', edit)
 }
 async function run(action: MaintenanceAction, target?: string, deviceIdHash?: string, confirmed = false, revision = current.value?.revision) {
   if (!current.value || taskBusy.value)
     return
   const owner = generation
   const id = current.value.id
-  busy.value = true
+  submittingIds.add(id)
   failure.value = ''
   try {
     const outcome = await maintainRelogin({ id, revision: revision!, action, target, deviceIdHash, ...(confirmed ? { confirm: 'maintain_account' } : {}) })
-    emit('changed')
     if (owner === generation) {
       result.value = outcome
       confirmation.value = false
-      const rows = await getRelogin({ silent: true })
-      if (owner === generation) {
-        current.value = rows.items.find(row => row.id === id) ?? null
-        result.value = undefined
-      }
+      // The launch button is disabled while the accepted job owns this account.
+      if (confirmed)
+        modal.value?.focus()
     }
   }
   catch (error) {
-    if (owner === generation)
+    if (owner === generation) {
       failure.value = errorMessage(error, '维护失败')
-    confirmation.value = false
+      confirmation.value = false
+    }
+  }
+  finally {
+    submittingIds.delete(id)
     emit('changed')
   }
-  finally { busy.value = false }
 }
 function afterLeave() {
   if (!open.value) {
@@ -93,7 +103,7 @@ function afterLeave() {
 </script>
 
 <template>
-  <BaseModal v-model="open" title="账号维护" :description="current?.displayName || current?.email" size="lg" @after-leave="afterLeave">
+  <BaseModal ref="modal" v-model="open" title="账号维护" :description="current?.displayName || current?.email" size="lg" @after-leave="afterLeave">
     <div v-if="current" class="mb-4 flex min-w-0 items-center gap-3 rounded-cp-lg bg-cp-fill-quaternary px-3 py-2">
       <span class="shrink-0 text-cp-xs text-cp-text-tertiary">维护出口</span>
       <ReloginEgress class="min-w-0 flex-1" :row="current" maintenance-only />
@@ -102,8 +112,18 @@ function afterLeave() {
     <p v-if="failure" role="alert" class="break-words text-cp-error">
       {{ failure }}
     </p>
-    <div v-if="view?.message" class="mb-4 rounded-cp border border-cp-border-secondary p-3 text-cp-sm" :class="['failed', 'uncertain'].includes(view.state) ? 'text-cp-warning' : 'text-cp-text-secondary'" role="status">
-      {{ view.message }}
+    <p v-if="stale" role="status" class="mb-3 text-cp-sm text-cp-warning-text">
+      进度刷新失败，正在重试
+    </p>
+    <ReloginTotpProgress v-if="rotation" :rotation="rotation" :message="view?.message" :now="now" class="mb-4 border-b border-cp-border-secondary pb-4" />
+    <div v-else-if="view?.message" class="mb-4 rounded-cp border border-cp-border-secondary p-3 text-cp-sm" :class="['failed', 'uncertain'].includes(view.state) ? 'text-cp-warning' : view.state === 'succeeded' ? 'text-cp-success' : 'text-cp-text-secondary'" role="status">
+      {{ maintenanceMessage(view) }}
+    </div>
+    <div v-if="view?.uncertain && tab !== 'security'" class="mb-4 flex flex-wrap items-center justify-between gap-2 text-cp-sm text-cp-warning">
+      上次变更待核实
+      <BaseButton size="sm" @click="tab = 'security'">
+        查看安全维护
+      </BaseButton>
     </div>
     <div v-if="tab === 'session'" class="grid gap-4">
       <div class="flex items-center justify-between border-b border-cp-border-secondary pb-3">
@@ -120,17 +140,17 @@ function afterLeave() {
         会话检查只确认网页登录是否有效，不会获取新的号池凭据。
       </p>
       <div class="maintenance-choice">
-        <div><strong>获取新的 Codex 凭据</strong><p>可复用有效会话，排队获取新凭据</p></div><BaseButton :disabled="taskBusy" variant="primary" @click="run('authorize')">
+        <div><strong>获取新的 Codex 凭据</strong><p>可复用有效会话，排队获取新凭据</p></div><BaseButton :disabled="loginBlocked" variant="primary" @click="run('authorize')">
           获取新凭据
         </BaseButton>
       </div>
       <div class="maintenance-choice">
-        <div><strong>密码与 2FA 重登</strong><p>排队重新登录，建立新会话</p></div><BaseButton :disabled="taskBusy" @click="run('force_login')">
+        <div><strong>密码与 2FA 重登</strong><p>排队重新登录，建立新会话</p></div><BaseButton :disabled="loginBlocked" @click="run('force_login')">
           密码与 2FA 重登
         </BaseButton>
       </div>
       <div class="maintenance-choice">
-        <div><strong>退出并重登</strong><p>先提交全部退出，成功后进入重登队列</p></div><BaseButton :disabled="taskBusy" @click="ask('logout_and_relogin')">
+        <div><strong>退出并重登</strong><p>先提交全部退出，成功后进入重登队列</p></div><BaseButton :disabled="loginBlocked" @click="ask('logout_and_relogin')">
           退出并重登
         </BaseButton>
       </div>
@@ -145,7 +165,7 @@ function afterLeave() {
       <div class="flex flex-wrap justify-between gap-2">
         <BaseButton :loading="busy" :disabled="taskBusy" @click="run('devices')">
           刷新设备
-        </BaseButton><BaseButton :disabled="taskBusy" @click="ask('logout_all')">
+        </BaseButton><BaseButton :disabled="taskBusy || view?.uncertain" @click="ask('logout_all')">
           退出全部设备
         </BaseButton>
       </div>
@@ -153,7 +173,7 @@ function afterLeave() {
         <div class="min-w-0">
           <strong class="break-words">{{ device.name }}</strong><span v-if="device.current" class="ml-2 text-cp-xs text-cp-primary">当前设备</span><p>{{ device.platform || '平台未知' }} · {{ device.lastActiveAt ? formatDateTime(new Date(device.lastActiveAt * 1000).toISOString()) : '活动时间未知' }}</p>
         </div>
-        <BaseButton size="sm" :disabled="taskBusy || device.current" @click="ask('revoke_device', device.sessionId ?? undefined, device.sessionId ? undefined : device.deviceIdHash ?? undefined)">
+        <BaseButton size="sm" :disabled="taskBusy || view?.uncertain || device.current" @click="ask('revoke_device', device.sessionId ?? undefined, device.sessionId ? undefined : device.deviceIdHash ?? undefined)">
           退出
         </BaseButton>
       </div>
@@ -168,7 +188,7 @@ function afterLeave() {
         </BaseButton>
       </div>
       <ReloginWorkspaceCard v-for="workspace in view?.workspaces ?? []" :key="workspace.id" :workspace="workspace">
-        <BaseButton size="sm" :disabled="taskBusy || !workspace.available" @click="ask('switch_workspace', workspace.id)">
+        <BaseButton size="sm" :disabled="loginBlocked || !workspace.available" @click="ask('switch_workspace', workspace.id)">
           选择并授权
         </BaseButton>
       </ReloginWorkspaceCard>
@@ -178,18 +198,20 @@ function afterLeave() {
     </div>
     <div v-else class="grid gap-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <span class="text-cp-sm">2FA {{ view?.totpEnabled == null ? '未核对' : view.totpEnabled ? '已启用' : '未启用' }} · 密码 {{ view?.passwordEnabled == null ? '未核对' : view.passwordEnabled ? '已设置' : '未设置' }}</span><BaseButton :loading="busy" :disabled="taskBusy" @click="run('security')">
+        <span class="text-cp-sm">2FA {{ totpStatusLabel(view) }} · 密码 {{ passwordStatusLabel(view) }}</span><BaseButton :loading="busy" :disabled="taskBusy" @click="run('security')">
           核对安全状态
         </BaseButton>
       </div>
-      <div class="maintenance-choice">
-        <div><strong>2FA 密钥</strong><p>{{ view?.pendingTotp ? '候选密钥已保存，待激活' : '激活成功后自动更新账号资料' }}</p></div><BaseButton :disabled="busy" @click="showCredentials">
-          查看资料
-        </BaseButton>
-      </div>
-      <div>
+      <ReloginTotpStatus :view="view" :entry-id="open ? current?.id : undefined" />
+      <div class="flex flex-wrap gap-2">
         <BaseButton variant="primary" :disabled="taskBusy || view?.uncertain || view?.pendingTotp" @click="ask('rotate_totp')">
           更换 2FA
+        </BaseButton>
+        <BaseButton :disabled="busy || changingTotp" @click="showCredentials()">
+          查看资料
+        </BaseButton>
+        <BaseButton v-if="view?.uncertain" variant="soft" :disabled="taskBusy" @click="showCredentials(true)">
+          核实资料
         </BaseButton>
       </div>
       <details>
@@ -197,10 +219,10 @@ function afterLeave() {
           分步维护
         </summary>
         <div class="mt-3 flex flex-wrap gap-2">
-          <BaseButton :disabled="taskBusy || view?.uncertain || view?.totpEnabled !== true" @click="ask('disable_totp')">
-            停用旧 2FA
+          <BaseButton variant="destructive" :disabled="taskBusy || view?.uncertain || view?.pendingTotp || confirmedTotp !== true" @click="ask('disable_totp')">
+            停用当前 2FA
           </BaseButton>
-          <BaseButton :disabled="taskBusy || view?.uncertain || view?.totpEnabled !== false || view?.pendingTotp" @click="ask('prepare_totp')">
+          <BaseButton :disabled="taskBusy || view?.uncertain || confirmedTotp !== false || view?.pendingTotp" @click="ask('prepare_totp')">
             准备新 2FA
           </BaseButton>
           <BaseButton variant="primary" :disabled="taskBusy || view?.uncertain || !view?.pendingTotp" @click="ask('activate_totp')">
@@ -208,19 +230,16 @@ function afterLeave() {
           </BaseButton>
         </div>
       </details>
-      <p class="m-0 text-cp-xs text-cp-text-secondary">
-        远端改密需要官方安全验证，完成后在资料弹窗更新本地密码
-      </p>
     </div>
-    <BaseConfirmModal v-model="confirmation" :title="pending ? maintenanceLabels[pending.action] : '确认维护'" :loading="busy" @confirm="pending && run(pending.action, pending.target, pending.deviceIdHash, true, pending.revision)">
+    <BaseConfirmModal v-model="confirmation" :title="pending ? maintenanceLabels[pending.action] : '确认维护'" :loading="busy" :destructive="pending?.action === 'disable_totp'" :confirm-text="pending?.action === 'disable_totp' ? '确认停用当前 2FA' : undefined" @confirm="pending && run(pending.action, pending.target, pending.deviceIdHash, true, pending.revision)">
       <p v-if="pending?.action === 'switch_workspace'">
         将排队为所选工作区获取凭据，完成后待确认推送
       </p>
       <p v-else-if="pending?.action === 'rotate_totp'">
-        将自动核对状态、停用旧 2FA、准备并激活新密钥，成功后更新账号资料。中途失败或结果不确定时停止并保留当前进度。
+        将核对状态，按需停用当前 2FA 并激活新密钥。成功后自动更新资料，无需再停用。中途失败将停止并保留进度。
       </p>
       <p v-else-if="pending?.action === 'disable_totp'">
-        此操作会关闭上游当前 2FA，完成后需继续准备并激活新密钥
+        这会关闭账号当前生效的验证器，包括刚刚更换的新 2FA。此操作不会自动启用新密钥。
       </p>
       <p v-else-if="pending?.action === 'prepare_totp'">
         将申请并保存新的候选密钥，尚不替换当前资料

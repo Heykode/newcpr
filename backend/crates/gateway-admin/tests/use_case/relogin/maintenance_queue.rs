@@ -298,6 +298,9 @@ async fn rotation_persists_candidate_before_activation_then_updates_material_onl
         assert!(
             queue(&h, std::slice::from_ref(&id), MaintenanceAction::RotateTotp).await[0].success
         );
+        let queued = h.row(&id).await.maintenance.view.totp_progress.unwrap();
+        assert!(queued.step.is_none() && queued.started_at.is_none());
+        assert!(queued.finished_at.is_none() && !queued.disable_skipped);
         let services = h.services.clone();
         let task = h.task.clone();
         let running = tokio::spawn(async move { task.run_cycle(cycle_context()).await });
@@ -312,6 +315,17 @@ async fn rotation_persists_candidate_before_activation_then_updates_material_onl
             staged.maintenance.job.as_ref().unwrap().step,
             MaintenanceAction::ActivateTotp
         );
+        let progress = staged.maintenance.view.totp_progress.unwrap();
+        assert_eq!(progress.queued_at, queued.queued_at);
+        assert_eq!(progress.step, Some(MaintenanceAction::ActivateTotp));
+        assert_eq!(progress.disable_skipped, !enabled);
+        assert!(progress.started_at.is_some() && progress.finished_at.is_none());
+        let public = serde_json::to_value(&progress).unwrap();
+        assert_eq!(public.as_object().unwrap().len(), 5);
+        assert_eq!(public["step"], "activate_totp");
+        assert_eq!(public["disableSkipped"], !enabled);
+        assert!(public["queuedAt"].is_string() && public["startedAt"].is_string());
+        assert!(public["finishedAt"].is_null());
         // Editing cannot race the final replacement or discard the candidate.
         assert!(
             services
@@ -335,6 +349,17 @@ async fn rotation_persists_candidate_before_activation_then_updates_material_onl
         assert!(after.maintenance.pending_totp.is_none());
         assert!(after.maintenance.job.is_none());
         assert_eq!(after.maintenance.view.state, "succeeded");
+        let finished = after.maintenance.view.totp_progress.as_ref().unwrap();
+        assert_eq!(finished.started_at, progress.started_at);
+        assert_eq!(finished.disable_skipped, !enabled);
+        assert!(finished.finished_at.unwrap() >= progress.started_at.unwrap());
+        let list = services.relogin().list().await.unwrap();
+        let item = serde_json::to_value(&list.items[0]).unwrap();
+        assert_eq!(
+            item["maintenance"]["totpProgress"],
+            serde_json::to_value(finished).unwrap()
+        );
+        assert!(!item.to_string().contains(NEW_KEY));
         assert_eq!(
             after.maintenance.view.action,
             Some(MaintenanceAction::RotateTotp)
@@ -364,6 +389,134 @@ async fn rotation_persists_candidate_before_activation_then_updates_material_onl
 }
 
 #[tokio::test]
+async fn rotation_then_unconfirmed_disable_does_not_turn_security_probes_into_failures() {
+    let h = Harness::new(vec![]).await;
+    let id = h.import("rotation-probe@example.invalid").await;
+    *h.provider.maintenance_script.lock().unwrap() = rotation(true).into();
+    assert!(queue(&h, std::slice::from_ref(&id), MaintenanceAction::RotateTotp).await[0].success);
+    h.cycle().await;
+    let completed = h.row(&id).await;
+    let updated_at = completed
+        .maintenance
+        .material_history
+        .last()
+        .unwrap()
+        .saved_at;
+    assert_eq!(completed.maintenance.view.totp_updated_at, Some(updated_at));
+    let mut disable = ok();
+    disable.view.state = "uncertain".into();
+    disable.view.message = "停用结果未确认".into();
+    let mut probe = ok();
+    probe.view.totp_enabled = Some(true);
+    probe.view.message = "核对安全状态已完成".into();
+    let mut failed = ok();
+    failed.view.state = "failed".into();
+    failed.view.message = "会话已失效".into();
+    *h.provider.maintenance_script.lock().unwrap() =
+        vec![disable, probe.clone(), probe.clone(), probe, failed].into();
+    for index in 0..5 {
+        let action = if index == 0 {
+            MaintenanceAction::DisableTotp
+        } else {
+            MaintenanceAction::Security
+        };
+        let row = h.row(&id).await;
+        let view = h
+            .services
+            .relogin()
+            .maintain(
+                MaintenanceCommand {
+                    id: id.clone(),
+                    revision: row.revision,
+                    action,
+                    confirm: Some("maintain_account".into()),
+                    target: None,
+                    device_id_hash: None,
+                },
+                &context("probe-after-rotation"),
+            )
+            .await
+            .unwrap();
+        let after = h.row(&id).await;
+        assert!(view.uncertain && after.maintenance.blocks_login());
+        assert!(view.totp_progress.is_none());
+        assert_eq!(after.mfa_secret, NEW_KEY);
+        assert!(after.maintenance.pending_totp.is_none());
+        assert_eq!(view.totp_updated_at, Some(updated_at));
+        let issue = view.totp_issue.as_ref().unwrap();
+        assert_eq!(issue.step, MaintenanceAction::DisableTotp);
+        assert!(issue.message.contains("停用结果未确认"));
+        let activity = after.maintenance.last_activity.unwrap();
+        assert_eq!(activity.effect_unconfirmed, index == 0);
+        match index {
+            0 => {
+                assert_eq!(view.state, "uncertain");
+                assert_eq!(view.totp_enabled, None);
+            }
+            4 => {
+                assert_eq!(view.state, "failed");
+                assert_eq!(view.message, "会话已失效");
+            }
+            _ => {
+                assert_eq!(view.state, "succeeded");
+                assert_eq!(view.totp_enabled, Some(true));
+                assert_eq!(activity.result, ReloginAttemptResult::Succeeded);
+            }
+        }
+    }
+    assert!(!queue(&h, std::slice::from_ref(&id), MaintenanceAction::RotateTotp).await[0].success);
+    assert_eq!(h.provider.maintenance_calls.lock().unwrap().len(), 9);
+    let items = h.services.relogin().history(&id, None).await.unwrap().items;
+    assert_eq!(items.iter().filter(|a| a.effect_unconfirmed).count(), 1);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|a| a.operation == Some(MaintenanceAction::Security)
+                && a.result == ReloginAttemptResult::Succeeded)
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn failed_probe_marks_cached_status_stale_until_a_fresh_security_read() {
+    for action in [MaintenanceAction::RotateTotp, MaintenanceAction::Security] {
+        let h = Harness::new(vec![]).await;
+        let id = h.import("status@example.invalid").await;
+        let mut row = h.row(&id).await;
+        row.maintenance.view.totp_enabled = Some(false);
+        row.maintenance.view.password_enabled = Some(true);
+        h.store.rows.lock().unwrap().insert(id.clone(), row);
+        let mut failed = ok();
+        failed.view.state = "failed".into();
+        let mut refreshed = ok();
+        refreshed.view.totp_enabled = Some(true);
+        refreshed.view.password_enabled = Some(false);
+        *h.provider.maintenance_script.lock().unwrap() = vec![failed, ok(), refreshed].into();
+        for (next, stale) in [
+            (action, true),
+            (MaintenanceAction::Devices, true),
+            (MaintenanceAction::Security, false),
+        ] {
+            assert!(queue(&h, std::slice::from_ref(&id), next).await[0].success);
+            h.cycle().await;
+            let row = h.row(&id).await;
+            assert_eq!(row.maintenance.view.totp_enabled, Some(!stale));
+            assert_eq!(row.maintenance.blocks_login(), stale);
+            let list = h.services.relogin().list().await.unwrap();
+            let public = serde_json::to_value(&list.items[0].maintenance).unwrap();
+            assert_eq!(
+                public["securityStatusStale"].as_bool().unwrap_or(false),
+                stale
+            );
+            assert_eq!(public["passwordEnabled"], stale);
+        }
+        assert_eq!(h.row(&id).await.maintenance.view.totp_enabled, Some(true));
+        assert_eq!(h.provider.maintenance_calls.lock().unwrap().len(), 3);
+    }
+}
+
+#[tokio::test]
 async fn rotation_stops_at_each_failed_phase_and_preserves_old_material() {
     for failed in 0..4 {
         for uncertain in [false, true] {
@@ -383,6 +536,17 @@ async fn rotation_stops_at_each_failed_phase_and_preserves_old_material() {
             assert!(row.maintenance.job.is_none());
             assert_eq!(row.maintenance.pending_totp.is_some(), failed == 3);
             assert_eq!(row.maintenance.uncertain, uncertain);
+            let issue = row.maintenance.view.totp_issue.unwrap();
+            let progress = row.maintenance.view.totp_progress.unwrap();
+            assert_eq!(progress.step, Some(issue.step));
+            assert!(!progress.disable_skipped && progress.finished_at.is_some());
+            assert_eq!(issue.action, MaintenanceAction::RotateTotp);
+            assert_eq!(
+                issue.step,
+                h.provider.maintenance_calls.lock().unwrap()[failed]
+            );
+            assert!(issue.message.contains("test rejected step"));
+            assert_eq!(row.maintenance.view.totp_updated_at, None);
             assert_eq!(
                 h.provider.maintenance_calls.lock().unwrap().len(),
                 failed + 1
@@ -469,6 +633,10 @@ async fn queued_cancellation_and_process_restart_never_replay_rotation() {
         if started {
             row.maintenance.view.state = "running".into();
             row.maintenance.job.as_mut().unwrap().step = MaintenanceAction::ActivateTotp;
+            let progress = row.maintenance.view.totp_progress.as_mut().unwrap();
+            progress.started_at = Some(Utc::now());
+            progress.step = Some(MaintenanceAction::ActivateTotp);
+            progress.disable_skipped = true;
             row.maintenance.pending_totp = rotation(false)[1].pending_totp.clone();
             // Exactly the private JSON shape persisted across process restart.
             row = serde_json::from_value(serde_json::to_value(row).unwrap()).unwrap();
@@ -485,8 +653,41 @@ async fn queued_cancellation_and_process_restart_never_replay_rotation() {
         assert!(row.maintenance.job.is_none());
         assert_eq!(row.maintenance.uncertain, started);
         assert_eq!(row.maintenance.pending_totp.is_some(), started);
+        assert_eq!(row.maintenance.view.totp_issue.is_some(), started);
+        if !started {
+            assert_eq!(row.maintenance.view.state, "cancelled");
+            assert_eq!(row.maintenance.view.message, "已取消排队，未执行更换");
+        }
+        let progress = row.maintenance.view.totp_progress.unwrap();
+        assert!(progress.finished_at.is_some());
+        assert_eq!(progress.started_at.is_some(), started);
+        assert_eq!(progress.disable_skipped, started);
+        assert_eq!(
+            progress.step,
+            started.then_some(MaintenanceAction::ActivateTotp)
+        );
         assert!(h.provider.maintenance_calls.lock().unwrap().is_empty());
     }
+}
+
+#[tokio::test]
+async fn rejected_claim_finishes_queue_time_without_inventing_a_probe() {
+    let h = Harness::new(vec![]).await;
+    let id = h.import("claim@example.invalid").await;
+    assert!(queue(&h, std::slice::from_ref(&id), MaintenanceAction::RotateTotp).await[0].success);
+    let mut row = h.row(&id).await;
+    row.maintenance.job.as_mut().unwrap().route =
+        Some(ReloginTarget::from_account(&account(false)).unwrap());
+    h.store.rows.lock().unwrap().insert(id.clone(), row);
+    h.cycle().await;
+    let view = h.row(&id).await.maintenance.view;
+    assert_eq!(view.state, "failed");
+    assert_eq!(view.message, "原账号出口归属已变化，请重新发起维护");
+    assert!(view.totp_issue.is_none());
+    let progress = view.totp_progress.unwrap();
+    assert!(progress.finished_at.is_some());
+    assert!(progress.started_at.is_none() && progress.step.is_none());
+    assert!(h.provider.maintenance_calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -511,6 +712,9 @@ async fn activation_cancellation_keeps_candidate_and_rejects_late_completion() {
     assert!(current.maintenance.uncertain);
     assert_eq!(current.maintenance.pending_totp.unwrap().secret, NEW_KEY);
     assert!(current.maintenance.job.is_none());
+    let progress = current.maintenance.view.totp_progress.unwrap();
+    assert_eq!(progress.step, Some(MaintenanceAction::ActivateTotp));
+    assert!(progress.disable_skipped && progress.finished_at.is_some());
     h.cycle().await;
     assert_eq!(h.provider.maintenance_calls.lock().unwrap().len(), 3);
 }
@@ -624,6 +828,7 @@ async fn single_rotate_button_uses_the_same_queue_and_pausing_does_not_drop_wait
         .await
         .unwrap();
     assert_eq!(view.state, "queued");
+    assert!(view.totp_progress.unwrap().started_at.is_none());
     h.store.settings.lock().unwrap().paused = true;
     h.cycle().await;
     assert!(h.provider.maintenance_calls.lock().unwrap().is_empty());
@@ -632,6 +837,30 @@ async fn single_rotate_button_uses_the_same_queue_and_pausing_does_not_drop_wait
     *h.provider.maintenance_script.lock().unwrap() = rotation(false).into();
     h.cycle().await;
     assert_eq!(h.row(&id).await.mfa_secret, NEW_KEY);
+}
+
+#[tokio::test]
+async fn legacy_queued_rotation_has_no_invented_timestamps_or_steps() {
+    let h = Harness::new(vec![]).await;
+    let id = h.import("legacy-rotation@example.invalid").await;
+    queue(&h, std::slice::from_ref(&id), MaintenanceAction::RotateTotp).await;
+    let mut legacy = serde_json::to_value(h.row(&id).await).unwrap();
+    legacy["maintenance"]["view"]
+        .as_object_mut()
+        .unwrap()
+        .remove("totpProgress")
+        .unwrap();
+    h.store
+        .rows
+        .lock()
+        .unwrap()
+        .insert(id.clone(), serde_json::from_value(legacy).unwrap());
+    *h.provider.maintenance_script.lock().unwrap() = rotation(false).into();
+    h.cycle().await;
+    let view = h.row(&id).await.maintenance.view;
+    assert_eq!(view.state, "succeeded");
+    assert!(view.totp_progress.is_none());
+    assert!(view.totp_updated_at.is_some());
 }
 
 #[tokio::test]
