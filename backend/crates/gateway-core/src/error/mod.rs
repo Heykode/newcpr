@@ -573,13 +573,13 @@ struct RequestErrorDetails {
 }
 
 impl ProviderError {
-    pub fn group_feature_denied(feature: DeniedGroupFeature) -> Self {
+    pub fn group_feature_denied(feature: impl Into<DeniedGroupFeature>) -> Self {
         let mut error = Self::new(
             ProviderErrorKind::RequestPolicyDenied,
             UpstreamSendState::NotSent,
         )
         .with_retry_prohibited();
-        error.denied_feature = Some(feature);
+        error.denied_feature = Some(feature.into());
         error
     }
 
@@ -1907,6 +1907,19 @@ pub enum DeniedGroupFeature {
     Sound,
     VideoUnderstanding,
     Live,
+}
+
+impl From<crate::account::GroupFeature> for DeniedGroupFeature {
+    fn from(feature: crate::account::GroupFeature) -> Self {
+        use crate::account::GroupFeature;
+        match feature {
+            GroupFeature::ImageGeneration => Self::ImageGeneration,
+            GroupFeature::CollaborativeSubagents => Self::CollaborativeSubagents,
+            GroupFeature::Sound => Self::Sound,
+            GroupFeature::VideoUnderstanding => Self::VideoUnderstanding,
+            GroupFeature::Live => Self::Live,
+        }
+    }
 }
 
 impl From<DeniedGroupFeature> for GatewayError {

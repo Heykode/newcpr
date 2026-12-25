@@ -139,6 +139,7 @@ where
 pub(crate) fn test_wire_profile() -> CodexWireProfileState {
     CodexWireProfileState::new(CodexWireProfile {
         passthrough: false,
+        client_kind: provider_openai::transport::profile::selection::ClientKind::Cli,
         raw_user_agent: None,
         installation_seed: None,
         originator: "codex_cli_rs".to_owned(),

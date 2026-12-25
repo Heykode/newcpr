@@ -241,6 +241,7 @@ impl CodexCredentialCodec {
             schema_version: CREDENTIAL_SCHEMA_VERSION,
             principal,
             installation_id: registration.installation_id,
+            pat_fedramp: secret.pat_fedramp,
             access_token: secret.access_token.expose_secret().to_owned(),
             refresh_token: secret
                 .refresh_token
@@ -292,6 +293,7 @@ impl CodexCredentialCodec {
         let (authentication, principal, installation_id, cookies, client_id, scopes) = match data {
             CodexCredentialData::OAuth(data) => (
                 CodexRuntimeAuthentication::OAuth(CodexOAuthSecret {
+                    pat_fedramp: data.pat_fedramp,
                     access_token: SecretString::from(data.access_token),
                     refresh_token: data.refresh_token.map(SecretString::from),
                     id_token: data.id_token.map(SecretString::from),

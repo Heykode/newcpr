@@ -23,7 +23,7 @@ Codex 原生生图配置还会携带 `X-OpenAI-Actor-Authorization: proxy-manage
 上游账号身份只由服务端选中的账号提供；不要把真实账号 token 放进该标记。
 
 Client Key 通过账号分组限定路由范围：未绑定分组时可使用全部账号，绑定一个或多个分组时只能使用
-已启用分组成员的并集。分组可以混合 `openai`、`xai` 与 `antigravity` 账号；同一请求只会在模型能力明确匹配且满足
+至少一个启用的绑定分组中同时允许[请求功能](#分组功能权限)及所选模型的成员账号。分组可以混合 `openai`、`xai` 与 `antigravity` 账号；同一请求只会在模型能力明确匹配且满足
 重放安全边界时跨 Provider fallback。
 
 Client Key 鉴权后，`requireCodexClient` 控制是否只允许能从请求头识别的 Codex 客户端。
@@ -174,7 +174,8 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 3. 向 `/v1/openai/backend-api/files/{file_id}/uploaded` POST 确认参数，通常为 `{}`。收到 `status: "retry"` 时稍后再确认。成功后保存最新的 `download_url`。
 4. 向 `/v1/openai/backend-api/ps/mcp` POST JSON-RPC 2.0 请求。可直接调用工具，也可先发 `initialize`、`notifications/initialized` 和 `tools/list`。仅通知和 `ping` 在本地处理。初始化返回上游协商的版本和服务信息。每次调用都由网关完成上游握手，返回与请求 ID 匹配的 JSON 结果。上游要求表单或链接确认时，网关回复 `cancel`。
 
-`tools/list` 在同一上游会话内合并分页，按分组权限、白名单、所选账号资格和上游实际目录返回 `video_understanding.get_metadata`、
+`tools/list` 优先复用一个账号。若声音账号不在视频授权范围内，网关读完并释放首个租约后再从视频组选号，
+分别合并分页，只保留各自获准的工具。按白名单、所选账号资格和上游实际目录返回 `video_understanding.get_metadata`、
 `video_understanding.video_view` 以及符合条件的 Sound 工具。保留工具参数定义和 `_meta`（包括连接器、文件参数等），
 不返回分页游标或页面级 `_meta`。发现工具不绑定文件，调用时仍使用文件所属账号。
 
@@ -345,7 +346,9 @@ Responses 换号首包就使用新账号的映射，覆盖 HTTP/WS 请求头、�
 未知业务头不受上述下游环境头过滤影响，原始入站头仍供本地鉴权、CORS 和观测读取。
 除 Responses 明确换号时清理外，保留 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 及对应
 `ws_request_header_*` 副本，包含重复头、client metadata 和对象/字符串 turn metadata。
-`x-openai-fedramp` 同样在明确换号时清理客户端值；地域及账号路由头仍以部署配置为准。
+`x-openai-fedramp` 同样在明确换号时清理客户端值。所选账号的 OAuth 声明或 PAT 的 `whoami`
+结果为 FedRAMP 时，模型请求仅发送一个由网关设置的 `x-openai-fedramp: true`，客户端不能覆盖。
+地域及账号路由头仍以部署配置为准。
 按官方 `ad7ed6ba`，已认证 Responses HTTP/WS 使用经过账号/Key 隔离的有效非空
 `x-codex-installation-id`，配置的 Responses 上游同样适用。Guardian sampler 不补该头；
 模型目录与独立 Images/JSON、Live 不发送安装头，也不接受下游伪造值。
@@ -592,7 +595,7 @@ Retry-After，缺省 60 秒；成功反馈不提前清除该模型限流，当�
 - `provider`: `all`、`openai`、`antigravity`、`xai`；
 - `groupId`: 分组 ID、`ungrouped`，或省略以不过滤；
 - `status`: `normal`、`quota_exhausted`、`rate_limited`、`disabled`、`error`；
-- `sortBy`: `name`（显示名称，缺失时依次使用邮箱、上游账号 ID、本地 ID，不区分大小写）、`status`、`planType`、`usage`、`lastUsedAt`、`reloginCount`、
+- `sortBy`: `name`（按列表主标题，不区分大小写；优先完整自定义名称，否则依次选取邮箱、原始名称、上游账号 ID、本地 ID 并取 `@` 前部分）、`status`、`planType`、`usage`、`lastUsedAt`、`reloginCount`、
   `groups`、`addedAt`（或 `createdAt`）、`expiresAt`；
 - `sortDirection`: `asc`、`desc`。
 
@@ -715,7 +718,8 @@ OpenAI 原位替换接受重登文档中的 `email`、`account_id`、`type: code
 `outboundProxyUrl` 已从账号更新、批改和 OAuth start 请求中移除，传入会拒绝。先保存代理，再用 ID 绑定；导入文档中的代理 URL 仍按导入合同解析。
 清除显式代理后按账号其他出口策略或部署默认出口执行。列表和详情只返回
 不含认证信息的 `outboundProxyEndpoint`（未绑定显式代理时为 `null`）；只有显式敏感导出包含完整 URL。
-指定代理后，推理、OAuth 服务端交换/刷新及账号辅助请求使用同一出口；代理失败不会退回直连。
+OpenAI 推理、额度、重置卡、资料和订阅使用账号业务出口。OAuth 服务端交换、刷新和登录设备管理
+优先使用独立维护出口，未单独配置时沿用业务出口。已选代理连接失败不回退直连；停用和删除见下节。
 浏览器打开的第三方 OAuth 授权页仍使用浏览器自身网络。
 账号出口与连接隔离见 [架构说明](architecture.md#账号出站代理)。
 
@@ -1103,13 +1107,18 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 - `at-` 开头的 Codex Personal Access Token（PAT）可直接粘贴到现有 **AT 导入** 入口，或使用
   `{"accessToken":"at-..."}` JSON；也接受官方 `auth.json` 的 `personal_access_token` 字段
   （兼容 `personalAccessToken`）。导入时向 OpenAI auth 的
-  `/api/accounts/v1/user-auth-credential/whoami` 验证令牌，以响应中的用户 ID、账号 ID 和套餐建立身份，
-  `email` 可缺失；不从导入文件的身份字段或附带的 ID token 回退补齐。验证失败不导入，接口区分提示
+  `/api/accounts/v1/user-auth-credential/whoami` 验证令牌，使用全局客户端身份和默认 `Accept: */*`。
+  响应中的用户 ID、账号 ID、套餐和 `chatgpt_account_is_fedramp` 必填，`email` 可缺失。
+  FedRAMP 标记随已验证的凭据保存，不写入账号导出文件，令牌替换时不沿用。旧版导入的 FedRAMP PAT 需要重新导入。
+  不从导入文件的身份字段或附带的 ID token 回退补齐。验证失败不导入，接口区分提示
   PAT 格式无效、被上游拒绝、验证服务不可用和身份响应无效，不回显令牌或原始上游响应。
   PAT 不保存附带的 refresh token、ID token 或推测的过期时间，不参加 OAuth RT 刷新；
   失效后需取得新 PAT 再导入。普通 JWT 导入行为不变。
 - 首次 OAuth 和人工重新授权保留回调 `state`、PKCE 与官方 token exchange。回调地址只承载
   `code`/`state`，不以 host/path 形式作为拒绝条件。本次 ID token 优先，缺失字段由本次 AT 补齐。
+  授权码交换使用表单，不附加 Core 的 UA、`originator` 或模型版本头。手动刷新和 RT 导入的
+  `refresh_reason` 为 `forced`，自动临期续期为 `proactive_expiry`。仅在本地到期时间已到且
+  早于令牌原始 `exp` 时，自动续期使用 `unauthorized_recovery`。
 - 人工重新授权可以更换选定槽位的上游 user/workspace；必须能从本次凭据取得 user，workspace
   可缺失。采用本次 email/plan，不补用旧 ID/RT。身份变化清除旧 Cookie/principal、额度快照与
   耗尽证据，并隔离旧头像、Guardian、WS continuation 和 State；保留本地名称、设置及安装 ID。
@@ -1175,7 +1184,8 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 `default` 使用 CPR 默认并自动更新。TLS/session 统一执行，不接受旧
 `qx-compatible`、`independent` 模式及其选择字段。迁移 0018 先备份并转换已有设置，
 非空完整 UA 自动识别 Desktop/CLI，空字符串拒绝。UA、TLS、会话策略不互相推断。
-回读不再包含 `tlsProfile`、`sessionPolicy`、`qxDefaultUserAgent`。
+回读不再包含 `tlsProfile`、`sessionPolicy`、`qxDefaultUserAgent`。`effectiveDesktopUserAgent`
+保留桌面端参考值，选择 CLI 时不代表额度、重置卡、资料或订阅实际使用的 UA。
 QX 兼容并不表示 TLS 指纹逐项等价；设备档案和精确 WS 续接身份保持原有权威。
 详细格式、分请求类型的边界与回退方式见 [QX 兼容画像](qx-compatible-profile.md)。
 
@@ -1183,8 +1193,7 @@ QX 兼容并不表示 TLS 指纹逐项等价；设备档案和精确 WS 续接�
 发现、手动刷新、导出及定时预热，每轮读取并冻结当前全局画像，版本参数与请求头使用
 同一份身份，不借用单个 Key 的覆盖。管理端账号连接诊断从本次发布快照取得全局画像。
 旧 `default`、`custom` 和自动同步版本模式继续通过已发布画像生效；读取或解析失败
-会返回错误，不静默切换成另一套客户端身份。OAuth、额度查询及其他 Desktop 专属操作
-继续使用各自的协议画像。
+会返回错误，不静默切换成另一套客户端身份。授权码交换不依赖全局画像。
 
 `custom-auto-version` 保留用户环境并自动同步客户端版本。通过 `configuration` 选择
 `{"mode":"passthrough"}` 才开启透传；未设置独立画像的下游密钥继承全局选择。
@@ -1192,6 +1201,18 @@ QX 兼容并不表示 TLS 指纹逐项等价；设备档案和精确 WS 续接�
 `originator`、`version`；xAI 接受 `User-Agent` 与 `x-grok-client-{identifier,version,mode}`；
 Antigravity 接受 `User-Agent` 和 `x-goog-api-client`。没有传入的标识不补造；
 安装身份、认证、账号和出口不从这些头推断。无下游请求的后台操作使用各自协议画像。
+
+### Codex 账号辅助请求
+
+额度查询、重置卡查询与消费、个人资料统计和订阅使用全局客户端身份，不使用单个 Key 的覆盖。
+全局选择透传时，后台无入站客户端，使用平台默认身份。账号认证、工作区、设备和出口来自同一账号快照。
+OAuth 声明或 PAT 验证结果为 FedRAMP 时附加 `x-openai-fedramp: true`。点数余额取自额度响应的 `credits`。
+
+- Desktop 使用桌面 UA、`originator`、WebView 与窗口类型、语言和账号安装 ID（`oai-did`）。
+  有桌面版本时发送版本，非 `0.0.0` 时附加 `prod` 构建标记。只有额度查询附加 `OAI-App-Brand` 和 `x-openai-codex-pricing-chooser`。
+- CLI 使用 Core 账号 UA 与认证头，不附加 `originator`、模型版本或桌面专用头。完整自定义 UA 按解析出的客户端类型处理。
+- 订阅保留 `account_id`，不指定 `Origin`、`Referer` 或 `Accept`。Estuary 头像随当前账号认证与路由，不带设备 ID 或 WebView 头；
+  Auth0 公共头像不携带账号认证、Cookie 或路由标记。
 
 ### OpenAI 个人信息
 
@@ -1248,6 +1269,7 @@ revision 变化时丢弃结果。
 
 仅管理端按需调用。查询返回 `version`、`checkedAt`、`checkedAtDisplay` 和 `devices`，设备 ID 为摘要。
 列表不返回原始会话标识。操作使用维护出口，复核原账号和凭据版本，状态过期需刷新。
+登录设备始终使用 WebView 请求头和全局身份的 UA；收到 401 不自动刷新并重试。
 
 - `scope: "one"` 传 `deviceId`，只能操作 `canSignOut` 为真的设备。重新查询确认设备消失后才计入 `completed`。
 - `scope: "all"` 需 `confirmed: true`，包括当前设备。`allRequested: true` 仅表示上游已受理，不代表所有设备已即时退出。
@@ -1262,7 +1284,7 @@ revision 变化时丢弃结果。
 返回 `config`、`revision`、`checkedAt`、`message` 和可选的未来临期用卡时间 `nextConsumeAt`。
 
 - 停用账号保留可编辑的自动用卡策略，不再显示未来用卡时间，不发起新检查或放行尚未获准的自动消费。重新启用后按原策略检查。已获消费许可的操作不撤销，未决结果仍须用原请求确认。
-- `onLowWeeklyQuota=false` 保留 5 小时及 7 天已用阈值、`expiryEnabled` 和可选周剩余上限。
+- `onLowWeeklyQuota=false` 保留 5 小时及 7 天已用阈值、`expiryEnabled` 和可选周剩余上限。仅临期和混合阈值模式都按已知卡片的计划时间提前唤醒，不因此跳过额度或库存复核。
 - `onLowWeeklyQuota=true` 使用账号级周剩余阈值 `maxWeeklyRemainingPercent`（缺省为 0），满额不触发。确认消费后，周条件等待新观测确认恢复。
 - 周模式额外开启 `alsoOnExpiry` 后，临期可独立触发，不受周阈值、周额度查询失败或恢复等待限制。`expiryLeadMinutes` 为 1 至 1440 分钟，默认 10 分钟，实际计划含稳定错峰。旧配置缺失新开关时保持关闭，隐藏的 `expiryEnabled` 不作为授权。
 - 周额度任务排队后原卡进入独立临期，即使原周窗口已切换也按当前时间复核；仍要求同卡和有效观测。检查失败时保留更早的计划，已临期且未过期则按剩余时间缩短下一次检查的等待，不重发消费请求。
@@ -1318,7 +1340,7 @@ revision 变化时丢弃结果。
 
 创建和更新支持 `fastMode: "default" | "enabled" | "disabled" | "ultrafast"`，分别为跟随客户端、
 开启 Fast、关闭和 Ultrafast。多分组优先级为关闭、Fast、Ultrafast、默认。
-只合并当前 Key 已绑定、仍启用、且同时授权实际所选账号与上游模型的分组；未绑定 Key 的其他分组、停用分组或拒绝该模型的分组不参与。无绑定分组的全账号 Key 保持默认。换号用同一请求快照按新账号重新计算，Fast/Ultrafast 仍以实际账号模型目录能力为准。
+只合并当前 Key 已绑定、仍启用、且同时授权实际所选账号、请求所需的全部功能与上游模型的分组。无绑定分组的全账号 Key 保持默认。换号用同一请求快照按新账号重新计算，Fast/Ultrafast 仍以实际账号模型目录能力为准。
 
 | 分组档位 | OpenAI Responses 顶层 `service_tier` |
 | --- | --- |
@@ -1337,16 +1359,18 @@ HTTP 和每轮 WebSocket 请求都按实际所选账号及映射后的模型判�
 `fastMode` 优先，否则旧 true/false 映射为关闭/默认，两字段均省略则保留原设置。
 
 创建和更新另支持下列五项功能开关和 `modelAccess: { mode, models }`（默认 all）；更新时省略的设置保持原值。
-`mode` 为 all/allowlist/denylist，规则沿用账号模型限制。受限 Key 必须存在同时授权所选账号和映射后模型的有效分组，不能跨两个组拼接权限；账号自身限制继续生效。多个绑定分组的功能权限按拒绝优先合并。
+`mode` 为 all/allowlist/denylist，规则沿用账号模型限制。受限 Key 必须存在同时授权所选账号和映射后模型的有效分组，不能跨两个组拼接权限；账号自身限制继续生效。
 `GET /api/admin/account-groups/models` 返回可配置模型目录，供分组编辑器使用。
 
 ### 分组功能权限
 
-五项开关均默认 `true`。任一绑定分组（包括停用分组）关闭某项功能，整个 Client Key 都不能使用该功能。
-停用分组不贡献候选账号。未绑定分组的普通 Key 不受这些开关限制。允许功能不替代套餐、账号、额度和上游授权。
+五项开关均默认 `true`。未绑定分组的普通 Key 不受这些开关限制。功能目录取启用绑定分组的并集。
+实际选号时，同一启用分组必须包含所选账号、允许请求的全部功能，并允许请求指定的模型。
+停用组不参与授权。重试沿用请求开始时冻结的范围；套餐、账号、额度和上游授权仍然生效。
+例如，只有 A 组允许生图、只有 B 组允许声音生成时，生图请求不能转到仅属于 B 组的账号，即使 A 组已无可用账号。
 以下拒绝码以请求已到达相应检查为前提；空池可能先返回 `503 no_available_provider`。
 
-| 开关 | 禁用后的行为 |
+| 开关 | 没有启用的绑定分组允许该功能时的行为 |
 | --- | --- |
 | `allowImageGeneration` | 原生生图、编辑及明确请求生图工具返回 `403 image_generation_disabled`，不限制图片输入 |
 | `allowSubagents` | 可识别的协作子代理请求返回 `403 subagents_disabled`，模型目录的 `multi_agent_version` 为 `disabled` |
@@ -1531,6 +1555,7 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 百分比不高于 `maxWeeklyRemainingPercent`（0–100，未填按 0）为提前用卡条件，忽略旧的
 5 小时、7 天已用阈值与 `expiryEnabled`。满额、未知用量和无有效重置边界不触发周额度用卡。
 自动用卡只有在 `reset` 或 `already_redeemed` 确认后才等待周额度恢复。先持久化首次复查，再立即回读。
+回读中断时，到期检查会按原请求号、账号身份和卡片核对已完成的消费记录，补全批次状态，不重发消费；真实未知结果仍须手动继续确认。
 若仍未恢复，在确认后第 10、30、60、120 秒安排复查，之后每 5 分钟一次；错过的时点不补发。
 即使用掉最后一张卡也继续检查。只刷新额度，不重发消费。只有确认之后的新观测回到阈值以上或满额，
 且 Provider 不再等待周窗口二次确认，才允许下一次周额度触发。仅临期模式的恢复条件是周剩余为正；

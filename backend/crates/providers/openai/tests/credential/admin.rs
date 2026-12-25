@@ -8,8 +8,8 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{TimeZone as _, Utc};
 use provider_openai::credential::token_client::{
-    OpenAiTokenClient, PersonalAccessTokenError, RefreshFailure, TokenClientConfig, TokenPair,
-    TokenRefresher, openai_token_client,
+    OpenAiTokenClient, PersonalAccessTokenError, RefreshFailure, RefreshReason, TokenClientConfig,
+    TokenPair, TokenRefresher, openai_token_client,
 };
 use provider_openai::credential::{CodexCredentialAdminService, CodexCredentialCodec};
 use secrecy::ExposeSecret as _;
@@ -233,7 +233,11 @@ async fn sub2api_invalid_proxy_bindings_are_rejected_before_any_token_refresh() 
 
 #[async_trait]
 impl TokenRefresher for UnusedRefresher {
-    async fn refresh(&self, _refresh_token: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(
+        &self,
+        _refresh_token: &str,
+        _: RefreshReason,
+    ) -> Result<TokenPair, RefreshFailure> {
         panic!("a direct access-token import must not refresh its refresh token")
     }
 }
@@ -398,7 +402,7 @@ async fn pat_import_verifies_identity_and_becomes_schedulable_without_oauth_refr
     Mock::given(method("GET"))
         .and(path("/api/accounts/v1/user-auth-credential/whoami"))
         .and(header("authorization", "Bearer at-test-token"))
-        .and(header("accept", "application/json"))
+        .and(header("accept", "*/*"))
         .respond_with(ResponseTemplate::new(200).set_body_json(pat_identity()))
         .expect(1)
         .mount(&server)
@@ -414,6 +418,8 @@ async fn pat_import_verifies_identity_and_becomes_schedulable_without_oauth_refr
                     "https://api.openai.com/auth": {"chatgpt_user_id": "untrusted-jwt-user"}
                 })),
                 "account_id": "untrusted-document-account",
+                "chatgpt_account_is_fedramp": true,
+                "pat_fedramp": true,
                 "email": "untrusted-document@example.com",
                 "planType": "untrusted-plan", "expires_at": "2000-01-01T00:00:00Z"
             }]
@@ -444,6 +450,7 @@ async fn pat_import_verifies_identity_and_becomes_schedulable_without_oauth_refr
         .oauth()
         .expect("shared Bearer transport");
     assert_eq!(secret.access_token.expose_secret(), "at-test-token");
+    assert!(!secret.pat_fedramp);
     assert!(secret.refresh_token.is_none());
     assert!(secret.id_token.is_none());
     let now = SystemTime::now();
@@ -458,7 +465,92 @@ async fn pat_import_verifies_identity_and_becomes_schedulable_without_oauth_refr
     assert!(!refresh_query.contains(account));
     let requests = server.received_requests().await.expect("requests");
     assert_eq!(requests[0].headers["originator"], "Codex Desktop");
-    assert!(!requests[0].headers.contains_key("chatgpt-account-id"));
+    for name in [
+        "chatgpt-account-id",
+        "version",
+        "x-openai-fedramp",
+        "cookie",
+    ] {
+        assert!(!requests[0].headers.contains_key(name), "whoami: {name}");
+    }
+}
+
+#[tokio::test]
+async fn pat_fedramp_routing_follows_verified_token_until_replaced() {
+    use gateway_core::account::ProviderAccountStore as _;
+
+    let server = MockServer::start().await;
+    let disguised = format!(
+        "at-{}",
+        test_jwt(serde_json::json!({
+            "https://api.openai.com/auth": {"chatgpt_account_is_fedramp": true}
+        }))
+    );
+    for (token, fedramp) in [("at-verified", true), (disguised.as_str(), false)] {
+        let mut identity = pat_identity();
+        identity["chatgpt_account_is_fedramp"] = serde_json::json!(fedramp);
+        Mock::given(path("/api/accounts/v1/user-auth-credential/whoami"))
+            .and(header("authorization", format!("Bearer {token}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(identity))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(path("/api/codex/profiles/me"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"profile":{}, "stats":{}})),
+        )
+        .expect(3)
+        .mount(&server)
+        .await;
+    let service = pat_service(&server);
+    let imported = service
+        .prepare_import_document_with_proxy(serde_json::json!({"accessToken": "at-verified"}), None)
+        .await
+        .unwrap()
+        .into_accounts()
+        .remove(0);
+    let account = imported.account.clone();
+    let store = Arc::new(crate::support::MemoryAccountStore::default());
+    store.create_account(imported).await.unwrap();
+    let admin = crate::admin::initialized_test_bundle(store.clone(), server.uri())
+        .await
+        .admin_provider();
+    admin.profile_statistics(account.id()).await.unwrap();
+    store
+        .repository()
+        .rotate_refreshed_oauth_secret(
+            &account,
+            crate::support::secret("replacement-token"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    admin.profile_statistics(account.id()).await.unwrap();
+    let second = service
+        .prepare_import_document_with_proxy(serde_json::json!({"accessToken": disguised}), None)
+        .await
+        .unwrap()
+        .into_accounts()
+        .remove(0);
+    let second_id = second.account.id().clone();
+    store.create_account(second).await.unwrap();
+    admin.profile_statistics(&second_id).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let [whoami, original, replacement, second_whoami, regular] = requests.as_slice() else {
+        panic!("expected two verifications and three profile requests")
+    };
+    for request in [whoami, second_whoami, regular] {
+        assert!(!request.headers.contains_key("x-openai-fedramp"));
+    }
+    assert_eq!(original.headers["authorization"], "Bearer at-verified");
+    assert_eq!(original.headers["x-openai-fedramp"], "true");
+    assert_eq!(
+        replacement.headers["authorization"],
+        "Bearer replacement-token"
+    );
+    assert!(!replacement.headers.contains_key("x-openai-fedramp"));
 }
 
 #[tokio::test]
@@ -534,6 +626,7 @@ async fn pat_auth_json_import_and_cpr_round_trip_preserve_a_token_without_email(
     let server = MockServer::start().await;
     let mut identity = pat_identity();
     identity.as_object_mut().expect("object").remove("email");
+    identity["chatgpt_account_is_fedramp"] = serde_json::json!(true);
     Mock::given(method("GET"))
         .and(path("/api/accounts/v1/user-auth-credential/whoami"))
         .respond_with(ResponseTemplate::new(200).set_body_json(identity))
@@ -564,8 +657,12 @@ async fn pat_auth_json_import_and_cpr_round_trip_preserve_a_token_without_email(
             updated_at: Utc::now(),
         }])
         .expect("export PAT using the existing credential schema");
+    let document = serde_json::to_value(exported).expect("export JSON");
+    let credentials = &document["accounts"][0]["credentials"];
+    assert!(credentials.get("patFedramp").is_none());
+    assert!(credentials.get("pat_fedramp").is_none());
     let imported = service
-        .prepare_import_document(serde_json::to_value(exported).expect("export JSON"))
+        .prepare_import_document(document)
         .await
         .expect("re-import verifies PAT again");
     assert_eq!(

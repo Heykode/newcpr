@@ -4270,5 +4270,61 @@
     "file_sha256": "5ba90408861347ecbecdff9efe3c88e4ff9657636dfa1bd860c3ea89985a9c9d",
     "line_sha256": "813bf9d8832b6fa661ea53c29b590158d550084b3b056e5a07003303b10640f8",
     "reason": "Reviewed the matching upstream 81ff5a5 rollback assertion. It looks up the same synthetic JSON key to prove cancellation left the original request intact."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 72,
+    "file_sha256": "5b7664d3e11e1944a5499f3327c13c1d312e6c2eb6c6a4c0cbf642f54064b7f8",
+    "line_sha256": "e08f3e5adfbd37e055a284d9e81db7a0ca0b59c809eb7c60cd2f91ebc8cb95f9",
+    "reason": "Rechecked the unchanged mock authorization response against 7e22d32c9 line 72. This loopback test now distinguishes PKCE form headers from refresh headers."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 403,
+    "file_sha256": "5b7664d3e11e1944a5499f3327c13c1d312e6c2eb6c6a4c0cbf642f54064b7f8",
+    "line_sha256": "866aaa0977c3b9fa9b43fe03981074ea2d58b2b0eefb046ffd37628fb4fe5f05",
+    "reason": "Rechecked the selected account proxy mock response. Its synthetic value matches 7e22d32c9 line 379 after the refresh reason argument changes."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 438,
+    "file_sha256": "5b7664d3e11e1944a5499f3327c13c1d312e6c2eb6c6a4c0cbf642f54064b7f8",
+    "line_sha256": "9de12eaf8ba8b0e4858b4328471402834f850fcf52eeb8962f910183467f1026",
+    "reason": "Confirmed the global profile test still uses the same unsigned mock response as 7e22d32c9 line 414 while changing PKCE header assertions."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 564,
+    "file_sha256": "5b7664d3e11e1944a5499f3327c13c1d312e6c2eb6c6a4c0cbf642f54064b7f8",
+    "line_sha256": "61848d28dd41e959f480609bf1437a9575194a9527f3a563c1fcb2fd8448783d",
+    "reason": "Rechecked the bounded OAuth response parser test. The unsigned rotation sample is identical to 7e22d32c9 line 535."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1044,
+    "file_sha256": "5b7664d3e11e1944a5499f3327c13c1d312e6c2eb6c6a4c0cbf642f54064b7f8",
+    "line_sha256": "9de12eaf8ba8b0e4858b4328471402834f850fcf52eeb8962f910183467f1026",
+    "reason": "Verified the release and global identity loopback fixture against 7e22d32c9 line 1014. The mock response is unchanged; only refresh follows identity updates."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1162,
+    "file_sha256": "5b7664d3e11e1944a5499f3327c13c1d312e6c2eb6c6a4c0cbf642f54064b7f8",
+    "line_sha256": "0687455bdea32f92962fb6aa227f580ad48963e49425a576c2bcaf4f98c3a944",
+    "reason": "Rechecked the online routing and explicit clear test. The mock server response matches the reviewed synthetic data at 7e22d32c9 line 1137."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/profile_avatar.rs",
+    "rule": "authenticated-url",
+    "line": 124,
+    "file_sha256": "551363005e71fb2c95f6d445cb5041fca15bbef169f90b106e158a2eab57dd64",
+    "line_sha256": "f4353a6e313c2dbdeae6c5667a6bcc2057cfc148de0390aae6d8a95869af4ab9",
+    "reason": "Verified the avatar source rejection case against 7e22d32c9 line 121. The synthetic URL remains a negative input rejected before any network operation."
   }
 ]

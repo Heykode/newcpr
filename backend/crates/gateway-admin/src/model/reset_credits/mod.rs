@@ -53,6 +53,20 @@ pub struct ResetBatchItem {
     pub retry: bool,
 }
 
+impl ResetBatchItem {
+    /// Worker completion and interrupted readback must interpret the original receipt identically.
+    pub fn redemption_outcome(&self, code: &str) -> Option<(ResetItemStatus, &'static str)> {
+        match code {
+            "reset" => Some((ResetItemStatus::Succeeded, "额度已重置")),
+            "already_redeemed" if self.retry => {
+                Some((ResetItemStatus::Succeeded, "原重置操作已完成"))
+            }
+            "already_redeemed" => Some((ResetItemStatus::Skipped, "该卡已被使用，本次未重复消费")),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResetBatch {

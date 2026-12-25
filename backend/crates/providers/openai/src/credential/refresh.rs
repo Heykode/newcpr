@@ -23,7 +23,9 @@ use thiserror::Error;
 
 use super::recovery_log::{CodexOAuthRecoveryOperation, record_oauth_recovery};
 use super::repository::{CodexCredentialRepository, CredentialRepositoryError};
-use super::token_client::{RefreshFailure, RefreshUpstreamFailure, TokenPair, TokenRefresher};
+use super::token_client::{
+    RefreshFailure, RefreshReason, RefreshUpstreamFailure, TokenPair, TokenRefresher,
+};
 use super::types::{CodexOAuthSecret, parse_access_token_expiration};
 use crate::transport::egress::CodexEgressRuntime;
 
@@ -139,6 +141,22 @@ impl<'a> RefreshFailureContext<'a> {
 
 pub struct DueCodexCredential {
     pub account: ProviderAccount,
+}
+
+impl DueCodexCredential {
+    fn refresh_reason(&self, secret: &CodexOAuthSecret, now: SystemTime) -> RefreshReason {
+        // 模型 401 或额度 token_revoked 会将本地到期时刻提前至拒绝时刻
+        // 只有能与 JWT 原始 exp 对照时才报告提前失效，不把自然过期或普通重试算作 401
+        if let Some(expires_at) = self.account.access_token_expires_at()
+            && expires_at <= now
+            && let Some(jwt_expiry) =
+                parse_access_token_expiration(secret.access_token.expose_secret())
+            && SystemTime::from(jwt_expiry) > expires_at
+        {
+            return RefreshReason::UnauthorizedRecovery;
+        }
+        RefreshReason::ProactiveExpiry
+    }
 }
 
 impl std::fmt::Debug for DueCodexCredential {
@@ -357,6 +375,7 @@ impl CodexCredentialRefreshService {
         let failure = match data {
             super::CodexCredentialData::OAuth(data) => {
                 let secret = CodexOAuthSecret {
+                    pat_fedramp: data.pat_fedramp,
                     access_token: SecretString::from(data.access_token),
                     refresh_token: data.refresh_token.map(SecretString::from),
                     id_token: data.id_token.map(SecretString::from),
@@ -370,6 +389,7 @@ impl CodexCredentialRefreshService {
                     .refresh_for_account(
                         account.id(),
                         refresh_token.expose_secret(),
+                        due.refresh_reason(&secret, SystemTime::now()),
                         proxy.as_ref(),
                     )
                     .await
@@ -547,11 +567,13 @@ impl CodexCredentialRefreshService {
             access_token: current_access_token,
             refresh_token: current_refresh_token,
             id_token: current_id_token,
+            ..
         } = secret;
         let refresh_token = rotated_refresh_token
             .map(SecretString::from)
             .or(current_refresh_token);
         let secret = CodexOAuthSecret {
+            pat_fedramp: false,
             access_token: access_token
                 .map(SecretString::from)
                 .unwrap_or(current_access_token),

@@ -815,6 +815,16 @@ async fn compile_runtime_snapshot(
                     .map(|(id, group)| (id.clone(), group.model_access.clone()))
                     .collect(),
             )
+            .with_group_permissions(
+                groups
+                    .values()
+                    .filter(|group| {
+                        group.enabled
+                            && group.permissions != crate::account::GroupPermissions::default()
+                    })
+                    .map(|group| (group.id.clone(), group.permissions))
+                    .collect(),
+            )
             .with_group_fast_modes(
                 groups
                     .iter()
@@ -913,7 +923,6 @@ async fn compile_runtime_snapshot(
     .with_openai_guardian_reserved_concurrency(facts.settings.openai_guardian_reserved_concurrency);
     let mut client_policies = Vec::with_capacity(facts.client_policies.len());
     for policy in facts.client_policies {
-        let mut permissions = crate::account::GroupPermissions::default();
         let account_scope = if policy.group_ids.is_empty() {
             FrozenAccountScope::new(
                 Arc::clone(&account_directory),
@@ -930,7 +939,6 @@ async fn compile_runtime_snapshot(
                 let group = groups
                     .get(&group_id)
                     .ok_or(RuntimeSnapshotCompileError::InvalidData)?;
-                permissions.restrict(group.permissions);
                 bound_groups.push(RoutingGroupSnapshot::new(
                     group.id.clone(),
                     group.name.clone(),
@@ -960,11 +968,7 @@ async fn compile_runtime_snapshot(
             ClientPolicy::new(
                 policy.key_id,
                 policy.plaintext_key,
-                Arc::new(
-                    account_scope
-                        .with_request_profiles(request_profiles)
-                        .with_permissions(permissions),
-                ),
+                Arc::new(account_scope.with_request_profiles(request_profiles)),
                 true,
                 policy.limits,
             )

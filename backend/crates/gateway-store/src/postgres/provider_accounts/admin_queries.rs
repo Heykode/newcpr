@@ -460,7 +460,10 @@ fn admin_account_order(sort: &[AdminAccountSort]) -> String {
     for rule in sort {
         order.push_str(match rule.field {
             AdminAccountSortField::Name => {
-                "lower(coalesce(nullif(btrim(a.name), ''), nullif(btrim(a.email), ''), a.upstream_account_id, a.id))"
+                // AccountIdentityCell displays the full custom label, otherwise the local part.
+                "lower(coalesce(nullif(btrim(a.custom_name), ''), split_part(coalesce(
+                    nullif(btrim(a.email), ''), nullif(btrim(a.name), ''),
+                    nullif(btrim(a.upstream_account_id), ''), a.id), '@', 1)))"
             }
             AdminAccountSortField::Status => {
                 "case filtered.admin_status when 'normal' then 0 when 'rate_limited' then 1 when 'quota_exhausted' then 2 when 'quota_paused' then 3 when 'error' then 4 else 5 end"

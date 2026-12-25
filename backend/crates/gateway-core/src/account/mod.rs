@@ -5,7 +5,7 @@ mod error;
 mod fast_mode;
 pub use fast_mode::FastMode;
 mod group_permissions;
-pub use group_permissions::GroupPermissions;
+pub use group_permissions::{GroupFeature, GroupPermissions};
 mod model;
 mod model_access;
 mod quota_settings;

@@ -40,18 +40,16 @@ impl CodexBackendClient {
             url.set_query(None);
             url.set_fragment(None);
             url.query_pairs_mut().append_pair("account_id", account_id);
-            let origin = url.origin().ascii_serialization();
-            let profile = self.profile.desktop_snapshot();
-            let headers = self.account_request_headers(&profile, context).ok()?;
+            let profile = self.profile.snapshot();
+            let headers = self
+                .account_request_headers(
+                    &profile,
+                    super::headers::AccountEndpoint::Subscription,
+                    context,
+                )
+                .ok()?;
             let response = self
-                .send_profiled(&profile, true, |client| {
-                    client
-                        .get(url)
-                        .headers(headers)
-                        .header(reqwest::header::ACCEPT, "application/json")
-                        .header(reqwest::header::ORIGIN, &origin)
-                        .header(reqwest::header::REFERER, format!("{origin}/"))
-                })
+                .send_profiled(&profile, true, |client| client.get(url).headers(headers))
                 .await
                 .ok()?;
             if !response.status().is_success() {

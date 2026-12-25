@@ -930,6 +930,23 @@ impl AttemptContext {
         self.is_quality_retest() && self.account.native_quality_probe
     }
 
+    /// 在 Provider 确定具体操作后，收窄本次尝试的分组范围。
+    pub fn require_group_feature(
+        &mut self,
+        feature: crate::account::GroupFeature,
+    ) -> Result<(), ProviderError> {
+        if let Some(scope) = &mut self.account.account_scope
+            && !scope.common_permissions().allows(feature)
+        {
+            *scope = Arc::new(
+                scope
+                    .for_feature(feature)
+                    .map_err(ProviderError::group_feature_denied)?,
+            );
+        }
+        Ok(())
+    }
+
     /// 普通请求认证时冻结的账号范围；管理端诊断为 `None`。
     #[must_use]
     pub const fn account_scope(&self) -> Option<&Arc<crate::account::scope::FrozenAccountScope>> {

@@ -227,8 +227,8 @@ impl AutoResetConfig {
         Some((planned - now).to_std().unwrap_or_default())
     }
 
-    /// Keep an upcoming independent expiry ahead of the normal scan. If a
-    /// read failed inside the window, leave room for another inventory check.
+    /// Wake all enabled expiry modes at the planned time. Only an independent
+    /// expiry can shorten retry backoff after a failed in-window quota read.
     pub fn expiry_check_at(
         &self,
         account_id: &str,
@@ -236,15 +236,12 @@ impl AutoResetConfig {
         now: DateTime<Utc>,
         failed: bool,
     ) -> Option<DateTime<Utc>> {
-        if !self.independent_expiry() {
-            return None;
-        }
         let planned = self.planned_consumption(account_id, credit)?;
         if planned > now {
             return Some(planned);
         }
         let remaining = credit.expires_at? - now;
-        if !failed || remaining <= chrono::Duration::seconds(1) {
+        if !self.independent_expiry() || !failed || remaining <= chrono::Duration::seconds(1) {
             return None;
         }
         let delay =

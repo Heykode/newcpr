@@ -1,6 +1,6 @@
 use provider_openai::credential::token_client::{
     AuthorizationCodeExchangeError, AuthorizationCodeExchanger, AuthorizationCodeGrant,
-    OpenAiTokenClient, RefreshFailure, TokenClientConfig, TokenRefresher,
+    OpenAiTokenClient, RefreshFailure, RefreshReason, TokenClientConfig, TokenRefresher,
 };
 use secrecy::{ExposeSecret, SecretString};
 use wiremock::matchers::{method, path};
@@ -60,7 +60,7 @@ fn code_grant() -> AuthorizationCodeGrant {
 }
 
 #[tokio::test]
-async fn unified_token_routes_keep_proxies_and_profiled_authorization_code_form() {
+async fn unified_token_routes_keep_proxies_without_profiling_the_pkce_form() {
     let origin = MockServer::start().await;
     let profile = qx_profile();
     let client = native_client(format!("{}/oauth/token", origin.uri()), profile.clone());
@@ -87,7 +87,7 @@ async fn unified_token_routes_keep_proxies_and_profiled_authorization_code_form(
             .await;
         let selected = gateway_core::account::OutboundProxy::parse(&proxy.uri()).unwrap();
         client
-            .refresh_with_proxy("synthetic-refresh", Some(&selected))
+            .refresh_with_proxy("synthetic-refresh", RefreshReason::Forced, Some(&selected))
             .await
             .expect("refresh through selected proxy");
         client
@@ -111,7 +111,7 @@ async fn unified_token_routes_keep_proxies_and_profiled_authorization_code_form(
             3,
             "PAT must not trigger an extra token refresh"
         );
-        for index in [0, 1, 2] {
+        for index in [0, 2] {
             assert_eq!(
                 requests[index].headers["user-agent"],
                 profile.snapshot().user_agent()
@@ -130,7 +130,13 @@ async fn unified_token_routes_keep_proxies_and_profiled_authorization_code_form(
             requests[1].headers["content-type"],
             "application/x-www-form-urlencoded"
         );
-        for name in ["version", "authorization", "chatgpt-account-id"] {
+        for name in [
+            "user-agent",
+            "originator",
+            "version",
+            "authorization",
+            "chatgpt-account-id",
+        ] {
             assert!(
                 !requests[1].headers.contains_key(name),
                 "QX auth exchange: {name}"
@@ -165,7 +171,10 @@ async fn ua_selection_keeps_the_original_http_client_and_proxy() {
         },
         profile.clone(),
     );
-    client.refresh("synthetic-refresh").await.unwrap();
+    client
+        .refresh("synthetic-refresh", RefreshReason::Forced)
+        .await
+        .unwrap();
     assert!(origin.received_requests().await.unwrap().is_empty());
     assert_eq!(legacy_proxy.received_requests().await.unwrap().len(), 1);
     profile
@@ -173,7 +182,10 @@ async fn ua_selection_keeps_the_original_http_client_and_proxy() {
             &gateway_core::provider_ports::ProviderUserAgentOverride::Default,
         )
         .unwrap();
-    client.refresh("synthetic-refresh").await.unwrap();
+    client
+        .refresh("synthetic-refresh", RefreshReason::Forced)
+        .await
+        .unwrap();
     assert_eq!(legacy_proxy.received_requests().await.unwrap().len(), 2);
     assert!(origin.received_requests().await.unwrap().is_empty());
 }
@@ -182,7 +194,10 @@ async fn ua_selection_keeps_the_original_http_client_and_proxy() {
 async fn native_configuration_failure_is_not_a_retryable_refresh() {
     let origin = MockServer::start().await;
     let client = native_client("invalid URL".to_owned(), qx_profile());
-    let error = client.refresh("synthetic-refresh").await.unwrap_err();
+    let error = client
+        .refresh("synthetic-refresh", RefreshReason::Forced)
+        .await
+        .unwrap_err();
     assert!(matches!(
         error,
         RefreshFailure::Transport { upstream: None, .. }
@@ -206,7 +221,10 @@ async fn native_connect_failure_is_retryable_but_lost_reply_is_ambiguous() {
     drop(listener);
     let client = native_client(endpoint, qx_profile());
     assert!(matches!(
-        client.refresh("synthetic-refresh").await.unwrap_err(),
+        client
+            .refresh("synthetic-refresh", RefreshReason::Forced)
+            .await
+            .unwrap_err(),
         RefreshFailure::RetryableTransport { .. }
     ));
     assert!(matches!(
@@ -239,7 +257,10 @@ async fn native_connect_failure_is_retryable_but_lost_reply_is_ambiguous() {
         );
     });
     assert!(matches!(
-        client.refresh("synthetic-refresh").await.unwrap_err(),
+        client
+            .refresh("synthetic-refresh", RefreshReason::Forced)
+            .await
+            .unwrap_err(),
         RefreshFailure::Transport { upstream: None, .. }
     ));
     assert!(matches!(
@@ -306,7 +327,10 @@ async fn native_token_timeout_is_shared_by_headers_and_response_body() {
         let request = tokio::spawn(async move {
             match operation {
                 "refresh" => {
-                    let error = client.refresh("synthetic-refresh").await.unwrap_err();
+                    let error = client
+                        .refresh("synthetic-refresh", RefreshReason::Forced)
+                        .await
+                        .unwrap_err();
                     assert!(matches!(
                         error,
                         RefreshFailure::Transport { upstream: None, .. }
@@ -386,7 +410,7 @@ async fn refresh_and_code_exchange_use_the_selected_account_proxy() {
     for (proxy, expected) in [(&proxy_a, "exit-a-access"), (&proxy_b, "exit-b-access")] {
         let proxy = gateway_core::account::OutboundProxy::parse(&proxy.uri()).unwrap();
         let refreshed = client
-            .refresh_with_proxy("initial-refresh", Some(&proxy))
+            .refresh_with_proxy("initial-refresh", RefreshReason::Forced, Some(&proxy))
             .await
             .unwrap();
         assert_eq!(refreshed.access_token.as_deref(), Some(expected));
@@ -406,7 +430,7 @@ async fn refresh_and_code_exchange_use_the_selected_account_proxy() {
 }
 
 #[tokio::test]
-async fn refresh_and_code_exchange_track_the_same_online_global_profile() {
+async fn refresh_tracks_the_online_global_profile_while_pkce_uses_plain_form_headers() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
@@ -437,7 +461,10 @@ async fn refresh_and_code_exchange_track_the_same_online_global_profile() {
                 verified_at: chrono::Utc::now(),
             },
         );
-        client.refresh("audit-refresh").await.expect("refresh");
+        client
+            .refresh("audit-refresh", RefreshReason::Forced)
+            .await
+            .expect("refresh");
         client
             .exchange_authorization_code(AuthorizationCodeGrant {
                 code: SecretString::from("audit-code"),
@@ -458,22 +485,24 @@ async fn refresh_and_code_exchange_track_the_same_online_global_profile() {
             exchange.headers["content-type"],
             "application/x-www-form-urlencoded"
         );
-        assert_eq!(
-            exchange.headers["user-agent"],
-            profile.snapshot().user_agent()
-        );
-        assert_eq!(
-            exchange.headers["originator"],
-            profile.snapshot().originator
-        );
-        for name in ["version", "authorization", "chatgpt-account-id"] {
+        for name in [
+            "user-agent",
+            "originator",
+            "version",
+            "authorization",
+            "chatgpt-account-id",
+        ] {
             assert!(!exchange.headers.contains_key(name), "raw exchange: {name}");
         }
         for name in ["authorization", "chatgpt-account-id", "version"] {
             assert!(!refresh.headers.contains_key(name), "refresh: {name}");
         }
         assert_eq!(refresh.headers["x-openai-internal-codex-residency"], "us");
-        assert_eq!(exchange.headers["x-openai-internal-codex-residency"], "us");
+        assert!(
+            !exchange
+                .headers
+                .contains_key("x-openai-internal-codex-residency")
+        );
     }
 }
 
@@ -511,7 +540,7 @@ async fn oversized_chunked_oauth_response_should_fail_closed_and_redact_body() {
         .await;
 
     let failure = client(&server)
-        .refresh("refresh-secret-request-marker")
+        .refresh("refresh-secret-request-marker", RefreshReason::Forced)
         .await
         .expect_err("oversized response must fail closed before body classification");
     let diagnostic = format!("{failure:?} {failure}");
@@ -540,7 +569,7 @@ async fn bounded_oauth_response_should_parse_the_official_rotated_token_fields()
         .await;
 
     let tokens = client(&server)
-        .refresh("refresh-initial")
+        .refresh("refresh-initial", RefreshReason::Forced)
         .await
         .expect("bounded response");
 
@@ -563,7 +592,7 @@ async fn refresh_response_should_reject_a_malformed_rotated_id_token() {
         .await;
 
     let failure = client(&server)
-        .refresh("refresh-initial")
+        .refresh("refresh-initial", RefreshReason::Forced)
         .await
         .expect_err("malformed ID token must not replace the stored token set");
 
@@ -584,7 +613,7 @@ async fn refresh_response_should_allow_all_rotated_tokens_to_be_omitted() {
         .await;
 
     let tokens = client(&server)
-        .refresh("refresh-initial")
+        .refresh("refresh-initial", RefreshReason::Forced)
         .await
         .expect("official refresh response fields are optional");
 
@@ -608,7 +637,7 @@ async fn refresh_response_keeps_the_upstream_rotated_token_verbatim() {
         .await;
 
     let tokens = client(&server)
-        .refresh("refresh-initial")
+        .refresh("refresh-initial", RefreshReason::Forced)
         .await
         .expect("upstream response is accepted");
 
@@ -630,7 +659,7 @@ async fn refresh_should_exchange_the_official_json_fields() {
         .await;
 
     client(&server)
-        .refresh("refresh secret")
+        .refresh("refresh secret", RefreshReason::Forced)
         .await
         .expect("refresh succeeds");
     let requests = server.received_requests().await.expect("received request");
@@ -642,7 +671,8 @@ async fn refresh_should_exchange_the_official_json_fields() {
         serde_json::json!({
             "client_id": "test-public-client",
             "grant_type": "refresh_token",
-            "refresh_token": "refresh secret"
+            "refresh_token": "refresh secret",
+            "refresh_reason": "forced"
         })
     );
     assert_eq!(
@@ -1000,20 +1030,20 @@ async fn refresh_failure(status: u16, body: &str) -> RefreshFailure {
         .await;
 
     client(&server)
-        .refresh("refresh-secret")
+        .refresh("refresh-secret", RefreshReason::Forced)
         .await
         .expect_err("refresh must fail")
 }
 
 #[tokio::test]
-async fn authentication_requests_track_global_identity_and_releases() {
+async fn only_refresh_tracks_global_identity_and_releases_during_oauth() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/oauth/token"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "access_token": "audit-access", "refresh_token": "audit-refresh", "id_token": "header.e30.signature"
         })))
-        .expect(4)
+        .expect(5)
         .mount(&server)
         .await;
     let profile = provider_openai::OpenAiConfig::default().wire_profile_state();
@@ -1052,7 +1082,10 @@ async fn authentication_requests_track_global_identity_and_releases() {
                 verified_at: chrono::Utc::now(),
             },
         );
-        client.refresh("audit-refresh").await.expect("refresh");
+        client
+            .refresh("audit-refresh", RefreshReason::Forced)
+            .await
+            .expect("refresh");
         client
             .exchange_authorization_code(AuthorizationCodeGrant {
                 code: SecretString::from("audit-code"),
@@ -1075,11 +1108,8 @@ async fn authentication_requests_track_global_identity_and_releases() {
             exchange.headers["content-type"],
             "application/x-www-form-urlencoded"
         );
-        assert_eq!(
-            exchange.headers["user-agent"],
-            refresh.headers["user-agent"]
-        );
-        assert_eq!(exchange.headers["originator"], "Codex Desktop");
+        assert!(!exchange.headers.contains_key("user-agent"));
+        assert!(!exchange.headers.contains_key("originator"));
         for request in [refresh, exchange] {
             for name in ["authorization", "chatgpt-account-id", "version"] {
                 assert!(!request.headers.contains_key(name), "auth request: {name}");
@@ -1088,19 +1118,14 @@ async fn authentication_requests_track_global_identity_and_releases() {
     }
     *policy.0.lock().unwrap() = gateway_core::account::OpaqueProviderData::new(Default::default());
     assert!(matches!(
-        client.refresh("audit-refresh").await,
+        client.refresh("audit-refresh", RefreshReason::Forced).await,
         Err(RefreshFailure::RetryableTransport { .. })
     ));
-    assert!(matches!(
-        client
-            .exchange_authorization_code(AuthorizationCodeGrant {
-                code: SecretString::from("audit-code"),
-                code_verifier: SecretString::from("audit-verifier")
-            })
-            .await,
-        Err(AuthorizationCodeExchangeError::Unavailable)
-    ));
-    assert_eq!(server.received_requests().await.unwrap().len(), 4);
+    client
+        .exchange_authorization_code(code_grant())
+        .await
+        .unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 5);
 }
 
 struct OnlineRequestSettings(std::sync::Mutex<gateway_core::settings::OpenAiRequestSettings>);
@@ -1146,7 +1171,10 @@ async fn background_token_requests_use_online_routing_settings_and_explicit_clea
             account_routing_override: routing.map(str::to_owned),
             ..Default::default()
         };
-        client.refresh("fixture-refresh").await.unwrap();
+        client
+            .refresh("fixture-refresh", RefreshReason::Forced)
+            .await
+            .unwrap();
         client
             .exchange_authorization_code(AuthorizationCodeGrant {
                 code: SecretString::from("fixture-code"),
@@ -1155,20 +1183,20 @@ async fn background_token_requests_use_online_routing_settings_and_explicit_clea
             .await
             .unwrap();
         let requests = server.received_requests().await.unwrap();
-        for request in requests.iter().rev().take(2) {
+        for (index, request) in requests.iter().rev().take(2).enumerate() {
             assert_eq!(
                 request
                     .headers
                     .get("x-openai-internal-codex-residency")
                     .map(|v| v.to_str().unwrap()),
-                residency
+                if index == 0 { None } else { residency }
             );
             assert_eq!(
                 request
                     .headers
                     .get("x-openai-account-routing-override")
                     .map(|v| v.to_str().unwrap()),
-                routing
+                if index == 0 { None } else { routing }
             );
             assert!(!request.headers.contains_key("chatgpt-account-id"));
         }

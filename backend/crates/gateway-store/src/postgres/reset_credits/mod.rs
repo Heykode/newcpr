@@ -445,8 +445,22 @@ impl ResetCreditsStore for PgResetCreditsStore {
         if let Some(current) = batch.items.iter_mut().find(|i| {
             i.account_id == item.account_id
                 && i.claim_id == item.claim_id
-                && i.status == ResetItemStatus::Running
+                && i.redeem_request_id == item.redeem_request_id
         }) {
+            // A slow readback can finish after reconciliation. Keep its warnings, but
+            // do not invalidate inventory already refreshed by the follow-up check.
+            if current.status != ResetItemStatus::Running {
+                if current.status == item.status
+                    && matches!(
+                        item.status,
+                        ResetItemStatus::Succeeded | ResetItemStatus::Skipped
+                    )
+                {
+                    current.message = item.message;
+                    Self::write_batch(&mut tx, &batch).await?;
+                }
+                return tx.commit().await.map_err(unavailable);
+            }
             item.updated_at = Utc::now();
             sqlx::query("update account_auto_reset_policies p set message=$2,inventory=null from account_auto_reset_jobs j
                 where j.request_id=$1 and p.account_id=j.account_id and p.revision=j.policy_revision")

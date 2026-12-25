@@ -1,3 +1,4 @@
+mod account_request;
 mod admin;
 mod catalog;
 mod contract;

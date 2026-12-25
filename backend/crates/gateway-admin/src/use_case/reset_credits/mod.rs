@@ -327,24 +327,14 @@ impl ResetCreditsService {
                 },
             )
             .await?;
-        let succeeded = result.code == "reset" || (result.code == "already_redeemed" && item.retry);
+        if let Some((status, message)) = item.redemption_outcome(&result.code) {
+            return Ok((status, message.to_owned(), true));
+        }
         let message = match result.code.as_str() {
-            "reset" => "额度已重置",
-            "already_redeemed" if item.retry => "原重置操作已完成",
-            "already_redeemed" => "该卡已被使用，本次未重复消费",
             "no_credit" => "没有可用重置次数",
             "nothing_to_reset" => "当前额度无需重置",
             _ => "上游未执行重置",
-        }
-        .to_owned();
-        Ok((
-            if succeeded {
-                ResetItemStatus::Succeeded
-            } else {
-                ResetItemStatus::Skipped
-            },
-            message,
-            matches!(result.code.as_str(), "reset" | "already_redeemed"),
-        ))
+        };
+        Ok((ResetItemStatus::Skipped, message.to_owned(), false))
     }
 }

@@ -103,11 +103,6 @@ const optionTests = computed<Record<string, OutboundProxyTest | null>>(() => ({
 const selectedTest = computed(() => result.value ?? (testTarget.value === 'deployment'
   ? defaultResult.value
   : optionTests.value[selection.value]))
-const testHint = computed(() => selectedProxy.value?.enabled === false
-  ? t('accounts.proxy.disabledUsesDefault')
-  : selection.value !== 'direct' && !selectedProxy.value
-    ? t('accounts.proxy.selectToTest')
-    : null)
 </script>
 
 <template>
@@ -137,8 +132,8 @@ const testHint = computed(() => selectedProxy.value?.enabled === false
           <Wifi class="size-4" />
         </BaseIconButton>
       </div>
-      <p v-if="testHint" class="m-0 text-cp-xs text-cp-text-secondary">
-        {{ testHint }}
+      <p v-if="selectedProxy?.enabled === false" class="m-0 text-cp-xs text-cp-text-secondary">
+        {{ t('accounts.proxy.disabledUsesDefault') }}
       </p>
     </div>
   </BaseFormItem>

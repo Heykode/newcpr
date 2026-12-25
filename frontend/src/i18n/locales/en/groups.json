@@ -50,7 +50,7 @@
       "fastModeHelp": "Default follows the client, Disable uses the standard tier, and Fast or Ultrafast overrides the client when supported. Only enabled groups bound to this key that contain the selected account and allow the model contribute. When several groups qualify, precedence is Disable > Fast > Ultrafast > Default",
       "subagentsHelp": "Blocks detected subagent requests only",
       "allowedFeatures": "Allowed features",
-      "allowedFeaturesHelp": "Any linked group can disable a feature for the whole API key",
+      "allowedFeaturesHelp": "When an API key is linked to multiple groups, an account must belong to an enabled group that allows every requested feature and the model",
       "imageGenerationHelp": "No generation or edits. Inputs still work",
       "soundHelp": "No Sound tools or uploads. Paid OAuth needed",
       "videoUnderstandingHelp": "No video tools or uploads. Images still work",

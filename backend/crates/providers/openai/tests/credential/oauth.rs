@@ -108,6 +108,7 @@ impl AuthorizationCodeExchanger for Exchanger {
         Ok(AuthorizationTokenSet {
             scopes: Some(vec!["profile".into()]),
             secret: CodexOAuthSecret {
+                pat_fedramp: false,
                 access_token: SecretString::from("access-token-from-upstream"),
                 refresh_token: Some(SecretString::from("refresh-token-from-upstream")),
                 id_token: None,
@@ -578,6 +579,7 @@ impl AuthorizationCodeExchanger for CandidateExchanger {
         Ok(AuthorizationTokenSet {
             scopes: Some(vec!["profile".into()]),
             secret: CodexOAuthSecret {
+                pat_fedramp: false,
                 access_token: SecretString::from(self.access_token.clone()),
                 refresh_token: None,
                 id_token: None,

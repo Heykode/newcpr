@@ -468,6 +468,7 @@ impl From<CodexWireProfileConfig> for CodexWireProfile {
     fn from(value: CodexWireProfileConfig) -> Self {
         Self {
             passthrough: false,
+            client_kind: Default::default(),
             raw_user_agent: None,
             installation_seed: None,
             originator: value.originator,

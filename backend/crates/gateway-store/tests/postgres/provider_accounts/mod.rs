@@ -2067,7 +2067,7 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
         .list_accounts(
             AccountListQuery {
                 page: 1,
-                page_size: PageSize::new(4).expect("page size"),
+                page_size: PageSize::new(6).expect("page size"),
                 provider_kind: None,
                 plan_type: None,
                 group_filter: None,
@@ -2088,7 +2088,14 @@ async fn terminal_admin_list_filters_and_sorts_before_pagination_with_retained_u
             .iter()
             .map(|item| item.account.id.as_str())
             .collect::<Vec<_>>(),
-        ["acct_alpha", "acct_charlie", "acct_beta", "acct_invalid"]
+        [
+            "acct_quota_exhausted",
+            "acct_invalid",
+            "acct_disabled",
+            "acct_charlie",
+            "acct_beta",
+            "acct_alpha",
+        ]
     );
 
     let last_used_page = store

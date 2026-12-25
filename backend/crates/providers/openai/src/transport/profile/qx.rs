@@ -67,6 +67,7 @@ pub(super) fn parse(
         return Err(CodexWireProfileError::Incoherent);
     }
     Ok(CodexWireProfile {
+        client_kind: super::selection::ClientKind::Cli,
         raw_user_agent: Some(value.to_owned()),
         installation_seed: None,
         originator: originator.to_owned(),

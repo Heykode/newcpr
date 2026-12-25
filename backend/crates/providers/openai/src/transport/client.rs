@@ -1207,6 +1207,10 @@ impl CodexBackendClient {
         )
     }
 
+    pub(super) fn account_download_client(&self) -> CodexClientResult<Client> {
+        self.request_client(&self.profile.snapshot(), UPSTREAM_CONNECT_TIMEOUT)
+    }
+
     fn request_client(
         &self,
         profile: &super::profile::CodexWireProfile,

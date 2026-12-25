@@ -19,7 +19,7 @@ use gateway_core::provider_ports::{
 };
 use gateway_core::routing::ProviderKind;
 use provider_openai::credential::token_client::{
-    OpenAiTokenClient, RefreshFailure, TokenClientConfig, TokenPair, TokenRefresher,
+    OpenAiTokenClient, RefreshFailure, RefreshReason, TokenClientConfig, TokenPair, TokenRefresher,
 };
 use provider_openai::credential::{
     CodexCredentialCodec, CodexCredentialRefreshOutcome, CodexCredentialRefreshService,
@@ -88,7 +88,7 @@ impl SingleUseRefresher {
 
 #[async_trait]
 impl TokenRefresher for SingleUseRefresher {
-    async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(&self, _: &str, _: RefreshReason) -> Result<TokenPair, RefreshFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.response
             .lock()
@@ -107,7 +107,7 @@ struct FailingRefresher {
 
 #[async_trait]
 impl TokenRefresher for FailingRefresher {
-    async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(&self, _: &str, _: RefreshReason) -> Result<TokenPair, RefreshFailure> {
         Err(self.failure.clone())
     }
 }
@@ -472,7 +472,7 @@ async fn shutdown_preserves_inflight_token_rotation_and_skips_queued_accounts() 
     struct RotatingRefresher(gateway_core::lifecycle::CancellationToken);
     #[async_trait]
     impl TokenRefresher for RotatingRefresher {
-        async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+        async fn refresh(&self, _: &str, _: RefreshReason) -> Result<TokenPair, RefreshFailure> {
             self.0.cancel();
             tokio::task::yield_now().await;
             Ok(TokenPair {
@@ -524,7 +524,7 @@ async fn automatic_refresh_preserves_the_account_client_scope() {
 
     #[async_trait]
     impl TokenRefresher for AccountScopedRefresher {
-        async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+        async fn refresh(&self, _: &str, _: RefreshReason) -> Result<TokenPair, RefreshFailure> {
             panic!("existing accounts must use the account-scoped refresh entry point")
         }
 
@@ -532,6 +532,7 @@ async fn automatic_refresh_preserves_the_account_client_scope() {
             &self,
             account_id: &ProviderAccountId,
             _: &str,
+            _: RefreshReason,
             proxy: Option<&gateway_core::account::OutboundProxy>,
         ) -> Result<TokenPair, RefreshFailure> {
             assert!(proxy.is_none());
@@ -937,6 +938,80 @@ async fn scheduled_refresh_persists_the_original_upstream_error_message() {
     );
 }
 
+fn http_refresh_service(
+    store: &Arc<MemoryAccountStore>,
+    server: &MockServer,
+    policy: Arc<MutableRuntimePolicy>,
+) -> CodexCredentialRefreshService {
+    CodexCredentialRefreshService::new(
+        store.repository(),
+        Arc::new(OpenAiTokenClient::new(
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("test HTTP client"),
+            TokenClientConfig {
+                client_id: "test-public-client".to_owned(),
+                token_endpoint: format!("{}/oauth/token", server.uri()),
+            },
+            provider_openai::OpenAiConfig::default().wire_profile_state(),
+        )),
+        Arc::new(RefreshLeases::default()),
+        Arc::new(RefreshCredentialState),
+        policy,
+    )
+}
+
+#[tokio::test]
+async fn early_access_token_rejection_uses_unauthorized_recovery_reason() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .and(wiremock::matchers::body_partial_json(serde_json::json!({
+            "refresh_reason": "unauthorized_recovery"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "access_token": "replacement"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    let account_id = "acct_rejected_early";
+    let mut verified_account = profile("rejected-workspace");
+    let deadline = Utc::now().timestamp() + 3600;
+    verified_account.access_token_expires_at = DateTime::from_timestamp(deadline, 0);
+    let claims = URL_SAFE_NO_PAD.encode(serde_json::json!({"exp": deadline}).to_string());
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: account_id.into(),
+            name: account_id.into(),
+            secret: secret(&format!("header.{claims}.signature")),
+            verified_account,
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let account = store.account(account_id).unwrap();
+    let service = http_refresh_service(
+        &store,
+        &server,
+        MutableRuntimePolicy::new(Duration::from_secs(300)),
+    );
+    assert!(service.refresh_due().await.unwrap().is_empty());
+    assert!(
+        store
+            .expire_access_token(&account, SystemTime::now())
+            .await
+            .unwrap()
+    );
+    let outcomes = service.refresh_due().await.unwrap();
+    assert!(matches!(
+        outcomes.as_slice(),
+        [CodexCredentialRefreshOutcome::Refreshed { .. }]
+    ));
+}
+
 #[tokio::test]
 async fn scheduled_refresh_persists_retryable_message_inside_the_two_hour_window() {
     for (status, code) in [
@@ -949,6 +1024,9 @@ async fn scheduled_refresh_persists_retryable_message_inside_the_two_hour_window
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/oauth/token"))
+            .and(wiremock::matchers::body_partial_json(
+                serde_json::json!({"refresh_reason":"proactive_expiry"}),
+            ))
             .respond_with(
                 ResponseTemplate::new(status).set_body_json(serde_json::json!({
                     "error": {
@@ -961,23 +1039,7 @@ async fn scheduled_refresh_persists_retryable_message_inside_the_two_hour_window
             .expect(1)
             .mount(&server)
             .await;
-        let service = CodexCredentialRefreshService::new(
-            store.repository(),
-            Arc::new(OpenAiTokenClient::new(
-                reqwest::Client::builder()
-                    .no_proxy()
-                    .build()
-                    .expect("test HTTP client"),
-                TokenClientConfig {
-                    client_id: "test-public-client".to_owned(),
-                    token_endpoint: format!("{}/oauth/token", server.uri()),
-                },
-                provider_openai::OpenAiConfig::default().wire_profile_state(),
-            )),
-            Arc::new(RefreshLeases::default()),
-            Arc::new(RefreshCredentialState),
-            policy,
-        );
+        let service = http_refresh_service(&store, &server, policy);
         let account_id = "acct_retryable_unavailable";
         let expires_at = SystemTime::now()
             .checked_sub(Duration::from_secs(30 * 60))
@@ -1523,7 +1585,7 @@ struct QuotaRejectionDuringRefresh {
 
 #[async_trait]
 impl TokenRefresher for QuotaRejectionDuringRefresh {
-    async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(&self, _: &str, _: RefreshReason) -> Result<TokenPair, RefreshFailure> {
         // 模拟 RT 请求在途时，手动或周期额度查询先收到 401
         if self.background_quota {
             assert_eq!(
@@ -1544,7 +1606,7 @@ struct PausedRefresher {
 
 #[async_trait]
 impl TokenRefresher for PausedRefresher {
-    async fn refresh(&self, _: &str) -> Result<TokenPair, RefreshFailure> {
+    async fn refresh(&self, _: &str, _: RefreshReason) -> Result<TokenPair, RefreshFailure> {
         self.entered.notify_one();
         self.resume.notified().await;
         Ok(TokenPair {

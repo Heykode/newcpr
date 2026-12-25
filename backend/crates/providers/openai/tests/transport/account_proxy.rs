@@ -533,7 +533,8 @@ async fn account_http_eviction_keeps_other_accounts_and_live_clients() {
 async fn token_refresh_pools_isolate_accounts_profiles_and_eviction() {
     use gateway_core::provider_ports::ProviderUserAgentOverride;
     use provider_openai::credential::token_client::{
-        OpenAiTokenClient, TokenClientConfig, TokenRefresher, evict_account_token_clients,
+        OpenAiTokenClient, RefreshReason, TokenClientConfig, TokenRefresher,
+        evict_account_token_clients,
     };
 
     if isolate_client_cache_test("token_refresh_pools_isolate_accounts_profiles_and_eviction") {
@@ -559,7 +560,7 @@ async fn token_refresh_pools_isolate_accounts_profiles_and_eviction() {
     let second = ProviderAccountId::new("acct_token-pool-b").unwrap();
     for id in [&first, &second, &first] {
         client
-            .refresh_for_account(id, "synthetic-refresh", None)
+            .refresh_for_account(id, "synthetic-refresh", RefreshReason::Forced, None)
             .await
             .unwrap();
     }
@@ -569,16 +570,16 @@ async fn token_refresh_pools_isolate_accounts_profiles_and_eviction() {
         })
         .unwrap();
     client
-        .refresh_for_account(&first, "synthetic-refresh", None)
+        .refresh_for_account(&first, "synthetic-refresh", RefreshReason::Forced, None)
         .await
         .unwrap();
     client
-        .refresh_for_account(&first, "synthetic-refresh", None)
+        .refresh_for_account(&first, "synthetic-refresh", RefreshReason::Forced, None)
         .await
         .unwrap();
     evict_account_token_clients(first.as_str());
     client
-        .refresh_for_account(&first, "synthetic-refresh", None)
+        .refresh_for_account(&first, "synthetic-refresh", RefreshReason::Forced, None)
         .await
         .unwrap();
     let seen = timeout(Duration::from_secs(5), server)
@@ -639,7 +640,7 @@ async fn http_lru_eviction_does_not_interrupt_an_inflight_response() {
 #[tokio::test]
 async fn token_client_lru_evicts_only_the_oldest_at_128_entries() {
     use provider_openai::credential::token_client::{
-        OpenAiTokenClient, TokenClientConfig, TokenRefresher,
+        OpenAiTokenClient, RefreshReason, TokenClientConfig, TokenRefresher,
     };
 
     if isolate_client_cache_test("token_client_lru_evicts_only_the_oldest_at_128_entries") {
@@ -665,13 +666,13 @@ async fn token_client_lru_evicts_only_the_oldest_at_128_entries() {
         .collect::<Vec<_>>();
     for id in &ids[..128] {
         client
-            .refresh_for_account(id, "synthetic-refresh", None)
+            .refresh_for_account(id, "synthetic-refresh", RefreshReason::Forced, None)
             .await
             .unwrap();
     }
     for id in [&ids[1], &ids[128], &ids[1], &ids[0]] {
         client
-            .refresh_for_account(id, "synthetic-refresh", None)
+            .refresh_for_account(id, "synthetic-refresh", RefreshReason::Forced, None)
             .await
             .unwrap();
     }

@@ -21,6 +21,9 @@
   substituting another card. No automatic new-ID or next-card recovery is allowed.
 - Worker claims are serialized by a short database transaction, with three global execution slots.
   The lock is never held over HTTP. Expired running claims become unknown, not queued.
+  At a due check an interrupted automatic batch may be closed only from a completed
+  redemption matching its job, original identity, request and exact card. Keep
+  unknown ledger entries blocked. Late readback cannot clear newly observed inventory.
   Identity snapshots and claim tokens fence changed accounts and late completions.
 - Readback failure after confirmed consumption cannot become another consume attempt.
   Refresh inventory and quota on bounded deadlines; retain success and show readback warnings.
@@ -49,7 +52,8 @@ Default off, thresholds 100000; integers are thousandths of one percentage point
   Only AccountWide 18000/604800-second windows qualify, not feature buckets.
   Require fresh post-refresh timestamps, finite used percentages and future resets.
 - Durable 120-second check leases, at most three across instances, bounded scans and
-  approximately 60-second due times outside short independent expiry windows.
+  approximately 60-second due times capped by the next planned expiry in all
+  enabled expiry modes. A scheduled wake-up never grants independent consumption.
   Disabled policies and disabled accounts are excluded from new checks. Account
   disablement preserves the editable policy, releases an interrupted check on
   completion, hides future use times and blocks unsent automatic work. Recheck

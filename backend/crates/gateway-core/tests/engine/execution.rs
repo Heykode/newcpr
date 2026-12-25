@@ -3086,8 +3086,32 @@ fn start_snapshot_with_image_policy(
     allowed: bool,
 ) -> RuntimeSnapshot {
     let provider = ProviderKind::new("openai").expect("provider kind");
+    start_snapshot_with_scope(
+        revision,
+        enabled,
+        limits,
+        Arc::new(
+            account_scope(&provider, "acct_start")
+                .as_ref()
+                .clone()
+                .with_image_generation(allowed),
+        ),
+    )
+}
+
+fn start_snapshot_with_scope(
+    revision: u64,
+    enabled: bool,
+    limits: RateLimits,
+    scope: Arc<FrozenAccountScope>,
+) -> RuntimeSnapshot {
+    let provider = ProviderKind::new("openai").expect("provider kind");
     let capabilities =
         ModelCapabilities::new(BTreeSet::from([OperationKind::Generate]), Some(16_000))
+            .with_feature(
+                gateway_core::operation::Feature::Tools,
+                gateway_core::routing::SupportLevel::Native,
+            )
             .with_feature(
                 gateway_core::operation::Feature::Vision,
                 gateway_core::routing::SupportLevel::Native,
@@ -3101,19 +3125,14 @@ fn start_snapshot_with_image_policy(
         ),
         vec![provider.clone()],
         vec![ProviderModel::new(
-            provider.clone(),
+            provider,
             UpstreamModelId::new("gpt-start").expect("model ID"),
             capabilities,
         )],
         vec![ClientPolicy::new(
             ClientApiKeyId::new("key_start_test").expect("client API key ID"),
             PlaintextClientApiKey::new("sk_start_test").expect("plaintext client API key"),
-            Arc::new(
-                account_scope(&provider, "acct_start")
-                    .as_ref()
-                    .clone()
-                    .with_image_generation(allowed),
-            ),
+            scope,
             enabled,
             limits,
         )],
@@ -3179,6 +3198,177 @@ fn image_policy_rejects_generation_before_admission_but_preserves_image_input() 
         start.operation = Operation::Generate(GenerateRequest::from_protocol_payload(ProtocolPayload::json_object("openai", json!({"model":"gpt-start", "input":[{"role":"user","content":[{"type":"input_image","image_url":"https://fixture.invalid/image.png"}]}]}).as_object().unwrap().clone()).unwrap()));
         let started = block_on(service.start(start)).expect("ordinary image input remains allowed");
         drop(started);
+    }
+}
+
+struct RetryTestProvider {
+    calls: Mutex<Vec<Vec<ProviderAccountId>>>,
+}
+
+#[async_trait]
+impl Provider for RetryTestProvider {
+    fn name(&self) -> &'static str {
+        "openai"
+    }
+    fn catalog_generation(&self) -> ProviderCatalogGeneration {
+        ProviderCatalogGeneration::default()
+    }
+    async fn query_model_capabilities(
+        &self,
+    ) -> Result<Vec<ProviderModelCapabilities>, ProviderError> {
+        Ok(vec![])
+    }
+    async fn execute(
+        &self,
+        request: ProviderRequest,
+        attempt: AttemptContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(
+            attempt
+                .account_scope()
+                .unwrap()
+                .allowed_account_ids()
+                .cloned()
+                .collect(),
+        );
+        if calls.len() > 1 {
+            return Err(ProviderError::new(
+                ProviderErrorKind::NoEligibleAccount,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        let candidate = request.candidate();
+        let metadata = ProviderCallMetadata::new(
+            candidate.provider().clone(),
+            candidate.upstream_model().cloned().unwrap(),
+            calls[0][0].clone(),
+            UpstreamTransport::new("http").unwrap(),
+        );
+        Ok(ProviderStream::new(
+            metadata,
+            futures::stream::iter([Err(ProviderError::new(
+                ProviderErrorKind::Transport,
+                UpstreamSendState::NotSent,
+            )
+            .with_replay_safe())]),
+            (),
+        ))
+    }
+}
+
+#[test]
+fn generation_and_retry_use_only_groups_authorizing_the_entire_operation() {
+    use gateway_core::account::GroupPermissions;
+    use gateway_core::routing::{AccountGroupId, RoutingGroupSnapshot};
+    let images = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+    let agents = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+    let openai = ProviderKind::new("openai").unwrap();
+    let first = ProviderAccountId::new("acct_openai").unwrap();
+    let second = ProviderAccountId::new("acct_subagent").unwrap();
+    let directory = RuntimeAccountDirectory::new(
+        [
+            (
+                first.clone(),
+                RuntimeAccount::new(openai.clone(), [images.clone()].into()),
+            ),
+            (
+                second.clone(),
+                RuntimeAccount::new(openai.clone(), [agents.clone()].into()),
+            ),
+        ]
+        .into(),
+    )
+    .with_group_permissions(
+        [
+            (
+                images.clone(),
+                GroupPermissions {
+                    subagents: false,
+                    ..Default::default()
+                },
+            ),
+            (
+                agents.clone(),
+                GroupPermissions {
+                    image_generation: false,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    );
+    let scope = ClientRoutingScope::restricted(
+        vec![
+            RoutingGroupSnapshot::new(images.clone(), "Images".to_owned()),
+            RoutingGroupSnapshot::new(agents.clone(), "Agents".to_owned()),
+        ],
+        [images, agents].into(),
+        [openai].into(),
+    )
+    .unwrap();
+    let directory = Arc::new(directory);
+    let snapshot = start_snapshot_with_scope(
+        1,
+        true,
+        RateLimits::unlimited(),
+        Arc::new(FrozenAccountScope::new(Arc::clone(&directory), scope)),
+    )
+    .with_account_directory(directory);
+    let handle = RuntimeSnapshotHandle::new(snapshot);
+    for (image, agent, expected) in [
+        (false, false, vec![first.clone(), second.clone()]),
+        (true, false, vec![first]),
+        (false, true, vec![second]),
+        (true, true, vec![]),
+    ] {
+        for transport in [
+            ClientTransport::HttpJson,
+            ClientTransport::HttpSse,
+            ClientTransport::WebSocket,
+        ] {
+            block_on(async {
+                let provider = Arc::new(RetryTestProvider {
+                    calls: Mutex::default(),
+                });
+                let service = DefaultExecutionService::new(
+                    handle.clone(),
+                    Arc::new(TrackingExecutionStore::default()),
+                    ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap(),
+                    Arc::new(Admissions::default()),
+                    Arc::new(UnusedCircuits),
+                    Arc::new(UnusedContinuation),
+                    Arc::new(RecordingClientApiKeyUsage::default()),
+                );
+                let mut input = request(&service, transport);
+                let mut body = json!({"model":"gpt-start","input":"test"});
+                if image {
+                    body["tools"] = json!([{"type":"image_generation"}]);
+                }
+                if agent {
+                    body["client_metadata"] = json!({"x-openai-subagent":"collab_spawn"});
+                }
+                input.operation = Operation::Generate(GenerateRequest::from_protocol_payload(
+                    ProtocolPayload::json_object("openai", body.as_object().unwrap().clone())
+                        .unwrap(),
+                ));
+                let result = service.start(input).await;
+                if expected.is_empty() {
+                    assert!(
+                        matches!(result, Err(error) if error.kind() == GatewayErrorKind::PolicyDenied)
+                    );
+                    assert!(provider.calls.lock().unwrap().is_empty());
+                } else {
+                    let mut started = result
+                        .unwrap_or_else(|error| panic!("image={image}, agent={agent}: {error:?}"));
+                    assert!(started.session.collect_uncommitted().await.is_err());
+                    assert_eq!(
+                        *provider.calls.lock().unwrap(),
+                        [expected.clone(), expected.clone()]
+                    );
+                }
+            });
+        }
     }
 }
 

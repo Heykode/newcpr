@@ -145,6 +145,7 @@ pub enum CodexProviderConfigError {
     InvalidBaseUrl,
 }
 
+#[derive(Clone)]
 pub struct CodexProvider {
     selector: Arc<CodexCredentialSelector>,
     catalog: Arc<CodexCredentialCatalogService>,

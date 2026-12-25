@@ -155,6 +155,47 @@ impl PgResetCreditsStore {
         Ok(result)
     }
 
+    // A worker can stop between committing the receipt and finishing its readback.
+    // Repair only the matching batch; never release an ambiguous consume permit.
+    async fn reconcile_redemptions(tx: &mut Transaction<'_, Postgres>) -> AdminStoreResult<()> {
+        let receipts: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            r#"select b.id, j.request_id, c.result->>'code'
+               from account_reset_batches b
+               join account_auto_reset_jobs j on j.batch_id=b.id
+               join account_reset_consumptions c on c.request_id=j.request_id and c.account_id=j.account_id
+               join account_auto_reset_policies p on p.account_id=j.account_id and p.identity=c.identity
+               where (b.document->'items' @> '[{"status":"running"}]'
+                   or b.document->'items' @> '[{"status":"unknown"}]')
+                 and p.next_check_at<=now() and b.identities->j.account_id=c.identity
+                 and c.status='completed' and c.result->>'code' in ('reset','already_redeemed')
+                 and c.credit_id is not null and coalesce(c.result->'credit'->>'id',c.credit_id)=c.credit_id
+                 and b.document->'items' @> jsonb_build_array(jsonb_build_object(
+                    'accountId',j.account_id,'redeemRequestId',j.request_id::text,
+                    'credit',jsonb_build_object('id',c.credit_id)))
+               limit 3"#,
+        )
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(unavailable)?;
+        for (batch_id, request_id, code) in receipts {
+            let mut batch = Self::read_batch(tx, batch_id).await?;
+            if let Some(item) = batch.items.iter_mut().find(|item| {
+                item.redeem_request_id == request_id
+                    && matches!(
+                        item.status,
+                        ResetItemStatus::Running | ResetItemStatus::Unknown
+                    )
+            }) && let Some((status, message)) = item.redemption_outcome(&code)
+            {
+                item.status = status;
+                item.message = message.to_owned();
+                item.updated_at = Utc::now();
+                Self::write_batch(tx, &batch).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn claim_auto_inner(&self) -> AdminStoreResult<Option<AutoResetCheck>> {
         let mut tx = self.locked().await?;
         let active: i64 = sqlx::query_scalar(
@@ -166,6 +207,7 @@ impl PgResetCreditsStore {
         if active >= 3 {
             return Ok(None);
         }
+        Self::reconcile_redemptions(&mut tx).await?;
         let id: Option<String> = sqlx::query_scalar("select p.account_id from account_auto_reset_policies p
             join provider_accounts a on a.id=p.account_id
             where a.enabled and p.config->>'enabled'='true' and p.next_check_at<=now() and (p.check_until is null or p.check_until<=now())
@@ -178,6 +220,7 @@ impl PgResetCreditsStore {
             order by p.next_check_at,p.account_id limit 1 for share of a")
             .fetch_optional(&mut *tx).await.map_err(unavailable)?;
         let Some(id) = id else {
+            tx.commit().await.map_err(unavailable)?;
             return Ok(None);
         };
         let claim_id = Uuid::new_v4();
