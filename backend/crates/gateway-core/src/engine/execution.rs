@@ -421,8 +421,8 @@ impl DefaultExecutionService {
             probe_coordinator: Arc::new(AttemptCoordinator::new(probe_engine)),
             observations,
             providers,
+            admission_waiting: super::key_wait::KeyWaitQueue(admissions.admission_wait_queue()),
             admissions,
-            admission_waiting: super::key_wait::KeyWaitQueue::default(),
             circuits,
             continuation,
             client_api_key_usage,
@@ -736,15 +736,21 @@ impl DefaultExecutionService {
             deadline_at,
             plan.request_tuning(),
         ));
-        let admission = self
-            .acquire_client_admission(
+        let admission = cancellation
+            .run_until_cancelled(self.acquire_client_admission(
                 &client,
                 &request_id,
                 deadline_at,
                 plan.request_tuning(),
                 cancellation.clone(),
-            )
-            .await?;
+            ))
+            .await
+            .ok_or_else(|| {
+                GatewayError::new(
+                    GatewayErrorKind::Cancelled,
+                    "Request admission was cancelled.",
+                )
+            })??;
         let admission_decision_ms = duration_ms(admission_started_at.elapsed());
         if let Some(budget) = &self.budget
             && let Err(error) = budget.admit(client.policy.key_id().clone()).await
@@ -911,10 +917,8 @@ impl DefaultExecutionService {
                 })
                 .fuse();
             let timeout = acquire_deadline.wait().fuse();
-            let cancelled = cancellation.cancelled().fuse();
-            pin_mut!(acquire, timeout, cancelled);
+            pin_mut!(acquire, timeout);
             let decision = select_biased! {
-                () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "Request admission was cancelled.")),
                 result = acquire => result.map_err(|source| GatewayError::new(
                     GatewayErrorKind::NoAvailableProvider, "Request admission is temporarily unavailable.",
                 ).with_source(source))?,
@@ -967,13 +971,7 @@ impl DefaultExecutionService {
                         )?);
                     }
                     if let Some(ticket) = &ticket {
-                        let retry = ticket.retry().fuse();
-                        let cancelled = cancellation.cancelled().fuse();
-                        pin_mut!(retry, cancelled);
-                        select_biased! {
-                            () = cancelled => return Err(GatewayError::new(GatewayErrorKind::Cancelled, "Request admission was cancelled.")),
-                            result = retry => result?,
-                        }
+                        ticket.retry().await?;
                     }
                 }
             }

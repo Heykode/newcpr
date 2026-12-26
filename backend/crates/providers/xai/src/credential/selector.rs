@@ -218,15 +218,26 @@ impl GrokAccountSessionSelector {
                 .iter()
                 .map(|account| account.id().clone())
                 .collect::<Vec<_>>();
-            let scheduling = self
-                .scheduling
-                .load_state(
+            let (scheduling, assignment_cursor) = tokio::try_join!(
+                self.scheduling.load_state(
                     request.client_api_key_id(),
                     &self.provider_kind,
                     &account_ids,
-                )
-                .await
-                .map_err(|_| GrokSessionSelectorError::Unavailable)?;
+                ),
+                async {
+                    if request.account_selection_policy().strategy() == RotationStrategy::RoundRobin
+                        && request.required_account().is_none()
+                    {
+                        self.session_affinity
+                            .round_robin_cursor(&self.provider_kind, request.client_api_key_id())
+                            .await
+                            .map(Some)
+                    } else {
+                        Ok(None)
+                    }
+                }
+            )
+            .map_err(|_| GrokSessionSelectorError::Unavailable)?;
             let runtime_cooldowns = if diagnostic {
                 std::collections::BTreeMap::new()
             } else {
@@ -275,7 +286,8 @@ impl GrokAccountSessionSelector {
                     .or(session_account)
                     .cloned(),
                 preferred_account_overrides_weight: false,
-                round_robin_cursor: scheduling.round_robin_cursor(),
+                round_robin_cursor: assignment_cursor
+                    .unwrap_or_else(|| scheduling.round_robin_cursor()),
                 eligibility: if diagnostic {
                     request.eligibility()
                 } else if quality_recovery {
@@ -303,19 +315,6 @@ impl GrokAccountSessionSelector {
             let binding_eligible = affinity
                 .as_ref()
                 .is_some_and(|affinity| affinity.binding_eligible(&candidates, &context));
-            let assignment_cursor = if context.policy.strategy() == RotationStrategy::RoundRobin
-                && request.required_account().is_none()
-            {
-                let cursor = self
-                    .session_affinity
-                    .round_robin_cursor(&self.provider_kind, request.client_api_key_id())
-                    .await
-                    .map_err(|_| GrokSessionSelectorError::Unavailable)?;
-                context.round_robin_cursor = cursor;
-                Some(cursor)
-            } else {
-                None
-            };
             let queue_candidates = candidates.clone();
             candidates.retain(|candidate| waiting.can_try(candidate.account.id()));
             let mut capacity_denied = false;
@@ -480,14 +479,13 @@ impl GrokAccountSessionSelector {
                 });
             }
 
-            let mut wait_candidates = AccountSelector.wait_candidates(&queue_candidates, &context);
-            if request.required_account().is_none()
-                && let Some(bound) = affinity.as_ref().and_then(|affinity| {
+            let required = request.required_account().or_else(|| {
+                affinity.as_ref().and_then(|affinity| {
                     affinity.wait_account(&queue_candidates, &context, queue_policy.max_waiting > 0)
                 })
-            {
-                wait_candidates.retain(|account| account == bound);
-            }
+            });
+            let wait_candidates =
+                AccountSelector.wait_targets(&queue_candidates, &context, &waiting, required);
             if !diagnostic && queue_policy.max_waiting > 0 && !wait_candidates.is_empty() {
                 let wait = AccountSelector.wait_for_capacity(
                     &mut waiting,

@@ -6,6 +6,7 @@ import { useAsyncAction } from '@/composables/useAsyncAction'
 import { usePagedQuery } from '@/composables/usePagedQuery'
 import { usePageSelection } from '@/composables/usePageSelection'
 import { t } from '@/i18n'
+import { useProxySearch } from './useProxySearch'
 
 export function useProxyAccountAssignment(options: {
   isOpen: () => boolean
@@ -21,6 +22,12 @@ export function useProxyAccountAssignment(options: {
       search: search.value.trim() || undefined,
     }, requestOptions),
   })
+  const { resetSearch, searchPending } = useProxySearch(search, () => {
+    if (options.isOpen() && options.proxy())
+      void query.reloadFromStart()
+  }, () => query.invalidate({ resetLoading: options.isOpen() }))
+  const loading = computed(() => searchPending.value || query.loading.value)
+  const blocked = computed(() => !options.isOpen() || !options.proxy() || loading.value || action.loading.value)
   const selectableAccounts = computed(() => query.items.value.filter(account => account.outboundProxyId !== options.proxy()?.id))
   const selection = usePageSelection(selectableAccounts)
   const tooManySelected = computed(() => selection.selectedIds.value.size > MAX_ACCOUNT_BATCH_UPDATE)
@@ -31,19 +38,29 @@ export function useProxyAccountAssignment(options: {
   }))
 
   function setPage(page: number) {
-    if (options.isOpen() && !action.loading.value)
+    if (!blocked.value)
       void query.execute({ page })
   }
 
   function setPageSize(pageSize: number) {
-    if (options.isOpen() && !action.loading.value)
+    if (!blocked.value)
       void query.execute({ page: 1, pageSize })
+  }
+
+  function toggleSelection(id: string) {
+    if (!blocked.value && selectableAccounts.value.some(account => account.id === id))
+      selection.toggleSelection(id)
+  }
+
+  function toggleAll() {
+    if (!blocked.value)
+      selection.toggleAll()
   }
 
   async function assign() {
     const proxy = options.proxy()
     const accountIds = [...selection.selectedIds.value]
-    if (!options.isOpen() || !proxy?.enabled || !accountIds.length || tooManySelected.value)
+    if (blocked.value || query.error.value || !proxy?.enabled || !accountIds.length || tooManySelected.value)
       return false
     return await action.run(async () => {
       // 只写代理字段，保留账号的凭据、分组与调度设置
@@ -62,30 +79,24 @@ export function useProxyAccountAssignment(options: {
       resetLoading: options.isOpen(),
     })
     selection.selectedIds.value = new Set()
+    resetSearch()
     if (!options.isOpen())
       return
-    search.value = ''
     if (options.proxy())
       void query.reloadFromStart()
   }, { immediate: true, flush: 'sync' })
 
-  watch(search, (_value, _previous, onCleanup) => {
-    const timer = setTimeout(() => {
-      if (options.isOpen() && options.proxy())
-        void query.reloadFromStart()
-    }, 300)
-    onCleanup(() => clearTimeout(timer))
-  })
-
   return {
     accounts: query.items,
-    loading: query.loading,
+    loading,
     error: query.error,
     search,
     pagination,
     setPage,
     setPageSize,
     ...selection,
+    toggleSelection,
+    toggleAll,
     tooManySelected,
     maximumAccounts: MAX_ACCOUNT_BATCH_UPDATE,
     assigning: action.loading,

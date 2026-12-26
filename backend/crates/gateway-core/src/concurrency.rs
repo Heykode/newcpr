@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime};
@@ -61,16 +62,18 @@ pub enum WaitPriority {
 }
 
 struct Waiter {
-    waker: Arc<AtomicWaker>,
+    waker: AtomicWaker,
+    capacity_changed: AtomicBool,
     priority: WaitPriority,
 }
 
 struct QueueState<K> {
-    queues: HashMap<K, VecDeque<Waiter>>,
+    queues: HashMap<K, VecDeque<Arc<Waiter>>>,
     total: usize,
 }
 
 /// 只保存等待者与唤醒器，既不持有请求正文，也不复制运行中并发计数
+#[derive(Clone)]
 pub struct ConcurrencyWaitQueue<K> {
     state: Arc<Mutex<QueueState<K>>>,
 }
@@ -87,6 +90,22 @@ impl<K> Default for ConcurrencyWaitQueue<K> {
 }
 
 impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
+    /// 仅通知当前队首重查容量，实际名额仍由准入端口裁决
+    pub fn notify_capacity_available(&self, key: &K) {
+        let head = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queues
+            .get(key)
+            .and_then(VecDeque::front)
+            .cloned();
+        if let Some(head) = head {
+            head.capacity_changed.store(true, Ordering::Release);
+            head.waker.wake();
+        }
+    }
+
     #[must_use]
     pub fn has_waiters(&self, key: &K) -> bool {
         self.state
@@ -162,7 +181,11 @@ impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
             .min_by(|(_, left), (_, right)| right.total_cmp(left))
             .map(|(key, _)| key.clone())
             .ok_or(QueueRejection::Full)?;
-        let waker = Arc::new(AtomicWaker::new());
+        let waiter = Arc::new(Waiter {
+            waker: AtomicWaker::new(),
+            capacity_changed: AtomicBool::new(false),
+            priority: waiter_priority,
+        });
         let queue = state.queues.entry(key.clone()).or_default();
         let position = match waiter_priority {
             WaitPriority::Normal => queue.len(),
@@ -172,18 +195,12 @@ impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
                 .unwrap_or(queue.len()),
         };
         // 插到队首时原队首失去位置，它的有界重查会自然让出；新队首随后自行轮询到位
-        queue.insert(
-            position,
-            Waiter {
-                waker: Arc::clone(&waker),
-                priority: waiter_priority,
-            },
-        );
+        queue.insert(position, Arc::clone(&waiter));
         state.total += 1;
         Ok(WaitTicket {
             state: Arc::clone(&self.state),
             key,
-            waker,
+            waiter,
             deadline,
         })
     }
@@ -193,7 +210,7 @@ impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
 pub struct WaitTicket<K: Eq + Hash> {
     state: Arc<Mutex<QueueState<K>>>,
     key: K,
-    waker: Arc<AtomicWaker>,
+    waiter: Arc<Waiter>,
     deadline: Instant,
 }
 
@@ -203,6 +220,10 @@ impl<K: Eq + Hash> WaitTicket<K> {
         &self.key
     }
 
+    pub(crate) fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
     fn is_head(&self) -> bool {
         self.state
             .lock()
@@ -210,12 +231,12 @@ impl<K: Eq + Hash> WaitTicket<K> {
             .queues
             .get(&self.key)
             .and_then(VecDeque::front)
-            .is_some_and(|head| Arc::ptr_eq(&head.waker, &self.waker))
+            .is_some_and(|head| Arc::ptr_eq(head, &self.waiter))
     }
 
     pub async fn turn(&self) -> Result<(), QueueRejection> {
         let ready = poll_fn(|cx| {
-            self.waker.register(cx.waker());
+            self.waiter.waker.register(cx.waker());
             if self.is_head() {
                 Poll::Ready(())
             } else {
@@ -235,12 +256,31 @@ impl<K: Eq + Hash> WaitTicket<K> {
         self.retry_after(CAPACITY_RECHECK_INTERVAL).await
     }
 
+    async fn wait_for_capacity_change(&self, interval: Duration) {
+        // 先注册再消费，避免 Redis 回包早于本轮等待；同一轮的多次唤醒只重查一次。
+        let changed = poll_fn(|cx| {
+            self.waiter.waker.register(cx.waker());
+            if self.waiter.capacity_changed.swap(false, Ordering::Acquire) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .fuse();
+        let timer = Delay::new(interval.min(self.remaining())).fuse();
+        pin_mut!(changed, timer);
+        select_biased! {
+            () = changed => {},
+            () = timer => {},
+        }
+    }
+
     async fn retry_after(&self, interval: Duration) -> Result<(), QueueRejection> {
         if !self.is_head() {
             return self.turn().await;
         }
         // 租约释放可能经过后台队列；有界重查同时覆盖释放通知之前及 TTL 到期的空位
-        Delay::new(interval.min(self.deadline.saturating_duration_since(Instant::now()))).await;
+        self.wait_for_capacity_change(interval).await;
         self.turn().await
     }
 
@@ -255,7 +295,7 @@ impl<K: Eq + Hash> WaitTicket<K> {
                 () = recheck => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
             };
         }
-        Delay::new(interval.min(self.deadline.saturating_duration_since(Instant::now()))).await;
+        self.wait_for_capacity_change(interval).await;
         if Instant::now() < self.deadline {
             Ok(())
         } else {
@@ -275,12 +315,12 @@ impl<K: Eq + Hash> Drop for WaitTicket<K> {
         };
         let Some(index) = queue
             .iter()
-            .position(|item| Arc::ptr_eq(&item.waker, &self.waker))
+            .position(|item| Arc::ptr_eq(item, &self.waiter))
         else {
             return;
         };
         queue.remove(index);
-        let next = queue.front().map(|waiter| Arc::clone(&waiter.waker));
+        let next = queue.front().cloned();
         if queue.is_empty() {
             state.queues.remove(&self.key);
         }
@@ -289,7 +329,7 @@ impl<K: Eq + Hash> Drop for WaitTicket<K> {
         if index == 0
             && let Some(next) = next
         {
-            next.wake();
+            next.waker.wake();
         }
     }
 }

@@ -299,11 +299,13 @@ async fn collect_live_call_response(started: StartedExecution, path: String) -> 
         return invalid_upstream_response();
     };
     if let Err(error) = session.commit_downstream(Some(status.as_u16())).await {
+        let response = execution
+            .record_response_status(engine_error_response(&error))
+            .await;
         execution
             .fail_delivery(gateway_error_from_engine(&error))
             .await;
-        let response = engine_error_response(&error);
-        return execution.record_response_status(response).await;
+        return response;
     }
     if !session.is_finalized() {
         execution.fail_delivery(invalid_upstream_error()).await;

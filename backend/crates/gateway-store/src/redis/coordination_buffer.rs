@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use futures::future::{BoxFuture, ready};
+use gateway_core::concurrency::ConcurrencyWaitQueue;
 use gateway_core::engine::ModelRequestId;
 use gateway_core::engine::admission::{
     ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort, ClientAdmissionRecovery,
@@ -77,6 +78,10 @@ impl BufferedClientAdmissionPort {
 }
 
 impl ClientAdmissionPort for BufferedClientAdmissionPort {
+    fn admission_wait_queue(&self) -> ConcurrencyWaitQueue<ClientApiKeyId> {
+        self.inner.admission_wait_queue()
+    }
+
     fn maintain(
         &self,
         key: &ClientApiKeyId,
@@ -139,12 +144,21 @@ impl DaemonTask for ClientAdmissionReleaseWriter {
         Box::pin(async move {
             let cancellation = context.cancellation();
             let mut receiver = self.receiver.lock().await;
+            let mut draining = false;
             loop {
                 let release = tokio::select! {
-                    () = cancellation.cancelled() => return Ok(()),
+                    biased;
+                    () = cancellation.cancelled(), if !draining => {
+                        receiver.close();
+                        draining = true;
+                        continue;
+                    },
                     release = receiver.recv() => release,
                 };
                 let Some(release) = release else {
+                    if draining {
+                        return Ok(());
+                    }
                     return Err(WorkerTaskError::safe(
                         "client admission release queue closed",
                     ));

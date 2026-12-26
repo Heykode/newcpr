@@ -5608,10 +5608,54 @@ fn retry_after_at_or_below_the_configured_limit_keeps_the_full_wait() {
             .unwrap();
         assert_eq!(retry["data"]["delayMs"], seconds * 1000);
         assert_eq!(retry["data"]["retryAfterExceeded"], false);
+        drop(collection);
+        let mut collection = Box::pin(session.collect_uncommitted());
+        assert!(block_on(async { futures::poll!(&mut collection) }).is_pending());
         cancellation.cancel();
         assert!(matches!(block_on(collection), Err(EngineError::Cancelled)));
         assert_eq!(provider.contexts.lock().unwrap().len(), 1);
     }
+}
+
+#[test]
+fn interrupted_backoff_uses_only_the_remaining_delay_and_preserves_the_pin() {
+    let operation = generate_operation();
+    let route_plan = retry_after_plan(&operation, 240);
+    let delay = Duration::from_millis(100);
+    let (coordinator, _, provider) = coordinator(vec![
+        Script::Stream {
+            account_id: "acct_first",
+            items: vec![Err(transient_rejection().with_retry_after(delay))],
+        },
+        Script::Stream {
+            account_id: "acct_first",
+            items: complete_stream(None),
+        },
+    ]);
+    let mut session = block_on(coordinator.start(
+        model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+        operation,
+        route_plan,
+        None,
+        None,
+        CancellationToken::new(),
+    ))
+    .unwrap();
+    let mut first = Box::pin(session.collect_uncommitted());
+    assert!(block_on(async { futures::poll!(&mut first) }).is_pending());
+    drop(first);
+    std::thread::sleep(delay);
+    let mut resumed = Box::pin(session.collect_uncommitted());
+    assert!(matches!(
+        block_on(async { futures::poll!(&mut resumed) }),
+        std::task::Poll::Ready(Ok(_))
+    ));
+    let contexts = provider.contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 2);
+    assert_eq!(
+        contexts[1].required_account().unwrap().as_str(),
+        "acct_first"
+    );
 }
 
 #[test]
@@ -6467,6 +6511,57 @@ fn transient_backoff_obeys_request_deadline() {
         Err(EngineError::Deadline)
     ));
     assert_eq!(provider.contexts.lock().expect("contexts").len(), 1);
+}
+
+#[test]
+fn interrupted_retry_preparation_keeps_the_required_account_and_transport() {
+    for (error, transport) in [
+        (
+            ProviderError::new(ProviderErrorKind::Unauthorized, UpstreamSendState::Sent)
+                .with_status(401)
+                .with_replay_safe()
+                .with_same_account_retry(),
+            AttemptTransport::Default,
+        ),
+        (
+            ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::NotSent)
+                .with_pre_delivery_transport_fallback(),
+            AttemptTransport::Fallback,
+        ),
+    ] {
+        let operation = generate_operation();
+        let route_plan = plan(&operation);
+        let (coordinator, store, provider) = coordinator(vec![
+            Script::Stream {
+                account_id: "acct_first",
+                items: vec![Err(error)],
+            },
+            Script::Pending,
+            Script::Stream {
+                account_id: "acct_first",
+                items: complete_stream(None),
+            },
+        ]);
+        let mut session = block_on(coordinator.start(
+            model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+            operation,
+            route_plan,
+            None,
+            None,
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        let mut next = Box::pin(session.next_event());
+        assert!(block_on(async { futures::poll!(&mut next) }).is_pending());
+        assert_eq!(provider.contexts.lock().unwrap().len(), 2);
+        drop(next);
+        block_on(session.next_event()).unwrap().unwrap();
+        let contexts = provider.contexts.lock().unwrap();
+        let account = ProviderAccountId::new("acct_first").unwrap();
+        assert_eq!(contexts[2].required_account(), Some(&account));
+        assert_eq!(contexts[2].transport(), transport);
+        assert_eq!(store.state.lock().unwrap().attempts.len(), 2);
+    }
 }
 
 #[test]

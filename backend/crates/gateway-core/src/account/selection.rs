@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::concurrency::{CapacityWait, ConcurrencyQueuePolicy, QueueRejection};
 use crate::identity::ProviderKind;
 use futures::FutureExt;
+use std::borrow::Cow;
 use std::cmp::Reverse;
 
 use super::duty::ShiftUsage;
@@ -305,12 +306,6 @@ pub enum AccountAttemptFeedback {
     CapacityRejected { first_output_ms: Option<u64> },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct AccountFeedbackKey {
-    provider_kind: ProviderKind,
-    account_id: ProviderAccountId,
-}
-
 #[derive(Debug)]
 struct AccountFeedback {
     failure_rate: Mutex<DecayingAccountFailureRate>,
@@ -392,7 +387,7 @@ impl AccountFeedback {
 /// 所有 Provider 共享、按 Provider 和账号隔离的进程内 Smart 健康反馈。
 #[derive(Debug, Default)]
 pub struct AccountFeedbackStats {
-    accounts: RwLock<HashMap<AccountFeedbackKey, AccountFeedback>>,
+    accounts: RwLock<HashMap<ProviderKind, HashMap<ProviderAccountId, AccountFeedback>>>,
     requests: Mutex<super::recent_requests::RecentRequests>,
 }
 
@@ -488,14 +483,11 @@ impl AccountFeedbackStats {
         account_id: &ProviderAccountId,
         now: Instant,
     ) -> (Option<u16>, Option<u64>) {
-        let key = AccountFeedbackKey {
-            provider_kind: provider_kind.clone(),
-            account_id: account_id.clone(),
-        };
         self.accounts
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
+            .get(provider_kind)
+            .and_then(|accounts| accounts.get(account_id))
             .map(|account| account.scheduling_signals_at(now))
             .unwrap_or_default()
     }
@@ -519,15 +511,12 @@ impl AccountFeedbackStats {
         feedback: AccountAttemptFeedback,
         observed_at: Instant,
     ) {
-        let key = AccountFeedbackKey {
-            provider_kind: provider_kind.clone(),
-            account_id: account_id.clone(),
-        };
         if let Some(account) = self
             .accounts
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&key)
+            .get(provider_kind)
+            .and_then(|accounts| accounts.get(account_id))
         {
             account.report_at(feedback, observed_at);
             return;
@@ -535,7 +524,9 @@ impl AccountFeedbackStats {
         self.accounts
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(key)
+            .entry(provider_kind.clone())
+            .or_default()
+            .entry(account_id.clone())
             .or_default()
             .report_at(feedback, observed_at);
     }
@@ -1196,6 +1187,29 @@ impl AccountSelector {
             .collect()
     }
 
+    /// 已有队位仍然合格时只复用该账号，不为一次重查重新排序整个候选池
+    #[must_use]
+    pub fn wait_targets<'a>(
+        &self,
+        candidates: &'a [AccountCandidate],
+        context: &AccountSelectionContext,
+        waiting: &CapacityWait<'_, ProviderAccountId>,
+        required: Option<&ProviderAccountId>,
+    ) -> Cow<'a, [ProviderAccountId]> {
+        if let Some(target) = required.or_else(|| waiting.queued_key()) {
+            if let Some(candidate) = candidates.iter().find(|c| c.account.id() == target)
+                && self.can_wait_for(candidate, context)
+            {
+                return Cow::Borrowed(std::slice::from_ref(candidate.account.id()));
+            }
+            // 固定归属失效时不能将等待范围放宽到其他账号
+            if required.is_some() {
+                return Cow::Borrowed(&[]);
+            }
+        }
+        Cow::Owned(self.wait_candidates(candidates, context))
+    }
+
     /// Provider 先投影续写范围与资格，再将等待候选交给共用评分规则选择队列
     pub async fn wait_for_capacity(
         &self,
@@ -1223,7 +1237,10 @@ impl AccountSelector {
                 .and_then(|last| last.checked_add(context.policy.request_interval()))
                 .map(|at| at.duration_since(SystemTime::now()).unwrap_or_default())
         };
-        if context.policy.strategy() != RotationStrategy::Smart || queue_weight == 0.0 {
+        if keys.len() <= 1
+            || context.policy.strategy() != RotationStrategy::Smart
+            || queue_weight == 0.0
+        {
             return waiting
                 .wait_with_priority_and_retry_after(keys, |_, count| -(count as f64), retry_after)
                 .await;
@@ -1390,12 +1407,7 @@ fn select_quota_candidate<'a>(
             score(right).total_cmp(&score(left))
         } else {
             let earliest = |candidate: &AccountCandidate| {
-                let reset_at = candidate
-                    .signals
-                    .quota_reset_at
-                    .into_iter()
-                    .chain(candidate.planned_weekly_window(now).map(|w| w.reset_at))
-                    .min();
+                let reset_at = candidate.next_reset(config, now).map(|(at, _)| at);
                 (reset_at.is_none(), reset_at)
             };
             earliest(left).cmp(&earliest(right))

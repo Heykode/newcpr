@@ -417,6 +417,201 @@ async fn ops_errors_preserve_historical_plan_and_account_labels() {
 }
 
 #[tokio::test]
+async fn usage_page_and_totals_count_the_first_quarter_only_once_for_precise_ranges() {
+    use admin_observability::UsageRecordStatus::{All, Error, Success};
+
+    let Some(database) = TestDatabase::create("precise_usage_range").await else {
+        return;
+    };
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    let repository = observability_repository(&database.pool);
+    let range = ObservabilityRange::new(
+        now - TimeDelta::minutes(30) + TimeDelta::nanoseconds(123),
+        now,
+    )
+    .unwrap();
+    // All keeps uncommitted business requests visible without making them billable.
+    for (record_status, expected) in [
+        (
+            All,
+            &[
+                "req_observe_failed",
+                "req_observe_uncommitted",
+                "req_observe_success",
+            ][..],
+        ),
+        (Success, &["req_observe_success"][..]),
+        (Error(None), &["req_observe_failed"][..]),
+    ] {
+        let query = |current_page, size| UsageRecordQuery {
+            record_status,
+            range,
+            filter: UsageRecordFilter::default(),
+            current_page,
+            page_size: ObservabilityPageSize::new(size).unwrap(),
+        };
+        let direct = repository.list_usage_records(query(1, 10)).await.unwrap();
+        assert_eq!(direct.total, expected.len() as u64, "{record_status:?}");
+        assert_eq!(
+            direct
+                .items
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "{record_status:?}"
+        );
+        for index in 0..=expected.len() {
+            let current_page = u32::try_from(index + 1).unwrap();
+            let page = repository
+                .list_usage_records(query(current_page, 1))
+                .await
+                .unwrap();
+            assert_eq!(
+                page.total, direct.total,
+                "{record_status:?} page {current_page}"
+            );
+            assert_eq!(
+                page.items.as_slice(),
+                &direct.items[index..(index + 1).min(expected.len())],
+                "{record_status:?} page {current_page}"
+            );
+        }
+    }
+    let observation = admin_observability_store(&database.pool)
+        .usage_insights_observation(
+            admin_observability::TimeRange::new(range.start, range.end).unwrap(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(observation.overview.requests.request_count, 3);
+    assert_eq!(observation.overview.requests.total_tokens, 120);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn usage_summary_keeps_sparse_history_and_dirty_quarters_disjoint() {
+    let Some(database) = TestDatabase::create("usage_sparse_history").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    for minute in [0, 15, 60, 75, 90, 180, 240, 255] {
+        super::analytics::seed(
+            &database.pool,
+            &format!("sparse_{minute}"),
+            start + TimeDelta::minutes(minute),
+            &[],
+        )
+        .await;
+    }
+    super::drain_analytics(&database.pool).await;
+    let repository = observability_repository(&database.pool);
+    let edges = ObservabilityRange::new(
+        start + TimeDelta::minutes(15),
+        start + TimeDelta::minutes(255),
+    )
+    .unwrap();
+    let summary = repository
+        .usage_summary(edges, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(summary.requests.request_count, 6);
+    sqlx::query("update request_analytics_facts set total_tokens=500 where id='sparse_75'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    sqlx::query("insert into request_analytics_pending_buckets(bucket_start,oldest_pending_at) values($1,now()),($2,now())")
+        .bind(start + TimeDelta::minutes(75))
+        .bind(start + TimeDelta::minutes(195))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let history = ObservabilityRange::new(
+        start - TimeDelta::days(1_000_000),
+        start + TimeDelta::days(1_000_000),
+    )
+    .unwrap();
+    let summary = repository
+        .usage_summary(history, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(summary.requests.request_count, 8);
+    assert_eq!(summary.requests.total_tokens, 7 * 120 + 500);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn account_usage_merges_imported_and_native_tokens_for_precise_ranges() {
+    let Some(database) = TestDatabase::create("precise_usage_contribution").await else {
+        return;
+    };
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    super::drain_analytics(&database.pool).await;
+    sqlx::query(
+        "insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         values ($1, 'usage_contribution', array['openai','upstream-model','acct_observe','','','','import'],
+                 '',0,0,'{\"total_tokens\":80}','{}','{}')",
+    )
+    .bind(now - TimeDelta::hours(1))
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let repository = observability_repository(&database.pool);
+    for nanos in [0, 123] {
+        let start = now - TimeDelta::minutes(70) + TimeDelta::nanoseconds(nanos);
+        let range = ObservabilityRange::new(start, now).unwrap();
+        let accounts = repository
+            .provider_account_usage(
+                ProviderAccountUsageQuery::for_accounts(range, vec!["acct_observe".to_owned()])
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accounts[0].total_tokens, Some(200), "start {start}");
+        assert_eq!(accounts[0].models[0].total_tokens, Some(200));
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn account_window_falls_back_to_components_per_import() {
+    use gateway_admin::{model::accounts::AccountUsageWindowQuery, ports::store::AccountStore};
+    let Some(database) = TestDatabase::create("usage_import_tokens").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    sqlx::query(
+        r#"insert into request_analytics_1h
+         (bucket_start,collection,dimensions,outcome,schema_version,histogram_version,counts,costs,distributions)
+         values ($1, 'usage_contribution', array['openai','model','account','','','','total'],
+                 '',0,0,'{"total_tokens":80,"input_tokens":10}','{}','{}'),
+                ($1, 'usage_contribution', array['openai','model','account','','','','parts'],
+                 '',0,0,'{"input_tokens":15,"output_tokens":5}','{}','{}')"#,
+    )
+    .bind(start)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let windows = super::admin_account_store(&database.pool)
+        .load_account_usage_by_windows(&[AccountUsageWindowQuery {
+            models: None,
+            account_id: "account".into(),
+            key: "window".into(),
+            range: admin_observability::TimeRange::new(start, start + TimeDelta::hours(1)).unwrap(),
+        }])
+        .await
+        .unwrap();
+    assert_eq!(windows[0].usage.total_tokens, Some(100));
+    assert_eq!(windows[0].usage.models[0].total_tokens, Some(100));
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_page_should_always_return_total() {
     let Some(database) = TestDatabase::create("usage_page_with_total").await else {
         return;

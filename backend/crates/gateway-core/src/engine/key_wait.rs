@@ -1,32 +1,17 @@
 //! Process-local bounded FIFO positions; Redis remains the admission authority.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use futures::{FutureExt, future::poll_fn, pin_mut, select_biased, task::AtomicWaker};
-use futures_timer::Delay;
-use std::task::Poll;
-
+use crate::concurrency::{ConcurrencyWaitQueue, QueueRejection, WaitTicket};
 use crate::error::{GatewayError, GatewayErrorKind};
 use crate::policy::ClientApiKeyId;
 
 #[derive(Default)]
-struct State {
-    queues: HashMap<ClientApiKeyId, VecDeque<Arc<AtomicWaker>>>,
-    total: usize,
-}
-
-#[derive(Default)]
-pub(super) struct KeyWaitQueue(Arc<Mutex<State>>);
+pub(super) struct KeyWaitQueue(pub(super) ConcurrencyWaitQueue<ClientApiKeyId>);
 
 impl KeyWaitQueue {
     pub fn has_waiters(&self, key: &ClientApiKeyId) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .queues
-            .contains_key(key)
+        self.0.has_waiters(key)
     }
 
     pub fn enqueue(
@@ -35,91 +20,32 @@ impl KeyWaitQueue {
         limit: u32,
         deadline: Instant,
     ) -> Result<KeyWaitTicket, GatewayError> {
-        if Instant::now() >= deadline {
-            return Err(timeout());
-        }
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if state.total >= 1024 || state.queues.get(key).map_or(0, VecDeque::len) >= limit as usize {
-            return Err(GatewayError::new(
-                GatewayErrorKind::ConcurrencyQueueFull,
-                "The gateway request queue is full.",
-            ));
-        }
-        let marker = Arc::new(AtomicWaker::new());
-        state
-            .queues
-            .entry(key.clone())
-            .or_default()
-            .push_back(Arc::clone(&marker));
-        state.total += 1;
-        Ok(KeyWaitTicket {
-            state: Arc::clone(&self.0),
-            key: key.clone(),
-            marker,
-            deadline,
-        })
+        self.0
+            .enqueue(std::slice::from_ref(key), limit, deadline)
+            .map(KeyWaitTicket)
+            .map_err(key_error)
     }
 }
 
-pub(super) struct KeyWaitTicket {
-    state: Arc<Mutex<State>>,
-    key: ClientApiKeyId,
-    marker: Arc<AtomicWaker>,
-    deadline: Instant,
-}
+pub(super) struct KeyWaitTicket(WaitTicket<ClientApiKeyId>);
 
 impl KeyWaitTicket {
     pub fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.0.remaining()
     }
 
     pub async fn retry(&self) -> Result<(), GatewayError> {
-        // Poll Redis only at the head. Already-waiting followers advance immediately
-        // when the preceding ticket leaves, rather than paying a delay per position.
-        Delay::new(Duration::from_millis(100).min(self.remaining())).await;
-        if self.remaining().is_zero() {
-            return Err(timeout());
-        }
-        let head = poll_fn(|cx| {
-            self.marker.register(cx.waker());
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state
-                .queues
-                .get(&self.key)
-                .and_then(VecDeque::front)
-                .is_some_and(|head| Arc::ptr_eq(head, &self.marker))
-            {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .fuse();
-        let deadline = Delay::new(self.remaining()).fuse();
-        pin_mut!(head, deadline);
-        select_biased! {
-            _ = deadline => Err(timeout()),
-            _ = head => if self.remaining().is_zero() { Err(timeout()) } else { Ok(()) },
-        }
+        self.0.retry().await.map_err(key_error)
     }
 }
 
-impl Drop for KeyWaitTicket {
-    fn drop(&mut self) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = None;
-        if let Some(queue) = state.queues.get_mut(&self.key) {
-            queue.retain(|marker| !Arc::ptr_eq(marker, &self.marker));
-            next = queue.front().cloned();
-            if queue.is_empty() {
-                state.queues.remove(&self.key);
-            }
-            state.total -= 1;
-        }
-        drop(state);
-        if let Some(next) = next {
-            next.wake();
-        }
+fn key_error(error: QueueRejection) -> GatewayError {
+    match error {
+        QueueRejection::Timeout => timeout(),
+        QueueRejection::Full => GatewayError::new(
+            GatewayErrorKind::ConcurrencyQueueFull,
+            "The gateway request queue is full.",
+        ),
     }
 }
 
@@ -133,6 +59,7 @@ pub(super) fn timeout() -> GatewayError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_timer::Delay;
 
     #[test]
     fn queue_capacity_and_cancelled_positions_are_reclaimed() {
@@ -150,7 +77,10 @@ mod tests {
         futures::executor::block_on(third.retry()).unwrap();
         drop(third);
         assert!(!queue.has_waiters(&key));
-        assert_eq!(queue.0.lock().unwrap().total, 0);
+        let all: Vec<_> = (0..1024)
+            .map(|_| queue.enqueue(&key, 1024, deadline).unwrap())
+            .collect();
+        drop(all);
     }
 
     #[test]

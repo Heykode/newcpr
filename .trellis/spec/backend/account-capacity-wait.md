@@ -175,13 +175,16 @@ Key 等待不压缩账号窗口。账号层跨 attempt 和 Provider 仍共享截
 
 Key 位置是进程内有界 FIFO（单 Key 配置上限、所有 Key 合计 1024），Redis
 仍拥有并发及 RPM 原子准入。只有队首可以获取并发，拒绝不得记 RPM；
-等待中的后继由前序 Drop 唤醒，队首读取 Redis 保留 100ms 间隔。多实例不承诺全局 FIFO。
+整个准入过程（含入队前的预算检查）响应取消，等待位置随请求释放。后继由前序
+Drop 唤醒；Redis 释放或取消实际删除并发成员后只通知本进程同 Key 队首立即重查，
+保留 100ms 定时复查覆盖跨实例释放、通知竞态和租约过期。多实例不承诺全局 FIFO。
 预算和 RPM 拒绝不能转成等待，也不能提前提交 HTTP/SSE 成功。
 
 Core 在调用准入端口前 arm 清理 guard；明确拒绝才 disarm。未知结果或取消
 通过 `BufferedClientAdmissionPort` 的既有 4096 有界队列执行
 `cancel_admission`，不逐请求 spawn 新后台任务。Redis 先写取消 tombstone，
-再删除对应 active member；迟到 acquire 拒绝该请求 ID。队列满、停机或 Redis
+再删除对应 active member；迟到 acquire 拒绝该请求 ID。writer 收到停机信号后停止
+接收并排空已入队的释放请求。队列满、关闭后新增的释放请求或 Redis
 故障遵循原 writer 的告警和 TTL 收敛，不承诺立即释放。
 
 `engine/key_wait.rs` 和 `engine/capacity_wait.rs` 的私有状态单测只在精确
@@ -240,6 +243,9 @@ Provider `WaitControl::run` 将取消和 deadline 覆盖到账号读取、Store 
   可能已晋升的结果不确定操作须覆盖 execution 到期，不能仅覆盖较短的 waiting 到期。
 - 满队列、断连或超出 drain 上界时保留告警及 TTL 保守回收，不能声称立即清零，
   也不能绕过并发限制。TTL 不是 Redis 数据丢失后恢复全部在途执行状态的保证。
+- 业务调度和晋升已有 `Ownership`。独立的刷新容量、刷新互斥和后台任务申请若在
+  Redis 写入后、guard 交付前取消，接续原命令并仅释放同一授权的 ID 和围栏。
+  不按资源或 owner 清空并发，不重复申请；执行环境或回包丢失时由 TTL 兜底。
 
 **停机不变量（官方 `ff1ea921`）：** `SchedulingLeaseCleanup::acquire()` 的读闸门
 覆盖真实 Redis 直接申请/晋升直到 `track(cancellation, release)` 登记。

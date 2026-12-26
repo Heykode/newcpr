@@ -60,6 +60,10 @@ pub struct ClientAdmissionRestoreResult {
 pub struct ClientAdmissionError;
 
 pub trait ClientAdmissionPort: Send + Sync {
+    fn admission_wait_queue(&self) -> crate::concurrency::ConcurrencyWaitQueue<ClientApiKeyId> {
+        crate::concurrency::ConcurrencyWaitQueue::default()
+    }
+
     /// Renew the existing concurrency member without consuming RPM again.
     fn maintain(
         &self,

@@ -384,6 +384,7 @@ struct PendingAttemptRetry {
     account: crate::account::ProviderAccountId,
     transport: AttemptTransport,
     delay: Duration,
+    delay_started_at: Option<Instant>,
     previous_start: Instant,
     transport_recovery: bool,
     reserve_connection_rotation: bool,
@@ -1012,8 +1013,7 @@ where
     }
 
     async fn prepare_attempt(&mut self) -> Result<Option<PullOutcome>, EngineError> {
-        let mut pending_retry = self.pending_retry.take();
-        let is_connection_recovery = (pending_retry.is_some()
+        let is_connection_recovery = (self.pending_retry.is_some()
             || self.connection_rotation.is_some())
             && self.last_retryable_failure.as_ref().is_some_and(|error| {
                 matches!(
@@ -1025,7 +1025,8 @@ where
         // Wait without a lease, then let the selector and store recheck live admission.
         if is_connection_recovery
             && !self.plan.request_tuning().account_busy_wait_enabled
-            && let Some(mut recovery) = pending_retry.take()
+            && let Some(recovery) = self.pending_retry.as_mut()
+            && recovery.delay_started_at.is_none()
         {
             let interval = self
                 .plan
@@ -1045,6 +1046,7 @@ where
                     return self.finish_exhausted_routing().await;
                 }
                 // Only spend a rotation already authorized by the retry plan.
+                let mut recovery = self.pending_retry.take().expect("pending connection retry");
                 let proxy = self
                     .last_retryable_failure
                     .as_ref()
@@ -1054,28 +1056,32 @@ where
                 self.schedule_connection_rotation(recovery, proxy);
             } else {
                 recovery.delay = recovery.delay.max(interval.min(window));
-                pending_retry = Some(recovery);
             }
         }
-        let is_transport_recovery = pending_retry
+        let is_transport_recovery = self
+            .pending_retry
             .as_ref()
             .is_some_and(|retry| retry.transport_recovery);
-        let connection_rotation_reserved = pending_retry
+        let connection_rotation_reserved = self
+            .pending_retry
             .as_ref()
             .is_some_and(|retry| retry.reserve_connection_rotation);
         if !is_transport_recovery && self.routing_attempts >= self.plan.max_attempts().get() {
             return self.finish_exhausted_routing().await;
         }
-        if let Some(recovery) = pending_retry.as_ref()
-            && !recovery.delay.is_zero()
-        {
+        // 读取被中断时仍沿用首次等待起点，不再重算间隔或消耗换号预算。
+        let remaining_delay = self.pending_retry.as_mut().map_or(Duration::ZERO, |retry| {
+            let started = retry.delay_started_at.get_or_insert_with(Instant::now);
+            retry.delay.saturating_sub(started.elapsed())
+        });
+        if !remaining_delay.is_zero() {
             let deadline = self
                 .connection_budget
                 .startup_remaining()
                 .map_or(self.deadline, |remaining| {
                     self.deadline.min(SystemTime::now() + remaining)
                 });
-            match poll_retry_delay(recovery.delay, self.cancellation.clone(), deadline).await {
+            match poll_retry_delay(remaining_delay, self.cancellation.clone(), deadline).await {
                 RetryDelayBoundary::Elapsed => {}
                 RetryDelayBoundary::Cancelled => {
                     self.finish_interruption(&EngineError::Cancelled).await?;
@@ -1125,10 +1131,9 @@ where
             .checked_add(1)
             .and_then(NonZeroU32::new)
             .ok_or(EngineError::EmptyRoutingPlan)?;
-        // 请求局部恢复钉选在此被一次性消费，只绑定本次 replay attempt；
-        // 外部 required_account 每次 attempt 都重新生效。
-        let (pinned_account, attempt_transport) = if let Some(recovery) = pending_retry {
-            (Some(recovery.account), recovery.transport)
+        // Provider 准备结果返回前保留恢复约束，取消单次读取不能解除钉选。
+        let (pinned_account, attempt_transport) = if let Some(recovery) = &self.pending_retry {
+            (Some(recovery.account.clone()), recovery.transport)
         } else {
             match &self.account_selection {
                 AccountSelection::Diagnostic(account) => (
@@ -1137,7 +1142,7 @@ where
                 ),
                 AccountSelection::Scheduled(_) | AccountSelection::Quality(_, _) => (
                     self.recovery_account
-                        .take()
+                        .clone()
                         .or_else(|| self.account_selection.required_account().cloned()),
                     self.connection_rotation
                         .as_ref()
@@ -1275,15 +1280,17 @@ where
             }),
         );
         let provider_request = ProviderRequest::new(self.operation.clone(), candidate.clone());
-        let stream = match poll_provider(
+        let boundary = poll_provider(
             provider,
             provider_request,
             context,
             self.cancellation.clone(),
             self.deadline,
         )
-        .await
-        {
+        .await;
+        self.pending_retry = None;
+        self.recovery_account = None;
+        let stream = match boundary {
             ProviderBoundary::Cancelled => {
                 self.finish_interruption(&EngineError::Cancelled).await?;
                 return Err(EngineError::Cancelled);
@@ -1920,6 +1927,7 @@ where
                         account: account.clone(),
                         transport: current.transport,
                         delay,
+                        delay_started_at: None,
                         previous_start: current.started_at,
                         transport_recovery: false,
                         reserve_connection_rotation: false,
@@ -1934,6 +1942,7 @@ where
                         account: account.clone(),
                         transport,
                         delay,
+                        delay_started_at: None,
                         previous_start: current.started_at,
                         transport_recovery: true,
                         reserve_connection_rotation: reserve_rotation,
@@ -1945,6 +1954,7 @@ where
                             account: account.clone(),
                             transport,
                             delay,
+                            delay_started_at: None,
                             previous_start: current.started_at,
                             transport_recovery: true,
                             reserve_connection_rotation: false,

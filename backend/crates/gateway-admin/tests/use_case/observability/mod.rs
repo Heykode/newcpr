@@ -888,6 +888,7 @@ struct FixtureObservabilityStore {
     usage_records: Mutex<Vec<UsageListRecord>>,
     dashboard_delay: Mutex<StdDuration>,
     dashboard_summary_calls: AtomicUsize,
+    generation_reads: AtomicUsize,
     metric_summary_calls: AtomicUsize,
     metric_concurrency_calls: AtomicUsize,
     metric_delay: Mutex<StdDuration>,
@@ -923,6 +924,7 @@ impl FixtureObservabilityStore {
             usage_records: Mutex::new(Vec::new()),
             dashboard_delay: Mutex::new(StdDuration::ZERO),
             dashboard_summary_calls: AtomicUsize::new(0),
+            generation_reads: AtomicUsize::new(0),
             metric_summary_calls: AtomicUsize::new(0),
             metric_concurrency_calls: AtomicUsize::new(0),
             metric_delay: Mutex::new(StdDuration::ZERO),
@@ -1016,6 +1018,7 @@ impl ObservabilityStore for FixtureObservabilityStore {
     }
 
     async fn analytics_cache_generation(&self) -> AdminStoreResult<u64> {
+        self.generation_reads.fetch_add(1, Ordering::Relaxed);
         Ok(self.overview.lock().unwrap().analytics.generation)
     }
     async fn usage_insights_observation(

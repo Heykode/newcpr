@@ -49,6 +49,7 @@ pub(super) struct Trace {
     events: Mutex<Vec<&'static str>>,
     client_statuses: Mutex<Vec<u16>>,
     delivery_errors: Mutex<Vec<GatewayError>>,
+    delay_failure: AtomicBool,
     cancelled: AtomicBool,
 }
 
@@ -403,6 +404,10 @@ impl ExecutionSession for FakeSession {
     fn fail_delivery(&mut self, error: GatewayError) -> BoxFuture<'_, Result<(), EngineError>> {
         Box::pin(async move {
             self.trace.cancel();
+            if self.trace.delay_failure.load(Ordering::Relaxed) {
+                self.trace.push("settling_failure");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             if !self.finalized {
                 self.trace.push("delivery_failed");
                 self.trace
@@ -2234,6 +2239,67 @@ async fn streaming_second_commit_request_should_fail_and_finalize_once() {
         trace.snapshot(),
         vec!["next_event", "commit", "next_event", "delivery_failed"]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_during_failed_commit_preserves_the_original_finalization() {
+    for streaming in [true, false] {
+        let trace = Arc::new(Trace::default());
+        trace.delay_failure.store(true, Ordering::Relaxed);
+        let session = if streaming {
+            FakeSession::streaming(
+                trace.clone(),
+                vec![NextStep::Event(delivery(
+                    started(),
+                    CommitRequirement::CommitBeforeDelivery,
+                ))],
+            )
+        } else {
+            FakeSession::buffered(trace.clone(), vec![started(), completed()])
+        }
+        .with_commit_failure();
+        let send = async move {
+            if streaming {
+                stream_execution_response(Box::new(session), None).await
+            } else {
+                collect_execution_response(Box::new(session)).await
+            }
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), send)
+                .await
+                .is_err()
+        );
+        assert_eq!(trace.snapshot().last(), Some(&"settling_failure"));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(trace.snapshot().last(), Some(&"delivery_failed"));
+        assert_eq!(trace.delivery_errors().len(), 1);
+        assert_eq!(trace.client_statuses(), vec![500]);
+    }
+}
+
+#[tokio::test]
+async fn live_commit_failure_records_the_returned_status_before_session_handoff() {
+    use crate::openai::live::{LIVE_KEY, LiveCapture};
+
+    let trace = Arc::new(Trace::default());
+    let body = ProtocolWireEvent::raw_http_body("openai", Bytes::from_static(b"v=0")).unwrap();
+    let session = FakeSession::buffered_provider(trace.clone(), vec![ProviderEvent::wire(body)])
+        .with_commit_failure();
+    let response = api_router(LiveCapture::with_session(session))
+        .await
+        .oneshot(
+            Request::post("/v1/live")
+                .header(AUTHORIZATION, format!("Bearer {LIVE_KEY}"))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"sdp":"v=0"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(trace.snapshot(), ["collect", "commit", "delivery_failed"]);
+    assert_eq!(trace.client_statuses(), vec![500]);
 }
 
 #[tokio::test]

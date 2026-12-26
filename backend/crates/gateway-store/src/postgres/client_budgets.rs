@@ -109,6 +109,12 @@ pub struct PgClientBudgetStore {
     pool: PgPool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SettlementLock {
+    Wait,
+    DeferIfBusy,
+}
+
 impl PgClientBudgetStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
@@ -267,21 +273,20 @@ impl PgClientBudgetStore {
     pub(super) async fn settle_charges(
         &self,
         charges: &[ClientBudgetCharge],
-    ) -> Result<(), ClientBudgetError> {
+        lock: SettlementLock,
+    ) -> Result<(), sqlx::Error> {
         let Some(first) = charges.first() else {
             return Ok(());
         };
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))?;
-        settle_in_transaction(&mut tx, first.key_id.as_str(), charges)
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))?;
-        tx.commit()
-            .await
-            .map_err(|source| ClientBudgetError(Some(source.into())))
+        let mut tx = self.pool.begin().await?;
+        if lock == SettlementLock::DeferIfBusy {
+            // 在数据库端结束锁等待，否则取消 Rust future 后池中的连接仍可能被锁占用。
+            sqlx::query("set local lock_timeout = '10ms'")
+                .execute(&mut *tx)
+                .await?;
+        }
+        settle_in_transaction(&mut tx, first.key_id.as_str(), charges).await?;
+        tx.commit().await
     }
 }
 
@@ -361,7 +366,11 @@ impl ClientBudgetPort for PgClientBudgetStore {
     }
 
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>> {
-        Box::pin(async move { self.settle_charges(std::slice::from_ref(&charge)).await })
+        Box::pin(async move {
+            self.settle_charges(std::slice::from_ref(&charge), SettlementLock::Wait)
+                .await
+                .map_err(|source| ClientBudgetError(Some(source.into())))
+        })
     }
 }
 

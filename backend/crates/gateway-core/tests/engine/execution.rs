@@ -96,6 +96,7 @@ impl ClientAdmissionPort for Admissions {
 #[derive(Default)]
 struct Budget {
     reject: bool,
+    stall_admission: bool,
     active: Arc<AtomicBool>,
     charges: Mutex<Vec<ClientBudgetCharge>>,
     settlement_gate: Mutex<Option<oneshot::Receiver<()>>>,
@@ -106,6 +107,9 @@ struct Budget {
 impl ClientBudgetPort for Budget {
     fn admit(&self, _: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
         Box::pin(async {
+            if self.stall_admission {
+                futures::future::pending::<()>().await;
+            }
             assert!(self.active.load(Ordering::SeqCst));
             if self.reject {
                 Err(
@@ -154,6 +158,7 @@ fn service(admissions: Arc<Admissions>, budget: Arc<Budget>) -> DefaultExecution
 
 #[derive(Default)]
 struct QueueAdmissions {
+    waiting: gateway_core::concurrency::ConcurrencyWaitQueue<ClientApiKeyId>,
     busy: AtomicBool,
     acquired: AtomicBool,
     rate_limited: AtomicBool,
@@ -162,7 +167,23 @@ struct QueueAdmissions {
     grants: AtomicUsize,
 }
 
+impl QueueAdmissions {
+    fn remove(&self, key: &ClientApiKeyId) -> bool {
+        let removed = self.acquired.swap(false, Ordering::SeqCst);
+        if removed {
+            self.waiting.notify_capacity_available(key);
+        }
+        removed
+    }
+}
+
 impl ClientAdmissionPort for QueueAdmissions {
+    fn admission_wait_queue(
+        &self,
+    ) -> gateway_core::concurrency::ConcurrencyWaitQueue<ClientApiKeyId> {
+        self.waiting.clone()
+    }
+
     fn admit(
         &self,
         request: ClientAdmissionRequest,
@@ -175,7 +196,10 @@ impl ClientAdmissionPort for QueueAdmissions {
                     ClientAdmissionRejection::RateLimited,
                 ));
             }
-            if self.busy.load(Ordering::SeqCst) || !request.allow_concurrency_acquire {
+            if self.busy.load(Ordering::SeqCst)
+                || self.acquired.load(Ordering::SeqCst)
+                || !request.allow_concurrency_acquire
+            {
                 return Ok(ClientAdmissionDecision::Rejected(
                     ClientAdmissionRejection::ConcurrencyLimited,
                 ));
@@ -190,13 +214,13 @@ impl ClientAdmissionPort for QueueAdmissions {
     }
     fn release<'a>(
         &'a self,
-        _: &'a ClientApiKeyId,
+        key: &'a ClientApiKeyId,
         _: &'a ModelRequestId,
     ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
-        Box::pin(async { Ok(self.acquired.swap(false, Ordering::SeqCst)) })
+        Box::pin(async move { Ok(self.remove(key)) })
     }
-    fn abandon(&self, _: &ClientApiKeyId, _: &ModelRequestId) {
-        self.acquired.store(false, Ordering::SeqCst);
+    fn abandon(&self, key: &ClientApiKeyId, _: &ModelRequestId) {
+        self.remove(key);
     }
     fn restore(
         &self,
@@ -208,13 +232,21 @@ impl ClientAdmissionPort for QueueAdmissions {
 
 fn queue_service(admissions: Arc<QueueAdmissions>, max_waiting: u32) -> DefaultExecutionService {
     DefaultExecutionService::new(
-        RuntimeSnapshotHandle::new(start_snapshot().with_request_tuning(
-            gateway_core::routing::RequestTuning {
+        RuntimeSnapshotHandle::new(
+            start_snapshot_with_policy(
+                1,
+                true,
+                RateLimits {
+                    max_concurrency: 1,
+                    ..RateLimits::unlimited()
+                },
+            )
+            .with_request_tuning(gateway_core::routing::RequestTuning {
                 max_waiting_per_key: max_waiting,
                 key_concurrency_wait_timeout_seconds: 1,
                 ..Default::default()
-            },
-        )),
+            }),
+        ),
         Arc::new(TrackingExecutionStore::default()),
         ProviderRegistry::default(),
         admissions,
@@ -247,6 +279,70 @@ fn key_queue_admits_after_capacity_returns_for_all_client_transports() {
             drop(started);
         });
     }
+}
+
+#[test]
+fn key_queue_reclaims_cancelled_positions_and_wakes_only_the_next_request() {
+    use futures::FutureExt as _;
+    block_on(async {
+        for at_head in [true, false] {
+            let admissions = Arc::new(QueueAdmissions::default());
+            let service = queue_service(admissions.clone(), 2);
+            let start = || service.start(request(&service, ClientTransport::HttpSse));
+            let running = start().await.unwrap();
+            let mut other = start();
+            let mut cancelled = start();
+            if !at_head {
+                assert!(futures::poll!(other.as_mut()).is_pending());
+            }
+            assert!(futures::poll!(cancelled.as_mut()).is_pending());
+            if at_head {
+                assert!(futures::poll!(other.as_mut()).is_pending());
+            }
+            assert!(
+                matches!(start().now_or_never(), Some(Err(e)) if e.kind() == GatewayErrorKind::ConcurrencyQueueFull)
+            );
+            drop(cancelled);
+            let mut replacement = start();
+            assert!(futures::poll!(replacement.as_mut()).is_pending());
+            drop(running);
+            assert!(futures::poll!(replacement.as_mut()).is_pending());
+            let first = other
+                .now_or_never()
+                .expect("release must wake the queue head")
+                .unwrap();
+            assert!(futures::poll!(replacement.as_mut()).is_pending());
+            drop(first);
+            drop(
+                replacement
+                    .now_or_never()
+                    .expect("next release wakes successor")
+                    .unwrap(),
+            );
+            assert_eq!(admissions.grants.load(Ordering::SeqCst), 3);
+        }
+    });
+}
+
+#[test]
+fn shutdown_cancels_the_budget_check_before_key_queue_entry() {
+    block_on(async {
+        let admissions = Arc::new(QueueAdmissions::default());
+        admissions.busy.store(true, Ordering::SeqCst);
+        let service = queue_service(admissions.clone(), 1).with_budget(Arc::new(Budget {
+            stall_admission: true,
+            ..Default::default()
+        }));
+        let mut pending = service.start(request(&service, ClientTransport::HttpJson));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        let mut shutdown = std::pin::pin!(service.shutdown_executions());
+        assert!(futures::poll!(shutdown.as_mut()).is_pending());
+        assert!(
+            matches!(futures::poll!(pending.as_mut()), std::task::Poll::Ready(Err(e)) if e.kind() == GatewayErrorKind::Cancelled)
+        );
+        assert!(futures::poll!(shutdown.as_mut()).is_ready());
+        assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
+    });
 }
 
 #[test]
