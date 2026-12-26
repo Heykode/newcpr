@@ -1204,7 +1204,11 @@ match window statistics by exact stable window key.
 - Weekly reset opt-in and threshold remain in the existing per-account AutoReset panel.
   Both expiry lead and weekly remainder have visible labels, accessible names and
   units in legacy and combined modes. Hidden fields must not leave visible labels.
+- Device queries show a single in-dialog failure state, distinct from a successfully
+  loaded empty list. Keep refresh available on failure. Show the all-device action
+  only with a loaded list and retain its confirmation, including for an empty list.
 - Device sign-out with changed identity, invalidated session or unconfirmed result
+  (including HTTP 200 with `request_unconfirmed` or `sign_out_unconfirmed`)
   clears stale devices and keeps the error in the dialog. Refresh only the list,
   never replay a mutation. Ignore late results across close/reopen or account changes.
 - Warmup edits a `string[]` with `BaseInputTag`; read legacy/saved strings by splitting on `;`,

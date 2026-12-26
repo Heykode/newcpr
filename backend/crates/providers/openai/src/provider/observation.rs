@@ -952,10 +952,6 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
                 None => error,
             }
         }
-        CredentialSelectionError::QuotaPolicyFiltered => provider_error(
-            ProviderErrorKind::RequestPolicyDenied,
-            UpstreamSendState::NotSent,
-        ),
         CredentialSelectionError::SessionPolicyRestricted => provider_error(
             ProviderErrorKind::SessionPolicyRestricted,
             UpstreamSendState::NotSent,

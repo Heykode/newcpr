@@ -231,6 +231,23 @@ impl CredentialSelectionInput<'_> {
                 .is_some_and(CodexSessionAffinity::follow_only)
     }
 
+    fn exclude_unavailable_routes(
+        &self,
+        candidates: &[AccountCandidate],
+        excluded: &mut BTreeSet<ProviderAccountId>,
+    ) {
+        // 暂停仅排除本轮候选，严格子线程仍可等待额度恢复或主线程迁移。
+        for candidate in candidates {
+            if (!self.attempt.is_quality_retest() && candidate.account.quota_paused())
+                || self
+                    .attempt
+                    .excludes_proxy(candidate.account.outbound_proxy())
+            {
+                excluded.insert(candidate.account.id().clone());
+            }
+        }
+    }
+
     fn reserved_concurrency(&self) -> u32 {
         if self.guardian
             && !self.attempt.is_quality_check()
@@ -717,7 +734,6 @@ impl CodexCredentialSelector {
                     CredentialSelectionError::SessionBound(_)
                         | CredentialSelectionError::ContinuationOwnerChanged
                         | CredentialSelectionError::SessionMigrationBlocked
-                        | CredentialSelectionError::QuotaPolicyFiltered
                         | CredentialSelectionError::SessionPolicyRestricted
                 )
             {
@@ -747,60 +763,51 @@ impl CodexCredentialSelector {
         }
         let mut universe = None;
         let mut retry = 0;
+        let mut refresh_candidates = false;
         loop {
-            let result = self
+            match self
                 .select_snapshot(
                     request,
                     cyber_policy_session_key,
                     &mut universe,
                     queue_rejection,
+                    refresh_candidates,
                 )
-                .await;
-            if allow_queue
-                && request.follows_root()
-                && matches!(
-                    result,
-                    Err(CredentialSelectionError::NoEligibleCredential
-                        | CredentialSelectionError::WebSocketUnavailable { .. }
-                        | CredentialSelectionError::QuotaExhausted { .. }
-                        | CredentialSelectionError::SessionPolicyRestricted
-                        | CredentialSelectionError::QuotaPolicyFiltered
-                        | CredentialSelectionError::CapacityUnavailable { .. })
-                )
+                .await
             {
-                return self
-                    .select_with_capacity_wait(request, cyber_policy_session_key, universe.as_ref())
-                    .await;
-            }
-            if matches!(
-                result,
-                Err(CredentialSelectionError::AccountAdmissionChanged)
-            ) {
-                if request.attempt.cancellation().is_cancelled() {
-                    return Err(CredentialSelectionError::Cancelled);
+                Ok(Some(lease)) => return Ok(lease),
+                Err(
+                    CredentialSelectionError::NoEligibleCredential
+                    | CredentialSelectionError::WebSocketUnavailable { .. }
+                    | CredentialSelectionError::QuotaExhausted { .. }
+                    | CredentialSelectionError::SessionPolicyRestricted
+                    | CredentialSelectionError::CapacityUnavailable { .. },
+                ) if allow_queue && request.follows_root() => {
+                    return self
+                        .select_with_capacity_wait(
+                            request,
+                            cyber_policy_session_key,
+                            universe.as_ref(),
+                        )
+                        .await;
                 }
-                if request.attempt.deadline().is_elapsed() {
-                    break;
+                Ok(None) => {}
+                Err(CredentialSelectionError::AccountAdmissionChanged) => {
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-                continue;
+                Err(CredentialSelectionError::AccountSnapshotChanged) if retry < 3 => {
+                    retry += 1;
+                    request.attempt.trace().record(
+                        "account.snapshot_conflict",
+                        serde_json::json!({
+                            "retryCount": retry, "maxRetries": 3,
+                        }),
+                    );
+                }
+                Err(error) => return Err(error),
             }
-            if !matches!(
-                result,
-                Err(CredentialSelectionError::AccountSnapshotChanged)
-            ) {
-                return result;
-            }
-            if retry == 3 {
-                break;
-            }
-            retry += 1;
-            request.attempt.trace().record(
-                "account.snapshot_conflict",
-                serde_json::json!({
-                    "retryCount": retry, "maxRetries": 3,
-                }),
-            );
+            // 重选必须读取完整候选，即使其他请求已回填同一投影。
+            refresh_candidates = true;
             if request.attempt.cancellation().is_cancelled() {
                 return Err(CredentialSelectionError::Cancelled);
             }
@@ -811,16 +818,18 @@ impl CodexCredentialSelector {
         Err(CredentialSelectionError::AccountSnapshotChanged)
     }
 
+    /// `Ok(None)` 仅表示缓存投影不再适用，需要完整重扫，不是凭据冲突。
     async fn select_snapshot(
         &self,
         request: &CredentialSelectionInput<'_>,
         cyber_policy_session_key: Option<&ProviderSessionAffinityKey>,
         universe: &mut Option<BTreeSet<ProviderAccountId>>,
         queue_rejection: Option<gateway_core::concurrency::QueueRejection>,
-    ) -> Result<CodexCredentialLease, CredentialSelectionError> {
+        refresh_candidates: bool,
+    ) -> Result<Option<CodexCredentialLease>, CredentialSelectionError> {
         let diagnostic = request.attempt.is_diagnostic_required_account();
         let quality = request.attempt.is_quality_check();
-        let mut projection = self.read_projection(request).await?;
+        let mut projection = self.read_projection(request, refresh_candidates).await?;
         let mut accounts = match projection.owner() {
             Some(owner) => self
                 .repository
@@ -957,7 +966,7 @@ impl CodexCredentialSelector {
         if let Some(cached) = projection.candidates.as_ref() {
             let Some(current) = candidates.pop() else {
                 self.invalidate_projection(&projection);
-                return Err(CredentialSelectionError::AccountSnapshotChanged);
+                return Ok(None);
             };
             if cached
                 .iter()
@@ -967,7 +976,7 @@ impl CodexCredentialSelector {
                 })
             {
                 self.invalidate_projection(&projection);
-                return Err(CredentialSelectionError::AccountSnapshotChanged);
+                return Ok(None);
             }
             candidates = cached
                 .iter()
@@ -1046,29 +1055,7 @@ impl CodexCredentialSelector {
             .await;
         let mut excluded = request.attempt.excluded_accounts().clone();
         if !diagnostic {
-            for candidate in &candidates {
-                if request
-                    .attempt
-                    .excludes_proxy(candidate.account.outbound_proxy())
-                {
-                    excluded.insert(candidate.account.id().clone());
-                }
-                if candidate.account.quota_paused() {
-                    if request
-                        .attempt
-                        .account_selection_policy()
-                        .account_affinity()
-                        == gateway_core::account::AccountAffinity::Strict
-                        && request
-                            .session_affinity_observation
-                            .is_some_and(CodexSessionAffinity::follow_only)
-                        && affinity.bound_account() == Some(candidate.account.id())
-                    {
-                        return Err(CredentialSelectionError::QuotaPolicyFiltered);
-                    }
-                    excluded.insert(candidate.account.id().clone());
-                }
-            }
+            request.exclude_unavailable_routes(&candidates, &mut excluded);
         }
         if let Some(state) = cyber_policy_scope
             .as_ref()
@@ -1176,7 +1163,7 @@ impl CodexCredentialSelector {
                 })
             {
                 self.invalidate_projection(&projection);
-                return Err(CredentialSelectionError::AccountSnapshotChanged);
+                return Ok(None);
             }
             let Some(selection) = selection else {
                 let cooldown_retry = candidates
@@ -1255,7 +1242,7 @@ impl CodexCredentialSelector {
             {
                 if projection.candidates.is_some() {
                     self.invalidate_projection(&projection);
-                    return Err(CredentialSelectionError::AccountSnapshotChanged);
+                    return Ok(None);
                 }
                 excluded.insert(account.id().clone());
                 continue;
@@ -1281,7 +1268,7 @@ impl CodexCredentialSelector {
                 ProviderLeaseAcquisition::Busy { retry_after } => {
                     if projection.candidates.is_some() {
                         self.invalidate_projection(&projection);
-                        return Err(CredentialSelectionError::AccountSnapshotChanged);
+                        return Ok(None);
                     }
                     capacity_unavailable = true;
                     affinity.observe_lease_busy(account.id());
@@ -1409,7 +1396,7 @@ impl CodexCredentialSelector {
                         self.invalidate_projection(&projection);
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
-                    return Ok(CodexCredentialLease {
+                    return Ok(Some(CodexCredentialLease {
                         catalog: catalog_snapshot
                             .as_ref()
                             .and_then(|s| s.account_content(&account)),
@@ -1429,7 +1416,7 @@ impl CodexCredentialSelector {
                             .cloned(),
                         capacity: capacity.map(AccountCapacitySnapshot::with_acquired_request),
                         guard,
-                    });
+                    }));
                 }
             }
         }
@@ -2783,8 +2770,6 @@ pub enum CredentialSelectionError {
     SessionPolicyRestricted,
     #[error("the original session account is unavailable and migration is disabled")]
     SessionMigrationBlocked,
-    #[error("account quota policy prevents scheduling for this session")]
-    QuotaPolicyFiltered,
     #[error("all eligible Codex accounts have exhausted their quota")]
     QuotaExhausted { reset_at: Option<SystemTime> },
     #[error("Codex account capacity is unavailable")]

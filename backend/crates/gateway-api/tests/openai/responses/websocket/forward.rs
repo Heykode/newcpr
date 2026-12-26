@@ -920,6 +920,30 @@ async fn initial_capacity_failure_offers_client_retry_with_upstream_correlation(
 }
 
 #[tokio::test]
+async fn strict_child_quota_timeout_preserves_reason_on_http_and_websocket() {
+    let reason = "The parent session's account is paused by its quota limit. Timed out waiting for the session to switch accounts.";
+    let provider = ProviderError::new(
+        ProviderErrorKind::ConcurrencyQueueTimeout,
+        UpstreamSendState::NotSent,
+    )
+    .with_retry_prohibited()
+    .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(reason, None, None));
+    let error = EngineError::Provider(provider);
+    let http = gateway_api::openai::error::engine_error_response(&error);
+    assert_eq!(http.status().as_u16(), 429);
+    let bytes = axum::body::to_bytes(http.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["message"], reason);
+    assert_eq!(body["error"]["code"], "concurrency_queue_timeout");
+    assert_eq!(body["error"]["type"], "rate_limit_error");
+    let ws = initial_error(error, vec![]).await;
+    assert_eq!(ws["status"], 429);
+    assert_eq!(ws["error"], body["error"]);
+}
+
+#[tokio::test]
 async fn native_queue_timeout_projects_the_same_recovery_on_http_and_websocket() {
     for (admitted, status, code) in [
         (false, 429, "concurrency_queue_timeout"),

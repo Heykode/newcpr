@@ -1,10 +1,17 @@
 import type { Ref } from 'vue'
 import type { AccountDevices, DeviceSignOut } from '@/api'
-import { computed, shallowRef, watch } from 'vue'
+import { shallowRef, watch } from 'vue'
 import { getAccountDevices, signOutAccountDevices } from '@/api'
 import { toast } from '@/components/base/BaseToast'
 import { useRequestState } from '@/composables/useRequestState'
 import { t } from '@/i18n'
+
+const staleDeviceListCodes = new Set([
+  'cpr_voided_early',
+  'account_changed',
+  'request_unconfirmed',
+  'sign_out_unconfirmed',
+])
 
 export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
   const devices = shallowRef<AccountDevices | null>(null)
@@ -18,7 +25,7 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
     action.error.value = ''
     const version = request.start()
     try {
-      const result = await getAccountDevices({ accountId: accountId.value }, { signal: request.signal })
+      const result = await getAccountDevices({ accountId: accountId.value }, { signal: request.signal, silent: true })
       if (request.isCurrent(version))
         devices.value = result
     }
@@ -42,7 +49,7 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
       if (!action.isCurrent(version))
         return
       if (result.problem) {
-        if (result.problem.code === 'cpr_voided_early' || result.problem.code === 'account_changed') {
+        if (staleDeviceListCodes.has(result.problem.code)) {
           action.error.value = result.problem.message.trim() || t('accounts.devices.requestUnconfirmed', { message: '' }).trim()
           devices.value = null
           return
@@ -84,7 +91,8 @@ export function useAccountDevices(accountId: Ref<string>, open: Ref<boolean>) {
   return {
     devices,
     loading: request.loading,
-    error: computed(() => request.error.value || action.error.value),
+    queryError: request.error,
+    actionError: action.error,
     busy: action.loading,
     confirmAll,
     load,

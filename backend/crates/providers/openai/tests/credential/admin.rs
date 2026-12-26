@@ -853,6 +853,86 @@ async fn ordinary_jwt_import_does_not_call_pat_whoami_even_when_client_is_config
 }
 
 #[tokio::test]
+async fn oauth_import_without_workspace_supports_device_management_without_refresh() {
+    use gateway_admin::model::account_devices::DeviceSignOut;
+    use gateway_core::account::ProviderAccountStore as _;
+    use serde_json::json;
+
+    let server = MockServer::start().await;
+    let token = test_jwt(json!({
+        "exp": (Utc::now() + chrono::Duration::days(1)).timestamp(),
+        "https://api.openai.com/auth": {"chatgpt_user_id": "device-fixture"}
+    }));
+    let imported = pat_service(&server)
+        .prepare_import_document(json!({"accessToken": token}))
+        .await
+        .unwrap()
+        .into_accounts()
+        .remove(0);
+    assert_eq!(imported.account.upstream_user_id(), Some("device-fixture"));
+    assert!(imported.account.upstream_account_id().is_none());
+    assert!(!imported.account.has_refresh_token());
+    let id = imported.account.id().clone();
+    let store = Arc::new(crate::support::MemoryAccountStore::default());
+    store.create_account(imported).await.unwrap();
+    let admin = crate::admin::initialized_test_bundle(store, server.uri())
+        .await
+        .admin_provider();
+    let current = json!({"session_id": "current", "is_current_device": true});
+    let other = json!({"session_id": "other", "is_current_device": false});
+    Mock::given(method("GET"))
+        .and(path("/backend-api/accounts/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices":[current,other]})))
+        .up_to_n_times(2)
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/accounts/sessions/revoke"))
+        .and(wiremock::matchers::body_json(json!({"session_id":"other"})))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/backend-api/accounts/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"devices":[current]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/accounts/logout_all"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let list = admin.devices(&id).await.unwrap();
+    assert_eq!(list.devices.len(), 2);
+    assert!(!list.devices[0].can_sign_out);
+    assert!(list.devices[1].can_sign_out);
+    let operation = DeviceSignOut::One(list.devices[1].id.clone());
+    let result = admin
+        .sign_out_devices(&id, &list.version, operation)
+        .await
+        .unwrap();
+    assert_eq!(result.completed, 1);
+    assert!(result.problem.is_none());
+    let all = admin
+        .sign_out_devices(&id, &list.version, DeviceSignOut::All)
+        .await
+        .unwrap();
+    assert!(all.all_requested);
+    assert!(all.problem.is_none());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 5);
+    assert!(requests[4].body.is_empty());
+    for request in requests {
+        assert_eq!(request.headers["authorization"], format!("Bearer {token}"));
+        assert!(!request.headers.contains_key("chatgpt-account-id"));
+    }
+}
+
+#[tokio::test]
 async fn oauth_import_uses_official_chatgpt_access_token_claims() {
     let access_token = test_jwt(serde_json::json!({
         "email": "top-level@example.com",
