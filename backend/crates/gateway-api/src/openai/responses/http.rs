@@ -591,8 +591,8 @@ impl PendingExecution {
     }
 
     pub(in crate::openai) async fn fail_delivery(&mut self, error: GatewayError) {
-        if let Some(session) = self.session.as_mut() {
-            let _ = session.fail_delivery(error).await;
+        if let Some(session) = self.session.take() {
+            finish_failed_delivery(session, error).await;
         }
     }
 
@@ -875,9 +875,8 @@ impl ResponsesStreamState {
     }
 
     async fn fail_delivery(&mut self, error: GatewayError) {
-        if let Some(session) = self.session.as_mut() {
-            let _ = session.fail_delivery(error).await;
-            self.execution_terminal = session.is_finalized();
+        if let Some(session) = self.session.take() {
+            self.execution_terminal = finish_failed_delivery(session, error).await;
         }
     }
 
@@ -921,6 +920,29 @@ impl Drop for ResponsesStreamState {
         // Body drop 后由 Core 继续状态机清理，HTTP body 生命周期不等待它。
         detach_finalize(session);
     }
+}
+
+// 错误响应正常等待原结算；路由或响应体被丢弃时，只取消等待，不重启终结流程。
+async fn finish_failed_delivery(
+    mut session: Box<dyn ExecutionSession>,
+    error: GatewayError,
+) -> bool {
+    let finish = async move {
+        let _ = session.fail_delivery(error).await;
+        if !session.is_finalized() {
+            session.cancel();
+            session.detach_finalize().await;
+        }
+    };
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        finish.await;
+        return true;
+    };
+    if let Err(error) = runtime.spawn(finish).await {
+        tracing::warn!(panicked = error.is_panic(), "执行会话终结任务未能完成");
+        return false;
+    }
+    true
 }
 
 fn detach_finalize(session: Box<dyn ExecutionSession>) {

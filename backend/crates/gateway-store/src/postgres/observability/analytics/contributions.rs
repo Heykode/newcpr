@@ -129,6 +129,13 @@ impl AnalyticsSnapshot<'_> {
         if let Some(counters) = selection.counters {
             q.push(" where c.key=any(").push_bind(counters).push(")");
         }
+        if account_models.is_some() {
+            // 每条补录独立决定是否回退到分项，避免同组其他记录的总量掩盖缺失值
+            q.push(" union all select output_bucket,name,'count','window_total_tokens',
+                coalesce((counts->>'total_tokens')::numeric,
+                    coalesce((counts->>'input_tokens')::numeric,0) + coalesce((counts->>'output_tokens')::numeric,0))
+                from matching");
+        }
         if selection.costs {
             q.push(" union all select output_bucket,name,'cost',c.key,c.value::numeric from matching cross join lateral jsonb_each_text(costs) c");
         }
@@ -144,14 +151,17 @@ impl AnalyticsSnapshot<'_> {
         while let Some(row) = rows.try_next().await.map_err(|e| {
             postgres_unavailable("read maintained aggregate contributions").with_source(e)
         })? {
-            let mut name: String = get(&row, "name")?;
-            if account_models.is_some() {
+            let name: String = get(&row, "name")?;
+            let key = if account_models.is_some() {
+                // 原生账号状态按原始窗口起点建键，保留 PostgreSQL 无法往返的纳秒部分
                 let key: (String, String) = serde_json::from_str(&name)
                     .map_err(|_| invalid("invalid aggregate account key"))?;
-                name = serde_json::to_string(&key)
+                let name = serde_json::to_string(&key)
                     .map_err(|_| invalid("encode aggregate account key"))?;
-            }
-            let key = (get(&row, "output_bucket")?, name);
+                (range.start, name)
+            } else {
+                (get(&row, "output_bucket")?, name)
+            };
             let state = states.entry(key).or_default();
             if model_providers {
                 state
@@ -171,34 +181,6 @@ impl AnalyticsSnapshot<'_> {
                     // 只标记指标已知，不虚构请求明细、延迟样本或费用覆盖率
                     state.increment(&format!("{name}_known_count"), 1)?;
                 }
-            }
-            if selection.counters.is_none() {
-                let total = counts
-                    .get("total_tokens")
-                    .map(|v| v.parse::<i128>())
-                    .transpose()
-                    .map_err(|_| invalid("aggregate token overflow"))?;
-                let token_delta = match total {
-                    Some(total) => total,
-                    None => {
-                        let input = counts
-                            .get("input_tokens")
-                            .map(|v| v.parse::<i128>())
-                            .transpose()
-                            .map_err(|_| invalid("aggregate input overflow"))?
-                            .unwrap_or_default();
-                        let output = counts
-                            .get("output_tokens")
-                            .map(|v| v.parse::<i128>())
-                            .transpose()
-                            .map_err(|_| invalid("aggregate output overflow"))?
-                            .unwrap_or_default();
-                        input
-                            .checked_add(output)
-                            .ok_or_else(|| invalid("aggregate token overflow"))?
-                    }
-                };
-                apply_count(state, "window_total_tokens", token_delta)?;
             }
             let costs = get::<Option<sqlx::types::Json<BTreeMap<String, String>>>>(&row, "costs")?
                 .map(|v| v.0)

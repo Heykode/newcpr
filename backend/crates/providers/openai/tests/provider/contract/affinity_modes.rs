@@ -1209,14 +1209,22 @@ async fn quota_pause_preserves_strict_child_owner_and_other_modes_can_use_backup
                     generate("quota-root", Some("child"), None),
                     mode_context(mode).with_request_tuning(gateway_core::routing::RequestTuning {
                         account_busy_wait_enabled: wait,
+                        account_concurrency_wait_timeout_seconds: 1,
                         ..Default::default()
                     }),
                 )
                 .await;
             if mode == AccountAffinity::Strict {
                 let error = result.err().expect("strict child cannot migrate root");
-                assert_eq!(error.kind(), ProviderErrorKind::RequestPolicyDenied);
+                assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
+                assert!(error.retry_is_prohibited());
                 assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+                assert_eq!(
+                    gateway_core::error::GatewayError::from_provider(&error).client_message(),
+                    "The parent session's account is paused by its quota limit. Timed out waiting for the session to switch accounts."
+                );
+                assert_eq!(leases.requests.lock().unwrap().len(), 1);
+                assert_eq!(leases.capacity.promotions.load(Ordering::SeqCst), 0);
             } else {
                 assert_eq!(
                     result.unwrap().metadata().provider_account_id().as_str(),
@@ -1254,26 +1262,149 @@ async fn strict_child_wait_rechecks_quota_pause_and_releases_queue_slot() {
             .unwrap(),
     );
     leases.capacity.set_load("acct_scope_old", 1);
-    let waiting = provider.execute(
-        generate("quota-root", Some("child"), None),
-        mode_context(AccountAffinity::Strict).with_request_tuning(
-            gateway_core::routing::RequestTuning {
-                account_busy_wait_enabled: true,
-                ..Default::default()
-            },
-        ),
-    );
-    tokio::pin!(waiting);
-    tokio::select! {
-        result = &mut waiting => panic!("expected queue: {:?}",result.err()),
-        () = async { while leases.capacity.waiting.load(Ordering::SeqCst) == 0 { tokio::task::yield_now().await; } } => {},
+    for paused in [true, false] {
+        store.set_quota_paused("acct_scope_old", !paused);
+        let waiting = provider.execute(
+            generate("quota-root", Some("child"), None),
+            mode_context(AccountAffinity::Strict).with_request_tuning(
+                gateway_core::routing::RequestTuning {
+                    account_busy_wait_enabled: true,
+                    account_concurrency_wait_timeout_seconds: 1,
+                    ..Default::default()
+                },
+            ),
+        );
+        tokio::pin!(waiting);
+        tokio::select! {
+            result = &mut waiting => panic!("expected queue: {:?}",result.err()),
+            () = async { while leases.capacity.waiting.load(Ordering::SeqCst) == 0 { tokio::task::yield_now().await; } } => {},
+        }
+        store.set_quota_paused("acct_scope_old", paused);
+        let error = timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), ProviderErrorKind::ConcurrencyQueueTimeout);
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+        assert!(error.retry_is_prohibited());
+        let gateway = gateway_core::error::GatewayError::from_provider(&error);
+        assert_eq!(gateway.client_message().contains("quota limit"), paused);
+        assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 0);
     }
-    store.set_quota_paused("acct_scope_old", true);
-    let error = timeout(Duration::from_secs(2), waiting)
+    assert_eq!(leases.capacity.waits.lock().unwrap().len(), 2);
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn strict_child_waits_for_quota_recovery_or_parent_migration() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let primary = "acct_subagent_a";
+    let spare = "acct_subagent_b";
+    create_account(&store, primary).await;
+    store.set_quota_settings(
+        primary,
+        serde_json::from_value(json!({"codex:18000s": {"limitPercent": 95}})).unwrap(),
+    );
+    let server = MockServer::start().await;
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    leases.capacity.enabled.store(true, Ordering::SeqCst);
+    let (provider, quota) = provider_and_quota_with_affinity_and_base_url_and_leases(
+        &store,
+        Arc::default(),
+        server.uri(),
+        leases.clone(),
+        0,
+    );
+    let observe = async |used: u8| {
+        quota
+            .synchronize_passive_headers(
+                &store.account(primary).unwrap(),
+                &[
+                    ("x-codex-primary-used-percent".into(), used.to_string()),
+                    ("x-codex-primary-window-minutes".into(), "300".into()),
+                ],
+                SystemTime::now(),
+                provider_openai::credential::QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap();
+        assert_eq!(store.account(primary).unwrap().quota_paused(), used >= 95);
+    };
+    let run = async |id: &str, child: Option<&str>, cancel: CancellationToken| {
+        let attempt = context_with_policy(
+            id,
+            cancel,
+            contract_account_scope(),
+            account_policy().with_account_affinity(AccountAffinity::Strict),
+        )
+        .with_request_tuning(gateway_core::routing::RequestTuning {
+            account_busy_wait_enabled: false,
+            max_waiting_per_account: 1,
+            account_concurrency_wait_timeout_seconds: 3,
+            ..Default::default()
+        });
+        provider
+            .execute(generate("quota-root", child, None), attempt)
+            .await
+            .map(|stream| stream.metadata().provider_account_id().clone())
+    };
+    assert_eq!(
+        run("req_seed", None, CancellationToken::new())
+            .await
+            .unwrap()
+            .as_str(),
+        primary
+    );
+    create_account(&store, spare).await;
+    observe(96).await;
+    let cancel = CancellationToken::new();
+    let mut pending = std::pin::pin!(run("req_cancel", Some("child"), cancel.clone()));
+    assert!(
+        timeout(Duration::from_millis(160), pending.as_mut())
+            .await
+            .is_err()
+    );
+    assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 1);
+    let full = run("req_full", Some("child"), CancellationToken::new())
         .await
-        .unwrap()
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), ProviderErrorKind::RequestPolicyDenied);
+        .unwrap_err();
+    assert_eq!(full.kind(), ProviderErrorKind::ConcurrencyQueueFull);
+    assert!(full.retry_is_prohibited());
+    assert_eq!(full.send_state(), UpstreamSendState::NotSent);
+    cancel.cancel();
+    assert_eq!(
+        pending.await.unwrap_err().kind(),
+        ProviderErrorKind::Cancelled
+    );
     assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 0);
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
+
+    let mut waiting = std::pin::pin!(run("req_resume", Some("child"), CancellationToken::new()));
+    assert!(
+        timeout(Duration::from_millis(160), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 1);
+    observe(10).await;
+    assert_eq!(waiting.await.unwrap().as_str(), primary);
+    observe(96).await;
+    let mut waiting = std::pin::pin!(run("req_follow", Some("child"), CancellationToken::new()));
+    assert!(
+        timeout(Duration::from_millis(160), waiting.as_mut())
+            .await
+            .is_err()
+    );
+    assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        run("req_migrate", None, CancellationToken::new())
+            .await
+            .unwrap()
+            .as_str(),
+        spare
+    );
+    assert_eq!(waiting.await.unwrap().as_str(), spare);
+    assert_eq!(leases.capacity.waiting.load(Ordering::SeqCst), 0);
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

@@ -3,7 +3,7 @@
 日常源码更新优先使用[已验证镜像部署](verified-deployment.md)：复用 CI 产物、
 先准备后切换，并统一处理备份和回滚。不要为了更新单台服务器重复执行完整 Release。
 
-首次安装可按 [快速开始](../README.md#快速开始) 操作。
+首次安装请先[准备配置](#准备)。
 本文补充客户端配置、权限、备份和升级；部署命令从安装目录 `codex-proxy-rs/` 执行，
 其中 `deploy/` 存放 Compose 文件和配置，`.runtime/` 存放持久化数据。
 
@@ -40,14 +40,14 @@ Antigravity 客户端画像校验所需的下载/解包临时文件放在运行�
 
 PostgreSQL 最低版本为 16，默认 Compose 使用 PostgreSQL 18。使用外部数据库或升级现有部署时也须满足此要求。
 
-按快速开始下载部署文件后，从安装目录执行：
+首次安装从包含 `deploy/` 的源码目录执行。已有实例保留原配置；修改前先备份。
 
 ```bash
 mkdir -p .runtime/data .runtime/logs
 install -d -m 0750 .runtime/postgres .runtime/redis
-cp deploy/config.example.yaml deploy/config.yaml
-sudo chown "$(id -u):10001" deploy/config.yaml
-chmod 0640 deploy/config.yaml
+draft=$(mktemp deploy/.config.yaml.XXXXXXXX) &&
+  cp deploy/config.example.yaml "$draft" &&
+  printf '请编辑临时配置：%s\n' "$draft"
 ```
 
 为 PostgreSQL 与 Redis 分别生成一个密码：
@@ -57,12 +57,26 @@ openssl rand -hex 24
 openssl rand -hex 24
 ```
 
-把两个 48 位十六进制结果分别写入 `deploy/config.yaml` 的：
+仅首次安装时，将两个 48 位十六进制结果分别写入上一步生成的临时配置 `"$draft"` 的：
 
 - `store.database.password`
 - `store.redis.password`
 
-另行设置 `admin.default_password`。它至少需要 12 个字符，不能是常见弱口令，也不能包含 `$`。
+另行设置 `admin.default_password`。去除首尾空白后至少 12 个字符，不能是常见弱口令，
+也不要使用 `$` 或控制字符。YAML 单引号字符串中的单引号写作两个单引号。
+确认三项均已填写后，在同一终端使用安装了 `deploy/rollout-requirements.txt` 中
+PyYAML 的 Python 3 校验。保留模板中的字段、密码锚点及末尾的 Compose 桥接区。
+校验只针对首装草稿，不回显密码、不改写原文。使用同目录硬链接发布完整配置，
+已有 `deploy/config.yaml` 时不会覆盖；若失败，检查并妥善处理仍包含密码的临时文件。
+
+```bash
+if python3 deploy/check_initial_config.py "$draft"; then
+  sudo chown "$(id -u):10001" "$draft" &&
+    chmod 0640 "$draft" &&
+    ln -T -- "$draft" deploy/config.yaml &&
+    unlink "$draft"
+fi
+```
 
 PostgreSQL 与 Redis 密码必须是 48 位十六进制字符。Compose 通过 `config.yaml` 的凭据桥接区
 引用同一密码；三个值都不需要额外导出为环境变量，数据库和 Redis 密码也不能嵌入连接 URL。

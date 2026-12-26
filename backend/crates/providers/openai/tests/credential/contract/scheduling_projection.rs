@@ -118,6 +118,7 @@ async fn changed_owner_and_lease_contention_refresh_the_complete_pool() {
             contract_account_scope(),
             account_policy().with_account_affinity(AccountAffinity::Preferred),
         );
+        assert!(attempt.freeze_provider_route("codex"));
         let key = ProviderSessionAffinityKey::try_new("projection-refresh").unwrap();
         let selected = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
         let first = selected.account_id().clone();
@@ -142,7 +143,79 @@ async fn changed_owner_and_lease_contention_refresh_the_complete_pool() {
         let selected = select(&selector, &attempt, &key, "gpt-5.4").await.unwrap();
         assert_ne!(selected.account_id(), &first, "{reason}");
         assert_eq!(store.provider_list_reads(), 2, "{reason}");
+        assert!(
+            !attempt.trace().snapshot().unwrap()["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| event["stage"] == "account.snapshot_conflict"),
+            "{reason}"
+        );
     }
+}
+
+#[tokio::test]
+async fn projection_refresh_preserves_the_credential_conflict_budget() {
+    for conflicts in [3, 4] {
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, "acct_first", "test-first");
+        create_account(&store, "acct_second", "test-second");
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let selector = selector(&store, leases.clone());
+        let key = ProviderSessionAffinityKey::try_new("quota-projection-refresh").unwrap();
+        let ctx = projection_attempt(
+            "key_codex_contract",
+            contract_account_scope(),
+            account_policy(),
+        );
+        assert!(ctx.freeze_provider_route("codex"));
+        let first = select(&selector, &ctx, &key, "gpt-5.4").await.unwrap();
+        let owner = first.account_id().clone();
+        drop(first);
+        store.set_quota_paused(owner.as_str(), true);
+        store
+            .credential_conflicts
+            .store(conflicts, Ordering::SeqCst);
+
+        let result = select(&selector, &ctx, &key, "gpt-5.4").await;
+        if conflicts == 3 {
+            assert_ne!(result.unwrap().account_id(), &owner);
+        } else {
+            assert!(matches!(
+                result,
+                Err(CredentialSelectionError::AccountSnapshotChanged)
+            ));
+        }
+        assert_eq!(store.credential_loads.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            leases.requests.lock().unwrap().len(),
+            if conflicts == 3 { 2 } else { 1 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_rescan_rechecks_recovered_quota_but_keeps_attempt_exclusions() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_first", "test-first");
+    create_account(&store, "acct_second", "test-second");
+    store.set_quota_paused("acct_second", true);
+    let leases = Arc::new(TestLeaseCoordinator::default());
+    leases.capacity.enabled.store(true, Ordering::SeqCst);
+    let changed = store.clone();
+    *leases.capacity.after_state_load.lock().unwrap() = Some(Box::new(move || {
+        changed.set_quota_paused("acct_second", false);
+    }));
+    let selector = selector(&store, leases.clone())
+        .with_account_concurrency(capacity_handle(&["acct_first", "acct_second"], 1));
+    let ctx = attempt(BTreeSet::from([
+        ProviderAccountId::new("acct_first").unwrap()
+    ]))
+    .with_request_tuning(capacity_tuning());
+    let lease = capacity_select(&selector, &ctx, None).await.unwrap();
+    assert_eq!(lease.account_id().as_str(), "acct_second");
+    assert!(leases.capacity.waits.lock().unwrap().is_empty());
+    assert_eq!(leases.requests.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

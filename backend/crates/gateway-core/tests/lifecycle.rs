@@ -34,6 +34,7 @@ fn abandoned_cancellation_futures_release_their_waiters() {
             assert!(token.cancelled().now_or_never().is_none());
         }
     });
+    assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
     assert!(!token.is_cancelled());

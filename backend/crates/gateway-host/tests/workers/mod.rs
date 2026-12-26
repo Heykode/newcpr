@@ -987,10 +987,12 @@ fn complete_plan(mut custom: Vec<WorkerContribution>) -> Vec<WorkerContribution>
             ));
         }
     }
-    custom.push(WorkerContribution::Disabled {
-        kind: WorkerKind::OpsFlush,
-        reason: WorkerDisabledReason::NoBufferedOpsEvents,
-    });
+    if !present.contains(&WorkerKind::OpsFlush) {
+        custom.push(WorkerContribution::Disabled {
+            kind: WorkerKind::OpsFlush,
+            reason: WorkerDisabledReason::NoBufferedOpsEvents,
+        });
+    }
     custom
 }
 

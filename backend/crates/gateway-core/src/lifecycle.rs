@@ -129,7 +129,7 @@ impl CancellationToken {
             return;
         }
         // Dropping a losing select branch also unregisters its listener.
-        let listener = self.0.event.listen();
+        event_listener::listener!(self.0.event => listener);
         if self.is_cancelled() {
             return;
         }

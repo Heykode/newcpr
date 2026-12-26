@@ -7,6 +7,52 @@ use serde_json::json;
 use std::time::Duration;
 
 #[test]
+fn queue_recheck_reuses_the_existing_target_until_eligibility_changes() {
+    use futures::FutureExt;
+    use gateway_core::concurrency::{
+        CapacityWait, ConcurrencyQueuePolicy, ConcurrencyWaitBudget, ConcurrencyWaitQueue,
+    };
+    let candidates = (0..1000)
+        .map(|i| candidate_with_concurrency(&format!("acct_{i:04}"), 2, 2))
+        .collect::<Vec<_>>();
+    let mut ctx = context(RotationStrategy::Smart);
+    let queue = ConcurrencyWaitQueue::default();
+    let budget = ConcurrencyWaitBudget::default();
+    let mut waiting = CapacityWait::new(
+        &queue,
+        ConcurrencyQueuePolicy {
+            max_waiting: 1,
+            timeout: Duration::from_secs(5),
+        },
+        None,
+        &budget,
+    );
+    let current = candidates[0].account.id();
+    assert!(
+        waiting
+            .wait(std::slice::from_ref(current))
+            .now_or_never()
+            .is_none()
+    );
+    let cost = allocation_counter::measure(|| {
+        let keys = AccountSelector.wait_targets(&candidates, &ctx, &waiting, None);
+        assert_eq!(&*keys, std::slice::from_ref(current));
+    });
+    assert_eq!(cost.count_total, 0);
+    ctx.excluded_accounts.insert(current.clone());
+    assert!(
+        AccountSelector
+            .wait_targets(&candidates, &ctx, &waiting, Some(current))
+            .is_empty()
+    );
+    let targets = AccountSelector.wait_targets(&candidates, &ctx, &waiting, None);
+    assert!(!targets.contains(current));
+    assert!(waiting.wait(&targets).now_or_never().is_none());
+    assert!(!queue.has_waiters(current));
+    assert!(queue.has_waiters(candidates[1].account.id()));
+}
+
+#[test]
 fn weights_validate_and_roundtrip_without_float_drift() {
     let defaults = SmartSchedulingConfig::default();
     assert_eq!(defaults.weights(), [1.0, 0.8, 1.0, 0.5, 0.0, 0.0]);

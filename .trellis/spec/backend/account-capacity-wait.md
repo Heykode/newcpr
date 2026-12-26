@@ -107,6 +107,8 @@ strict 子线程是例外：这些阻塞仍禁止执行，但可以等待根绑�
    各自 FIFO，不能插队。已进入严格并发等待的绑定与 required/native owner 不跨号。
 4. 目标失格或终检冲突先释放所有权再重选。真实账号事实/凭据快照冲突最多重试三次（含首次共四次），
    耗尽返回 `AccountSnapshotChanged`；普通缓存、容量 publication 或亲和重查不消耗这个计数。
+   即时选号的候选投影失效后，在同一冻结范围内强制完整读取，不再命中并发回填的投影。
+   等待回退重扫按最新额度和出口重建排除项，保留请求排除、已确认的坏凭据和当前会话限制。
    强制 WS 的传输资格预读、队中重查和晋升后的凭据复核共享这个计数；预读冲突重读同一账号并
    复核冻结范围与模型资格，不重置等待截止。请求内只按账号和凭据版本缓存传输类型，不缓存令牌。
    排队中观察到的 strict 根绑定迁移不消耗快照冲突预算，但仍受同一共享截止限制。
@@ -136,9 +138,9 @@ Redis `in_flight` 已含本请求时不得再加一。PG 与 Redis 之间不是�
   可等待根迁至其他合法账号，不能伪造凭据恢复证据或绕过 native owner。
 - 队满、超时或跟随选择失败标记 retry prohibited，不能借 provider fallback 逃离根绑定。
   required、Native/ReplayOwner 和诊断指定账号不套用这层 SessionBound 包装。
-- 对照官方 v3.51.0：仅 strict 子线程等待超时且根账号不在本轮候选集合时，返回
-  `IneligibleSessionAccountTimeout`。账号仍在本次授权范围、但明确不允许请求模型时说明
-  模型限制；其他资格缺失只说明根账号不能处理请求，不猜测范围外账号的权限。
+- strict 子线程等待超时，根账号不在本轮候选集合或在候选内已确认因额度上限暂停时，返回
+  `IneligibleSessionAccountTimeout`。候选内确认暂停时说明额度上限；缺席账号仍在本次授权范围、
+  但明确不允许请求模型时说明模型限制；其他缺席情况只说明根账号不能处理请求，不猜测范围外账号的权限。
   保留 429 / `concurrency_queue_timeout`、`NotSent`、禁止 fallback 及原共享截止；
   队满、取消、仍在候选内的凭据失效/冷却和显式固定账号不套用这条提示。
 - 仅持有等待槽不算执行并发、不发送上游请求、不改账号健康。权限、模型、额度、出口、
@@ -173,13 +175,16 @@ Key 等待不压缩账号窗口。账号层跨 attempt 和 Provider 仍共享截
 
 Key 位置是进程内有界 FIFO（单 Key 配置上限、所有 Key 合计 1024），Redis
 仍拥有并发及 RPM 原子准入。只有队首可以获取并发，拒绝不得记 RPM；
-等待中的后继由前序 Drop 唤醒，队首读取 Redis 保留 100ms 间隔。多实例不承诺全局 FIFO。
+整个准入过程（含入队前的预算检查）响应取消，等待位置随请求释放。后继由前序
+Drop 唤醒；Redis 释放或取消实际删除并发成员后只通知本进程同 Key 队首立即重查，
+保留 100ms 定时复查覆盖跨实例释放、通知竞态和租约过期。多实例不承诺全局 FIFO。
 预算和 RPM 拒绝不能转成等待，也不能提前提交 HTTP/SSE 成功。
 
 Core 在调用准入端口前 arm 清理 guard；明确拒绝才 disarm。未知结果或取消
 通过 `BufferedClientAdmissionPort` 的既有 4096 有界队列执行
 `cancel_admission`，不逐请求 spawn 新后台任务。Redis 先写取消 tombstone，
-再删除对应 active member；迟到 acquire 拒绝该请求 ID。队列满、停机或 Redis
+再删除对应 active member；迟到 acquire 拒绝该请求 ID。writer 收到停机信号后停止
+接收并排空已入队的释放请求。队列满、关闭后新增的释放请求或 Redis
 故障遵循原 writer 的告警和 TTL 收敛，不承诺立即释放。
 
 `engine/key_wait.rs` 和 `engine/capacity_wait.rs` 的私有状态单测只在精确
@@ -238,6 +243,9 @@ Provider `WaitControl::run` 将取消和 deadline 覆盖到账号读取、Store 
   可能已晋升的结果不确定操作须覆盖 execution 到期，不能仅覆盖较短的 waiting 到期。
 - 满队列、断连或超出 drain 上界时保留告警及 TTL 保守回收，不能声称立即清零，
   也不能绕过并发限制。TTL 不是 Redis 数据丢失后恢复全部在途执行状态的保证。
+- 业务调度和晋升已有 `Ownership`。独立的刷新容量、刷新互斥和后台任务申请若在
+  Redis 写入后、guard 交付前取消，接续原命令并仅释放同一授权的 ID 和围栏。
+  不按资源或 owner 清空并发，不重复申请；执行环境或回包丢失时由 TTL 兜底。
 
 **停机不变量（官方 `ff1ea921`）：** `SchedulingLeaseCleanup::acquire()` 的读闸门
 覆盖真实 Redis 直接申请/晋升直到 `track(cancellation, release)` 登记。
@@ -385,7 +393,10 @@ API 不为账号排队提前提交 SSE 或发送业务 payload。
 保留本地请求起始/捕获时间、credential revision 和旧成功回写保护。
 
 即时候选、队列重扫、等待目标、提升前和取得租约后的重读均复核暂停。
-Strict 子线程跟随根 owner，owner 暂停返回 RequestPolicyDenied，不偷偷借其他账号；
+Strict 子线程的根 owner 因本地上限暂停时，排除该候选但保留原有界等待，即使普通等待关闭也不直接拒绝。
+排队中途暂停不释放重排、不续期；恢复后重查全部资格，或在根迁移后跟随新绑定，不能自行切号。
+超时按最后一次授权范围内的核对区分额度暂停、模型受限和一般排队，返回 429
+`concurrency_queue_timeout`，未发送且禁止重试。队满、取消、截止和真实策略拒绝仍走原路径。
 Preferred 在自身权限及原换号预算内可选择健康候选。固定账号和真实续接 owner
 仍遵守原归属。既有质量复测可诊断暂停账号，普通业务的额度透支不能绕过管理上限。
 保存/清空限制使用当前额度重算；正常 token refresh 保留额度证据，新授权清除旧身份额度。

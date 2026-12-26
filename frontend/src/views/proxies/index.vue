@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { OutboundProxyRecord } from '@/api'
 import { LockKeyhole, Pencil, Plus, Power, RefreshCw, Search, Trash2, Users, Wifi, X } from '@lucide/vue'
-import { watchDebounced } from '@vueuse/core'
 import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { createProxy, getProxies, probeProxy, testProxy, updateProxy } from '@/api'
 import { defaultRequestLocation, testProxyBatch } from '@/api/modules/proxies'
@@ -33,10 +32,10 @@ import ProxyFormModal from './components/ProxyFormModal.vue'
 import ProxyTargetDialog from './components/ProxyTargetDialog.vue'
 import { useProxyBatchTesting } from './composables/useProxyBatchTesting'
 import { useProxyDeletion } from './composables/useProxyDeletion'
+import { useProxySearch } from './composables/useProxySearch'
 import { proxyLocationMessage, proxyTestFeedback } from './utils/location'
 
 const search = shallowRef('')
-const searchPending = shallowRef(false)
 const activeTab = shallowRef('regular')
 const tabs = [{ id: 'regular', label: '普通代理' }, { id: 'subscriptions', label: '订阅管理' }, { id: 'dynamic', label: '动态代理' }, { id: 'nodes', label: '节点管理' }, { id: 'kernel', label: '内核与规则' }]
 const query = usePagedQuery({
@@ -45,6 +44,7 @@ const query = usePagedQuery({
   load: (pagination, options) => getProxies({ ...pagination, search: search.value.trim() || undefined }, options),
 })
 const { items: proxies, loading } = query
+const { resetSearch, searchPending } = useProxySearch(search, query.reloadFromStart, invalidateSearch)
 const pagination = computed(() => ({ currentPage: query.page.value, pageSize: query.pageSize.value, total: query.total.value }))
 const columns = defineTableColumns<OutboundProxyRecord>([
   { key: 'selection', label: '', kind: 'selection' },
@@ -270,10 +270,7 @@ async function save() {
       if (feedback.tone !== 'success')
         toast[feedback.tone](feedback.message)
     }
-    if (search.value)
-      search.value = ''
-    else
-      await query.reloadFromStart()
+    await reloadAfterSave()
   })
 }
 
@@ -321,17 +318,16 @@ function clearForm() {
     form.proxyUrl = ''
   }
 }
-watch(search, () => {
+async function reloadAfterSave() {
+  resetSearch()
+  await query.reloadFromStart()
+}
+function invalidateSearch() {
   selected.value.clear()
   cancelPreview()
   query.invalidate()
-  searchPending.value = true
-}, { flush: 'sync' })
+}
 watch(activeTab, cancelPreview)
-watchDebounced(search, () => {
-  searchPending.value = false
-  void query.reloadFromStart()
-}, { debounce: 300, flush: 'sync' })
 onMounted(() => void query.execute())
 </script>
 
@@ -512,7 +508,7 @@ onMounted(() => void query.execute())
       @test="testConnection"
       @detect-location="detectLocation"
     />
-    <ProxyBatchCreateModal v-if="showBatchCreate" v-model="showBatchCreate" @created="query.execute({ silent: true })" />
+    <ProxyBatchCreateModal v-if="showBatchCreate" v-model="showBatchCreate" @created="reloadAfterSave" @refresh="query.execute({ silent: true })" />
     <BaseConfirmModal v-model="showDelete" :title="t('proxies.actions.deleteProxy')" destructive :loading="deleting" :confirm-disabled="deleteBlocked" @confirm="confirmDelete">
       <p class="m-0 wrap-anywhere">
         {{ pendingDelete.length === 1 ? t('proxies.page.delete', { name: pendingDelete[0]!.name }) : t('proxies.page.deleteMany', { count: pendingDelete.length }) }}

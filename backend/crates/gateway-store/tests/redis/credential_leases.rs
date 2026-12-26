@@ -298,6 +298,86 @@ async fn scheduling_cursor_is_shared_across_processes_and_isolated_by_client_and
 }
 
 #[tokio::test]
+async fn cancelled_acquisition_only_releases_its_own_capacity_grant() {
+    let Some((repository, _, _)) = repository().await else {
+        return;
+    };
+    let request = CredentialBoundedLeaseRequest {
+        scope: CredentialLeaseScope::OAuthRefreshCapacity,
+        ..scheduling_request("refresh-capacity", "same-owner", 2, Duration::ZERO)
+    };
+    // 预热脚本并保留同一 owner 的另一个名额，不能用资源或 owner 批量删除。
+    let first = acquired(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+    );
+    let mut pending = repository.try_acquire_bounded_lease(&request);
+    assert!(futures::poll!(&mut pending).is_pending());
+    assert!(matches!(
+        repository
+            .try_acquire_bounded_lease(&request)
+            .await
+            .unwrap(),
+        CredentialBoundedLeaseAcquisition::Busy { .. }
+    ));
+    drop(pending);
+    let replacement = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let CredentialBoundedLeaseAcquisition::Acquired(guard) = repository
+                .try_acquire_bounded_lease(&request)
+                .await
+                .unwrap()
+            {
+                break guard;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cancelled capacity grant must not wait for TTL");
+    assert!(first.release().await.unwrap());
+    assert!(replacement.release().await.unwrap());
+}
+
+#[tokio::test]
+async fn cancelled_acquisition_releases_refresh_and_task_leases_before_guard_creation() {
+    let Some((repository, _, _)) = repository().await else {
+        return;
+    };
+    for scope in [
+        CredentialLeaseScope::OAuthRefresh,
+        CredentialLeaseScope::ProviderTask,
+    ] {
+        let request = CredentialLeaseRequest {
+            scope,
+            resource_id: "pending".to_owned(),
+            owner_id: "worker".to_owned(),
+            ttl: Duration::from_secs(60),
+        };
+        let acquire = || Box::pin(repository.try_acquire_guard(request.clone()));
+        assert!(acquire().await.unwrap().unwrap().release().await.unwrap());
+        let mut pending = acquire();
+        assert!(futures::poll!(&mut pending).is_pending());
+        // 不再轮询申请，通过互斥结果确认 Redis 已经写入。
+        assert!(acquire().await.unwrap().is_none());
+        drop(pending);
+        let next = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(guard) = acquire().await.unwrap() {
+                    break guard;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cancelled exclusive grant must not wait for TTL");
+        assert!(next.release().await.unwrap());
+    }
+}
+
+#[tokio::test]
 async fn generic_refresh_guard_is_exclusive_and_released_on_drop() {
     let Some((repository, mut connection, namespace)) = repository().await else {
         return;

@@ -9,11 +9,11 @@ import { useProxyBatchCreate } from '../composables/useProxyBatchCreate'
 import { proxyProtocolOptions } from '../utils/batch'
 import ProxyBatchResults from './ProxyBatchResults.vue'
 
-const emit = defineEmits<{ created: [] }>()
+const emit = defineEmits<{ created: [], refresh: [] }>()
 const open = defineModel<boolean>({ default: false })
 const { text, prefix, protocol, parsed, inputError, items, busy, stopping, created, canEditFailures, tests, submit, stop, clear, editFailures, testCreated } = useProxyBatchCreate({
   test: (proxies, options, detectLocation) => testProxyBatch(proxies.map(({ id, revision }) => ({ id, revision, detectLocation })), options),
-  reload: async () => emit('created'),
+  reload: reason => reason === 'created' ? emit('created') : emit('refresh'),
 })
 </script>
 

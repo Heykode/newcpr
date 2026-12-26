@@ -1,9 +1,9 @@
-import { watchDebounced } from '@vueuse/core'
 import { computed, shallowRef, watch } from 'vue'
 import { getProxyAccounts, removeProxyAccount } from '@/api'
 import { toast } from '@/components/base/BaseToast'
 import { useAsyncAction } from '@/composables/useAsyncAction'
 import { usePagedQuery } from '@/composables/usePagedQuery'
+import { useProxySearch } from './useProxySearch'
 
 export function useProxyAccounts(options: {
   isOpen: () => boolean
@@ -20,6 +20,12 @@ export function useProxyAccounts(options: {
       search: search.value.trim() || undefined,
     }, requestOptions),
   })
+  const { resetSearch, searchPending } = useProxySearch(search, () => {
+    if (options.isOpen() && options.proxyId())
+      void query.reloadFromStart()
+  }, () => query.invalidate({ resetLoading: options.isOpen() }))
+  const loading = computed(() => searchPending.value || query.loading.value)
+  const blocked = computed(() => !options.isOpen() || !options.proxyId() || loading.value || removeAction.loading.value)
   const pagination = computed(() => ({
     currentPage: query.page.value,
     pageSize: query.pageSize.value,
@@ -27,19 +33,18 @@ export function useProxyAccounts(options: {
   }))
 
   function setPage(page: number) {
-    if (!options.isOpen() || !options.proxyId())
-      return
-    void query.execute({ page })
+    if (!blocked.value)
+      void query.execute({ page })
   }
 
   function setPageSize(size: number) {
-    if (options.isOpen() && options.proxyId())
+    if (!blocked.value)
       void query.execute({ page: 1, pageSize: size })
   }
 
   async function removeAccount(accountId: string) {
     const proxyId = options.proxyId()
-    if (!proxyId)
+    if (!proxyId || blocked.value || !query.items.value.some(account => account.id === accountId && account.businessBound !== false))
       return false
     return await removeAction.run(async () => {
       await removeProxyAccount({ proxyId, accountId })
@@ -57,9 +62,9 @@ export function useProxyAccounts(options: {
   watch([options.isOpen, options.proxyId], () => {
     // 关闭或切换代理后丢弃旧请求，避免上一条代理的账号覆盖新列表。
     query.invalidate({ resetLoading: options.isOpen() })
+    resetSearch()
     if (!options.isOpen())
       return
-    search.value = ''
     if (options.proxyId()) {
       void query.reloadFromStart()
     }
@@ -68,14 +73,10 @@ export function useProxyAccounts(options: {
       query.total.value = 0
     }
   }, { immediate: true, flush: 'sync' })
-  watchDebounced(search, () => {
-    if (options.isOpen() && options.proxyId())
-      void query.reloadFromStart()
-  }, { debounce: 300 })
 
   return {
     accounts: query.items,
-    loading: query.loading,
+    loading,
     error: query.error,
     pagination,
     search,
@@ -83,6 +84,9 @@ export function useProxyAccounts(options: {
     setPageSize,
     removing: removeAction.loading,
     removeAccount,
-    reload: () => query.execute(),
+    reload: () => {
+      if (options.isOpen() && options.proxyId() && !searchPending.value)
+        return query.execute()
+    },
   }
 }

@@ -628,12 +628,13 @@ async fn supervise_daemon(
 ) {
     let mut backoff = restart.initial_backoff();
     loop {
-        if cancellation.is_cancelled() {
+        // 写入任务在首次调度前或重启退避期间仍可能接收数据，关闭时只驱动其排空分支
+        if cancellation.is_cancelled() && id.kind() != WorkerKind::OpsFlush {
             break;
         }
         health.running(&id, None);
         let context = WorkerDaemonContext::new(CancellationToken::new());
-        let run = AssertUnwindSafe(task.run(context.clone())).catch_unwind();
+        let run = AssertUnwindSafe(async { task.run(context.clone()).await }).catch_unwind();
         tokio::pin!(run);
         let mut completed = 0;
         let result = loop {
@@ -676,7 +677,7 @@ async fn supervise_daemon(
             "长驻任务将重启"
         );
         tokio::select! {
-            () = cancellation.cancelled() => break,
+            () = cancellation.cancelled() => {},
             () = tokio::time::sleep(delay) => {}
         }
     }

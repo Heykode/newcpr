@@ -4,6 +4,7 @@ use std::{collections::HashSet, time::Duration};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use gateway_core::concurrency::ConcurrencyWaitQueue;
 use gateway_core::engine::admission::{
     ClientAdmissionDecision as CoreAdmissionDecision, ClientAdmissionError as CoreAdmissionError,
     ClientAdmissionPort, ClientAdmissionRecovery as CoreAdmissionRecovery,
@@ -11,6 +12,7 @@ use gateway_core::engine::admission::{
     ClientAdmissionRequest as CoreAdmissionRequest,
     ClientAdmissionRestoreResult as CoreAdmissionRestoreResult,
 };
+use gateway_core::policy::ClientApiKeyId;
 use redis::{Script, aio::ConnectionManager};
 
 use crate::{StoreError, StoreResult, redis_unavailable, require_nonempty};
@@ -252,6 +254,7 @@ pub trait ClientAdmissionRepository: Send + Sync {
 pub struct RedisClientAdmissionRepository {
     connection: ConnectionManager,
     namespace: String,
+    waiting: ConcurrencyWaitQueue<ClientApiKeyId>,
 }
 
 impl RedisClientAdmissionRepository {
@@ -290,6 +293,7 @@ impl RedisClientAdmissionRepository {
         Ok(Self {
             connection,
             namespace: namespace(key_namespace)?,
+            waiting: ConcurrencyWaitQueue::default(),
         })
     }
 
@@ -422,9 +426,13 @@ impl ClientAdmissionRepository for RedisClientAdmissionRepository {
 }
 
 impl ClientAdmissionPort for RedisClientAdmissionRepository {
+    fn admission_wait_queue(&self) -> ConcurrencyWaitQueue<ClientApiKeyId> {
+        self.waiting.clone()
+    }
+
     fn maintain(
         &self,
-        key: &gateway_core::policy::ClientApiKeyId,
+        key: &ClientApiKeyId,
         request: &gateway_core::engine::ModelRequestId,
         deadline: gateway_core::lifecycle::Deadline,
         cancellation: gateway_core::lifecycle::CancellationToken,
@@ -486,9 +494,11 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
             .arg(request.as_str())
             .invoke_async::<i64>(&mut connection)
             .await;
-            result
-                .map(|removed| removed == 1)
-                .map_err(|_| CoreAdmissionError)
+            let removed = result.map_err(|_| CoreAdmissionError)? == 1;
+            if removed {
+                self.waiting.notify_capacity_available(key);
+            }
+            Ok(removed)
         })
     }
 
@@ -527,9 +537,14 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
         model_request_id: &'a gateway_core::engine::ModelRequestId,
     ) -> futures::future::BoxFuture<'a, Result<bool, CoreAdmissionError>> {
         Box::pin(async move {
-            self.release_client_request(client_api_key_id.as_str(), model_request_id.as_str())
+            let removed = self
+                .release_client_request(client_api_key_id.as_str(), model_request_id.as_str())
                 .await
-                .map_err(|_| CoreAdmissionError)
+                .map_err(|_| CoreAdmissionError)?;
+            if removed {
+                self.waiting.notify_capacity_available(client_api_key_id);
+            }
+            Ok(removed)
         })
     }
 

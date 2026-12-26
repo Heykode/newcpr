@@ -273,6 +273,170 @@ async fn failed_write_retains_cost_and_retries_without_another_request() {
 }
 
 #[tokio::test]
+async fn shutdown_keeps_draining_other_keys_after_one_key_fails() {
+    let Some(database) = TestDatabase::create("budget_buffer_drain").await else {
+        return;
+    };
+    let (store, writer) = buffered(database.pool.clone());
+    for key in ["broken", "healthy"] {
+        seed(&database, key, "1", "0").await;
+        store.admit(key_id(key)).await.unwrap();
+        store.settle(charge(key, key, "0.25")).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "create function reject_one_budget() returns trigger language plpgsql as $$ begin
+            raise exception 'injected settlement failure';
+        end $$;
+        create trigger reject_one_budget before update on client_key_budget_windows
+            for each row when (new.client_api_key_id = 'broken') execute function reject_one_budget();",
+    )
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    writer
+        .run(WorkerDaemonContext::new(stop))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        status(&database, "healthy")
+            .await
+            .daily_used_usd
+            .canonical(),
+        "0.25"
+    );
+    assert_eq!(
+        status(&database, "broken").await.daily_used_usd.canonical(),
+        "0"
+    );
+
+    sqlx::query("drop trigger reject_one_budget on client_key_budget_windows")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drain(&writer).await;
+    assert_eq!(
+        status(&database, "broken").await.daily_used_usd.canonical(),
+        "0.25"
+    );
+    assert_eq!(
+        status(&database, "healthy")
+            .await
+            .daily_used_usd
+            .canonical(),
+        "0.25"
+    );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn shutdown_keeps_draining_other_keys_while_the_first_key_is_locked() {
+    let Some(database) = TestDatabase::create("budget_buffer_locked").await else {
+        return;
+    };
+    let pool = writer_pool(&database, 1, "budget_buffer_locked").await;
+    let (store, writer) = buffered(pool.clone());
+    for key in ["locked", "healthy"] {
+        seed(&database, key, "1", "0").await;
+        store.admit(key_id(key)).await.unwrap();
+        store.settle(charge(key, key, "0.25")).await.unwrap();
+    }
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("select id from client_api_keys where id = 'locked' for update")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let stop = CancellationToken::new();
+    stop.cancel();
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        writer.run(WorkerDaemonContext::new(stop)),
+    )
+    .await
+    .expect("shutdown must remain bounded")
+    .unwrap_err();
+    assert_eq!(
+        status(&database, "healthy")
+            .await
+            .daily_used_usd
+            .canonical(),
+        "0.25"
+    );
+    assert_eq!(
+        status(&database, "locked").await.daily_used_usd.canonical(),
+        "0"
+    );
+    blocker.rollback().await.unwrap();
+    drain(&writer).await;
+    for key in ["locked", "healthy"] {
+        assert_eq!(
+            status(&database, key).await.daily_used_usd.canonical(),
+            "0.25"
+        );
+    }
+    pool.close().await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn shutdown_revisits_deferred_charges_when_the_lock_clears() {
+    let Some(database) = TestDatabase::create("budget_buffer_deferred").await else {
+        return;
+    };
+    let pool = writer_pool(&database, 1, "budget_buffer_deferred").await;
+    let (store, writer) = buffered(pool.clone());
+    for key in ["locked", "healthy"] {
+        seed(&database, key, "1", "0").await;
+        store.admit(key_id(key)).await.unwrap();
+    }
+    for index in 0..33 {
+        store
+            .settle(charge("locked", &format!("locked-{index}"), "0.01"))
+            .await
+            .unwrap();
+    }
+    store
+        .settle(charge("healthy", "healthy", "0.25"))
+        .await
+        .unwrap();
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("select id from client_api_keys where id = 'locked' for update")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let unlock = async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while status(&database, "healthy")
+                .await
+                .daily_used_usd
+                .canonical()
+                == "0"
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("healthy key must commit before the lock clears");
+        blocker.rollback().await.unwrap();
+    };
+    tokio::join!(drain(&writer), unlock);
+    assert_eq!(
+        status(&database, "locked").await.daily_used_usd.canonical(),
+        "0.33"
+    );
+    assert_eq!(
+        status(&database, "healthy")
+            .await
+            .daily_used_usd
+            .canonical(),
+        "0.25"
+    );
+    pool.close().await;
+    database.close().await;
+}
+
+#[tokio::test]
 async fn cancelled_writer_requeues_inflight_cost_for_shutdown_drain() {
     let Some(database) = TestDatabase::create("budget_buffer_cancel").await else {
         return;

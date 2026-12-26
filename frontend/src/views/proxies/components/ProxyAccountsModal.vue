@@ -80,6 +80,8 @@ watch([open, () => props.proxy?.id], ([isOpen]) => {
 }, { immediate: true, flush: 'sync' })
 
 function requestRemove(account: OutboundProxyAccount) {
+  if (!open.value || loading.value || removing.value || account.businessBound === false)
+    return
   pendingRemove.value = account
   showRemove.value = true
 }
@@ -140,7 +142,7 @@ function clearRemove() {
             v-if="row.businessBound !== false"
             size="sm"
             :label="t('proxies.accounts.removeAction')"
-            :disabled="removing"
+            :disabled="loading || removing"
             @click="requestRemove(row)"
           >
             <Unlink class="size-3.5 text-cp-error" />
@@ -151,7 +153,7 @@ function clearRemove() {
     </div>
   </BaseModal>
   <ProxyAssignAccountsModal v-model="showAssignment" :proxy="proxy" @assigned="onAssigned" />
-  <BaseConfirmModal v-model="showRemove" :title="t('proxies.accounts.removeAssociatedAccount')" :confirm-text="t('proxies.accounts.remove')" :loading="removing" @confirm="confirmRemove" @after-leave="clearRemove">
+  <BaseConfirmModal v-model="showRemove" :title="t('proxies.accounts.removeAssociatedAccount')" :confirm-text="t('proxies.accounts.remove')" :loading="removing" :confirm-disabled="loading" @confirm="confirmRemove" @after-leave="clearRemove">
     <p class="m-0 break-words">
       解除“{{ pendingRemove?.name }}”及同一登录身份其他工作区对“{{ displayProxy?.name }}”的业务绑定。原经此代理的业务请求改用部署默认出口，独立维护绑定保持不变。
     </p>

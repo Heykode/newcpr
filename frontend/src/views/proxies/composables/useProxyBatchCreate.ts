@@ -11,7 +11,7 @@ interface CreateItem extends ProxyBatchItem {
   proxyUrl: string
 }
 
-export function useProxyBatchCreate(options: { test: ProxyTestExecutor, reload: () => Promise<unknown> }) {
+export function useProxyBatchCreate(options: { test: ProxyTestExecutor, reload: (reason: 'created' | 'refresh') => void }) {
   const text = shallowRef('')
   const prefix = shallowRef(t('proxies.batchCreate.proxy'))
   const protocol = shallowRef('http')
@@ -132,8 +132,12 @@ export function useProxyBatchCreate(options: { test: ProxyTestExecutor, reload: 
         }
       }
       busy.value = false
-      if (!disposed)
-        await options.reload()
+      if (!disposed) {
+        if (created.value.length)
+          options.reload('created')
+        else if (items.value.some(item => item.status === 'unknown'))
+          options.reload('refresh')
+      }
     }
   }
 
@@ -149,7 +153,7 @@ export function useProxyBatchCreate(options: { test: ProxyTestExecutor, reload: 
     finally {
       busy.value = false
       if (!disposed)
-        await options.reload()
+        options.reload('refresh')
     }
   }
 

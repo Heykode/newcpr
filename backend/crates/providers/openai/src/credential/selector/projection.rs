@@ -24,6 +24,7 @@ impl CodexCredentialSelector {
     pub(super) async fn read_projection(
         &self,
         request: &CredentialSelectionInput<'_>,
+        refresh_candidates: bool,
     ) -> Result<SelectionProjection, CredentialSelectionError> {
         let key = match (request.upstream_model, request.attempt.account_scope()) {
             (Some(model), Some(scope))
@@ -69,7 +70,9 @@ impl CodexCredentialSelector {
             None
         };
         let (candidates, fill) = match (key.as_ref(), binding.as_ref()) {
-            (Some(key), Some(_)) => self.scheduling_projection.read(key).await,
+            (Some(key), Some(_)) if !refresh_candidates => {
+                self.scheduling_projection.read(key).await
+            }
             _ => (None, None),
         };
         let candidates = candidates.filter(|candidates| {

@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use axum::extract::ws::{CloseFrame, Message, close_code};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, close_code};
 use futures::{Sink, SinkExt, Stream, StreamExt};
 use gateway_core::lifecycle::CancellationToken;
 use thiserror::Error;
@@ -49,7 +49,7 @@ impl ConnectionConfig {
 
 /// 业务层可观察的客户端输入；Ping/Pong 始终由 pump 消费。
 pub enum ConnectionEvent {
-    Text(String),
+    Text(Utf8Bytes),
     Binary,
     Expired,
     Exited(PumpExitReason),
@@ -651,7 +651,7 @@ async fn run_pump<S, E>(
                         activity.send_replace(Instant::now());
                     }
                     let event = match message {
-                        Some(Ok(Message::Text(payload))) => Some(ConnectionEvent::Text(payload.to_string())),
+                        Some(Ok(Message::Text(payload))) => Some(ConnectionEvent::Text(payload)),
                         Some(Ok(Message::Binary(_))) => Some(ConnectionEvent::Binary),
                         Some(Ok(Message::Ping(_))) => {
                             // Axum/tungstenite queues Pong and flushes it when reading continues.

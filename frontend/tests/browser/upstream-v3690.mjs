@@ -58,6 +58,7 @@ async function check(page, base, width) {
   const operations = []
   let failure = ''
   const delayed = Promise.withResolvers()
+  const firstQuery = Promise.withResolvers()
   const version = 'a'.repeat(64)
   const devices = ['Primary', 'Secondary'].map((name, index) => ({
     name,
@@ -83,6 +84,12 @@ async function check(page, base, width) {
       }
       operations.push('list')
       assert.equal(url.searchParams.get('accountId'), 'example')
+      if (failure === 'query') {
+        return firstQuery.promise.then(() => route.fulfill({
+          status: 400,
+          json: { code: 400, message: 'Device query rejected' },
+        }))
+      }
       return ok({ version, devices, checkedAtDisplay: '12:00' })
     }
     if (url.pathname.endsWith('/accounts/devices/sign-out')) {
@@ -102,6 +109,8 @@ async function check(page, base, width) {
         return ok({ completed: 1 })
       }
       assert.equal(body.confirmed, true)
+      if (failure === 'request_unconfirmed')
+        return ok({ completed: 0, allRequested: false, problem: { code: failure, message: `Refresh: ${failure}` } })
       return ok({ allRequested: true })
     }
     return route.continue()
@@ -210,21 +219,53 @@ async function check(page, base, width) {
     window.qa.avatar.value = true
   })
   await usage.locator('[data-account-avatar]').waitFor()
+  failure = 'query'
   await page.locator('#devices').click()
   const dialog = page.getByRole('dialog')
+  const refresh = dialog.getByRole('button', { name: '刷新', exact: true })
+  const signOutAll = dialog.getByRole('button', { name: '登出全部设备' })
+  await dialog.locator('[aria-busy="true"][role="status"]').waitFor()
+  assert.ok(await refresh.isDisabled())
+  assert.equal(await signOutAll.count(), 0)
+  firstQuery.resolve()
+  await dialog.getByText('查询失败', { exact: true }).waitFor()
+  assert.equal(await page.getByText('Device query rejected', { exact: true }).count(), 0)
+  assert.equal(await dialog.getByText('暂无设备').count(), 0)
+  assert.equal(await signOutAll.count(), 0)
+  assert.ok(await refresh.isEnabled())
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  failure = ''
+  await refresh.click()
   await dialog.getByText('Primary').waitFor()
   assert.equal(await dialog.getByRole('button', { name: '登出', exact: true }).first().isDisabled(), true)
+  assert.equal(await dialog.getByRole('button', { name: '登出', exact: true }).first().getAttribute('aria-description'), '不可单独登出')
+  failure = 'query'
+  await refresh.click()
+  await dialog.getByText('查询失败', { exact: true }).waitFor()
+  assert.equal(await signOutAll.count(), 0)
+  assert.equal(await dialog.getByText('Primary').count(), 0)
+  failure = ''
+  await refresh.click()
+  await dialog.getByText('Secondary').waitFor()
+  assert.ok(await signOutAll.isEnabled())
   assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-  const expectedOperations = ['list']
-  for (failure of ['account_changed', 'cpr_voided_early', 'unconfirmed']) {
-    await dialog.getByRole('button', { name: '登出', exact: true }).last().click()
+  const expectedOperations = ['list', 'list', 'list', 'list']
+  for (failure of ['account_changed', 'cpr_voided_early', 'unconfirmed', 'sign_out_unconfirmed', 'request_unconfirmed']) {
+    const all = failure === 'request_unconfirmed'
+    if (all) {
+      await signOutAll.click()
+      await page.getByRole('alertdialog').getByRole('button', { name: '登出全部设备' }).click()
+    }
+    else {
+      await dialog.getByRole('button', { name: '登出', exact: true }).last().click()
+    }
     await dialog.getByText('Secondary').waitFor({ state: 'detached' })
     const alert = dialog.getByRole('alert')
     assert.ok(await alert.isVisible())
     assert.ok((await alert.textContent()).includes(failure === 'unconfirmed' ? '无法确认登出结果' : `Refresh: ${failure}`))
-    assert.equal(await dialog.getByRole('button', { name: '登出全部设备' }).isDisabled(), true)
+    assert.equal(await signOutAll.count(), 0)
     assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
-    expectedOperations.push('one')
+    expectedOperations.push(all ? 'all' : 'one')
     assert.deepEqual(operations, expectedOperations)
     await dialog.getByRole('button', { name: '刷新', exact: true }).click()
     await dialog.getByText('Secondary').waitFor()

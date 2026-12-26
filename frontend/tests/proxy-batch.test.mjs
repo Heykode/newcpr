@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { setImmediate as flushRequests } from 'node:timers/promises'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import * as vue from 'vue'
@@ -204,6 +205,110 @@ test('official proxy catalog cancels disposed reads and respects the returned pa
   assert.equal(calls.length, 3)
 })
 
+test('proxy account dialogs invalidate late pages and fence actions until search finishes', async (t) => {
+  for (const assigning of [true, false]) {
+    const scope = vue.effectScope()
+    t.after(() => scope.stop())
+    const pages = []
+    const writes = []
+    const read = (query, { signal }) => {
+      const pending = Promise.withResolvers()
+      pages.push({ query, signal, finish: id => pending.resolve({
+        items: [{ id, businessBound: true }],
+        page: { ...query, total: 21, totalPages: 2 },
+      }) })
+      return pending.promise
+    }
+    const write = async (payload) => {
+      writes.push(payload)
+      return payload
+    }
+    let searchNow
+    const deps = {
+      '@/api': { getAccounts: read, getProxyAccounts: read, batchUpdateAccounts: write, removeProxyAccount: write, MAX_ACCOUNT_BATCH_UPDATE: 100 },
+      '@/components/base/BaseToast': { toast: { success() {} } },
+      '@/utils/async': { errorMessage: error => error.message },
+      './useTablePageSize': {},
+      '@vueuse/core': { useTimeoutFn(reload) {
+        const isPending = vue.ref(false)
+        function stop() {
+          isPending.value = false
+        }
+        function start() {
+          isPending.value = true
+        }
+        searchNow = () => {
+          stop()
+          reload()
+        }
+        return { isPending, start, stop }
+      } },
+    }
+    deps['./useRequestState'] = load('../src/composables/useRequestState.ts', deps)
+    for (const name of ['useAsyncAction', 'usePageSelection', 'usePagedQuery'])
+      deps[`@/composables/${name}`] = load(`../src/composables/${name}.ts`, deps)
+    deps['./useProxySearch'] = load('../src/views/proxies/composables/useProxySearch.ts', deps)
+    const name = assigning ? 'useProxyAccountAssignment' : 'useProxyAccounts'
+    const useDialog = load(`../src/views/proxies/composables/${name}.ts`, deps)[name]
+    const dialog = scope.run(() => useDialog({
+      isOpen: () => true,
+      proxy: () => ({ id: 'proxy', enabled: true }),
+      proxyId: () => 'proxy',
+      onAssigned() {},
+      onRemoved() {},
+    }))
+    pages[0].finish('initial')
+    await flushRequests()
+    assert.equal(dialog.loading.value, false)
+    if (assigning)
+      dialog.toggleSelection('initial')
+    dialog.setPage(2)
+    dialog.search.value = 'filtered'
+    assert.equal(pages[1].signal.aborted, true)
+    pages[1].finish('stale')
+    await flushRequests()
+    assert.equal(dialog.accounts.value[0].id, 'initial')
+    const checkBlocked = async () => {
+      assert.equal(dialog.loading.value, true)
+      const count = pages.length
+      dialog.setPage(2)
+      dialog.setPageSize(50)
+      assert.equal(pages.length, count)
+      if (assigning) {
+        dialog.toggleSelection('initial')
+        assert.deepEqual([...dialog.selectedIds.value], ['initial'])
+        dialog.toggleAll()
+        assert.deepEqual([...dialog.selectedIds.value], ['initial'])
+        assert.equal(await dialog.assign(), false)
+      }
+      else {
+        assert.equal(await dialog.removeAccount('initial'), false)
+      }
+      assert.equal(writes.length, 0)
+    }
+    await checkBlocked()
+    searchNow()
+    await checkBlocked()
+    assert.equal(pages[2].query.page, 1)
+    pages[2].finish('filtered')
+    await flushRequests()
+    assert.equal(dialog.loading.value, false)
+    if (assigning) {
+      dialog.toggleAll()
+      assert.equal(await dialog.assign(), true)
+      assert.deepEqual([...writes[0].accountIds], ['initial', 'filtered'])
+    }
+    else {
+      assert.equal(await dialog.removeAccount('initial'), false)
+      const removed = dialog.removeAccount('filtered')
+      await flushRequests()
+      pages[3].finish('after-removal')
+      assert.equal(await removed, true)
+      assert.equal(writes[0].accountId, 'filtered')
+    }
+  }
+})
+
 function batchHarness(t, create, testProxy = async () => []) {
   const scope = vue.effectScope()
   t.after(() => scope.stop())
@@ -211,15 +316,31 @@ function batchHarness(t, create, testProxy = async () => []) {
   dependencies['./useProxyBatchTest'] = load('../src/views/proxies/composables/useProxyBatchTest.ts', dependencies)
   dependencies['@/api/modules/proxies'] = { createProxyBatch: create }
   const { useProxyBatchCreate } = load('../src/views/proxies/composables/useProxyBatchCreate.ts', dependencies)
-  let reloads = 0
-  const batch = scope.run(() => useProxyBatchCreate({ test: testProxy, reload: async () => reloads++ }))
-  return { batch, scope, reloads: () => reloads }
+  const reloads = []
+  const batch = scope.run(() => useProxyBatchCreate({ test: testProxy, reload: reason => reloads.push(reason) }))
+  return { batch, scope, reloads }
 }
+
+test('invalid and rejected batches do not reset the active proxy list', async (t) => {
+  const { batch, reloads } = batchHarness(t, async rows => rows.map(() => ({
+    status: 'failed',
+    httpStatus: 409,
+    code: 40901,
+    message: 'conflict',
+  })))
+  for (const text of ['invalid', 'proxy.example:8080']) {
+    batch.text.value = text
+    await batch.submit(false)
+    assert.equal(batch.canEditFailures.value, true)
+    assert.deepEqual(reloads, [])
+    batch.clear()
+  }
+})
 
 test('batch create skips malformed rows, clears successful credentials and tests saved records', async (t) => {
   const calls = []
   const checked = []
-  const { batch } = batchHarness(t, async (rows) => {
+  const { batch, reloads } = batchHarness(t, async (rows) => {
     calls.push(rows)
     return rows.map((row, index) => ({ status: 'succeeded', data: { record: { id: `proxy-${index}`, name: row.name, endpoint: 'http://proxy.example:8080', revision: 1 } } }))
   }, async (rows, options, detectLocation) => {
@@ -235,13 +356,16 @@ test('batch create skips malformed rows, clears successful credentials and tests
   assert.equal(batch.items.value[1].proxyUrl, '')
   assert.equal(batch.text.value, '')
   assert.equal(checked[0].detectLocation, true)
+  assert.deepEqual(reloads, ['created'])
+  await batch.testCreated()
+  assert.deepEqual(reloads, ['created', 'refresh'])
   batch.editFailures()
   assert.equal(batch.text.value, 'invalid')
 })
 
 test('batch unknown outcome stops later groups and cannot be resubmitted via edit failures', async (t) => {
   const calls = []
-  const { batch } = batchHarness(t, async (rows) => {
+  const { batch, reloads } = batchHarness(t, async (rows) => {
     calls.push(rows)
     throw new Error('transport lost')
   })
@@ -251,6 +375,7 @@ test('batch unknown outcome stops later groups and cannot be resubmitted via edi
   assert.equal(calls[0].length, 10)
   assert.equal(batch.items.value.filter(item => item.status === 'unknown').length, 10)
   assert.equal(batch.items.value.filter(item => item.status === 'skipped').length, 2)
+  assert.deepEqual(reloads, ['refresh'])
   batch.editFailures()
   assert.equal(batch.text.value.split('\n').length, 2)
 })

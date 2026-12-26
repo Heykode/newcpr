@@ -15,7 +15,7 @@ import { useAccountDevices } from './useAccountDevices'
 
 const props = defineProps<{ account: AccountRow }>()
 const open = defineModel<boolean>({ required: true })
-const { devices, loading, error, busy, confirmAll, load, signOut } = useAccountDevices(toRef(() => props.account.id), open)
+const { devices, loading, queryError, actionError, busy, confirmAll, load, signOut } = useAccountDevices(toRef(() => props.account.id), open)
 const disabled = computed(() => busy.value || loading.value)
 </script>
 
@@ -28,10 +28,13 @@ const disabled = computed(() => busy.value || loading.value)
       <div v-if="loading && !devices" role="status" :aria-label="t('accounts.devices.loading')" aria-busy="true" class="grid gap-3">
         <BaseSkeleton v-for="index in 3" :key="index" class="h-24 w-full rounded-cp-lg" />
       </div>
-      <p v-else-if="error" role="alert" class="m-0 whitespace-pre-line wrap-anywhere text-cp-sm text-cp-error">
-        {{ error }}
+      <p v-else-if="actionError" role="alert" class="m-0 whitespace-pre-line wrap-anywhere text-cp-sm text-cp-error">
+        {{ actionError }}
       </p>
-      <BaseEmpty v-else-if="devices && !devices.devices.length" :title="t('accounts.devices.empty')" surface="none" />
+      <BaseEmpty
+        v-else-if="queryError || !devices?.devices.length" role="status" surface="none"
+        :title="queryError ? t('accounts.devices.queryFailed') : t('accounts.devices.empty')"
+      />
       <ul v-else-if="devices" class="m-0 grid list-none gap-3 p-0" :aria-label="t('accounts.devices.title')">
         <li v-for="device in devices.devices" :key="device.id" class="flex min-w-0 items-start gap-3 rounded-cp-lg bg-cp-fill-alter p-4">
           <MonitorSmartphone class="mt-0.5 size-5 shrink-0 text-cp-text-secondary" aria-hidden="true" />
@@ -80,7 +83,7 @@ const disabled = computed(() => busy.value || loading.value)
           </template>
           {{ t('common.actions.refresh') }}
         </BaseButton>
-        <BaseButton variant="destructive" :disabled="disabled || !devices" @click="confirmAll = true">
+        <BaseButton v-if="devices" variant="destructive" :disabled="disabled" @click="confirmAll = true">
           {{ t('accounts.devices.signOutAll') }}
         </BaseButton>
       </div>

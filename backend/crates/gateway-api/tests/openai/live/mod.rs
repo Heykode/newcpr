@@ -11,7 +11,7 @@ use axum::{
 use futures::future::BoxFuture;
 use gateway_core::engine::execution::{
     AuthenticatedClient, ClientAuthenticationError, ExecutionRequestMetadata, ExecutionService,
-    StartExecution, StartProviderExecution, StartedExecution,
+    ExecutionSession, StartExecution, StartProviderExecution, StartedExecution,
 };
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::operation::Operation;
@@ -28,12 +28,20 @@ pub(super) const LIVE_KEY: &str = "sk_live_test";
 #[derive(Clone, Default)]
 pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
+    session: Arc<Mutex<Option<Box<dyn ExecutionSession>>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
 }
 
 impl LiveCapture {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
+    }
+
+    pub(super) fn with_session(session: impl ExecutionSession + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            session: Arc::new(Mutex::new(Some(Box::new(session)))),
+            ..Self::default()
+        })
     }
 
     pub(super) fn operation(&self) -> Option<(Operation, ExecutionRequestMetadata)> {
@@ -84,6 +92,16 @@ impl ExecutionService for LiveCapture {
         request: StartProviderExecution,
     ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
         *self.captured.lock().expect("capture") = Some(request);
+        if let Some(session) = self.session.lock().unwrap().take() {
+            return Box::pin(async move {
+                Ok(StartedExecution {
+                    request_id: gateway_core::engine::ModelRequestId::new("req_live").unwrap(),
+                    created_at: std::time::SystemTime::now(),
+                    stream: false,
+                    session,
+                })
+            });
+        }
         Box::pin(async {
             Err(GatewayError::new(
                 GatewayErrorKind::Internal,

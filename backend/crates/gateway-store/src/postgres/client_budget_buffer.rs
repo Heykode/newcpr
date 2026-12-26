@@ -1,7 +1,7 @@
 //! 费用登记与后台落库分离，准入同时检查尚未落库的精确费用
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroUsize,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -17,7 +17,10 @@ use gateway_core::{
 };
 use tokio::sync::Notify;
 
-use super::{PgClientBudgetStore, client_budgets::unavailable};
+use super::{
+    PgClientBudgetStore,
+    client_budgets::{SettlementLock, unavailable},
+};
 
 const DEFAULT_PENDING_CAPACITY: NonZeroUsize =
     NonZeroUsize::new(4_096).expect("non-zero queue capacity");
@@ -144,27 +147,35 @@ struct PendingWrite {
     charges: Vec<ClientBudgetCharge>,
 }
 
+enum WriteOutcome {
+    Committed,
+    Deferred,
+}
+
 impl PendingWrite {
-    fn complete(&self) -> Result<bool, WorkerTaskError> {
+    fn complete(&mut self) -> Result<bool, WorkerTaskError> {
         let mut state = self.queue.pending.lock().map_err(|_| queue_error())?;
-        if let Some(charges) = state.by_key.get_mut(&self.key) {
-            let before = charges.len();
-            for charge in &self.charges {
-                charges.remove(charge.request_id.as_str());
-            }
-            let removed = before - charges.len();
-            let empty = charges.is_empty();
-            state.count -= removed;
-            if empty {
-                state.by_key.remove(&self.key);
-            }
+        let charges = state.by_key.get_mut(&self.key).ok_or_else(queue_error)?;
+        let before = charges.len();
+        // 在同一临界区解除重排队责任，避免 Drop 再次加锁并碰到同 ID 的新登记
+        for charge in self.charges.drain(..) {
+            charges.remove(charge.request_id.as_str());
         }
-        Ok(!state.by_key.contains_key(&self.key))
+        let removed = before - charges.len();
+        let empty = charges.is_empty();
+        state.count -= removed;
+        if empty {
+            state.by_key.remove(&self.key);
+        }
+        Ok(empty)
     }
 }
 
 impl Drop for PendingWrite {
     fn drop(&mut self) {
+        if self.charges.is_empty() {
+            return;
+        }
         let Ok(mut state) = self.queue.pending.lock() else {
             return;
         };
@@ -189,34 +200,35 @@ impl ClientBudgetWriter {
     fn next(
         &self,
         batch_limits: &BTreeMap<String, usize>,
+        eligible: impl Fn(&str) -> bool,
     ) -> Result<Option<PendingWrite>, WorkerTaskError> {
         let mut state = self.queue.pending.lock().map_err(|_| queue_error())?;
-        let Some((key, _)) = state.ready.front() else {
+        let Some(index) = state.ready.iter().position(|(key, _)| eligible(key)) else {
             return Ok(None);
         };
-        let key = key.clone();
-        let limit = batch_limits.get(&key).copied().unwrap_or(WRITE_BATCH_SIZE);
-        let mut requests = Vec::with_capacity(limit);
-        // 混合 Key 的请求也能合批；限制单批数量，并保持其他 Key 的相对顺序
-        state.ready.retain(|(candidate, request)| {
-            if candidate == &key && requests.len() < limit {
-                requests.push(request.clone());
-                false
-            } else {
+        let (key, first) = state.ready.remove(index).ok_or_else(queue_error)?;
+        let PendingCharges { by_key, ready, .. } = &mut *state;
+        let pending = by_key.get(&key).ok_or_else(queue_error)?;
+        let limit = batch_limits
+            .get(&key)
+            .copied()
+            .unwrap_or(WRITE_BATCH_SIZE)
+            .min(pending.len());
+        let mut charges = Vec::with_capacity(limit);
+        charges.push(pending.get(&first).ok_or_else(queue_error)?.clone());
+        // 单笔费用直接出队，多笔才查找同 Key 的其余请求，保持其他 Key 的相对顺序
+        if limit > 1 {
+            ready.retain(|(candidate, request)| {
+                if candidate == &key
+                    && charges.len() < limit
+                    && let Some(charge) = pending.get(request)
+                {
+                    charges.push(charge.clone());
+                    return false;
+                }
                 true
-            }
-        });
-        let charges = requests
-            .iter()
-            .map(|request| {
-                state
-                    .by_key
-                    .get(&key)
-                    .and_then(|charges| charges.get(request))
-                    .cloned()
-                    .ok_or_else(queue_error)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            });
+        }
         Ok(Some(PendingWrite {
             queue: self.queue.clone(),
             key,
@@ -227,16 +239,22 @@ impl ClientBudgetWriter {
     async fn write(
         &self,
         batch_limits: &mut BTreeMap<String, usize>,
-        pending: PendingWrite,
-    ) -> Result<(), WorkerTaskError> {
+        pending: &mut PendingWrite,
+        lock: SettlementLock,
+    ) -> Result<WriteOutcome, WorkerTaskError> {
         let started = Instant::now();
-        let result =
-            match tokio::time::timeout(WRITE_TIMEOUT, self.inner.settle_charges(&pending.charges))
-                .await
+        let write = self.inner.settle_charges(&pending.charges, lock);
+        let result = match tokio::time::timeout(WRITE_TIMEOUT, write).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(sqlx::Error::Database(error)))
+                if lock == SettlementLock::DeferIfBusy
+                    && error.code().as_deref() == Some("55P03") =>
             {
-                Ok(result) => result,
-                Err(source) => Err(ClientBudgetError(Some(source.into()))),
-            };
+                return Ok(WriteOutcome::Deferred);
+            }
+            Ok(Err(source)) => Err(ClientBudgetError(Some(source.into()))),
+            Err(source) => Err(ClientBudgetError(Some(source.into()))),
+        };
         if let Err(source) = result {
             // 失败后只缩小当前 Key，避免固定大批次持续超过写入时限
             batch_limits.insert(pending.key.clone(), (pending.charges.len() / 2).max(1));
@@ -256,10 +274,11 @@ impl ClientBudgetWriter {
                 WorkerTaskError::safe("client budget settlement failed").with_source(source)
             );
         }
+        let written = pending.charges.len();
         if pending.complete()? {
             batch_limits.remove(&pending.key);
         } else if let Some(limit) = batch_limits.get_mut(&pending.key)
-            && pending.charges.len() == *limit
+            && written == *limit
             && started.elapsed() < WRITE_TIMEOUT / 4
         {
             // 满批写入足够快才恢复吞吐，保留余量避免慢库反复放大到超时
@@ -268,21 +287,47 @@ impl ClientBudgetWriter {
                 batch_limits.remove(&pending.key);
             }
         }
-        Ok(())
+        Ok(WriteOutcome::Committed)
     }
 
     async fn drain(
         &self,
         batch_limits: &mut BTreeMap<String, usize>,
     ) -> Result<(), WorkerTaskError> {
-        self.queue
-            .pending
-            .lock()
-            .map_err(|_| queue_error())?
-            .closing = true;
+        let first_pass = {
+            let mut state = self.queue.pending.lock().map_err(|_| queue_error())?;
+            state.closing = true;
+            if state.by_key.len() > 1 {
+                SettlementLock::DeferIfBusy
+            } else {
+                SettlementLock::Wait
+            }
+        };
+        let mut first_error = None;
         let result = tokio::time::timeout(DRAIN_TIMEOUT, async {
-            while let Some(pending) = self.next(batch_limits)? {
-                self.write(batch_limits, pending).await?;
+            let mut failed_keys = BTreeSet::new();
+            let mut deferred = BTreeMap::new();
+            loop {
+                // 保留被锁的整个批次，不让同 Key 后续费用越过它。其他 Key 写完再等锁。
+                let (mut pending, lock) = if let Some(batch) = self.next(batch_limits, |key| {
+                    !failed_keys.contains(key) && !deferred.contains_key(key)
+                })? {
+                    (batch, first_pass)
+                } else if let Some((_, batch)) = deferred.pop_first() {
+                    (batch, SettlementLock::Wait)
+                } else {
+                    break;
+                };
+                match self.write(batch_limits, &mut pending, lock).await {
+                    Ok(WriteOutcome::Committed) => {}
+                    Ok(WriteOutcome::Deferred) => {
+                        deferred.insert(pending.key.clone(), pending);
+                    }
+                    Err(error) => {
+                        failed_keys.insert(pending.key.clone());
+                        first_error.get_or_insert(error);
+                    }
+                }
             }
             Ok(())
         })
@@ -292,6 +337,7 @@ impl ClientBudgetWriter {
                 WorkerTaskError::safe("client budget shutdown drain timed out").with_source(source)
             })
             .and_then(std::convert::identity);
+        let result = first_error.map_or(result, Err);
         if let Err(error) = &result {
             tracing::warn!(operation = "settle_client_budget", %error, "费用队列关闭排空未完成");
         }
@@ -305,9 +351,10 @@ impl DaemonTask for ClientBudgetWriter {
             let mut batch_limits = self.batch_limits.lock().await;
             loop {
                 let write = async {
-                    match self.next(&batch_limits)? {
-                        Some(pending) => {
-                            self.write(&mut batch_limits, pending).await?;
+                    match self.next(&batch_limits, |_| true)? {
+                        Some(mut pending) => {
+                            self.write(&mut batch_limits, &mut pending, SettlementLock::Wait)
+                                .await?;
                             context.succeeded();
                         }
                         None => self.queue.changed.notified().await,

@@ -42,9 +42,16 @@ impl DaemonTask for ControlledDaemon {
 }
 
 fn daemon_plan(task: impl DaemonTask + 'static) -> Vec<WorkerContribution> {
+    daemon_plan_for(
+        WorkerId::try_new(WorkerKind::Backup, "backup").unwrap(),
+        task,
+    )
+}
+
+fn daemon_plan_for(id: WorkerId, task: impl DaemonTask + 'static) -> Vec<WorkerContribution> {
     complete_plan(vec![WorkerContribution::Registration(
         WorkerRegistration::try_new(
-            WorkerId::try_new(WorkerKind::Backup, "backup").unwrap(),
+            id,
             WorkerRunnable::Daemon {
                 restart: DaemonRestartPolicy::try_new(
                     Duration::from_millis(10),
@@ -56,6 +63,36 @@ fn daemon_plan(task: impl DaemonTask + 'static) -> Vec<WorkerContribution> {
         )
         .unwrap(),
     )])
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_restart_backoff_runs_only_flush_tasks_with_cancellation() {
+    for kind in [WorkerKind::OpsFlush, WorkerKind::Backup] {
+        let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let contexts = Arc::new(Mutex::new(Vec::new()));
+        let supervisor = supervisor();
+        let id = WorkerId::try_new(kind, "test").unwrap();
+        let task = ControlledDaemon {
+            contexts: contexts.clone(),
+            commands: tokio::sync::Mutex::new(receiver),
+        };
+        supervisor
+            .start(
+                daemon_plan_for(id.clone(), task),
+                Arc::new(FakeLeasePort::default()),
+            )
+            .unwrap();
+        commands.send(DaemonCommand::Fail).unwrap();
+        yield_until(|| task_health(&supervisor, &id).state == WorkerRuntimeState::BackingOff).await;
+        supervisor.shutdown(Duration::from_secs(1)).await;
+        let runs = lock_unpoisoned(&contexts);
+        assert_eq!(runs.len(), if kind == WorkerKind::OpsFlush { 2 } else { 1 });
+        assert!(runs.iter().all(|run| run.cancellation().is_cancelled()));
+        assert_eq!(
+            task_health(&supervisor, &id).state,
+            WorkerRuntimeState::Stopped
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

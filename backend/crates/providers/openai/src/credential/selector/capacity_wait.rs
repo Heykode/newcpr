@@ -116,6 +116,7 @@ struct WaitingSelection {
     assignment_cursor: Option<u64>,
     projection: projection::SelectionProjection,
     follows_root: bool,
+    parent_wait_reason: Option<&'static str>,
     image_primary: Option<ProviderAccountId>,
     universe: BTreeSet<ProviderAccountId>,
     invalid_credentials: BTreeSet<ProviderAccountId>,
@@ -125,6 +126,30 @@ struct WaitingSelection {
     observed_affinity: Option<ProviderAccountId>,
     observed_affinity_binding: Option<ProviderSessionAffinityBinding>,
     cyber_policy_scope: Option<CodexCyberPolicyScope>,
+}
+
+// 只说明当前请求权限内已确认的限制；并发或其他临时阻塞沿用普通排队错误。
+fn parent_wait_reason(
+    request: &CredentialSelectionInput<'_>,
+    owner: &ProviderAccountId,
+    parent: Option<&AccountCandidate>,
+) -> Option<&'static str> {
+    match (
+        parent,
+        request.upstream_model,
+        request.attempt.account_scope(),
+    ) {
+        (Some(parent), _, _) if parent.account.quota_paused() => {
+            Some("The parent session's account is paused by its quota limit.")
+        }
+        (Some(_), _, _) => None,
+        (None, Some(model), Some(scope))
+            if scope.allows(owner) && !scope.allows_model(owner, model) =>
+        {
+            Some("The parent session's account does not allow the requested model.")
+        }
+        _ => Some("The parent session's account cannot serve this request."),
+    }
 }
 
 enum WaitOutcome {
@@ -210,7 +235,7 @@ impl CodexCredentialSelector {
         initial_universe: Option<&BTreeSet<ProviderAccountId>>,
     ) -> Result<CodexCredentialLease, CredentialSelectionError> {
         let mut control = WaitControl::new(request.attempt, request.follows_root())?;
-        let mut projection = control.run(self.read_projection(request)).await?;
+        let mut projection = control.run(self.read_projection(request, false)).await?;
         let mut accounts = if let Some(owner) = projection.owner() {
             control
                 .run(async {
@@ -434,6 +459,7 @@ impl CodexCredentialSelector {
             assignment_cursor: None,
             projection,
             follows_root,
+            parent_wait_reason: None,
             image_primary,
             universe,
             invalid_credentials: BTreeSet::new(),
@@ -554,7 +580,7 @@ impl CodexCredentialSelector {
                     .flatten();
             }
             control
-                .run(self.reload_wait_exclusions(&mut state, request))
+                .run(self.reload_wait_exclusions(&mut state, request, &candidates))
                 .await?;
             if state.follows_root
                 && !candidates.is_empty()
@@ -565,26 +591,6 @@ impl CodexCredentialSelector {
                 })
             {
                 return Err(CredentialSelectionError::NoEligibleCredential);
-            }
-            for candidate in &candidates {
-                if request
-                    .attempt
-                    .excludes_proxy(candidate.account.outbound_proxy())
-                {
-                    state
-                        .context
-                        .excluded_accounts
-                        .insert(candidate.account.id().clone());
-                }
-                if !request.attempt.is_quality_retest() && candidate.account.quota_paused() {
-                    if state.follows_root && state.pinned.as_ref() == Some(candidate.account.id()) {
-                        return Err(CredentialSelectionError::QuotaPolicyFiltered);
-                    }
-                    state
-                        .context
-                        .excluded_accounts
-                        .insert(candidate.account.id().clone());
-                }
             }
             if let Some(pin) = &state.pinned {
                 candidates.retain(|candidate| candidate.account.id() == pin);
@@ -635,6 +641,7 @@ impl CodexCredentialSelector {
             if state.follows_root
                 && let Some(owner) = state.pinned.clone()
             {
+                state.parent_wait_reason = parent_wait_reason(request, &owner, candidates.first());
                 let limits = self.wait_limits()?;
                 let selection =
                     AccountSelector.select_with_live_capacity(&candidates, &state.context, &limits);
@@ -656,23 +663,13 @@ impl CodexCredentialSelector {
                         if matches!(
                             error,
                             CredentialSelectionError::AccountWait(AccountWaitFailure::Timeout)
-                        ) && !candidates.iter().any(|candidate| candidate.account.id() == &owner)
+                        ) && let Some(reason) = state.parent_wait_reason
                         {
-                            // Only distinguish model restrictions inside this request's scope.
-                            let reason = match (request.upstream_model, request.attempt.account_scope()) {
-                                (Some(model), Some(scope))
-                                    if scope.allows(&owner) && !scope.allows_model(&owner, model) =>
-                                {
-                                    "The parent session's account does not allow the requested model."
-                                }
-                                _ => "The parent session's account cannot serve this request.",
-                            };
                             CredentialSelectionError::IneligibleSessionAccountTimeout(reason)
                         } else {
                             error
                         }
-                    })?
-                {
+                    })? {
                     WaitOutcome::Acquired(lease) => return Ok(*lease),
                     WaitOutcome::Full => {
                         return Err(CredentialSelectionError::AccountWait(
@@ -830,7 +827,11 @@ impl CodexCredentialSelector {
                     continue;
                 };
                 control
-                    .run(self.reload_wait_exclusions(&mut state, request))
+                    .run(self.reload_wait_exclusions(
+                        &mut state,
+                        request,
+                        std::slice::from_ref(&candidate),
+                    ))
                     .await?;
                 let limits = self.wait_limits()?;
                 if AccountSelector.availability(&candidate, &state.context, &limits)
@@ -965,26 +966,9 @@ impl CodexCredentialSelector {
             {
                 return Err(CredentialSelectionError::NoEligibleCredential);
             }
-            for candidate in &candidates {
-                if request
-                    .attempt
-                    .excludes_proxy(candidate.account.outbound_proxy())
-                {
-                    state
-                        .context
-                        .excluded_accounts
-                        .insert(candidate.account.id().clone());
-                }
-                if !request.attempt.is_quality_retest() && candidate.account.quota_paused() {
-                    if state.follows_root && state.pinned.as_ref() == Some(candidate.account.id()) {
-                        return Err(CredentialSelectionError::QuotaPolicyFiltered);
-                    }
-                    state
-                        .context
-                        .excluded_accounts
-                        .insert(candidate.account.id().clone());
-                }
-            }
+            control
+                .run(self.reload_wait_exclusions(&mut state, request, &candidates))
+                .await?;
             if let Some(pin) = &state.pinned {
                 candidates.retain(|candidate| candidate.account.id() == pin);
             }
@@ -1169,8 +1153,10 @@ impl CodexCredentialSelector {
         &self,
         state: &mut WaitingSelection,
         request: &CredentialSelectionInput<'_>,
+        candidates: &[AccountCandidate],
     ) -> Result<(), CredentialSelectionError> {
         state.context.excluded_accounts = request.attempt.excluded_accounts().clone();
+        request.exclude_unavailable_routes(candidates, &mut state.context.excluded_accounts);
         state
             .context
             .excluded_accounts
@@ -1290,6 +1276,9 @@ impl CodexCredentialSelector {
         )
         .await?;
         let Some(account) = account else {
+            if state.follows_root {
+                state.parent_wait_reason = parent_wait_reason(request, id, None);
+            }
             return Ok(None);
         };
         let signals = self
@@ -1300,7 +1289,7 @@ impl CodexCredentialSelector {
                 request.concurrency_pool(),
             )
             .await?;
-        Ok(self
+        let candidate = self
             .wait_candidates(
                 vec![account],
                 &signals,
@@ -1309,7 +1298,12 @@ impl CodexCredentialSelector {
             )
             .await?
             .0
-            .pop())
+            .pop();
+        if state.follows_root {
+            // 排队期间也可能触发或解除暂停，超时不能沿用入队时的原因。
+            state.parent_wait_reason = parent_wait_reason(request, id, candidate.as_ref());
+        }
+        Ok(candidate)
     }
 
     fn wait_execution_request(
@@ -1363,19 +1357,8 @@ impl CodexCredentialSelector {
         } else {
             None
         };
-        if !request.attempt.is_quality_retest()
-            && candidate
-                .as_ref()
-                .is_some_and(|candidate| candidate.account.quota_paused())
-        {
-            return if state.follows_root {
-                Err(CredentialSelectionError::QuotaPolicyFiltered)
-            } else {
-                Ok(WaitOutcome::Changed)
-            };
-        }
         control
-            .run(self.reload_wait_exclusions(state, request))
+            .run(self.reload_wait_exclusions(state, request, candidate.as_slice()))
             .await?;
         let limits = self.wait_limits()?;
         let fixed_wait = state.pinned.as_ref() == Some(id)
@@ -1440,7 +1423,11 @@ impl CodexCredentialSelector {
                     };
                 };
                 control
-                    .run(self.reload_wait_exclusions(state, request))
+                    .run(self.reload_wait_exclusions(
+                        state,
+                        request,
+                        std::slice::from_ref(&current),
+                    ))
                     .await?;
                 let limits = self.wait_limits()?;
                 if matches!(
@@ -1544,7 +1531,8 @@ impl CodexCredentialSelector {
                         next_pool_recheck =
                             tokio::time::Instant::now() + Duration::from_millis(500);
                         let (candidates, _) = self.reload_wait_pool(request, state).await?;
-                        self.reload_wait_exclusions(state, request).await?;
+                        self.reload_wait_exclusions(state, request, &candidates)
+                            .await?;
                         let limits = self.wait_limits()?;
                         let mut context = state.context.clone();
                         context.now = SystemTime::now();
@@ -1603,15 +1591,9 @@ impl CodexCredentialSelector {
                         }
                         return Ok(WaitOutcome::Changed);
                     };
-                    self.reload_wait_exclusions(state, request).await?;
+                    self.reload_wait_exclusions(state, request, std::slice::from_ref(&candidate))
+                        .await?;
                     let limits = self.wait_limits()?;
-                    if !request.attempt.is_quality_retest() && candidate.account.quota_paused() {
-                        return if state.follows_root {
-                            Err(CredentialSelectionError::QuotaPolicyFiltered)
-                        } else {
-                            Ok(WaitOutcome::Changed)
-                        };
-                    }
                     let current_interval = interval_wait_deadline(
                         &candidate,
                         &state.context,
@@ -1744,7 +1726,8 @@ impl CodexCredentialSelector {
             guard.release().await?;
             return Ok(None);
         }
-        self.reload_wait_exclusions(state, request).await?;
+        self.reload_wait_exclusions(state, request, std::slice::from_ref(&candidate))
+            .await?;
         let limits = self.wait_limits()?;
         // The acquired lease has just written last_started_at. Its own interval
         // is not a reason to reject it; the atomic acquisition checked the prior start.
@@ -1803,9 +1786,6 @@ impl CodexCredentialSelector {
         };
         if !request.attempt.is_quality_retest() && candidate.account.quota_paused() {
             guard.release().await?;
-            if state.follows_root {
-                return Err(CredentialSelectionError::QuotaPolicyFiltered);
-            }
             return Ok(None);
         }
         if self.wait_limits()?.revision() != revision {
@@ -1859,7 +1839,8 @@ impl CodexCredentialSelector {
         } else {
             self.reload_wait_pool(request, state).await?.0
         };
-        self.reload_wait_exclusions(state, request).await?;
+        self.reload_wait_exclusions(state, request, &current)
+            .await?;
         let current_limits = self.wait_limits()?;
         acquired_context.now = SystemTime::now();
         acquired_context.excluded_accounts = state.context.excluded_accounts.clone();

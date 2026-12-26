@@ -106,7 +106,7 @@ async function confirmAssignment() {
           <BaseButton variant="destructive" :disabled="assigning" @click="selectedIds = new Set()">
             {{ t('common.actions.reset') }}
           </BaseButton>
-          <BaseButton variant="primary" :loading="assigning" :disabled="!proxy?.enabled || tooManySelected" @click="confirmAssignment">
+          <BaseButton variant="primary" :loading="assigning" :disabled="loading || Boolean(error) || !proxy?.enabled || tooManySelected" @click="confirmAssignment">
             {{ t('proxies.assignment.assignAction', { count: selectedIds.size }) }}
           </BaseButton>
         </div>
