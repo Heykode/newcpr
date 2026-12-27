@@ -1247,13 +1247,24 @@ async fn observed_lease_upgrade_shortens_old_clocks_without_renewing_or_changing
     else {
         return;
     };
-    PgProviderAccountRepository::new(database.pool.clone())
-        .insert_provider_account(account("acct_lease_upgrade", "lease-upgrade-owner"))
-        .await
-        .unwrap();
+    // 0035 尚无 rpm_limit，按旧表结构创建可读取租约的账号。
+    let id = ProviderAccountId::new("acct_lease_upgrade").unwrap();
+    sqlx::query(
+        "insert into provider_accounts (
+            id, provider_kind, name, upstream_user_id, authentication_kind,
+            provider_credentials_json, has_refresh_token, credential_state,
+            access_token_expires_at, credential_observed_at, created_at, updated_at
+        ) values (
+            $1, 'openai', $1, 'lease-upgrade-owner', 'oauth',
+            '{}'::jsonb, false, 'ready', now() + interval '1 hour', now(), now(), now()
+        )",
+    )
+    .bind(id.as_str())
+    .execute(&database.pool)
+    .await
+    .unwrap();
     enable(&database).await;
     let store = PgProviderTurnStateRepository::new(database.pool.clone());
-    let id = ProviderAccountId::new("acct_lease_upgrade").unwrap();
     let model = UpstreamModelId::new("model-a").unwrap();
     let now = SystemTime::now();
     sqlx::query(
