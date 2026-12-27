@@ -104,7 +104,7 @@ API 模拟执行器分层测试，不代表真实账号端到端验收。本轮�
 
 | 路径 | 旧行为与修复边界 |
 | --- | --- |
-| `gateway-store/bundle`、`postgres/observability/query_budget`、`execution`、`ops_events` | 长报表占住唯一后台名额时，终态写入会在取得名额前超时。现在后台总额大于一时给串行写入队列留一个名额，只有一个时按序共用。取得名额后仍限制拿连接的时间；过期清理、报表和备份仍受普通后台时限约束。不改费用公式、业务连接预留，不重放提交状态不明的 SQL。 |
+| `gateway-store/bundle`、`postgres/observability/query_budget`、`execution`、`ops_events` | 后台总额大于一时给串行写入队列留一个名额，只有一个时按序共用。首次复查误将名额等待排除在取连接时限之外，已按下文更正。业务连接预留、费用公式和禁止重放提交状态不明的 SQL 均不变。 |
 | `postgres/execution_buffer` | 关停时等待中的写入原本不受排空时限约束。现在在途写入和后续项共用两秒，继续原操作，不重复提交。超时项计入丢弃统计。队列满、数据库不可用或强制退出仍可能丢失内存中的记录。 |
 | `gateway-core/engine/execution`、`routing/snapshot`、`policy`、`account/scope` | 排队期间别组配置发布导致 Key 误报 503。现在按当前 Key 逐组比对授权、账号和相关班表，仍检查有效期、限额与账号移出。即使权限并集未变，两个授权组互换权限也不放行。 |
 | `providers/openai/credential/selector/capacity_wait` | 质量检查收到有明确重试时间的限频结果后过早重查。按 Redis 返回的间隔等待，保留取消和总截止时间，唤醒后重新核验固定账号。不占业务等待队列，不改变业务限频。 |
@@ -112,7 +112,7 @@ API 模拟执行器分层测试，不代表真实账号端到端验收。本轮�
 
 ### 复测结果
 
-旧版分别复现：占用唯一名额 350 毫秒时写入提前失败、别组改动令等待中的 Key 失效、
+旧版分别复现：占用唯一名额 350 毫秒时写入按配置的 150 毫秒超时、别组改动令等待中的 Key 失效、
 收到 300 毫秒限频提示后不足 100 毫秒就结束检测、跨日刷新明细导致分析范围漂移。
 另以暂停的测试时钟复现关停时等待中的写入超过排空时限。
 
@@ -131,3 +131,27 @@ API 模拟执行器分层测试，不代表真实账号端到端验收。本轮�
 诊断用例曾在 390 像素下等待金额提示框超时；修改测试使表格滚动到位后再点击，
 保留完整金额和 Escape 断言，未修改通用弹窗。变更文件的 rustfmt、ESLint 及两轮差异检查通过。
 受测源码按内容与工作区核对一致。未重跑所有包、接入真实上游或验证生产流量。
+
+### 单机预算保护复核
+
+以本地 `87e5332a8` 对照官方 `33286df`，两处规则已存在于 `eecf2e6`（#982），均适用于单机。
+此前的 830 项是当时的结果，不是本次更正的验证。
+
+- **本地扩大了保护范围。** 官方 `client_budgets/store::check_budget` 只对读取启用共享恢复。
+  本地 `BufferedClientBudgetStore` 原来把开窗也包在里面，锁住 A 后重试时 B 被误拒。
+  现在 `PgClientBudgetStore::admit_with_pending` 保护快照查询，`open_windows` 仅用剩余时间。
+  `a_locked_budget_window_does_not_block_other_keys_after_timeout` 检查两步共用 1 秒、B 可用和 A 解锁恢复；
+  `stalled_budget_read_has_a_total_admission_deadline` 保留整表阻塞、独占探测、取消与恢复的反例。
+- **本地误取消了等待上限。** 官方 `observability/query_budget::connection` 要求等待名额和取连接共用一次时限。
+  本地请求与运维写入通过 `request_connection` 复用后台 `checkout`，不再无限等待名额或重启时限。
+  `request_writes_share_one_deadline_for_slot_and_connection` 检查两类写入超时、剩余时间和恢复。
+  `request_cost_is_recorded_once_when_the_only_slot_returns_before_deadline` 设 1 秒时限，仍等待 350 毫秒，
+  保留金额与次数断言。超时写入会记失败，终态缺失可能影响账号累计消费；独立的 Key 费用结算不变。
+  本地保留串行写入及总额内的写入预留，不引入官方并行写入通道或多节点对账。
+
+上述四项在修正前有两项失败：B 被拒、配置 1 秒的写入等待超过 1.5 秒仍未返回。
+整表保护和期限内记账两项通过。修正后在指定六核隔离环境使用临时 PostgreSQL 和 Redis，
+`gateway-store --test main` 定向 130 项全部通过，含上述四项、准入恢复、预算窗口与结算、
+观测读写、关停、累计消费、统计、清理及备份进程模拟。按主测试进程计数，不重复计入子进程。
+变更 Rust 文件格式和该包库及集成测试的 Clippy 通过，后端测试副本按内容核对一致。
+未执行全工作区测试、生产流量验证或部署。

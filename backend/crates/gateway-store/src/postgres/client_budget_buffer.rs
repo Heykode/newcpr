@@ -45,7 +45,6 @@ struct BudgetQueue {
 
 /// 单副本运行时先接管费用，再由受监督的 writer 落库和重试
 pub struct BufferedClientBudgetStore {
-    reads: super::admission_reads::AdmissionReads,
     inner: Arc<PgClientBudgetStore>,
     queue: Arc<BudgetQueue>,
     capacity: NonZeroUsize,
@@ -70,7 +69,6 @@ impl BufferedClientBudgetStore {
         let queue = Arc::new(BudgetQueue::default());
         (
             Self {
-                reads: Default::default(),
                 inner: inner.clone(),
                 queue: queue.clone(),
                 capacity,
@@ -99,16 +97,12 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
                     .map(|charges| charges.values().cloned().collect::<Vec<_>>())
                     .unwrap_or_default()
             };
-            self.reads
-                .run(
-                    ADMISSION_TIMEOUT,
-                    crate::timing::observe(
-                        "pg_budget",
-                        self.inner.admit_with_pending(key_id, &pending),
-                    ),
-                )
-                .await
-                .map_err(|source| unavailable().with_source(source))?
+            crate::timing::observe(
+                "pg_budget",
+                self.inner
+                    .admit_with_pending(key_id, &pending, Some(ADMISSION_TIMEOUT)),
+            )
+            .await
         })
     }
 

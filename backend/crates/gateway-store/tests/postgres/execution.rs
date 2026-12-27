@@ -715,7 +715,7 @@ async fn billing_snapshot_survives_finalization_without_repricing_or_duplicate_c
 }
 
 #[tokio::test]
-async fn request_cost_survives_a_report_holding_the_only_observation_slot() {
+async fn request_cost_is_recorded_once_when_the_only_slot_returns_before_deadline() {
     use gateway_store::postgres::ObservabilityQueryBudget;
 
     let Some(db) = TestDatabase::create("cost_shared_slot").await else {
@@ -728,7 +728,7 @@ async fn request_cost_survives_a_report_holding_the_only_observation_slot() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let budget = ObservabilityQueryBudget::try_new(1, StdDuration::from_millis(150)).unwrap();
+    let budget = ObservabilityQueryBudget::try_new(1, StdDuration::from_secs(1)).unwrap();
     let store = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
     let mut report = budget.run_stream(&db.pool, "slow report", |connection| {
         async_stream::stream! {

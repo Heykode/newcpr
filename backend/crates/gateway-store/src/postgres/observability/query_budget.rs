@@ -231,35 +231,28 @@ impl ObservabilityQueryBudget {
         pool: &PgPool,
         operation: &'static str,
     ) -> StoreResult<ObservabilityConnection> {
-        let started = Instant::now();
-        let permit = self.acquire(operation).await?;
-        self.checkout(
-            pool,
-            permit,
-            self.wait_timeout.saturating_sub(started.elapsed()),
-        )
-        .await
+        self.checkout(pool, &self.slots, operation).await
     }
 
     pub(crate) async fn request_connection(
         &self,
         pool: &PgPool,
     ) -> StoreResult<ObservabilityConnection> {
-        // 单名额时与报表、备份按 FIFO 排队。此时未持有连接、尚未执行 SQL；
-        // 领取名额后才开始计算取连接时限，不重试提交结果不明的写入。
+        // 单名额时与报表、备份按 FIFO 排队，仍受同一次取连接时限约束。
         let slots = self.request_slots.as_ref().unwrap_or(&self.slots);
-        let permit = Arc::clone(slots).acquire_owned().await.map_err(|error| {
-            postgres_unavailable("request observation budget is closed").with_source(error)
-        })?;
-        self.checkout(pool, permit, self.wait_timeout).await
+        self.checkout(pool, slots, "write execution observation")
+            .await
     }
 
     async fn checkout(
         &self,
         pool: &PgPool,
-        permit: OwnedSemaphorePermit,
-        timeout: Duration,
+        slots: &Arc<Semaphore>,
+        operation: &'static str,
     ) -> StoreResult<ObservabilityConnection> {
+        let started = Instant::now();
+        let permit = self.acquire(slots, operation).await?;
+        let timeout = self.wait_timeout.saturating_sub(started.elapsed());
         let connection = tokio::time::timeout(timeout, pool.acquire())
             .await
             .map_err(|error| {
@@ -299,16 +292,20 @@ impl ObservabilityQueryBudget {
         Ok(connection)
     }
 
-    async fn acquire(&self, operation: &'static str) -> StoreResult<OwnedSemaphorePermit> {
+    async fn acquire(
+        &self,
+        slots: &Arc<Semaphore>,
+        operation: &'static str,
+    ) -> StoreResult<OwnedSemaphorePermit> {
         let started_at = Instant::now();
-        let acquisition = Arc::clone(&self.slots).acquire_owned();
+        let acquisition = Arc::clone(slots).acquire_owned();
         match tokio::time::timeout(self.wait_timeout, acquisition).await {
             Ok(Ok(permit)) => {
                 tracing::debug!(
                     query_class = "observability",
                     operation,
                     wait_milliseconds = elapsed_milliseconds(started_at),
-                    available_slots = self.slots.available_permits(),
+                    available_slots = slots.available_permits(),
                     "PostgreSQL query budget acquired"
                 );
                 Ok(permit)
@@ -323,7 +320,7 @@ impl ObservabilityQueryBudget {
                     query_class = "observability",
                     operation,
                     wait_milliseconds = elapsed_milliseconds(started_at),
-                    available_slots = self.slots.available_permits(),
+                    available_slots = slots.available_permits(),
                     "PostgreSQL query budget exhausted"
                 );
                 Err(StoreError::Unavailable {

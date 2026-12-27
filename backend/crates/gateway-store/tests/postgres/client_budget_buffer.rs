@@ -540,7 +540,61 @@ async fn stalled_budget_read_has_a_total_admission_deadline() {
         .expect("budget query must have a total deadline")
         .unwrap_err();
     assert_eq!(error.client_error_code(), Some("key_budget_unavailable"));
+    let mut recovery = store.admit(key_id("key"));
+    assert!(futures::poll!(&mut recovery).is_pending());
+    let std::task::Poll::Ready(Err(error)) = futures::poll!(store.admit(key_id("key"))) else {
+        panic!("a stalled recovery must reject concurrent budget reads");
+    };
+    assert_eq!(error.client_error_code(), Some("key_budget_unavailable"));
+    drop(recovery);
     blocker.rollback().await.unwrap();
+    store.admit(key_id("key")).await.unwrap();
+    for result in futures::future::join_all((0..4).map(|_| store.admit(key_id("key")))).await {
+        result.unwrap();
+    }
+    database.close().await;
+}
+
+#[tokio::test]
+async fn a_locked_budget_window_does_not_block_other_keys_after_timeout() {
+    let Some(database) = TestDatabase::create("budget_window_blocked").await else {
+        return;
+    };
+    for key in ["locked", "free"] {
+        seed(&database, key, "1", "0").await;
+    }
+    let pool = writer_pool(&database, 4, "budget_window_blocked").await;
+    let (store, _writer) = buffered(pool.clone());
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("select id from client_api_keys where id='locked' for update")
+        .fetch_one(&mut *blocker)
+        .await
+        .unwrap();
+    let blocked = || store.admit(key_id("locked"));
+    // 先让快照读消耗一半预算，再只保留 Key 行锁；开窗不能重新获得一秒。
+    let mut snapshot = database.pool.begin().await.unwrap();
+    sqlx::query("lock table client_key_budget_windows in access exclusive mode")
+        .execute(&mut *snapshot)
+        .await
+        .unwrap();
+    let mut first = blocked();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut first)
+            .await
+            .is_err()
+    );
+    snapshot.rollback().await.unwrap();
+    let error = tokio::time::timeout(Duration::from_millis(800), first)
+        .await
+        .expect("opening the window must not restart the admission deadline")
+        .unwrap_err();
+    assert_eq!(error.client_error_code(), Some("key_budget_unavailable"));
+    let mut retry = blocked();
+    assert!(futures::poll!(&mut retry).is_pending());
+    store.admit(key_id("free")).await.unwrap();
+    blocker.rollback().await.unwrap();
+    retry.await.unwrap();
+    pool.close().await;
     database.close().await;
 }
 
