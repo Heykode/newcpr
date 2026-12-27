@@ -2,7 +2,7 @@
 //! Local scheduling and opaque response/call IDs stay original.
 
 use bytes::Bytes;
-use gateway_core::policy::ClientApiKeyId;
+use gateway_core::settings::OpenAiCorrelationScope;
 use gateway_protocol::openai::CodexGuardianRole;
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
@@ -12,6 +12,7 @@ use std::{cell::RefCell, collections::BTreeMap};
 #[derive(Clone, Copy)]
 enum CorrelationScope<'a> {
     ClientAccount(&'a str, &'a str),
+    ClientKey(&'a str),
     AccountInstallation(&'a str),
 }
 
@@ -31,6 +32,7 @@ fn uuid_v7(value: &str) -> Option<uuid::Uuid> {
 
 impl<'a> AccountCorrelation<'a> {
     pub(crate) fn for_request(
+        policy: OpenAiCorrelationScope,
         key: Option<&'a str>,
         account: Option<&'a str>,
         installation: Option<&'a str>,
@@ -38,7 +40,12 @@ impl<'a> AccountCorrelation<'a> {
         let scope = key
             .filter(|value| !value.trim().is_empty())
             .zip(account.filter(|value| !value.trim().is_empty()))
-            .map(|(key, account)| CorrelationScope::ClientAccount(key, account))
+            .map(|(key, account)| match policy {
+                OpenAiCorrelationScope::ClientAccount => {
+                    CorrelationScope::ClientAccount(key, account)
+                }
+                OpenAiCorrelationScope::ClientKey => CorrelationScope::ClientKey(key),
+            })
             .or_else(|| installation.map(CorrelationScope::AccountInstallation))?;
         Some(Self {
             scope,
@@ -82,6 +89,10 @@ impl<'a> AccountCorrelation<'a> {
                 hash.update(key.as_bytes());
                 hash.update(b"\0");
                 hash.update(account.as_bytes());
+            }
+            CorrelationScope::ClientKey(key) => {
+                hash.update(b"codex-client-key-correlation-v1\0");
+                hash.update(key.as_bytes());
             }
             CorrelationScope::AccountInstallation(installation) => {
                 hash.update(b"codex-account-correlation-v1\0");
@@ -274,12 +285,8 @@ pub(crate) fn scope_file_thread(
     body: &Bytes,
     raw: &serde_json::value::RawValue,
     original: &str,
-    key: &ClientApiKeyId,
-    account: &gateway_core::account::ProviderAccountId,
+    identity: AccountCorrelation<'_>,
 ) -> Bytes {
-    let identity =
-        AccountCorrelation::for_request(Some(key.as_str()), Some(account.as_str()), None)
-            .expect("client key");
     replace_body_fragment(
         body,
         raw.get(),
@@ -297,14 +304,7 @@ pub(crate) fn replace_body_fragment(body: &[u8], raw: &str, replacement: &str) -
     scoped.into()
 }
 
-pub(crate) fn scope_mcp_metadata(
-    meta: &mut Map<String, Value>,
-    key: &ClientApiKeyId,
-    account: &gateway_core::account::ProviderAccountId,
-) {
-    let identity =
-        AccountCorrelation::for_request(Some(key.as_str()), Some(account.as_str()), None)
-            .expect("client key");
+pub(crate) fn scope_mcp_metadata(meta: &mut Map<String, Value>, identity: AccountCorrelation<'_>) {
     for (name, field) in [
         ("threadId", "threadId"),
         ("sessionId", "sessionId"),

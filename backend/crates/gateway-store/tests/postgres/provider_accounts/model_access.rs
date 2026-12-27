@@ -60,6 +60,7 @@ async fn model_policy_patch_preserves_identity_state_groups_and_egress() {
         enabled: None,
         turn_state_injection_enabled: None,
         request_proxy_source: Default::default(),
+        rpm_limit: None,
         concurrency_limit: None,
         weight: None,
         group_ids: None,

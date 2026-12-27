@@ -21,7 +21,7 @@ import { formatDateTime } from '@/utils/date'
 import { accountModelAccessError } from '@/views/accounts/utils/modelAccess'
 import { DEFAULT_ACCOUNT_GROUP_COLOR } from '../constants'
 
-const permissionKeys = ['allowImageGeneration', 'allowSubagents', 'allowSound', 'allowVideoUnderstanding', 'allowLive'] as const
+const permissionKeys = ['allowImageGeneration', 'allowSubagents', 'allowSound', 'allowVideoUnderstanding', 'allowLive', 'allowTranscription'] as const
 
 export interface AccountGroupFormValue extends AccountGroupPermissions {
   modelAccess: AccountModelAccess | undefined
@@ -134,6 +134,7 @@ export function useAccountGroups() {
       allowSound: group.allowSound ?? true,
       allowVideoUnderstanding: group.allowVideoUnderstanding ?? true,
       allowLive: group.allowLive ?? true,
+      allowTranscription: group.allowTranscription ?? true,
       modelAccess: group.modelAccess && { ...group.modelAccess, models: [...group.modelAccess.models] },
       name: group.name,
       description: group.description ?? '',
@@ -342,5 +343,5 @@ export function useAccountGroups() {
 }
 
 function emptyForm(): AccountGroupFormValue {
-  return { name: '', description: '', color: DEFAULT_ACCOUNT_GROUP_COLOR, fastMode: 'default', disableFast: false, allowImageGeneration: true, allowSubagents: true, allowSound: true, allowVideoUnderstanding: true, allowLive: true, modelAccess: { mode: 'all', models: [] } }
+  return { name: '', description: '', color: DEFAULT_ACCOUNT_GROUP_COLOR, fastMode: 'default', disableFast: false, allowImageGeneration: true, allowSubagents: true, allowSound: true, allowVideoUnderstanding: true, allowLive: true, allowTranscription: true, modelAccess: { mode: 'all', models: [] } }
 }

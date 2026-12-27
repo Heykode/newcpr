@@ -93,6 +93,7 @@ pub struct AccountSelectionPolicy {
     quota_reset_window_weights: super::QuotaResetConfig,
     strategy: RotationStrategy,
     max_concurrent_per_account: NonZeroU32,
+    max_rpm_per_account: u32,
     request_interval: Duration,
     openai_guardian_reserved_concurrency: u32,
     session_affinity_ttl: Duration,
@@ -132,6 +133,7 @@ impl AccountSelectionPolicy {
             quota_reset_window_weights: super::QuotaResetConfig::defaults(),
             strategy,
             max_concurrent_per_account,
+            max_rpm_per_account: 0,
             request_interval,
             openai_guardian_reserved_concurrency: 0,
             session_affinity_ttl: Duration::from_secs(
@@ -262,6 +264,17 @@ impl AccountSelectionPolicy {
     #[must_use]
     pub const fn max_concurrent_per_account(self) -> NonZeroU32 {
         self.max_concurrent_per_account
+    }
+
+    #[must_use]
+    pub const fn with_max_rpm_per_account(mut self, limit: u32) -> Self {
+        self.max_rpm_per_account = limit;
+        self
+    }
+
+    #[must_use]
+    pub fn rpm_limit(&self, account: &ProviderAccount) -> u32 {
+        account.rpm_limit().unwrap_or(self.max_rpm_per_account)
     }
 
     #[must_use]

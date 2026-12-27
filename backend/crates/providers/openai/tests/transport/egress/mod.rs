@@ -557,6 +557,7 @@ async fn ipv6_ws_safe_http_fallback_preserves_source_and_frozen_user_agent() {
         codex_version: "9.9.9".to_owned(),
         desktop_version: "9.9.9".to_owned(),
         desktop_build: "999".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     updated.send(()).unwrap();

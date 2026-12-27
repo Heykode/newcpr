@@ -68,6 +68,7 @@ pub struct AccountImportSettings {
         Option<gateway_core::provider_ports::session_proxy::RequestProxySource>,
     /// As in batch updates: absent keeps each row, explicit null restores inheritance.
     pub concurrency_limit: Option<Option<AccountConcurrencyLimit>>,
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: Option<AccountWeight>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<gateway_core::routing::AccountGroupId>,
@@ -274,6 +275,7 @@ pub struct AccountRecord {
     pub excel_mode_disabled_at: Option<DateTime<Utc>>,
     pub effective_excel_models: gateway_core::account::ExcelModels,
     pub concurrency_limit: Option<AccountConcurrencyLimit>,
+    pub rpm_limit: Option<u32>,
     pub weight: AccountWeight,
     pub model_access: gateway_core::account::AccountModelAccess,
     pub outbound_proxy_id: Option<String>,
@@ -522,6 +524,7 @@ pub struct UpdateAccount {
     pub request_proxy_source:
         Option<gateway_core::provider_ports::session_proxy::RequestProxySource>,
     pub concurrency_limit: Option<AccountConcurrencyLimit>,
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: AccountWeight,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<gateway_core::routing::AccountGroupId>,
@@ -552,6 +555,7 @@ pub struct BatchUpdateAccounts {
     pub request_proxy_source:
         Option<gateway_core::provider_ports::session_proxy::RequestProxySource>,
     pub concurrency_limit: Option<Option<AccountConcurrencyLimit>>,
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: Option<AccountWeight>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Option<Vec<gateway_core::routing::AccountGroupId>>,

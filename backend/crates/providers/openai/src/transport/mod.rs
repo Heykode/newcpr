@@ -5,6 +5,8 @@ pub mod catalog;
 pub mod client;
 mod client_encoding;
 mod client_json;
+mod client_transcription;
+pub(crate) use client_transcription::Transcription;
 mod client_video;
 pub(crate) use client_json::{AppsMcp, JsonEndpoint, McpPreflight};
 mod client_live;

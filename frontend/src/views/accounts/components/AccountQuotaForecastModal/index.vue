@@ -4,13 +4,14 @@ import type { AccountRow } from '../../constants'
 import type { Account } from '@/api'
 import { ChartNoAxesCombined, Info, RefreshCw } from '@lucide/vue'
 import { useIntervalFn, useNow } from '@vueuse/core'
-import { computed, ref, toRef, useId, watch } from 'vue'
+import { computed, ref, toRef, useId, useTemplateRef, watch } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
 import ProviderIconGroup from '@/components/ProviderIconGroup.vue'
+import { useRefreshSpin } from '@/composables/useRefreshSpin'
 import { t } from '@/i18n'
 import { accountIdentityLabel } from '@/utils/accountIdentity'
 import { useAccountQuotaForecast } from '../../composables/useAccountQuotaForecast'
@@ -21,6 +22,7 @@ import ForecastSkeleton from './Skeleton.vue'
 const props = defineProps<{ account: AccountRow, cache?: AccountForecastCache }>()
 const emit = defineEmits<{ accountUpdated: [account: Account] }>()
 const accountLabel = computed(() => accountIdentityLabel(props.account))
+const accountEmail = computed(() => props.account.email?.trim())
 const open = defineModel<boolean>({ default: false })
 const period = ref('weekly')
 const explanationOpen = ref(false)
@@ -32,6 +34,7 @@ const { report, loading, refreshing, error, load, refresh } = useAccountQuotaFor
   props.cache,
   () => props.account.capabilities?.quotaRefresh === true,
 )
+const spinning = useRefreshSpin(refreshing, useTemplateRef('refreshIcon'))
 const { now, pause, resume } = useNow({ scheduler: callback => useIntervalFn(callback, 30_000), controls: true })
 watch(now, () => {
   if (open.value && !loading.value && !refreshing.value)
@@ -87,8 +90,24 @@ function handleExplanationKeydown(event: KeyboardEvent) {
     <div class="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4 rounded-cp-card bg-cp-fill-tertiary/70 p-4 [html[data-theme=light]_&]:bg-cp-fill-quaternary/70">
       <div class="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5">
         <div class="flex min-w-0 flex-[1_1_12rem] items-center gap-2">
-          <ProviderIconGroup :provider="account.provider" :platform-icon="account.platformIcon" size="sm" />
-          <strong class="min-w-0 flex-1 truncate">{{ accountLabel }}</strong>
+          <ProviderIconGroup :provider="account.provider" :platform-icon="account.platformIcon" icon-hints size="sm" />
+          <BasePopover trigger="hover-click" placement="top-start" role="tooltip" class="min-w-0 flex-1" :hover-delay="240">
+            <template #trigger="{ id, open: expanded }">
+              <button
+                type="button"
+                class="min-w-0 max-w-full cursor-help truncate rounded-cp-sm text-left font-bold focus-visible:outline-2 focus-visible:outline-cp-control-outline"
+                :aria-describedby="expanded ? id : undefined"
+              >
+                {{ accountLabel }}
+              </button>
+            </template>
+            <div class="max-w-[min(20rem,calc(100vw-2rem))] px-3 py-2 text-cp-sm text-cp-text select-text wrap-anywhere">
+              <strong>{{ accountLabel }}</strong>
+              <div v-if="accountEmail && accountEmail !== accountLabel" class="text-cp-text-secondary">
+                {{ accountEmail }}
+              </div>
+            </div>
+          </BasePopover>
           <AccountPlanBadge :plan-type="account.planType" :plan-type-display="account.planTypeDisplay" size="sm" class="max-w-1/2 shrink-0" />
         </div>
         <BaseSegmented v-model="period" :label="t('accounts.quotaForecast.forecastPeriod')" :options="options" class="basis-36 grow sm:grow-0" />
@@ -159,9 +178,11 @@ function handleExplanationKeydown(event: KeyboardEvent) {
       <BaseButton variant="secondary" @click="open = false">
         {{ t('common.actions.close') }}
       </BaseButton>
-      <BaseButton v-if="account.capabilities?.quotaRefresh" variant="primary" :loading="refreshing" :disabled="loading" @click="refresh">
+      <BaseButton v-if="account.capabilities?.quotaRefresh" variant="primary" :loading="spinning" :disabled="loading" @click="refresh">
         <template #loading>
-          <RefreshCw class="size-3.5 motion-safe:animate-spin" />
+          <span ref="refreshIcon" class="inline-flex motion-safe:animate-spin">
+            <RefreshCw class="size-3.5" aria-hidden="true" />
+          </span>
         </template>
         <template #icon>
           <RefreshCw class="size-3.5" />

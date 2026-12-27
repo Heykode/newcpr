@@ -591,6 +591,29 @@ test('checked scheduling fields use the real parser while unchecked invalid valu
   }
 })
 
+test('account RPM keeps unchecked fields and distinguishes inheritance and unlimited', async (t) => {
+  for (const [value, expected] of [['', null], ['0', 0], ['4294967295', 4294967295]]) {
+    const { state, requests } = mountEditor(t)
+    state.open()
+    state.updateRpmLimit.value = true
+    state.rpmLimit.value = value
+    await state.save()
+    assert.deepEqual(requests, [{ accountIds: ['account-a'], rpmLimit: expected }])
+  }
+  for (const invalid of ['-1', '1.5', '4294967296', 'x']) {
+    const { state, requests } = mountEditor(t)
+    state.open()
+    state.updateRpmLimit.value = true
+    state.rpmLimit.value = invalid
+    await state.save()
+    assert.equal(requests.length, 0)
+    state.updateRpmLimit.value = false
+    state.updateEnabled.value = true
+    await state.save()
+    assert.equal('rpmLimit' in requests[0], false)
+  }
+})
+
 test('valid scheduling boundaries are serialized as numbers', async (t) => {
   for (const [concurrencyLimit, weight] of [['1', '1'], ['4294967295', '100']]) {
     await t.test(`concurrency=${concurrencyLimit}, weight=${weight}`, async (t) => {

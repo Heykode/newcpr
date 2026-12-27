@@ -120,6 +120,12 @@ pub struct AccountImportSettingsRequest {
     pub excel_403_action: Option<gateway_core::account::Excel403Action>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "super::wire::deserialize_optional_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rpm_limit: Option<Option<u32>>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub weight: Option<u64>,
     // OAuth and enrollment use the same prefilled form without a template selection.
@@ -192,6 +198,9 @@ impl AccountImportSettingsRequest {
             request_proxy_source: self.request_proxy_source,
             concurrency_limit: (limit.is_some() || !self.preserve_blank_scheduling)
                 .then_some(limit),
+            rpm_limit: self
+                .rpm_limit
+                .filter(|value| value.is_some() || !self.preserve_blank_scheduling),
             weight,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,
@@ -479,6 +488,11 @@ pub struct UpdateAccountRequest {
     pub excel_403_action: Option<gateway_core::account::Excel403Action>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub concurrency_limit: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "super::wire::deserialize_optional_nullable"
+    )]
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: u64,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Vec<String>,
@@ -518,6 +532,7 @@ impl UpdateAccountRequest {
             turn_state_injection_enabled: self.turn_state_injection_enabled,
             request_proxy_source: self.request_proxy_source,
             concurrency_limit: parse_concurrency_limit(self.concurrency_limit)?,
+            rpm_limit: self.rpm_limit,
             weight: parse_account_weight(self.weight)?,
             model_access: self.model_access,
             group_ids: validate_wire_group_ids(&self.group_ids)?,

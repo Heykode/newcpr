@@ -1331,6 +1331,12 @@ impl CodexCredentialSelector {
                 .request_interval(),
             request.attempt.deadline(),
         )
+        .with_rpm_limit(
+            request
+                .attempt
+                .account_selection_policy()
+                .rpm_limit(account),
+        )
         .with_quality_check(request.attempt.is_quality_check())
         .with_detail(request.attempt.lease_detail(request.upstream_model))
         .with_cancellation(request.attempt.cancellation().clone())

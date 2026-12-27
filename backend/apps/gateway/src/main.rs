@@ -5,15 +5,52 @@ use provider_openai::ensure_rustls_provider;
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     ensure_rustls_provider();
     let mut arguments = gateway_host::system_update::startup_arguments()?;
-    match arguments.next().as_deref().and_then(|value| value.to_str()) {
+    let command = arguments
+        .next()
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| invalid_cli("command must be UTF-8"))
+        })
+        .transpose()?;
+    match command.as_deref() {
         None | Some("serve") => {
             reject_extra_arguments(arguments)?;
             runtime()?.block_on(codex_proxy_rs::bootstrap::run())?;
             Ok(())
         }
-        Some(command) => {
-            Err(invalid_cli(&format!("unknown command {command:?}; expected serve")).into())
+        Some("migrate") => {
+            use codex_proxy_rs::bootstrap::migration_config;
+            use gateway_store::{MigrationCheck, MigrationMode};
+
+            let option = arguments.next();
+            reject_extra_arguments(arguments)?;
+            match option.as_deref() {
+                None => runtime()?.block_on(migration_config()?.migrate(MigrationMode::Full))?,
+                Some(flag) if flag == "--rolling" => {
+                    runtime()?.block_on(migration_config()?.migrate(MigrationMode::Rolling))?;
+                }
+                Some(flag) if flag == "--check" => {
+                    match runtime()?.block_on(migration_config()?.check())? {
+                        MigrationCheck::Current { version } => {
+                            println!("schema=current database={version} target={version}")
+                        }
+                        MigrationCheck::Rolling { database, target } => {
+                            println!("schema=rolling database={database} target={target}")
+                        }
+                        MigrationCheck::Rollback { database, target } => {
+                            println!("schema=rollback database={database} target={target}")
+                        }
+                    }
+                }
+                Some(_) => return Err(invalid_cli("expected migrate [--check|--rolling]").into()),
+            }
+            Ok(())
         }
+        Some(command) => Err(invalid_cli(&format!(
+            "unknown command {command:?}; expected serve or migrate"
+        ))
+        .into()),
     }
 }
 

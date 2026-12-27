@@ -151,7 +151,8 @@
       "title": "Edit accounts",
       "selectionTitle": "Edit {count} account | Edit {count} accounts",
       "proxyRequired": "Select a proxy",
-      "saved": "Updated {count} account | Updated {count} accounts"
+      "saved": "Updated {count} account | Updated {count} accounts",
+      "mixedHint": "Keep mixed values"
     },
     "capacity": {
       "concurrentRequestsLimit": "Concurrent requests: {value}, limit: {value2}",
@@ -280,7 +281,12 @@
       "weightHelp": "Higher values get priority, up to 100",
       "groupLabel": "Group",
       "invalidConcurrency": "Leave the concurrency limit blank or enter an integer from 1 to {value}",
-      "weightMustBeIntegerFromTo": "Weight must be an integer from 1 to 100"
+      "weightMustBeIntegerFromTo": "Weight must be an integer from 1 to 100",
+      "rpmHelp": "Requests per minute (RPM), counted over the last 60 seconds. Leave blank to use the default or enter 0 for no limit",
+      "templateRpmHelp": "Limit over the last 60 seconds. Enter 0 for no limit. Blank keeps the current value or uses the global default for new accounts.",
+      "applyRpm": "Apply request rate changes",
+      "keepCurrent": "Keep current",
+      "invalidRpm": "Leave the request rate blank or enter an integer from 0 to {value}"
     },
     "actions": {
       "deleteAccount": "Delete account",

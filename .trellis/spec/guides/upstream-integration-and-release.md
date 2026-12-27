@@ -10,6 +10,10 @@ Use this guide when comparing CPR with the official upstream tree, integrating
 an upstream fix, reviewing dependency drift, preparing a PR, or preparing a
 release.
 
+- Before drafting or posting a review reply, read the original proposal, the
+  target comment and subsequent discussion. Answer the outstanding question,
+  state the decision and its practical effect, and distinguish shipped behavior
+  from work under review or still to implement. Omit steps already verified.
 - `docs/upstream-integration-checklist.md` is the authoritative shared integration
   checklist. Pin the previous integrated upstream SHA, new official target, local
   base and deployed source before editing. Old release ledgers are historical

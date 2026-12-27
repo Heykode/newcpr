@@ -799,6 +799,7 @@ pub(super) fn settings_with_margin(refresh_margin_seconds: u64) -> RuntimeSettin
         refresh_margin_seconds,
         refresh_concurrency: 2,
         max_concurrent_per_account: 3,
+        max_rpm_per_account: 0,
         overload_wait_action: OverloadWaitAction::SwitchAccount,
         overload_retry_delays_seconds: vec![30, 60, 120],
         openai_guardian_reserved_concurrency: 0,
@@ -1073,8 +1074,9 @@ async fn affinity_upgrade_changes_only_the_mode_and_preserves_the_settings_row()
             Some(json!(mode))
         );
         row["account_affinity_json"] = json!({"mode":expected});
-        super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+        settings_migrator_through(128).run(&db.pool).await.unwrap();
         assert_eq!(read().await.unwrap(), row);
+        super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
         let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
             .load_runtime_snapshot()
             .await
@@ -2055,6 +2057,85 @@ fn settings_migrator_through(version: i64) -> sqlx::migrate::Migrator {
             .into(),
         ..sqlx::migrate::Migrator::DEFAULT
     }
+}
+
+#[tokio::test]
+async fn account_rpm_upgrade_preserves_settings_and_rejects_rolling() {
+    use gateway_core::settings::OpenAiCorrelationScope;
+    use gateway_store::postgres::{check_migrations, verify_migrations};
+    let old = settings_migrator_through(131);
+    let Some(db) = TestDatabase::create_with_migrator("rpm_upgrade", &old).await else {
+        return;
+    };
+    let old_request: Value = sqlx::query_scalar(
+        "update runtime_settings set openai_request_settings_json = openai_request_settings_json ||
+         '{\"residency\":\"eu\",\"oauthGuardianReviewModel\":false}'::jsonb
+         where id=1 returning openai_request_settings_json",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let failure = check_migrations(&db.pool).await.unwrap_err();
+    assert!(
+        failure
+            .to_string()
+            .contains("does not support a rolling upgrade"),
+        "{failure}"
+    );
+    assert!(verify_migrations(&db.pool).await.is_err());
+    super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
+    verify_migrations(&db.pool).await.unwrap();
+    assert!(
+        check_migrations(&db.pool)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("initialized cluster")
+    );
+    let (request, bound): (Value, bool) = sqlx::query_as(
+        "select openai_request_settings_json - 'correlationScope', cluster_id is not null
+         from runtime_settings where id=1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(!bound);
+    assert_eq!(request, old_request);
+    let repository = PgRuntimeSettingsRepository::new(db.pool.clone());
+    let upgraded = repository.load_runtime_settings().await.unwrap();
+    assert_eq!(upgraded.max_rpm_per_account, 0);
+    assert_eq!(
+        upgraded.openai_request_settings.correlation_scope,
+        OpenAiCorrelationScope::ClientAccount
+    );
+    let mut update = settings_with_margin(3600);
+    update.max_rpm_per_account = u32::MAX;
+    update.openai_request_settings.correlation_scope = OpenAiCorrelationScope::ClientKey;
+    repository.update_runtime_settings(update).await.unwrap();
+    let snapshot = PgRuntimeSnapshotRepository::new(db.pool.clone())
+        .load_runtime_snapshot()
+        .await
+        .unwrap();
+    assert_eq!(snapshot.settings.max_rpm_per_account, u32::MAX);
+    assert_eq!(
+        snapshot.settings.openai_request_settings.correlation_scope,
+        OpenAiCorrelationScope::ClientKey
+    );
+    sqlx::query("update runtime_settings set cluster_id='test', cluster_timezone='UTC', coordination_generation=gen_random_uuid(), coordination_initialized=true where id=1")
+        .execute(&db.pool).await.unwrap();
+    assert_eq!(
+        check_migrations(&db.pool).await.unwrap(),
+        gateway_store::MigrationCheck::Current {
+            version: super::TEST_MIGRATOR.iter().last().unwrap().version
+        }
+    );
+    sqlx::query("update _sqlx_migrations set checksum='bad'::bytea where version=132")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(check_migrations(&db.pool).await.is_err());
+    assert!(verify_migrations(&db.pool).await.is_err());
+    db.close().await;
 }
 
 #[tokio::test]

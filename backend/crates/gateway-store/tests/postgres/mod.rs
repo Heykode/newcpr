@@ -161,7 +161,10 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
         .database(&database)
         .to_url_lossy()
         .to_string();
-    let pool_config = gateway_store::StorePoolConfig::default();
+    let pool_config = gateway_store::StorePoolConfig {
+        acquire_timeout_seconds: 3,
+        ..Default::default()
+    };
     let first = connect_and_migrate(&isolated_url, pool_config)
         .await
         .expect("apply migrations through production migrator");
@@ -256,7 +259,41 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
     .fetch_all(&second)
     .await
     .expect("load routing history columns");
+    gateway_store::postgres::verify_migrations(&second)
+        .await
+        .unwrap();
+    let error = gateway_store::postgres::check_migrations(&second)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("requires an initialized cluster"),
+        "{error}"
+    );
+    sqlx::query(
+        "update runtime_settings set cluster_id='test', cluster_timezone='UTC',
+        coordination_generation=gen_random_uuid(), coordination_initialized=true where id=1",
+    )
+    .execute(&second)
+    .await
+    .unwrap();
+    assert_eq!(
+        gateway_store::postgres::check_migrations(&second)
+            .await
+            .unwrap(),
+        gateway_store::MigrationCheck::Current {
+            version: TEST_MIGRATOR.iter().last().unwrap().version,
+        }
+    );
     second.close().await;
+    let error = connect_and_migrate(&isolated_url, pool_config)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("standalone startup refused"),
+        "{error}"
+    );
 
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "drop database \"{database}\" with (force)"
@@ -280,6 +317,7 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "account_group_alert_policies",
             "account_group_monitor_snapshots",
             "account_groups",
+            "account_import_tasks",
             "account_purchase_bindings",
             "account_purchase_daily_usage",
             "account_purchase_identities",
@@ -300,6 +338,7 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "backup_settings",
             "backup_usage_hours",
             "client_api_key_groups",
+            "client_api_key_pending_charges",
             "client_api_keys",
             "client_key_budget_windows",
             "client_key_charge_events",
@@ -357,7 +396,7 @@ async fn connect_and_migrate_should_apply_all_migrations_once_and_reopen_cleanly
             "team_workspace_reports",
         ]
     );
-    assert_eq!(session_settings, ("codex-proxy-rs".to_owned(), 30, 5, 30));
+    assert_eq!(session_settings, ("codex-proxy-rs".to_owned(), 30, 3, 30));
     assert_eq!(
         migration_count,
         i64::try_from(TEST_MIGRATOR.iter().count())

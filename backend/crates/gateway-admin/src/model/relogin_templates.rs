@@ -96,6 +96,8 @@ pub struct ReloginTemplateConfig {
     )]
     pub excel_403_action: Option<gateway_core::account::Excel403Action>,
     pub concurrency_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<u32>,
     pub weight: Option<u16>,
     pub group_ids: Vec<String>,
     #[serde(default)]
@@ -144,6 +146,7 @@ impl ReloginTemplateConfig {
             enabled: self.enabled,
             turn_state_injection_enabled: self.turn_state_injection_enabled,
             request_proxy_source: self.request_proxy_source,
+            rpm_limit: self.rpm_limit.map(Some),
             concurrency_limit: self
                 .concurrency_limit
                 .map(|value| {

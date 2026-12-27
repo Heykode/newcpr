@@ -262,6 +262,23 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         )
         .await
         .expect("mark sent before retry");
+    let version = || {
+        sqlx::query_scalar::<_, String>(
+            "select xmin::text from model_requests where id = 'req_merged'",
+        )
+        .fetch_one(&database.pool)
+    };
+    let sent_version = version().await.unwrap();
+    assert!(
+        repository
+            .mark_upstream_send_state(
+                "req_merged",
+                gateway_store::postgres::UpstreamSendState::Sent,
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(version().await.unwrap(), sent_version);
     sqlx::query("update provider_accounts set plan_type='free' where id='acct_merged'")
         .execute(&database.pool)
         .await

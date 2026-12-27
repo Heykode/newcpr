@@ -41,6 +41,7 @@ pub struct RuntimeSettings {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
     pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
@@ -134,6 +135,7 @@ pub struct RuntimeSettingsUpdate {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub overload_wait_action: gateway_core::settings::OverloadWaitAction,
     pub overload_retry_delays_seconds: Vec<u32>,
     pub openai_guardian_reserved_concurrency: u32,
@@ -315,7 +317,7 @@ impl RuntimeSettingsRepository for PgRuntimeSettingsRepository {
 pub(crate) async fn load_runtime_settings_from_pool(pool: &PgPool) -> StoreResult<RuntimeSettings> {
     let row = sqlx::query_as::<_, RuntimeSettingsRow>(
             "select provider_settings_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles_json, prompt_rewrite_rules_json, codex_privacy_policy_json, settings_revision, config_revision, admin_api_key, turn_state_injection_enabled, excel_default_models, turn_state_models, turn_state_probe_proxy_id, responses_max_decompressed_body_bytes, refresh_margin_seconds,
-                    refresh_concurrency, max_concurrent_per_account, request_interval_ms,
+                    refresh_concurrency, max_concurrent_per_account, max_rpm_per_account, request_interval_ms,
                     rotation_strategy, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                     audit_retention_days, min_codex_desktop_version,
                     min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
@@ -481,7 +483,7 @@ pub(crate) async fn load_runtime_settings_in_transaction(
 ) -> StoreResult<RuntimeSettings> {
     let row = sqlx::query_as::<_, RuntimeSettingsRow>(
         "select provider_settings_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles_json, prompt_rewrite_rules_json, codex_privacy_policy_json, settings_revision, config_revision, admin_api_key, turn_state_injection_enabled, excel_default_models, turn_state_models, turn_state_probe_proxy_id, responses_max_decompressed_body_bytes, refresh_margin_seconds,
-                refresh_concurrency, max_concurrent_per_account, request_interval_ms,
+                refresh_concurrency, max_concurrent_per_account, max_rpm_per_account, request_interval_ms,
                 rotation_strategy, quota_reset_window_weights_json, model_mappings_json, usage_retention_days, ops_event_retention_days,
                 audit_retention_days, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json, updated_at, turn_state_probe_concurrency,
@@ -595,6 +597,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
                     when $38::jsonb is not null and (session_error_protection_json - 'message') is distinct from ($38::jsonb - 'message')
                     then config_revision + 1 else session_error_protection_revision end,
                  session_error_protection_json = coalesce($38::jsonb, session_error_protection_json),
+                 max_rpm_per_account = $39,
                  updated_at = now()
 	             where id = 1
 	             returning config_revision",
@@ -641,6 +644,7 @@ pub(crate) async fn update_runtime_settings_in_transaction(
     .bind(update.migrate_session_on_account_loss)
     .bind(update.require_codex_client)
     .bind(update.session_error_protection.as_ref().map(sqlx::types::Json))
+    .bind(i64::from(update.max_rpm_per_account))
     .fetch_optional(&mut **transaction)
     .await
     .map_err(|error| postgres_unavailable("update runtime settings in transaction").with_source(error))?
@@ -745,6 +749,7 @@ struct RuntimeSettingsRow {
     refresh_margin_seconds: i64,
     refresh_concurrency: i64,
     max_concurrent_per_account: i64,
+    max_rpm_per_account: i64,
     request_interval_ms: i64,
     rotation_strategy: String,
     quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
@@ -812,6 +817,7 @@ fn runtime_settings_from_row(row: RuntimeSettingsRow) -> StoreResult<RuntimeSett
         refresh_margin_seconds: to_u64(row.refresh_margin_seconds)?,
         refresh_concurrency: to_u32(row.refresh_concurrency)?,
         max_concurrent_per_account: to_u32(row.max_concurrent_per_account)?,
+        max_rpm_per_account: to_u32(row.max_rpm_per_account)?,
         request_interval_ms: to_u64(row.request_interval_ms)?,
         rotation_strategy: row.rotation_strategy,
         quota_reset_window_weights: row.quota_reset_window_weights_json.0,
@@ -1015,6 +1021,10 @@ pub(super) fn changed_settings(
         (
             before.refresh_concurrency != saved.refresh_concurrency,
             "refresh_concurrency",
+        ),
+        (
+            before.max_rpm_per_account != saved.max_rpm_per_account,
+            "max_rpm_per_account",
         ),
         (
             before.max_concurrent_per_account != saved.max_concurrent_per_account,

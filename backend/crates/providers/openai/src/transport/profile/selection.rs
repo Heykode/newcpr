@@ -250,6 +250,7 @@ impl ClientProfileSelection {
                     .ok_or(ClientProfileError::Invalid)?,
                 desktop_version: self.desktop_version.clone(),
                 desktop_build: self.desktop_build.clone(),
+                chromium_major: None,
                 verified_at: None,
             },
         };
@@ -263,6 +264,12 @@ impl ClientProfileSelection {
             codex_version: release.codex_version,
             desktop_version: release.desktop_version.unwrap_or_default(),
             desktop_build: release.desktop_build.unwrap_or_default(),
+            // 自定义系统类型可以与预设平台不同，不能借用该包的运行时
+            chromium_major: release.chromium_major.filter(|_| {
+                self.os_type
+                    .as_deref()
+                    .is_none_or(|os| os == self.platform.os_type())
+            }),
             os_type: self
                 .os_type
                 .clone()
@@ -316,6 +323,8 @@ pub struct ClientRelease {
     pub codex_version: String,
     pub desktop_version: Option<String>,
     pub desktop_build: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chromium_major: Option<u16>,
     pub verified_at: Option<DateTime<Utc>>,
 }
 

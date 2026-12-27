@@ -6,6 +6,8 @@ pub const CODEX_RESPONSES_COMPACT_PATH: &str = "/codex/responses/compact";
 pub const CODEX_IMAGE_GENERATIONS_PATH: &str = "/codex/images/generations";
 /// `/codex/images/edits`
 pub const CODEX_IMAGE_EDITS_PATH: &str = "/codex/images/edits";
+/// 听写与账号接口共用 backend-api 根路径
+pub(crate) const TRANSCRIBE_PATH: &str = "/transcribe";
 
 pub(crate) fn is_image_path(path: &str) -> bool {
     path.ends_with(CODEX_IMAGE_GENERATIONS_PATH) || path.ends_with(CODEX_IMAGE_EDITS_PATH)

@@ -32,6 +32,7 @@ use crate::openai::service::OpenAiService;
 pub mod admin;
 mod diagnostics;
 mod health;
+pub use health::worker_router;
 pub mod openai;
 mod time;
 pub use time::{RelativeTimeUnit, RelativeTimeView};
@@ -182,6 +183,7 @@ pub fn initialize_with_timezone(
     };
     let index = config.asset_directory.join("index.html");
     let mut router = Router::new()
+        .route("/livez", get(health::livez))
         .route("/readyz", get(health::readyz))
         .route("/healthz", get(health::healthz))
         .merge(openai::router::router())

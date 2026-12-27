@@ -768,6 +768,7 @@ pub struct ProviderAccount {
     request_proxy_source: super::RequestProxySource,
     excel_403_action: super::Excel403Action,
     concurrency_limit: Option<AccountConcurrencyLimit>,
+    rpm_limit: Option<u32>,
     weight: AccountWeight,
     quota_settings: super::AccountQuotaSettings,
     quota_paused: bool,
@@ -837,6 +838,7 @@ impl ProviderAccount {
             request_proxy_source: Default::default(),
             excel_403_action: Default::default(),
             concurrency_limit: None,
+            rpm_limit: None,
             weight: AccountWeight::DEFAULT,
             quota_settings: super::AccountQuotaSettings::disabled(),
             quota_paused: false,
@@ -1048,6 +1050,17 @@ impl ProviderAccount {
         } else {
             super::ResponsesUpstream::Codex
         }
+    }
+
+    #[must_use]
+    pub const fn with_rpm_limit(mut self, limit: Option<u32>) -> Self {
+        self.rpm_limit = limit;
+        self
+    }
+
+    #[must_use]
+    pub const fn rpm_limit(&self) -> Option<u32> {
+        self.rpm_limit
     }
 
     #[must_use]

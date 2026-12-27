@@ -80,6 +80,7 @@ fn desktop_version_sync_uses_paired_artifact_without_changing_custom_environment
         codex_version: "0.160.0".to_owned(),
         desktop_version: "26.1001.12345".to_owned(),
         desktop_build: "12345".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     let effective = profile.snapshot();

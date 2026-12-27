@@ -70,6 +70,45 @@ async function flush() {
 }
 const range = { startTime: '2026-09-01T00:00:00Z', endTime: '2026-09-02T00:00:00Z' }
 
+test('manual refresh keeps the visible page and only advances the range after success', async (t) => {
+  const { table, calls } = harness()
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  let clock = 0
+  const state = scope.run(() => table.useUsageRecordsTable({
+    timeRangeParams: vue.ref(range),
+    latestTimeRangeParams: () => ({ ...range, endTime: `2026-09-02T00:00:0${++clock}Z` }),
+    active: vue.ref(true),
+  }))
+  state.handlePageChange(2)
+  const page = { items: [{ id: 'old' }], currentPage: 2, pageSize: 10, total: 42 }
+  calls[0].resolve(page)
+  await flush()
+  const failed = state.refreshUsageRecords()
+  assert.equal(calls[1].query.currentPage, 2)
+  assert.equal(state.records.value[0].id, 'old')
+  assert.equal(state.loading.value, false)
+  calls[1].reject(new Error('offline'))
+  await failed
+  const stale = state.refreshUsageRecords()
+  state.handlePageChange(3)
+  assert.equal(calls[3].query.endTime, calls[0].query.endTime)
+  calls[3].resolve({ ...page, currentPage: 3 })
+  calls[2].resolve(page)
+  await stale
+  await flush()
+  assert.equal(state.currentPage.value, 3)
+  const pending = state.refreshUsageRecords()
+  calls[4].resolve({ ...page, currentPage: 3, items: [{ id: 'new' }] })
+  await pending
+  assert.equal(state.records.value[0].id, 'new')
+  state.handlePageChange(4)
+  assert.equal(calls[5].query.endTime, calls[4].query.endTime)
+  assert.notEqual(calls[5].query.endTime, calls[0].query.endTime)
+  calls[5].resolve({ ...page, currentPage: 4 })
+  await flush()
+})
+
 test('one shared filter panel precedes unchanged insights and list-only status stays in details', () => {
   const page = readFileSync(new URL('../src/views/usage/index.vue', import.meta.url), 'utf8')
   assert.equal(page.match(/<UsageQueryFilters\b/g)?.length, 1)

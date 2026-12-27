@@ -72,6 +72,7 @@ export type OpenAiRequestCountry = { mode: 'follow_location' | 'default' | 'pass
 
 export interface OpenAiRequestSettings {
   requestCountry: OpenAiRequestCountry
+  correlationScope: 'client_account' | 'client_key'
   oauthGuardianReviewModel: boolean
   residency: string | null
   accountRoutingOverride: string | null
@@ -84,7 +85,7 @@ export interface OpenAiWebSocketPoolSettings {
   streamIdleTimeoutMs: number
 }
 export function defaultOpenAiRequestSettings(): OpenAiRequestSettings {
-  return { requestCountry: { mode: 'default' }, oauthGuardianReviewModel: true, residency: null, accountRoutingOverride: null }
+  return { requestCountry: { mode: 'default' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: null, accountRoutingOverride: null }
 }
 export function defaultOpenAiWebSocketPool(): OpenAiWebSocketPoolSettings {
   return { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 }
@@ -124,6 +125,7 @@ export interface RuntimeSettings {
   refreshMarginSeconds: number
   refreshConcurrency: number
   maxConcurrentPerAccount: number
+  maxRpmPerAccount: number
   overloadWaitAction: OverloadWaitAction
   overloadRetryDelaysSeconds: number[]
   openaiGuardianReservedConcurrency: number

@@ -25,6 +25,7 @@ async function main() {
     allowSound: '允许声音生成',
     allowVideoUnderstanding: '允许视频理解',
     allowLive: '允许 Live 通话',
+    allowTranscription: '允许语音听写',
   }
   const port = '5187'
   const base = process.env.QA_BASE_URL || `http://127.0.0.1:${port}`

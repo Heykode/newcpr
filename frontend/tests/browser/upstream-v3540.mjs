@@ -64,7 +64,7 @@ async function main() {
         auditRetentionDays: 90,
         requestTuning: {},
         modelMappings: {},
-        openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+        openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
         openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
       }
       page.on('pageerror', error => errors.push(error.message))

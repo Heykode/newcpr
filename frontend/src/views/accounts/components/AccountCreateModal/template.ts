@@ -21,6 +21,7 @@ export function prefillAccountTemplate(form: AccountCreateForm, selected: Accoun
     next.platformIcon = config.platformIcon
   next.enabled = config.enabled
   next.concurrencyLimit = config.concurrencyLimit == null ? '' : String(config.concurrencyLimit)
+  next.rpmLimit = config.rpmLimit == null ? '' : String(config.rpmLimit)
   next.weight = String(config.weight ?? '')
   next.groupIds = [...config.groupIds]
   if (config.modelAccess != null)

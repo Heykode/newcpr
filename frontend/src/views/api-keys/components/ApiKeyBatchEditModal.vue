@@ -14,6 +14,7 @@ import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import { toast } from '@/components/base/BaseToast'
 import ProviderRequestProfilesEditor from '@/components/request-profile/index.vue'
 import { useAsyncAction } from '@/composables/useAsyncAction'
+import { t } from '@/i18n'
 
 const props = defineProps<{ ids: string[], groups: AccountGroup[], groupLoading: boolean }>()
 const emit = defineEmits<{ saved: [ids: string[]] }>()
@@ -35,12 +36,12 @@ const sharingFields = [
   { key: 'sharePlans', label: '共享套餐信息' },
 ] as const
 const limits = ref({ dailyLimitUsd: '', weeklyLimitUsd: '', maxConcurrency: '', requestsPerMinute: '' })
-const fields = [
-  { key: 'dailyLimitUsd', label: '日限额（美元）' },
-  { key: 'weeklyLimitUsd', label: '周限额（美元）' },
-  { key: 'maxConcurrency', label: '最大并发' },
-  { key: 'requestsPerMinute', label: '每分钟请求数' },
-] as const
+const fields = computed(() => [
+  { key: 'dailyLimitUsd', label: t('keys.editor.dailyLimitUsd') },
+  { key: 'weeklyLimitUsd', label: t('keys.editor.weeklyLimitUsd') },
+  { key: 'maxConcurrency', label: t('keys.editor.maximumConcurrency') },
+  { key: 'requestsPerMinute', label: t('common.fields.requestRate') },
+] as const)
 const validation = shallowRef('')
 function generateSeed() {
   installationSeed.value = globalThis.crypto.randomUUID()
@@ -53,7 +54,7 @@ function select(field: string, value: boolean) {
 }
 const changes = computed<ApiKeyBatchChanges>(() => {
   const result: ApiKeyBatchChanges = {}
-  for (const { key } of fields) {
+  for (const { key } of fields.value) {
     if (!selected.value.has(key))
       continue
     if (key === 'dailyLimitUsd' || key === 'weeklyLimitUsd')
@@ -96,7 +97,7 @@ watch(open, (visible) => {
 async function save() {
   if (loading.value || !Object.keys(changes.value).length)
     return
-  for (const { key, label } of fields) {
+  for (const { key, label } of fields.value) {
     if (!selected.value.has(key))
       continue
     const value = limits.value[key].trim() || '0'

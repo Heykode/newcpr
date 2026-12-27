@@ -844,6 +844,7 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         quality_monitoring: None,
         excel_mode_disabled_at: None,
         excel_models: Default::default(),
+        rpm_limit: account.rpm_limit(),
         concurrency_limit: account.concurrency_limit(),
         weight: account.weight(),
         credential_state: account.credential_state(),

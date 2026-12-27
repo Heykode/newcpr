@@ -127,7 +127,7 @@ watch(timeRange, () => {
     <BaseCard padding="compact" class="mb-4 overflow-visible!">
       <UsageQueryFilters v-model="draft" :range="timeRangeParams" :errors="recordView === 'errors'" :error="filterError">
         <template #provider="{ compact }">
-          <ProviderFilterSegmented v-model="providerQuery" :compact="compact" :disabled="refreshingList" class="shrink-0" :class="compact ? '' : 'w-41'" />
+          <ProviderFilterSegmented v-model="providerQuery" :compact="compact" class="shrink-0" :class="compact ? '' : 'w-41'" />
         </template>
       </UsageQueryFilters>
     </BaseCard>

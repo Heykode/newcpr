@@ -87,9 +87,11 @@ impl ClientAdmissionPort for BufferedClientAdmissionPort {
         key: &ClientApiKeyId,
         request: &ModelRequestId,
         deadline: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<std::time::Duration>,
         cancellation: CancellationToken,
     ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
-        self.inner.maintain(key, request, deadline, cancellation)
+        self.inner
+            .maintain(key, request, deadline, initial_ttl, cancellation)
     }
 
     fn abandon(&self, key: &ClientApiKeyId, request: &ModelRequestId) {

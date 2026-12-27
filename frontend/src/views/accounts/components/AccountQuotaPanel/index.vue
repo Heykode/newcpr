@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { AccountRow } from '../../constants'
 import { MonitorSmartphone, RefreshCw, UserRound } from '@lucide/vue'
-import { computed, shallowRef } from 'vue'
+import { computed, shallowRef, useTemplateRef } from 'vue'
 import BaseIconButton from '@/components/base/BaseIconButton.vue'
-
+import { useRefreshSpin } from '@/composables/useRefreshSpin'
 import { t } from '@/i18n'
 import { formatRelativeTime } from '@/utils/relative-time'
 import { groupedAccountQuotaWindows, orderedPanelQuotaWindows, panelQuotaWindows } from '../../constants'
@@ -35,6 +35,7 @@ const hasProfile = computed(() => props.account.capabilities
   : props.account.provider === 'openai' && props.account.authenticationKind === 'oauth')
 const profileOpen = shallowRef(false)
 const devicesOpen = shallowRef(false)
+const spinning = useRefreshSpin(() => props.refreshing, useTemplateRef('refreshIcon'))
 const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
   ? t('accounts.quota.lastRefreshed', {
       refreshedAtDisplay: formatRelativeTime(props.account.quota.refreshedAtRelative, props.account.quota.refreshedAtDisplay),
@@ -82,12 +83,14 @@ const lastRefreshed = computed(() => props.account.quota.refreshedAtRelative
           variant="ghost"
           size="sm"
           :label="t('accounts.quotaForecast.refreshQuota')"
-          :loading="refreshing"
-          :disabled="refreshing"
+          :loading="spinning"
+          :disabled="spinning"
           @click="emit('refreshQuota', account.id)"
         >
           <template #loading>
-            <RefreshCw class="size-3.5 animate-spin motion-reduce:animate-none" />
+            <span ref="refreshIcon" class="inline-flex motion-safe:animate-spin">
+              <RefreshCw class="size-3.5" aria-hidden="true" />
+            </span>
           </template>
           <RefreshCw class="size-3.5" />
         </BaseIconButton>

@@ -79,6 +79,7 @@ async fn create_route_should_create_an_empty_group() {
     assert_eq!(value["data"]["record"]["allowSound"], false);
     assert_eq!(value["data"]["record"]["allowVideoUnderstanding"], false);
     assert_eq!(value["data"]["record"]["allowLive"], true);
+    assert_eq!(value["data"]["record"]["allowTranscription"], true);
     assert_eq!(value["data"]["record"]["memberCount"], 0);
     assert_eq!(value["data"]["record"]["color"], "#A855F780");
     assert_eq!(value["data"]["record"]["fastMode"], "default");
@@ -97,6 +98,7 @@ async fn update_route_should_replace_group_fields() {
             "id": PRIMARY_GROUP_ID,
             "name": "Renamed routing",
             "allowLive": false,
+            "allowTranscription": false,
             "description": null,
             "color": "#F43F5ECC"
         })),
@@ -108,6 +110,7 @@ async fn update_route_should_replace_group_fields() {
     let value = response_json(response).await;
     assert_eq!(value["data"]["record"]["name"], "Renamed routing");
     assert_eq!(value["data"]["record"]["allowLive"], false);
+    assert_eq!(value["data"]["record"]["allowTranscription"], false);
     assert_eq!(value["data"]["record"]["allowSound"], true);
     assert!(value["data"]["record"]["description"].is_null());
     assert_eq!(value["data"]["record"]["color"], "#F43F5ECC");

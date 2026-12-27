@@ -11,12 +11,13 @@ use sqlx::{
 
 use crate::{
     POSTGRES_IDLE_TRANSACTION_TIMEOUT, POSTGRES_LOCK_TIMEOUT, POSTGRES_STATEMENT_TIMEOUT, Revision,
-    StoreBackend, StoreError, StorePoolConfig, StoreResult, postgres_unavailable,
+    StoreError, StorePoolConfig, StoreResult, postgres_unavailable,
 };
 
 mod account_groups;
 pub(crate) mod account_schedules;
 mod admin_security_audit;
+mod admission_reads;
 mod admission_recovery;
 mod backup;
 mod billing_snapshot;
@@ -30,7 +31,7 @@ mod execution;
 mod execution_buffer;
 mod google_profiles;
 mod log_cleanup;
-mod migrations;
+pub(crate) mod migrations;
 mod notifications;
 mod observability;
 mod ops_events;
@@ -58,7 +59,7 @@ pub use execution::*;
 pub use execution_buffer::*;
 pub use google_profiles::PgGoogleProfilesStore;
 pub use log_cleanup::PgLogCleanupStore;
-pub use migrations::migrate_schema;
+pub use migrations::{check_migrations, migrate_schema, verify_migrations};
 pub use notifications::*;
 pub use observability::*;
 pub use ops_events::*;
@@ -77,6 +78,19 @@ pub(crate) use usage_facts::{
 
 static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
+pub(crate) async fn migration_pool(database_url: &str) -> StoreResult<PgPool> {
+    let options = database_url.parse::<PgConnectOptions>().map_err(|error| {
+        postgres_unavailable("parse PostgreSQL connection options").with_source(error)
+    })?;
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options.application_name("codex-proxy-rs:migration"))
+        .await
+        .map_err(|error| {
+            postgres_unavailable("connect PostgreSQL for migrations").with_source(error)
+        })
+}
+
 /// 建立 PostgreSQL pool 并只执行冻结的 migration 集。
 pub async fn connect_and_migrate(
     database_url: &str,
@@ -89,33 +103,26 @@ pub async fn connect_and_migrate(
     let connect_options = database_url.parse::<PgConnectOptions>().map_err(|error| {
         postgres_unavailable("parse PostgreSQL connection options").with_source(error)
     })?;
-    let migration_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(
-            connect_options
-                .clone()
-                .application_name("codex-proxy-rs:migration"),
-        )
-        .await
-        .map_err(|error| {
-            postgres_unavailable("connect PostgreSQL for migrations").with_source(error)
-        })?;
-    let migration_result = match migration_pool.acquire().await {
-        Ok(mut connection) => migrate_schema(&mut connection, &MIGRATOR).await,
-        Err(error) => Err(sqlx::migrate::MigrateError::from(error)),
-    };
-    if let Err(error) = migration_result {
-        migration_pool.close().await;
-        return Err(StoreError::Unavailable {
-            backend: StoreBackend::PostgreSql,
-            message: "apply PostgreSQL migrations".to_owned(),
-            source: Some(error.into()),
-        });
+    let pool = migration_pool(database_url).await?;
+    let result: StoreResult<()> = async {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|e| postgres_unavailable("connect for standalone migration").with_source(e))?;
+        conn.close_on_drop();
+        migrations::require_standalone(&mut conn).await?;
+        migrate_schema(&mut conn, &MIGRATOR)
+            .await
+            .map_err(|e| postgres_unavailable("apply PostgreSQL migrations").with_source(e))?;
+        migrations::require_standalone(&mut conn).await
     }
-    migration_pool.close().await;
+    .await;
+    pool.close().await;
+    result?;
 
     let statement_timeout = postgres_duration_setting(POSTGRES_STATEMENT_TIMEOUT);
-    let lock_timeout = postgres_duration_setting(POSTGRES_LOCK_TIMEOUT);
+    let lock_timeout =
+        postgres_duration_setting(POSTGRES_LOCK_TIMEOUT.min(pool_config.acquire_timeout()));
     let idle_in_transaction_session_timeout =
         postgres_duration_setting(POSTGRES_IDLE_TRANSACTION_TIMEOUT);
     let pool = PgPoolOptions::new()

@@ -352,6 +352,7 @@ async fn background_catalog_refresh_freezes_effective_profile_without_installati
         codex_version: "0.156.0".into(),
         desktop_version: "26.902.11111".into(),
         desktop_build: "902".into(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     service
@@ -452,6 +453,7 @@ async fn account_catalog_export_freezes_current_profile_and_keeps_custom_selecti
         codex_version: "0.156.0".to_owned(),
         desktop_version: "26.902.11111".to_owned(),
         desktop_build: "902".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     service

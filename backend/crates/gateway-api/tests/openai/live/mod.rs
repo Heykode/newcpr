@@ -28,11 +28,19 @@ pub(super) const LIVE_KEY: &str = "sk_live_test";
 #[derive(Clone, Default)]
 pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
+    json_response: Option<bytes::Bytes>,
     session: Arc<Mutex<Option<Box<dyn ExecutionSession>>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
 }
 
 impl LiveCapture {
+    pub(super) fn with_json(body: bytes::Bytes) -> Arc<Self> {
+        Arc::new(Self {
+            json_response: Some(body),
+            ..Self::default()
+        })
+    }
+
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -92,7 +100,17 @@ impl ExecutionService for LiveCapture {
         request: StartProviderExecution,
     ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
         *self.captured.lock().expect("capture") = Some(request);
-        if let Some(session) = self.session.lock().unwrap().take() {
+        let session = self.session.lock().unwrap().take().or_else(|| {
+            self.json_response.clone().map(|body| {
+                Box::new(super::endpoint::BufferedJsonSession::success(
+                    body,
+                    200,
+                    vec![],
+                    Arc::default(),
+                )) as Box<dyn ExecutionSession>
+            })
+        });
+        if let Some(session) = session {
             return Box::pin(async move {
                 Ok(StartedExecution {
                     request_id: gateway_core::engine::ModelRequestId::new("req_live").unwrap(),

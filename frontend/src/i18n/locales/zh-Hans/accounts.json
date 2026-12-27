@@ -151,7 +151,8 @@
       "title": "批量编辑账号",
       "selectionTitle": "编辑 {count} 个账号",
       "proxyRequired": "请选择代理",
-      "saved": "已更新 {count} 个账号"
+      "saved": "已更新 {count} 个账号",
+      "mixedHint": "多个值，保留原值"
     },
     "capacity": {
       "concurrentRequestsLimit": "账号并发占用 {value}，上限 {value2}",
@@ -280,7 +281,12 @@
       "weightHelp": "数值越高越优先，最高 100",
       "groupLabel": "所属分组",
       "invalidConcurrency": "并发限制必须留空，或为 1 到 {value} 的整数",
-      "weightMustBeIntegerFromTo": "权重必须是 1 到 100 的整数"
+      "weightMustBeIntegerFromTo": "权重必须是 1 到 100 的整数",
+      "rpmHelp": "单位为次/分钟（RPM），按最近 60 秒统计。留空使用默认值，0 不限",
+      "templateRpmHelp": "最近 60 秒的请求上限，0 不限。留空保留原值，新账号跟随全局。",
+      "applyRpm": "应用请求频率更改",
+      "keepCurrent": "保留原值",
+      "invalidRpm": "请求频率可留空，或填写 0 到 {value} 的整数"
     },
     "actions": {
       "deleteAccount": "删除账号",

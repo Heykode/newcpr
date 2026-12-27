@@ -826,6 +826,7 @@ impl DefaultReloginService {
                         turn_state_injection_enabled: None,
                         request_proxy_source: Default::default(),
                         concurrency_limit: Some(None),
+                        rpm_limit: None,
                         weight: Some(crate::model::accounts::AccountWeight::DEFAULT),
                         group_ids: Vec::new(),
                     });

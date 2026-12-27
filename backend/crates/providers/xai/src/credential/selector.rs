@@ -137,6 +137,26 @@ impl GrokAccountSessionSelector {
             request.concurrency_wait_budget(),
         )
         .with_periodic_recheck(request.required_account().is_none());
+        let diagnostic = request.eligibility().bypasses_local_eligibility();
+        let scoped_ids = (!diagnostic).then(|| {
+            request
+                .account_scope()
+                .allowed_account_ids()
+                .filter(|id| {
+                    request
+                        .account_scope()
+                        .directory()
+                        .account(id)
+                        .is_some_and(|entry| entry.provider_kind() == &self.provider_kind)
+                })
+                .filter(|id| {
+                    request
+                        .required_account()
+                        .is_none_or(|required| required == *id)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         'refresh: loop {
             if request.cancellation().is_cancelled() {
                 return Err(GrokSessionSelectorError::Cancelled);
@@ -144,7 +164,6 @@ impl GrokAccountSessionSelector {
             if request.deadline().is_elapsed() {
                 return Err(GrokSessionSelectorError::DeadlineElapsed);
             }
-            let diagnostic = request.eligibility().bypasses_local_eligibility();
             let quality_recovery = if request.eligibility()
                 == AccountEligibilityPolicy::IgnoreQualityPause
                 && let Some(required) = request.required_account()
@@ -156,23 +175,22 @@ impl GrokAccountSessionSelector {
             } else {
                 false
             };
-            let mut accounts = self
-                .repository
-                .list_accounts_for_provider()
-                .await
-                .map_err(|_| GrokSessionSelectorError::Unavailable)?;
-            if (diagnostic || quality_recovery)
+            let accounts = if (diagnostic || quality_recovery)
                 && let Some(required) = request.required_account()
-                && !accounts.iter().any(|account| account.id() == required)
-                && let Some(account) = self
-                    .repository
+            {
+                self.repository
                     .account_by_id(required)
                     .await
                     .map_err(|_| GrokSessionSelectorError::Unavailable)?
-                && account.provider() == &self.provider_kind
-            {
-                accounts.push(account);
-            }
+                    .filter(|account| account.provider() == &self.provider_kind)
+                    .into_iter()
+                    .collect()
+            } else {
+                self.repository
+                    .list_accounts_for_provider(scoped_ids.as_deref())
+                    .await
+                    .map_err(|_| GrokSessionSelectorError::Unavailable)?
+            };
             let identity = request.affinity().filter(|_| !diagnostic);
             let affinity_key = identity
                 .map(crate::GrokSessionAffinityKey::store_key)
@@ -241,7 +259,7 @@ impl GrokAccountSessionSelector {
             let runtime_cooldowns = if diagnostic {
                 std::collections::BTreeMap::new()
             } else {
-                self.runtime_cooldowns(&catalog_eligible, request.upstream_model())
+                self.runtime_cooldowns(&catalog_eligible, &account_ids, request.upstream_model())
                     .await
             };
             let mut candidates = catalog_eligible
@@ -360,6 +378,11 @@ impl GrokAccountSessionSelector {
                             ),
                             request.account_selection_policy().request_interval(),
                             request.deadline(),
+                        )
+                        .with_rpm_limit(
+                            request
+                                .account_selection_policy()
+                                .rpm_limit(&selected.account),
                         )
                         .with_cancellation(request.cancellation().clone()),
                     ))
@@ -596,27 +619,20 @@ impl GrokAccountSessionSelector {
     async fn runtime_cooldowns(
         &self,
         accounts: &[ProviderAccount],
+        account_ids: &[ProviderAccountId],
         upstream_model: &UpstreamModelId,
     ) -> std::collections::BTreeMap<ProviderAccountId, RuntimeCooldown> {
         let now = SystemTime::now();
         let model_scope = ProviderCooldownScope::upstream_model(upstream_model.clone());
-        // 账号级和当前模型级冷却都并发批量读取，避免逐账号串行往返。
-        let account_reads = futures::future::join_all(
-            accounts
-                .iter()
-                .map(|account| self.cooldowns.read(account.id())),
+        let revisions = accounts
+            .iter()
+            .map(|account| (account.id().clone(), account.revision()))
+            .collect::<Vec<_>>();
+        let (account_reads, model_reads, protection_reads) = futures::join!(
+            self.cooldowns.read_many(account_ids),
+            self.cooldowns.read_scoped_many(account_ids, &model_scope),
+            self.cooldowns.read_protection_many(&revisions),
         );
-        let model_reads = futures::future::join_all(
-            accounts
-                .iter()
-                .map(|account| self.cooldowns.read_scoped(account.id(), &model_scope)),
-        );
-        let protection_reads = futures::future::join_all(accounts.iter().map(|account| {
-            self.cooldowns
-                .read_protection(account.id(), account.revision())
-        }));
-        let (account_reads, model_reads, protection_reads) =
-            futures::join!(account_reads, model_reads, protection_reads);
         let mut cooled = std::collections::BTreeMap::new();
         for (((account, account_read), model_read), protection) in accounts
             .iter()

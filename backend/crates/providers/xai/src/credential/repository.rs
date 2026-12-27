@@ -463,24 +463,25 @@ impl GrokCredentialRepository {
         loaded_from_core(loaded)
     }
 
-    /// 读取 xAI Provider 的全部账号；credential 逐行按 revision fence 加载。
-    pub(crate) async fn list_loaded_for_provider(
+    pub(super) async fn load_sessions(
         &self,
+        accounts: &[ProviderAccount],
     ) -> Result<Vec<LoadedGrokCredential>, GrokCredentialRepositoryError> {
-        let provider = ProviderKind::new(XAI_PROVIDER_KIND)
-            .map_err(|_| GrokCredentialRepositoryError::InvalidCredentialData)?;
-        let accounts = self
-            .store
-            .list_for_provider(&provider, false)
-            .await
-            .map_err(map_store_error)?;
-        let mut loaded = Vec::with_capacity(accounts.len());
+        let Some(first) = accounts.first() else {
+            return Ok(Vec::new());
+        };
+        let mut selected = Vec::with_capacity(accounts.len());
         for account in accounts {
-            ensure_xai(&account)?;
-            let credential = self.load(account.id(), account.revision()).await?;
-            loaded.push(credential);
+            ensure_xai(account)?;
+            selected.push((account.id(), account.revision()));
         }
-        Ok(loaded)
+        self.store
+            .load_credentials(first.provider(), &selected)
+            .await
+            .map_err(map_store_error)?
+            .into_iter()
+            .map(loaded_from_core)
+            .collect()
     }
 
     pub(crate) async fn account_by_id(
@@ -495,14 +496,15 @@ impl GrokCredentialRepository {
 
     pub(crate) async fn list_accounts_for_provider(
         &self,
+        account_ids: Option<&[ProviderAccountId]>,
     ) -> Result<Vec<ProviderAccount>, GrokCredentialRepositoryError> {
         let provider = ProviderKind::new(XAI_PROVIDER_KIND)
             .map_err(|_| GrokCredentialRepositoryError::InvalidCredentialData)?;
-        let accounts = self
-            .store
-            .list_for_provider(&provider, false)
-            .await
-            .map_err(map_store_error)?;
+        let accounts = match account_ids {
+            Some(ids) => self.store.list_for_provider_accounts(&provider, ids).await,
+            None => self.store.list_for_provider(&provider, false).await,
+        }
+        .map_err(map_store_error)?;
         for account in &accounts {
             ensure_xai(account)?;
         }

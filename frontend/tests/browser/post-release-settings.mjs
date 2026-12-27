@@ -17,7 +17,7 @@ async function main() {
     quotaResetWindowWeightsDefaults: { fiveHour: 0, weekly: 1, monthly: 0, toleranceMinutes: 0 },
     overloadWaitAction: 'switch_account',
     overloadRetryDelaysSeconds: [30, 60, 120],
-    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
     openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     modelMappings: {},
     refreshMarginSeconds: 300,

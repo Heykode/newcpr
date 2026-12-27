@@ -41,6 +41,7 @@ const purchaseCycleStart = defineModel<string>('purchaseCycleStart', { default: 
 const enabled = defineModel<boolean>('enabled', { required: true })
 const requestProxySource = defineModel<import('@/utils/request-proxy-source').RequestProxySource>('requestProxySource', { default: 'account' })
 const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
+const rpmLimit = defineModel<string>('rpmLimit', { required: true })
 const weight = defineModel<string>('weight', { required: true })
 const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess', { required: true })
 const proxyMode = defineModel<string>('proxyMode', { required: true })
@@ -77,6 +78,7 @@ async function requestSave() {
         v-model:enabled="enabled"
         v-model:request-proxy-source="requestProxySource"
         v-model:concurrency-limit="concurrencyLimit"
+        v-model:rpm-limit="rpmLimit"
         v-model:weight="weight"
         v-model:model-access="modelAccess"
         v-model:selected-group-ids="selectedGroupIds"

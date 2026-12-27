@@ -42,6 +42,7 @@ fn structured_selection_freezes_versions_and_failed_updates_preserve_identity() 
             codex_version: "0.200.0".to_owned(),
             desktop_version: "27.1.1".to_owned(),
             desktop_build: "999999".to_owned(),
+            chromium_major: None,
             verified_at: Utc::now(),
         });
         state
@@ -82,6 +83,7 @@ fn request_profile_snapshot_keeps_custom_ua_and_auxiliary_desktop_across_updates
             codex_version: "0.154.0".to_owned(),
             desktop_version: "26.912.12345".to_owned(),
             desktop_build: "9012".to_owned(),
+            chromium_major: None,
             verified_at: Utc::now(),
         });
         state
@@ -179,6 +181,7 @@ fn custom_selection_survives_default_release_updates_then_restores_latest() {
         codex_version: "0.154.0".to_owned(),
         desktop_version: "26.912.12345".to_owned(),
         desktop_build: "9012".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     };
     state.update_bundled_release(&release);
@@ -393,6 +396,7 @@ fn cli_selection_is_explicit_and_survives_default_release_updates() {
             codex_version: "0.154.0".to_owned(),
             desktop_version: "26.912.12345".to_owned(),
             desktop_build: "9012".to_owned(),
+            chromium_major: None,
             verified_at: Utc::now(),
         });
         assert_eq!(state.snapshot(), frozen);
@@ -469,6 +473,7 @@ fn frozen_qx_state_keeps_its_desktop_surface_and_selection_independent() {
         codex_version: "0.154.0".to_owned(),
         desktop_version: "26.912.12345".to_owned(),
         desktop_build: "9012".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     state
@@ -535,6 +540,7 @@ fn unified_default_release_updates_only_default_ua_and_frozen_snapshots_stay_coh
             codex_version: "0.154.0".to_owned(),
             desktop_version: "26.912.12345".to_owned(),
             desktop_build: "9012".to_owned(),
+            chromium_major: None,
             verified_at: Utc::now(),
         });
         assert_eq!(frozen.settings_snapshot(), before);

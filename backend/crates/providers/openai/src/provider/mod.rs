@@ -660,6 +660,9 @@ impl Provider for CodexProvider {
             return self.execute_compact(compact, candidate, context).await;
         }
         if let Operation::ProviderHttp(request) = request.operation() {
+            if request.endpoint() == "transcribe" {
+                return self.execute_transcription(request, context).await;
+            }
             if matches!(
                 request.endpoint(),
                 "video-files" | "video-uploaded" | "video-mcp"
@@ -860,6 +863,7 @@ impl Provider for CodexProvider {
         }
         // This value is authoritative even if a protocol adapter carried a client-supplied alias.
         upstream_request.client_api_key_id = Some(client_key_id.to_owned());
+        upstream_request.correlation_scope = context.openai_request_settings().correlation_scope;
         upstream_request.identity_seed =
             (!crate::transport::qx_application::has_explicit_identity(&upstream_request))
                 .then(|| {

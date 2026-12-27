@@ -1407,6 +1407,8 @@ pub enum GatewayErrorKind {
     AccountCapacityUnavailable,
     /// Provider 的本地账号基础设施不可用。
     ProviderInfrastructureUnavailable,
+    /// 无法确认本次请求所依赖的配置版本。
+    RuntimeConfigurationUnavailable,
     /// 请求频率受限。
     RateLimited,
     /// 上游账号额度耗尽。
@@ -1445,6 +1447,7 @@ impl GatewayErrorKind {
             Self::NoAvailableProvider => "no_available_provider",
             Self::AccountCapacityUnavailable => "account_capacity_unavailable",
             Self::ProviderInfrastructureUnavailable => "provider_infrastructure_unavailable",
+            Self::RuntimeConfigurationUnavailable => "runtime_configuration_unavailable",
             Self::RateLimited => "rate_limited",
             Self::QuotaExhausted => "quota_exhausted",
             Self::AccountPoolQuotaExhausted => "account_pool_quota_exhausted",
@@ -1547,6 +1550,14 @@ impl GatewayError {
             client_visible_upstream_error: None,
             client_details: None,
         }
+    }
+
+    #[must_use]
+    pub const fn runtime_configuration_unavailable() -> Self {
+        Self::new(
+            GatewayErrorKind::RuntimeConfigurationUnavailable,
+            "Gateway configuration is temporarily unavailable.",
+        )
     }
 
     #[must_use]
@@ -1907,6 +1918,7 @@ pub enum DeniedGroupFeature {
     Sound,
     VideoUnderstanding,
     Live,
+    Transcription,
 }
 
 impl From<crate::account::GroupFeature> for DeniedGroupFeature {
@@ -1918,6 +1930,7 @@ impl From<crate::account::GroupFeature> for DeniedGroupFeature {
             GroupFeature::Sound => Self::Sound,
             GroupFeature::VideoUnderstanding => Self::VideoUnderstanding,
             GroupFeature::Live => Self::Live,
+            GroupFeature::Transcription => Self::Transcription,
         }
     }
 }
@@ -1940,6 +1953,10 @@ impl From<DeniedGroupFeature> for GatewayError {
             DeniedGroupFeature::VideoUnderstanding => (
                 "video_understanding_disabled",
                 "Video understanding is not allowed by the API key's account groups.",
+            ),
+            DeniedGroupFeature::Transcription => (
+                "transcription_disabled",
+                "Audio transcription is not allowed by the API key's account groups.",
             ),
             DeniedGroupFeature::Live => (
                 "live_disabled",

@@ -143,6 +143,55 @@ impl CodexProvider {
         .await
     }
 
+    pub(super) async fn execute_transcription(
+        &self,
+        request: &gateway_core::operation::ProviderHttpRequest,
+        mut context: AttemptContext,
+    ) -> Result<ProviderStream, ProviderError> {
+        context.require_group_feature(gateway_core::account::GroupFeature::Transcription)?;
+        let payload = request.payload();
+        if request.method() != gateway_core::operation::ProviderHttpMethod::Post
+            || request.query().is_some()
+            || !request.headers().is_empty()
+            || payload.protocol() != OPENAI_PROTOCOL
+            || payload.body().is_empty()
+        {
+            return Err(provider_error(
+                ProviderErrorKind::InvalidRequest,
+                UpstreamSendState::NotSent,
+            ));
+        }
+        let response_origin = self
+            .client
+            .media_url(crate::transport::endpoints::TRANSCRIBE_PATH)
+            .map_err(|_| provider_error(ProviderErrorKind::Protocol, UpstreamSendState::NotSent))?;
+        let fields = payload.context();
+        let session_affinity = crate::credential::derive_video_session_affinity(
+            fields,
+            None,
+            context.client_api_key_ref(),
+        );
+        self.execute_raw_json_endpoint(
+            context,
+            RawJsonEndpointRequest {
+                response_origin,
+                body: payload.body().clone(),
+                target: JsonTarget::Transcription(crate::transport::Transcription::from_context(
+                    fields,
+                )),
+                passthrough_headers: crate::transport::request::decode_passthrough_headers(fields),
+                image_turn_id: None,
+                turn_metadata: fields
+                    .get("turn_metadata")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                session_affinity,
+                upstream_model: None,
+            },
+        )
+        .await
+    }
+
     pub(super) async fn execute_media(
         &self,
         request: &gateway_core::operation::ProviderHttpRequest,
@@ -216,6 +265,7 @@ impl CodexProvider {
                 (image, search, model, None)
             }
             JsonTarget::Media(media) => (false, false, media.model.clone(), media.owner()),
+            JsonTarget::Transcription(_) => (false, false, None, None),
         };
         if !context.is_diagnostic_required_account()
             && matches!(request.target, JsonTarget::Media(_))
@@ -266,15 +316,27 @@ impl CodexProvider {
                         search_request,
                         media_access: match &request.target {
                             JsonTarget::Media(media) => Some(media.access()),
-                            _ => None,
+                            JsonTarget::Transcription(_) => {
+                                Some(crate::credential::MediaAccess::OAuth)
+                            }
+                            JsonTarget::Native(_) => None,
                         },
                         file_account,
+                        // Live 的 requires_oauth 还会排除免费套餐；听写只要求 OAuth。
                         requires_oauth: false,
                     })
                     .await
             }
         }
         .map_err(map_selection_error)?;
+        if matches!(request.target, JsonTarget::Transcription(_))
+            && lease.authentication().oauth().is_none()
+        {
+            return Err(provider_error(
+                ProviderErrorKind::Unsupported,
+                UpstreamSendState::NotSent,
+            ));
+        }
         let account_selection_wait_ms =
             u64::try_from(selection_started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let lease = Arc::new(lease);
@@ -322,19 +384,18 @@ impl CodexProvider {
         let mut turn_metadata = request.turn_metadata.as_deref().and_then(|metadata| {
             crate::transport::request::scope_raw_turn_metadata(metadata, &installation_id)
         });
+        let identity = crate::transport::qx_application::AccountCorrelation::for_request(
+            context.openai_request_settings().correlation_scope,
+            Some(context.client_api_key_ref().as_str()),
+            Some(lease.account_id().as_str()),
+            Some(&installation_id),
+        )
+        .expect("selected account installation identity");
         let mut body = match &request.target {
-            JsonTarget::Media(media) => {
-                media.scoped_body(context.client_api_key_ref(), lease.account_id())?
-            }
-            JsonTarget::Native(_) => request.body,
+            JsonTarget::Media(media) => media.scoped_body(identity)?,
+            JsonTarget::Native(_) | JsonTarget::Transcription(_) => request.body,
         };
         {
-            let identity = crate::transport::qx_application::AccountCorrelation::for_request(
-                Some(context.client_api_key_ref().as_str()),
-                Some(lease.account_id().as_str()),
-                Some(&installation_id),
-            )
-            .expect("selected account installation identity");
             if matches!(request.target, JsonTarget::Native(_)) {
                 body =
                     crate::transport::request::scope_raw_json_to_account(&body, &installation_id);
@@ -351,7 +412,7 @@ impl CodexProvider {
             .as_ref()
             .and_then(CodexSessionAffinity::persistence_hash);
         let exit_session = match &mut request.target {
-            JsonTarget::Native(_) => session,
+            JsonTarget::Native(_) | JsonTarget::Transcription(_) => session,
             JsonTarget::Media(media) => media.exit_session(session),
         };
         let client =
@@ -396,6 +457,7 @@ impl CodexProvider {
 }
 
 pub(super) enum JsonTarget {
+    Transcription(crate::transport::Transcription),
     Native(&'static str),
     Media(Box<media::MediaRequest>),
 }
@@ -652,25 +714,43 @@ pub(super) async fn create_json_attempt(
     request_context.turn_metadata = request.turn_metadata.as_deref();
     request_context.account_selection = account_selection;
     use crate::transport::JsonEndpoint;
-    let endpoint = match &request.target {
-        JsonTarget::Native(path) => JsonEndpoint::Native(path),
-        JsonTarget::Media(media) => {
-            request_context.trace = None;
-            media.endpoint(account)
-        }
+    let send = async {
+        let endpoint = match &request.target {
+            JsonTarget::Native(path) => JsonEndpoint::Native(path),
+            JsonTarget::Transcription(upload) => {
+                request_context.trace = None;
+                return request
+                    .client
+                    .post_transcription(
+                        upload,
+                        &request.body,
+                        &request.passthrough_headers,
+                        request_context,
+                    )
+                    .await;
+            }
+            JsonTarget::Media(media) => {
+                request_context.trace = None;
+                media.endpoint(account)
+            }
+        };
+        request
+            .client
+            .post_raw_json(
+                endpoint,
+                request.body.clone(),
+                request.image_turn_id.as_deref(),
+                &request.passthrough_headers,
+                request.stream,
+                request_context,
+            )
+            .await
     };
     tokio::select! {
         biased;
         _ = request.context.cancellation().cancelled() => Err(CodexHandshakeAttemptError::Cancelled),
         _ = request.context.deadline().wait() => Err(CodexHandshakeAttemptError::Timeout),
-        response = request.client.post_raw_json(
-            endpoint,
-            request.body.clone(),
-            request.image_turn_id.as_deref(),
-            &request.passthrough_headers,
-            request.stream,
-            request_context,
-        ) => response.map_err(CodexHandshakeAttemptError::Client),
+        response = send => response.map_err(CodexHandshakeAttemptError::Client),
     }
 }
 

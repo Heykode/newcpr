@@ -157,6 +157,7 @@ pub(super) fn correlation_scope<'a>(
 ) -> Option<AccountCorrelation<'a>> {
     Some(
         AccountCorrelation::for_request(
+            request.correlation_scope,
             request.client_api_key_id.as_deref(),
             context.provider_account_id.map(|id| id.as_str()),
             nonblank(context.installation_id),

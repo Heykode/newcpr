@@ -1254,6 +1254,7 @@ async fn relogin_templates_persist_fence_versions_and_revalidate_references() {
             name: "Team settings".into(),
             enabled: false,
             turn_state_injection_enabled: Some(true),
+            rpm_limit: None,
             concurrency_limit: Some(7),
             weight: Some(17),
             group_ids: vec![group.into()],

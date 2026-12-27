@@ -58,6 +58,7 @@ impl CodexWireProfileState {
                 codex_version: profile.codex_version,
                 desktop_version: Some(profile.desktop_version),
                 desktop_build: Some(profile.desktop_build),
+                chromium_major: profile.chromium_major,
                 verified_at: Some(profile.verified_at),
             },
         );
@@ -75,6 +76,7 @@ impl CodexWireProfileState {
                 codex_version: profile.codex_version,
                 desktop_version: Some(profile.desktop_version),
                 desktop_build: Some(profile.desktop_build),
+                chromium_major: profile.chromium_major,
                 verified_at: Some(profile.verified_at),
             });
         }

@@ -26,12 +26,13 @@ async function main() {
     configRevision: 1,
     quotaResetWindowWeights: resetWeights,
     quotaResetWindowWeightsDefaults: { ...resetWeights, toleranceMinutes: 0 },
-    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
     openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     modelMappings: {},
     refreshMarginSeconds: 300,
     refreshConcurrency: 4,
     maxConcurrentPerAccount: 5,
+    maxRpmPerAccount: 0,
     requestIntervalMs: 0,
     sessionAffinityTtlHours: 24,
     accountAffinity: 'strict',
@@ -212,6 +213,13 @@ async function main() {
       await page.getByRole('radio', { name: '账号保护', exact: true }).click()
       await common.getByRole('textbox', { name: '数据驻留', exact: true }).fill('')
       await common.getByRole('textbox', { name: '账号路由', exact: true }).fill(width === 390 ? '' : 'us_cr')
+      const rpm = common.getByRole('spinbutton', { name: '默认请求频率', exact: true })
+      const rpmLimit = width === 390 ? 0 : width
+      await rpm.fill(String(rpmLimit))
+      const correlation = common.getByRole('combobox', { name: '关联标识隔离范围', exact: true })
+      await correlation.click()
+      const correlationLabel = width === 390 ? '按账号隔离' : '跨账号沿用'
+      await page.getByRole('option', { name: correlationLabel, exact: true }).click()
       const values = { 连接最大寿命: 66000, 建连等待时间: 432, 空闲回收时间: 77000, 流式空闲超时: 0 }
       for (const [label, value] of Object.entries(values))
         await common.getByRole('spinbutton', { name: label, exact: true }).fill(String(value))
@@ -228,11 +236,15 @@ async function main() {
       assert.equal(settings.providerRequestProfiles.antigravity.systemPrompt, 'Synthetic saved server instruction')
       assert.deepEqual(writes.at(-1).quotaResetWindowWeights, resetWeights)
       assert.equal(settings.openaiRequestSettings.residency, null)
+      assert.equal(settings.maxRpmPerAccount, rpmLimit)
+      assert.equal(settings.openaiRequestSettings.correlationScope, width === 390 ? 'client_account' : 'client_key')
       assert.equal(settings.openaiRequestSettings.accountRoutingOverride, width === 390 ? null : 'us_cr')
       assert.deepEqual(settings.openaiWebsocketPool, { enabled: true, maxAgeMs: 66000, fastPathBudgetMs: 432, idleTimeoutMs: 77000, streamIdleTimeoutMs: 0 })
       assert(!('websocketMaxAgeMs' in settings.requestTuning))
       await page.reload()
       await common.locator('input[aria-label="连接最大寿命"]:enabled').waitFor()
+      assert.equal(await rpm.inputValue(), String(rpmLimit))
+      assert.ok((await correlation.textContent()).includes(correlationLabel))
       assert.equal(await migrationChoice.getAttribute('aria-checked'), 'true')
       assert.equal(await clientChoice.getAttribute('aria-checked'), 'true')
       await session.click()

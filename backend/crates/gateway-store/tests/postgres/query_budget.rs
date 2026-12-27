@@ -20,6 +20,66 @@ fn query_budget_rejects_an_empty_budget() {
 }
 
 #[tokio::test]
+async fn background_writes_and_cleanup_share_slots_but_admission_can_still_read() {
+    use gateway_admin::ports::store::AccountStore;
+    use gateway_core::account::ProviderAccountId;
+    use gateway_store::postgres::{
+        ModelRequestRepository, PgAdminAccountStore, PgExecutionStore, PgLogCleanupStore,
+    };
+    let Some(db) = TestDatabase::create("budget_writes").await else {
+        return;
+    };
+    let budget = ObservabilityQueryBudget::try_new(1, Duration::from_millis(250)).unwrap();
+    let writer = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
+    let cleanup =
+        PgLogCleanupStore::new(db.pool.clone(), None, None).with_query_budget(budget.clone());
+    let mut stream = budget.run_stream(&db.pool, "hold a report", |connection| {
+        async_stream::stream! {
+            yield Ok(());
+            drop(connection);
+        }
+    });
+    assert_eq!(stream.try_next().await.unwrap(), Some(()));
+    let accounts = PgAdminAccountStore::new(db.pool.clone(), None, budget.clone());
+    let ids = [ProviderAccountId::new("acct_synthetic").unwrap()];
+    let (write, clean, details, scopes, revision) = tokio::join!(
+        writer.recover_expired_model_requests(chrono::Utc::now()),
+        cleanup.run_batch(),
+        accounts.load_account(ids[0].as_str(), Default::default()),
+        accounts.credential_export_scopes(&ids),
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+            .fetch_one(&db.pool),
+    );
+    assert!(matches!(write, Err(StoreError::Unavailable { message, .. })
+        if message == "observability PostgreSQL connection budget is exhausted"));
+    assert!(clean.is_err());
+    assert!(details.is_err());
+    assert!(scopes.is_err());
+    assert!(revision.unwrap() > 0);
+    drop(stream);
+    writer
+        .recover_expired_model_requests(chrono::Utc::now())
+        .await
+        .unwrap();
+    cleanup.run_batch().await.unwrap();
+    assert!(
+        accounts
+            .load_account(ids[0].as_str(), Default::default())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        accounts
+            .credential_export_scopes(&ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
 async fn observation_timeout_is_scoped_and_restored_on_reused_connections() {
     let Some(database) = TestDatabase::create("budget_restore").await else {
         return;

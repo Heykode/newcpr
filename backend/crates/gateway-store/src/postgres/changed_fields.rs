@@ -32,7 +32,7 @@ impl EditableRows {
         ids: &[String],
     ) -> StoreResult<Self> {
         Self::read(tx, ids, "select a.id, jsonb_build_object(
-            'enabled', a.enabled, 'concurrency_limit', a.concurrency_limit, 'weight', a.weight,
+            'enabled', a.enabled, 'concurrency_limit', a.concurrency_limit,'rpm_limit',a.rpm_limit,'weight', a.weight,
             'turn_state_injection_enabled', a.turn_state_injection_enabled,
             'request_proxy_source', a.request_proxy_source, 'model_access', a.model_access_json,
             'outbound_proxy', jsonb_build_array(a.outbound_proxy_id, sha256(convert_to(a.outbound_proxy_url, 'UTF8'))),

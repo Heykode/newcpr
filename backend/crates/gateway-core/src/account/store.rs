@@ -172,6 +172,23 @@ pub trait ProviderAccountStore: Send + Sync {
         expected_revision: CredentialRevision,
     ) -> Result<LoadedCredential, StoreError>;
 
+    /// 仅按已选范围和版本读取，顺序、平台或版本不符时整批失败。
+    async fn load_credentials(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[(&ProviderAccountId, CredentialRevision)],
+    ) -> Result<Vec<LoadedCredential>, StoreError> {
+        let mut credentials = Vec::with_capacity(accounts.len());
+        for &(id, revision) in accounts {
+            let loaded = self.load_credential(id, revision).await?;
+            if loaded.account.provider() != provider || loaded.account.id() != id {
+                return Err(StoreError::new(crate::error::StoreErrorKind::InvalidData));
+            }
+            credentials.push(loaded);
+        }
+        Ok(credentials)
+    }
+
     /// 读取账号当前 credential 及其 revision，不做任何版本比对。
     ///
     /// 管理写入必须在临近 CAS 时用它取 fence，而不是携带调用方持有的旧 revision：

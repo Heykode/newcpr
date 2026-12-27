@@ -96,6 +96,8 @@ pub struct BatchUpdateAccountsRequest {
         Option<gateway_core::provider_ports::session_proxy::RequestProxySource>,
     #[serde(default, deserialize_with = "deserialize_optional_nullable")]
     pub concurrency_limit: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub rpm_limit: Option<Option<u32>>,
     pub weight: Option<u64>,
     pub model_access: Option<gateway_core::account::AccountModelAccess>,
     pub group_ids: Option<Vec<String>>,
@@ -170,6 +172,7 @@ impl BatchUpdateAccountsRequest {
             && self.turn_state_injection_enabled.is_none()
             && self.request_proxy_source.is_none()
             && self.concurrency_limit.is_none()
+            && self.rpm_limit.is_none()
             && self.weight.is_none()
             && self.model_access.is_none()
             && self.group_ids.is_none()
@@ -203,6 +206,7 @@ impl BatchUpdateAccountsRequest {
                 .concurrency_limit
                 .map(parse_concurrency_limit)
                 .transpose()?,
+            rpm_limit: self.rpm_limit,
             weight: self.weight.map(parse_account_weight).transpose()?,
             model_access: self.model_access,
             group_ids: self
@@ -413,6 +417,7 @@ pub struct AccountView {
     pub in_flight: Option<u64>,
     pub health_timeline: Vec<AccountHealthBucketView>,
     pub concurrency_limit: Option<u32>,
+    pub rpm_limit: Option<u32>,
     pub effective_concurrency_limit: u32,
     pub weight: u16,
     pub model_access: gateway_core::account::AccountModelAccess,

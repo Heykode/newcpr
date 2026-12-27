@@ -4326,5 +4326,93 @@
     "file_sha256": "551363005e71fb2c95f6d445cb5041fca15bbef169f90b106e158a2eab57dd64",
     "line_sha256": "f4353a6e313c2dbdeae6c5667a6bcc2057cfc148de0390aae6d8a95869af4ab9",
     "reason": "Verified the avatar source rejection case against 7e22d32c9 line 121. The synthetic URL remains a negative input rejected before any network operation."
+  },
+  {
+    "path": "backend/crates/gateway-store/tests/postgres/relogin/mod.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1981,
+    "file_sha256": "69a55f3dfd6afde73a7d6b41bfb7c2d673ee2c82cbaecd84b753fc5318b04edb",
+    "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
+    "reason": "Rechecked the synthetic pending enrollment vector in the persistence test against c6a02d880 line 1980. Only an earlier template gained an RPM field."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/native_catalog_local.rs",
+    "rule": "authenticated-url",
+    "line": 611,
+    "file_sha256": "69434581e04563f3baadc01a30a9ef3a9d8afdeff842b360be8822f7ac493f26",
+    "line_sha256": "df037a1268a2fe553e47104c6feee56ef05f531030847103b46d3a4582695472",
+    "reason": "Confirmed the synthetic proxy URL still points to the test listener's local address. It matches c6a02d880 line 609 after two profile field additions."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 72,
+    "file_sha256": "a0c9e623d8165d9b5e5f6d2d88f1b3bdf0662335567002456fa3866e4d4dbe43",
+    "line_sha256": "e08f3e5adfbd37e055a284d9e81db7a0ca0b59c809eb7c60cd2f91ebc8cb95f9",
+    "reason": "Verified the unified routing test's local mock proxy response against c6a02d880 line 72. The synthetic JSON is unchanged."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 403,
+    "file_sha256": "a0c9e623d8165d9b5e5f6d2d88f1b3bdf0662335567002456fa3866e4d4dbe43",
+    "line_sha256": "866aaa0977c3b9fa9b43fe03981074ea2d58b2b0eefb046ffd37628fb4fe5f05",
+    "reason": "Rechecked both account proxy mocks. Their synthetic response field is identical to c6a02d880 line 403."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 438,
+    "file_sha256": "a0c9e623d8165d9b5e5f6d2d88f1b3bdf0662335567002456fa3866e4d4dbe43",
+    "line_sha256": "9de12eaf8ba8b0e4858b4328471402834f850fcf52eeb8962f910183467f1026",
+    "reason": "Compared the global profile and form header test with c6a02d880 line 438. The local mock response is unchanged by the Chromium profile field."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 565,
+    "file_sha256": "a0c9e623d8165d9b5e5f6d2d88f1b3bdf0662335567002456fa3866e4d4dbe43",
+    "line_sha256": "61848d28dd41e959f480609bf1437a9575194a9527f3a563c1fcb2fd8448783d",
+    "reason": "Confirmed the bounded response parser test uses the same unsigned mock rotation sample as c6a02d880 line 564."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1045,
+    "file_sha256": "a0c9e623d8165d9b5e5f6d2d88f1b3bdf0662335567002456fa3866e4d4dbe43",
+    "line_sha256": "9de12eaf8ba8b0e4858b4328471402834f850fcf52eeb8962f910183467f1026",
+    "reason": "Rechecked the global identity and release test's loopback server. Its synthetic JSON matches c6a02d880 line 1044."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/credential/token_client.rs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 1164,
+    "file_sha256": "a0c9e623d8165d9b5e5f6d2d88f1b3bdf0662335567002456fa3866e4d4dbe43",
+    "line_sha256": "0687455bdea32f92962fb6aa227f580ad48963e49425a576c2bcaf4f98c3a944",
+    "reason": "Verified the online routing clear test uses the same local mock response as c6a02d880 line 1162 after two profile field additions."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/profile/desktop_artifact.rs",
+    "rule": "non-example-ip",
+    "line": 167,
+    "file_sha256": "977e3a32aae2096266085c8c26631a9dd4312321e97bfe272cb0e3808508202b",
+    "line_sha256": "65f4361fc443c906d9fe130ba434e75f75a1d8eab964e9e56e01aa80b0a40da0",
+    "reason": "Verified against upstream 7e64677 desktop_artifact.rs line 100. These invalid framework versions are synthetic ZIP directory components, not network addresses."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/profile/platform_release/artifact.rs",
+    "rule": "non-example-ip",
+    "line": 172,
+    "file_sha256": "3a26544adcb24469733496d9b5e45445ec4c379b8584b5994cdf065b5307cf68",
+    "line_sha256": "cc7ec156f9a94441e42eb8bd4a53cefe89eed094606bf72a5860cd4991c30a0a",
+    "reason": "Verified against upstream 7e64677 platform_release/artifact.rs line 172. The dotted value is a runtime version in an in-memory Debian package parser test."
+  },
+  {
+    "path": "backend/crates/providers/openai/tests/transport/profile/platform_release/artifact.rs",
+    "rule": "non-example-ip",
+    "line": 173,
+    "file_sha256": "3a26544adcb24469733496d9b5e45445ec4c379b8584b5994cdf065b5307cf68",
+    "line_sha256": "2806ce1187ffc936509799308d14d273a11484d65f12b75acd6acfaa441d40ef",
+    "reason": "Verified against upstream 7e64677 platform_release/artifact.rs line 173. Both values simulate ambiguous Chromium versions inside a test archive, not hosts."
   }
 ]

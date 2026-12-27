@@ -339,6 +339,7 @@ async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_aud
             refresh_margin_seconds: s.refresh_margin_seconds,
             refresh_concurrency: s.refresh_concurrency,
             max_concurrent_per_account: s.max_concurrent_per_account,
+            max_rpm_per_account: s.max_rpm_per_account,
             overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
             overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: None,

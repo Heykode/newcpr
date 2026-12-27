@@ -460,6 +460,20 @@ impl SelectorFixture {
 }
 
 #[tokio::test]
+async fn empty_frozen_scope_does_not_read_the_full_provider_pool() {
+    let fixture = SelectorFixture::new(&["outside"]).await;
+    fixture.coordinator.signals.lock().unwrap().clear();
+    fixture.store.fail_provider_listing();
+    for required in [None, Some(account_id("outside"))] {
+        let request = fixture.request_with_required(BTreeSet::new(), required);
+        assert!(matches!(
+            fixture.selector.select(request).await,
+            Err(GrokSessionSelectorError::NoEligibleSession)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn required_account_overrides_smart_selection_without_fallback() {
     let fixture = SelectorFixture::new(&["required-busy", "required-idle"]).await;
     fixture
@@ -613,7 +627,7 @@ async fn diagnostic_required_account_from_another_provider_is_rejected() {
 }
 
 #[tokio::test]
-async fn diagnostic_required_account_does_not_bypass_a_failed_provider_list() {
+async fn fixed_diagnostic_reads_only_the_requested_account_but_normal_listing_still_fails_closed() {
     let fixture = SelectorFixture::new(&["diagnostic-disabled", "diagnostic-other"]).await;
     let required = account_id("diagnostic-disabled");
     fixture
@@ -621,10 +635,15 @@ async fn diagnostic_required_account_does_not_bypass_a_failed_provider_list() {
         .set_enabled(&required, false)
         .await
         .expect("disable");
-    let request = fixture.diagnostic_request(required, BTreeSet::new()).await;
+    let request = fixture
+        .diagnostic_request(required.clone(), BTreeSet::new())
+        .await;
     fixture.store.fail_provider_listing();
     assert!(matches!(
-        fixture.selector.select(request).await,
+        fixture
+            .selector
+            .select(fixture.request(BTreeSet::new()))
+            .await,
         Err(GrokSessionSelectorError::Unavailable)
     ));
     assert!(
@@ -635,6 +654,9 @@ async fn diagnostic_required_account_does_not_bypass_a_failed_provider_list() {
             .expect("leases")
             .is_empty()
     );
+    let selected = fixture.selector.select(request).await.unwrap();
+    assert_eq!(selected.account_id(), &required);
+    assert!(!fixture.store.account(&required).unwrap().enabled());
 }
 
 #[tokio::test]
@@ -964,6 +986,35 @@ async fn model_quota_feedback_writes_model_scoped_cooldown_without_blocking_othe
         .await
         .expect("model-scoped cooldown must not block other models");
     assert_eq!(other_model.account_id(), &selected);
+    let available = fixture
+        .selector
+        .select(fixture.request_for_model("grok-4.5", None))
+        .await
+        .expect("the other account can still serve the model");
+    assert_ne!(available.account_id(), &selected);
+    fixture
+        .selector
+        .record_failure(
+            &available,
+            GrokCredentialFailure::RateLimited {
+                retry_after: Some(Duration::from_secs(1800)),
+            },
+        )
+        .await;
+    assert!(matches!(
+        fixture
+            .selector
+            .select(fixture.request_for_model("grok-4.5", None))
+            .await,
+        Err(GrokSessionSelectorError::ModelCoolingDown { .. })
+    ));
+    assert!(matches!(
+        fixture
+            .selector
+            .select(fixture.request_for_model("grok-4.5", Some(available.account_id().clone())))
+            .await,
+        Err(GrokSessionSelectorError::AccountCoolingDown { .. })
+    ));
 }
 
 #[tokio::test]

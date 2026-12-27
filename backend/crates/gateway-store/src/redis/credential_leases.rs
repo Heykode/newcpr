@@ -138,6 +138,7 @@ pub enum CredentialLeaseScope {
     ProviderAccount,
     OAuthRefreshCapacity,
     OAuthRefresh,
+    QuotaRefresh,
     ProviderTask,
 }
 
@@ -148,6 +149,7 @@ impl CredentialLeaseScope {
             Self::ProviderAccount => "account",
             Self::OAuthRefreshCapacity => "refresh-capacity",
             Self::OAuthRefresh => "refresh",
+            Self::QuotaRefresh => "quota-refresh",
             Self::ProviderTask => "task",
         }
     }
@@ -856,7 +858,11 @@ impl ProviderLeasePort for RedisProviderLeaseCoordinator {
                 }
                 ProviderLeaseRequest::Refresh(request) => {
                     let lease = CredentialLeaseRequest {
-                        scope: CredentialLeaseScope::OAuthRefresh,
+                        scope: if request.is_quota() {
+                            CredentialLeaseScope::QuotaRefresh
+                        } else {
+                            CredentialLeaseScope::OAuthRefresh
+                        },
                         resource_id: request.account_id().as_str().to_owned(),
                         owner_id: self.owner_id("refresh"),
                         ttl: OAUTH_REFRESH_LEASE_TTL,

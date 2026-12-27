@@ -229,6 +229,7 @@ async function main() {
                 Object.assign(account, {
                   enabled: config.enabled,
                   concurrencyLimit: config.concurrencyLimit ?? account.concurrencyLimit,
+                  rpmLimit: config.rpmLimit ?? account.rpmLimit,
                   weight: config.weight ?? account.weight,
                   groups: groups.filter(group => config.groupIds.includes(group.id)),
                   outboundProxyEndpoint: null,

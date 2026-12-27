@@ -36,6 +36,7 @@ export function templateForm(config?: AccountTemplateConfig) {
     enabled: config?.enabled ?? true,
     requestProxySource: config?.requestProxySource ?? 'account',
     concurrencyLimit: config?.concurrencyLimit == null ? '' : String(config.concurrencyLimit),
+    rpmLimit: config?.rpmLimit == null ? '' : String(config.rpmLimit),
     weight: String(config?.weight ?? ''),
     groupIds: [...(config?.groupIds ?? [])],
     proxyMode,
@@ -48,7 +49,7 @@ export function templateConfig(form: ReturnType<typeof templateForm>): AccountTe
   const name = form.name.trim()
   if (!name || new TextEncoder().encode(name).length > 128 || [...name].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127))
     throw new Error('模板名称不能为空且不能超过 128 字节')
-  const scheduling = parseTemplateSchedulingForm(form.concurrencyLimit, form.weight)
+  const scheduling = parseTemplateSchedulingForm(form.concurrencyLimit, form.weight, form.rpmLimit)
   if (!scheduling.valid)
     throw new Error(scheduling.message)
   const modelError = accountModelAccessError(form.modelAccess)

@@ -192,6 +192,7 @@ async fn initialize_with_request_tuning_mode(
         config.base_url().to_owned(),
         ports.cooldowns(),
     )
+    .with_leases(Arc::clone(&leases))
     .with_timezone(config.timezone)
     .with_request_tuning(request_tuning.clone())
     .with_session_proxy_pool(ports.session_proxy_pool())

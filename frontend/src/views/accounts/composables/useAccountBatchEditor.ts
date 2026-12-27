@@ -35,6 +35,7 @@ export function useAccountBatchEditor(options: {
   const schedulingEnabled = shallowRef(true)
   const requestProxySource = shallowRef<import('@/utils/request-proxy-source').RequestProxySource>('account')
   const concurrencyLimit = shallowRef('')
+  const rpmLimit = shallowRef('')
   const weight = shallowRef('1')
   const modelAccess = ref<AccountModelAccess | undefined>()
   const updateModelAccess = ref(false)
@@ -46,6 +47,7 @@ export function useAccountBatchEditor(options: {
   const selectedGroupIds = ref<string[]>([])
   const updateEnabled = ref(false)
   const updateConcurrencyLimit = ref(false)
+  const updateRpmLimit = ref(false)
   const updateWeight = ref(false)
   const updateGroups = ref(false)
   const updateProxy = ref(false)
@@ -56,6 +58,7 @@ export function useAccountBatchEditor(options: {
     || updateSalePrice.value
     || updateEnabled.value
     || updateConcurrencyLimit.value
+    || updateRpmLimit.value
     || updateWeight.value
     || updateModelAccess.value
     || updateGroups.value
@@ -74,6 +77,7 @@ export function useAccountBatchEditor(options: {
     updateCustomName.value = false
     updateEnabled.value = false
     updateConcurrencyLimit.value = false
+    updateRpmLimit.value = false
     updateWeight.value = false
     updateModelAccess.value = false
     updateGroups.value = false
@@ -105,7 +109,8 @@ export function useAccountBatchEditor(options: {
     requestProxySource.value = accounts[0]?.requestProxySource ?? 'account'
     proxyMode.value = 'preserve'
     proxyId.value = ''
-    concurrencyLimit.value = sharedConcurrencyLimit(accounts)
+    concurrencyLimit.value = sharedLimit(accounts, 'concurrencyLimit')
+    rpmLimit.value = sharedLimit(accounts, 'rpmLimit')
     weight.value = sharedWeight(accounts)
     modelAccess.value = { mode: 'all', models: [] }
     provider.value = accounts.every(account => account.provider === accounts[0]?.provider) ? accounts[0]?.provider : undefined
@@ -130,6 +135,7 @@ export function useAccountBatchEditor(options: {
     const scheduling = parseAccountSchedulingForm(
       updateConcurrencyLimit.value ? concurrencyLimit.value : '',
       updateWeight.value ? weight.value : '1',
+      updateRpmLimit.value ? rpmLimit.value : '',
     )
     if (updateProxy.value && proxyMode.value === 'proxy' && !proxyId.value.trim()) {
       toast.warning('请选择代理')
@@ -158,6 +164,8 @@ export function useAccountBatchEditor(options: {
         payload.enabled = schedulingEnabled.value
       if (updateConcurrencyLimit.value)
         payload.concurrencyLimit = scheduling.values.concurrencyLimit
+      if (updateRpmLimit.value)
+        payload.rpmLimit = scheduling.values.rpmLimit
       if (updateWeight.value)
         payload.weight = scheduling.values.weight
       if (updateModelAccess.value && modelAccess.value)
@@ -197,6 +205,7 @@ export function useAccountBatchEditor(options: {
     proxyMode.value = 'preserve'
     proxyId.value = ''
     concurrencyLimit.value = ''
+    rpmLimit.value = ''
     weight.value = '1'
     modelAccess.value = undefined
     catalogAccount.value = undefined
@@ -219,6 +228,7 @@ export function useAccountBatchEditor(options: {
     schedulingEnabled,
     requestProxySource,
     concurrencyLimit,
+    rpmLimit,
     weight,
     modelAccess,
     updateModelAccess,
@@ -230,6 +240,7 @@ export function useAccountBatchEditor(options: {
     selectedGroupIds,
     updateEnabled,
     updateConcurrencyLimit,
+    updateRpmLimit,
     updateWeight,
     updateGroups,
     updateProxy,
@@ -241,9 +252,9 @@ export function useAccountBatchEditor(options: {
   }
 }
 
-function sharedConcurrencyLimit(accounts: AccountRow[]) {
-  const first = accounts[0]?.concurrencyLimit ?? null
-  return accounts.every(account => account.concurrencyLimit === first)
+function sharedLimit(accounts: AccountRow[], field: 'concurrencyLimit' | 'rpmLimit') {
+  const first = accounts[0]?.[field] ?? null
+  return accounts.every(account => (account[field] ?? null) === first)
     ? concurrencyLimitInput(first)
     : ''
 }

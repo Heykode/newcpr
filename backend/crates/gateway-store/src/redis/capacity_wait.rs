@@ -114,6 +114,16 @@ local last_started = tonumber(redis.call('GET', KEYS[4]) or '0')
 if last_started > 0 and now - last_started < interval then
   retry = math.max(retry, interval - (now - last_started))
 end
+-- 按账号共享窗口。降低上限后，要等到足够多的旧请求离开窗口。
+local rpm = tonumber(ARGV[10])
+if rpm > 0 then
+  redis.call('ZREMRANGEBYSCORE', KEYS[7], '-inf', now - 60000)
+  local excess = redis.call('ZCARD', KEYS[7]) - rpm
+  if excess >= 0 then
+    local next_slot = redis.call('ZRANGE', KEYS[7], excess, excess, 'WITHSCORES')
+    retry = math.max(retry, tonumber(next_slot[2]) + 60000 - now)
+  end
+end
 if retry > 0 then
   return {0, tostring(retry)}
 end
@@ -122,6 +132,10 @@ if fence > 9007199254740991 then
   return redis.error_reply('capacity wait fencing token exceeds exact Lua integer range')
 end
 redis.call('ZADD', KEYS[2], execution_deadline, ARGV[1])
+if rpm > 0 then
+  redis.call('ZADD', KEYS[7], now, ARGV[1])
+  redis.call('PEXPIRE', KEYS[7], 60000)
+end
 if ARGV[9] ~= '' then
   local detail = cjson.decode(ARGV[9])
   detail.startedAtMs = now
@@ -305,10 +319,10 @@ impl RedisCapacityWait {
                 request.is_quality_check(),
                 request.concurrency_pool(),
             )?;
-            let (outcome, value) = owner.acquire_execution(&keys, &request, false).await?;
+            let (outcome, value, expires) = owner.acquire_execution(&keys, &request, false).await?;
             match outcome {
                 1 => {
-                    owner.maintain(&request);
+                    owner.maintain(&request, expires);
                     Ok(ProviderLeaseAcquisition::Acquired(Box::new(
                         owner.supervise(&request),
                     )))
@@ -425,11 +439,12 @@ impl ProviderWaitLease for RedisWaitLease {
                 .acquire()
                 .await
                 .ok_or_else(|| unavailable("account lease cleanup is stopping"))?;
-            let (outcome, value) = owner.acquire_execution(&self.keys, &request, true).await?;
+            let (outcome, value, expires) =
+                owner.acquire_execution(&self.keys, &request, true).await?;
             match outcome {
                 1 => {
                     // No await between delivery and disarming the waiting guard.
-                    owner.maintain(&request);
+                    owner.maintain(&request, expires);
                     Ok(ProviderWaitPromotion::Acquired(Box::new(
                         owner.supervise(&request),
                     )))
@@ -493,7 +508,7 @@ impl Ownership {
         })
     }
 
-    fn maintain(&mut self, request: &ProviderSchedulingLeaseRequest) {
+    fn maintain(&mut self, request: &ProviderSchedulingLeaseRequest, expires: SystemTime) {
         // An admitted execution no longer occupies a waiting position.
         self.wait_slot.take();
         let cleanup = self.cleanup.as_ref().expect("execution ownership");
@@ -502,8 +517,13 @@ impl Ownership {
         let token = cleanup.token.clone();
         let connection = self.connection.clone();
         self.execution_deadline = Some(request.deadline());
-        self.renewal = Some(crate::lease_renewal::LeaseRenewal::spawn(
+        self.renewal = crate::lease_renewal::LeaseRenewal::spawn(
             request.deadline(),
+            Some(
+                expires
+                    .duration_since(SystemTime::now())
+                    .unwrap_or_default(),
+            ),
             Some((
                 request.cancellation(),
                 gateway_core::lifecycle::RequestLeaseKind::Credential,
@@ -527,7 +547,7 @@ impl Ownership {
                     Ok(renewed == 1)
                 })
             },
-        ));
+        );
     }
 
     fn stop_renewal(&mut self) {
@@ -544,7 +564,7 @@ impl Ownership {
         keys: &[String; 3],
         request: &ProviderSchedulingLeaseRequest,
         require_wait: bool,
-    ) -> Result<(i64, String), ProviderStoreError> {
+    ) -> Result<(i64, String, SystemTime), ProviderStoreError> {
         if self.lifecycle.stopping.load(Ordering::SeqCst) {
             return Err(unavailable("capacity wait cleanup worker stopping"));
         }
@@ -557,13 +577,14 @@ impl Ownership {
         let cleanup = self.cleanup.as_mut().expect("pending ownership");
         cleanup.cleanup_deadline = cleanup.cleanup_deadline.max(execution_deadline);
         let mut connection = self.connection.clone();
-        Script::new(EXECUTION_SCRIPT)
+        let (outcome, value) = Script::new(EXECUTION_SCRIPT)
             .key(&cleanup.waiting_key)
             .key(&cleanup.active_key)
             .key(&keys[1])
             .key(&keys[2])
             .key(&cleanup.cancelled_key)
             .key(&cleanup.order_key)
+            .key(format!("{}:rpm", keys[1]))
             .arg(&cleanup.token)
             .arg(cleanup.wait_deadline)
             .arg(execution_millis)
@@ -582,9 +603,11 @@ impl Ownership {
                     .and_then(|detail| serde_json::to_string(detail).ok())
                     .unwrap_or_default(),
             )
+            .arg(request.rpm_limit())
             .invoke_async(&mut connection)
             .await
-            .map_err(|_| unavailable("acquire account execution capacity"))
+            .map_err(|_| unavailable("acquire account execution capacity"))?;
+        Ok((outcome, value, execution_deadline))
     }
 
     async fn release(mut self) -> Result<(), ProviderStoreError> {

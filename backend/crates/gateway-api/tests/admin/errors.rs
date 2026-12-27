@@ -621,6 +621,7 @@ mod provider {
                 quality_monitoring: None,
                 excel_mode_disabled_at: None,
                 excel_models: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: AccountWeight::default(),
                 outbound_proxy_id: None,

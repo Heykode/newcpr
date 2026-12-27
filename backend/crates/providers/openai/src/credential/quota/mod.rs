@@ -31,7 +31,9 @@ use gateway_core::account::{
 use gateway_core::lifecycle::CancellationToken;
 use gateway_core::provider_ports::session_proxy::{RequestProxySource, SessionProxyPool};
 use gateway_core::provider_ports::{
-    ProviderCooldown, ProviderCooldownPort, ProviderRuntimePolicyPort,
+    ProviderCooldown, ProviderCooldownPort, ProviderLeaseAcquisition, ProviderLeaseGuard,
+    ProviderLeasePort, ProviderLeaseRequest, ProviderRefreshLeaseRequest,
+    ProviderRuntimePolicyPort,
 };
 use gateway_core::runtime::RequestTuningHandle;
 use gateway_protocol::openai::events::{ParsedRateLimits, RateLimitDetails, RateLimitWindow};
@@ -302,6 +304,7 @@ fn upstream_error_status(error: &CodexClientError) -> Option<u16> {
 }
 
 pub struct CodexCredentialQuotaService {
+    leases: Option<Arc<dyn ProviderLeasePort>>,
     egress_runtime: Option<Arc<CodexEgressRuntime>>,
     session_proxy_pool: Option<Arc<dyn SessionProxyPool>>,
     repository: CodexCredentialRepository,
@@ -689,6 +692,7 @@ impl CodexCredentialQuotaService {
         cooldowns: Arc<dyn ProviderCooldownPort>,
     ) -> Self {
         Self {
+            leases: None,
             egress_runtime: None,
             session_proxy_pool: None,
             store: Arc::clone(repository.store()),
@@ -707,6 +711,32 @@ impl CodexCredentialQuotaService {
                     crate::jitter::random_u64(),
                     INITIAL_QUOTA_SYNC_MAX_START_DELAY,
                 )
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn with_leases(mut self, leases: Arc<dyn ProviderLeasePort>) -> Self {
+        self.leases = Some(leases);
+        self
+    }
+
+    async fn quota_guard(
+        &self,
+        account: &ProviderAccount,
+    ) -> Result<Option<Box<dyn ProviderLeaseGuard>>, CodexCredentialQuotaError> {
+        let Some(leases) = &self.leases else {
+            return Ok(None);
+        };
+        let request = ProviderLeaseRequest::Refresh(ProviderRefreshLeaseRequest::quota(account));
+        match leases.try_acquire(request).await.map_err(|error| {
+            CodexCredentialQuotaError::Store {
+                detail: error.to_string(),
+            }
+        })? {
+            ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
+            ProviderLeaseAcquisition::Busy { .. } => Err(CodexCredentialQuotaError::Store {
+                detail: "quota refresh is already running".into(),
             }),
         }
     }
@@ -1332,6 +1362,16 @@ impl CodexCredentialQuotaService {
             }
         };
         for account in accounts {
+            let Some(result) = cancellation
+                .run_until_cancelled(self.quota_guard(&account))
+                .await
+            else {
+                break;
+            };
+            let Ok(_lease) = result else {
+                summary.transient += 1;
+                continue;
+            };
             let observed_at = SystemTime::now();
             // 只取消查询及重试；已经取得的事实完成本账号写回。
             let Some(usage) = cancellation
@@ -1855,6 +1895,7 @@ impl CodexCredentialQuotaService {
             .await?
             .filter(|account| account.provider().as_str() == "openai")
             .ok_or(CodexCredentialQuotaError::NotFound)?;
+        let _lease = self.quota_guard(&account).await?;
         let observed_at = SystemTime::now();
         if !access_token_is_current(&account, observed_at) {
             return Err(CodexCredentialQuotaError::CredentialRefreshRequired);

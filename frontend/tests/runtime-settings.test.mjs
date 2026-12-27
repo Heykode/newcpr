@@ -327,13 +327,14 @@ function mountSettings(initial, onWarning = assert.fail, apiOverrides = {}) {
 
 function settings() {
   return {
-    openaiRequestSettings: { requestCountry: { mode: 'default' }, oauthGuardianReviewModel: true, residency: null, accountRoutingOverride: null },
+    openaiRequestSettings: { requestCountry: { mode: 'default' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: null, accountRoutingOverride: null },
     openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     configRevision: 7,
     modelMappings: { 'client-model': 'upstream-model' },
     refreshMarginSeconds: 1800,
     refreshConcurrency: 4,
     maxConcurrentPerAccount: 5,
+    maxRpmPerAccount: 30,
     requestIntervalMs: 25,
     rotationStrategy: 'smart',
     quotaResetWindowWeights: { fiveHour: 0, weekly: 0, monthly: 0, toleranceMinutes: 0 },
@@ -1022,11 +1023,17 @@ test('OpenAI platform settings roundtrip cleared headers and reject invalid conn
     query.state.form.openaiRequestSettings.residency = null
     query.state.form.openaiRequestSettings.accountRoutingOverride = 'us_cr'
     query.state.form.openaiRequestSettings.oauthGuardianReviewModel = false
+    assert.equal(query.state.form.openaiRequestSettings.correlationScope, 'client_account')
+    query.state.form.openaiRequestSettings.correlationScope = 'client_key'
+    assert.equal(query.state.form.maxRpmPerAccount, 30)
+    query.state.maxRpmPerAccountValue.value = '0'
     query.state.form.openaiWebsocketPool.enabled = false
     query.state.form.openaiWebsocketPool.fastPathBudgetMs = 1234
     await query.state.saveSettings()
     assert.equal(query.requests.at(-1).openaiRequestSettings.residency, null)
     assert.equal(query.requests.at(-1).openaiRequestSettings.accountRoutingOverride, 'us_cr')
+    assert.equal(query.requests.at(-1).openaiRequestSettings.correlationScope, 'client_key')
+    assert.equal(query.requests.at(-1).maxRpmPerAccount, 0)
     assert.equal(query.requests.at(-1).openaiWebsocketPool.enabled, false)
     await query.state.loadSettings()
     assert.equal(query.state.form.openaiWebsocketPool.fastPathBudgetMs, 1234)

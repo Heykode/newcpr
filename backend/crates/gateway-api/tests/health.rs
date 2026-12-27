@@ -21,6 +21,34 @@ use gateway_core::{
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn worker_probes_reject_new_traffic_during_drain_without_exposing_public_routes() {
+    use gateway_core::lifecycle::ConnectionLifecycle;
+    let lifecycle = Arc::new(crate::openai::TestLifecycle::default());
+    let router = gateway_api::worker_router(
+        vec![],
+        Arc::new(StaticWorkerHealth(vec![])),
+        lifecycle.clone(),
+        Arc::new(RecordingDiagnostics::default()),
+    );
+    assert_eq!(
+        health_response(router.clone(), "/readyz").await.status(),
+        StatusCode::NO_CONTENT
+    );
+    lifecycle.cancellation().cancel();
+    for (path, expected) in [
+        ("/livez", StatusCode::NO_CONTENT),
+        ("/readyz", StatusCode::SERVICE_UNAVAILABLE),
+        ("/v1/models", StatusCode::NOT_FOUND),
+        ("/", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(
+            health_response(router.clone(), path).await.status(),
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn healthz_should_return_no_content_when_all_inputs_are_healthy() {
     let response = crate::openai::api_router(Arc::new(UnusedExecution))
         .await
@@ -123,6 +151,10 @@ async fn readiness_rejects_an_unavailable_runtime_snapshot() {
         Arc::new(RecordingDiagnostics::default()),
     )
     .await;
+    assert_eq!(
+        health_response(router.clone(), "/livez").await.status(),
+        StatusCode::NO_CONTENT
+    );
     let response = health_response(router, "/readyz").await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(

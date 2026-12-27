@@ -10,6 +10,7 @@ import BaseForm from '@/components/base/BaseForm/index.vue'
 
 import BaseInput from '@/components/base/BaseInput.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
+import HelpPopover from '@/components/HelpPopover.vue'
 import PlatformIconField from '@/components/PlatformIconField.vue'
 import { t } from '@/i18n'
 import { normalizeAccountName } from '@/utils/account-name'
@@ -54,6 +55,7 @@ const schedulingMode = computed({
 })
 const requestProxySource = defineModel<import('@/utils/request-proxy-source').RequestProxySource>('requestProxySource', { default: 'account' })
 const concurrencyLimit = defineModel<string>('concurrencyLimit', { required: true })
+const rpmLimit = defineModel<string>('rpmLimit', { required: true })
 const weight = defineModel<string>('weight', { required: true })
 const modelAccess = defineModel<AccountModelAccess | undefined>('modelAccess')
 const updateModelAccess = defineModel<boolean>('updateModelAccess', { default: false })
@@ -64,11 +66,12 @@ const egressMode = defineModel<string>('egressMode', { default: 'fixed_ipv6_reus
 const selectedGroupIds = defineModel<string[]>('selectedGroupIds', { required: true })
 const updateEnabled = defineModel<boolean>('updateEnabled', { default: false })
 const updateConcurrencyLimit = defineModel<boolean>('updateConcurrencyLimit', { default: false })
+const updateRpmLimit = defineModel<boolean>('updateRpmLimit', { default: false })
 const updateWeight = defineModel<boolean>('updateWeight', { default: false })
 const updateGroups = defineModel<boolean>('updateGroups', { default: false })
 const updateProxy = defineModel<boolean>('updateProxy', { default: false })
 const formRef = useTemplateRef<InstanceType<typeof BaseForm>>('formElement')
-const form = computed(() => ({ customName: customName.value, concurrencyLimit: concurrencyLimit.value, weight: weight.value, modelAccess: modelAccess.value, proxyId: proxyId.value }))
+const form = computed(() => ({ customName: customName.value, concurrencyLimit: concurrencyLimit.value, rpmLimit: rpmLimit.value, weight: weight.value, modelAccess: modelAccess.value, proxyId: proxyId.value }))
 const rules = computed<FormRules>(() => props.batch
   ? {}
   : ({
@@ -80,6 +83,7 @@ const rules = computed<FormRules>(() => props.batch
         catch (cause) { return cause instanceof Error ? cause : new Error('账号名称无效') }
       } },
       concurrencyLimit: { type: 'integer', transform: value => String(value ?? '').trim() ? Number(value) : undefined, min: 1, max: 4_294_967_295, trigger: ['blur', 'change'], message: '并发上限须为 1–4294967295 的整数' },
+      rpmLimit: { type: 'integer', transform: value => String(value ?? '').trim() ? Number(value) : undefined, min: 0, max: 4_294_967_295, trigger: ['blur', 'change'], message: t('accounts.scheduling.invalidRpm', { value: 4_294_967_295 }) },
       weight: [
         { required: !props.templateScheduling, transform: value => String(value ?? '').trim() || undefined, message: '请填写权重', trigger: ['blur', 'change'] },
         { type: 'integer', transform: value => String(value ?? '').trim() ? Number(value) : undefined, min: 1, max: 100, message: '权重须为 1–100 的整数', trigger: ['blur', 'change'] },
@@ -125,7 +129,7 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
       />
     </div>
 
-    <div class="grid gap-4 sm:col-span-2 sm:grid-cols-2">
+    <div class="grid gap-4 sm:col-span-2 sm:grid-cols-3">
       <BaseFormItem prop="concurrencyLimit" :label="t('accounts.scheduling.concurrencyLimit')">
         <template v-if="batch" #extra>
           <BaseCheckbox
@@ -144,6 +148,28 @@ defineExpose({ validate: () => formRef.value?.validate().catch(() => false) })
           :placeholder="templateScheduling ? '留空保留原值，新账号跟随全局' : t('accounts.scheduling.defaultHint')"
           :disabled="disabled || (batch && !updateConcurrencyLimit)"
         />
+      </BaseFormItem>
+      <BaseFormItem prop="rpmLimit" :label="t('common.fields.requestRate')">
+        <template #label-extra>
+          <HelpPopover :label="t('common.fields.requestRate')" :content="templateScheduling ? t('accounts.scheduling.templateRpmHelp') : t('accounts.scheduling.rpmHelp')" />
+        </template>
+        <template v-if="batch" #extra>
+          <BaseCheckbox v-model="updateRpmLimit" :label="t('accounts.scheduling.applyRpm')" :title="t('accounts.scheduling.applyRpm')" :disabled="disabled" />
+        </template>
+        <BaseInput
+          v-model="rpmLimit"
+          :aria-label="t('common.fields.requestRate')"
+          type="number"
+          min="0"
+          max="4294967295"
+          step="1"
+          :placeholder="templateScheduling ? t('accounts.scheduling.keepCurrent') : t('accounts.scheduling.defaultHint')"
+          :disabled="disabled || (batch && !updateRpmLimit)"
+        >
+          <template #suffix>
+            RPM
+          </template>
+        </BaseInput>
       </BaseFormItem>
       <BaseFormItem prop="weight" :label="t('accounts.scheduling.weight')">
         <template v-if="batch" #extra>

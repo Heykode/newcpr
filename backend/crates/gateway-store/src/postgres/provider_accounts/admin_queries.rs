@@ -234,7 +234,7 @@ pub(crate) async fn load_admin_account_page(
                 a.has_refresh_token, a.access_token_expires_at,
                 a.next_refresh_at, a.enabled, a.turn_state_injection_enabled, a.responses_upstream, a.excel_models, a.excel_models_follow_global, excel_cache_creation_as_input, excel_ignore_encrypted_content, request_proxy_source, excel_auto_disable_on_403, excel_403_action, excel_auto_disabled_at, excel_403_warning_at, excel_mode_disabled_at,
                 case when a.excel_models_follow_global then (select excel_default_models from runtime_settings where id = 1) else a.excel_models end as effective_excel_models,
-                a.concurrency_limit, a.weight, a.model_access_json,
+                a.concurrency_limit, a.rpm_limit, a.weight, a.model_access_json,
                 a.credential_state, a.quota_access_state, a.quota_evidence,
                 a.quota_access_observed_at, a.quota_reset_at, a.quota_exhaustion_deadline, a.quota_group_limited_until, a.quota_limit_window_minutes, a.last_error_reason,
                 coalesce((select status = 'passed' and a.quota_access_state='exhausted' and account_subject=a.upstream_account_id from codex_quota_overdraft_states where account_id = a.id and credential_revision = a.credential_revision and config_revision = settings.config_revision and settings.codex_quota_overdraft_enabled), false) as codex_quota_overdraft_passed, a.auto_use_quota_credits, a.quota_settings, a.quota_paused,
@@ -511,7 +511,7 @@ fn literal_contains_pattern(value: &str) -> String {
     escaped
 }
 
-fn revision_from_row(row: &sqlx::postgres::PgRow) -> AdminStoreResult<AdminRevision> {
+pub(super) fn revision_from_row(row: &sqlx::postgres::PgRow) -> AdminStoreResult<AdminRevision> {
     let value = row.try_get::<i64, _>("config_revision").map_err(|_| {
         AdminStoreError::new(
             AdminStoreErrorKind::Invalid,

@@ -32,6 +32,7 @@ export interface AccountGroupPermissions {
   allowSound: boolean
   allowVideoUnderstanding: boolean
   allowLive: boolean
+  allowTranscription: boolean
   allowSubagents: boolean
 }
 

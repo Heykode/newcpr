@@ -1,4 +1,4 @@
-//! 管理观测查询的 PostgreSQL 连接槽位预算。
+//! 观测读写、历史维护与备份共享的 PostgreSQL 连接预算。
 
 use std::{
     future::Future,
@@ -15,7 +15,7 @@ use crate::{StoreBackend, StoreError, StoreResult, postgres_unavailable};
 
 const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 所有管理观测入口共享的 PostgreSQL 连接槽位预算。
+/// 在获取业务池连接前先申请名额，保留业务请求的连接容量。
 #[derive(Clone)]
 pub struct ObservabilityQueryBudget {
     slots: Arc<Semaphore>,
@@ -63,6 +63,11 @@ impl Drop for ObservabilityConnection {
         let permit = self.permit.take();
         let original_timeout = self.original_statement_timeout.take();
         tokio::spawn(async move {
+            if original_timeout.is_none() {
+                connection.return_to_pool().await;
+                drop(permit);
+                return;
+            }
             // Drain cancelled SQL and queued rollback before restoring session settings.
             let restored = tokio::time::timeout(DEFAULT_EXECUTION_TIMEOUT, async {
                 connection.ping().await?;
@@ -87,6 +92,17 @@ impl Drop for ObservabilityConnection {
 }
 
 impl ObservabilityQueryBudget {
+    pub(crate) fn for_pool(pool: &PgPool) -> Self {
+        let max = pool.options().get_max_connections();
+        Self::try_new(
+            max.saturating_sub(max.div_ceil(5)).max(1),
+            pool.options()
+                .get_acquire_timeout()
+                .max(Duration::from_millis(1)),
+        )
+        .expect("positive pool budget")
+    }
+
     pub(crate) fn query_timeout(&self) -> Duration {
         self.query_timeout
     }
@@ -140,8 +156,7 @@ impl ObservabilityQueryBudget {
         Q: Future<Output = StoreResult<T>>,
     {
         tokio::time::timeout(self.query_timeout, async {
-            let permit = self.acquire(operation).await?;
-            let connection = self.connect(pool, permit).await?;
+            let connection = self.connection(pool, operation).await?;
             query(connection).await
         })
         .await
@@ -162,18 +177,7 @@ impl ObservabilityQueryBudget {
     {
         Box::pin(async_stream::stream! {
             let deadline = tokio::time::Instant::now() + self.query_timeout;
-            let permit = match tokio::time::timeout_at(deadline, self.acquire(operation)).await {
-                Ok(Ok(permit)) => permit,
-                result => {
-                    yield Err(match result {
-                        Ok(Err(error)) => error,
-                        Err(error) => execution_timeout(error),
-                        Ok(Ok(_)) => unreachable!(),
-                    });
-                    return;
-                }
-            };
-            let connection = match tokio::time::timeout_at(deadline, self.connect(pool, permit)).await {
+            let connection = match tokio::time::timeout_at(deadline, self.connection(pool, operation)).await {
                 Ok(Ok(connection)) => connection,
                 result => {
                     yield Err(match result {
@@ -205,20 +209,38 @@ impl ObservabilityQueryBudget {
         })
     }
 
-    async fn connect(
+    pub(crate) async fn background_connection(
         &self,
         pool: &PgPool,
-        permit: OwnedSemaphorePermit,
+        operation: &'static str,
     ) -> StoreResult<ObservabilityConnection> {
-        let connection = pool.acquire().await.map_err(|error| {
+        let started = Instant::now();
+        let permit = self.acquire(operation).await?;
+        let connection = tokio::time::timeout(
+            self.wait_timeout.saturating_sub(started.elapsed()),
+            pool.acquire(),
+        )
+        .await
+        .map_err(|error| {
+            postgres_unavailable("wait for observability connection").with_source(error)
+        })?
+        .map_err(|error| {
             postgres_unavailable("acquire observability connection").with_source(error)
         })?;
-        let mut connection = ObservabilityConnection {
+        Ok(ObservabilityConnection {
             connection: Some(connection),
             permit: Some(permit),
             original_statement_timeout: None,
             query_timeout: self.query_timeout,
-        };
+        })
+    }
+
+    pub(crate) async fn connection(
+        &self,
+        pool: &PgPool,
+        operation: &'static str,
+    ) -> StoreResult<ObservabilityConnection> {
+        let mut connection = self.background_connection(pool, operation).await?;
         let original: String = sqlx::query_scalar("show statement_timeout")
             .fetch_one(&mut *connection)
             .await

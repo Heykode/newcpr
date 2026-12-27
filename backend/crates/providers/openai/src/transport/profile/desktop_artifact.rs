@@ -1,4 +1,4 @@
-//! 有界读取 Codex Desktop ZIP 内嵌的 arm64 Core 版本。
+//! 有界读取 macOS Desktop ZIP 内的 Core 和 Chromium 版本
 
 use std::cmp;
 
@@ -12,7 +12,7 @@ const OFFICIAL_ARTIFACT_HOST: &str = "persistent.oaistatic.com";
 const EOCD_SIGNATURE: &[u8; 4] = b"PK\x05\x06";
 const CENTRAL_SIGNATURE: &[u8; 4] = b"PK\x01\x02";
 const LOCAL_SIGNATURE: &[u8; 4] = b"PK\x03\x04";
-// 新版 Core 位于 CodexCLI.app；codex-cli/bin/codex 仅为启动脚本。
+// Core 位于独立的 CodexCLI.app 中，bin/codex 仅为启动脚本
 const CORE_PATH_SUFFIX: &[u8] = b"/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
 const CORE_VERSION_ANCHOR: &[u8] = b"codex-mcp-client/";
 const MAX_EOCD_SEARCH_BYTES: u64 = 65_535 + 22;
@@ -59,26 +59,40 @@ struct CentralDirectory {
     entries: u16,
 }
 
-/// ZIP central directory 中已经校验的 Codex Core 条目。
+/// 同一个 macOS Desktop ZIP 中的运行时版本
+#[derive(Debug)]
+pub struct BundledVersions {
+    pub codex_version: String,
+    pub chromium_major: Option<u16>,
+}
+
+/// 目录扫描结果，浏览器版本缺失不影响 Core 定位
+#[derive(Debug)]
+pub struct DesktopEntries {
+    pub core: CoreEntry,
+    pub chromium_major: Option<u16>,
+}
+
+/// ZIP central directory 中已经校验的 Codex Core 条目
 #[derive(Debug)]
 pub struct CoreEntry {
-    /// ZIP 内完整条目名。
+    /// ZIP 内完整条目名
     pub name: Vec<u8>,
     flags: u16,
     compression: u16,
-    /// 压缩后的字节数。
+    /// 压缩后的字节数
     pub compressed_size: u64,
-    /// 解压后的字节数。
+    /// 解压后的字节数
     pub uncompressed_size: u64,
-    /// local file header 在制品内的偏移。
+    /// local file header 在制品内的偏移
     pub local_header_offset: u64,
 }
 
-pub(super) async fn fetch_codex_core_version(
+pub(super) async fn fetch_bundled_versions(
     client: &Client,
     artifact_url: &str,
     artifact_size: u64,
-) -> Result<String, CodexDesktopArtifactError> {
+) -> Result<BundledVersions, CodexDesktopArtifactError> {
     let url = validate_artifact(artifact_url, artifact_size)?;
     let tail_start = artifact_size.saturating_sub(MAX_EOCD_SEARCH_BYTES);
     let tail = read_range(client, &url, artifact_size, tail_start, artifact_size - 1).await?;
@@ -99,9 +113,16 @@ pub(super) async fn fetch_codex_core_version(
     } else {
         read_range(client, &url, artifact_size, directory.offset, directory_end).await?
     };
-    let entry = find_core_entry(&central, directory.entries)?;
-    let data_offset = core_data_offset(client, &url, artifact_size, &entry).await?;
-    scan_core_version(client, &url, artifact_size, data_offset, &entry).await
+    let DesktopEntries {
+        core,
+        chromium_major,
+    } = find_desktop_entries(&central, directory.entries)?;
+    let data_offset = core_data_offset(client, &url, artifact_size, &core).await?;
+    let codex_version = scan_core_version(client, &url, artifact_size, data_offset, &core).await?;
+    Ok(BundledVersions {
+        codex_version,
+        chromium_major,
+    })
 }
 
 pub(super) fn validate_codex_artifact(
@@ -190,7 +211,7 @@ async fn read_range(
     Ok(body)
 }
 
-/// 解析严格的 `bytes start-end/size` Content-Range。
+/// 解析严格的 `bytes start-end/size` Content-Range
 #[must_use]
 pub fn parse_content_range(value: &str) -> Option<(u64, u64, u64)> {
     let value = value.strip_prefix("bytes ")?;
@@ -248,17 +269,40 @@ fn parse_eocd(
     })
 }
 
-/// 在 central directory 中定位唯一的 bundled Codex Core。
+// 仅接受主应用框架的完整四段版本，忽略 Current 软链接及插件内的同名文件
+fn framework_major(name: &[u8]) -> Option<u16> {
+    let version = name
+        .strip_prefix(b"ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/")?
+        .strip_suffix(b"/Codex Framework")?;
+    chromium_major(std::str::from_utf8(version).ok()?)
+}
+
+/// 各平台的 Chromium 运行时均使用完整的四段数字版本
+pub(super) fn chromium_major(version: &str) -> Option<u16> {
+    if !super::numeric_dotted_version(version) || version.split('.').count() != 4 {
+        return None;
+    }
+    version
+        .split_once('.')?
+        .0
+        .parse::<u16>()
+        .ok()
+        .filter(|&major| major > 0)
+}
+
+/// 在同一次目录扫描中定位唯一的 Core 条目和可选的主应用框架版本
 ///
 /// # Errors
 ///
-/// ZIP 元数据无效、条目不受支持，或 Core 不唯一时返回制品错误。
-pub fn find_core_entry(
+/// ZIP 元数据无效、条目不受支持，或 Core 不唯一时返回制品错误
+pub fn find_desktop_entries(
     central: &[u8],
     expected_entries: u16,
-) -> Result<CoreEntry, CodexDesktopArtifactError> {
+) -> Result<DesktopEntries, CodexDesktopArtifactError> {
     let mut cursor = 0_usize;
     let mut core = None;
+    let mut framework = None;
+    let mut ambiguous = false;
     for _ in 0..expected_entries {
         let header = central
             .get(cursor..cursor.saturating_add(46))
@@ -278,6 +322,9 @@ pub fn find_core_entry(
         let name = entry
             .get(46..46 + name_length)
             .ok_or(CodexDesktopArtifactError::InvalidArchive)?;
+        if let Some(major) = framework_major(name) {
+            ambiguous |= framework.replace(major).is_some();
+        }
         if name.ends_with(CORE_PATH_SUFFIX) {
             if core.is_some() {
                 return Err(CodexDesktopArtifactError::MissingCore);
@@ -312,7 +359,12 @@ pub fn find_core_entry(
             .checked_add(entry_length)
             .ok_or(CodexDesktopArtifactError::InvalidArchive)?;
     }
-    core.ok_or(CodexDesktopArtifactError::MissingCore)
+    let core = core.ok_or(CodexDesktopArtifactError::MissingCore)?;
+    let same_app = core.name.strip_suffix(CORE_PATH_SUFFIX) == Some(b"ChatGPT.app".as_slice());
+    Ok(DesktopEntries {
+        core,
+        chromium_major: framework.filter(|_| same_app && !ambiguous),
+    })
 }
 
 async fn core_data_offset(
@@ -479,18 +531,18 @@ fn validate_macho_header(header: &[u8]) -> Result<(), CodexDesktopArtifactError>
     Ok(())
 }
 
-/// 跨分块查找 bundled Core 版本标记的有界扫描器。
+/// 跨分块查找 bundled Core 版本标记的有界扫描器
 #[derive(Default)]
 pub struct CoreVersionScanner {
     carry: Vec<u8>,
 }
 
 impl CoreVersionScanner {
-    /// 推入一个解压分块，并在发现完整合法版本时返回它。
+    /// 推入一个解压分块，并在发现完整合法版本时返回它
     ///
     /// # Errors
     ///
-    /// 标记后的版本超过限制或不满足受支持格式时返回制品错误。
+    /// 标记后的版本超过限制或不满足受支持格式时返回制品错误
     pub fn push(&mut self, bytes: &[u8]) -> Result<Option<String>, CodexDesktopArtifactError> {
         let mut window = Vec::with_capacity(self.carry.len() + bytes.len());
         window.extend_from_slice(&self.carry);

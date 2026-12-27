@@ -458,6 +458,7 @@ pub(super) fn template_config() -> ReloginTemplateConfig {
         name: "Team defaults".into(),
         enabled: false,
         turn_state_injection_enabled: Some(true),
+        rpm_limit: None,
         concurrency_limit: Some(7),
         weight: Some(13),
         group_ids: vec!["grp_00000000000000000000000000000091".into()],

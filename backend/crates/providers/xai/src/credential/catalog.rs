@@ -31,6 +31,7 @@ use crate::{
 
 const CATALOG_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const MAX_CATALOG_FETCH_ATTEMPTS: usize = 3;
+const CATALOG_CREDENTIAL_BATCH_SIZE: usize = 128;
 const WEEKLY_PROGRESS_FIELD: &str = "_cpr_weekly_progress";
 const QUOTA_MERGE_ATTEMPTS: usize = 3;
 const QUOTA_SCHEDULING_TTL: Duration = Duration::from_secs(10 * 60);
@@ -1150,34 +1151,37 @@ impl GrokCredentialCatalogService {
         self.refresh_account_catalog(account.id()).await
     }
 
-    /// 实时刷新指定账号所属套餐的模型集合，并覆盖可重建 cache。
+    /// 手动刷新始终优先尝试目标账号，包括已停用的账号
     pub async fn refresh_account_catalog(
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<GrokPlanCatalog, GrokCredentialCatalogError> {
-        let candidates = self
+        let account = self
             .repository
-            .list_loaded_for_provider()
+            .account_by_id(account_id)
             .await
-            .map_err(|_| GrokCredentialCatalogError::Store)?;
-        let mut groups = catalog_candidates_by_scope(candidates)?;
-        let Some(scope) = groups.iter().find_map(|(scope, candidates)| {
-            candidates
-                .iter()
-                .any(|candidate| candidate.account.id() == account_id)
-                .then(|| scope.clone())
-        }) else {
-            return Err(GrokCredentialCatalogError::NoEligibleCredential);
-        };
-        let mut candidates = groups.remove(&scope).unwrap_or_default();
-        candidates.sort_by(|left, right| {
-            let left_preferred = left.account.id() == account_id;
-            let right_preferred = right.account.id() == account_id;
-            right_preferred
-                .cmp(&left_preferred)
-                .then_with(|| left.account.id().cmp(right.account.id()))
-        });
-        self.refresh_scope_catalog(scope, candidates).await
+            .map_err(|_| GrokCredentialCatalogError::Store)?
+            .ok_or(GrokCredentialCatalogError::NoEligibleCredential)?;
+        let pinned = self
+            .repository
+            .load_sessions(std::slice::from_ref(&account))
+            .await
+            .map_err(|_| GrokCredentialCatalogError::Store)?
+            .pop()
+            .ok_or(GrokCredentialCatalogError::NoEligibleCredential)?;
+        // 套餐可在两次读取间变化，缓存归属以凭据同一快照中的实际账号为准
+        let scope = GrokCatalogScope::for_account(&pinned.account)
+            .map_err(|_| GrokCredentialCatalogError::InvalidCredentialData)?;
+        let fallback = Some(account_id);
+        let fetched = self
+            .fetch_scope_catalog(scope.clone(), vec![pinned], fallback)
+            .await?;
+        let catalog = GrokPlanCatalog::new(scope, Utc::now(), fetched.seed);
+        self.cache
+            .replace(catalog.clone())
+            .await
+            .map_err(|_| GrokCredentialCatalogError::Cache)?;
+        Ok(catalog)
     }
 
     /// 读取当前账号所属套餐的目录 cache，不触发上游请求。
@@ -1199,20 +1203,16 @@ impl GrokCredentialCatalogService {
     }
 
     async fn fetch_and_cache(&self) -> Result<Vec<GrokCatalogModel>, GrokCredentialCatalogError> {
-        let candidates = self
-            .repository
-            .list_loaded_for_provider()
-            .await
-            .map_err(|_| GrokCredentialCatalogError::Store)?
-            .into_iter()
-            .filter(eligible_catalog_candidate)
-            .collect::<Vec<_>>();
+        let candidates = self.catalog_candidates(None).await?;
         let groups = catalog_candidates_by_scope(candidates)?;
         // 单个套餐失败只跳过该套餐，不阻断其他套餐的目录同步。
         let mut fetched = Vec::with_capacity(groups.len());
         let mut last_error = None;
         for (scope, candidates) in groups {
-            match self.fetch_scope_catalog(scope.clone(), candidates).await {
+            match self
+                .fetch_scope_catalog(scope.clone(), candidates, None)
+                .await
+            {
                 Ok(catalog) => fetched.push(catalog),
                 Err(error) => {
                     tracing::warn!(
@@ -1254,28 +1254,68 @@ impl GrokCredentialCatalogService {
         Ok(models)
     }
 
-    async fn refresh_scope_catalog(
+    async fn catalog_candidates(
         &self,
-        scope: GrokCatalogScope,
-        candidates: Vec<LoadedGrokCredential>,
-    ) -> Result<GrokPlanCatalog, GrokCredentialCatalogError> {
-        let fetched = self.fetch_scope_catalog(scope.clone(), candidates).await?;
-        let catalog = GrokPlanCatalog::new(scope, Utc::now(), fetched.seed);
-        self.cache
-            .replace(catalog.clone())
+        fallback: Option<(&GrokCatalogScope, &ProviderAccountId)>,
+    ) -> Result<Vec<LoadedGrokCredential>, GrokCredentialCatalogError> {
+        let mut accounts = self
+            .repository
+            .list_accounts_for_provider(None)
             .await
-            .map_err(|_| GrokCredentialCatalogError::Cache)?;
-        Ok(catalog)
+            .map_err(|_| GrokCredentialCatalogError::Store)?;
+        accounts.retain(eligible_catalog_account);
+        if let Some((scope, target)) = fallback {
+            accounts.retain(|account| {
+                account.id() != target
+                    && GrokCatalogScope::for_account(account).is_ok_and(|actual| &actual == scope)
+            });
+            accounts.sort_unstable_by(|a, b| a.id().cmp(b.id()));
+        }
+        let mut candidates = Vec::new();
+        let mut remaining = accounts.as_slice();
+        while !remaining.is_empty() {
+            // 全量发布需要所有可用来源，手动回退只读尚可尝试的同域账号
+            let limit = if fallback.is_some() {
+                MAX_CATALOG_FETCH_ATTEMPTS - 1 - candidates.len()
+            } else {
+                CATALOG_CREDENTIAL_BATCH_SIZE
+            };
+            if limit == 0 {
+                break;
+            }
+            let (batch, rest) = remaining.split_at(limit.min(remaining.len()));
+            remaining = rest;
+            let loaded = self
+                .repository
+                .load_sessions(batch)
+                .await
+                .map_err(|_| GrokCredentialCatalogError::Store)?;
+            if let Some((scope, _)) = fallback {
+                candidates.extend(loaded.into_iter().filter(|candidate| {
+                    eligible_catalog_candidate(candidate)
+                        && GrokCatalogScope::for_account(&candidate.account)
+                            .is_ok_and(|actual| &actual == scope)
+                }));
+            } else {
+                candidates.extend(loaded);
+            }
+        }
+        Ok(candidates)
     }
 
     async fn fetch_scope_catalog(
         &self,
         scope: GrokCatalogScope,
         candidates: Vec<LoadedGrokCredential>,
+        mut fallback_for: Option<&ProviderAccountId>,
     ) -> Result<FetchedCredentialCatalog, GrokCredentialCatalogError> {
         let mut last_error = None;
         let profile = self.global_profile().await?;
-        for candidate in candidates.into_iter().take(MAX_CATALOG_FETCH_ATTEMPTS) {
+        let mut candidates = candidates.into_iter();
+        for _ in 0..MAX_CATALOG_FETCH_ATTEMPTS {
+            let Some(candidate) = candidates.next() else {
+                break;
+            };
             match fetch_candidate_catalog(
                 Arc::clone(&self.client),
                 scope.clone(),
@@ -1286,6 +1326,12 @@ impl GrokCredentialCatalogService {
             {
                 Ok(catalog) => return Ok(catalog),
                 Err(error) => last_error = Some(error),
+            }
+            if let Some(target) = fallback_for.take() {
+                candidates = self
+                    .catalog_candidates(Some((&scope, target)))
+                    .await?
+                    .into_iter();
             }
         }
         Err(last_error.unwrap_or(GrokCredentialCatalogError::NoEligibleCredential))
@@ -1340,15 +1386,17 @@ fn catalog_candidates_by_scope(
 }
 
 fn eligible_catalog_candidate(candidate: &LoadedGrokCredential) -> bool {
-    let account = &candidate.account;
-    let now = SystemTime::now();
-    account.enabled()
-        && account
-            .access_token_expires_at()
-            .is_some_and(|expires_at| expires_at > now)
+    eligible_catalog_account(&candidate.account)
         && candidate
             .refresh_token_expires_at
             .is_none_or(|expires_at| expires_at > Utc::now())
+}
+
+fn eligible_catalog_account(account: &ProviderAccount) -> bool {
+    account.enabled()
+        && account
+            .access_token_expires_at()
+            .is_some_and(|expires_at| expires_at > SystemTime::now())
         && matches!(
             account.credential_state(),
             CredentialState::Unknown | CredentialState::Ready

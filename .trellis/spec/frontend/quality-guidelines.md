@@ -2,6 +2,10 @@
 
 ## Pick checks by impact
 
+- Before editing, identify the closest existing page or component, the control
+  positions, and the feedback states to reuse. Compare the actual pages in a
+  browser using the same data, theme and viewport. Check narrow widths, long
+  values and pending/error states; rerun the affected states after adjustments.
 - For copy and layout, compare the actual view with adjacent actions and
   [theme conventions](../../../docs/theme.md). Reuse base buttons, dialogs,
   theme tokens and existing i18n keys where appropriate. Use accessible labels

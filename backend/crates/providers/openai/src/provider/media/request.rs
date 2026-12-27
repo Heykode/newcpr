@@ -169,8 +169,7 @@ impl MediaRequest {
     fn scoped_tool_call(
         &self,
         allowed: Tool,
-        key: &ClientApiKeyId,
-        account: &ProviderAccountId,
+        identity: crate::transport::qx_application::AccountCorrelation<'_>,
     ) -> Result<Bytes, ProviderError> {
         let body = &self.body;
         let Some(mcp::ClientRequest::Call { params, .. }) = mcp::client_request(body) else {
@@ -182,7 +181,7 @@ impl MediaRequest {
             Some(raw) => serde_json::from_str(raw.get()).map_err(|_| invalid())?,
             None => Map::new(),
         };
-        crate::transport::scope_mcp_metadata(&mut meta, key, account);
+        crate::transport::scope_mcp_metadata(&mut meta, identity);
         meta.insert("_codex_apps".into(), allowed.route());
         let meta = Value::Object(meta);
         let wire = if let Some(raw) = tool.meta {
@@ -198,11 +197,10 @@ impl MediaRequest {
 
     pub(in crate::provider) fn scoped_body(
         &self,
-        key: &ClientApiKeyId,
-        account: &ProviderAccountId,
+        identity: crate::transport::qx_application::AccountCorrelation<'_>,
     ) -> Result<Bytes, ProviderError> {
         if let Action::Call(call) = &self.action {
-            return self.scoped_tool_call(call.tool, key, account);
+            return self.scoped_tool_call(call.tool, identity);
         }
         let Action::Create {
             thread: Some(thread),
@@ -215,7 +213,7 @@ impl MediaRequest {
         let context: FileContext<'_> = serde_json::from_slice(&self.body).map_err(|_| invalid())?;
         let raw = context.codex_thread_id.ok_or_else(invalid)?;
         Ok(crate::transport::scope_file_thread(
-            &self.body, raw, thread, key, account,
+            &self.body, raw, thread, identity,
         ))
     }
 

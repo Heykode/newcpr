@@ -127,19 +127,13 @@ impl StoreConfig {
     }
 
     pub(crate) fn validate_resolved(&mut self) -> StoreResult<()> {
-        if let Some(url) = optional_environment_value(DATABASE_URL_ENV)? {
-            self.database.url = url;
-        }
+        self.database.resolve_database()?;
         if let Some(url) = optional_environment_value(REDIS_URL_ENV)? {
             self.redis.url = url;
-        }
-        if let Some(password) = optional_environment_value(DATABASE_PASSWORD_ENV)? {
-            self.database.password = password;
         }
         if let Some(password) = optional_environment_value(REDIS_PASSWORD_ENV)? {
             self.redis.password = password;
         }
-        self.database.validate("database")?;
         self.redis.validate("redis")?;
         self.pool.validate()?;
         if self.backup_staging_dir.as_os_str().is_empty() {
@@ -199,7 +193,60 @@ pub(crate) struct StoreConnectionConfig {
     pub(crate) password: String,
 }
 
+/// 全量迁移供单机、初始化及停流升级使用，滚动迁移仅允许显式兼容的下一批变更
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MigrationMode {
+    Full,
+    Rolling,
+}
+
+/// 只读检查给出数据库与当前程序的关系，不判断部署中其他实例或插件的兼容性
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MigrationCheck {
+    Current { version: i64 },
+    Rolling { database: i64, target: i64 },
+    Rollback { database: i64, target: i64 },
+}
+
+/// 迁移 Job 不需要 Redis、备份目录和运行时连接池
+#[derive(Deserialize)]
+pub struct MigrationConfig {
+    database: StoreConnectionConfig,
+}
+
+impl MigrationConfig {
+    async fn pool(mut self) -> StoreResult<sqlx::PgPool> {
+        self.database.resolve_database()?;
+        let url = self.database.connection_url("database")?;
+        postgres::migration_pool(&url).await
+    }
+
+    pub async fn check(self) -> StoreResult<MigrationCheck> {
+        let pool = self.pool().await?;
+        let result = postgres::check_migrations(&pool).await;
+        pool.close().await;
+        result
+    }
+
+    pub async fn migrate(self, mode: MigrationMode) -> StoreResult<()> {
+        let pool = self.pool().await?;
+        let result = postgres::migrations::apply(&pool, mode).await;
+        pool.close().await;
+        result
+    }
+}
+
 impl StoreConnectionConfig {
+    fn resolve_database(&mut self) -> StoreResult<()> {
+        if let Some(url) = optional_environment_value(DATABASE_URL_ENV)? {
+            self.url = url;
+        }
+        if let Some(password) = optional_environment_value(DATABASE_PASSWORD_ENV)? {
+            self.password = password;
+        }
+        self.validate("database")
+    }
+
     fn validate(&self, field: &'static str) -> StoreResult<()> {
         require_nonempty("store config", field, &self.url)?;
         if !(16..=128).contains(&self.password.len())

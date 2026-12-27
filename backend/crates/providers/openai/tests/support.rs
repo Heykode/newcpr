@@ -1125,6 +1125,7 @@ pub(crate) struct TestLeaseCoordinator {
     pub(crate) busy_accounts: Mutex<BTreeSet<ProviderAccountId>>,
     round_robin_cursor: Mutex<u64>,
     refresh_accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
+    quota_accounts: Arc<Mutex<BTreeSet<ProviderAccountId>>>,
     pub(crate) capacity: Arc<TestCapacityState>,
     pub(crate) reserved_capacity: Arc<TestCapacityState>,
 }
@@ -1501,21 +1502,19 @@ impl ProviderLeasePort for TestLeaseCoordinator {
         Box::pin(async move {
             if let ProviderLeaseRequest::Refresh(request) = &request {
                 let account = request.account_id().clone();
-                return Ok(
-                    if self
-                        .refresh_accounts
-                        .lock()
-                        .unwrap()
-                        .insert(account.clone())
-                    {
-                        ProviderLeaseAcquisition::Acquired(Box::new(TestRefreshGuard {
-                            accounts: Arc::clone(&self.refresh_accounts),
-                            account,
-                        }))
-                    } else {
-                        ProviderLeaseAcquisition::Busy { retry_after: None }
-                    },
-                );
+                let accounts = if request.is_quota() {
+                    &self.quota_accounts
+                } else {
+                    &self.refresh_accounts
+                };
+                return Ok(if accounts.lock().unwrap().insert(account.clone()) {
+                    ProviderLeaseAcquisition::Acquired(Box::new(TestRefreshGuard {
+                        accounts: Arc::clone(accounts),
+                        account,
+                    }))
+                } else {
+                    ProviderLeaseAcquisition::Busy { retry_after: None }
+                });
             }
             if matches!(request, ProviderLeaseRequest::RefreshCapacity(_)) {
                 return Ok(ProviderLeaseAcquisition::Acquired(Box::new(())));

@@ -829,6 +829,7 @@ for (const mode of ['access_token', 'refresh_token']) {
       enabled: false,
       turnStateInjectionEnabled: true,
       concurrencyLimit: '7',
+      rpmLimit: '0',
       weight: '23',
       groupIds: ['group-a', 'group-a', 'group-b'],
       proxyMode: 'proxy',
@@ -842,7 +843,7 @@ for (const mode of ['access_token', 'refresh_token']) {
     assert.deepEqual(body.items, ['synthetic-a', 'synthetic-b', 'synthetic-a'].map(value => ({
       provider: 'openai',
       data: { accounts: [{ [key]: value }] },
-      settings: { customName: 'Import batch', enabled: false, concurrencyLimit: 7, weight: 23, groupIds: ['group-a', 'group-b'], requestProxySource: 'account', egressMode: 'unchanged' },
+      settings: { customName: 'Import batch', enabled: false, concurrencyLimit: 7, rpmLimit: 0, weight: 23, groupIds: ['group-a', 'group-b'], requestProxySource: 'account', egressMode: 'unchanged' },
       outboundProxyId: 'proxy-a',
     })))
     assert.equal(h.created.length, 1)
@@ -1264,6 +1265,7 @@ test('OAuth creation and existing-account relogin keep their original APIs and s
       customName: 'OAuth batch',
       enabled: true,
       concurrencyLimit: null,
+      rpmLimit: null,
       preserveBlankScheduling: true,
       weight: 1,
       groupIds: [],

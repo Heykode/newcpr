@@ -71,6 +71,7 @@ const {
   refreshMarginSecondsValue,
   refreshConcurrencyValue,
   maxConcurrentPerAccountValue,
+  maxRpmPerAccountValue,
   openaiGuardianReservedConcurrencyValue,
   unitFields,
   sessionAffinityTtlHoursValue,
@@ -203,6 +204,7 @@ provide(descriptionOverflowKey, true)
           v-model:migrate-session-on-account-loss="form.migrateSessionOnAccountLoss"
           v-model:session-affinity-ttl-hours="sessionAffinityTtlHoursValue"
           v-model:max-concurrent-per-account="maxConcurrentPerAccountValue"
+          v-model:max-rpm-per-account="maxRpmPerAccountValue"
           v-model:openai-guardian-reserved-concurrency="openaiGuardianReservedConcurrencyValue"
           v-model:refresh-margin-seconds="refreshMarginSecondsValue"
           v-model:refresh-concurrency="refreshConcurrencyValue"

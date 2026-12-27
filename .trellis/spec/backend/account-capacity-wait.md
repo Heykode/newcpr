@@ -215,6 +215,10 @@ Provider `WaitControl::run` 将取消和 deadline 覆盖到账号读取、Store 
 - Client Key admission、账号等待 lease、账号执行 lease、WS 实体槽是不同资源。
   等待不重新消耗一次请求准入，不计入 execution `in_flight`、Smart load 或 used slots。
   先拿账号执行槽，再进入原 WS pool；不能持有 WS socket 反过来等账号槽。
+- 账号 `rpmLimit` 未指定时继承 `maxRpmPerAccount`，显式 0 不限。限频时普通池与 Reserved
+  共用账号滚动 60 秒窗口，Redis 直接授予与晋升在同一脚本内检查并记账。等待、拒绝、
+  续租不增次数，释放不退回。与下游 Key 的 RPM 分开计算。修改脚本参数时同步核对
+  `ScriptTarget` 故障注入，验证回包丢失、取消和停机时仍能拦截正确的执行命令。
 - 同账号、同容量池的 sticky/fallback 共用 waiting ZSET；普通池按配置的单账号人数限制。
   Reserved 按官方 High 优先级免普通单账号人数限制；两池各自仍受每 Provider、每进程
   合计 1024 个等待者约束。执行不占此等待名额，晋升/取消/错误释放名额。
