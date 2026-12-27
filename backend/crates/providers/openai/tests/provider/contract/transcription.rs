@@ -4,7 +4,10 @@ use super::super::media::files::{profiled_attempt, restricted_attempt, send_with
 use super::*;
 use gateway_core::account::GroupPermissions;
 use gateway_core::error::GatewayError;
-use gateway_core::operation::{ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload};
+use gateway_core::operation::{
+    HttpUploadError, HttpUploadFrame, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
+};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 const ID: &str = "acct_provider_contract";
 const AUDIO: &[u8] = b"\0\xff\r\n--client\r\n";
@@ -67,6 +70,10 @@ pub(super) fn transcription() -> ProviderRequest {
             .into_iter()
             .collect(),
         );
+    transcription_request(payload)
+}
+
+fn transcription_request(payload: RawHttpPayload) -> ProviderRequest {
     planned_provider_endpoint_request(
         "openai",
         Operation::ProviderHttp(
@@ -335,4 +342,208 @@ async fn transcription_admits_free_and_unidentified_oauth() {
         .unwrap();
         assert_eq!(value, json!({"text":""}));
     }
+}
+
+#[tokio::test]
+async fn transcription_sends_audio_before_the_client_finishes_and_appends_late_language() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ID).await;
+    let provider = provider_with_base_url(
+        &store,
+        format!("http://{}/backend-api", listener.local_addr().unwrap()),
+    );
+    let (release, wait) = oneshot::channel();
+    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+        .unwrap()
+        .with_upload(Box::pin(async_stream::try_stream! {
+            wait.await.unwrap();
+            yield HttpUploadFrame::Data(Bytes::from_static(b"end"));
+            yield HttpUploadFrame::Fields(Map::from_iter([("language".to_owned(), json!("zh"))]));
+        }));
+    let upstream = async {
+        let mut socket = BufReader::new(listener.accept().await.unwrap().0);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(socket.read_line(&mut headers).await.unwrap(), 0);
+        }
+        let headers = headers.to_ascii_lowercase();
+        assert!(headers.contains("transfer-encoding: chunked"));
+        assert!(!headers.contains("content-length:"));
+        let boundary = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-type: multipart/form-data; boundary="))
+            .unwrap();
+        let mut release = Some(release);
+        let mut body = Vec::new();
+        loop {
+            let mut length = String::new();
+            socket.read_line(&mut length).await.unwrap();
+            let size = usize::from_str_radix(length.trim(), 16).unwrap();
+            let offset = body.len();
+            body.resize(offset + size, 0);
+            socket.read_exact(&mut body[offset..]).await.unwrap();
+            assert_eq!(
+                socket.read_u16().await.unwrap(),
+                u16::from_be_bytes(*b"\r\n")
+            );
+            if size == 0 {
+                break;
+            }
+            if body.ends_with(AUDIO) {
+                release.take().unwrap().send(()).unwrap();
+            }
+        }
+        let mut expected = AUDIO.to_vec();
+        expected.extend_from_slice(format!("end\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nzh\r\n--{boundary}--\r\n").as_bytes());
+        assert!(body.ends_with(&expected));
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"text\":\"yes\"}").await.unwrap();
+    };
+    let send = send_with_context(
+        &provider,
+        transcription_request(payload),
+        restricted_attempt(GroupPermissions::default()),
+    );
+    let (response, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(send, upstream)
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap()["text"], "yes");
+}
+
+#[tokio::test]
+async fn streaming_transcription_keeps_the_account_proxy_and_does_not_replay_a_503() {
+    let direct = MockServer::start().await;
+    let proxy = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/backend-api/transcribe"))
+        .respond_with(ResponseTemplate::new(503).set_body_json(json!({"error":{"message":"busy"}})))
+        .expect(1)
+        .mount(&proxy)
+        .await;
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ID).await;
+    store.set_outbound_proxy(
+        ID,
+        gateway_core::account::OutboundProxy::parse(&proxy.uri()).unwrap(),
+    );
+    let provider = provider_with_base_url(&store, format!("{}/backend-api", direct.uri()));
+    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+        .unwrap()
+        .with_upload(Box::pin(futures::stream::iter([Ok(
+            HttpUploadFrame::Data(Bytes::from_static(b"end")),
+        )])));
+    let error = send_with_context(
+        &provider,
+        transcription_request(payload),
+        restricted_attempt(GroupPermissions::default()),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.upstream_status(), Some(503));
+    assert!(error.retry_is_prohibited());
+    assert!(direct.received_requests().await.unwrap().is_empty());
+    let requests = proxy.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let audio = [AUDIO, b"end"].concat();
+    assert!(
+        requests[0]
+            .body
+            .windows(audio.len())
+            .any(|part| part == audio)
+    );
+}
+
+#[tokio::test]
+async fn transcription_releases_unfinished_uploads_on_cancel_timeout_or_premature_success() {
+    for expected in [
+        ProviderErrorKind::Protocol,
+        ProviderErrorKind::Cancelled,
+        ProviderErrorKind::Timeout,
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let store = Arc::new(MemoryAccountStore::default());
+        create_account(&store, ID).await;
+        let provider =
+            provider_with_base_url(&store, format!("http://{}", listener.local_addr().unwrap()));
+        let cancellation = CancellationToken::new();
+        let attempt = AttemptContext::new(
+            RequestAttemptContext::new(
+                ModelRequestId::new("req_transcription_pending").unwrap(),
+                ClientApiKeyId::new("key_openai_contract").unwrap(),
+            ),
+            NonZeroU32::MIN,
+            SystemTime::now() + Duration::from_secs(2),
+            account_policy(),
+            AccountAttemptContext::new(BTreeSet::new(), None, None)
+                .with_account_scope(contract_account_scope()),
+            None,
+            cancellation.clone(),
+        );
+        let (reading, started) = oneshot::channel();
+        let (guard, dropped) = oneshot::channel::<()>();
+        let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+            .unwrap()
+            .with_upload(Box::pin(futures::stream::once(async move {
+                let _guard = guard;
+                reading.send(()).unwrap();
+                std::future::pending().await
+            })));
+        let upstream = async {
+            let mut socket = listener.accept().await.unwrap().0;
+            started.await.unwrap();
+            if expected == ProviderErrorKind::Cancelled {
+                cancellation.cancel();
+            } else if expected == ProviderErrorKind::Protocol {
+                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 14\r\n\r\n{\"text\":\"yes\"}").await.unwrap();
+            }
+            // 保持连接直到未读的上传流被丢弃，避免断开连接代替取消或超时。
+            assert!(dropped.await.is_err());
+        };
+        let send = send_with_context(&provider, transcription_request(payload), attempt);
+        let (result, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(send, upstream)
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), expected);
+        assert_eq!(error.send_state(), UpstreamSendState::Ambiguous);
+        assert!(error.retry_is_prohibited());
+    }
+}
+
+#[tokio::test]
+async fn transcription_preserves_late_client_errors_and_prohibits_retry() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, ID).await;
+    let provider = provider_with_base_url(
+        &store,
+        format!("http://{}/backend-api", listener.local_addr().unwrap()),
+    );
+    let payload = RawHttpPayload::new("openai", Bytes::from_static(AUDIO))
+        .unwrap()
+        .with_upload(Box::pin(futures::stream::iter([Err(
+            HttpUploadError::TooLarge,
+        )])));
+    let error = timeout(
+        Duration::from_secs(5),
+        send_with_context(
+            &provider,
+            transcription_request(payload),
+            restricted_attempt(GroupPermissions::default()),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(error.kind(), ProviderErrorKind::InvalidRequest);
+    assert_eq!(error.send_state(), UpstreamSendState::Ambiguous);
+    assert!(error.retry_is_prohibited());
+    assert_eq!(
+        GatewayError::from_provider(&error).client_error_code(),
+        Some("request_too_large")
+    );
 }

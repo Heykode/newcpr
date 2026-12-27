@@ -80,6 +80,48 @@ async fn background_writes_and_cleanup_share_slots_but_admission_can_still_read(
 }
 
 #[tokio::test]
+async fn store_reserves_one_slot_within_the_background_limit_for_request_writes() {
+    use gateway_core::engine::ExecutionStore;
+    use gateway_store::{StorePoolConfig, postgres::PgExecutionStore};
+
+    let Some(db) = TestDatabase::create("reserved_writer").await else {
+        return;
+    };
+    let config = StorePoolConfig {
+        max_connections: 3,
+        ..Default::default()
+    };
+    assert_eq!(config.observability_max_connections(), 2);
+    let budget = ObservabilityQueryBudget::for_store(config).unwrap();
+    let store = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
+    let mut report = budget.run_stream(&db.pool, "long report", |connection| {
+        async_stream::stream! {
+            yield Ok(());
+            drop(connection);
+        }
+    });
+    report.try_next().await.unwrap().unwrap();
+    let query = budget.run(&db.pool, "second report", |_| async { Ok(()) });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), query)
+            .await
+            .is_err()
+    );
+    let request = super::execution::accepted_request("req_reserved_writer");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        store.create_model_request(request.clone()).await.unwrap();
+        store
+            .finalize_model_request(super::execution::early_failure(&request))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("the report must not block the execution queue");
+    drop(report);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn observation_timeout_is_scoped_and_restored_on_reused_connections() {
     let Some(database) = TestDatabase::create("budget_restore").await else {
         return;

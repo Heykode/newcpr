@@ -191,7 +191,7 @@ impl OpsEventRepository for PgOpsEventRepository {
         .bind(event.message)
         .bind(event.raw_upstream_error)
         .bind(event.created_at)
-        .execute(&mut *self.budget.background_connection(&self.pool, "write ops event").await?)
+        .execute(&mut *self.budget.request_connection(&self.pool).await?)
         .await
         .map_err(|error| postgres_unavailable("append ops event").with_source(error))?;
         Ok(())

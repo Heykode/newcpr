@@ -277,7 +277,12 @@ async function snapshot(page, card, state, output, width, phase, column = 'nameD
     for (const [index, cost] of measurement.costs.entries()) {
       if (cost.fits)
         continue
-      await cells.nth(index).locator('[tabindex="0"]').click()
+      // 滚动会关闭提示框；先让窄屏表格完成定位，再单独验证点击。
+      const trigger = cells.nth(index).locator('[tabindex="0"]')
+      await page.mouse.move(0, 0)
+      await trigger.scrollIntoViewIfNeeded()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      await trigger.click()
       const tooltip = page.getByRole('tooltip')
       await tooltip.waitFor()
       assert.equal((await tooltip.textContent()).trim(), cost.value, 'clipped money opens its complete value')

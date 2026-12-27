@@ -176,8 +176,8 @@ impl CodexProvider {
             RawJsonEndpointRequest {
                 response_origin,
                 body: payload.body().clone(),
-                target: JsonTarget::Transcription(crate::transport::Transcription::from_context(
-                    fields,
+                target: JsonTarget::Transcription(crate::transport::Transcription::from_payload(
+                    payload,
                 )),
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(fields),
                 image_turn_id: None,
@@ -822,9 +822,10 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
                     yield ProviderEvent::observation(observation);
                 }
                 apply_failure(&failure_context, &active_account, &failure).await;
-                // 生成与续写可能已经消耗额度，发送结果不确定时也不允许自动重放
-                if matches!(&request.target, JsonTarget::Media(media) if media.prohibits_replay())
-                    && failure.error.send_state() != UpstreamSendState::NotSent
+                // 单次上传无法重新读取，生成与续写在发送结果不确定时可能已消耗额度
+                if matches!(&request.target, JsonTarget::Transcription(upload) if upload.is_streaming())
+                    || (matches!(&request.target, JsonTarget::Media(media) if media.prohibits_replay())
+                        && failure.error.send_state() != UpstreamSendState::NotSent)
                 {
                     failure.error = failure.error.with_retry_prohibited();
                 }

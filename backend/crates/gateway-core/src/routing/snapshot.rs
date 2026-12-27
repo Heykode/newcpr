@@ -2004,7 +2004,9 @@ impl RuntimeSnapshot {
     }
 
     pub(crate) fn matches_client_policy(&self, policy: &ClientPolicy) -> bool {
-        self.client_policies.get(policy.key_id()) == Some(policy)
+        self.client_policies
+            .get(policy.key_id())
+            .is_some_and(|current| current.matches_admission(policy))
     }
 
     #[must_use]

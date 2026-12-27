@@ -120,7 +120,7 @@ impl CodexBackendClient {
             endpoint_path,
             &profile,
             headers,
-            body,
+            body.into(),
             stream,
             context,
             matches!(endpoint, JsonEndpoint::Native(_)),
@@ -148,7 +148,7 @@ impl CodexBackendClient {
         endpoint_path: &str,
         profile: &super::profile::CodexWireProfile,
         headers: HeaderMap,
-        body: Bytes,
+        body: reqwest::Body,
         stream: bool,
         context: CodexRequestContext<'_>,
         decode: bool,
@@ -168,7 +168,11 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture_request("upstream.request.body", &body);
+        if endpoint_path != super::endpoints::TRANSCRIBE_PATH
+            && let Some(bytes) = body.as_bytes()
+        {
+            trace.capture_request("upstream.request.body", bytes);
+        }
         let headers_started_at = Instant::now();
         let response = self
             .send_profiled_http(profile, true, decode, |client| {

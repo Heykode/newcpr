@@ -198,6 +198,13 @@ pub fn gateway_error_from_engine(error: &EngineError) -> GatewayError {
 /// Gateway 错误的 OpenAI HTTP 表达。
 pub fn gateway_error_response(error: &GatewayError) -> Response {
     let (status, default_type, default_code) = gateway_error_contract(error.kind());
+    let status = if error.kind() == GatewayErrorKind::InvalidRequest
+        && error.client_error_code() == Some("request_too_large")
+    {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        status
+    };
     let (status, Json(mut body)) = openai_error_response(
         status,
         error.client_message(),

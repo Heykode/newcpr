@@ -1042,7 +1042,7 @@ pub(super) fn map_client_error(
         return map_upstream_failure(failure, observation, ReplayBoundary::BeforeSemanticOutput);
     }
     let mut failure = match error {
-        CodexClientError::MediaPreflight(rejection) => {
+        CodexClientError::MediaPreflight(rejection) | CodexClientError::Upload(rejection) => {
             return MappedProviderFailure::plain(*rejection);
         }
         CodexClientError::Privacy(_) => MappedProviderFailure::plain(
@@ -1287,7 +1287,7 @@ pub(super) fn client_diagnostic(
     uses_account_proxy: bool,
 ) -> Option<ProviderDiagnostic> {
     let (stage, code, message) = match error {
-        CodexClientError::MediaPreflight(_) => return None,
+        CodexClientError::MediaPreflight(_) | CodexClientError::Upload(_) => return None,
         CodexClientError::Privacy(error) => (
             "prepare",
             "privacy_policy_rejected",

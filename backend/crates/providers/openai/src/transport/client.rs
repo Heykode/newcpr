@@ -466,6 +466,8 @@ impl fmt::Debug for CodexClientVisibleUpstreamResponse {
 /// Codex 上游 HTTP 客户端错误。
 #[derive(Error)]
 pub enum CodexClientError {
+    #[error("transcription upload failed")]
+    Upload(Box<gateway_core::error::ProviderError>),
     #[error("media preflight rejected the request")]
     MediaPreflight(Box<gateway_core::error::ProviderError>),
     #[error("invalid video MCP response")]
@@ -579,6 +581,7 @@ impl fmt::Debug for CodexClientError {
             Self::InvalidHeaderValue(_) => {
                 formatter.write_str("CodexClientError::InvalidHeaderValue([REDACTED])")
             }
+            Self::Upload(_) => formatter.write_str("CodexClientError::Upload"),
             Self::MediaPreflight(_) => formatter.write_str("CodexClientError::MediaPreflight"),
             Self::VideoProtocol => formatter.write_str("CodexClientError::VideoProtocol"),
             Self::InvalidSse(_) => formatter.write_str("CodexClientError::InvalidSse([REDACTED])"),
@@ -626,7 +629,7 @@ impl CodexClientError {
             | Self::StreamIdleTimeout { .. }
             | Self::InvalidSse(_)
             | Self::ModelCatalog(_) => Some(CodexBackendTransport::HttpSse),
-            Self::HttpJson(_) | Self::VideoProtocol | Self::MediaPreflight(_) => {
+            Self::HttpJson(_) | Self::VideoProtocol | Self::MediaPreflight(_) | Self::Upload(_) => {
                 Some(CodexBackendTransport::HttpJson)
             }
             Self::WebSocket(_) => Some(CodexBackendTransport::WebSocket),

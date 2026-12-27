@@ -2042,6 +2042,15 @@ async fn account_rpm_is_atomic_across_pools_and_does_not_refund_on_release() {
     assert!(matches!(
         fixture
             .port
+            .try_acquire_scheduling(request("rpm", 3).with_quality_check(true))
+            .await
+            .unwrap(),
+        ProviderLeaseAcquisition::Busy { retry_after: Some(delay) }
+            if !delay.is_zero() && delay <= Duration::from_secs(60)
+    ));
+    assert!(matches!(
+        fixture
+            .port
             .try_acquire_scheduling(request("rpm", 2))
             .await
             .unwrap(),

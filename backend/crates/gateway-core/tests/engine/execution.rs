@@ -314,6 +314,113 @@ fn key_queue_keeps_access_when_only_unrelated_settings_change() {
 }
 
 #[test]
+fn key_queue_rechecks_only_the_bound_groups_and_their_accounts() {
+    use gateway_core::account::GroupPermissions;
+    use gateway_core::account::duty::DailyShift;
+    use gateway_core::routing::{AccountGroupId, RoutingGroupSnapshot};
+
+    let snapshot = |revision, change: &str| {
+        let group = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+        let other = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+        let provider = ProviderKind::new("openai").unwrap();
+        let membership = if change == "removed" { &other } else { &group };
+        let mut directory = RuntimeAccountDirectory::new(
+            [(
+                ProviderAccountId::new("acct_start").unwrap(),
+                RuntimeAccount::new(provider.clone(), [membership.clone()].into()),
+            )]
+            .into(),
+        );
+        if matches!(change, "other" | "bound" | "swap_before" | "swap_after") {
+            let id = if matches!(change, "other" | "swap_before") {
+                other.clone()
+            } else {
+                group.clone()
+            };
+            directory = directory.with_group_permissions(
+                [(
+                    id,
+                    GroupPermissions {
+                        transcription: false,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+        }
+        if matches!(change, "bound_shift" | "other_shift") {
+            let id = if change == "bound_shift" {
+                &group
+            } else {
+                &other
+            };
+            directory.schedules.groups.insert(
+                id.to_string(),
+                vec![DailyShift {
+                    id: "shift".into(),
+                    start: 60,
+                    end: 120,
+                }],
+            );
+        }
+        let mut groups = vec![RoutingGroupSnapshot::new(group.clone(), "A".into())];
+        if matches!(change, "swap_before" | "swap_after") {
+            groups.push(RoutingGroupSnapshot::new(other, "B".into()));
+        }
+        let enabled = groups.iter().map(|g| g.id().clone()).collect();
+        let binding = ClientRoutingScope::restricted(groups, enabled, [provider].into()).unwrap();
+        let directory = Arc::new(directory);
+        start_snapshot_with_scope(
+            revision,
+            true,
+            RateLimits {
+                max_concurrency: 1,
+                ..RateLimits::unlimited()
+            },
+            Arc::new(FrozenAccountScope::new(directory.clone(), binding)),
+        )
+        .with_account_directory(directory)
+        .with_request_tuning(gateway_core::routing::RequestTuning {
+            max_waiting_per_key: 2,
+            key_concurrency_wait_timeout_seconds: 1,
+            ..Default::default()
+        })
+    };
+    for (before, change, allowed) in [
+        ("original", "bound", false),
+        ("original", "removed", false),
+        ("original", "bound_shift", false),
+        ("swap_before", "swap_after", false),
+        ("original", "other", true),
+        ("original", "other_shift", true),
+    ] {
+        block_on(async {
+            let admissions = Arc::new(QueueAdmissions::default());
+            admissions.busy.store(true, Ordering::SeqCst);
+            let (service, snapshots) = queue_service_with_snapshots(admissions.clone(), 2);
+            snapshots.publish(snapshot(2, before));
+            let mut pending = service.start(request(&service, ClientTransport::HttpJson));
+            assert!(futures::poll!(pending.as_mut()).is_pending());
+            snapshots.publish(snapshot(3, change));
+            admissions.busy.store(false, Ordering::SeqCst);
+            let result = pending.await;
+            if allowed {
+                result
+                    .expect("unrelated group changed")
+                    .session
+                    .detach_finalize()
+                    .await;
+            } else {
+                assert!(
+                    matches!(result, Err(e) if e.kind() == GatewayErrorKind::RuntimeConfigurationUnavailable)
+                );
+                assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
+            }
+        });
+    }
+}
+
+#[test]
 fn key_queue_admits_after_capacity_returns_for_all_client_transports() {
     for transport in [
         ClientTransport::HttpJson,

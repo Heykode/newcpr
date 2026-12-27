@@ -29,6 +29,7 @@ use super::{
 struct RecordingStore {
     operations: Mutex<Vec<&'static str>>,
     fail_once: Mutex<Option<&'static str>>,
+    send_delay: Duration,
 }
 
 impl RecordingStore {
@@ -36,6 +37,7 @@ impl RecordingStore {
         Self {
             operations: Mutex::new(Vec::new()),
             fail_once: Mutex::new(Some(operation)),
+            ..Default::default()
         }
     }
 
@@ -68,7 +70,11 @@ impl ExecutionStore for RecordingStore {
         _: &ModelRequestId,
         _: UpstreamSendState,
     ) -> Result<(), StoreError> {
-        self.record("send")
+        self.record("send")?;
+        if !self.send_delay.is_zero() {
+            tokio::time::sleep(self.send_delay).await;
+        }
+        Ok(())
     }
 
     async fn mark_downstream_committed(
@@ -295,6 +301,42 @@ async fn shutdown_drains_observations_already_accepted_by_the_queue() {
     );
     assert_eq!(store.stats().persisted_total, 2);
     assert_eq!(store.stats().dropped_total, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_includes_the_pending_write_in_the_drain_deadline_without_replay() {
+    for blocked in [false, true] {
+        let inner = Arc::new(RecordingStore {
+            send_delay: Duration::from_secs(if blocked { 30 } else { 1 }),
+            ..Default::default()
+        });
+        let (store, writer) = BufferedExecutionStore::new(inner.clone());
+        let id = ModelRequestId::new("req_queue_in_flight").unwrap();
+        store
+            .mark_send_state(&id, UpstreamSendState::Sent)
+            .await
+            .unwrap();
+        store.record_client_status(&id, 200).await.unwrap();
+        let cancellation = CancellationToken::new();
+        let mut task = writer.run(cancellation.clone().into());
+        assert!(futures::poll!(task.as_mut()).is_pending());
+        assert_eq!(*inner.operations.lock().unwrap(), ["send"]);
+        cancellation.cancel();
+        tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .expect("a blocked writer must respect the shutdown deadline")
+            .unwrap();
+        let stats = store.stats();
+        assert_eq!(stats.queued_items, 0);
+        assert_eq!(stats.queued_bytes, 0);
+        if blocked {
+            assert_eq!(*inner.operations.lock().unwrap(), ["send"]);
+            assert_eq!((stats.persisted_total, stats.dropped_total), (0, 2));
+        } else {
+            assert_eq!(*inner.operations.lock().unwrap(), ["send", "status"]);
+            assert_eq!((stats.persisted_total, stats.dropped_total), (2, 0));
+        }
+    }
 }
 
 #[tokio::test]

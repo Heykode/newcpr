@@ -39,8 +39,8 @@ use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard, REQUEST_LEASE_TT
 use crate::operation::{Operation, ProviderSessionState};
 use crate::policy::{ClientApiKeyId, ClientPolicy};
 use crate::routing::{
-    ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId, RoutingContext,
-    RuntimeSnapshot, UpstreamModelId,
+    ConfigRevision, ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId,
+    RoutingContext, RuntimeSnapshot, UpstreamModelId,
 };
 use crate::runtime::RuntimeSnapshotHandle;
 
@@ -735,7 +735,7 @@ impl DefaultExecutionService {
             deadline_at,
             plan.request_tuning(),
         ));
-        let admission = cancellation
+        let (admission, checked_revision) = cancellation
             .run_until_cancelled(self.acquire_client_admission(
                 &client,
                 &request_id,
@@ -761,9 +761,9 @@ impl DefaultExecutionService {
                 return Err(error);
             }
         }
-        if !self.admission_policy_current(&client) {
+        if let Err(error) = self.check_admission_policy(&client, checked_revision) {
             admission.release().await;
-            return Err(GatewayError::runtime_configuration_unavailable());
+            return Err(error);
         }
         let observation_provider = match &target {
             ExecutionTarget::ProviderEndpoint { provider, .. } => Some(provider),
@@ -878,14 +878,23 @@ impl DefaultExecutionService {
         })
     }
 
-    fn admission_policy_current(&self, client: &AuthenticatedClient) -> bool {
-        let Ok(snapshot) = self.snapshots.acquire() else {
-            return false;
-        };
-        // 无关的设置发布不应中断在途请求，排队后仍须确认原 Key、有效期、分组和限额。
-        client.policy.authorize().is_ok()
-            && (snapshot.revision() == client.snapshot.revision()
-                || snapshot.matches_client_policy(&client.policy))
+    fn check_admission_policy(
+        &self,
+        client: &AuthenticatedClient,
+        checked_revision: ConfigRevision,
+    ) -> Result<ConfigRevision, GatewayError> {
+        let snapshot = self
+            .snapshots
+            .acquire()
+            .map_err(|_| GatewayError::runtime_configuration_unavailable())?;
+        // 同一版只需核对一次授权目录；有效期仍按每次唤醒的时钟复核。
+        if client.policy.authorize().is_err()
+            || (snapshot.revision() != checked_revision
+                && !snapshot.matches_client_policy(&client.policy))
+        {
+            return Err(GatewayError::runtime_configuration_unavailable());
+        }
+        Ok(snapshot.revision())
     }
 
     async fn acquire_client_admission(
@@ -895,9 +904,10 @@ impl DefaultExecutionService {
         deadline: Deadline,
         tuning: crate::routing::RequestTuning,
         cancellation: CancellationToken,
-    ) -> Result<AdmissionLease, GatewayError> {
+    ) -> Result<(AdmissionLease, ConfigRevision), GatewayError> {
         let key = client.policy.key_id();
         let limits = client.policy.limits();
+        let mut checked_revision = client.snapshot.revision();
         let mut ticket: Option<super::key_wait::KeyWaitTicket> = None;
         let mut lease = AdmissionLease {
             renewal: None,
@@ -953,7 +963,7 @@ impl DefaultExecutionService {
                         Some(remaining.saturating_sub(sent_at.elapsed())),
                         cancellation.clone(),
                     ));
-                    return Ok(lease);
+                    return Ok((lease, checked_revision));
                 }
                 ClientAdmissionDecision::Rejected(reason) => {
                     lease.armed = false;
@@ -991,9 +1001,7 @@ impl DefaultExecutionService {
                     }
                     if let Some(ticket) = &ticket {
                         ticket.retry().await?;
-                        if !self.admission_policy_current(client) {
-                            return Err(GatewayError::runtime_configuration_unavailable());
-                        }
+                        checked_revision = self.check_admission_policy(client, checked_revision)?;
                     }
                 }
             }

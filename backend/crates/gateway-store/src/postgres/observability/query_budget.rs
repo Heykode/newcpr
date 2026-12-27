@@ -19,6 +19,7 @@ const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Clone)]
 pub struct ObservabilityQueryBudget {
     slots: Arc<Semaphore>,
+    request_slots: Option<Arc<Semaphore>>,
     wait_timeout: Duration,
     query_timeout: Duration,
 }
@@ -92,6 +93,21 @@ impl Drop for ObservabilityConnection {
 }
 
 impl ObservabilityQueryBudget {
+    /// 生产环境的单消费者写入队列在观测总额内保留一个名额，不挤占准入和结算。
+    pub fn for_store(config: crate::StorePoolConfig) -> StoreResult<Self> {
+        config.validate()?;
+        let total = config.observability_max_connections();
+        let mut budget = Self::try_new_with_timeout(
+            total.saturating_sub(1).max(1),
+            config.acquire_timeout(),
+            Duration::from_secs(config.observability_query_timeout_seconds),
+        )?;
+        if total > 1 {
+            budget.request_slots = Some(Arc::new(Semaphore::new(1)));
+        }
+        Ok(budget)
+    }
+
     pub(crate) fn for_pool(pool: &PgPool) -> Self {
         let max = pool.options().get_max_connections();
         Self::try_new(
@@ -135,6 +151,7 @@ impl ObservabilityQueryBudget {
         })?;
         Ok(Self {
             slots: Arc::new(Semaphore::new(permits)),
+            request_slots: None,
             wait_timeout,
             query_timeout,
         })
@@ -216,17 +233,41 @@ impl ObservabilityQueryBudget {
     ) -> StoreResult<ObservabilityConnection> {
         let started = Instant::now();
         let permit = self.acquire(operation).await?;
-        let connection = tokio::time::timeout(
+        self.checkout(
+            pool,
+            permit,
             self.wait_timeout.saturating_sub(started.elapsed()),
-            pool.acquire(),
         )
         .await
-        .map_err(|error| {
-            postgres_unavailable("wait for observability connection").with_source(error)
-        })?
-        .map_err(|error| {
-            postgres_unavailable("acquire observability connection").with_source(error)
+    }
+
+    pub(crate) async fn request_connection(
+        &self,
+        pool: &PgPool,
+    ) -> StoreResult<ObservabilityConnection> {
+        // 单名额时与报表、备份按 FIFO 排队。此时未持有连接、尚未执行 SQL；
+        // 领取名额后才开始计算取连接时限，不重试提交结果不明的写入。
+        let slots = self.request_slots.as_ref().unwrap_or(&self.slots);
+        let permit = Arc::clone(slots).acquire_owned().await.map_err(|error| {
+            postgres_unavailable("request observation budget is closed").with_source(error)
         })?;
+        self.checkout(pool, permit, self.wait_timeout).await
+    }
+
+    async fn checkout(
+        &self,
+        pool: &PgPool,
+        permit: OwnedSemaphorePermit,
+        timeout: Duration,
+    ) -> StoreResult<ObservabilityConnection> {
+        let connection = tokio::time::timeout(timeout, pool.acquire())
+            .await
+            .map_err(|error| {
+                postgres_unavailable("wait for observability connection").with_source(error)
+            })?
+            .map_err(|error| {
+                postgres_unavailable("acquire observability connection").with_source(error)
+            })?;
         Ok(ObservabilityConnection {
             connection: Some(connection),
             permit: Some(permit),

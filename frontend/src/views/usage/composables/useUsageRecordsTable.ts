@@ -41,6 +41,8 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const search = computed(() => usageSearchParam(searchQuery.value))
   const providerQuery = options.provider ?? shallowRef('')
   let tableParams = snapshot()
+  // 明细可以单独刷新；图表切换和诊断翻页须沿用上次整页查询的范围。
+  let analyticsParams = tableParams
   const refreshingList = shallowRef(false)
   let confirmed = { page: currentPage.value, size: pageSize.value }
   let tableRequestId = 0
@@ -53,8 +55,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     ...options.filters?.value,
   })
   let tableFilterKey = filterKey()
-  const scopedParams = () => tableParams
-  const analytics = useUsageInsights(scopedParams)
+  const analytics = useUsageInsights(() => analyticsParams)
   const { loadUsageAnalytics } = analytics
 
   function handleDiagnosticPageChange(page: number) {
@@ -94,12 +95,13 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     if (scope === 'all') {
       resetPagination()
       tableParams = snapshot()
+      analyticsParams = tableParams
       tableFilterKey = filterKey()
     }
 
     await Promise.all([
       ...(options.active.value ? [loadUsagePage(background)] : []),
-      ...(scope === 'all' ? [loadUsageAnalytics(tableParams)] : []),
+      ...(scope === 'all' ? [loadUsageAnalytics()] : []),
     ])
   }
 

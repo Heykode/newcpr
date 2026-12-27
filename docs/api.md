@@ -168,13 +168,22 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 
 ### 语音听写
 
-`POST /v1/audio/transcriptions` 先验证 Client Key，再按[分组功能权限](#分组功能权限)选择 ChatGPT OAuth 账号，使用账号业务出口。
+`POST /v1/audio/transcriptions` 在读取正文前验证 Client Key 和[听写权限](#分组功能权限)，禁用时返回 `403 transcription_disabled`。
+混合分组只从允许听写的组中选择 ChatGPT OAuth 账号，使用账号业务出口。
 不按 Live 的套餐门槛排除免费或未知套餐，实际资格和额度由上游决定。听写与 Live、Sound 分开授权。
 
 请求使用 `multipart/form-data`，每个字段最多一次。`file` 必须是非空音频，不能在其他字段上传文件。
 `language` 可选；兼容 `model`、`prompt`，但不用于选模型或发送提示词。`stream` 只能省略或为 `false`。
 `response_format` 默认为 `json`，仅返回 `{"text":"..."}`；`text` 返回纯文本。未知字段、重复字段和不支持的格式返回 `400`。
 上游成功响应缺少字符串 `text` 时返回 `502`，不透传原始响应中的资源指针或会话信息。
+
+网关通常边接收边转发音频，`language` 和 `response_format` 也可以放在文件之后。响应仍是一次性返回。
+上传过程中发现超限或格式错误时，上游可能已收到部分音频，网关会中止上传，不自动重放一次性上传流。
+听写转发不创建临时文件，也不把音频写入出站请求诊断。另行开启[入口报文转储](../deploy/README.md#持久化与备份)
+或命中独立的原始报文采集任务时，采集内容可能包含已读取的音频。
+
+整个表单共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB），包括分块上传与结束边界后的数据。
+非音频部分（表单头、边界和文本字段等）合计最多 64 KiB。超限返回 `413 request_too_large`。
 
 ### 视频直传与读取
 
@@ -336,7 +345,8 @@ Responses HTTP 先鉴权，成功后才读取正文。`request_trace` 的收包�
 多帧连续解码，所有成员或帧共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB，
 最高可配置为 256 MiB），超限返回 `400 request_too_large`。zstd 回溯窗口独立限制为 64 MiB，
 不能满足该限制的帧按解码失败处理。这个限制保护入站解压资源，不是
-模型上下文或 Token 上限，也不新增未压缩正文的长度限制。
+模型上下文或 Token 上限，也不新增这些 JSON 接口未压缩正文的长度限制。
+[语音听写](#语音听写)使用同一配置限制完整的 multipart 表单，超限返回 `413`。
 不支持的编码、逗号分隔的叠加编码和重复 `Content-Encoding` 头返回
 `400 unsupported_content_encoding`；压缩正文损坏、截断或解压后不是合法 JSON 返回
 `400 invalid_json`。本地错误不包含原始正文或解压库细节。WebSocket 文本帧不经过这条解压路径。

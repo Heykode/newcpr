@@ -1181,6 +1181,7 @@ pub(crate) struct TestCapacityState {
     pub(crate) expire: AtomicBool,
     pub(crate) pause_signals: AtomicBool,
     pub(crate) race_busy: AtomicBool,
+    pub(crate) next_rpm_retry: Mutex<Option<Duration>>,
     pub(crate) pause_acquire_reply: AtomicBool,
     pub(crate) safe_acquires: AtomicUsize,
     pub(crate) after_acquire: Mutex<Option<Box<dyn FnOnce() + Send + Sync>>>,
@@ -1328,6 +1329,13 @@ impl ProviderLeasePort for TestLeaseCoordinator {
             let capacity = self.capacity_for_pool(request.concurrency_pool());
             capacity.safe_acquires.fetch_add(1, Ordering::SeqCst);
             self.requests.lock().unwrap().push(request.clone());
+            if request.rpm_limit() > 0
+                && let Some(delay) = capacity.next_rpm_retry.lock().unwrap().take()
+            {
+                return Ok(ProviderLeaseAcquisition::Busy {
+                    retry_after: Some(delay),
+                });
+            }
             let acquired = match capacity.acquire(&request) {
                 Some(guard) => ProviderLeaseAcquisition::Acquired(guard),
                 None => ProviderLeaseAcquisition::Busy { retry_after: None },

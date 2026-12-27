@@ -109,6 +109,48 @@ test('manual refresh keeps the visible page and only advances the range after su
   await flush()
 })
 
+test('detail refresh does not move the range of diagnostic pages or metric switches', async (t) => {
+  const { table, calls } = harness()
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+  let latest = range
+  const state = scope.run(() => table.useUsageRecordsTable({
+    timeRangeParams: vue.ref(range),
+    latestTimeRangeParams: () => latest,
+    active: vue.ref(true),
+    filters: vue.ref({ accountIds: 'acct-a' }),
+  }))
+  const page = { currentPage: 1, pageSize: 10, total: 1, items: [] }
+  const initial = state.loadUsageRecords()
+  for (const call of calls)
+    call.resolve(page)
+  await initial
+  state.diagnosticDimension.value = 'keyModel'
+  await flush()
+  calls.at(-1).resolve({ ...page, hasMore: true })
+  await flush()
+  latest = { startTime: range.endTime, endTime: '2026-09-02T01:00:00Z' }
+  const refresh = state.refreshUsageRecords()
+  assert.equal(calls.at(-1).name, 'getUsageRecords')
+  assert.equal(calls.at(-1).query.startTime, latest.startTime)
+  calls.at(-1).resolve(page)
+  await refresh
+  const start = calls.length
+  state.handleDiagnosticPageChange(2)
+  state.costMetric.value = 'savings'
+  state.performanceMetric.value = 'firstToken'
+  await flush()
+  assert.equal(calls[start].query.currentPage, 2)
+  assert.equal(calls.length, start + 3)
+  for (const call of calls.slice(start)) {
+    assert.equal(call.query.startTime, range.startTime)
+    assert.equal(call.query.endTime, range.endTime)
+    assert.equal(call.query.accountIds, 'acct-a')
+    call.resolve(page)
+  }
+  await flush()
+})
+
 test('one shared filter panel precedes unchanged insights and list-only status stays in details', () => {
   const page = readFileSync(new URL('../src/views/usage/index.vue', import.meta.url), 'utf8')
   assert.equal(page.match(/<UsageQueryFilters\b/g)?.length, 1)

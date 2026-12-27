@@ -343,6 +343,59 @@ pub struct FrozenAccountScope {
 }
 
 impl FrozenAccountScope {
+    /// 快照目录由全部 Key 共享。只比较当前授权范围，但不能只看分组权限的并集。
+    pub(crate) fn matches_admission(&self, other: &Self) -> bool {
+        if self.client_scope != other.client_scope
+            || self.request_profiles != other.request_profiles
+            || self.permissions != other.permissions
+            || self.common_permissions != other.common_permissions
+            || self.request_group_ids != other.request_group_ids
+            || self.fast_mode_override != other.fast_mode_override
+            || self.quality_model_account != other.quality_model_account
+            || self.restricted_accounts != other.restricted_accounts
+            || self.catalog_providers != other.catalog_providers
+        {
+            return false;
+        }
+        let (current, prior) = (&self.directory, &other.directory);
+        if Arc::ptr_eq(current, prior) {
+            return true;
+        }
+        if let ClientRoutingScope::Restricted {
+            enabled_group_ids, ..
+        } = &self.client_scope
+            && enabled_group_ids.iter().any(|id| {
+                current.permissions_for(id) != prior.permissions_for(id)
+                    || current.group_model_access.get(id) != prior.group_model_access.get(id)
+                    || current.group_fast_modes.get(id) != prior.group_fast_modes.get(id)
+            })
+        {
+            return false;
+        }
+        let (now, old) = (&current.schedules, &prior.schedules);
+        if !self.admission_accounts().eq(other.admission_accounts()) {
+            return false;
+        }
+        now == old
+            || (now.policy == old.policy
+                && now.timezone == old.timezone
+                && self.admission_accounts().all(|(id, account)| {
+                    // 账号在未绑定组的排班也可能影响其接单资格。
+                    now.accounts.get(id.as_str()) == old.accounts.get(id.as_str())
+                        && account.group_ids().iter().all(|group| {
+                            now.groups.get(group.as_str()) == old.groups.get(group.as_str())
+                        })
+                }))
+    }
+
+    fn admission_accounts(&self) -> impl Iterator<Item = (&ProviderAccountId, &RuntimeAccount)> {
+        self.directory.accounts.iter().filter(|(_, account)| {
+            self.request_group_ids
+                .as_ref()
+                .is_none_or(|groups| !account.group_ids().is_disjoint(groups))
+        })
+    }
+
     pub(crate) fn excluding_provider(&self, provider: &ProviderKind) -> Self {
         let mut scope = self.clone();
         // 目录过滤只复制平台集合；请求选路仍持有原始权限与同一份账号目录。

@@ -89,11 +89,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         });
     }
     let pool = postgres::connect_and_migrate(&config.database_url()?, config.pool).await?;
-    let observability_query_budget = postgres::ObservabilityQueryBudget::try_new_with_timeout(
-        config.pool.observability_max_connections(),
-        config.pool.acquire_timeout(),
-        std::time::Duration::from_secs(config.pool.observability_query_timeout_seconds),
-    )?;
+    let observability_query_budget = postgres::ObservabilityQueryBudget::for_store(config.pool)?;
     let request_analytics = postgres::PgRequestAnalyticsRepository::new(
         pool.clone(),
         observability_query_budget.clone(),

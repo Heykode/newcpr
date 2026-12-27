@@ -27,7 +27,7 @@ pub(super) enum EndpointBody {
 
 pub(super) async fn collect_rendered_response(
     started: StartedExecution,
-    render: fn(Bytes) -> Option<EndpointBody>,
+    render: impl FnOnce(Bytes) -> Option<EndpointBody> + Send,
 ) -> Response {
     let response = collect_raw_json_session(started.session, render).await;
     super::with_model_request_id(response, &started.request_id)
@@ -35,7 +35,7 @@ pub(super) async fn collect_rendered_response(
 
 async fn collect_raw_json_session(
     session: Box<dyn ExecutionSession>,
-    render: fn(Bytes) -> Option<EndpointBody>,
+    render: impl FnOnce(Bytes) -> Option<EndpointBody> + Send,
 ) -> Response {
     let mut execution = PendingExecution::new(session);
     let Some(session) = execution.session_mut() else {

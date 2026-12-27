@@ -452,9 +452,7 @@ impl PgExecutionStore {
     }
 
     async fn writer(&self) -> StoreResult<super::ObservabilityConnection> {
-        self.budget
-            .background_connection(&self.pool, "write request observation")
-            .await
+        self.budget.request_connection(&self.pool).await
     }
 
     fn events(&self) -> super::PgOpsEventRepository {
@@ -1029,7 +1027,12 @@ impl ModelRequestRepository for PgExecutionStore {
              where outcome = 'running' and deadline_at <= $1",
         )
         .bind(now)
-        .execute(&mut *self.writer().await?)
+        .execute(
+            &mut *self
+                .budget
+                .background_connection(&self.pool, "recover expired requests")
+                .await?,
+        )
         .await
         .map_err(|error| {
             postgres_unavailable("recover expired model requests").with_source(error)
