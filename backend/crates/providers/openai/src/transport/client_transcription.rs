@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::client::{
     CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext, EndpointResponse,
 };
+use super::client_json::EndpointResponseMode;
 use crate::transport::endpoints::TRANSCRIBE_PATH;
 
 pub(crate) struct Transcription {
@@ -118,6 +119,10 @@ impl CodexBackendClient {
         self.apply_header_privacy(&mut headers)?;
         let prefix = upload.prefix(&boundary);
         let suffix = format!("\r\n--{boundary}--\r\n");
+        let response_mode = EndpointResponseMode {
+            stream: false,
+            decode: true,
+        };
         let Some(tail) = &upload.upload else {
             let mut body = Vec::with_capacity(prefix.len() + audio.len() + suffix.len());
             body.extend_from_slice(prefix.as_bytes());
@@ -129,9 +134,8 @@ impl CodexBackendClient {
                     &profile,
                     headers,
                     body.into(),
-                    false,
+                    response_mode,
                     context,
-                    true,
                 )
                 .await;
         };
@@ -173,9 +177,8 @@ impl CodexBackendClient {
                 &profile,
                 headers,
                 reqwest::Body::wrap_stream(stream.take_until(cancel.cancelled_owned())),
-                false,
+                response_mode,
                 context,
-                true,
             )
             .await;
         // 提前返回的成功响应不能掩盖尾部字段错误或不完整上传。

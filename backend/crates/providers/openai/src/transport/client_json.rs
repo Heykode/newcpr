@@ -41,6 +41,11 @@ pub(crate) enum JsonEndpoint<'a> {
     AppsMcp(&'a str, AppsMcp<'a>),
 }
 
+pub(super) struct EndpointResponseMode {
+    pub(super) stream: bool,
+    pub(super) decode: bool,
+}
+
 impl CodexBackendClient {
     /// 向固定 Provider 端点发送一次原始 JSON；请求与成功响应正文均不经过 serde。
     pub(crate) async fn post_raw_json(
@@ -121,9 +126,11 @@ impl CodexBackendClient {
             &profile,
             headers,
             body.into(),
-            stream,
+            EndpointResponseMode {
+                stream,
+                decode: matches!(endpoint, JsonEndpoint::Native(_)),
+            },
             context,
-            matches!(endpoint, JsonEndpoint::Native(_)),
         )
         .await
     }
@@ -149,10 +156,10 @@ impl CodexBackendClient {
         profile: &super::profile::CodexWireProfile,
         headers: HeaderMap,
         body: reqwest::Body,
-        stream: bool,
+        mode: EndpointResponseMode,
         context: CodexRequestContext<'_>,
-        decode: bool,
     ) -> CodexClientResult<EndpointResponse> {
+        let EndpointResponseMode { stream, decode } = mode;
         let url = endpoint_url(&self.base_url, endpoint_path);
         let trace = context
             .trace
