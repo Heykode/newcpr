@@ -4,7 +4,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use axum::Router;
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::StatusCode,
+    middleware::{Next, from_fn_with_state},
+    response::{IntoResponse, Response},
+};
 use gateway_core::lifecycle::CancellationToken;
 use gateway_core::lifecycle::{ConnectionDraining, ConnectionGuard, ConnectionLifecycle};
 use tokio::sync::Notify;
@@ -134,6 +140,23 @@ pub async fn bind_listener(address: &str) -> std::io::Result<tokio::net::TcpList
     }
 }
 
+async fn admit_http(
+    State(connections): State<Arc<ConnectionTracker>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if matches!(request.uri().path(), "/livez" | "/healthz" | "/readyz") {
+        if request.uri().path() == "/readyz" && connections.is_draining() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return next.run(request).await;
+    }
+    let Ok(_request) = connections.try_register() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    next.run(request).await
+}
+
 pub(crate) async fn serve_router(
     router: Router,
     host: &str,
@@ -147,11 +170,14 @@ pub(crate) async fn serve_router(
         .map_err(ServeError::Bind)?;
     tracing::info!(target: "gateway_startup", host, port, "网关开始监听");
 
+    let router = router.layer(from_fn_with_state(Arc::clone(&connections), admit_http));
     let shutdown_cancellation = cancellation.clone();
     let shutdown_connections = Arc::clone(&connections);
     let shutdown = async move {
         wait_for_shutdown(&shutdown_cancellation).await;
         shutdown_connections.begin_draining();
+        // 仍有在途请求时保留探针；外层绝对截止时间同时约束此处与 axum 收尾。
+        shutdown_connections.wait_until_idle(drain_timeout).await;
     };
     // axum 的优雅关闭会无限等待存量连接结束，而 SSE 等长响应体不观察
     // 取消信号：慢客户端可以把关闭拖住直到被 SIGKILL。整个 drain（axum

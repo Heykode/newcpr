@@ -285,7 +285,7 @@ test('runtime save keeps custom parameters and silently rereads server state aft
   const updates = []
   const server = {
     configRevision: 7,
-    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
     openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     refreshMarginSeconds: 60,
     refreshConcurrency: 8,
@@ -536,6 +536,7 @@ test('forecast capacity preserves partial estimates, keeps unknowns distinct and
   const slotContainer = { setup: (_, { slots }) => () => vue.h('section', [slots.default?.(), slots.footer?.()]) }
   const empty = { render: () => null }
   const modal = sfc('views/accounts/components/AccountQuotaForecastModal/index.vue', {
+    '@/composables/useRefreshSpin': load('composables/useRefreshSpin.ts'),
     '@vueuse/core': { useNow: () => ({ now: vue.ref(new Date('2026-09-13T00:00:00Z')), pause: () => {}, resume: () => {} }) },
     '@/components/base/BaseButton.vue': slotContainer,
     '@/components/base/BaseEmpty.vue': sfc('components/base/BaseEmpty.vue'),

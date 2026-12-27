@@ -2006,6 +2006,105 @@ fn wait_request(
     )
 }
 
+#[tokio::test]
+async fn account_rpm_is_atomic_across_pools_and_does_not_refund_on_release() {
+    let Some(mut fixture) = Fixture::new().await else {
+        return;
+    };
+    let request = |id, limit| {
+        scheduling(id, 12, Duration::ZERO, Duration::from_secs(10)).with_rpm_limit(limit)
+    };
+    let mut wins = 0;
+    let attempts = (0..10).map(|i| {
+        let pool = if i % 2 == 0 {
+            ProviderConcurrencyPool::Shared
+        } else {
+            ProviderConcurrencyPool::Reserved
+        };
+        fixture
+            .port
+            .try_acquire_scheduling(request("rpm", 3).with_concurrency_pool(pool))
+    });
+    for result in join_all(attempts).await {
+        match result.unwrap() {
+            ProviderLeaseAcquisition::Acquired(lease) => {
+                wins += 1;
+                lease.release().await.unwrap();
+            }
+            ProviderLeaseAcquisition::Busy { retry_after } => {
+                assert!(
+                    retry_after.is_some_and(|ttl| !ttl.is_zero() && ttl <= Duration::from_secs(60))
+                );
+            }
+        }
+    }
+    assert_eq!(wins, 3);
+    assert!(matches!(
+        fixture
+            .port
+            .try_acquire_scheduling(request("rpm", 3).with_quality_check(true))
+            .await
+            .unwrap(),
+        ProviderLeaseAcquisition::Busy { retry_after: Some(delay) }
+            if !delay.is_zero() && delay <= Duration::from_secs(60)
+    ));
+    assert!(matches!(
+        fixture
+            .port
+            .try_acquire_scheduling(request("rpm", 2))
+            .await
+            .unwrap(),
+        ProviderLeaseAcquisition::Busy { .. }
+    ));
+    for req in [request("other", 1), request("rpm", 0), request("rpm", 4)] {
+        fast_acquired(fixture.port.try_acquire_scheduling(req).await.unwrap())
+            .release()
+            .await
+            .unwrap();
+    }
+    let keys: Vec<String> = redis::cmd("KEYS")
+        .arg(format!("{}:*:rpm", fixture.namespace))
+        .query_async(&mut fixture.connection)
+        .await
+        .unwrap();
+    assert_eq!(keys.len(), 2);
+    for key in keys {
+        let ttl: i64 = redis::cmd("PTTL")
+            .arg(&key)
+            .query_async(&mut fixture.connection)
+            .await
+            .unwrap();
+        assert!((1..=60000).contains(&ttl));
+        let entries: Vec<String> = redis::cmd("ZRANGE")
+            .arg(&key)
+            .arg(0)
+            .arg(-1)
+            .query_async(&mut fixture.connection)
+            .await
+            .unwrap();
+        for entry in entries {
+            redis::cmd("ZADD")
+                .arg(&key)
+                .arg(1)
+                .arg(entry)
+                .query_async::<i64>(&mut fixture.connection)
+                .await
+                .unwrap();
+        }
+    }
+    fast_acquired(
+        fixture
+            .port
+            .try_acquire_scheduling(request("rpm", 1))
+            .await
+            .unwrap(),
+    )
+    .release()
+    .await
+    .unwrap();
+    fixture.finish().await;
+}
+
 fn scheduling(
     account_id: &str,
     cap: u32,
@@ -2063,7 +2162,7 @@ impl ScriptTarget {
     fn matches(self, args: &[Vec<u8>]) -> bool {
         let (keys, arguments) = match self {
             Self::Enqueue => (4, 5),
-            Self::Execution => (6, 9),
+            Self::Execution => (7, 10),
             Self::Cancel => (4, 2),
             Self::Any => return true,
         };

@@ -214,6 +214,7 @@ impl ReloginEnrollment {
                 request_proxy_source: settings.request_proxy_source,
                 excel_auto_disable_on_403: None,
                 excel_403_action: None,
+                rpm_limit: settings.rpm_limit.flatten(),
                 concurrency_limit: settings
                     .concurrency_limit
                     .flatten()

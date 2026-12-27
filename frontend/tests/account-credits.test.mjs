@@ -12,10 +12,17 @@ import * as translations from './helpers/i18n.mjs'
 
 const components = '../src/views/accounts/components/'
 const stub = { __esModule: true, default: { render: () => null } }
-const relativeTime = {}
-runInNewContext(ts.transpileModule(readFileSync(new URL('../src/utils/relative-time.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, { exports: relativeTime, require: () => translations })
+const testRequire = translations.createTestRequire(import.meta.url)
+function loadModule(path, require = testRequire) {
+  const exports = {}
+  const source = readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  runInNewContext(outputText, { exports, require })
+  return exports
+}
+
 function component(path, dependencies = {}) {
   const filename = new URL(components + path, import.meta.url)
   const { descriptor } = parse(readFileSync(filename, 'utf8'), { filename: filename.pathname })
@@ -33,17 +40,12 @@ function component(path, dependencies = {}) {
 const credits = component('AccountQuotaPanel/Credits.vue', {
   '@/composables/useAsyncAction': { useAsyncAction: () => ({ loading: vue.ref(false), run: task => task() }) },
 })
-const quotaConstants = {}
-runInNewContext(ts.transpileModule(readFileSync(new URL('../src/views/accounts/constants.ts', import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText, {
-  exports: quotaConstants,
-  require: name => name === '@/i18n' ? translations : { defineTableColumns: columns => columns },
-})
 const panel = component('AccountQuotaPanel/index.vue', {
-  '@/utils/relative-time': relativeTime,
+  '@/composables/useRefreshSpin': loadModule('composables/useRefreshSpin.ts'),
+  '@/utils/relative-time': loadModule('utils/relative-time.ts'),
   './Credits.vue': credits,
-  '../../constants': quotaConstants,
+  '../../constants': loadModule('views/accounts/constants.ts', name =>
+    name === '@/components/base/BaseTable/columns' ? { defineTableColumns: columns => columns } : testRequire(name)),
   './Entry.vue': {
     __esModule: true,
     default: { props: ['windows'], setup: props => () => vue.h('div', props.windows.map(window => window.key).join(',')) },

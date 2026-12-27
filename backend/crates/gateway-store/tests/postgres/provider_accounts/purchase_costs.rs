@@ -39,6 +39,7 @@ fn patch(ids: &[&str], amount: Option<&str>, date: Option<NaiveDate>) -> BatchUp
         enabled: None,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
+        rpm_limit: None,
         concurrency_limit: None,
         weight: None,
         model_access: None,
@@ -76,6 +77,7 @@ async fn purchase_import_applies_per_account_preserves_omission_and_rolls_back_i
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
+        rpm_limit: None,
         concurrency_limit: Some(None),
         weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         model_access: None,
@@ -718,14 +720,12 @@ async fn purchase_upgrade_does_not_assign_an_old_workspace_history_to_a_new_one(
     else {
         return;
     };
-    PgProviderAccountRepository::new(db.pool.clone())
-        .insert_provider_account(identified(
-            "acct_purchase_rotated",
-            "rotated_user",
-            "workspace_old",
-        ))
-        .await
-        .unwrap();
+    insert_historical_account(
+        &db,
+        identified("acct_purchase_rotated", "rotated_user", "workspace_old"),
+    )
+    .await
+    .unwrap();
     usage(
         &db.pool,
         "purchase_old_workspace",
@@ -890,14 +890,12 @@ async fn purchase_upgrade_backfills_only_proven_history_and_marks_missing_record
     let Some(db) = TestDatabase::create_with_migrator("purchase_upgrade", &old).await else {
         return;
     };
-    PgProviderAccountRepository::new(db.pool.clone())
-        .insert_provider_account(identified(
-            "acct_purchase_legacy",
-            "legacy_user",
-            "workspace_one",
-        ))
-        .await
-        .unwrap();
+    insert_historical_account(
+        &db,
+        identified("acct_purchase_legacy", "legacy_user", "workspace_one"),
+    )
+    .await
+    .unwrap();
     usage(
         &db.pool,
         "purchase_kept",
@@ -980,6 +978,7 @@ async fn google_purchase_import_uses_verified_subject_without_codex_workspace() 
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
+        rpm_limit: None,
         concurrency_limit: Some(None),
         weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         model_access: None,
@@ -1090,31 +1089,21 @@ async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kin
     };
     let id = "acct_siwc_existing";
     let subject = "siwc-existing";
-    let repo = PgProviderAccountRepository::new(db.pool.clone());
-    repo.insert_provider_account(siwc_account(id, subject))
+    insert_historical_account(&db, siwc_account(id, subject))
         .await
         .unwrap();
-    repo.insert_provider_account(identified("acct_oauth_peer", subject, "workspace"))
+    insert_historical_account(&db, identified("acct_oauth_peer", subject, "workspace"))
         .await
         .unwrap();
-    repo.insert_provider_account(google_account("acct_google_peer", Some(subject)))
+    insert_historical_account(&db, google_account("acct_google_peer", Some(subject)))
         .await
         .unwrap();
     let store = admin_account_store(&db.pool);
-    let mut prices = patch(
-        &["acct_oauth_peer", "acct_google_peer"],
-        Some("40"),
-        Some(month_start()),
-    );
-    prices
-        .purchase_cost
-        .as_mut()
-        .unwrap()
-        .sale_price_cny_per_usd = Some(Some("0.40".into()));
-    store
-        .batch_update_accounts(prices, Default::default(), &context())
-        .await
-        .unwrap();
+    let peers_set = sqlx::query("update account_purchase_identities set monthly_cost_cny=40,
+        cycle_anchor=$1, sale_price_cny_per_usd=0.40 where id in (select identity_id from
+        account_purchase_bindings where provider_account_ref in ('acct_oauth_peer','acct_google_peer'))")
+        .bind(month_start()).execute(&db.pool).await.unwrap();
+    assert_eq!(peers_set.rows_affected(), 2);
     usage(&db.pool, "oauth_prior", "acct_oauth_peer", "10", Utc::now()).await;
     usage(&db.pool, "siwc_prior", id, "15", Utc::now()).await;
     let peers = ["acct_oauth_peer".to_owned(), "acct_google_peer".to_owned()];
@@ -1135,14 +1124,17 @@ async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kin
     );
     through(121).run(&db.pool).await.unwrap();
     through(121).run(&db.pool).await.unwrap();
-    store
-        .batch_update_accounts(
-            patch(&[id], Some("25"), Some(month_start())),
-            Default::default(),
-            &context(),
-        )
-        .await
-        .unwrap();
+    let bound = sqlx::query(
+        "update account_purchase_identities set monthly_cost_cny=25,
+        cycle_anchor=$1 where id=(select identity_id from account_purchase_bindings
+        where provider_account_ref=$2)",
+    )
+    .bind(month_start())
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(bound.rows_affected(), 1);
     let upstream_account_id: Option<String> =
         sqlx::query_scalar("select upstream_account_id from provider_accounts where id=$1")
             .bind(id)
@@ -1179,7 +1171,7 @@ async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kin
         .execute(&db.pool)
         .await
         .unwrap();
-    repo.insert_provider_account(siwc_account("acct_siwc_again", subject))
+    insert_historical_account(&db, siwc_account("acct_siwc_again", subject))
         .await
         .unwrap();
     assert_eq!(view(&db.pool, "acct_siwc_again").await, after);
@@ -1218,9 +1210,11 @@ async fn siwc_purchase_upgrade_preserves_history_and_isolates_authentication_kin
         original
     );
     assert!(
-        repo.insert_provider_account(siwc_account("acct_retired", subject))
+        insert_historical_account(&db, siwc_account("acct_retired", subject))
             .await
-            .is_err()
+            .unwrap_err()
+            .as_database_error()
+            .is_some_and(|error| error.is_check_violation())
     );
     db.close().await;
 }
@@ -1239,21 +1233,19 @@ async fn google_purchase_upgrade_binds_existing_accounts_and_preserves_codex_led
     let Some(db) = TestDatabase::create_with_migrator("google_purchase_upgrade", &old).await else {
         return;
     };
-    let repo = PgProviderAccountRepository::new(db.pool.clone());
-    repo.insert_provider_account(identified(
-        "acct_codex_existing",
-        "codex-subject",
-        "workspace-a",
-    ))
+    insert_historical_account(
+        &db,
+        identified("acct_codex_existing", "codex-subject", "workspace-a"),
+    )
     .await
     .unwrap();
-    repo.insert_provider_account(google_account(
-        "acct_google_existing",
-        Some("google-existing"),
-    ))
+    insert_historical_account(
+        &db,
+        google_account("acct_google_existing", Some("google-existing")),
+    )
     .await
     .unwrap();
-    repo.insert_provider_account(google_account("acct_google_unverified", None))
+    insert_historical_account(&db, google_account("acct_google_unverified", None))
         .await
         .unwrap();
     // Seed the historical schema directly: the current store requires migration 0117.

@@ -13,6 +13,7 @@ mod responses;
 mod router;
 mod search;
 mod session;
+mod transcription;
 mod video;
 
 use std::collections::BTreeSet;
@@ -246,6 +247,24 @@ fn snapshot_with_accounts_and_validity(
     accounts: &[&str],
     validity: gateway_core::policy::ClientKeyValidity,
 ) -> RuntimeSnapshot {
+    snapshot_with_permissions(
+        plaintext,
+        provider_name,
+        key_id,
+        accounts,
+        validity,
+        Default::default(),
+    )
+}
+
+fn snapshot_with_permissions(
+    plaintext: &str,
+    provider_name: &str,
+    key_id: &str,
+    accounts: &[&str],
+    validity: gateway_core::policy::ClientKeyValidity,
+    permissions: gateway_core::account::GroupPermissions,
+) -> RuntimeSnapshot {
     let provider = ProviderKind::new(provider_name).expect("provider");
     let account_directory = Arc::new(RuntimeAccountDirectory::new(
         accounts
@@ -284,10 +303,13 @@ fn snapshot_with_accounts_and_validity(
             ClientPolicy::new(
                 ClientApiKeyId::new(key_id).expect("key ID"),
                 PlaintextClientApiKey::new(plaintext).expect("plaintext key"),
-                Arc::new(FrozenAccountScope::new(
-                    Arc::clone(&account_directory),
-                    ClientRoutingScope::all_accounts(),
-                )),
+                Arc::new(
+                    FrozenAccountScope::new(
+                        Arc::clone(&account_directory),
+                        ClientRoutingScope::all_accounts(),
+                    )
+                    .with_permissions(permissions),
+                ),
                 true,
                 RateLimits::unlimited(),
             )

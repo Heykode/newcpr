@@ -37,6 +37,7 @@ export function useAccountEditor(options: {
   const schedulingEnabled = shallowRef(true)
   const requestProxySource = shallowRef<import('@/utils/request-proxy-source').RequestProxySource>('account')
   const concurrencyLimit = shallowRef('')
+  const rpmLimit = shallowRef('')
   const weight = shallowRef('1')
   const modelAccess = ref<AccountModelAccess | undefined>()
   let initialModelAccess = ''
@@ -110,6 +111,7 @@ export function useAccountEditor(options: {
     schedulingEnabled.value = account.enabled
     requestProxySource.value = account.requestProxySource ?? 'account'
     concurrencyLimit.value = concurrencyLimitInput(account.concurrencyLimit)
+    rpmLimit.value = concurrencyLimitInput(account.rpmLimit ?? null)
     weight.value = String(account.weight)
     modelAccess.value = account.modelAccess
       ? { ...account.modelAccess, models: [...account.modelAccess.models] }
@@ -129,7 +131,7 @@ export function useAccountEditor(options: {
       toast.warning(modelError)
       return
     }
-    const scheduling = parseAccountSchedulingForm(concurrencyLimit.value, weight.value)
+    const scheduling = parseAccountSchedulingForm(concurrencyLimit.value, weight.value, rpmLimit.value)
     if (!scheduling.valid) {
       toast.warning(scheduling.message)
       return
@@ -147,6 +149,7 @@ export function useAccountEditor(options: {
           : {}),
         enabled: schedulingEnabled.value,
         concurrencyLimit: scheduling.values.concurrencyLimit,
+        rpmLimit: scheduling.values.rpmLimit,
         weight: scheduling.values.weight,
         groupIds: [...new Set(selectedGroupIds.value)],
       }
@@ -196,6 +199,7 @@ export function useAccountEditor(options: {
     schedulingEnabled.value = true
     requestProxySource.value = 'account'
     concurrencyLimit.value = ''
+    rpmLimit.value = ''
     weight.value = '1'
     modelAccess.value = undefined
     initialModelAccess = ''
@@ -214,6 +218,7 @@ export function useAccountEditor(options: {
     schedulingEnabled,
     requestProxySource,
     concurrencyLimit,
+    rpmLimit,
     weight,
     modelAccess,
     proxyMode,

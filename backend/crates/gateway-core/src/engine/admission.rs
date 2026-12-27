@@ -70,6 +70,7 @@ pub trait ClientAdmissionPort: Send + Sync {
         _key: &ClientApiKeyId,
         _request: &ModelRequestId,
         _deadline: Deadline,
+        _initial_ttl: Option<Duration>,
         _cancellation: CancellationToken,
     ) -> Box<dyn LeaseGuard> {
         Box::new(())

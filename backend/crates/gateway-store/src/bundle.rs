@@ -82,12 +82,14 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     const REDIS_NAMESPACE: &str = "codex-proxy-rs";
 
     config.validate_resolved()?;
+    if optional_environment_value("CPR_CLUSTER_ID")?.is_some() {
+        return Err(StoreError::InvalidData {
+            entity: "deployment",
+            message: "standalone mode cannot use CPR_CLUSTER_ID".to_owned(),
+        });
+    }
     let pool = postgres::connect_and_migrate(&config.database_url()?, config.pool).await?;
-    let observability_query_budget = postgres::ObservabilityQueryBudget::try_new_with_timeout(
-        config.pool.observability_max_connections(),
-        config.pool.acquire_timeout(),
-        std::time::Duration::from_secs(config.pool.observability_query_timeout_seconds),
-    )?;
+    let observability_query_budget = postgres::ObservabilityQueryBudget::for_store(config.pool)?;
     let request_analytics = postgres::PgRequestAnalyticsRepository::new(
         pool.clone(),
         observability_query_budget.clone(),
@@ -152,11 +154,14 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     })
     .ok();
 
-    let log_cleanup = Arc::new(postgres::PgLogCleanupStore::new(
-        pool.clone(),
-        config.log_files.clone(),
-        capture.as_ref().map(|(manager, _)| manager.clone()),
-    ));
+    let log_cleanup = Arc::new(
+        postgres::PgLogCleanupStore::new(
+            pool.clone(),
+            config.log_files.clone(),
+            capture.as_ref().map(|(manager, _)| manager.clone()),
+        )
+        .with_query_budget(observability_query_budget.clone()),
+    );
     let mut admin_ports = AdminStorePorts::new(
         AdminAccountStorePorts::new(
             Arc::new(postgres::PgAdminAccountStore::with_repository(
@@ -186,7 +191,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
                 pool.clone(),
                 Some(credential_leases.clone()),
                 Some(Arc::clone(&cooldowns) as Arc<dyn ProviderCooldownPort>),
-                observability_query_budget,
+                observability_query_budget.clone(),
             )
             .with_timezone(config.timezone),
         ),
@@ -194,7 +199,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
             control_plane: postgres::PgControlPlaneRepository::new(pool.clone()),
             notifications: postgres::PgNotificationRepository::new(pool.clone()),
         }),
-        backup_ports(pool.clone(), &config)?,
+        backup_ports(pool.clone(), &config, observability_query_budget.clone())?,
     )
     .with_schedules(Arc::new(postgres::account_schedules::PgScheduleStore(
         pool.clone(),
@@ -213,7 +218,9 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         admin_ports = admin_ports.with_request_capture(captures.clone());
     }
 
-    let execution_repository = Arc::new(postgres::PgExecutionStore::new(pool.clone()));
+    let execution_repository = Arc::new(
+        postgres::PgExecutionStore::new(pool.clone()).with_query_budget(observability_query_budget),
+    );
     let (execution, execution_writer) =
         postgres::BufferedExecutionStore::new(Arc::clone(&execution_repository));
     let execution = Arc::new(execution);
@@ -368,6 +375,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
 pub(crate) fn backup_ports(
     pool: sqlx::PgPool,
     config: &StoreConfig,
+    budget: postgres::ObservabilityQueryBudget,
 ) -> StoreResult<BackupStorePorts> {
     let staging = Arc::new(backup::staging::StagingArea::open(
         config.backup_staging_dir().to_path_buf(),
@@ -379,6 +387,7 @@ pub(crate) fn backup_ports(
         config.database.url.clone(),
         config.database.password.clone(),
         pool,
+        budget,
     ));
     let object_store = Arc::new(backup::s3::S3ObjectStoreAdapter::new());
     Ok(BackupStorePorts::new(repository, dump, object_store))

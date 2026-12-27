@@ -2225,6 +2225,7 @@ mod response {
                 quality_monitoring: None,
                 excel_mode_disabled_at: None,
                 excel_models: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: AccountWeight::DEFAULT,
                 outbound_proxy_id: None,
@@ -3094,6 +3095,35 @@ mod import_settings {
             import.validate().unwrap_err().field(),
             "defaultExitForNewOnly"
         );
+    }
+}
+
+#[test]
+fn account_rpm_preserves_omission_inheritance_and_unlimited_on_replay() {
+    use gateway_api::admin::accounts::{AccountImportSettingsRequest, UpdateAccountRequest};
+    use serde_json::json;
+    for (value, expected) in [
+        (None, None),
+        (Some(json!(null)), Some(None)),
+        (Some(json!(0)), Some(Some(0))),
+        (Some(json!(45)), Some(Some(45))),
+    ] {
+        let mut body = json!({"enabled":true,"concurrencyLimit":null,"weight":1,"groupIds":[]});
+        if let Some(value) = value {
+            body["rpmLimit"] = value;
+        }
+        let request: AccountImportSettingsRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(request.rpm_limit, expected);
+        let replay: AccountImportSettingsRequest =
+            serde_json::from_value(serde_json::to_value(request).unwrap()).unwrap();
+        assert_eq!(replay.rpm_limit, expected);
+        body["accountId"] = json!("acct_test");
+        let update: UpdateAccountRequest = serde_json::from_value(body).unwrap();
+        assert_eq!(update.rpm_limit, expected);
+    }
+    for bad in [json!(-1), json!(4_294_967_296_u64), json!(1.5)] {
+        let body = json!({"accountId":"acct_test","enabled":true,"concurrencyLimit":null,"weight":1,"groupIds":[],"rpmLimit":bad});
+        assert!(serde_json::from_value::<UpdateAccountRequest>(body).is_err());
     }
 }
 

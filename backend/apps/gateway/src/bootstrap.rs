@@ -7,6 +7,29 @@ use serde::Deserialize;
 
 const CONFIG_SCHEMA_VERSION: u32 = 1;
 
+#[derive(Deserialize)]
+struct MigrationJob {
+    schema_version: u32,
+    store: gateway_store::MigrationConfig,
+}
+
+impl LoadableConfig for MigrationJob {
+    fn resolve_and_validate(&mut self, _: &std::path::Path) -> Result<(), ConfigError> {
+        validate_schema(self.schema_version)
+    }
+}
+
+pub fn migration_config() -> Result<gateway_store::MigrationConfig, ConfigError> {
+    Ok(gateway_host::load_config::<MigrationJob>()?.store)
+}
+
+fn validate_schema(version: u32) -> Result<(), ConfigError> {
+    if version != CONFIG_SCHEMA_VERSION {
+        return Err(ConfigError::InvalidField("schema_version"));
+    }
+    Ok(())
+}
+
 /// 顶层配置只组合各包拥有的配置段，不解释任何业务字段。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,9 +54,7 @@ impl LoadableConfig for GatewayConfig {
     ];
 
     fn resolve_and_validate(&mut self, source_dir: &std::path::Path) -> Result<(), ConfigError> {
-        if self.schema_version != CONFIG_SCHEMA_VERSION {
-            return Err(ConfigError::InvalidField("schema_version"));
-        }
+        validate_schema(self.schema_version)?;
         self.api
             .resolve_and_validate(source_dir)
             .map_err(|_| ConfigError::InvalidField("api"))?;

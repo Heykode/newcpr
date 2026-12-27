@@ -231,29 +231,193 @@ impl ClientAdmissionPort for QueueAdmissions {
 }
 
 fn queue_service(admissions: Arc<QueueAdmissions>, max_waiting: u32) -> DefaultExecutionService {
-    DefaultExecutionService::new(
-        RuntimeSnapshotHandle::new(
-            start_snapshot_with_policy(
-                1,
-                true,
-                RateLimits {
-                    max_concurrency: 1,
-                    ..RateLimits::unlimited()
-                },
-            )
-            .with_request_tuning(gateway_core::routing::RequestTuning {
-                max_waiting_per_key: max_waiting,
-                key_concurrency_wait_timeout_seconds: 1,
-                ..Default::default()
-            }),
-        ),
+    queue_service_with_snapshots(admissions, max_waiting).0
+}
+
+fn queue_service_with_snapshots(
+    admissions: Arc<QueueAdmissions>,
+    max_waiting: u32,
+) -> (DefaultExecutionService, RuntimeSnapshotHandle) {
+    let snapshots = RuntimeSnapshotHandle::new(
+        start_snapshot_with_policy(
+            1,
+            true,
+            RateLimits {
+                max_concurrency: 1,
+                ..RateLimits::unlimited()
+            },
+        )
+        .with_request_tuning(gateway_core::routing::RequestTuning {
+            max_waiting_per_key: max_waiting,
+            key_concurrency_wait_timeout_seconds: 1,
+            ..Default::default()
+        }),
+    );
+    let service = DefaultExecutionService::new(
+        snapshots.clone(),
         Arc::new(TrackingExecutionStore::default()),
         ProviderRegistry::default(),
         admissions,
         Arc::new(UnusedCircuits),
         Arc::new(UnusedContinuation),
         Arc::new(RecordingClientApiKeyUsage::default()),
-    )
+    );
+    (service, snapshots)
+}
+
+#[test]
+fn key_queue_rejects_a_stale_policy_before_grant_and_rechecks_new_requests() {
+    block_on(async {
+        let admissions = Arc::new(QueueAdmissions::default());
+        admissions.busy.store(true, Ordering::SeqCst);
+        let (service, snapshots) = queue_service_with_snapshots(admissions.clone(), 2);
+        let mut pending = service.start(request(&service, ClientTransport::HttpJson));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        snapshots.publish(start_snapshot_with_policy(
+            2,
+            false,
+            RateLimits::unlimited(),
+        ));
+        admissions.busy.store(false, Ordering::SeqCst);
+        assert!(
+            matches!(pending.await, Err(e) if e.kind() == GatewayErrorKind::RuntimeConfigurationUnavailable)
+        );
+        assert!(matches!(
+            service.authenticate("sk_start_test"),
+            Err(ClientAuthenticationError::InvalidKey)
+        ));
+        assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn key_queue_keeps_access_when_only_unrelated_settings_change() {
+    block_on(async {
+        let admissions = Arc::new(QueueAdmissions::default());
+        admissions.busy.store(true, Ordering::SeqCst);
+        let (service, snapshots) = queue_service_with_snapshots(admissions.clone(), 2);
+        let mut pending = service.start(request(&service, ClientTransport::WebSocket));
+        assert!(futures::poll!(pending.as_mut()).is_pending());
+        snapshots.publish(start_snapshot_with_policy(
+            2,
+            true,
+            RateLimits {
+                max_concurrency: 1,
+                ..RateLimits::unlimited()
+            },
+        ));
+        admissions.busy.store(false, Ordering::SeqCst);
+        let started = pending.await.expect("unchanged policy");
+        assert_eq!(admissions.grants.load(Ordering::SeqCst), 1);
+        started.session.detach_finalize().await;
+    });
+}
+
+#[test]
+fn key_queue_rechecks_only_the_bound_groups_and_their_accounts() {
+    use gateway_core::account::GroupPermissions;
+    use gateway_core::account::duty::DailyShift;
+    use gateway_core::routing::{AccountGroupId, RoutingGroupSnapshot};
+
+    let snapshot = |revision, change: &str| {
+        let group = AccountGroupId::new("grp_11111111111111111111111111111111").unwrap();
+        let other = AccountGroupId::new("grp_22222222222222222222222222222222").unwrap();
+        let provider = ProviderKind::new("openai").unwrap();
+        let membership = if change == "removed" { &other } else { &group };
+        let mut directory = RuntimeAccountDirectory::new(
+            [(
+                ProviderAccountId::new("acct_start").unwrap(),
+                RuntimeAccount::new(provider.clone(), [membership.clone()].into()),
+            )]
+            .into(),
+        );
+        if matches!(change, "other" | "bound" | "swap_before" | "swap_after") {
+            let id = if matches!(change, "other" | "swap_before") {
+                other.clone()
+            } else {
+                group.clone()
+            };
+            directory = directory.with_group_permissions(
+                [(
+                    id,
+                    GroupPermissions {
+                        transcription: false,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            );
+        }
+        if matches!(change, "bound_shift" | "other_shift") {
+            let id = if change == "bound_shift" {
+                &group
+            } else {
+                &other
+            };
+            directory.schedules.groups.insert(
+                id.to_string(),
+                vec![DailyShift {
+                    id: "shift".into(),
+                    start: 60,
+                    end: 120,
+                }],
+            );
+        }
+        let mut groups = vec![RoutingGroupSnapshot::new(group.clone(), "A".into())];
+        if matches!(change, "swap_before" | "swap_after") {
+            groups.push(RoutingGroupSnapshot::new(other, "B".into()));
+        }
+        let enabled = groups.iter().map(|g| g.id().clone()).collect();
+        let binding = ClientRoutingScope::restricted(groups, enabled, [provider].into()).unwrap();
+        let directory = Arc::new(directory);
+        start_snapshot_with_scope(
+            revision,
+            true,
+            RateLimits {
+                max_concurrency: 1,
+                ..RateLimits::unlimited()
+            },
+            Arc::new(FrozenAccountScope::new(directory.clone(), binding)),
+        )
+        .with_account_directory(directory)
+        .with_request_tuning(gateway_core::routing::RequestTuning {
+            max_waiting_per_key: 2,
+            key_concurrency_wait_timeout_seconds: 1,
+            ..Default::default()
+        })
+    };
+    for (before, change, allowed) in [
+        ("original", "bound", false),
+        ("original", "removed", false),
+        ("original", "bound_shift", false),
+        ("swap_before", "swap_after", false),
+        ("original", "other", true),
+        ("original", "other_shift", true),
+    ] {
+        block_on(async {
+            let admissions = Arc::new(QueueAdmissions::default());
+            admissions.busy.store(true, Ordering::SeqCst);
+            let (service, snapshots) = queue_service_with_snapshots(admissions.clone(), 2);
+            snapshots.publish(snapshot(2, before));
+            let mut pending = service.start(request(&service, ClientTransport::HttpJson));
+            assert!(futures::poll!(pending.as_mut()).is_pending());
+            snapshots.publish(snapshot(3, change));
+            admissions.busy.store(false, Ordering::SeqCst);
+            let result = pending.await;
+            if allowed {
+                result
+                    .expect("unrelated group changed")
+                    .session
+                    .detach_finalize()
+                    .await;
+            } else {
+                assert!(
+                    matches!(result, Err(e) if e.kind() == GatewayErrorKind::RuntimeConfigurationUnavailable)
+                );
+                assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
+            }
+        });
+    }
 }
 
 #[test]
@@ -1396,10 +1560,10 @@ use gateway_core::engine::continuation::{
     NativeContinuationPin, NativeContinuationPort, NativeContinuationStoreError, PreviousResponseId,
 };
 use gateway_core::engine::execution::{
-    ClientApiKeyUsageSink, ClientTransport, DefaultExecutionService, ExecutionRequestMetadata,
-    ExecutionService, ExecutionSession, ProviderCircuitDecision, ProviderCircuitError,
-    ProviderCircuitPort, StartExecution, StartProviderExecution, provider_failure_affects_circuit,
-    provider_uses_global_circuit,
+    ClientApiKeyUsageSink, ClientAuthenticationError, ClientTransport, DefaultExecutionService,
+    ExecutionRequestMetadata, ExecutionService, ExecutionSession, ProviderCircuitDecision,
+    ProviderCircuitError, ProviderCircuitPort, StartExecution, StartProviderExecution,
+    provider_failure_affects_circuit, provider_uses_global_circuit,
 };
 use gateway_core::engine::probe::{AccountProbe, AccountProbeErrorSource, AccountProbeRequest};
 use gateway_core::engine::provider::{
@@ -1497,6 +1661,41 @@ fn openai_request_start_should_skip_shared_provider_circuit_lookup() {
 
     assert_eq!(decisions.load(Ordering::SeqCst), 0);
     block_on(started.session.detach_finalize());
+}
+
+#[test]
+fn account_probes_report_unavailable_configuration_before_contacting_a_provider() {
+    let store = Arc::new(TrackingExecutionStore::default());
+    let service = DefaultExecutionService::new(
+        RuntimeSnapshotHandle::default(),
+        store.clone(),
+        ProviderRegistry::default(),
+        Arc::new(UnusedAdmissions),
+        Arc::new(UnusedCircuits),
+        Arc::new(UnusedContinuation),
+        Arc::new(RecordingClientApiKeyUsage::default()),
+    );
+    let request = AccountProbeRequest {
+        target: ProviderAccountId::new("acct_probe").unwrap().into(),
+        provider_kind: ProviderKind::new("openai").unwrap(),
+        upstream_model: UpstreamModelId::new("gpt-probe").unwrap(),
+        operation: probe_operation(),
+    };
+    let errors = [
+        block_on(service.probe(request.clone())).unwrap_err(),
+        block_on(service.quality_check(request, gateway_core::lifecycle::CancellationToken::new()))
+            .unwrap_err(),
+    ];
+    for error in &errors {
+        assert_eq!(error.source(), AccountProbeErrorSource::Gateway);
+        assert_eq!(error.send_state(), None);
+        assert!(!error.is_upstream_overloaded());
+    }
+    assert_eq!(
+        errors.map(|error| error.kind()),
+        [GatewayErrorKind::RuntimeConfigurationUnavailable; 2]
+    );
+    assert!(!store.touched.load(Ordering::SeqCst));
 }
 
 #[test]

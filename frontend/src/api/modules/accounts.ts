@@ -324,6 +324,7 @@ export interface Account {
   } | null
   inFlight: number | null
   concurrencyLimit: number | null
+  rpmLimit?: number | null
   effectiveConcurrencyLimit: number
   weight: number
   modelAccess?: AccountModelAccess
@@ -589,6 +590,7 @@ interface AccountUpdateParam {
   turnStateInjectionEnabled?: boolean
   requestProxySource?: import('@/utils/request-proxy-source').RequestProxySource
   concurrencyLimit: number | null
+  rpmLimit?: number | null
   weight: number
   modelAccess?: AccountModelAccess
   groupIds: string[]
@@ -608,6 +610,7 @@ interface AccountBatchUpdateParam {
   turnStateInjectionEnabled?: boolean
   requestProxySource?: import('@/utils/request-proxy-source').RequestProxySource
   concurrencyLimit?: number | null
+  rpmLimit?: number | null
   weight?: number
   modelAccess?: AccountModelAccess
   groupIds?: string[]
@@ -632,6 +635,7 @@ export interface AccountImportSettings {
   turnStateInjectionEnabled?: boolean
   requestProxySource?: import('@/utils/request-proxy-source').RequestProxySource
   concurrencyLimit: number | null
+  rpmLimit?: number | null
   weight: number | null
   modelAccess?: AccountModelAccess
   groupIds: string[]

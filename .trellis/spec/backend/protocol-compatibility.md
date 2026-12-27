@@ -298,7 +298,22 @@ or multipart image editing. These contracts extend, not replace,
 - A successful HTTP envelope alone is insufficient: require valid nonempty
   compaction output. Missing billing facts cannot be synthesized.
 
-## Uploads
+## Transcription Uploads
+
+- Check the Client Key and transcription permission before polling the body. Keep
+  the Provider's mixed-group and OAuth selection checks. Read the form against
+  the authenticated snapshot's request limit, counting actual bytes including
+  the epilogue. Non-audio data has a separate 64 KiB budget. Return
+  `413 request_too_large` for either overflow, including late upload failures.
+- A buffered first chunk is not a complete body. Only one sender may take the
+  remaining stream. Never replay it or capture audio in outbound diagnostics.
+  Explicit ingress dumps and raw capture tasks may include consumed audio.
+  Keep account egress, privacy and profile processing on the normal client.
+- Verify forwarding before the last chunk arrives, late language/format fields,
+  cancellation, invalid tails and premature upstream success. A complete small
+  form still uses buffered validation. Responses remain JSON or plain text.
+
+## Image Uploads
 
 - Authenticate before consuming multipart. Bound the form to 64 MiB, each part
   to 50 MiB and input images to 16.

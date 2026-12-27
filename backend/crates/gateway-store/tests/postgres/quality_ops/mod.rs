@@ -1077,6 +1077,7 @@ async fn quality_account_rename_keeps_recovery_ownership() {
                 account_id: "acct_quality_a".into(),
                 custom_name: Some(Some("renamed account".into())),
                 enabled: false,
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: AccountWeight::DEFAULT,
                 group_ids: Vec::new(),

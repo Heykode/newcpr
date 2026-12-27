@@ -17,7 +17,14 @@ impl PgLogCleanupStore {
     }
 
     pub(super) async fn run_next_batch(&self) -> AdminStoreResult<BatchOutcome> {
-        let mut tx = self.pool.begin().await.map_err(unavailable)?;
+        let mut connection = self
+            .budget
+            .background_connection(&self.pool, "delete expired records")
+            .await
+            .map_err(unavailable)?;
+        let mut tx = sqlx::Connection::begin(&mut *connection)
+            .await
+            .map_err(unavailable)?;
         sqlx::query("set local statement_timeout='5s'")
             .execute(&mut *tx)
             .await

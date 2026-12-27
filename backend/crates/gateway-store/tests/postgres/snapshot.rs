@@ -349,3 +349,167 @@ impl Provider for SnapshotTestProvider {
         ))
     }
 }
+
+async fn initial_revision(database: &TestDatabase) -> u64 {
+    sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn revision_readers_share_only_a_query_started_after_they_arrived() {
+    use gateway_core::routing::snapshot::SnapshotStorePort;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let Some(database) = TestDatabase::create("revision_readers").await else {
+        return;
+    };
+    let leases = Arc::new(AtomicUsize::new(0));
+    let observed = leases.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .before_acquire(move |_, _| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_with(
+            (*database.pool.connect_options())
+                .clone()
+                .options([("search_path", database.schema.as_str())]),
+        )
+        .await
+        .unwrap();
+    let base = initial_revision(&database).await;
+    let repo = PgRuntimeSnapshotRepository::new(pool.clone());
+    let read = || SnapshotStorePort::current_config_revision(&repo);
+    assert_eq!(read().await.unwrap().get(), base);
+
+    // 占用唯一连接，再取消最早进入的请求，后来者应选出新的读取者
+    let connection = pool.acquire().await.unwrap();
+    leases.store(0, Ordering::SeqCst);
+    let mut first = read();
+    assert!(futures::poll!(&mut first).is_pending());
+    let mut waiting = futures::future::join_all((0..64).map(|_| read()));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    sqlx::query("update runtime_settings set config_revision = config_revision + 1 where id = 1")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drop(first);
+    drop(connection);
+    for result in waiting.await {
+        assert_eq!(result.unwrap().get(), base + 1);
+    }
+    assert_eq!(leases.load(Ordering::SeqCst), 1);
+
+    sqlx::query("update runtime_settings set config_revision = config_revision + 1 where id = 1")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(read().await.unwrap().get(), base + 2);
+    assert_eq!(leases.load(Ordering::SeqCst), 2);
+
+    // 等待连接时合并的后来者仍然看到 SQL 发出前已提交的变更
+    let connection = pool.acquire().await.unwrap();
+    leases.store(0, Ordering::SeqCst);
+    let mut first = read();
+    assert!(futures::poll!(&mut first).is_pending());
+    let mut second = read();
+    assert!(futures::poll!(&mut second).is_pending());
+    sqlx::query("update runtime_settings set config_revision = config_revision + 1 where id = 1")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drop(connection);
+    let (left, right) = futures::join!(first, second);
+    assert_eq!(left.unwrap().get(), base + 3);
+    assert_eq!(right.unwrap().get(), base + 3);
+    assert_eq!(leases.load(Ordering::SeqCst), 1);
+    pool.close().await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn blocked_revision_readers_time_out_together_and_recheck_after_recovery() {
+    use gateway_core::routing::snapshot::SnapshotStorePort;
+    use std::time::Duration;
+
+    let Some(database) = TestDatabase::create("revision_timeout").await else {
+        return;
+    };
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_millis(500))
+        .connect_with(
+            (*database.pool.connect_options())
+                .clone()
+                .options([("search_path", database.schema.as_str())]),
+        )
+        .await
+        .unwrap();
+    let base = initial_revision(&database).await;
+    let repo = PgRuntimeSnapshotRepository::new(pool.clone());
+    let read = || SnapshotStorePort::current_config_revision(&repo);
+    assert_eq!(read().await.unwrap().get(), base);
+    let mut blocker = database.pool.begin().await.unwrap();
+    sqlx::query("lock table runtime_settings in access exclusive mode")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    sqlx::query("update runtime_settings set config_revision = config_revision + 1 where id = 1")
+        .execute(&mut *blocker)
+        .await
+        .unwrap();
+    let blocked = futures::future::join_all((0..32).map(|_| read()));
+    let results = tokio::time::timeout(Duration::from_secs(3), blocked)
+        .await
+        .expect("readers must not wait for the database lock to clear");
+    assert!(results.iter().all(Result::is_err));
+    // 一次请求负责确认恢复，其他请求不重复消耗超时预算，取消后可由后来者接管
+    let mut probe = read();
+    assert!(futures::poll!(&mut probe).is_pending());
+    for _ in 0..32 {
+        assert!(matches!(
+            futures::poll!(read()),
+            std::task::Poll::Ready(Err(_))
+        ));
+    }
+    drop(probe);
+    blocker.commit().await.unwrap();
+    assert_eq!(read().await.unwrap().get(), base + 1);
+    pool.close().await;
+    database.close().await;
+}
+
+#[tokio::test]
+async fn full_revision_backlog_rejects_excess_and_releases_cancelled_readers() {
+    use gateway_core::{concurrency::MAX_TOTAL_WAITING, routing::snapshot::SnapshotStorePort};
+    let Some(database) = TestDatabase::create("revision_backlog").await else {
+        return;
+    };
+    let base = initial_revision(&database).await;
+    let repo = PgRuntimeSnapshotRepository::new(database.pool.clone());
+    let read = || SnapshotStorePort::current_config_revision(&repo);
+    let mut waiting = Vec::new();
+    for _ in 0..MAX_TOTAL_WAITING {
+        let mut pending = read();
+        assert!(futures::poll!(&mut pending).is_pending());
+        waiting.push(pending);
+    }
+    assert!(matches!(
+        futures::poll!(read()),
+        std::task::Poll::Ready(Err(_))
+    ));
+    drop(waiting.pop());
+    let mut replacement = read();
+    assert!(futures::poll!(&mut replacement).is_pending());
+    drop(waiting);
+    assert_eq!(replacement.await.unwrap().get(), base);
+    database.close().await;
+}

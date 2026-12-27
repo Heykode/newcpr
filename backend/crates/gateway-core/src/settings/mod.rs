@@ -2,7 +2,7 @@
 
 mod openai;
 mod websocket;
-pub use openai::OpenAiRequestSettings;
+pub use openai::{OpenAiCorrelationScope, OpenAiRequestSettings};
 pub use websocket::OpenAiWebSocketPoolSettings;
 pub mod privacy;
 pub mod prompt_rewrite;

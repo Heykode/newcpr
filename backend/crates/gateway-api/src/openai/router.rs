@@ -37,6 +37,10 @@ pub(crate) fn router() -> Router<ApiState> {
         // 官方 OpenAI 模型详情合同使用 path ID；它不属于 Admin API 约束。
         .route("/v1/models/{model_id}", get(model_detail))
         .merge(live::router())
+        .route(
+            super::transcription::TRANSCRIPTIONS_PATH,
+            post(super::transcription::transcribe),
+        )
         .merge(super::video::router())
         .merge(super::peer_link::router())
         // OpenAI 数据面正文属于客户端/上游协议；代理不能用私有大小上限提前拒绝

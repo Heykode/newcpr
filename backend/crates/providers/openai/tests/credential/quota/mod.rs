@@ -45,6 +45,7 @@ fn wire_profile() -> CodexWireProfileState {
         codex_version: "0.144.0".to_owned(),
         desktop_version: "1.0.0".to_owned(),
         desktop_build: "1".to_owned(),
+        chromium_major: None,
         os_type: "linux".to_owned(),
         os_version: "6.8".to_owned(),
         arch: "x86_64".to_owned(),
@@ -837,6 +838,66 @@ async fn payment_required_is_authoritative_quota_exhaustion_without_fabricated_u
         Some(QuotaEvidence::PaymentRequired)
     );
     assert!(!store.has_quota(account_id));
+}
+
+#[tokio::test]
+async fn manual_and_periodic_quota_refresh_share_a_guard_independent_of_oauth() {
+    use gateway_core::provider_ports::{
+        ProviderLeaseAcquisition, ProviderLeasePort, ProviderLeaseRequest,
+        ProviderRefreshLeaseRequest,
+    };
+    let store = Arc::new(MemoryAccountStore::default());
+    let account_id = "acct_quota_guard";
+    create_account(&store, account_id).await;
+    let account = store.account(account_id).unwrap();
+    let leases = Arc::new(crate::support::TestLeaseCoordinator::default());
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rate_limit": {"allowed": true, "primary_window": {"used_percent": 1}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let service = quota_service_with_base_url(
+        &store,
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        server.uri(),
+    )
+    .with_leases(leases.clone());
+    let acquire = |request| leases.try_acquire(ProviderLeaseRequest::Refresh(request));
+    let ProviderLeaseAcquisition::Acquired(_oauth) = acquire(ProviderRefreshLeaseRequest::new(
+        account.id().clone(),
+        account.revision(),
+    ))
+    .await
+    .unwrap() else {
+        panic!("expected an independent OAuth guard")
+    };
+    let ProviderLeaseAcquisition::Acquired(held) =
+        acquire(ProviderRefreshLeaseRequest::quota(&account))
+            .await
+            .unwrap()
+    else {
+        panic!("expected a quota guard")
+    };
+    assert!(matches!(
+        service.refresh_account(account.id()).await,
+        Err(CodexCredentialQuotaError::Store { .. })
+    ));
+    let summary = service.synchronize().await.unwrap();
+    assert_eq!((summary.transient, summary.updated), (1, 0));
+    assert!(server.received_requests().await.unwrap().is_empty());
+    held.release().await.unwrap();
+    service.refresh_account(account.id()).await.unwrap();
+    assert!(store.has_quota(account_id));
+    assert!(matches!(
+        acquire(ProviderRefreshLeaseRequest::quota(&account))
+            .await
+            .unwrap(),
+        ProviderLeaseAcquisition::Acquired(_)
+    ));
 }
 
 #[tokio::test]

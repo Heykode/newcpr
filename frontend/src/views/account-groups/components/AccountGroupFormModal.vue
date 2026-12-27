@@ -52,6 +52,7 @@ const permissions = computed(() => [
   { key: 'allowSound', label: t('groups.editor.sound'), help: t('groups.editor.soundHelp') },
   { key: 'allowVideoUnderstanding', label: t('groups.editor.videoUnderstanding'), help: t('groups.editor.videoUnderstandingHelp') },
   { key: 'allowLive', label: t('groups.editor.live'), help: t('groups.editor.liveHelp') },
+  { key: 'allowTranscription', label: t('groups.editor.transcription'), help: t('groups.editor.transcriptionHelp') },
 ] as const)
 </script>
 

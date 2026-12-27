@@ -27,6 +27,7 @@ export interface AccountCreateForm {
   enabled: boolean
   requestProxySource: RequestProxySource
   concurrencyLimit: string
+  rpmLimit: string
   weight: string
   modelAccess?: AccountModelAccess
   groupIds: string[]
@@ -56,6 +57,7 @@ export function emptyAccountCreateForm(): AccountCreateForm {
     enabled: true,
     requestProxySource: 'account',
     concurrencyLimit: '',
+    rpmLimit: '',
     weight: '1',
     groupIds: [],
     step: 'settings',
@@ -95,7 +97,7 @@ export function accountCreateEgress(form: AccountCreateForm, openai: boolean) {
 
 export function accountImportScheduling(form: AccountCreateForm) {
   const parse = form.importTemplate ? parseTemplateSchedulingForm : parseAccountSchedulingForm
-  return parse(form.concurrencyLimit, form.weight)
+  return parse(form.concurrencyLimit, form.weight, form.rpmLimit)
 }
 
 export function accountImportSettings(
@@ -131,7 +133,7 @@ export function accountImportSettings(
     ...(requestProxySource === undefined ? {} : { requestProxySource }),
     ...(egressMode === undefined ? {} : { egressMode }),
     ...scheduling.values,
-    ...(form.importTemplate && (scheduling.values.concurrencyLimit === null || scheduling.values.weight === null)
+    ...(form.importTemplate && (scheduling.values.concurrencyLimit === null || scheduling.values.weight === null || scheduling.values.rpmLimit === null)
       ? { preserveBlankScheduling: true }
       : {}),
     groupIds: [...new Set(form.groupIds)],

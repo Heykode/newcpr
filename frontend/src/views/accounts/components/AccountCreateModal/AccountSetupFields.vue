@@ -63,6 +63,7 @@ defineExpose({ validate: () => settingsRef.value?.validate() })
       v-model:enabled="form.enabled"
       v-model:request-proxy-source="form.requestProxySource"
       v-model:concurrency-limit="form.concurrencyLimit"
+      v-model:rpm-limit="form.rpmLimit"
       v-model:weight="form.weight"
       v-model:model-access="form.modelAccess"
       v-model:selected-group-ids="form.groupIds"

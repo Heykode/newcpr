@@ -466,7 +466,16 @@ impl CodexWireProfileConfig {
 
 impl From<CodexWireProfileConfig> for CodexWireProfile {
     fn from(value: CodexWireProfileConfig) -> Self {
+        use crate::transport::profile::baseline;
+        let baseline = baseline::MACOS_RELEASE;
+        let chromium_major = (value.desktop_version == baseline.version
+            && value.desktop_build == baseline.build
+            && value.codex_version == baseline.core.version
+            && value.os_type == baseline::MACOS_ENVIRONMENT.os_type
+            && value.arch == baseline::MACOS_ENVIRONMENT.arch)
+            .then_some(baseline.chromium_major);
         Self {
+            chromium_major,
             passthrough: false,
             client_kind: Default::default(),
             raw_user_agent: None,

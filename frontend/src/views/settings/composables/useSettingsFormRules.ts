@@ -22,6 +22,7 @@ export function useSettingsFormRules(form: SettingsForm) {
     'refreshMarginSeconds': integer(settingsLimits.refreshMarginSeconds),
     'refreshConcurrency': integer(settingsLimits.refreshConcurrency),
     'maxConcurrentPerAccount': integer(settingsLimits.maxConcurrentPerAccount),
+    'maxRpmPerAccount': integer(settingsLimits.maxRpmPerAccount),
     'openaiGuardianReservedConcurrency': integer(settingsLimits.openaiGuardianReservedConcurrency),
     'sessionAffinityTtlHours': integer(settingsLimits.sessionAffinityTtlHours),
     'requestIntervalMs': integer(settingsLimits.requestIntervalMs),

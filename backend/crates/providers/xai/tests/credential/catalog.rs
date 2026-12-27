@@ -7,8 +7,8 @@ use futures::future::{BoxFuture, join_all};
 use gateway_core::account::duty::ShiftUsage;
 use gateway_core::account::{
     AccountStateChange, CredentialCasUpdate, CredentialRevision, CredentialState,
-    OpaqueProviderData, ProviderAccountId, ProviderAccountStore, ProviderAccountUpdate,
-    QuotaAccessChange, QuotaEvidence, QuotaObservation, QuotaState,
+    OpaqueProviderData, PlaintextCredential, ProviderAccountId, ProviderAccountStore,
+    ProviderAccountUpdate, QuotaAccessChange, QuotaEvidence, QuotaObservation, QuotaState,
 };
 use gateway_core::provider_ports::{
     ProviderCatalogCacheKey, ProviderCatalogCachePort, ProviderStoreError,
@@ -24,7 +24,8 @@ use provider_xai::{
 };
 
 use crate::support::{
-    MemoryGrokCatalogCache, MemoryProviderAccountStore, account_id, create_input, seed_input,
+    MemoryGrokCatalogCache, MemoryProviderAccountStore, account_id, create_input, prepare_input,
+    seed_input,
 };
 
 const OFFICIAL_FIXTURE: &[u8] =
@@ -264,6 +265,37 @@ async fn catalog_query_caches_each_plan_and_returns_strict_union() {
     );
 }
 
+async fn seed_expired_refresh_token(store: &MemoryProviderAccountStore, suffix: &str) {
+    let mut expired = prepare_input(&create_input(suffix, "subject-expired")).unwrap();
+    let mut fields = expired.credential.into_inner();
+    fields.insert(
+        "refresh_token_expires_at".into(),
+        serde_json::json!("2000-01-01T00:00:00Z"),
+    );
+    expired.credential = PlaintextCredential::new(fields);
+    store.create_account(expired).await.unwrap();
+}
+
+#[tokio::test]
+async fn catalog_query_checks_refresh_expiry_and_keeps_sources_across_batches() {
+    let (store, repository) = repository_with_accounts(&[]).await;
+    for index in 0..129 {
+        let mut input = create_input(&format!("source-{index}"), &format!("subject-{index}"));
+        input.account.plan_type = Some(format!("fixture-{index}"));
+        seed_input(&store, &input).await.unwrap();
+    }
+    seed_expired_refresh_token(&store, "expired").await;
+    let transport = QueueCatalogTransport::from_bodies((0..130).map(|_| OFFICIAL_FIXTURE.to_vec()));
+    let service = crate::support::grok_catalog_service(
+        repository,
+        transport.clone(),
+        MemoryGrokCatalogCache::shared(),
+    );
+    let models = service.query_models().await.expect("all eligible plans");
+    assert_eq!(transport.calls(), 129);
+    assert_eq!(models[0].request_model().as_str(), "grok-4.5");
+}
+
 #[tokio::test]
 async fn single_account_catalog_refresh_and_read_use_provider_cache_boundary() {
     let (store, repository) =
@@ -404,11 +436,19 @@ async fn manual_catalog_refresh_replaces_the_shared_plan_cache() {
 
 #[tokio::test]
 async fn catalog_refresh_falls_back_within_the_same_plan() {
-    let (_, repository) = repository_with_accounts(&[
+    let (store, repository) = repository_with_accounts(&[
         ("catalog-fallback-a", "subject-fallback-a"),
         ("catalog-fallback-b", "subject-fallback-b"),
     ])
     .await;
+    // 不同套餐的损坏凭据不得影响目标套餐的回退
+    let mut input = create_input("catalog-fallback-0", "subject-other-plan");
+    input.account.plan_type = Some("premium".into());
+    let mut unrelated = prepare_input(&input).unwrap();
+    unrelated.credential = PlaintextCredential::new(Default::default());
+    store.create_account(unrelated).await.unwrap();
+    let target = account_id("catalog-fallback-b");
+    store.set_enabled(&target, false).await.unwrap();
     let transport = QueueCatalogTransport::from_results([
         Err(GrokModelCatalogTransportError::new(
             GrokModelCatalogTransportErrorKind::Unavailable,
@@ -425,7 +465,7 @@ async fn catalog_refresh_falls_back_within_the_same_plan() {
     );
 
     let catalog = service
-        .refresh_account_catalog(&account_id("catalog-fallback-a"))
+        .refresh_account_catalog(&target)
         .await
         .expect("second account fills the plan catalog");
 
@@ -435,13 +475,17 @@ async fn catalog_refresh_falls_back_within_the_same_plan() {
 
 #[tokio::test]
 async fn catalog_refresh_stops_after_three_failed_accounts_in_one_plan() {
-    let (_, repository) = repository_with_accounts(&[
+    let (store, repository) = repository_with_accounts(&[
         ("catalog-limit-a", "subject-limit-a"),
         ("catalog-limit-b", "subject-limit-b"),
         ("catalog-limit-c", "subject-limit-c"),
-        ("catalog-limit-d", "subject-limit-d"),
     ])
     .await;
+    // 过期候选不占请求次数，达到上限后不再加载更靠后的凭据
+    seed_expired_refresh_token(&store, "catalog-limit-aa").await;
+    let mut excess = prepare_input(&create_input("catalog-limit-d", "subject-limit-d")).unwrap();
+    excess.credential = PlaintextCredential::new(Default::default());
+    store.create_account(excess).await.unwrap();
     let transport = QueueCatalogTransport::from_results((0..3).map(|_| {
         Err(GrokModelCatalogTransportError::new(
             GrokModelCatalogTransportErrorKind::Unavailable,

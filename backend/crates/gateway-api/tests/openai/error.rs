@@ -21,6 +21,7 @@ async fn media_group_denials_reach_http_without_retry_or_generic_policy_code() {
             "video_understanding_disabled",
         ),
         (DeniedGroupFeature::Live, "live_disabled"),
+        (DeniedGroupFeature::Transcription, "transcription_disabled"),
     ] {
         let provider = ProviderError::group_feature_denied(feature);
         assert_eq!(provider.send_state(), UpstreamSendState::NotSent);
@@ -152,6 +153,18 @@ async fn key_budget_errors_preserve_limit_code_and_retry_after() {
             serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(body["error"]["code"], code);
     }
+}
+
+#[test]
+fn stale_configuration_reports_unavailable_instead_of_invalid_key() {
+    assert_eq!(
+        gateway_error_contract(GatewayError::runtime_configuration_unavailable().kind()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "runtime_configuration_unavailable"
+        )
+    );
 }
 
 #[test]

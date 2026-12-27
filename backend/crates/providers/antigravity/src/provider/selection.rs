@@ -173,6 +173,7 @@ impl AntigravityProvider {
                     selection.policy.request_interval(),
                     ctx.deadline(),
                 )
+                .with_rpm_limit(selection.policy.rpm_limit(account))
                 .with_detail(ctx.lease_detail(Some(model.as_str())))
                 .with_cancellation(ctx.cancellation().clone());
                 match self

@@ -1,4 +1,4 @@
-//! 请求资源的续期任务随 guard 回收；失败不能让仍在执行的请求失去并发约束。
+//! 请求资源的续期任务随 guard 回收；失败不能让仍在执行的请求失去并发约束
 
 use std::time::Duration;
 
@@ -15,10 +15,26 @@ pub(crate) struct LeaseRenewal(tokio::task::JoinHandle<()>);
 impl LeaseRenewal {
     pub(crate) fn spawn(
         deadline: Deadline,
+        initial_ttl: Option<Duration>,
         cancellation: Option<(CancellationToken, RequestLeaseKind)>,
         mut renew: impl FnMut(Duration) -> BoxFuture<'static, StoreResult<bool>> + Send + 'static,
-    ) -> Self {
-        Self(tokio::spawn(async move {
+    ) -> Option<Self> {
+        let renew_interval = REQUEST_LEASE_TTL / 3;
+        let mut ttl = initial_ttl
+            .unwrap_or(REQUEST_LEASE_TTL)
+            .min(REQUEST_LEASE_TTL);
+        if let Some(remaining) = deadline.remaining() {
+            // 首租能覆盖显式截止且请求会在正常复核周期内结束，无需启动续期任务
+            if initial_ttl.is_some() && remaining <= ttl.min(renew_interval) {
+                return None;
+            }
+            ttl = ttl.min(remaining);
+        }
+        let started = tokio::time::Instant::now();
+        let mut expires = started + ttl;
+        // 刚取得的租约以剩余租期为准，接管未知租龄的租约时立即核验
+        let mut next = initial_ttl.map(|_| started + ttl / 3);
+        let task = tokio::spawn(async move {
             let cancelled = async {
                 match &cancellation {
                     Some((cancellation, _)) => cancellation.cancelled().await,
@@ -26,8 +42,18 @@ impl LeaseRenewal {
                 }
             };
             tokio::pin!(cancelled);
-            let mut expires = tokio::time::Instant::now() + deadline.bounded(REQUEST_LEASE_TTL);
             let failure = loop {
+                if let Some(at) = next {
+                    tokio::select! {
+                        biased;
+                        () = &mut cancelled => return,
+                        () = tokio::time::sleep_until(at.min(expires)) => {}
+                    }
+                    // 唤醒时可能已经错过续期窗口，到期优先于发起下一次续期
+                    if tokio::time::Instant::now() >= expires {
+                        break LeaseFailure::Expired;
+                    }
+                }
                 let ttl = deadline.bounded(REQUEST_LEASE_TTL);
                 if ttl.is_zero() {
                     break LeaseFailure::Expired;
@@ -41,7 +67,7 @@ impl LeaseRenewal {
                 let delay = match result {
                     Ok(Ok(true)) => {
                         expires = renewed_until;
-                        REQUEST_LEASE_TTL / 3
+                        renew_interval
                     }
                     Ok(Ok(false)) => break LeaseFailure::Lost,
                     Err(_) => break LeaseFailure::RenewalTimedOut,
@@ -50,14 +76,9 @@ impl LeaseRenewal {
                         Duration::from_secs(1)
                     }
                 };
-                tokio::select! {
-                    biased;
-                    () = &mut cancelled => return,
-                    () = tokio::time::sleep_until(expires) => break LeaseFailure::Expired,
-                    () = tokio::time::sleep(delay) => {}
-                }
+                next = Some(tokio::time::Instant::now() + delay);
             };
-            // 显式执行截止由 Core 归类为 timeout，租约不把它抢先改成 cancelled。
+            // 显式执行截止由 Core 归类为 timeout，租约不把它抢先改成 cancelled
             if !deadline.is_elapsed()
                 && let Some((cancellation, kind)) = &cancellation
             {
@@ -66,7 +87,8 @@ impl LeaseRenewal {
                     failure,
                 });
             }
-        }))
+        });
+        Some(Self(task))
     }
 }
 

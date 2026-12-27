@@ -14,7 +14,7 @@ use gateway_core::engine::execution::{
     ExecutionSession, StartExecution, StartProviderExecution, StartedExecution,
 };
 use gateway_core::error::{GatewayError, GatewayErrorKind};
-use gateway_core::operation::Operation;
+use gateway_core::operation::{HttpUpload, Operation};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -28,11 +28,21 @@ pub(super) const LIVE_KEY: &str = "sk_live_test";
 #[derive(Clone, Default)]
 pub(super) struct LiveCapture {
     captured: Arc<Mutex<Option<StartProviderExecution>>>,
+    json_response: Option<bytes::Bytes>,
     session: Arc<Mutex<Option<Box<dyn ExecutionSession>>>>,
     gateway: Option<Arc<dyn gateway_core::live::LiveGateway>>,
+    pub(super) client: Option<AuthenticatedClient>,
+    pub(super) inspect_upload: Option<fn(HttpUpload) -> BoxFuture<'static, ()>>,
 }
 
 impl LiveCapture {
+    pub(super) fn with_json(body: bytes::Bytes) -> Arc<Self> {
+        Arc::new(Self {
+            json_response: Some(body),
+            ..Self::default()
+        })
+    }
+
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
@@ -60,7 +70,10 @@ impl ExecutionService for LiveCapture {
         plaintext: &str,
     ) -> Result<AuthenticatedClient, ClientAuthenticationError> {
         if plaintext == LIVE_KEY {
-            Ok(authenticated_client(LIVE_KEY))
+            Ok(self
+                .client
+                .clone()
+                .unwrap_or_else(|| authenticated_client(LIVE_KEY)))
         } else {
             Err(ClientAuthenticationError::InvalidKey)
         }
@@ -91,9 +104,28 @@ impl ExecutionService for LiveCapture {
         &self,
         request: StartProviderExecution,
     ) -> BoxFuture<'_, Result<StartedExecution, GatewayError>> {
+        let inspect = self.inspect_upload.map(|inspect| {
+            let Operation::ProviderHttp(http) = &request.operation else {
+                panic!("expected HTTP")
+            };
+            inspect(http.payload().upload().unwrap().clone())
+        });
         *self.captured.lock().expect("capture") = Some(request);
-        if let Some(session) = self.session.lock().unwrap().take() {
+        let session = self.session.lock().unwrap().take().or_else(|| {
+            self.json_response.clone().map(|body| {
+                Box::new(super::endpoint::BufferedJsonSession::success(
+                    body,
+                    200,
+                    vec![],
+                    Arc::default(),
+                )) as Box<dyn ExecutionSession>
+            })
+        });
+        if let Some(session) = session {
             return Box::pin(async move {
+                if let Some(inspect) = inspect {
+                    inspect.await;
+                }
                 Ok(StartedExecution {
                     request_id: gateway_core::engine::ModelRequestId::new("req_live").unwrap(),
                     created_at: std::time::SystemTime::now(),

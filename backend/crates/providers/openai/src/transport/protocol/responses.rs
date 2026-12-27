@@ -208,6 +208,7 @@ pub struct CodexResponsesRequest {
     pub client_user_agent: Option<String>,
     /// 已鉴权客户端 API key 的稳定 ID，用于事实归因和连接历史续接隔离。
     pub client_api_key_id: Option<String>,
+    pub(crate) correlation_scope: gateway_core::settings::OpenAiCorrelationScope,
     pub(crate) history_protocol: HistoryProtocol,
     pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
     /// Original protocol anchors retained across wire projections and owned continuations.
@@ -781,6 +782,7 @@ impl CodexResponsesRequest {
             client_ip: None,
             client_user_agent: None,
             client_api_key_id: None,
+            correlation_scope: Default::default(),
             history_protocol: HistoryProtocol::Responses,
             identity_seed: None,
             correlation_originals: std::collections::BTreeMap::new(),

@@ -17,11 +17,26 @@ use super::{
 
 /// 收集一个 Provider 原生 JSON 响应，并在 Core commit 后按原始 bytes 交付。
 pub(super) async fn collect_raw_json_response(started: StartedExecution) -> Response {
-    let response = collect_raw_json_session(started.session).await;
+    collect_rendered_response(started, |body| Some(EndpointBody::Json(body))).await
+}
+
+pub(super) enum EndpointBody {
+    Json(Bytes),
+    Text(String),
+}
+
+pub(super) async fn collect_rendered_response(
+    started: StartedExecution,
+    render: impl FnOnce(Bytes) -> Option<EndpointBody> + Send,
+) -> Response {
+    let response = collect_raw_json_session(started.session, render).await;
     super::with_model_request_id(response, &started.request_id)
 }
 
-async fn collect_raw_json_session(session: Box<dyn ExecutionSession>) -> Response {
+async fn collect_raw_json_session(
+    session: Box<dyn ExecutionSession>,
+    render: impl FnOnce(Bytes) -> Option<EndpointBody> + Send,
+) -> Response {
     let mut execution = PendingExecution::new(session);
     let Some(session) = execution.session_mut() else {
         return invalid_upstream_response();
@@ -33,7 +48,7 @@ async fn collect_raw_json_session(session: Box<dyn ExecutionSession>) -> Respons
             return execution.record_response_status(response).await;
         }
     };
-    let body = match raw_json_body(events) {
+    let body = match raw_json_body(events).and_then(render) {
         Some(body) => body,
         None => {
             let response = invalid_upstream_response();
@@ -48,7 +63,7 @@ async fn collect_raw_json_session(session: Box<dyn ExecutionSession>) -> Respons
         .filter(StatusCode::is_success)
         .unwrap_or(StatusCode::OK);
     let response_headers = session.response_headers().to_vec();
-    let response = json_body_response(body, status, &response_headers);
+    let response = endpoint_body_response(body, status, &response_headers);
     let Some(session) = execution.session_mut() else {
         return invalid_upstream_response();
     };
@@ -88,16 +103,20 @@ fn raw_json_body(events: Vec<ProviderEvent>) -> Option<Bytes> {
     body
 }
 
-fn json_body_response(
-    body: Bytes,
+fn endpoint_body_response(
+    body: EndpointBody,
     status: StatusCode,
     response_headers: &[ProviderResponseHeader],
 ) -> Response {
-    let mut response = Response::new(Body::from(body));
+    let (body, mime) = match body {
+        EndpointBody::Json(bytes) => (Body::from(bytes), "application/json"),
+        EndpointBody::Text(text) => (Body::from(text), "text/plain; charset=utf-8"),
+    };
+    let mut response = Response::new(body);
     *response.status_mut() = status;
     response
         .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        .insert(CONTENT_TYPE, HeaderValue::from_static(mime));
     for (name, value) in super::responses::forwardable_response_headers(response_headers) {
         response.headers_mut().append(name, value);
     }

@@ -134,6 +134,18 @@ async fn scoped_account_list_empty_scope_does_not_use_database() {
             .expect("empty scope without a database connection")
             .is_empty()
     );
+    let omissions = gateway_core::account::AccountCatalogOmissions {
+        documents: Vec::new(),
+        exceptions: Vec::new(),
+        as_of: std::time::SystemTime::now(),
+    };
+    assert!(
+        repository
+            .list_catalog_candidates(&provider, &[], &omissions)
+            .await
+            .expect("empty catalog scope without a database connection")
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -166,6 +178,46 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
     ]
     .map(|id| ProviderAccountId::new(id).expect("account id"));
 
+    let disabled = repository
+        .get_account(&account_ids[1])
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!disabled.enabled());
+    let revision = disabled.revision();
+    let mut batch = vec![(&account_ids[0], revision); 128];
+    batch.push((&account_ids[5], revision));
+    let records = repository
+        .load_credentials(&provider, &batch)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), batch.len());
+    for (record, (expected, _)) in records.iter().zip(&batch) {
+        assert_eq!(record.account.id(), *expected);
+    }
+    for invalid in [
+        (&account_ids[2], revision),
+        (&account_ids[4], revision),
+        (
+            &account_ids[0],
+            gateway_core::account::CredentialRevision::new(2).unwrap(),
+        ),
+    ] {
+        batch[127] = invalid;
+        assert!(
+            repository
+                .load_credentials(&provider, &batch)
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        repository
+            .get_account(&account_ids[4])
+            .await
+            .unwrap()
+            .is_none()
+    );
     let scoped = repository
         .list_for_provider_accounts(&provider, &account_ids)
         .await

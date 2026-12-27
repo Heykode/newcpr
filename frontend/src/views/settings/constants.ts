@@ -27,6 +27,7 @@ export const settingsLimits = {
   refreshMarginSeconds: { min: 0, max: Number.MAX_SAFE_INTEGER },
   refreshConcurrency: { min: 0, max: 4_294_967_295 },
   maxConcurrentPerAccount: { min: 0, max: 4_294_967_295 },
+  maxRpmPerAccount: { min: 0, max: 4_294_967_295 },
   openaiGuardianReservedConcurrency: { min: 0, max: 4_294_967_295 },
   sessionAffinityTtlHours: { min: 1, max: 720 },
   requestIntervalMs: { min: 0, max: Number.MAX_SAFE_INTEGER },

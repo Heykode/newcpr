@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{TestDatabase, runtime_settings::settings_replacement};
 
-fn expect_session_defaults(settings: &mut Value) {
+fn expect_runtime_upgrade_defaults(settings: &mut Value) {
     let mode = settings
         .as_object_mut()
         .unwrap()
@@ -23,6 +23,13 @@ fn expect_session_defaults(settings: &mut Value) {
     settings["session_error_protection_json"] =
         json!(gateway_core::account::SessionErrorProtection::default());
     settings["session_error_protection_revision"] = json!(1);
+    // 0132、0133 保持单机未绑定、全局不限频，保留原有请求设置。
+    settings["cluster_id"] = Value::Null;
+    settings["cluster_timezone"] = Value::Null;
+    settings["coordination_generation"] = Value::Null;
+    settings["coordination_initialized"] = json!(false);
+    settings["max_rpm_per_account"] = json!(0);
+    settings["openai_request_settings_json"]["correlationScope"] = json!("client_account");
 }
 
 #[tokio::test]
@@ -46,7 +53,7 @@ async fn session_settings_upgrade_preserves_all_existing_runtime_fields() {
             .fetch_one(&db.pool)
     };
     let mut expected = read().await.unwrap();
-    expect_session_defaults(&mut expected);
+    expect_runtime_upgrade_defaults(&mut expected);
     super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
     assert_eq!(read().await.unwrap(), expected);
     super::TEST_MIGRATOR.run(&db.pool).await.unwrap();
@@ -339,6 +346,7 @@ async fn prompt_rules_admin_adapter_preserves_omission_clears_explicitly_and_aud
             refresh_margin_seconds: s.refresh_margin_seconds,
             refresh_concurrency: s.refresh_concurrency,
             max_concurrent_per_account: s.max_concurrent_per_account,
+            max_rpm_per_account: s.max_rpm_per_account,
             overload_wait_action: gateway_core::settings::OverloadWaitAction::SwitchAccount,
             overload_retry_delays_seconds: vec![30, 60, 120],
             openai_guardian_reserved_concurrency: None,
@@ -480,7 +488,7 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
     // 0125 只补齐过载动作和间隔，不推进原有设置修订号。
     expected_settings["overload_wait_action"] = json!("switch_account");
     expected_settings["overload_retry_delays_seconds"] = json!([30, 60, 120]);
-    expect_session_defaults(&mut expected_settings);
+    expect_runtime_upgrade_defaults(&mut expected_settings);
     let updated_at = |row: &Value| {
         chrono::DateTime::parse_from_rfc3339(row["updated_at"].as_str().unwrap()).unwrap()
     };
@@ -515,6 +523,14 @@ async fn schedule_upgrade_preserves_existing_rows_and_backfills_only_agy_deadlin
                 .as_object_mut()
                 .unwrap()
                 .insert("quota_group_limited_until".into(), Value::Null)
+                .is_none()
+        );
+        // 0133 让存量账号继承全局限频，而不是显式设为不限。
+        assert!(
+            account
+                .as_object_mut()
+                .unwrap()
+                .insert("rpm_limit".into(), Value::Null)
                 .is_none()
         );
     }

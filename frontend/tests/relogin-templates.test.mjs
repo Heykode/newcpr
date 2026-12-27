@@ -72,7 +72,7 @@ test('managed exit templates do not require or toggle Excel', () => {
 })
 
 test('templates roundtrip scheduling, groups and proxy without sharing mutable arrays', () => {
-  const config = { name: 'Team', enabled: false, concurrencyLimit: 8, weight: 19, groupIds: ['group-a'], outboundProxyId: 'proxy-a' }
+  const config = { name: 'Team', enabled: false, concurrencyLimit: 8, rpmLimit: 0, weight: 19, groupIds: ['group-a'], outboundProxyId: 'proxy-a' }
   const form = templateForm(config)
   assert.equal(JSON.stringify(templateConfig(form)), JSON.stringify(config))
   form.groupIds.push('group-b')
@@ -83,6 +83,7 @@ test('templates roundtrip scheduling, groups and proxy without sharing mutable a
     name: 'Defaults',
     enabled: true,
     concurrencyLimit: null,
+    rpmLimit: null,
     weight: null,
     groupIds: [],
     preserveOutboundProxy: true,

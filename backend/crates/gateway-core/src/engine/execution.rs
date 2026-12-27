@@ -39,8 +39,8 @@ use crate::lifecycle::{CancellationToken, Deadline, LeaseGuard, REQUEST_LEASE_TT
 use crate::operation::{Operation, ProviderSessionState};
 use crate::policy::{ClientApiKeyId, ClientPolicy};
 use crate::routing::{
-    ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId, RoutingContext,
-    RuntimeSnapshot, UpstreamModelId,
+    ConfigRevision, ProviderCatalogUnavailable, PublicModelDescriptor, PublicModelId,
+    RoutingContext, RuntimeSnapshot, UpstreamModelId,
 };
 use crate::runtime::RuntimeSnapshotHandle;
 
@@ -501,10 +501,9 @@ impl DefaultExecutionService {
                 ClientAuthenticationError::InvalidKey => {
                     GatewayError::new(GatewayErrorKind::Unauthorized, "Client API key is invalid.")
                 }
-                ClientAuthenticationError::SnapshotUnavailable => GatewayError::new(
-                    GatewayErrorKind::Internal,
-                    "Gateway configuration is unavailable.",
-                ),
+                ClientAuthenticationError::SnapshotUnavailable => {
+                    GatewayError::runtime_configuration_unavailable()
+                }
             })?;
         if let Some(check) = provider_access {
             request.client.set_provider_access(check);
@@ -736,7 +735,7 @@ impl DefaultExecutionService {
             deadline_at,
             plan.request_tuning(),
         ));
-        let admission = cancellation
+        let (admission, checked_revision) = cancellation
             .run_until_cancelled(self.acquire_client_admission(
                 &client,
                 &request_id,
@@ -752,9 +751,17 @@ impl DefaultExecutionService {
                 )
             })??;
         let admission_decision_ms = duration_ms(admission_started_at.elapsed());
-        if let Some(budget) = &self.budget
-            && let Err(error) = budget.admit(client.policy.key_id().clone()).await
-        {
+        if let Some(budget) = &self.budget {
+            let decision = cancellation
+                .run_until_cancelled(budget.admit(client.policy.key_id().clone()))
+                .await
+                .unwrap_or_else(|| Err(gateway_error_from_engine(&EngineError::Cancelled)));
+            if let Err(error) = decision {
+                admission.release().await;
+                return Err(error);
+            }
+        }
+        if let Err(error) = self.check_admission_policy(&client, checked_revision) {
             admission.release().await;
             return Err(error);
         }
@@ -871,6 +878,25 @@ impl DefaultExecutionService {
         })
     }
 
+    fn check_admission_policy(
+        &self,
+        client: &AuthenticatedClient,
+        checked_revision: ConfigRevision,
+    ) -> Result<ConfigRevision, GatewayError> {
+        let snapshot = self
+            .snapshots
+            .acquire()
+            .map_err(|_| GatewayError::runtime_configuration_unavailable())?;
+        // 同一版只需核对一次授权目录；有效期仍按每次唤醒的时钟复核。
+        if client.policy.authorize().is_err()
+            || (snapshot.revision() != checked_revision
+                && !snapshot.matches_client_policy(&client.policy))
+        {
+            return Err(GatewayError::runtime_configuration_unavailable());
+        }
+        Ok(snapshot.revision())
+    }
+
     async fn acquire_client_admission(
         &self,
         client: &AuthenticatedClient,
@@ -878,9 +904,10 @@ impl DefaultExecutionService {
         deadline: Deadline,
         tuning: crate::routing::RequestTuning,
         cancellation: CancellationToken,
-    ) -> Result<AdmissionLease, GatewayError> {
+    ) -> Result<(AdmissionLease, ConfigRevision), GatewayError> {
         let key = client.policy.key_id();
         let limits = client.policy.limits();
+        let mut checked_revision = client.snapshot.revision();
         let mut ticket: Option<super::key_wait::KeyWaitTicket> = None;
         let mut lease = AdmissionLease {
             renewal: None,
@@ -891,6 +918,7 @@ impl DefaultExecutionService {
             model_request_id: request_id.clone(),
         };
         loop {
+            let sent_at = std::time::Instant::now();
             let remaining = deadline.bounded(REQUEST_LEASE_TTL);
             let acquire_deadline = ticket.as_ref().map_or(deadline, |t| {
                 deadline.min(SystemTime::now() + t.remaining())
@@ -932,9 +960,10 @@ impl DefaultExecutionService {
                         key,
                         request_id,
                         deadline,
+                        Some(remaining.saturating_sub(sent_at.elapsed())),
                         cancellation.clone(),
                     ));
-                    return Ok(lease);
+                    return Ok((lease, checked_revision));
                 }
                 ClientAdmissionDecision::Rejected(reason) => {
                     lease.armed = false;
@@ -972,6 +1001,7 @@ impl DefaultExecutionService {
                     }
                     if let Some(ticket) = &ticket {
                         ticket.retry().await?;
+                        checked_revision = self.check_admission_policy(client, checked_revision)?;
                     }
                 }
             }
@@ -1034,12 +1064,10 @@ impl DefaultExecutionService {
     ) -> Result<AccountProbeResult, AccountProbeError> {
         let state_probe = matches!(&request.operation, Operation::Generate(generate) if generate.quality_probe().is_some());
         let timeout_duration = std::time::Duration::from_secs(if state_probe { 60 } else { 120 });
-        let snapshot = self.snapshots.acquire().map_err(|_| {
-            GatewayError::new(
-                GatewayErrorKind::Internal,
-                "Gateway configuration is unavailable.",
-            )
-        })?;
+        let snapshot = self
+            .snapshots
+            .acquire()
+            .map_err(|_| GatewayError::runtime_configuration_unavailable())?;
         let public_model = PublicModelId::new(request.upstream_model.as_str().to_owned())
             .map_err(|_| GatewayError::new(GatewayErrorKind::Unsupported, "invalid model"))?;
         let account_scope = Arc::new(
@@ -1207,12 +1235,10 @@ impl DefaultExecutionService {
             account_id: target.account_id().clone(),
             upstream_model: upstream_model.clone(),
         };
-        let snapshot = self.snapshots.acquire().map_err(|_| {
-            GatewayError::new(
-                GatewayErrorKind::Internal,
-                "Gateway configuration is unavailable.",
-            )
-        })?;
+        let snapshot = self
+            .snapshots
+            .acquire()
+            .map_err(|_| GatewayError::runtime_configuration_unavailable())?;
         let public_model =
             PublicModelId::new(upstream_model.as_str().to_owned()).map_err(|_| {
                 GatewayError::new(GatewayErrorKind::Unsupported, "Requested model is invalid.")

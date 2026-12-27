@@ -36,6 +36,7 @@ async fn platform_icons_are_account_owned_and_survive_native_credential_changes(
         enabled: None,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
+        rpm_limit: None,
         concurrency_limit: None,
         weight: None,
         model_access: None,
@@ -175,9 +176,7 @@ async fn icon_and_storage_upgrade_preserves_existing_data_and_exact_pending_vers
     let Some(db) = TestDatabase::create_with_migrator("icon_upgrade", &old).await else {
         return;
     };
-    let repository = PgProviderAccountRepository::new(db.pool.clone());
-    repository
-        .insert_provider_account(account("acct_upgrade_icon", "upgrade-icon-owner"))
+    insert_historical_account(&db, account("acct_upgrade_icon", "upgrade-icon-owner"))
         .await
         .unwrap();
     let before: serde_json::Value =

@@ -148,6 +148,7 @@ async fn optional_oauth_names_persist_and_bulk_import_applies_explicit_names() {
         enabled: true,
         turn_state_injection_enabled: None,
         request_proxy_source: None,
+        rpm_limit: None,
         concurrency_limit: Some(None),
         weight: Some(gateway_core::account::AccountWeight::DEFAULT),
         group_ids: vec![],
@@ -349,6 +350,7 @@ async fn custom_names_are_atomic_searchable_and_preserve_account_identity() {
         enabled: None,
         turn_state_injection_enabled: None,
         request_proxy_source: Default::default(),
+        rpm_limit: None,
         concurrency_limit: None,
         weight: None,
         group_ids: None,
@@ -680,6 +682,7 @@ async fn custom_names_and_retired_storage_survive_reimport_rotation_and_credenti
                     enabled: true,
                     turn_state_injection_enabled: None,
                     request_proxy_source: None,
+                    rpm_limit: None,
                     concurrency_limit: Some(None),
                     weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                     group_ids: vec![],
@@ -1753,6 +1756,7 @@ async fn disabled_accounts_are_exclusive_in_status_filters_counts_and_sorting() 
                         enabled,
                         turn_state_injection_enabled: Some(false),
                         request_proxy_source: Default::default(),
+                        rpm_limit: None,
                         concurrency_limit: None,
                         weight: gateway_core::account::AccountWeight::DEFAULT,
                         group_ids: Vec::new(),
@@ -2322,6 +2326,56 @@ async fn terminal_credential_list_preserves_grouped_filters_and_unpaged_collecti
         .expect("paged credential collection");
     assert_eq!(page.items.len(), 200);
     assert!(page.next_cursor.is_some());
+    let tail = store
+        .list_credentials(
+            &provider,
+            CredentialListQuery {
+                credential_state: None,
+                enabled: None,
+                window: CredentialListWindow::Page {
+                    cursor: page.next_cursor,
+                    page_size: PageSize::new(200).unwrap(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(tail.config_revision, page.config_revision);
+    assert_eq!(tail.items.len(), 5);
+    assert!(tail.next_cursor.is_none());
+    assert!(
+        tail.items
+            .iter()
+            .all(|item| !page.items.iter().any(|old| old.id == item.id))
+    );
+    let empty = store
+        .list_credentials(
+            &provider,
+            CredentialListQuery {
+                credential_state: Some(CredentialStateFilter::Exact(CredentialState::Unknown)),
+                enabled: Some(true),
+                window: CredentialListWindow::All,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.config_revision, page.config_revision);
+    let id = ProviderAccountId::new(tail.items[0].id.clone()).unwrap();
+    let detail = store
+        .credential_details(&provider, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.config_revision, page.config_revision);
+    assert_eq!(detail.credential.id, id.as_str());
+    assert!(
+        store
+            .credential_details(&ProviderKind::new("openai").unwrap(), &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let invalid_group = store
         .list_credentials(
@@ -2797,6 +2851,7 @@ async fn terminal_admin_mutations_keep_revision_account_and_audit_atomic() {
                 enabled: false,
                 turn_state_injection_enabled: None,
                 request_proxy_source: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: Vec::new(),
@@ -2884,6 +2939,7 @@ async fn account_proxy_edits_preserve_credentials_and_clear_egress_without_audit
         enabled: true,
         turn_state_injection_enabled: Some(false),
         request_proxy_source: Default::default(),
+        rpm_limit: None,
         concurrency_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         group_ids: vec![],
@@ -3048,6 +3104,7 @@ async fn account_enable_preserves_facts_and_explicit_recovery_clears_them() {
                 enabled: Some(true),
                 turn_state_injection_enabled: None,
                 request_proxy_source: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: None,
                 group_ids: None,
@@ -3171,6 +3228,7 @@ async fn transport_edit_only_changes_preference_and_rejects_stale_forms_atomical
             model_access: None,
             custom_name: None,
             request_proxy_source: None,
+            rpm_limit: None,
             concurrency_limit: None,
             weight: gateway_core::account::AccountWeight::DEFAULT,
             group_ids: vec![],
@@ -3346,6 +3404,7 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
                 enabled: Some(false),
                 turn_state_injection_enabled: Some(true),
                 request_proxy_source: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: Some(gateway_core::account::AccountConcurrencyLimit::new(7)),
                 weight: Some(gateway_core::account::AccountWeight::new(25).expect("weight")),
                 group_ids: Some(vec![AccountGroupId::new(GROUP_ID).expect("group ID")]),
@@ -3396,6 +3455,7 @@ async fn terminal_batch_update_replaces_state_and_groups_once_or_rolls_back_ever
                 enabled: Some(true),
                 turn_state_injection_enabled: Some(false),
                 request_proxy_source: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                 group_ids: Some(vec![
@@ -3628,6 +3688,7 @@ async fn authorization_create_returns_existing_account_id_when_identity_is_upser
             enabled: false,
             turn_state_injection_enabled: Some(true),
             request_proxy_source: Default::default(),
+            rpm_limit: None,
             concurrency_limit: Some(None),
             weight: gateway_core::account::AccountWeight::new(9),
             group_ids: Vec::new(),
@@ -3873,6 +3934,7 @@ async fn core_refresh_cas_updates_profile_and_credential_under_one_revision() {
             access_token_expires_at: Some(Utc::now() + TimeDelta::minutes(5)),
             next_refresh_at: None,
             enabled: true,
+            rpm_limit: None,
             concurrency_limit: None,
             weight: gateway_core::account::AccountWeight::DEFAULT,
             credential_state: CredentialState::Ready,
@@ -4217,6 +4279,7 @@ async fn provider_account_admin_mutations_are_scoped_audited_and_atomic() {
             enabled: Some(false),
             turn_state_injection_enabled: None,
             request_proxy_source: Default::default(),
+            rpm_limit: None,
             concurrency_limit: None,
             weight: Some(gateway_core::account::AccountWeight::DEFAULT),
             group_ids: Some(Vec::new()),
@@ -4584,6 +4647,33 @@ async fn disabled_account_preserves_user_state_during_refresh_writes() {
     database.close().await;
 }
 
+// Seed pre-0133 schemas without running the current account writer against old tables.
+async fn insert_historical_account(
+    db: &TestDatabase,
+    account: NewProviderAccount,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "insert into provider_accounts (id, provider_kind, name, email, upstream_user_id,
+         upstream_account_id, plan_type, authentication_kind, provider_credentials_json,
+         credential_revision, has_refresh_token, access_token_expires_at, enabled, weight,
+         credential_state, credential_observed_at, created_at, updated_at)
+         values ($1,$2,$1,$3,$4,$5,$6,$7,$8,1,false,$9,true,1,
+         case when $4::text is null then 'unknown' else 'ready' end,now(),now(),now())",
+    )
+    .bind(account.id)
+    .bind(account.provider_kind)
+    .bind(account.email)
+    .bind(account.upstream_user_id)
+    .bind(account.upstream_account_id)
+    .bind(account.plan_type)
+    .bind(account.authentication_kind)
+    .bind(account.provider_credentials_json.as_value())
+    .bind(account.access_token_expires_at)
+    .execute(&db.pool)
+    .await?;
+    Ok(())
+}
+
 pub(super) fn account(id: &str, upstream_user_id: &str) -> NewProviderAccount {
     NewProviderAccount {
         preserve_catalog_etag: None,
@@ -4602,6 +4692,7 @@ pub(super) fn account(id: &str, upstream_user_id: &str) -> NewProviderAccount {
         access_token_expires_at: Some(Utc::now() + TimeDelta::hours(1)),
         next_refresh_at: None,
         enabled: true,
+        rpm_limit: None,
         concurrency_limit: None,
         weight: gateway_core::account::AccountWeight::DEFAULT,
         credential_state: CredentialState::Ready,
@@ -4824,6 +4915,7 @@ async fn proxy_edit_preserves_an_inflight_token_refresh() {
                 enabled: true,
                 turn_state_injection_enabled: Some(false),
                 request_proxy_source: Default::default(),
+                rpm_limit: None,
                 concurrency_limit: None,
                 weight: gateway_core::account::AccountWeight::DEFAULT,
                 group_ids: vec![],
@@ -4895,6 +4987,7 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         enabled: false,
         turn_state_injection_enabled: Some(true),
         request_proxy_source: Default::default(),
+        rpm_limit: Some(Some(0)),
         concurrency_limit: Some(AccountConcurrencyLimit::new(3)),
         weight: AccountWeight::new(7),
         group_ids: vec![AccountGroupId::new(GROUP_ID).expect("group ID")],
@@ -4925,6 +5018,16 @@ async fn account_import_settings_apply_atomically_to_new_and_existing_identities
         .await
         .expect("saved settings");
         assert_eq!(row, (false, Some(3), 7, true, Some("DeepSeek".to_owned())));
+        assert_eq!(
+            repository
+                .load_provider_account(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .summary
+                .rpm_limit,
+            Some(0)
+        );
         assert_eq!(account_group_ids(&database.pool, id).await, [GROUP_ID]);
         assert_eq!(
             repository
@@ -5028,6 +5131,7 @@ async fn account_import_state_setting_preserves_omission_and_applies_explicit_va
             enabled: true,
             turn_state_injection_enabled: state,
             request_proxy_source: Default::default(),
+            rpm_limit: None,
             concurrency_limit: Some(None),
             weight: Some(gateway_core::account::AccountWeight::DEFAULT),
             group_ids: vec![],
@@ -5095,6 +5199,7 @@ async fn disabling_quota_credits_revokes_credit_only_access_even_with_a_late_obs
             enabled: None,
             turn_state_injection_enabled: None,
             request_proxy_source: None,
+            rpm_limit: None,
             concurrency_limit: None,
             weight: None,
             model_access: None,

@@ -9,7 +9,6 @@ import {
   getUsageRecords,
 } from '@/api'
 import { useTablePageSize } from '@/composables/useTablePageSize'
-import { withMinimumDuration } from '@/utils/async'
 import { usageSearchParam } from '../utils/search'
 import { useUsageInsights } from './useUsageInsights'
 
@@ -42,6 +41,8 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   const search = computed(() => usageSearchParam(searchQuery.value))
   const providerQuery = options.provider ?? shallowRef('')
   let tableParams = snapshot()
+  // 明细可以单独刷新；图表切换和诊断翻页须沿用上次整页查询的范围。
+  let analyticsParams = tableParams
   const refreshingList = shallowRef(false)
   let confirmed = { page: currentPage.value, size: pageSize.value }
   let tableRequestId = 0
@@ -54,8 +55,7 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     ...options.filters?.value,
   })
   let tableFilterKey = filterKey()
-  const scopedParams = () => tableParams
-  const analytics = useUsageInsights(scopedParams)
+  const analytics = useUsageInsights(() => analyticsParams)
   const { loadUsageAnalytics } = analytics
 
   function handleDiagnosticPageChange(page: number) {
@@ -95,16 +95,17 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
     if (scope === 'all') {
       resetPagination()
       tableParams = snapshot()
+      analyticsParams = tableParams
       tableFilterKey = filterKey()
     }
 
     await Promise.all([
       ...(options.active.value ? [loadUsagePage(background)] : []),
-      ...(scope === 'all' ? [loadUsageAnalytics(tableParams)] : []),
+      ...(scope === 'all' ? [loadUsageAnalytics()] : []),
     ])
   }
 
-  async function loadUsagePage(background: boolean) {
+  async function loadUsagePage(background: boolean, params = tableParams) {
     const requestId = ++tableRequestId
     tableController?.abort()
     tableController = new AbortController()
@@ -116,11 +117,13 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
         errorOrigin: options.recordStatus?.value === 'error' && options.errorOrigin?.value !== 'all' ? options.errorOrigin?.value : undefined,
         currentPage: currentPage.value,
         pageSize: pageSize.value,
-        ...tableParams,
+        ...params,
       }, { signal: tableController.signal })
       if (requestId !== tableRequestId)
         return
 
+      // 刷新和翻页竞争时，只有最后成功的请求才能推进后续翻页的时间范围。
+      tableParams = params
       records.value = result.items
       pageSize.value = result.pageSize
       totalRecords.value = result.total
@@ -142,11 +145,13 @@ export function useUsageRecordsTable(options: UseUsageRecordsTableOptions) {
   }
 
   async function refreshUsageRecords() {
-    if (refreshingList.value || loading.value)
+    if (disposed || !options.active.value || refreshingList.value || loading.value)
       return
+    if (tableFilterKey !== filterKey())
+      return reloadLatestTable()
     refreshingList.value = true
     try {
-      await withMinimumDuration(reloadLatestTable)
+      await loadUsagePage(true, snapshot())
     }
     finally {
       refreshingList.value = false

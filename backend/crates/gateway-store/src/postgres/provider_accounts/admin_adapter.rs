@@ -63,7 +63,6 @@ pub struct PgAdminAccountStore {
     pub(super) pool: PgPool,
     pub(super) accounts: PgProviderAccountRepository,
     observability: PgObservabilityRepository,
-    control_plane: PgControlPlaneRepository,
     cooldowns: Option<Arc<dyn ProviderCooldownPort>>,
     query_budget: ObservabilityQueryBudget,
 }
@@ -77,10 +76,9 @@ impl PgAdminAccountStore {
         query_budget: ObservabilityQueryBudget,
     ) -> Self {
         Self {
-            pool: pool.clone(),
             accounts,
             observability: PgObservabilityRepository::new(pool.clone(), None, query_budget.clone()),
-            control_plane: PgControlPlaneRepository::new(pool),
+            pool,
             cooldowns,
             query_budget,
         }
@@ -97,6 +95,17 @@ impl PgAdminAccountStore {
             accounts = accounts.with_error_protection(store.clone());
         }
         Self::with_repository(pool, accounts, cooldowns, query_budget)
+    }
+
+    async fn read<T, Q: Future<Output = StoreResult<T>>>(
+        &self,
+        operation: &'static str,
+        query: impl FnOnce(crate::postgres::ObservabilityConnection) -> Q,
+    ) -> AdminStoreResult<T> {
+        self.query_budget
+            .run(&self.pool, operation, query)
+            .await
+            .map_err(|error| admin_store_error(ENTITY, error))
     }
 
     async fn usage_observations(
@@ -295,22 +304,26 @@ impl PgAdminAccountStore {
         if account_ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let rows = sqlx::query_as::<_, (String, String, String, String, bool)>(
-            "select m.provider_account_id, g.id, g.name, g.color, g.enabled
+        let rows = self
+            .read(
+                "load account group references",
+                |mut connection| async move {
+                    sqlx::query_as::<_, (String, String, String, String, bool)>(
+                        "select m.provider_account_id, g.id, g.name, g.color, g.enabled
              from account_group_accounts m
              join account_groups g on g.id = m.account_group_id
              where m.provider_account_id = any($1::text[])
              order by m.provider_account_id, g.id",
-        )
-        .bind(account_ids)
-        .fetch_all(&self.accounts.pool)
-        .await
-        .map_err(|_| {
-            admin_store_error(
-                ENTITY,
-                postgres_unavailable("load account group references"),
+                    )
+                    .bind(account_ids)
+                    .fetch_all(&mut *connection)
+                    .await
+                    .map_err(|error| {
+                        postgres_unavailable("load account group references").with_source(error)
+                    })
+                },
             )
-        })?;
+            .await?;
         let mut groups = BTreeMap::<String, Vec<AccountGroupRef>>::new();
         for (account_id, group_id, name, color, enabled) in rows {
             let id = AccountGroupId::new(group_id).map_err(|_| {
@@ -565,62 +578,58 @@ impl AccountStore for PgAdminAccountStore {
         account_id: &str,
         runtime: gateway_admin::model::accounts::AccountRuntimeSnapshot,
     ) -> AdminStoreResult<Option<AccountPageItem>> {
-        let record = self
-            .accounts
-            .load_provider_account(account_id)
+        require_nonempty(ENTITY, "id", account_id).map_err(|e| admin_store_error(ENTITY, e))?;
+        let row = self.read("load account details", |mut connection| async move {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "select a.*, display.platform_icon, display.provider_credentials_json->>'transport' as account_transport,
+                        p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
+                        case when a.provider_kind = 'openai' and a.request_proxy_source = 'account'
+                             then coalesce(e.mode, es.default_mode) end as effective_egress_mode,
+                        p.detected_location_json, coalesce(p.last_location_detection_json->>'status','') as location_status
+                 from ({} and id = $1) a
+                 join provider_accounts display on display.id = a.id
+                 left join provider_egress_account_overrides e on e.provider_account_id = a.id
+                 left join provider_egress_settings es on es.id = 1
+                 left join outbound_proxies p on p.id = a.outbound_proxy_id",
+                PgProviderAccountRepository::SUMMARY_SELECT
+            )))
+            .bind(account_id)
+            .fetch_optional(&mut *connection)
             .await
-            .map_err(|error| admin_store_error(ENTITY, error))?;
-        let Some(record) = record else {
+            .map_err(|error| postgres_unavailable("load account details").with_source(error))
+        }).await?;
+        let Some(row) = row else {
             return Ok(None);
         };
+        let platform_icon = get(&row, "platform_icon").map_err(|e| admin_store_error(ENTITY, e))?;
+        let transport = get::<Option<String>>(&row, "account_transport")
+            .map_err(|e| admin_store_error(ENTITY, e))?;
+        let outbound_proxy_summary =
+            account_proxy_summary(&row).map_err(|e| admin_store_error(ENTITY, e))?;
+        let effective_egress_mode =
+            account_egress_mode(&row).map_err(|e| admin_store_error(ENTITY, e))?;
+        let summary = account_summary_from_row(row).map_err(|e| admin_store_error(ENTITY, e))?;
         let now = Utc::now();
         let (projection, model_cooldowns) =
-            super::runtime::account_directory_projection(&record.summary, now.into(), &runtime);
-        let account_id = record.summary.id.clone();
+            super::runtime::account_directory_projection(&summary, now.into(), &runtime);
+        let account_id = summary.id.clone();
         let mut groups = self
             .account_groups_by_account(std::slice::from_ref(&account_id))
             .await?;
-        let mut account = admin_account_record(record.summary)?;
+        let mut account = admin_account_record(summary)?;
         account.groups = groups.remove(&account_id).unwrap_or_default();
         account.quality_monitoring =
             crate::postgres::quality_ops::PgQualityOpsStore::new(self.pool.clone())
                 .account_monitoring(std::slice::from_ref(&account_id))
                 .await?
                 .remove(&account_id);
-        let row = sqlx::query(
-            "select a.platform_icon, p.name as proxy_name, p.last_test_success, p.last_test_ipv4, p.last_test_ipv6,
-                  case when a.provider_kind = 'openai' and a.request_proxy_source = 'account'
-                       then coalesce(e.mode, es.default_mode) end as effective_egress_mode,
-                  p.detected_location_json, coalesce(p.last_location_detection_json->>'status','') as location_status,
-                  coalesce(p.enabled, true) as outbound_proxy_enabled
-             from provider_accounts a
-             left join provider_egress_account_overrides e on e.provider_account_id = a.id
-             left join provider_egress_settings es on es.id = 1
-             left join outbound_proxies p on p.id = $2 where a.id=$1"
-        )
-        .bind(&account_id)
-        .bind(&account.outbound_proxy_id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| admin_store_error(ENTITY, postgres_unavailable("read account display").with_source(error)))?;
-        let platform_icon = get(&row, "platform_icon").map_err(|e| admin_store_error(ENTITY, e))?;
-        let outbound_proxy_summary =
-            account_proxy_summary(&row).map_err(|e| admin_store_error(ENTITY, e))?;
         Ok(Some(AccountPageItem {
-            connection: account_connection(
-                &account,
-                record
-                    .provider_credentials_json
-                    .as_value()
-                    .get("transport")
-                    .and_then(serde_json::Value::as_str),
-            ),
+            connection: account_connection(&account, transport.as_deref()),
             model_cooldowns,
             platform_icon,
             account,
             outbound_proxy_summary,
-            effective_egress_mode: account_egress_mode(&row)
-                .map_err(|e| admin_store_error(ENTITY, e))?,
+            effective_egress_mode,
             projection,
             in_flight: runtime
                 .in_flight
@@ -803,46 +812,63 @@ impl AccountStore for PgAdminAccountStore {
         provider_kind: &ProviderKind,
         query: CredentialListQuery,
     ) -> AdminStoreResult<CredentialPage> {
-        let (control_plane, accounts) = futures::try_join!(
-            self.control_plane.load_control_plane(),
-            self.accounts
-                .list_provider_accounts(Some(provider_kind.as_str()), true),
-        )
-        .map_err(|error| admin_store_error(ENTITY, error))?;
-        let mut accounts = accounts
-            .into_iter()
-            .filter(|account| account.provider_kind == provider_kind.as_str())
-            .filter(|account| {
-                query
-                    .credential_state
-                    .as_ref()
-                    .is_none_or(|expected| expected.matches(account.credential_state))
-            })
-            .filter(|account| {
-                query
-                    .enabled
-                    .is_none_or(|enabled| account.enabled == enabled)
-            })
-            .filter(|account| {
-                let CredentialListWindow::Page {
-                    cursor: Some(cursor),
-                    ..
-                } = &query.window
-                else {
-                    return true;
-                };
-                account.created_at > cursor.created_at
-                    || (account.created_at == cursor.created_at
-                        && account.id.as_str() > cursor.account_id.as_str())
-            })
-            .collect::<Vec<_>>();
-        if matches!(&query.window, CredentialListWindow::Page { .. }) {
-            accounts.sort_by(|left, right| {
-                left.created_at
-                    .cmp(&right.created_at)
-                    .then_with(|| left.id.cmp(&right.id))
-            });
-        }
+        use gateway_admin::model::provider_credentials::CredentialStateFilter;
+        let states = query.credential_state.map(|filter| match filter {
+            CredentialStateFilter::Exact(state) => vec![state.as_str()],
+            CredentialStateFilter::AnyOf(states) => {
+                states.into_iter().map(CredentialState::as_str).collect()
+            }
+        });
+        let (cursor, limit) = match &query.window {
+            CredentialListWindow::Page { cursor, page_size } => {
+                (cursor.as_ref(), Some(i64::from(page_size.get()) + 1))
+            }
+            CredentialListWindow::All => (None, None),
+        };
+        // 一次读取同一版本和对应的窗口，末页为空也返回版本。分页的 ID 顺序与 Rust 字节序一致。
+        let rows = self.read("list account credentials", |mut connection| async move {
+            let (order, result_order) = if limit.is_some() {
+                ("created_at, id collate \"C\"", "page.created_at, page.id collate \"C\"")
+            } else {
+                ("name, id", "page.name, page.id")
+            };
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "select settings.config_revision, page.*
+                 from runtime_settings settings
+                 left join (
+                   {} and provider_kind = $1
+                     and ($2::boolean is null or enabled = $2)
+                     and ($3::text[] is null or credential_state = any($3))
+                     and ($4::timestamptz is null or (created_at, id collate \"C\") > ($4, $5::text))
+                   order by {order} limit $6
+                 ) page on true where settings.id = 1 order by {result_order}",
+                 PgProviderAccountRepository::SUMMARY_SELECT
+            )))
+            .bind(provider_kind.as_str())
+            .bind(query.enabled)
+            .bind(states)
+            .bind(cursor.map(|cursor| cursor.created_at))
+            .bind(cursor.map(|cursor| cursor.account_id.as_str()))
+            .bind(limit)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|e| postgres_unavailable("list account credentials").with_source(e))
+        }).await?;
+        let first = rows
+            .first()
+            .ok_or_else(|| admin_store_error(ENTITY, invalid("missing runtime settings")))?;
+        let config_revision = revision_from_row(first)?;
+        let mut accounts = if get::<Option<&str>>(first, "id")
+            .map_err(|e| admin_store_error(ENTITY, e))?
+            .is_none()
+        {
+            Vec::new()
+        } else {
+            rows.into_iter()
+                .map(account_summary_from_row)
+                .collect::<StoreResult<Vec<_>>>()
+                .map_err(|e| admin_store_error(ENTITY, e))?
+        };
         let next_cursor = match query.window {
             CredentialListWindow::All => None,
             CredentialListWindow::Page { page_size, .. } => {
@@ -870,7 +896,7 @@ impl AccountStore for PgAdminAccountStore {
             }
         };
         Ok(CredentialPage {
-            config_revision: admin_revision(control_plane.settings.config_revision)?,
+            config_revision,
             items: accounts
                 .into_iter()
                 .map(admin_account_record)
@@ -884,20 +910,30 @@ impl AccountStore for PgAdminAccountStore {
         provider_kind: &ProviderKind,
         account_id: &CoreProviderAccountId,
     ) -> AdminStoreResult<Option<CredentialDetails>> {
-        let (control_plane, account) = futures::try_join!(
-            self.control_plane.load_control_plane(),
-            self.accounts.load_provider_account(account_id.as_str()),
-        )
-        .map_err(|error| admin_store_error(ENTITY, error))?;
-        account
-            .filter(|record| record.summary.provider_kind == provider_kind.as_str())
-            .map(|record| {
-                Ok(CredentialDetails {
-                    config_revision: admin_revision(control_plane.settings.config_revision)?,
-                    credential: admin_account_record(record.summary)?,
-                })
-            })
-            .transpose()
+        let row = self.read("load credential details", |mut connection| async move {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "select settings.config_revision, account.* from runtime_settings settings
+                 left join ({} and provider_kind = $1 and id = $2) account on true where settings.id = 1",
+                PgProviderAccountRepository::SUMMARY_SELECT
+            )))
+            .bind(provider_kind.as_str())
+            .bind(account_id.as_str())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(|e| postgres_unavailable("load credential details").with_source(e))
+        }).await?;
+        let config_revision = revision_from_row(&row)?;
+        if get::<Option<&str>>(&row, "id")
+            .map_err(|e| admin_store_error(ENTITY, e))?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let summary = account_summary_from_row(row).map_err(|e| admin_store_error(ENTITY, e))?;
+        Ok(Some(CredentialDetails {
+            config_revision,
+            credential: admin_account_record(summary)?,
+        }))
     }
 
     async fn credential_export_scopes(
@@ -908,15 +944,15 @@ impl AccountStore for PgAdminAccountStore {
             .iter()
             .map(CoreProviderAccountId::as_str)
             .collect::<Vec<_>>();
-        let rows: Vec<(String, String, String)> = sqlx::query_as(
+        let rows: Vec<(String, String, String)> = self.read("read credential export scopes", |mut connection| async move {
+            sqlx::query_as(
             "select id, provider_kind, authentication_kind from provider_accounts where id = any($1::text[])",
         )
         .bind(&ids)
-        .fetch_all(&self.accounts.pool)
+        .fetch_all(&mut *connection)
         .await
-        .map_err(|source| {
-            admin_store_error(ENTITY, postgres_unavailable("read credential export scopes").with_source(source))
-        })?;
+        .map_err(|source| postgres_unavailable("read credential export scopes").with_source(source))
+        }).await?;
         rows.into_iter()
             .map(|(id, kind, authentication_kind)| {
                 let provider_kind = ProviderKind::new(kind).map_err(|source| {
@@ -951,11 +987,17 @@ impl AccountStore for PgAdminAccountStore {
             .map(|(_, kind)| kind.as_str())
             .collect::<Vec<_>>();
         let records = self
-            .accounts
-            .load_export_records(provider_kind.as_str(), &ids, Some(&kinds))
-            .await
-            .map_err(|error| admin_store_error(ENTITY, error))?;
-        if records.len() != ids.len() {
+            .read("export account credentials", |mut connection| async move {
+                PgProviderAccountRepository::load_export_records(
+                    &mut *connection,
+                    provider_kind.as_str(),
+                    &ids,
+                    Some(&kinds),
+                )
+                .await
+            })
+            .await?;
+        if records.len() != accounts.len() {
             return Err(AdminStoreError::new(
                 AdminStoreErrorKind::NotFound,
                 ENTITY,
@@ -1081,6 +1123,7 @@ impl AccountStore for PgAdminAccountStore {
                 turn_state_injection_enabled: command.turn_state_injection_enabled,
                 request_proxy_source: command.request_proxy_source,
                 concurrency_limit: Some(command.concurrency_limit),
+                rpm_limit: command.rpm_limit,
                 weight: Some(command.weight),
                 model_access: command.model_access,
                 group_ids: Some(command.group_ids),
@@ -1179,6 +1222,7 @@ impl AccountStore for PgAdminAccountStore {
                 turn_state_injection_enabled: command.turn_state_injection_enabled,
                 request_proxy_source: command.request_proxy_source,
                 concurrency_limit: command.concurrency_limit,
+                rpm_limit: command.rpm_limit,
                 weight: command.weight,
                 model_access: command.model_access,
                 group_ids: command.group_ids,
@@ -1330,6 +1374,9 @@ pub(super) fn prepare_import(
             changed_fields.push("egress_mode".to_owned());
         }
         changed_fields.push("enabled".to_owned());
+        if settings.rpm_limit.is_some() {
+            changed_fields.push("rpm_limit".to_owned());
+        }
         if settings.concurrency_limit.is_some() {
             changed_fields.push("concurrency_limit".to_owned());
         }

@@ -178,6 +178,7 @@ impl CliReleaseService {
                                 codex_version: version.to_owned(),
                                 desktop_version: None,
                                 desktop_build: None,
+                                chromium_major: None,
                                 verified_at: Some(cached.verified_at().into()),
                             },
                         );
@@ -258,6 +259,7 @@ impl CliReleaseService {
                     codex_version: version.to_owned(),
                     desktop_version: None,
                     desktop_build: None,
+                    chromium_major: None,
                     verified_at: Some(verified_at),
                 })
             }
@@ -307,6 +309,7 @@ pub(super) fn seed_releases(state: &CodexWireProfileState) {
                 codex_version: baseline::CLI_RELEASE.version.to_owned(),
                 desktop_version: None,
                 desktop_build: None,
+                chromium_major: None,
                 verified_at: Some(baseline::CLI_RELEASE.verified_at()),
             },
         );

@@ -120,6 +120,7 @@ fn source_tree_should_match_frozen_machine_manifest() {
         "src/openai/router.rs",
         "src/openai/search/http.rs",
         "src/openai/search/mod.rs",
+        "src/openai/transcription.rs",
         "src/openai/video.rs",
         "src/openai/service.rs",
     ];
@@ -209,6 +210,7 @@ fn test_tree_should_match_frozen_rust_mirror() {
         "tests/openai/responses/websocket/session_protection.rs",
         "tests/openai/router.rs",
         "tests/openai/search/mod.rs",
+        "tests/openai/transcription.rs",
         "tests/openai/video.rs",
     ];
     expected.sort_unstable();

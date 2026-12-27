@@ -41,6 +41,11 @@ pub(crate) enum JsonEndpoint<'a> {
     AppsMcp(&'a str, AppsMcp<'a>),
 }
 
+pub(super) struct EndpointResponseMode {
+    pub(super) stream: bool,
+    pub(super) decode: bool,
+}
+
 impl CodexBackendClient {
     /// 向固定 Provider 端点发送一次原始 JSON；请求与成功响应正文均不经过 serde。
     pub(crate) async fn post_raw_json(
@@ -71,18 +76,13 @@ impl CodexBackendClient {
             }
         };
         append_passthrough_headers(&mut headers, passthrough_headers, &profile);
-        // Standalone endpoints have no proven owner for client continuation identity.
-        headers.remove("x-codex-turn-state");
-        headers.remove("x-codex-turn-metadata");
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        insert_optional_protocol_header(&mut headers, "x-codex-image-turn-id", image_turn_id);
-        insert_optional_protocol_header(
+        self.finish_endpoint_headers(
             &mut headers,
-            "x-codex-turn-metadata",
-            context.turn_metadata,
+            HeaderValue::from_static("application/json"),
+            image_turn_id,
+            context,
         );
 
-        let url = endpoint_url(&self.base_url, endpoint_path);
         let body = if self.privacy.is_some() {
             let mut value: serde_json::Value =
                 serde_json::from_slice(&body).map_err(CodexClientError::RequestBodyEncode)?;
@@ -116,10 +116,51 @@ impl CodexBackendClient {
         if !matches!(endpoint, JsonEndpoint::Native(_)) {
             super::client_video::clear_media_transport_headers(&mut headers);
             if let JsonEndpoint::AppsMcp(_, request) = endpoint {
+                let url = endpoint_url(&self.base_url, endpoint_path);
                 return self.apps_mcp(&url, request, body, headers, &profile).await;
             }
         }
 
+        self.send_json_endpoint(
+            endpoint_path,
+            &profile,
+            headers,
+            body.into(),
+            EndpointResponseMode {
+                stream,
+                decode: matches!(endpoint, JsonEndpoint::Native(_)),
+            },
+            context,
+        )
+        .await
+    }
+
+    pub(super) fn finish_endpoint_headers(
+        &self,
+        headers: &mut HeaderMap,
+        content_type: HeaderValue,
+        image_turn_id: Option<&str>,
+        context: CodexRequestContext<'_>,
+    ) {
+        // Standalone endpoints have no proven owner for client continuation identity.
+        headers.remove("x-codex-turn-state");
+        headers.remove("x-codex-turn-metadata");
+        headers.insert(CONTENT_TYPE, content_type);
+        insert_optional_protocol_header(headers, "x-codex-image-turn-id", image_turn_id);
+        insert_optional_protocol_header(headers, "x-codex-turn-metadata", context.turn_metadata);
+    }
+
+    pub(super) async fn send_json_endpoint(
+        &self,
+        endpoint_path: &str,
+        profile: &super::profile::CodexWireProfile,
+        headers: HeaderMap,
+        body: reqwest::Body,
+        mode: EndpointResponseMode,
+        context: CodexRequestContext<'_>,
+    ) -> CodexClientResult<EndpointResponse> {
+        let EndpointResponseMode { stream, decode } = mode;
+        let url = endpoint_url(&self.base_url, endpoint_path);
         let trace = context
             .trace
             .cloned()
@@ -134,15 +175,16 @@ impl CodexBackendClient {
                 .iter()
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
-        trace.capture_request("upstream.request.body", &body);
+        if endpoint_path != super::endpoints::TRANSCRIBE_PATH
+            && let Some(bytes) = body.as_bytes()
+        {
+            trace.capture_request("upstream.request.body", bytes);
+        }
         let headers_started_at = Instant::now();
         let response = self
-            .send_profiled_http(
-                &profile,
-                true,
-                matches!(endpoint, JsonEndpoint::Native(_)),
-                |client| client.post(url).headers(headers).body(body),
-            )
+            .send_profiled_http(profile, true, decode, |client| {
+                client.post(url).headers(headers).body(body)
+            })
             .await?;
         let upstream_headers_ms = elapsed_duration_millis(headers_started_at.elapsed());
         let http_version = http_version_name(response.version()).to_owned();

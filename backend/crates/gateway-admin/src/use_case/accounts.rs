@@ -1171,6 +1171,7 @@ impl AccountsService for DefaultAccountsService {
                         turn_state_injection_enabled: None,
                         request_proxy_source: Default::default(),
                         concurrency_limit: None,
+                        rpm_limit: None,
                         weight: None,
                         group_ids: None,
                         outbound_proxy: None,

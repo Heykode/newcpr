@@ -151,7 +151,8 @@
       "title": "批量編輯賬號",
       "selectionTitle": "編輯 {count} 個賬號",
       "proxyRequired": "請選擇代理",
-      "saved": "已更新 {count} 個賬號"
+      "saved": "已更新 {count} 個賬號",
+      "mixedHint": "多個值，保留原值"
     },
     "capacity": {
       "concurrentRequestsLimit": "賬號併發佔用 {value}，上限 {value2}",
@@ -280,7 +281,12 @@
       "weightHelp": "數值越高越優先，最高 100",
       "groupLabel": "所屬分組",
       "invalidConcurrency": "併發限制必須留空，或爲 1 到 {value} 的整數",
-      "weightMustBeIntegerFromTo": "權重必須是 1 到 100 的整數"
+      "weightMustBeIntegerFromTo": "權重必須是 1 到 100 的整數",
+      "rpmHelp": "單位為次/分鐘（RPM），按最近 60 秒統計。留空使用預設值，0 不限",
+      "templateRpmHelp": "最近 60 秒的請求上限，0 不限。留空保留原值，新帳號使用全域設定。",
+      "applyRpm": "套用請求頻率變更",
+      "keepCurrent": "保留原值",
+      "invalidRpm": "請求頻率可留空，或填寫 0 到 {value} 的整數"
     },
     "actions": {
       "deleteAccount": "刪除賬號",

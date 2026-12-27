@@ -138,10 +138,21 @@ fn quality_service(
     waiting: bool,
     ports: Arc<QualityPorts>,
 ) -> DefaultExecutionService {
+    quality_service_with_rpm(provider, interval, waiting, ports, 0)
+}
+
+fn quality_service_with_rpm(
+    provider: CodexProvider,
+    interval: Duration,
+    waiting: bool,
+    ports: Arc<QualityPorts>,
+    rpm: u32,
+) -> DefaultExecutionService {
     let kind = ProviderKind::new("openai").unwrap();
     let snapshot = RuntimeSnapshot::new(
         ConfigRevision::new(1).unwrap(),
-        AccountSelectionPolicy::new(RotationStrategy::Sticky, NonZeroU32::MIN, interval),
+        AccountSelectionPolicy::new(RotationStrategy::Sticky, NonZeroU32::MIN, interval)
+            .with_max_rpm_per_account(rpm),
         vec![kind.clone()],
         vec![ProviderModel::new(
             kind.clone(),
@@ -179,6 +190,66 @@ fn quality_service(
         ports.clone(),
         ports,
     )
+}
+
+#[tokio::test]
+async fn quality_rpm_wait_honors_redis_delay_and_cancellation_without_polling() {
+    for scenario in ["ready", "cancel", "disabled"] {
+        let accounts = Arc::new(MemoryAccountStore::default());
+        create_account(&accounts, "acct_scope_old").await;
+        let id = ProviderAccountId::new("acct_scope_old").unwrap();
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        leases.capacity.enabled.store(true, Ordering::SeqCst);
+        let delay = if scenario == "cancel" {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_millis(300)
+        };
+        *leases.capacity.next_rpm_retry.lock().unwrap() = Some(delay);
+        let server = local_server().await;
+        let service = quality_service_with_rpm(
+            waiting_provider(&accounts, leases.clone(), server.uri()),
+            Duration::ZERO,
+            false,
+            Arc::new(QualityPorts::default()),
+            1,
+        );
+        let cancellation = CancellationToken::new();
+        let check = service.quality_check(
+            AccountProbeRequest {
+                target: id.clone().into(),
+                provider_kind: ProviderKind::new("openai").unwrap(),
+                upstream_model: UpstreamModelId::new("gpt-5.4").unwrap(),
+                operation: http_generate_operation(),
+            },
+            cancellation.clone(),
+        );
+        tokio::pin!(check);
+        let started = std::time::Instant::now();
+        assert!(
+            timeout(Duration::from_millis(100), &mut check)
+                .await
+                .is_err()
+        );
+        assert_eq!(leases.capacity.safe_acquires.load(Ordering::SeqCst), 1);
+        assert!(server.received_requests().await.unwrap().is_empty());
+        if scenario == "cancel" {
+            cancellation.cancel();
+        } else if scenario == "disabled" {
+            accounts.set_enabled(&id, false).await.unwrap();
+        }
+        let result = timeout(Duration::from_secs(3), check).await.unwrap();
+        if scenario == "ready" {
+            result.unwrap();
+            assert!(started.elapsed() >= delay);
+            assert_eq!(leases.capacity.safe_acquires.load(Ordering::SeqCst), 2);
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        } else {
+            assert!(result.is_err());
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
+        assert!(leases.capacity.waits.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

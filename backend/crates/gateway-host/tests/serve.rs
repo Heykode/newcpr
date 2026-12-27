@@ -115,6 +115,15 @@ fn http_drain_keeps_writer_running_until_the_request_finishes() {
             let probe = start_workers(&host, false);
             probe.started.cancelled().await;
             let (router, entered, finish_request) = request_router(&host, &probe);
+            let router = router
+                .route(
+                    "/livez",
+                    get(|| async { axum::http::StatusCode::NO_CONTENT }),
+                )
+                .route(
+                    "/readyz",
+                    get(|| async { axum::http::StatusCode::NO_CONTENT }),
+                );
             let server = tokio::spawn(host.serve(router, handoff(&probe, &cancellation)));
             let mut client = connect_request(address).await;
             entered.cancelled().await;
@@ -122,6 +131,18 @@ fn http_drain_keeps_writer_running_until_the_request_finishes() {
             cancellation.cancel();
             wait_for_draining(connections.as_ref()).await;
             assert!(connections.try_register().is_err());
+            for (path, expected) in [("/livez", 204), ("/readyz", 503), ("/", 503)] {
+                let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+                let request =
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+                socket.write_all(request.as_bytes()).await.unwrap();
+                let mut response = String::new();
+                socket.read_to_string(&mut response).await.unwrap();
+                assert!(
+                    response.starts_with(&format!("HTTP/1.1 {expected} ")),
+                    "{path}"
+                );
+            }
             assert!(
                 tokio::time::timeout(Duration::from_millis(50), probe.cancelled.cancelled())
                     .await

@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseFormItem from '@/components/base/BaseForm/FormItem.vue'
 import BaseInput from '@/components/base/BaseInput.vue'
+import BaseSelect from '@/components/base/BaseSelect.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import HelpPopover from '@/components/HelpPopover.vue'
 import { t } from '@/i18n'
@@ -12,6 +13,10 @@ import RequestCountryCard from './RequestCountryCard.vue'
 
 defineProps<{ disabled: boolean }>()
 const settings = defineModel<OpenAiRequestSettings>({ required: true })
+const correlationOptions = computed(() => [
+  { value: 'client_account', label: t('settings.requestOptions.perAccount') },
+  { value: 'client_key', label: t('settings.requestOptions.acrossAccounts') },
+])
 const pool = defineModel<OpenAiWebSocketPoolSettings>('pool', { required: true })
 function optionalHeader(key: 'residency' | 'accountRoutingOverride') {
   return computed({
@@ -37,7 +42,16 @@ const fields = poolKeys.map(key => ({
       <BaseFormItem :label="t('settings.requestOptions.accountRoutingOverride')" :description="t('settings.requestOptions.accountRoutingOverrideHelp')">
         <BaseInput v-model="routing" :aria-label="t('settings.requestOptions.accountRoutingOverride')" placeholder="us / us_cr" clearable :disabled="disabled" />
       </BaseFormItem>
-      <BaseFormItem :label="t('settings.requestOptions.guardian')" :description="t('settings.requestOptions.guardianHelp')" class="sm:col-span-2">
+      <BaseFormItem :label="t('settings.requestOptions.correlationScope')">
+        <template #label-extra>
+          <HelpPopover
+            :label="t('settings.requestOptions.correlationScope')"
+            :content="[t('settings.requestOptions.correlationScopeHelp'), t('settings.requestOptions.perAccountHelp'), t('settings.requestOptions.acrossAccountsHelp')].join('\n')"
+          />
+        </template>
+        <BaseSelect v-model="settings.correlationScope" :label="t('settings.requestOptions.correlationScope')" :options="correlationOptions" :disabled="disabled" />
+      </BaseFormItem>
+      <BaseFormItem :label="t('settings.requestOptions.guardian')" :description="t('settings.requestOptions.guardianHelp')">
         <BaseSwitch v-model="settings.oauthGuardianReviewModel" :label="t('settings.requestOptions.guardian')" show-label :disabled="disabled" />
       </BaseFormItem>
     </div>

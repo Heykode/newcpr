@@ -30,6 +30,7 @@ async fn desktop_endpoints_use_the_current_bundled_release() {
             codex_version: core.to_owned(),
             desktop_version: desktop.to_owned(),
             desktop_build: build.to_owned(),
+            chromium_major: None,
             verified_at: Utc::now(),
         });
         let context = request_context("audit", Some("audit-account"));
@@ -151,6 +152,7 @@ fn deployment_routing_survives_artifact_updates_and_profile_selection() {
         codex_version: "2.0.0".to_owned(),
         desktop_version: "26.999.10000".to_owned(),
         desktop_build: "9999".to_owned(),
+        chromium_major: None,
         verified_at: Utc::now(),
     });
     let snapshot = profile.snapshot();

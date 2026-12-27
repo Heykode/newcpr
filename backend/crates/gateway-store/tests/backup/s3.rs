@@ -407,3 +407,66 @@ fn error_response(status: &str, code: &str) -> String {
         body.len()
     )
 }
+
+#[tokio::test]
+async fn repeated_delete_succeeds_only_for_a_confirmed_missing_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let storage = storage_config(&listener);
+    let adapter = S3ObjectStoreAdapter::new();
+    for (response, expected) in [
+        (
+            "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned(),
+            Ok(()),
+        ),
+        (error_response("404 Not Found", "NoSuchKey"), Ok(())),
+        (
+            error_response("404 Not Found", "NoSuchBucket"),
+            Err(code::UPSTREAM_FAILURE),
+        ),
+        (
+            "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_owned(),
+            Err(code::UPSTREAM_FAILURE),
+        ),
+        (
+            error_response("403 Forbidden", "AccessDenied"),
+            Err(code::S3_PERMISSION_DENIED),
+        ),
+        (
+            error_response("501 Not Implemented", "NoSuchKey"),
+            Err(code::UPSTREAM_FAILURE),
+        ),
+    ] {
+        let delete = adapter.delete_object(&storage, "backups/archive.dump");
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(3), delete),
+            async {
+                let (mut stream, request, _) = accept_request(&listener).await;
+                assert!(request.starts_with("DELETE "));
+                let target = request.split_whitespace().nth(1).unwrap();
+                assert_eq!(
+                    target.split('?').next(),
+                    Some("/backup-bucket/backups/archive.dump")
+                );
+                respond(&mut stream, &response).await;
+            }
+        );
+        assert_eq!(
+            result.unwrap().map_err(|error| error.code()),
+            expected,
+            "{response}"
+        );
+    }
+}
+
+fn storage_config(listener: &TcpListener) -> BackupStorageConfig {
+    BackupStorageConfig {
+        storage_revision: 1,
+        endpoint: format!("http://{}", listener.local_addr().unwrap()),
+        region: "auto".into(),
+        bucket: "backup-bucket".into(),
+        access_key_id: "test-access-key".into(),
+        secret_access_key: SecretString::from("test-secret-key"),
+        prefix: "backups".into(),
+        force_path_style: true,
+    }
+}

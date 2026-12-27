@@ -249,7 +249,14 @@ async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
     create_account(&stores[0], "acct_scope_same").await;
     create_account(&stores[1], "acct_scope_new").await;
     let mut captures = Vec::new();
-    for (account, passthrough) in [(0, false), (0, true), (1, false), (0, false)] {
+    for (account, passthrough, shared) in [
+        (0, false, false),
+        (0, true, false),
+        (1, false, false),
+        (0, false, false),
+        (0, false, true),
+        (1, true, true),
+    ] {
         for (window_number, websocket) in [(0, false), (0, true), (1, false), (1, true)] {
             let (base_url, capture): (
                 String,
@@ -316,6 +323,16 @@ async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
                         RequestAttemptContext::new(
                             ModelRequestId::new("req_correlation").unwrap(),
                             ClientApiKeyId::new("key_openai_contract").unwrap(),
+                        )
+                        .with_openai_request_settings(
+                            gateway_core::settings::OpenAiRequestSettings {
+                                correlation_scope: if shared {
+                                    gateway_core::settings::OpenAiCorrelationScope::ClientKey
+                                } else {
+                                    Default::default()
+                                },
+                                ..Default::default()
+                            },
                         )
                         .with_request_profile(profile.map(Arc::new)),
                         NonZeroU32::MIN,
@@ -522,6 +539,10 @@ async fn client_account_correlation_is_stable_without_a_known_previous_owner() {
     assert_eq!(captures[0].0[2], captures[8].0[2]);
     assert_ne!(captures[0].1, captures[8].1);
     assert_eq!(captures[0].2, captures[8].2);
+    assert_ne!(captures[0].1, captures[16].1);
+    for capture in &captures[17..] {
+        assert_eq!(&captures[16], capture);
+    }
 }
 
 #[tokio::test]

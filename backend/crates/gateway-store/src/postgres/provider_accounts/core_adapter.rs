@@ -15,6 +15,42 @@ fn loaded_credential_from_record(
     })
 }
 
+impl PgProviderAccountRepository {
+    async fn scheduling_accounts(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[CoreProviderAccountId],
+        omissions: Option<&gateway_core::account::AccountCatalogOmissions>,
+    ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = accounts
+            .iter()
+            .map(CoreProviderAccountId::as_str)
+            .collect::<Vec<_>>();
+        self.scheduling_reads
+            .run(
+                self.pool.options().get_acquire_timeout(),
+                crate::timing::observe(
+                    "pg_scheduling",
+                    self.list_provider_account_summaries(
+                        Some(provider.as_str()),
+                        false,
+                        Some(&ids),
+                        omissions,
+                    ),
+                ),
+            )
+            .await
+            .map_err(|error| CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, error))?
+            .map_err(core_store_error)?
+            .into_iter()
+            .map(core_account_from_summary)
+            .collect()
+    }
+}
+
 #[async_trait]
 impl ProviderAccountStore for PgProviderAccountRepository {
     async fn credential_refresh_proxy(
@@ -92,21 +128,8 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         accounts: &[CoreProviderAccountId],
         omissions: &gateway_core::account::AccountCatalogOmissions,
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        let ids = accounts
-            .iter()
-            .map(CoreProviderAccountId::as_str)
-            .collect::<Vec<_>>();
-        self.list_provider_account_summaries(
-            Some(provider.as_str()),
-            false,
-            Some(&ids),
-            Some(omissions),
-        )
-        .await
-        .map_err(core_store_error)?
-        .into_iter()
-        .map(core_account_from_summary)
-        .collect()
+        self.scheduling_accounts(provider, accounts, Some(omissions))
+            .await
     }
 
     async fn save_account_catalog(
@@ -178,6 +201,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
             next_refresh_at: account.account.next_refresh_at().map(DateTime::<Utc>::from),
             enabled: account.account.enabled(),
             concurrency_limit: account.account.concurrency_limit(),
+            rpm_limit: account.account.rpm_limit(),
             weight: account.account.weight(),
             model_access: Some(
                 account
@@ -195,10 +219,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         account: &CoreProviderAccountId,
     ) -> Result<Option<CoreProviderAccount>, CoreStoreError> {
-        self.load_provider_account(account.as_str())
+        self.list_provider_account_summaries(None, true, Some(&[account.as_str()]), None)
             .await
             .map_err(core_store_error)?
-            .map(|record| core_account_from_summary(record.summary))
+            .pop()
+            .map(core_account_from_summary)
             .transpose()
     }
 
@@ -229,24 +254,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         provider: &ProviderKind,
         account_ids: &[CoreProviderAccountId],
     ) -> Result<Vec<CoreProviderAccount>, CoreStoreError> {
-        if account_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let account_ids = account_ids
-            .iter()
-            .map(CoreProviderAccountId::as_str)
-            .collect::<Vec<_>>();
-        self.list_provider_account_summaries(
-            Some(provider.as_str()),
-            false,
-            Some(&account_ids),
-            None,
-        )
-        .await
-        .map_err(core_store_error)?
-        .into_iter()
-        .map(core_account_from_summary)
-        .collect()
+        self.scheduling_accounts(provider, account_ids, None).await
     }
 
     async fn list_refresh_candidates(
@@ -286,6 +294,41 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         let loaded = self.load_current_credential(account).await?;
         if loaded.account.revision().get() != expected_revision.get() {
             return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
+        }
+        Ok(loaded)
+    }
+
+    async fn load_credentials(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[(&CoreProviderAccountId, CoreCredentialRevision)],
+    ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
+        let mut loaded = Vec::with_capacity(accounts.len());
+        for batch in accounts.chunks(128) {
+            let ids = batch.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+            let rows = sqlx::query(ACCOUNT_SELECT_BY_IDS)
+                .bind(ids)
+                .bind(provider.as_str())
+                .bind(None::<Vec<String>>)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|source| {
+                    CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source)
+                })?;
+            if rows.len() != batch.len() {
+                return Err(CoreStoreError::new(CoreStoreErrorKind::InvalidData));
+            }
+            for (row, &(id, revision)) in rows.into_iter().zip(batch) {
+                let record = account_record_from_row(row).map_err(core_store_error)?;
+                let item = loaded_credential_from_record(record)?;
+                if item.account.id() != id || item.account.provider() != provider {
+                    return Err(CoreStoreError::new(CoreStoreErrorKind::InvalidData));
+                }
+                if item.account.revision() != revision {
+                    return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
+                }
+                loaded.push(item);
+            }
         }
         Ok(loaded)
     }
@@ -541,7 +584,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         }
         let account_ids = accounts
             .iter()
-            .map(|account| account.as_str().to_owned())
+            .map(CoreProviderAccountId::as_str)
             .collect::<Vec<_>>();
         let rows = sqlx::query(
             "select id, credential_revision, plan_type, provider_quota_json, quota_observed_at, \
@@ -564,12 +607,14 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                     .and_then(|value| u64::try_from(value).ok())
                     .and_then(|value| CoreCredentialRevision::new(value).ok())
                     .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
-                let quota = row
+                let quota = match row
                     .try_get::<Option<serde_json::Value>, _>("provider_quota_json")
-                    .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?
-                    .and_then(|value| value.as_object().cloned())
-                    .map(OpaqueProviderData::new)
-                    .unwrap_or_else(|| OpaqueProviderData::new(serde_json::Map::new()));
+                    .map_err(|source| {
+                        CoreStoreError::caused_by(CoreStoreErrorKind::InvalidData, source)
+                    })? {
+                    Some(serde_json::Value::Object(fields)) => fields,
+                    _ => serde_json::Map::new(),
+                };
                 let observed_at = row
                     .try_get::<DateTime<Utc>, _>("quota_observed_at")
                     .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
@@ -583,7 +628,7 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                     account_id: CoreProviderAccountId::new(account_id)
                         .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?,
                     expected_revision: revision,
-                    quota,
+                    quota: OpaqueProviderData::new(quota),
                     observed_at: observed_at.into(),
                     state,
                 })

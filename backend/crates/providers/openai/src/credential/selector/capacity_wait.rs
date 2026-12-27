@@ -873,8 +873,21 @@ impl CodexCredentialSelector {
                         }
                         continue 'rescan;
                     }
-                    ProviderLeaseAcquisition::Busy { .. } => {
+                    ProviderLeaseAcquisition::Busy { retry_after } => {
                         if state.projection.candidates.is_some() {
+                            continue 'rescan;
+                        }
+                        // 质量检测不排业务并发队列；Redis 返回的是账号间隔或 RPM 窗口。
+                        // 等待沿用本次检测的截止时间，醒来后重新核验账号和实时信号。
+                        if request.attempt.is_quality_check()
+                            && let Some(delay) = retry_after.filter(|delay| !delay.is_zero())
+                        {
+                            control
+                                .run(async {
+                                    tokio::time::sleep(delay).await;
+                                    Ok(())
+                                })
+                                .await?;
                             continue 'rescan;
                         }
                         if request.attempt.is_quality_check()
@@ -1330,6 +1343,12 @@ impl CodexCredentialSelector {
                 .account_selection_policy()
                 .request_interval(),
             request.attempt.deadline(),
+        )
+        .with_rpm_limit(
+            request
+                .attempt
+                .account_selection_policy()
+                .rpm_limit(account),
         )
         .with_quality_check(request.attempt.is_quality_check())
         .with_detail(request.attempt.lease_detail(request.upstream_model))

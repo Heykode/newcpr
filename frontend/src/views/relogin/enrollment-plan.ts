@@ -19,6 +19,7 @@ const settingKeys = [
   'requestProxySource',
   'weight',
   'concurrencyLimit',
+  'rpmLimit',
   'purchaseAmount',
   'salePrice',
   'purchaseCycleStart',

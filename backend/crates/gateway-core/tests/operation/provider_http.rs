@@ -1,10 +1,40 @@
 use bytes::Bytes;
+use gateway_core::error::OperationError;
 use gateway_core::operation::{
-    ProviderHttpHeader, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
+    Operation, ProviderHttpHeader, ProviderHttpMethod, ProviderHttpRequest, RawHttpPayload,
 };
 
 fn payload() -> RawHttpPayload {
     RawHttpPayload::new("openai", Bytes::from_static(b"opaque-live-body")).unwrap()
+}
+
+#[test]
+fn streaming_http_cannot_be_read_or_replaced_as_a_complete_body() {
+    let body = payload().with_upload(Box::pin(futures::stream::empty()));
+    let upload = body.upload().unwrap().clone();
+    let operation = Operation::ProviderHttp(
+        ProviderHttpRequest::new("transcribe", ProviderHttpMethod::Post, None, vec![], body)
+            .unwrap(),
+    );
+    assert_eq!(
+        operation.middleware_body(),
+        Err(OperationError::StreamingBody)
+    );
+    assert!(matches!(
+        operation
+            .clone()
+            .replace_protocol_wire(Some(Bytes::new()), Default::default()),
+        Err(OperationError::StreamingBody)
+    ));
+    let Operation::ProviderHttp(rewritten) = operation
+        .replace_protocol_wire(None, Default::default())
+        .unwrap()
+    else {
+        panic!("expected HTTP")
+    };
+    assert!(rewritten.payload().upload().unwrap().take().is_some());
+    assert!(upload.take().is_none());
+    assert!(!format!("{rewritten:?}").contains("opaque-live-body"));
 }
 
 #[test]

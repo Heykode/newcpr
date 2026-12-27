@@ -241,6 +241,7 @@ pub(super) fn account_view(
         in_flight,
         health_timeline: account_health_timeline_view(health_timeline, in_flight, now, timezone),
         concurrency_limit: account.concurrency_limit.map(|limit| limit.get()),
+        rpm_limit: account.rpm_limit,
         effective_concurrency_limit: effective_concurrency_limit.get(),
         weight: account.weight.get(),
         model_access: account.model_access,

@@ -141,6 +141,7 @@ pub struct ProviderLeaseDetail {
 
 #[derive(Debug, Clone)]
 pub struct ProviderSchedulingLeaseRequest {
+    rpm_limit: u32,
     detail: Option<ProviderLeaseDetail>,
     provider_kind: ProviderKind,
     account_id: ProviderAccountId,
@@ -154,6 +155,17 @@ pub struct ProviderSchedulingLeaseRequest {
 }
 
 impl ProviderSchedulingLeaseRequest {
+    #[must_use]
+    pub const fn with_rpm_limit(mut self, limit: u32) -> Self {
+        self.rpm_limit = limit;
+        self
+    }
+
+    #[must_use]
+    pub const fn rpm_limit(&self) -> u32 {
+        self.rpm_limit
+    }
+
     #[must_use]
     pub fn with_detail(mut self, detail: ProviderLeaseDetail) -> Self {
         self.detail = Some(detail);
@@ -174,6 +186,7 @@ impl ProviderSchedulingLeaseRequest {
         Self {
             provider_kind,
             detail: None,
+            rpm_limit: 0,
             account_id,
             credential_revision,
             max_concurrent,
@@ -919,6 +932,7 @@ impl ProviderRefreshCapacityRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderRefreshLeaseRequest {
+    quota: bool,
     account_id: ProviderAccountId,
     credential_revision: CredentialRevision,
 }
@@ -932,7 +946,22 @@ impl ProviderRefreshLeaseRequest {
         Self {
             account_id,
             credential_revision,
+            quota: false,
         }
+    }
+
+    #[must_use]
+    pub fn quota(account: &crate::account::ProviderAccount) -> Self {
+        Self {
+            account_id: account.id().clone(),
+            credential_revision: account.revision(),
+            quota: true,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_quota(&self) -> bool {
+        self.quota
     }
 
     #[must_use]

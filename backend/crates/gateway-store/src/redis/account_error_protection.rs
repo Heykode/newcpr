@@ -103,8 +103,7 @@ redis.call('HINCRBY', KEYS[2], 'version', 1)
 return 1
 "#;
 
-static READ: LazyLock<Script> = LazyLock::new(|| {
-    Script::new(&[MIGRATE, r#"
+const READ_PROTECTION: &str = r#"
 migrate_protection(KEYS[4], KEYS[2], KEYS[5], KEYS[3], ARGV[1])
 local values = redis.call('HGETALL', KEYS[2])
 local revision = tonumber(redis.call('HGET', KEYS[2], 'revision') or '0')
@@ -122,7 +121,21 @@ if until_ms <= now and (redis.call('HGET', KEYS[2], 'kind') ~= 'error_protection
   redis.call('DEL', KEYS[2]); redis.call('ZREM', KEYS[3], ARGV[1]); return {}
 end
 return values
-"#].concat())
+"#;
+
+static READ: LazyLock<Script> = LazyLock::new(|| Script::new(&[MIGRATE, READ_PROTECTION].concat()));
+static READ_BATCH: LazyLock<Script> = LazyLock::new(|| {
+    Script::new(&[
+    MIGRATE, "local function read(KEYS, ARGV)\n", READ_PROTECTION, r#"
+end
+local rows = {}
+for i = 1, #ARGV, 2 do
+  local ok, row = pcall(read, {KEYS[1], KEYS[i+3], KEYS[2], KEYS[i+4], KEYS[3]}, {ARGV[i], ARGV[i+1]})
+  rows[#rows+1] = ok and row or false
+end
+return rows
+"#,
+].concat())
 });
 
 const CLAIM_DUE: &str = r#"
@@ -382,35 +395,35 @@ impl RedisCredentialCooldownRepository {
         if !self.protection_enabled.load(Ordering::Acquire) {
             return vec![Ok(None); accounts.len()];
         }
-        let script = READ.clone();
         let mut results = Vec::with_capacity(accounts.len());
         for batch in accounts.chunks(128) {
-            let commands = batch
-                .iter()
-                .map(|(account, revision)| {
-                    let mut command = redis::cmd("EVALSHA");
-                    command
-                        .arg(script.get_hash())
-                        .arg(5)
-                        .arg(self.policy_key())
-                        .arg(self.protection_key(account.as_str())?)
-                        .arg(self.protection_index_key())
-                        .arg(self.key(account.as_str())?)
-                        .arg(self.active_index_key())
-                        .arg(account.as_str())
-                        .arg(revision.get());
-                    Ok(command)
-                })
-                .collect();
-            let values = self.read_script_batch(&script, commands).await;
-            results.extend(batch.iter().zip(values).map(|((account, _), value)| {
-                let values = value.and_then(|value| {
-                    redis::from_redis_value(value).map_err(|source| {
-                        redis_unavailable("decode protection batch").with_source(source)
-                    })
-                })?;
-                parse_protection(account.as_str(), values)
-            }));
+            let mut command = READ_BATCH.key(self.policy_key());
+            command
+                .key(self.protection_index_key())
+                .key(self.active_index_key());
+            let values = self
+                .read_script_batch(
+                    command,
+                    batch,
+                    |command, (account, revision)| {
+                        let protection = self.protection_key(account.as_str())?;
+                        let cooldown = self.key(account.as_str())?;
+                        command
+                            .key(protection)
+                            .key(cooldown)
+                            .arg(account.as_str())
+                            .arg(revision.get());
+                        Ok(())
+                    },
+                    |(account, _), value| {
+                        let values = redis::from_redis_value(value).map_err(|source| {
+                            redis_unavailable("decode protection batch").with_source(source)
+                        })?;
+                        parse_protection(account.as_str(), values)
+                    },
+                )
+                .await;
+            results.extend(values);
         }
         results
     }

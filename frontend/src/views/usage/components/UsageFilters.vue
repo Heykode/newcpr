@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { RefreshCw, Search } from '@lucide/vue'
-import BaseIconButton from '@/components/base/BaseIconButton.vue'
+import { Search } from '@lucide/vue'
 import BaseInput from '@/components/base/BaseInput.vue'
 
-import IconHintPopover from '@/components/IconHintPopover.vue'
+import TableRefreshButton from '@/components/TableRefreshButton.vue'
 import { t } from '@/i18n'
 
 defineProps<{
@@ -31,23 +30,7 @@ const search = defineModel<string>('search', { required: true })
 
     <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
       <slot name="actions" />
-      <IconHintPopover :label="t('usage.filters.refreshUsageHistory')">
-        <template #trigger="{ label }">
-          <BaseIconButton
-            variant="ghost"
-            size="md"
-            :label="label"
-            :loading="refreshing"
-            :disabled="loading || refreshing"
-            @click="emit('refresh')"
-          >
-            <template #loading>
-              <RefreshCw class="size-4.5 animate-spin motion-reduce:animate-none" />
-            </template>
-            <RefreshCw class="size-4.5" />
-          </BaseIconButton>
-        </template>
-      </IconHintPopover>
+      <TableRefreshButton :label="t('usage.filters.refreshUsageHistory')" :refreshing="refreshing" :disabled="loading" @refresh="emit('refresh')" />
     </div>
   </div>
 </template>

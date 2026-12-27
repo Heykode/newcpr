@@ -19,6 +19,7 @@ import { settingsLimits } from '../constants'
 
 defineProps<{ disabled?: boolean, units: RuntimeUnitFields }>()
 const maxConcurrentPerAccount = defineModel<string>('maxConcurrentPerAccount', { required: true })
+const maxRpmPerAccount = defineModel<string>('maxRpmPerAccount', { required: true })
 const openaiGuardianReservedConcurrency = defineModel<string>('openaiGuardianReservedConcurrency', { required: true })
 const refreshMarginSeconds = defineModel<string>('refreshMarginSeconds', { required: true })
 const refreshConcurrency = defineModel<string>('refreshConcurrency', { required: true })
@@ -169,6 +170,23 @@ const tuningValues = {
         />
       </BaseFormItem>
 
+      <BaseFormItem prop="maxRpmPerAccount" :label="t('settings.concurrency.accountRpm.label')">
+        <template #label-extra>
+          <HelpPopover :label="t('settings.concurrency.accountRpm.label')" :content="t('settings.concurrency.accountRpm.help')" />
+        </template>
+        <BaseInput
+          v-model="maxRpmPerAccount"
+          :aria-label="t('settings.concurrency.accountRpm.label')"
+          :disabled="disabled"
+          type="number"
+          v-bind="settingsLimits.maxRpmPerAccount"
+          step="1"
+        >
+          <template #suffix>
+            RPM
+          </template>
+        </BaseInput>
+      </BaseFormItem>
       <BaseFormItem
         prop="openaiGuardianReservedConcurrency" label="Guardian 独立并发"
         description="每个账号额外的审批名额，不占普通并发；0 为共用普通并发"

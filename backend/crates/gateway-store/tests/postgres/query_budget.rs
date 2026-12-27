@@ -20,6 +20,108 @@ fn query_budget_rejects_an_empty_budget() {
 }
 
 #[tokio::test]
+async fn background_writes_and_cleanup_share_slots_but_admission_can_still_read() {
+    use gateway_admin::ports::store::AccountStore;
+    use gateway_core::account::ProviderAccountId;
+    use gateway_store::postgres::{
+        ModelRequestRepository, PgAdminAccountStore, PgExecutionStore, PgLogCleanupStore,
+    };
+    let Some(db) = TestDatabase::create("budget_writes").await else {
+        return;
+    };
+    let budget = ObservabilityQueryBudget::try_new(1, Duration::from_millis(250)).unwrap();
+    let writer = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
+    let cleanup =
+        PgLogCleanupStore::new(db.pool.clone(), None, None).with_query_budget(budget.clone());
+    let mut stream = budget.run_stream(&db.pool, "hold a report", |connection| {
+        async_stream::stream! {
+            yield Ok(());
+            drop(connection);
+        }
+    });
+    assert_eq!(stream.try_next().await.unwrap(), Some(()));
+    let accounts = PgAdminAccountStore::new(db.pool.clone(), None, budget.clone());
+    let ids = [ProviderAccountId::new("acct_synthetic").unwrap()];
+    let (write, clean, details, scopes, revision) = tokio::join!(
+        writer.recover_expired_model_requests(chrono::Utc::now()),
+        cleanup.run_batch(),
+        accounts.load_account(ids[0].as_str(), Default::default()),
+        accounts.credential_export_scopes(&ids),
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id=1")
+            .fetch_one(&db.pool),
+    );
+    assert!(matches!(write, Err(StoreError::Unavailable { message, .. })
+        if message == "observability PostgreSQL connection budget is exhausted"));
+    assert!(clean.is_err());
+    assert!(details.is_err());
+    assert!(scopes.is_err());
+    assert!(revision.unwrap() > 0);
+    drop(stream);
+    writer
+        .recover_expired_model_requests(chrono::Utc::now())
+        .await
+        .unwrap();
+    cleanup.run_batch().await.unwrap();
+    assert!(
+        accounts
+            .load_account(ids[0].as_str(), Default::default())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        accounts
+            .credential_export_scopes(&ids)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    db.close().await;
+}
+
+#[tokio::test]
+async fn store_reserves_one_slot_within_the_background_limit_for_request_writes() {
+    use gateway_core::engine::ExecutionStore;
+    use gateway_store::{StorePoolConfig, postgres::PgExecutionStore};
+
+    let Some(db) = TestDatabase::create("reserved_writer").await else {
+        return;
+    };
+    let config = StorePoolConfig {
+        max_connections: 3,
+        ..Default::default()
+    };
+    assert_eq!(config.observability_max_connections(), 2);
+    let budget = ObservabilityQueryBudget::for_store(config).unwrap();
+    let store = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
+    let mut report = budget.run_stream(&db.pool, "long report", |connection| {
+        async_stream::stream! {
+            yield Ok(());
+            drop(connection);
+        }
+    });
+    report.try_next().await.unwrap().unwrap();
+    let query = budget.run(&db.pool, "second report", |_| async { Ok(()) });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), query)
+            .await
+            .is_err()
+    );
+    let request = super::execution::accepted_request("req_reserved_writer");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        store.create_model_request(request.clone()).await.unwrap();
+        store
+            .finalize_model_request(super::execution::early_failure(&request))
+            .await
+            .unwrap();
+    })
+    .await
+    .expect("the report must not block the execution queue");
+    drop(report);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn observation_timeout_is_scoped_and_restored_on_reused_connections() {
     let Some(database) = TestDatabase::create("budget_restore").await else {
         return;

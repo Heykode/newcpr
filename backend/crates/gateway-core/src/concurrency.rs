@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use futures::{FutureExt, future::poll_fn, pin_mut, select_biased, task::AtomicWaker};
 use futures_timer::Delay;
 
-const MAX_TOTAL_WAITING: usize = 1_024;
+pub const MAX_TOTAL_WAITING: usize = 1_024;
 const CAPACITY_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 const NON_HEAD_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 

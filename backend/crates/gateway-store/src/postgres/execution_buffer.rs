@@ -2,9 +2,10 @@
 
 use std::mem::size_of;
 use std::num::NonZeroUsize;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use gateway_core::engine::{
@@ -15,6 +16,7 @@ use gateway_core::error::{ProviderError, StoreError};
 use gateway_core::task::{DaemonTask, WorkerDaemonContext, WorkerTaskError};
 use gateway_core::upstream::UpstreamSendState;
 use tokio::sync::{Mutex, mpsc};
+use tokio::time::Instant;
 
 const DEFAULT_QUEUE_CAPACITY: usize = 4_096;
 const DEFAULT_QUEUE_BYTE_CAPACITY: usize = 64 * 1024 * 1024;
@@ -381,14 +383,13 @@ where
         Box::pin(async move {
             let cancellation = context.cancellation();
             let mut receiver = self.receiver.lock().await;
+            let store = self.inner.as_ref();
+            let state = self.state.as_ref();
             loop {
                 let queued = tokio::select! {
+                    biased;
                     () = cancellation.cancelled() => {
-                        drain_on_shutdown(
-                            &mut receiver,
-                            self.inner.as_ref(),
-                            self.state.as_ref(),
-                        ).await;
+                        drain_on_shutdown(&mut receiver, store, state, None).await;
                         return Ok(());
                     },
                     queued = receiver.recv() => queued,
@@ -396,8 +397,20 @@ where
                 let Some(queued) = queued else {
                     return Err(WorkerTaskError::safe("execution observation queue closed"));
                 };
-                if persist_queued(queued, self.inner.as_ref()).await {
-                    context.succeeded();
+                let write = persist_queued(queued, store);
+                tokio::pin!(write);
+                tokio::select! {
+                    biased;
+                    () = cancellation.cancelled() => {
+                        // 正在等待名额或执行 SQL 的写入也计入排空时限，延续原操作，不能重放。
+                        drain_on_shutdown(&mut receiver, store, state, Some(write)).await;
+                        return Ok(());
+                    },
+                    persisted = &mut write => {
+                        if persisted {
+                            context.succeeded();
+                        }
+                    }
                 }
             }
         })
@@ -446,15 +459,25 @@ async fn drain_on_shutdown<S>(
     receiver: &mut mpsc::UnboundedReceiver<QueuedExecutionObservation>,
     store: &S,
     state: &ExecutionBufferState,
+    in_flight: Option<Pin<&mut (dyn Future<Output = bool> + Send)>>,
 ) where
     S: ExecutionStore + ?Sized,
 {
     receiver.close();
-    let queued_at_shutdown = receiver.len();
+    let queued_at_shutdown = receiver.len() + usize::from(in_flight.is_some());
     let started_at = Instant::now();
     let mut dropped = 0_usize;
+    if let Some(write) = in_flight
+        && tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, write)
+            .await
+            .is_err()
+    {
+        dropped = 1;
+    }
 
-    while let Some(queued) = receiver.recv().await {
+    while dropped == 0
+        && let Some(queued) = receiver.recv().await
+    {
         let remaining = SHUTDOWN_DRAIN_TIMEOUT.saturating_sub(started_at.elapsed());
         if remaining.is_zero() {
             drop(queued);

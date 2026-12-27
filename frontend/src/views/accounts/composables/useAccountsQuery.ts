@@ -20,6 +20,7 @@ export function useAccountsQuery(visibleColumns: MaybeRefOrGetter<typeof account
   const sortBy = computed(() => Object.keys(sort.value).join(',') || 'addedAt')
   const sortDirection = computed(() => Object.values(sort.value).join(',') || 'desc')
   const activeRequests = shallowRef(0)
+  const manualRefreshing = shallowRef(false)
   let loadedQueryKey: string | undefined
   let disposed = false
   onScopeDispose(() => {
@@ -227,10 +228,16 @@ export function useAccountsQuery(visibleColumns: MaybeRefOrGetter<typeof account
     void query.execute()
   })
 
-  function refreshAccounts() {
+  async function refreshAccounts() {
     if (refreshing.value)
-      return Promise.resolve(false)
-    return query.execute()
+      return false
+    manualRefreshing.value = true
+    try {
+      return await query.execute({ background: true })
+    }
+    finally {
+      manualRefreshing.value = false
+    }
   }
 
   useIntervalFn(async () => {
@@ -245,6 +252,7 @@ export function useAccountsQuery(visibleColumns: MaybeRefOrGetter<typeof account
     totalAccounts: query.total,
     loading: query.loading,
     refreshing,
+    manualRefreshing,
     accounts: query.items,
     loadAccounts: query.execute,
     refreshAccounts,

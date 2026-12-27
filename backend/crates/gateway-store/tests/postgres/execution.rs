@@ -262,6 +262,23 @@ async fn merged_model_less_first_attempt_should_match_sequential_semantics() {
         )
         .await
         .expect("mark sent before retry");
+    let version = || {
+        sqlx::query_scalar::<_, String>(
+            "select xmin::text from model_requests where id = 'req_merged'",
+        )
+        .fetch_one(&database.pool)
+    };
+    let sent_version = version().await.unwrap();
+    assert!(
+        repository
+            .mark_upstream_send_state(
+                "req_merged",
+                gateway_store::postgres::UpstreamSendState::Sent,
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(version().await.unwrap(), sent_version);
     sqlx::query("update provider_accounts set plan_type='free' where id='acct_merged'")
         .execute(&database.pool)
         .await
@@ -695,6 +712,56 @@ async fn billing_snapshot_survives_finalization_without_repricing_or_duplicate_c
         ));
     }
     database.close().await;
+}
+
+#[tokio::test]
+async fn request_cost_survives_a_report_holding_the_only_observation_slot() {
+    use gateway_store::postgres::ObservabilityQueryBudget;
+
+    let Some(db) = TestDatabase::create("cost_shared_slot").await else {
+        return;
+    };
+    let id = "req_cost_shared_slot";
+    seed_running_request(&db.pool, id).await.unwrap();
+    sqlx::query("update model_requests set upstream_model_id = 'test', upstream_transport = 'http_sse', attempt_count = 1 where id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let budget = ObservabilityQueryBudget::try_new(1, StdDuration::from_millis(150)).unwrap();
+    let store = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
+    let mut report = budget.run_stream(&db.pool, "slow report", |connection| {
+        async_stream::stream! {
+            yield Ok(());
+            drop(connection);
+        }
+    });
+    report.try_next().await.unwrap().unwrap();
+    let mut result = successful_core_finalization(id);
+    result.downstream_committed_at = Some(SystemTime::now());
+    result.cost = CalculatedCost::from_usd_ticks(12_345)
+        .unwrap()
+        .into_estimate();
+    let mut write = Box::pin(ExecutionStore::finalize_model_request(&store, result));
+    assert!(
+        tokio::time::timeout(StdDuration::from_millis(350), &mut write)
+            .await
+            .is_err()
+    );
+    drop(report);
+    tokio::time::timeout(StdDuration::from_secs(2), write)
+        .await
+        .unwrap()
+        .unwrap();
+    let total: (i64, String) = sqlx::query_as(
+        "select request_count, amount::text from account_cumulative_costs
+         where provider_account_ref = 'acct_status' and currency = 'USD'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(total, (1, "0.0000012345".to_owned()));
+    db.close().await;
 }
 
 #[tokio::test]

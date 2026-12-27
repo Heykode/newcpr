@@ -242,8 +242,8 @@ watch(
                 <dd class="m-0 truncate text-cp-text" :title="String(row.maxConcurrency || '∞')">
                   {{ row.maxConcurrency || '∞' }}
                 </dd>
-                <dt class="text-cp-text-tertiary">
-                  RPM
+                <dt class="text-cp-text-tertiary" :aria-description="t('common.units.requestsPerMinute')">
+                  {{ t('keys.page.requestRate') }}
                 </dt>
                 <dd class="m-0 truncate text-cp-text" :title="String(row.requestsPerMinute || '∞')">
                   {{ row.requestsPerMinute || '∞' }}

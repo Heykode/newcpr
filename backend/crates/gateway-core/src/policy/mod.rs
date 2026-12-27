@@ -148,6 +148,16 @@ pub struct ClientPolicy {
 }
 
 impl ClientPolicy {
+    pub(crate) fn matches_admission(&self, other: &Self) -> bool {
+        self.key_id == other.key_id
+            && self.plaintext_key == other.plaintext_key
+            && self.enabled == other.enabled
+            && self.validity == other.validity
+            && self.limits == other.limits
+            && self.peer_sharing == other.peer_sharing
+            && self.account_scope.matches_admission(&other.account_scope)
+    }
+
     #[must_use]
     pub const fn with_validity(mut self, validity: ClientKeyValidity) -> Self {
         self.validity = validity;

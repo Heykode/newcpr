@@ -45,6 +45,7 @@ async fn request_renewal_keeps_concurrency_without_charging_rpm_and_stops_on_dro
         &key,
         &request,
         Deadline::default(),
+        None,
         cancellation.clone(),
     );
     wait_for_renewal(&mut connection, active, request.as_str()).await;
@@ -144,6 +145,7 @@ async fn renewal_cannot_resurrect_expired_released_or_cancelled_admission() {
             &key,
             &request,
             Deadline::default(),
+            None,
             cancellation.clone(),
         );
         tokio::time::timeout(Duration::from_secs(2), cancellation.cancelled())

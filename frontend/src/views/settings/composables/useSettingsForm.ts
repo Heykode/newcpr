@@ -106,6 +106,7 @@ export function useSettingsForm() {
     refreshMarginSeconds: null as number | null,
     refreshConcurrency: null as number | null,
     maxConcurrentPerAccount: null as number | null,
+    maxRpmPerAccount: null as number | null,
     overloadWaitAction: 'switch_account' as OverloadWaitAction,
     overloadRetryDelaysSeconds: [] as string[],
     openaiGuardianReservedConcurrency: null as number | null,
@@ -139,7 +140,7 @@ export function useSettingsForm() {
   })
   const hasChanges = computed(() => savedDraft.value !== '' && savedDraft.value !== draftSnapshot())
 
-  function numericModel(key: 'refreshMarginSeconds' | 'refreshConcurrency' | 'maxConcurrentPerAccount' | 'requestIntervalMs' | 'openaiGuardianReservedConcurrency' | 'sessionAffinityTtlHours') {
+  function numericModel(key: 'refreshMarginSeconds' | 'refreshConcurrency' | 'maxConcurrentPerAccount' | 'maxRpmPerAccount' | 'requestIntervalMs' | 'openaiGuardianReservedConcurrency' | 'sessionAffinityTtlHours') {
     return computed({
       get: () => (form[key] === null ? '' : String(form[key])),
       set: (value: string) => {
@@ -156,6 +157,7 @@ export function useSettingsForm() {
   const refreshMarginSecondsValue = numericModel('refreshMarginSeconds')
   const refreshConcurrencyValue = numericModel('refreshConcurrency')
   const maxConcurrentPerAccountValue = numericModel('maxConcurrentPerAccount')
+  const maxRpmPerAccountValue = numericModel('maxRpmPerAccount')
   const openaiGuardianReservedConcurrencyValue = numericModel('openaiGuardianReservedConcurrency')
   const requestIntervalMsValue = numericModel('requestIntervalMs')
   const responsesMaxDecompressedBodyBytesValue = computed({
@@ -204,6 +206,7 @@ export function useSettingsForm() {
     form.refreshMarginSeconds = data.refreshMarginSeconds
     form.refreshConcurrency = data.refreshConcurrency
     form.maxConcurrentPerAccount = data.maxConcurrentPerAccount
+    form.maxRpmPerAccount = data.maxRpmPerAccount ?? 0
     form.overloadWaitAction = data.overloadWaitAction ?? 'switch_account'
     form.overloadRetryDelaysSeconds = (data.overloadRetryDelaysSeconds ?? [30, 60, 120]).map(String)
     form.openaiGuardianReservedConcurrency = data.openaiGuardianReservedConcurrency ?? 0
@@ -320,6 +323,11 @@ export function useSettingsForm() {
     const { refreshMarginSeconds, refreshConcurrency, maxConcurrentPerAccount, requestIntervalMs, rotationStrategy } = form
     if (refreshMarginSeconds === null || refreshConcurrency === null || maxConcurrentPerAccount === null || requestIntervalMs === null || !rotationStrategy) {
       toast.warning('请完整填写运行参数和调度策略')
+      return
+    }
+    const maxRpmPerAccount = form.maxRpmPerAccount
+    if (maxRpmPerAccount === null || !validSetting(maxRpmPerAccount, settingsLimits.maxRpmPerAccount)) {
+      toast.warning(t('settings.form.invalidRpm'))
       return
     }
     const openaiGuardianReservedConcurrencyValue = form.openaiGuardianReservedConcurrency
@@ -449,6 +457,7 @@ export function useSettingsForm() {
         refreshMarginSeconds,
         refreshConcurrency,
         maxConcurrentPerAccount,
+        maxRpmPerAccount,
         overloadWaitAction: form.overloadWaitAction,
         overloadRetryDelaysSeconds: Array.from(form.overloadRetryDelaysSeconds, Number),
         openaiGuardianReservedConcurrency,
@@ -510,6 +519,7 @@ export function useSettingsForm() {
     refreshMarginSecondsValue,
     refreshConcurrencyValue,
     maxConcurrentPerAccountValue,
+    maxRpmPerAccountValue,
     openaiGuardianReservedConcurrencyValue,
     unitFields,
     requestIntervalMsValue,

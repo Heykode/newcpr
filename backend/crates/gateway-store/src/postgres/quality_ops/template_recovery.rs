@@ -48,7 +48,7 @@ pub(super) async fn snapshot(
     // Explicit allowlist: never retain provider tokens, quota observations or leases.
     sqlx::query_scalar(
         "select jsonb_build_object('account',jsonb_build_object(
-            'enabled',a.enabled,'concurrency_limit',a.concurrency_limit,'weight',a.weight,
+            'enabled',a.enabled,'concurrency_limit',a.concurrency_limit,'rpm_limit',a.rpm_limit,'weight',a.weight,
             'turn_state_injection_enabled',a.turn_state_injection_enabled,
             'request_proxy_source',a.request_proxy_source,
             'credential_proxy_id',a.credential_proxy_id,
@@ -73,16 +73,20 @@ fn owns_icon(snapshot: &Value) -> bool {
     snapshot["account"].get("platform_icon").is_some()
 }
 
+const LATER_ACCOUNT_FIELDS: [&str; 2] = ["credential_proxy_id", "rpm_limit"];
+
 async fn matches_snapshot(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account: &str,
     owned: &Value,
 ) -> AdminStoreResult<bool> {
     let mut current = snapshot(tx, account, owns_icon(owned)).await?;
-    if owned["account"].get("credential_proxy_id").is_none()
-        && let Some(fields) = current["account"].as_object_mut()
-    {
-        fields.remove("credential_proxy_id");
+    if let Some(fields) = current["account"].as_object_mut() {
+        for field in LATER_ACCOUNT_FIELDS {
+            if owned["account"].get(field).is_none() {
+                fields.remove(field);
+            }
+        }
     }
     Ok(current == *owned)
 }
@@ -256,6 +260,7 @@ async fn restore(
 ) -> AdminStoreResult<()> {
     sqlx::query(
         "update provider_accounts a set enabled=b.enabled,concurrency_limit=b.concurrency_limit,
+         rpm_limit=case when ($2->'account') ? 'rpm_limit' then b.rpm_limit else a.rpm_limit end,
          weight=b.weight,turn_state_injection_enabled=b.turn_state_injection_enabled,
          model_access_json=b.model_access_json,
          platform_icon=case when ($2->'account') ? 'platform_icon' then b.platform_icon else a.platform_icon end,
@@ -403,9 +408,10 @@ pub(super) async fn baseline_for_reapply(
     if owns_icon(&current) && !owns_icon(&owner.before) {
         owner.before["account"]["platform_icon"] = current["account"]["platform_icon"].clone();
     }
-    if owner.before["account"].get("credential_proxy_id").is_none() {
-        owner.before["account"]["credential_proxy_id"] =
-            current["account"]["credential_proxy_id"].clone();
+    for field in LATER_ACCOUNT_FIELDS {
+        if owner.before["account"].get(field).is_none() {
+            owner.before["account"][field] = current["account"][field].clone();
+        }
     }
     Ok(owner.before)
 }

@@ -203,6 +203,7 @@ async fn frozen_request_profile_survives_publication_without_reusing_account_ide
                         codex_version: "0.155.0".to_owned(),
                         desktop_version: "26.999.12345".to_owned(),
                         desktop_build: "2".to_owned(),
+                        chromium_major: None,
                         verified_at: Utc::now(),
                     },
                 );

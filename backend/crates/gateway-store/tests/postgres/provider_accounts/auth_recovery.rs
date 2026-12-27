@@ -271,6 +271,7 @@ async fn replacement_clears_old_authentication_failure_but_import_uses_explicit_
                     enabled: !enabled,
                     turn_state_injection_enabled: None,
                     request_proxy_source: Default::default(),
+                    rpm_limit: None,
                     concurrency_limit: Some(None),
                     weight: Some(gateway_core::account::AccountWeight::DEFAULT),
                     group_ids: vec![],

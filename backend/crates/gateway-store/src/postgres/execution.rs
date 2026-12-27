@@ -433,12 +433,30 @@ pub trait ModelRequestRepository: Send + Sync {
 #[derive(Clone)]
 pub struct PgExecutionStore {
     pool: PgPool,
+    budget: super::ObservabilityQueryBudget,
 }
 
 impl PgExecutionStore {
     #[must_use]
-    pub const fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            budget: super::ObservabilityQueryBudget::for_pool(&pool),
+            pool,
+        }
+    }
+
+    #[must_use]
+    pub fn with_query_budget(mut self, budget: super::ObservabilityQueryBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    async fn writer(&self) -> StoreResult<super::ObservabilityConnection> {
+        self.budget.request_connection(&self.pool).await
+    }
+
+    fn events(&self) -> super::PgOpsEventRepository {
+        super::PgOpsEventRepository::with_budget(self.pool.clone(), self.budget.clone())
     }
 
     #[must_use]
@@ -497,7 +515,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(request.continuation.affinity_hash)
         .bind(request.continuation.previous_response_id_hash)
         .bind(request.continuation.requested)
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|error| postgres_unavailable("insert model request").with_source(error))?;
         Ok(())
@@ -593,7 +611,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(request.continuation.previous_response_id_hash)
         .bind(request.continuation.requested)
         .bind(attempt.observed_plan.map(sqlx::types::Json))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|error| {
             postgres_unavailable("insert model request with first attempt").with_source(error)
@@ -663,7 +681,7 @@ impl ModelRequestRepository for PgExecutionStore {
         )?)
         .bind(attempt.observed_plan.map(sqlx::types::Json))
         .bind(attempt.reasoning_effort)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.writer().await?)
         .await
         .map_err(|error| postgres_unavailable("begin model request attempt").with_source(error))?
         .ok_or(StoreError::Conflict {
@@ -680,16 +698,26 @@ impl ModelRequestRepository for PgExecutionStore {
         state: UpstreamSendState,
     ) -> StoreResult<bool> {
         require_nonempty(ENTITY, "id", model_request_id)?;
-        let result = sqlx::query(
-            "update model_requests set upstream_send_state = $2
-             where id = $1 and outcome = 'running' and attempt_count > 0",
+        // 重复上报不改写整行；加锁确认最新状态，不能将已经终结的请求当作成功。
+        sqlx::query_scalar(
+            "with changed as (
+               update model_requests set upstream_send_state = $2
+               where id = $1 and outcome = 'running' and attempt_count > 0
+                 and upstream_send_state <> $2
+               returning true as applied
+             )
+             select coalesce(
+               (select applied from changed),
+               (select upstream_send_state = $2 from model_requests
+                where id = $1 and outcome = 'running' and attempt_count > 0
+                for no key update),
+               false)",
         )
         .bind(model_request_id)
         .bind(state.as_str())
-        .execute(&self.pool)
+        .fetch_one(&mut *self.writer().await?)
         .await
-        .map_err(|error| postgres_unavailable("mark upstream send state").with_source(error))?;
-        Ok(result.rows_affected() == 1)
+        .map_err(|error| postgres_unavailable("mark upstream send state").with_source(error))
     }
 
     async fn mark_downstream_committed(
@@ -709,7 +737,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(model_request_id)
         .bind(committed_at)
         .bind(client_status_code.map(i32::from))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|error| postgres_unavailable("mark downstream committed").with_source(error))?;
         Ok(result.rows_affected() == 1)
@@ -728,7 +756,7 @@ impl ModelRequestRepository for PgExecutionStore {
         )
         .bind(model_request_id)
         .bind(i32::from(client_status_code))
-        .execute(&self.pool)
+        .execute(&mut *self.writer().await?)
         .await
         .map_err(|error| postgres_unavailable("record client status code").with_source(error))?;
         Ok(result.rows_affected() == 1)
@@ -785,21 +813,24 @@ impl ModelRequestRepository for PgExecutionStore {
            ), quality_trigger as (
              update quality_rules q set pending=true from quality_target t where q.id=t.id returning q.id
            ), recovery_target as (
-             select min(prior.id) as id
-             from model_requests prior
-             cross join finalized current
+             select min(candidate.id) as id
+             from finalized current
+             cross join lateral (
+               select prior.id from model_requests prior
+               where prior.client_api_key_ref = current.client_api_key_ref
+                 and prior.continuation_affinity_hash = current.continuation_affinity_hash
+                 and prior.continuation_requested
+                 and (prior.diagnostic_trace_json ->> 'turnHash')
+                      is not distinct from ($48::jsonb ->> 'turnHash')
+                 and prior.outcome in ('failed', 'incomplete')
+                 and prior.error_kind = 'continuation_recovery_required'
+                 and prior.recovered_at is null
+                 and prior.completed_at between current.recovery_since and current.started_at
+               limit 2
+             ) candidate
              where not current.continuation_requested
                and current.request_kind is distinct from 'prewarm'
                and current.continuation_affinity_hash is not null
-               and prior.client_api_key_ref = current.client_api_key_ref
-               and prior.continuation_affinity_hash = current.continuation_affinity_hash
-               and prior.continuation_requested
-               and (prior.diagnostic_trace_json ->> 'turnHash')
-                    is not distinct from ($48::jsonb ->> 'turnHash')
-               and prior.outcome in ('failed', 'incomplete')
-               and prior.error_kind = 'continuation_recovery_required'
-               and prior.recovered_at is null
-               and prior.completed_at between current.recovery_since and current.started_at
              having count(*) = 1
            ), recovery_update as (
              update model_requests prior
@@ -975,7 +1006,7 @@ impl ModelRequestRepository for PgExecutionStore {
         .bind(gateway_core::engine::REQUEST_RECOVERY_WINDOW.as_secs_f64())
         .bind(recovery.map(|value| value.provider.as_str()))
         .bind(recovery.map(|value| value.failed_transport.as_str()))
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.writer().await?)
         .await
         .map_err(|error| postgres_unavailable("finalize model request").with_source(error))?;
         Ok(finalized == 1)
@@ -996,7 +1027,12 @@ impl ModelRequestRepository for PgExecutionStore {
              where outcome = 'running' and deadline_at <= $1",
         )
         .bind(now)
-        .execute(&self.pool)
+        .execute(
+            &mut *self
+                .budget
+                .background_connection(&self.pool, "recover expired requests")
+                .await?,
+        )
         .await
         .map_err(|error| {
             postgres_unavailable("recover expired model requests").with_source(error)
@@ -1013,8 +1049,8 @@ impl ExecutionStore for PgExecutionStore {
         &self,
         failure: gateway_core::diagnostics::OperationalFailure,
     ) -> Result<(), CoreStoreError> {
-        use super::{OpsEvent, OpsEventLevel, OpsEventRepository, PgOpsEventRepository};
-        PgOpsEventRepository::new(self.pool.clone()).append_ops_event(OpsEvent {
+        use super::{OpsEvent, OpsEventLevel, OpsEventRepository};
+        self.events().append_ops_event(OpsEvent {
             id: Uuid::now_v7().to_string(), model_request_id: None, attempt_index: None,
             level: OpsEventLevel::Warning, component: failure.component.to_owned(),
             operation: failure.operation.to_owned(),
@@ -1038,6 +1074,7 @@ impl ExecutionStore for PgExecutionStore {
         let request_id = request_id.as_str().to_owned();
         Box::new(crate::lease_renewal::LeaseRenewal::spawn(
             deadline,
+            None,
             // 请求记录为 best-effort 观测，续期失败不能取消客户端执行。
             None,
             move |ttl| {
@@ -1165,7 +1202,7 @@ impl ExecutionStore for PgExecutionStore {
             .transpose()
             .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: Some(failure.request_id.as_str().to_owned()),
@@ -1216,7 +1253,7 @@ impl ExecutionStore for PgExecutionStore {
             .map_err(|_| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
         let provider_error_code = error.upstream_code().map(|code| code.as_str().to_owned());
         super::OpsEventRepository::append_ops_event(
-            &super::PgOpsEventRepository::new(self.pool.clone()),
+            &self.events(),
             super::OpsEvent {
                 id: Uuid::now_v7().to_string(),
                 model_request_id: None,

@@ -435,6 +435,7 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
         key: &ClientApiKeyId,
         request: &gateway_core::engine::ModelRequestId,
         deadline: gateway_core::lifecycle::Deadline,
+        initial_ttl: Option<Duration>,
         cancellation: gateway_core::lifecycle::CancellationToken,
     ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
         let repository = self.clone();
@@ -442,6 +443,7 @@ impl ClientAdmissionPort for RedisClientAdmissionRepository {
         let request = request.as_str().to_owned();
         Box::new(crate::lease_renewal::LeaseRenewal::spawn(
             deadline,
+            initial_ttl,
             Some((
                 cancellation,
                 gateway_core::lifecycle::RequestLeaseKind::ClientAdmission,

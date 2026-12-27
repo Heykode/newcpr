@@ -123,10 +123,12 @@ body 不进入这个通用信封。稳定业务码如下：
 
 | 方法 | 路由 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| `GET` | `/readyz` | 无 | 运行时快照、PostgreSQL、Redis 可用时返回 `204`，否则返回 `503` |
+| `GET` | `/livez` | 无 | 进程可响应时返回 `204`，不查询外部依赖 |
+| `GET` | `/readyz` | 无 | 未进入排空且运行时快照、PostgreSQL、Redis 可用时返回 `204`，否则返回 `503` |
 | `GET` | `/healthz` | 无 | 综合检查运行依赖、日志和关键后台任务，健康时返回 `204`，否则返回 `503` |
 
-两个接口均返回空正文，探针并行执行并使用 2 秒超时。后台维护故障保留在综合健康告警中，不影响 `/readyz` 的流量就绪判断。
+三个接口均返回空正文，依赖探针并行执行并共用 2 秒截止时间。后台维护故障保留在综合健康告警中，不影响 `/readyz` 的流量就绪判断。
+排空期间保留探针，新业务请求即使复用连接也返回 `503`，已接收的请求在原截止时间内收尾。
 
 ## 3. OpenAI 数据面与模型目录
 
@@ -146,6 +148,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
+| `POST` | `/v1/audio/transcriptions` | 上传单个音频文件进行[语音听写](#语音听写)，返回 JSON 或纯文本 |
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)，获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 由创建文件的账号确认上传 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现和调用视频工具和 [Sound](#sound-声音生成) |
@@ -162,6 +165,25 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 Messages 入口保留鉴权、协议校验、错误信封和 CORS，但当前 Codex/xAI/AGY OAuth 账号均不执行该原生协议，也不执行 Messages count_tokens。不会再转为 Responses 或 GenAI。
 `/v1/models` 携带 `anthropic-version` 时，列表及详情仅返回 Messages 可执行模型；当前 OAuth-only 组合可返回空列表。分页默认 20，范围 1..1000，支持 after_id/before_id。普通 OpenAI 目录独立。
 Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩盖。
+
+### 语音听写
+
+`POST /v1/audio/transcriptions` 在读取正文前验证 Client Key 和[听写权限](#分组功能权限)，禁用时返回 `403 transcription_disabled`。
+混合分组只从允许听写的组中选择 ChatGPT OAuth 账号，使用账号业务出口。
+不按 Live 的套餐门槛排除免费或未知套餐，实际资格和额度由上游决定。听写与 Live、Sound 分开授权。
+
+请求使用 `multipart/form-data`，每个字段最多一次。`file` 必须是非空音频，不能在其他字段上传文件。
+`language` 可选；兼容 `model`、`prompt`，但不用于选模型或发送提示词。`stream` 只能省略或为 `false`。
+`response_format` 默认为 `json`，仅返回 `{"text":"..."}`；`text` 返回纯文本。未知字段、重复字段和不支持的格式返回 `400`。
+上游成功响应缺少字符串 `text` 时返回 `502`，不透传原始响应中的资源指针或会话信息。
+
+网关通常边接收边转发音频，`language` 和 `response_format` 也可以放在文件之后。响应仍是一次性返回。
+上传过程中发现超限或格式错误时，上游可能已收到部分音频，网关会中止上传，不自动重放一次性上传流。
+听写转发不创建临时文件，也不把音频写入出站请求诊断。另行开启[入口报文转储](../deploy/README.md#持久化与备份)
+或命中独立的原始报文采集任务时，采集内容可能包含已读取的音频。
+
+整个表单共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB），包括分块上传与结束边界后的数据。
+非音频部分（表单头、边界和文本字段等）合计最多 64 KiB。超限返回 `413 request_too_large`。
 
 ### 视频直传与读取
 
@@ -203,7 +225,7 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 }
 ```
 
-网关保留业务参数及扩展字段，按 Client Key 与所选账号隔离线程和会话标识，生成 `params._meta._codex_apps` 并管理上游 MCP 会话。
+网关保留业务参数及扩展字段，按 `openaiRequestSettings.correlationScope` 映射线程和会话标识，生成 `params._meta._codex_apps` 并管理上游 MCP 会话。
 文件接口默认不添加 `User-Agent`、`originator` 和 `version`。MCP 默认使用画像的 `originator` 和 `codex-mcp-client/<Core 版本>`，握手沿用该版本，不额外添加 `version`。选择身份透传时，三个接口都保留客户端已有的身份头。
 
 创建文件时按会话亲和策略选号。确认和读取时重新检查创建 Key、原账号权限与 OAuth 身份。
@@ -323,7 +345,8 @@ Responses HTTP 先鉴权，成功后才读取正文。`request_trace` 的收包�
 多帧连续解码，所有成员或帧共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB，
 最高可配置为 256 MiB），超限返回 `400 request_too_large`。zstd 回溯窗口独立限制为 64 MiB，
 不能满足该限制的帧按解码失败处理。这个限制保护入站解压资源，不是
-模型上下文或 Token 上限，也不新增未压缩正文的长度限制。
+模型上下文或 Token 上限，也不新增这些 JSON 接口未压缩正文的长度限制。
+[语音听写](#语音听写)使用同一配置限制完整的 multipart 表单，超限返回 `413`。
 不支持的编码、逗号分隔的叠加编码和重复 `Content-Encoding` 头返回
 `400 unsupported_content_encoding`；压缩正文损坏、截断或解压后不是合法 JSON 返回
 `400 invalid_json`。本地错误不包含原始正文或解压库细节。WebSocket 文本帧不经过这条解压路径。
@@ -335,14 +358,15 @@ Responses 不透传下游的逐跳头、反代元数据（如 `cf-*`、`x-forwar
 另外过滤下游 `x-stainless-*`、`sec-ch-ua*`、`sec-fetch-*`、`Origin` 和 `Referer`；
 这些字段描述的是下游 SDK、浏览器和页面环境，不作为网关出站身份继承。
 先提取 `session_id` 的会话语义，再丢弃其原样透传值；同时存在时仍以 `session-id` 为先。
-出站会话、线程、窗口和显式缓存键按可信 Client Key ID、选中的本地账号 ID 与原始标识稳定映射。
-Responses 换号首包就使用新账号的映射，覆盖 HTTP/WS 请求头、正文、`client_metadata`、
-对象或字符串形式的轮次元数据及 `ws_request_header_*` 副本。此后同账号同 Key 复用同一映射。
+`openaiRequestSettings.correlationScope` 控制出站会话、线程、窗口和显式缓存键的映射。
+默认 `client_account` 按可信 Client Key ID、所选本地账号 ID 与原始标识稳定映射，换号首包即使用新映射。
+`client_key` 只按可信 Client Key ID 与原始标识映射，同一 Key 换号沿用映射，不同 Key 仍隔离。
+Responses 的规则覆盖 HTTP/WS 请求头、正文、`client_metadata`、对象或字符串形式的轮次元数据及 `ws_request_header_*` 副本。
 换号时清除旧账号的 `ws_request_header_oai_client_session` 和轮次状态，不改变原始选号锚点。
 换号首包只从出站副本移除 `encrypted_content` 为非空白字符串且未被引用的 `reasoning` 项。
 显式 `item_reference`、仅含 ID 的引用、压缩历史及工具密文仍保留。下一次同账号请求不再过滤。
 即使 `prompt_cache_key` 与会话编号同值也保留其映射，未提供时不补造；不影响本地选号和历史匹配。
-安装编号继续使用选中账号的持久设备及 Key 安装种子。无 Client Key 的后台请求和 Live 按安装身份映射会话；原生 response ID、连接及账号状态仍遵守原有续接归属。
+安装编号继续使用选中账号的持久设备及 Key 安装种子。无 Client Key 的后台请求和 Live 按安装身份映射会话；文件、原生 response ID、连接及账号状态仍遵守原有归属。
 未知业务头不受上述下游环境头过滤影响，原始入站头仍供本地鉴权、CORS 和观测读取。
 除 Responses 明确换号时清理外，保留 `traceparent`、`tracestate`、`sentry-trace`、`baggage` 及对应
 `ws_request_header_*` 副本，包含重复头、client metadata 和对象/字符串 turn metadata。
@@ -356,7 +380,7 @@ Responses 换号首包就使用新账号的映射，覆盖 HTTP/WS 请求头、�
 UUIDv7 加规范 u64 的窗口保留后缀，context window 独立映射。普通显式缓存键独立于线程，
 同 scope 的相同原值映射相同；没有传缓存键时不补造。turn 引用和加密内容保持原值。
 常规 Responses、Images 和 Search 的 `prediction_source_thread_id`、`guardian_classifier_source_thread_id` 与线程、父线程、派生来源
-`forked_from_thread_id` 共用下游 Client Key 与本地账号的映射域。同一 Key 换账号也会改变映射，
+`forked_from_thread_id` 共用上述关联映射域。
 `prediction_source_turn_id` 和 `clientUserMessageId` 仍取客户端原值。选号、续接归属使用原始锚点。
 
 常规 Responses 的 `prompt_cache_key` 有三种明确引用线程的例外：Guardian 审核请求的
@@ -367,7 +391,7 @@ UUIDv7 加规范 u64 的窗口保留后缀，context window 独立映射。普�
 角色、前缀或来源不符、UUID 无效时仍按普通键整体映射，不因角色头或模型名推断关联。
 
 常规 Responses 的 HTTP 和 WS 出站副本先按本次画像同步自动 Git 快照的 `appServerVersion`、`appVersion`，
-再映射 `sessionId`、`threadId`，应用显式隐私规则。明确换号时也按新账号映射。两次投影各自遵守 1 MiB 限制。
+再按关联范围映射 `sessionId`、`threadId`，应用显式隐私规则。两次投影各自遵守 1 MiB 限制。
 只更新已有的字符串或 null 版本字段，非 Desktop 的应用版本置 null；不改普通对话、项目内容或真实工具结果。
 完整的独立自动快照不占用工具调用配对，因而不会阻止已配对的旧 `custom_tool_call` 移除不兼容的
 `fc_` 项目 ID。显式 `call_id: null`、损坏快照、加密或带引用的历史不因此放宽。
@@ -548,8 +572,8 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `POST` | `/api/admin/accounts/refresh` | `{ accountId }` | 按账号认证方式刷新凭据，不刷新额度 |
 | `POST` | `/api/admin/accounts/recover` | `{ accountId }` | 停用账号仅启用；已启用账号显式清除本地错误/额度/cooldown，不访问上游 |
 | `POST` | `/api/admin/accounts/rotate` | OpenAI rotation 字段 | 手工替换 OpenAI OAuth token |
-| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, weight, groupIds, outboundProxyId? }` | 一次更新账号调度状态、并发上限（`null` 表示继承运行参数）、权重（1–100）、所属分组与出站代理 |
-| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, weight?, groupIds?, outboundProxyId?, ... }` | 1 至 1000 个不重复的账号，至少指定一项更改；同一事务只更新指定字段 |
+| `POST` | `/api/admin/accounts/update` | `{ accountId, enabled, concurrencyLimit, rpmLimit?, weight, groupIds, outboundProxyId? }` | 更新调度、并发、账号 RPM、权重（1–100）、分组与出口 |
+| `POST` | `/api/admin/accounts/batch-update` | `{ accountIds, enabled?, concurrencyLimit?, rpmLimit?, weight?, groupIds?, outboundProxyId?, ... }` | 1 至 1000 个不重复的账号，至少指定一项更改；同一事务只更新指定字段 |
 | `POST` | `/api/admin/accounts/delete` | `{ provider, accountIds, deleteRelogin? }` | 每次删除同平台 1–200 个账号；管理页分平台串行分批，失败停止，保留未确认成功的勾选 |
 | `POST` | `/api/admin/accounts/schedules/query` | `{ scope, page, pageSize, revision?, search?, groupId?, targets?, clear?, summaryMinute?, includeSummary? }` | 查询排班目录、草稿投影及覆盖统计 |
 | `POST` | `/api/admin/accounts/schedules/update` | `{ revision, policy?, targets, clear? }` | 按配置版本原子保存排班，返回新版本 |
@@ -634,6 +658,8 @@ Antigravity 的非空 `plan_description` 在不与账号套餐冲突时用作展
 账号配置了 `concurrencyLimit` 时使用该覆盖值，否则继承本次查询读取的运行参数
 `maxConcurrentPerAccount`。同一列表使用同一份默认值，后续查询会读取全局参数的变更；
 原 `concurrencyLimit` 仍为可空配置字段，继承时保持 `null`，不会将有效值写回账号。
+`rpmLimit` 同样返回账号配置值。更新和批量更新时省略即保留，`null` 继承全局 `maxRpmPerAccount`，
+`0` 表示该账号不限，正整数上限为 4294967295。账号模板留空不会清除已有账号的 RPM 配置。
 有效上限为 1–4294967295 的整数，`0` 不表示无限制，也不是合法配置。
 该字段表示配置容量，不是剩余容量；停用、冷却或异常不会把它改成 `0`。
 
@@ -907,11 +933,13 @@ OAuth 模型请求收到 401 时，具有刷新令牌和已知未到期访问令
 
 RT-only 使用同一形状，只提交 `refreshToken`。不得把真实 token 写入日志、issue、fixture 或文档。
 
-账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, weight, groupIds }`。
-提供 `settings` 时四项均必填，`concurrencyLimit: null` 继承运行参数，否则为 1–4294967295 的整数；
+账号导入与首次 OAuth complete 可附带 `settings: { enabled, concurrencyLimit, rpmLimit?, weight, groupIds }`。
+`rpmLimit` 可省略，已有账号保留原值，新账号继承全局设置；其余四项必填。
+普通导入 `concurrencyLimit: null` 继承运行参数，否则为 1–4294967295 的整数；
 `weight` 为 1–100，`groupIds` 为完整分组集合。设置应用于本次导入的全部账号，包括匹配到的已有账号，
 与凭据在同一事务内提交；分组不存在时整次回滚。省略 `settings` 时新账号使用默认设置并保持未分组，
-已有账号保留原有分组、权重与并发设置。重新授权不接受 `settings`，普通 credential refresh/rotation 也保留账号设置。
+已有账号保留原有分组、权重、并发与 RPM 设置。模板预填的 `preserveBlankScheduling: true` 使并发、RPM 和权重的空值保留已有配置；新账号默认继承并发和 RPM，权重为 1。
+重新授权不接受 `settings`，普通 credential refresh/rotation 也保留账号设置。
 
 管理端先配置账号设置，再选择 OAuth、AT/RT 或账号文件完成导入。返回设置保留输入；更改出站配置会使
 旧 OAuth 链接失效。文件中显式的出站配置优先于表单代理，未指定时使用表单代理。
@@ -1365,13 +1393,13 @@ HTTP 和每轮 WebSocket 请求都按实际所选账号及映射后的模型判�
 旧 `disableFast` 字段继续兼容：创建时旧字段为 true 保留关闭意图；更新时显式
 `fastMode` 优先，否则旧 true/false 映射为关闭/默认，两字段均省略则保留原设置。
 
-创建和更新另支持下列五项功能开关和 `modelAccess: { mode, models }`（默认 all）；更新时省略的设置保持原值。
+创建和更新另支持下列六项功能开关和 `modelAccess: { mode, models }`（默认 all）；更新时省略的设置保持原值。
 `mode` 为 all/allowlist/denylist，规则沿用账号模型限制。受限 Key 必须存在同时授权所选账号和映射后模型的有效分组，不能跨两个组拼接权限；账号自身限制继续生效。
 `GET /api/admin/account-groups/models` 返回可配置模型目录，供分组编辑器使用。
 
 ### 分组功能权限
 
-五项开关均默认 `true`。未绑定分组的普通 Key 不受这些开关限制。功能目录取启用绑定分组的并集。
+六项开关均默认 `true`。未绑定分组的普通 Key 不受这些开关限制。功能目录取启用绑定分组的并集。
 实际选号时，同一启用分组必须包含所选账号、允许请求的全部功能，并允许请求指定的模型。
 停用组不参与授权。重试沿用请求开始时冻结的范围；套餐、账号、额度和上游授权仍然生效。
 例如，只有 A 组允许生图、只有 B 组允许声音生成时，生图请求不能转到仅属于 B 组的账号，即使 A 组已无可用账号。
@@ -1384,6 +1412,7 @@ HTTP 和每轮 WebSocket 请求都按实际所选账号及映射后的模型判�
 | `allowSound` | 隐藏 Sound 工具，直接调用、创建文件、确认上传返回 `403 sound_disabled` |
 | `allowVideoUnderstanding` | 隐藏视频工具，直接调用、创建文件、确认上传返回 `403 video_understanding_disabled` |
 | `allowLive` | 创建返回 `403 live_disabled`，重连返回 `403 realtime_call_scope_mismatch`，不主动断开现有通话，创建方仍可挂断 |
+| `allowTranscription` | 听写返回 `403 transcription_disabled`，不影响 Live 和 Sound |
 
 无模型的 MCP 握手、发现、调用和文件操作不使用模型黑白名单，仍校验功能、账号范围和资源归属。
 两种工具均被禁用时，成功的 `tools/list` 返回空列表。创建文件时未指定连接器按视频处理。
@@ -1658,6 +1687,7 @@ modelMappings
 refreshMarginSeconds
 refreshConcurrency
 maxConcurrentPerAccount
+maxRpmPerAccount
 openaiGuardianReservedConcurrency
 sessionAffinityTtlHours
 accountAffinity
@@ -1688,11 +1718,13 @@ requestTuning
 从 v3.55.2 起，该字段投影独立的设置编辑版本；修改价目、轮换管理 Key 或修改其他路由资源不会使设置草稿误冲突。真实运行设置变更仍推进编辑版本并拒绝过期草稿。
 缺少版本号的旧页面或脚本需要重新读取设置并携带该字段，不能以服务端当前值代填绕过保护。
 
-全量保存必须包含 `openaiRequestSettings`、`openaiWebsocketPool`、`overloadWaitAction`
+全量保存必须包含 `maxRpmPerAccount`、`openaiRequestSettings`、`openaiWebsocketPool`、`overloadWaitAction`
 和 `overloadRetryDelaysSeconds`；旧页面须刷新。后两项是顶层字段，策略为 `switch_account`（默认）、
 `return_error` 或 `retry_same_account`。间隔默认 `[30,60,120]`，每项为 0 至 4294967295 的整数秒；
 按顺序使用，允许重复，0 表示立即重试，间隔不足时沿用最后一项。空数组不做超限同号重试。
-请求组包含 requestCountry、oauthGuardianReviewModel、residency（默认 null）与 accountRoutingOverride（默认 null）。两种头覆盖接受 null 显式清空，新请求和后台操作读取保存值。
+请求组包含 `requestCountry`、`correlationScope`、`oauthGuardianReviewModel`、`residency`（默认 null）与 `accountRoutingOverride`（默认 null）。两种头覆盖接受 null 显式清空，新请求和后台操作读取保存值。
+初装和升级时 `openaiRequestSettings.correlationScope` 默认为 `client_account`，可选 `client_key`。
+全量保存时该字段与顶层 `maxRpmPerAccount` 都必须显式提交；旧脚本需先读取当前设置，不能靠省略字段恢复默认值。
 连接池组包含 enabled、maxAgeMs（默认 3300000）、fastPathBudgetMs（默认 800，1..15000）、idleTimeoutMs（默认 300000，非零）、streamIdleTimeoutMs（默认 300000，0 表示传输默认）。已创建连接保留创建时寿命；在线修改不重建共享池。每账号有效并发只限制同时建连，成功/失败/取消释放，普通请求并发独立不变。
 `fastPathBudgetMs` 以连续无进展计时。TCP 连通、实际收到代理、TLS 或 WS 握手数据后重新计时。
 共享建连沿用已有进展；停滞到期后，仅允许回退且尚未发送业务请求的调用改用 HTTP/SSE。
@@ -1813,10 +1845,15 @@ Guardian/review 使用额外的 R 个名额；例如 L=10、R=3，可分别运�
 未自定义时为 `US / Ohio / Piketon / America/New_York`。开关不清空地区配置，
 不更换 UA、TLS、账号设备档案或系统时区。已开始请求使用冻结的开关值。
 
+`maxRpmPerAccount` 是单个账号的默认滚动 60 秒请求上限，范围 0–4294967295，默认 0 不限。账号 `rpmLimit` 优先。
+普通池和 Guardian 池共用该账号的计数。执行名额首次授予时计入，排队和续租不重复计入，释放名额不退回次数。
+账号 RPM 与下游 Key RPM 独立。
+
 Key 排队只处理并发已满，不等待 RPM 或预算额度恢复。队列按进程维护，
 同 Key 先进先出，各 Key 共用每进程 1024 个等待名额；Redis 仍是全局并发准入权威，
 多实例之间不保证全局 FIFO。等待不重复记 RPM，不提前返回成功，不占上游账号。
-获得名额后继续原调度；如还需要等待账号，沿用剩余等待截止时间，不叠加完整新预算。
+获得名额后继续原调度。Key 与账号从各自首次入队分别计时，Key 等待不扣减账号等待窗口；
+账号排队跨重试和 Provider 共用同一截止时间，两层均受显式请求总截止时间约束。
 排队满或超时返回 HTTP 429，错误码分别为 `concurrency_queue_full`、
 `concurrency_queue_timeout`。已取消的准入通过有时限的 Redis 标记防止迟到写入重新占位；
 清理故障时仍依赖租约到期收敛，不声称网络故障下立即释放。

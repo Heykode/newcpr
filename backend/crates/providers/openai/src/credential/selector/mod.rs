@@ -1258,6 +1258,7 @@ impl CodexCredentialSelector {
                         policy.request_interval(),
                         request.attempt.deadline(),
                     )
+                    .with_rpm_limit(policy.rpm_limit(&account))
                     .with_cancellation(request.attempt.cancellation().clone())
                     .with_detail(request.attempt.lease_detail(request.upstream_model))
                     .with_quality_check(quality)

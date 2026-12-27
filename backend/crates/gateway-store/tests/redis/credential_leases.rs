@@ -348,6 +348,7 @@ async fn cancelled_acquisition_releases_refresh_and_task_leases_before_guard_cre
     };
     for scope in [
         CredentialLeaseScope::OAuthRefresh,
+        CredentialLeaseScope::QuotaRefresh,
         CredentialLeaseScope::ProviderTask,
     ] {
         let request = CredentialLeaseRequest {
@@ -397,6 +398,17 @@ async fn generic_refresh_guard_is_exclusive_and_released_on_drop() {
         owner_id: "worker-refresh-2".to_owned(),
         ..request.clone()
     };
+    let quota = CredentialLeaseRequest {
+        scope: CredentialLeaseScope::QuotaRefresh,
+        ..competing.clone()
+    };
+    let quota_guard = repository
+        .try_acquire_guard(quota.clone())
+        .await
+        .unwrap()
+        .expect("quota lookup must not block OAuth rotation");
+    assert!(repository.try_acquire_guard(quota).await.unwrap().is_none());
+    assert!(quota_guard.release().await.unwrap());
     assert!(
         repository
             .try_acquire_guard(competing.clone())

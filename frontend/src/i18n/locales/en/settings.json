@@ -374,6 +374,10 @@
         "delayStop": "Only safe requests can be retried, and cancellation or timeout ends the wait",
         "delaysInactive": "Applies when Retry is selected",
         "placeholder": "Enter seconds and press Enter"
+      },
+      "accountRpm": {
+        "label": "Default request rate",
+        "help": "Requests per minute (RPM) per account, counted over the last 60 seconds. Enter 0 for no limit"
       }
     },
     "modelMapping": "Model mapping",
@@ -761,7 +765,8 @@
       "invalidProtectionSettings": "Use a failure threshold of 2–1,000, count validity of 60–3,600 seconds, and a cooldown of 300–604,800 seconds",
       "invalidWarmupCron": "Enter a valid Cron expression",
       "warmupCronTooLong": "Keep all rules within 255 bytes",
-      "invalidOverloadRetryDelays": "Use whole seconds of 0 or more for each retry delay"
+      "invalidOverloadRetryDelays": "Use whole seconds of 0 or more for each retry delay",
+      "invalidRpm": "Enter an integer from 0 to 4294967295 for the default request rate"
     },
     "page": {
       "tabs": {
@@ -900,7 +905,13 @@
       "accountRoutingOverrideHelp": "Defaults to blank, reference values are us and us_cr, sends the routing header as entered, clearing the field removes the header",
       "description": "Configure parameters sent to the upstream provider",
       "guardian": "Use the dedicated review model",
-      "guardianHelp": "Prefer codex-auto-review for synchronous reviews; use the requested model when disabled or unavailable."
+      "guardianHelp": "Prefer codex-auto-review for synchronous reviews; use the requested model when disabled or unavailable.",
+      "correlationScope": "Correlation ID scope",
+      "correlationScopeHelp": "Both modes keep API keys separate. Changing the mode also changes the IDs on the next request in existing sessions",
+      "perAccount": "Per account",
+      "perAccountHelp": "By default, switching accounts changes session, thread and window IDs and the cache key. Switching back restores their previous values",
+      "acrossAccounts": "Across accounts",
+      "acrossAccountsHelp": "Keep these IDs and the cache key when switching accounts with the same API key. The provider can link requests across accounts. Cache hits are not guaranteed"
     },
     "websocketPool": {
       "title": "Connection pool",

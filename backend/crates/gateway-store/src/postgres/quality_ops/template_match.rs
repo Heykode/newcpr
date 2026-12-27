@@ -11,7 +11,7 @@ pub(super) async fn matches(
 ) -> AdminStoreResult<bool> {
     let mut current: Value = sqlx::query_scalar(
         "select jsonb_build_object(
-         'provider_kind',a.provider_kind,'enabled',a.enabled,'concurrency_limit',a.concurrency_limit,'weight',a.weight,
+         'provider_kind',a.provider_kind,'enabled',a.enabled,'concurrency_limit',a.concurrency_limit,'rpm_limit',a.rpm_limit,'weight',a.weight,
          'platform_icon',a.platform_icon,'credential_proxy_id',a.credential_proxy_id,
          'turn_state_injection_enabled',a.turn_state_injection_enabled,
          'request_proxy_source',a.request_proxy_source,'model_access_json',a.model_access_json,
@@ -27,6 +27,9 @@ pub(super) async fn matches(
     let mut desired = json!({
         "enabled":config.enabled, "group_ids":groups,
     });
+    if let Some(rpm) = config.rpm_limit {
+        desired["rpm_limit"] = json!(rpm);
+    }
     if let Some(limit) = config.concurrency_limit {
         desired["concurrency_limit"] = json!(limit);
     }

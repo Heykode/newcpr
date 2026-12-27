@@ -1,5 +1,5 @@
 use provider_openai::transport::profile::desktop_artifact::{
-    CodexDesktopArtifactError, CoreVersionScanner, find_core_entry, parse_content_range,
+    CodexDesktopArtifactError, CoreVersionScanner, find_desktop_entries, parse_content_range,
 };
 
 const LEGACY_CORE: &[u8] = b"ChatGPT.app/Contents/Resources/codex";
@@ -58,7 +58,7 @@ fn scanner_skips_an_invalid_marker_before_the_bundled_version() {
 #[test]
 fn central_directory_requires_one_deflated_core_entry() {
     let central = central_entry(NESTED_CORE);
-    let entry = find_core_entry(&central, 1).expect("core entry");
+    let entry = find_desktop_entries(&central, 1).expect("core entry").core;
     assert_eq!(entry.name, NESTED_CORE);
     assert_eq!(entry.compressed_size, 100);
     assert_eq!(entry.uncompressed_size, 200);
@@ -87,7 +87,7 @@ fn central_directory_ignores_launcher_and_legacy_path() {
     for ignored in [WRAPPER, LEGACY_CORE] {
         let ignored = central_entry(ignored);
         assert!(matches!(
-            find_core_entry(&ignored, 1),
+            find_desktop_entries(&ignored, 1),
             Err(CodexDesktopArtifactError::MissingCore)
         ));
         for entries in [
@@ -95,15 +95,16 @@ fn central_directory_ignores_launcher_and_legacy_path() {
             [central_entry(NESTED_CORE), ignored],
         ] {
             assert_eq!(
-                find_core_entry(&entries.concat(), 2)
+                find_desktop_entries(&entries.concat(), 2)
                     .expect("nested core")
+                    .core
                     .name,
                 NESTED_CORE
             );
         }
     }
     assert!(matches!(
-        find_core_entry(&[], 0),
+        find_desktop_entries(&[], 0),
         Err(CodexDesktopArtifactError::MissingCore)
     ));
 }
@@ -112,7 +113,7 @@ fn central_directory_ignores_launcher_and_legacy_path() {
 fn central_directory_rejects_duplicate_nested_cores() {
     let central = [central_entry(NESTED_CORE), central_entry(NESTED_CORE)].concat();
     assert!(matches!(
-        find_core_entry(&central, 2),
+        find_desktop_entries(&central, 2),
         Err(CodexDesktopArtifactError::MissingCore)
     ));
 }
@@ -131,14 +132,14 @@ fn nested_core_preserves_format_size_and_metadata_validation() {
         let mut central = central_entry(NESTED_CORE);
         central[offset..offset + bytes.len()].copy_from_slice(&bytes);
         assert!(matches!(
-            find_core_entry(&central, 1),
+            find_desktop_entries(&central, 1),
             Err(CodexDesktopArtifactError::UnsupportedCore)
         ));
     }
     let mut central = central_entry(NESTED_CORE);
     central.pop();
     assert!(matches!(
-        find_core_entry(&central, 1),
+        find_desktop_entries(&central, 1),
         Err(CodexDesktopArtifactError::InvalidArchive)
     ));
 }
@@ -148,4 +149,41 @@ fn content_range_parser_is_strict() {
     assert_eq!(parse_content_range("bytes 10-19/100"), Some((10, 19, 100)));
     assert_eq!(parse_content_range("bytes */100"), None);
     assert_eq!(parse_content_range("10-19/100"), None);
+}
+
+#[test]
+fn desktop_chromium_version_requires_a_unique_main_framework_in_the_same_zip() {
+    let core = central_entry(
+        b"ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    );
+    let framework = |version: &str| {
+        central_entry(format!(
+        "ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/{version}/Codex Framework"
+    ).as_bytes())
+    };
+    for (versions, expected) in [
+        (vec!["Current", "159.0.8154.113"], Some(159)),
+        (vec!["160.0.8200.1"], Some(160)),
+        (vec!["Current", "159.bad", "+159.0.0.1", "0.1.2.3"], None),
+        (vec!["159.0.8154.113", "160.0.8200.1"], None),
+    ] {
+        let mut directory = core.clone();
+        for version in &versions {
+            directory.extend(framework(version));
+        }
+        let entry =
+            find_desktop_entries(&directory, u16::try_from(versions.len() + 1).unwrap()).unwrap();
+        assert_eq!(entry.chromium_major, expected);
+    }
+    let different_app = [
+        framework("159.0.8154.113"),
+        central_entry(b"Other.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+    ]
+    .concat();
+    assert_eq!(
+        find_desktop_entries(&different_app, 2)
+            .unwrap()
+            .chromium_major,
+        None
+    );
 }

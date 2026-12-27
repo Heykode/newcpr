@@ -1,6 +1,6 @@
 //! 终态配置表的一致性 `RuntimeSnapshot` 输入读取。
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use async_trait::async_trait;
 use gateway_admin::model::settings::RequestTuningOverrides;
@@ -40,6 +40,7 @@ pub struct SnapshotRuntimeSettings {
     pub refresh_margin_seconds: u64,
     pub refresh_concurrency: u32,
     pub max_concurrent_per_account: u32,
+    pub max_rpm_per_account: u32,
     pub request_interval_ms: u64,
     pub rotation_strategy: String,
     pub quota_reset_window_weights: gateway_core::account::QuotaResetConfig,
@@ -98,16 +99,50 @@ pub trait RuntimeSnapshotRepository: Send + Sync {
 }
 
 #[derive(Clone)]
+struct RevisionRead {
+    started: Instant,
+    revision: Result<ConfigRevision, SnapshotStoreError>,
+}
+
+#[derive(Clone)]
 pub struct PgRuntimeSnapshotRepository {
+    reads: Arc<super::admission_reads::AdmissionReads>,
+    revision_read: Arc<tokio::sync::Mutex<Option<RevisionRead>>>,
     pool: PgPool,
     timezone: gateway_core::time::DeploymentTimeZone,
 }
 
 impl PgRuntimeSnapshotRepository {
+    async fn shared_revision(&self) -> Result<ConfigRevision, SnapshotStoreError> {
+        // 只给查询开始前已经到达的请求共享结果，等待连接也计入可合并区间
+        let requested = Instant::now();
+        let mut last = self.revision_read.lock().await;
+        if let Some(read) = last.as_ref()
+            && read.started > requested
+        {
+            return read.revision.clone();
+        }
+        let mut connection = crate::timing::observe("pg_revision_acquire", self.pool.acquire())
+            .await
+            .map_err(|_| SnapshotStoreError::unavailable())?;
+        let started = Instant::now();
+        let revision = crate::timing::observe("pg_revision_query", read_revision(&mut *connection))
+            .await
+            .map_err(|_| SnapshotStoreError::unavailable())
+            .and_then(core_revision);
+        *last = Some(RevisionRead {
+            started,
+            revision: revision.clone(),
+        });
+        revision
+    }
+
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self {
             pool,
+            reads: Default::default(),
+            revision_read: Default::default(),
             timezone: Default::default(),
         }
     }
@@ -160,18 +195,23 @@ impl RuntimeSnapshotRepository for PgRuntimeSnapshotRepository {
     }
 
     async fn current_config_revision(&self) -> StoreResult<Revision> {
-        let revision = sqlx::query_scalar::<_, i64>(
-            "select config_revision from runtime_settings where id = 1",
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(|error| postgres_unavailable("read current config revision").with_source(error))?
-        .ok_or_else(|| StoreError::NotFound {
-            entity: "runtime settings",
-            id: "1".to_owned(),
-        })?;
-        revision_from_i64(revision)
+        read_revision(&self.pool).await
     }
+}
+
+async fn read_revision(connection: impl sqlx::postgres::PgExecutor<'_>) -> StoreResult<Revision> {
+    let revision =
+        sqlx::query_scalar::<_, i64>("select config_revision from runtime_settings where id = 1")
+            .fetch_optional(connection)
+            .await
+            .map_err(|error| {
+                postgres_unavailable("read current config revision").with_source(error)
+            })?
+            .ok_or_else(|| StoreError::NotFound {
+                entity: "runtime settings",
+                id: "1".to_owned(),
+            })?;
+    revision_from_i64(revision)
 }
 
 impl SnapshotStorePort for PgRuntimeSnapshotRepository {
@@ -193,6 +233,7 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
                 data.settings.min_codex_desktop_version,
                 data.settings.min_codex_cli_version,
             )
+            .with_max_rpm_per_account(data.settings.max_rpm_per_account)
             .with_request_profiles(data.settings.request_profiles)
             .with_pricing(data.settings.pricing)
             .with_codex_privacy_policy(data.settings.codex_privacy_policy)
@@ -305,10 +346,13 @@ impl SnapshotStorePort for PgRuntimeSnapshotRepository {
         &self,
     ) -> futures::future::BoxFuture<'_, Result<ConfigRevision, SnapshotStoreError>> {
         Box::pin(async move {
-            RuntimeSnapshotRepository::current_config_revision(self)
+            self.reads
+                .run(
+                    self.pool.options().get_acquire_timeout(),
+                    crate::timing::observe("pg_revision", self.shared_revision()),
+                )
                 .await
-                .map_err(|_| SnapshotStoreError::unavailable())
-                .and_then(core_revision)
+                .map_err(|_| SnapshotStoreError::unavailable())?
         })
     }
 }
@@ -402,6 +446,7 @@ async fn load_settings(
         refresh_margin_seconds: i64,
         refresh_concurrency: i64,
         max_concurrent_per_account: i64,
+        max_rpm_per_account: i64,
         request_interval_ms: i64,
         rotation_strategy: String,
         quota_reset_window_weights_json: sqlx::types::Json<gateway_core::account::QuotaResetConfig>,
@@ -426,7 +471,7 @@ async fn load_settings(
     let row = sqlx::query_as::<_, SettingsRow>(
         "select prompt_rewrite_rules_json, codex_privacy_policy_json, pricing_overrides_json, pricing_synced_json, coalesce((select jsonb_object_agg(provider_kind, configuration_json) from provider_outbound_user_agents where mode = 'configuration'), '{}'::jsonb) as request_profiles,
                 openai_request_settings_json as openai_request_settings, openai_websocket_pool_json as openai_websocket_pool, config_revision, refresh_margin_seconds, refresh_concurrency,
-                max_concurrent_per_account, request_interval_ms, rotation_strategy, quota_reset_window_weights_json,
+                max_concurrent_per_account, max_rpm_per_account, request_interval_ms, rotation_strategy, quota_reset_window_weights_json,
                 model_mappings_json, min_codex_desktop_version,
                 min_codex_cli_version, request_tuning_json,
                 responses_max_decompressed_body_bytes,
@@ -466,6 +511,7 @@ async fn load_settings(
             refresh_margin_seconds: to_u64(row.refresh_margin_seconds)?,
             refresh_concurrency: to_u32(row.refresh_concurrency)?,
             max_concurrent_per_account: to_u32(row.max_concurrent_per_account)?,
+            max_rpm_per_account: to_u32(row.max_rpm_per_account)?,
             request_interval_ms: to_u64(row.request_interval_ms)?,
             rotation_strategy: row.rotation_strategy,
             quota_reset_window_weights: row.quota_reset_window_weights_json.0,

@@ -19,6 +19,7 @@ use tokio::sync::Notify;
 
 pub struct PgLogCleanupStore {
     pool: PgPool,
+    budget: super::ObservabilityQueryBudget,
     files: Option<Arc<dyn LogFileMaintenance>>,
     captures: Option<Arc<CaptureManager>>,
     instance_id: String,
@@ -50,6 +51,12 @@ fn invalid(error: impl std::fmt::Display) -> AdminStoreError {
 }
 
 impl PgLogCleanupStore {
+    #[must_use]
+    pub fn with_query_budget(mut self, budget: super::ObservabilityQueryBudget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     pub fn new(
         pool: PgPool,
         files: Option<Arc<dyn LogFileMaintenance>>,
@@ -60,6 +67,7 @@ impl PgLogCleanupStore {
             |c| c.instance_id().to_owned(),
         );
         Self {
+            budget: super::ObservabilityQueryBudget::for_pool(&pool),
             pool,
             files,
             captures,

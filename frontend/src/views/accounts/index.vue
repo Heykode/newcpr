@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AccountRow } from './constants'
-import { CalendarClock, History, ListTodo, RefreshCw, RotateCcw } from '@lucide/vue'
+import { CalendarClock, History, ListTodo, RotateCcw } from '@lucide/vue'
 import { useElementSize, useLocalStorage, useMediaQuery } from '@vueuse/core'
 import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 
@@ -23,6 +23,7 @@ import AccountQualityMonitorBadge from '@/components/quality-ops/AccountQualityM
 import AccountQualitySetup from '@/components/quality-ops/AccountQualitySetup.vue'
 import QualityTemplateApplyMenu from '@/components/quality-ops/QualityTemplateApplyMenu.vue'
 import ReloginCountCell from '@/components/ReloginCountCell.vue'
+import TableRefreshButton from '@/components/TableRefreshButton.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { t } from '@/i18n'
 import AccountSchedule from './components/account-schedule/index.vue'
@@ -100,6 +101,7 @@ const visibleAccountColumns = computed(() => accountColumns.filter(column =>
 const {
   loading,
   refreshing,
+  manualRefreshing,
   accounts,
   loadAccounts,
   refreshAccounts: refreshAccountDirectory,
@@ -329,6 +331,7 @@ const {
   schedulingEnabled: batchSchedulingEnabled,
   requestProxySource: batchRequestProxySource,
   concurrencyLimit: batchConcurrencyLimit,
+  rpmLimit: batchRpmLimit,
   weight: batchWeight,
   modelAccess: batchModelAccess,
   updateModelAccess: batchUpdateModelAccess,
@@ -340,6 +343,7 @@ const {
   selectedGroupIds: batchGroupIds,
   updateEnabled: batchUpdateEnabled,
   updateConcurrencyLimit: batchUpdateConcurrencyLimit,
+  updateRpmLimit: batchUpdateRpmLimit,
   updateWeight: batchUpdateWeight,
   updateGroups: batchUpdateGroups,
   updateProxy: batchUpdateProxy,
@@ -368,6 +372,7 @@ const {
   schedulingEnabled,
   requestProxySource,
   concurrencyLimit: editingConcurrencyLimit,
+  rpmLimit: editingRpmLimit,
   weight: editingWeight,
   modelAccess: editingModelAccess,
   proxyMode: editingProxyMode,
@@ -479,17 +484,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
         >
           <ListTodo :size="19" />
         </BaseIconButton>
-        <BaseIconButton
-          class="text-cp-primary-text"
-          label="刷新账号列表"
-          :loading="refreshing"
-          @click="refreshAccounts"
-        >
-          <template #loading>
-            <RefreshCw class="animate-spin motion-reduce:animate-none" :size="19" />
-          </template>
-          <RefreshCw :size="19" />
-        </BaseIconButton>
+        <TableRefreshButton label="刷新账号列表" :refreshing="manualRefreshing" :disabled="refreshing" @refresh="refreshAccounts" />
       </template>
     </BasePageHeader>
 
@@ -829,6 +824,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:enabled="schedulingEnabled"
       v-model:request-proxy-source="requestProxySource"
       v-model:concurrency-limit="editingConcurrencyLimit"
+      v-model:rpm-limit="editingRpmLimit"
       v-model:weight="editingWeight"
       v-model:model-access="editingModelAccess"
       v-model:proxy-mode="editingProxyMode"
@@ -873,6 +869,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:enabled="batchSchedulingEnabled"
       v-model:request-proxy-source="batchRequestProxySource"
       v-model:concurrency-limit="batchConcurrencyLimit"
+      v-model:rpm-limit="batchRpmLimit"
       v-model:weight="batchWeight"
       v-model:model-access="batchModelAccess"
       v-model:update-model-access="batchUpdateModelAccess"
@@ -882,6 +879,7 @@ const { onMouseDown, isDragging, overlayStyle } = useAccountSwipeSelect({
       v-model:selected-group-ids="batchGroupIds"
       v-model:update-enabled="batchUpdateEnabled"
       v-model:update-concurrency-limit="batchUpdateConcurrencyLimit"
+      v-model:update-rpm-limit="batchUpdateRpmLimit"
       v-model:update-weight="batchUpdateWeight"
       v-model:update-groups="batchUpdateGroups"
       v-model:update-proxy="batchUpdateProxy"

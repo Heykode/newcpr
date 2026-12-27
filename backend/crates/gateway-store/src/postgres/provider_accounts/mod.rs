@@ -52,11 +52,11 @@ use crate::{
 };
 
 use super::{
-    AdminAuditEvent, ControlPlaneRepository, CurrencyCostTotal, ObservabilityRange,
-    ObservabilityRepository, PgControlPlaneRepository, PgObservabilityRepository,
-    ProviderAccountModelUsageObservation, ProviderAccountUsageObservation,
-    ProviderAccountUsageQuery, append_admin_audit_event_in_transaction,
-    bump_config_revision_in_transaction, completed_usage_fact_predicate,
+    AdminAuditEvent, CurrencyCostTotal, ObservabilityRange, ObservabilityRepository,
+    PgObservabilityRepository, ProviderAccountModelUsageObservation,
+    ProviderAccountUsageObservation, ProviderAccountUsageQuery,
+    append_admin_audit_event_in_transaction, bump_config_revision_in_transaction,
+    completed_usage_fact_predicate,
 };
 
 mod admin_adapter;

@@ -587,6 +587,44 @@ async fn template_restore_shares_only_changed_routes_across_workspaces() {
 }
 
 #[tokio::test]
+async fn account_rpm_legacy_template_recovery_preserves_a_new_limit() {
+    let Some(db) = TestDatabase::create("legacy_rpm").await else {
+        return;
+    };
+    let store = setup(&db).await;
+    let mut cfg = config("acct_quality_a");
+    cfg.failure_action = QualityFailureAction::ApplyAccountTemplate;
+    cfg.failure_template = Some(template(&db).await);
+    cfg.auto_restore = true;
+    let rule = store
+        .save(None, None, cfg, Utc::now(), &context())
+        .await
+        .unwrap();
+    let before = snapshot(&db).await;
+    let applied = scheduled_round(&store, &rule, &[QualityVerdict::Incorrect]).await;
+    assert_eq!(applied.action.as_deref(), Some("template_applied"));
+    sqlx::query(
+        "update quality_rules set recovery = recovery
+        #- '{template_owner,before,account,rpm_limit}' #- '{template_owner,after,account,rpm_limit}'
+        where id=$1",
+    )
+    .bind(&rule.id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    sqlx::query("update provider_accounts set rpm_limit=43 where id='acct_quality_a'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let run = scheduled_round(&store, &rule, &[QualityVerdict::Correct]).await;
+    assert_eq!(run.action.as_deref(), Some("template_restored"));
+    let restored = snapshot(&db).await;
+    assert_eq!(restored["account"]["rpm_limit"], 43);
+    assert_eq!(restored["account"]["weight"], before["account"]["weight"]);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn template_recovery_restores_complete_configuration_and_preserves_credentials() {
     for mode in [
         QualityDetectionMode::Answer,
@@ -598,6 +636,7 @@ async fn template_recovery_restores_complete_configuration_and_preserves_credent
         let store = setup(&db).await;
         let mut template = template(&db).await;
         template.config.enabled = false;
+        template.config.rpm_limit = Some(0);
         let clear_icon = matches!(mode, QualityDetectionMode::StateProbe);
         if clear_icon {
             sqlx::query(
@@ -632,6 +671,7 @@ async fn template_recovery_restores_complete_configuration_and_preserves_credent
         );
         let applied = snapshot(&db).await;
         assert_eq!(applied["account"]["enabled"], false);
+        assert_eq!(applied["account"]["rpm_limit"], 0);
         assert_eq!(
             applied["account"]["platform_icon"],
             if clear_icon {
@@ -1316,6 +1356,7 @@ async fn ordinary_account_edits_preserve_template_recovery_only_for_unchanged_po
                     credential_proxy_id: None,
                     account_id: "acct_quality_a".into(),
                     enabled: true,
+                    rpm_limit: None,
                     concurrency_limit: Some(
                         gateway_core::account::AccountConcurrencyLimit::new(7).unwrap(),
                     ),

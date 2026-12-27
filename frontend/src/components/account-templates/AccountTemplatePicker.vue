@@ -131,6 +131,11 @@ onScopeDispose(() => controller?.abort())
         {{ selected.config.concurrencyLimit ?? '保留原值' }}
       </dd>
       <dt class="text-cp-text-secondary">
+        RPM
+      </dt><dd class="m-0">
+        {{ selected.config.rpmLimit === 0 ? t('common.values.unlimited') : selected.config.rpmLimit ?? t('accounts.scheduling.keepCurrent') }}
+      </dd>
+      <dt class="text-cp-text-secondary">
         {{ t('accounts.scheduling.weight') }}
       </dt><dd class="m-0">
         {{ selected.config.weight ?? '保留原值' }}

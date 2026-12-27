@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::{Extension, extract::State, http::StatusCode};
+use axum::{Extension, Router, extract::State, http::StatusCode, routing::get};
 use futures::future::join_all;
 use gateway_core::diagnostics::{OperationalDiagnostics, OperationalFailure};
 use gateway_core::error::{ErrorDetails, ErrorSource};
@@ -11,7 +11,7 @@ use gateway_core::health::{
     HealthProbe, HealthState, WorkerHealthKey, WorkerHealthSnapshot, WorkerHealthSource,
     WorkerRuntimeState,
 };
-use gateway_core::task::WorkerKind;
+use gateway_core::{lifecycle::ConnectionLifecycle, task::WorkerKind};
 
 use crate::ApiState;
 
@@ -43,6 +43,14 @@ impl HealthStatus {
             workers,
             failures: Arc::default(),
         }
+    }
+
+    async fn ready(&self, lifecycle: &dyn ConnectionLifecycle) -> bool {
+        if lifecycle.is_draining() {
+            return false;
+        }
+        let required = self.probes.iter().filter(|p| p.required_for_readiness());
+        probe_failures(required).await.is_empty() && !lifecycle.is_draining()
     }
 
     pub(crate) async fn healthy(
@@ -137,12 +145,50 @@ async fn probe_failures<'a>(
 }
 
 pub(crate) async fn readyz(State(state): State<ApiState>) -> StatusCode {
-    let required = state
-        .health()
-        .probes
-        .iter()
-        .filter(|probe| probe.required_for_readiness());
-    if probe_failures(required).await.is_empty() {
+    status_code(
+        state
+            .health()
+            .ready(state.openai().lifecycle().as_ref())
+            .await,
+    )
+}
+
+pub(crate) async fn livez() -> StatusCode {
+    StatusCode::NO_CONTENT
+}
+
+pub fn worker_router(
+    probes: Vec<Arc<dyn HealthProbe>>,
+    workers: Arc<dyn WorkerHealthSource>,
+    lifecycle: Arc<dyn ConnectionLifecycle>,
+    diagnostics: Arc<dyn OperationalDiagnostics>,
+) -> Router {
+    let health = HealthStatus::new(probes, workers);
+    let readiness = health.clone();
+    Router::new()
+        .route("/livez", get(livez))
+        .route(
+            "/readyz",
+            get(move || async move {
+                status_code(
+                    readiness.ready(lifecycle.as_ref()).await
+                        && readiness
+                            .workers
+                            .snapshot()
+                            .iter()
+                            .filter(|worker| worker_affects_healthz(worker))
+                            .all(worker_is_healthy),
+                )
+            }),
+        )
+        .route(
+            "/healthz",
+            get(move || async move { status_code(health.healthy(Some(&diagnostics)).await) }),
+        )
+}
+
+fn status_code(healthy: bool) -> StatusCode {
+    if healthy {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -153,15 +199,12 @@ pub(crate) async fn healthz(
     State(state): State<ApiState>,
     diagnostics: Option<Extension<Arc<dyn OperationalDiagnostics>>>,
 ) -> StatusCode {
-    if state
-        .health()
-        .healthy(diagnostics.as_ref().map(|Extension(value)| value))
-        .await
-    {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    }
+    status_code(
+        state
+            .health()
+            .healthy(diagnostics.as_ref().map(|Extension(value)| value))
+            .await,
+    )
 }
 
 fn worker_affects_healthz(worker: &WorkerHealthSnapshot) -> bool {

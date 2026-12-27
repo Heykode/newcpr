@@ -44,6 +44,7 @@ pub struct SnapshotSettingsFacts {
     openai_request_settings: crate::settings::OpenAiRequestSettings,
     openai_websocket_pool: crate::settings::OpenAiWebSocketPoolSettings,
     max_concurrent_per_account: u32,
+    max_rpm_per_account: u32,
     openai_guardian_reserved_concurrency: u32,
     session_affinity_ttl_hours: u32,
     account_affinity: crate::account::AccountAffinity,
@@ -63,6 +64,12 @@ pub struct SnapshotSettingsFacts {
 }
 
 impl SnapshotSettingsFacts {
+    #[must_use]
+    pub const fn with_max_rpm_per_account(mut self, limit: u32) -> Self {
+        self.max_rpm_per_account = limit;
+        self
+    }
+
     #[must_use]
     pub fn with_prompt_rewrite_rules(
         mut self,
@@ -201,6 +208,7 @@ impl SnapshotSettingsFacts {
             responses_max_decompressed_body_bytes:
                 super::DEFAULT_RESPONSES_MAX_DECOMPRESSED_BODY_BYTES,
             max_concurrent_per_account,
+            max_rpm_per_account: 0,
             openai_guardian_reserved_concurrency: 0,
             session_affinity_ttl_hours: crate::account::DEFAULT_SESSION_AFFINITY_TTL_HOURS,
             account_affinity: crate::account::AccountAffinity::Strict,
@@ -903,6 +911,7 @@ async fn compile_runtime_snapshot(
         default_concurrency,
         Duration::from_millis(facts.settings.request_interval_ms),
     )
+    .with_max_rpm_per_account(facts.settings.max_rpm_per_account)
     .with_switch_account_on_queue_failure(request_tuning.switch_account_on_queue_failure)
     .with_queue(crate::concurrency::ConcurrencyQueuePolicy {
         max_waiting: if request_tuning.account_busy_wait_enabled {
@@ -1992,6 +2001,12 @@ impl RuntimeSnapshot {
 
     pub fn client_policies(&self) -> impl Iterator<Item = &ClientPolicy> {
         self.client_policies.values()
+    }
+
+    pub(crate) fn matches_client_policy(&self, policy: &ClientPolicy) -> bool {
+        self.client_policies
+            .get(policy.key_id())
+            .is_some_and(|current| current.matches_admission(policy))
     }
 
     #[must_use]
