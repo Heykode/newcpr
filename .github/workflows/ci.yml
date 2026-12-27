@@ -41,6 +41,29 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
 
+      # 合并后可能复用 PR 验证并跳过 quality，仍要对照实际推送前的冻结清单。
+      - name: Check frozen migrations against base
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.created)
+        working-directory: backend/migrations
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          : "${BASE_SHA:?missing migration baseline}"
+          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          fi
+          base_manifest="$(git show "${BASE_SHA}:backend/migrations/.frozen-sha256")"
+          : "${base_manifest:?empty migration baseline}"
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            if ! grep -Fxq -- "$line" .frozen-sha256; then
+              echo "::error file=backend/migrations/.frozen-sha256::frozen migration ${line#*  } was modified or removed; add a new numbered migration instead"
+              exit 1
+            fi
+          done <<< "$base_manifest"
+
       - name: Reuse matching PR validation after merge
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

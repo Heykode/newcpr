@@ -16,7 +16,7 @@ async fn complete_without_advancing_time<F: std::future::Future>(future: F) -> F
     result
 }
 
-async fn complete_with_frozen_clock<F: std::future::Future>(future: F) -> F::Output {
+pub(super) async fn complete_with_frozen_clock<F: std::future::Future>(future: F) -> F::Output {
     let started = Instant::now();
     tokio::pin!(future);
     loop {
@@ -421,7 +421,7 @@ impl QueuedOpeningFixture {
         }
     }
 
-    async fn queued_opening(&mut self) -> TcpStream {
+    async fn hold_only_opening(&mut self) {
         let backend = self.backend.clone();
         self.holder = Some(tokio::spawn(async move {
             backend
@@ -438,10 +438,15 @@ impl QueuedOpeningFixture {
                 .unwrap()
                 .0,
         );
+    }
+
+    async fn queued_opening(&mut self) -> TcpStream {
+        self.hold_only_opening().await;
+        let trace = gateway_core::diagnostics::TraceContext::new("req_capacity_queued");
         let request = new_chain_request("conversation-capacity-queued");
         let response = self.backend.create_response(
             &request,
-            request_context("req_capacity_queued", Some("chatgpt-account")),
+            request_context("req_capacity_queued", Some("chatgpt-account")).with_trace(&trace),
         );
         tokio::pin!(response);
         let started_at = tokio::time::Instant::now();
@@ -475,6 +480,7 @@ impl QueuedOpeningFixture {
             response.transport_metrics.decision,
             Some(CodexTransportDecision::Http2WebSocketBudgetExhausted)
         );
+        assert_preconnect_continues(&trace, true);
         opening
     }
 
@@ -551,6 +557,54 @@ impl QueuedOpeningFixture {
         }
         drop(self.holder_stream);
     }
+}
+
+fn assert_preconnect_continues(trace: &gateway_core::diagnostics::TraceContext, expected: bool) {
+    let snapshot = trace.snapshot().unwrap();
+    let event = snapshot["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["stage"] == "transport.fallback")
+        .unwrap();
+    assert_eq!(event["data"]["preconnectContinues"], expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_http_capacity_timeout_does_not_report_a_background_opening() {
+    let mut fixture = QueuedOpeningFixture::new(1).await;
+    fixture.hold_only_opening().await;
+    for full_history in [false, true] {
+        let trace = gateway_core::diagnostics::TraceContext::new("req_queued");
+        let mut request = new_chain_request("conversation-queued");
+        if full_history {
+            request = codex_request(
+                "gpt-5.5",
+                "be brief",
+                vec![json!({"role":"user","content":"next"})],
+            );
+            request.client_api_key_id = Some("client".into());
+            request.local_conversation_id = Some("conversation-queued".into());
+        }
+        let response = fixture.backend.create_response(
+            &request,
+            request_context("req_queued", Some("chatgpt-account")).with_trace(&trace),
+        );
+        tokio::pin!(response);
+        assert!(futures::poll!(&mut response).is_pending());
+        // 在最后一次 50 ms 名额复查与下一次唤醒之间耗尽前台预算。
+        let remaining = Duration::from_millis(25);
+        tokio::time::advance(CodexWebSocketPoolConfig::default().fast_path_budget - remaining)
+            .await;
+        assert!(futures::poll!(&mut response).is_pending());
+        tokio::time::advance(remaining).await;
+        let (response, ()) =
+            complete_with_frozen_clock(async { tokio::join!(&mut response, fixture.serve_http()) })
+                .await;
+        assert_eq!(response.unwrap().transport, CodexBackendTransport::HttpSse);
+        assert_preconnect_continues(&trace, false);
+    }
+    fixture.shutdown().await;
 }
 
 async fn finish_healthy_queued_opening(

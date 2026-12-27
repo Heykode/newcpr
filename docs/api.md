@@ -440,6 +440,11 @@ Codex OAuth 的 SSE 客户端可以每轮提交完整历史。复用同一上游
 换连接或历史不匹配时发送本次完整输入。此优化用于 `store=false` 的流式生成请求；显式续接、
 下游原生 WS 沿用各自的传输合同，不自动裁剪历史。启用隐私规则也允许该优化：先完成隐私改写，再比较实际出站历史；规则结果或配置不匹配时退回完整输入。
 
+符合自动续接条件且带非空完整历史的 HTTP 请求（Responses SSE、Chat JSON/SSE）优先复用空闲 WS。
+有多条空闲连接时选择匹配历史前缀最长的一条，等长优先包含上次输出的匹配；取得连接后再次校验。
+同一实例内每个连接池键遇到并发才按需扩至最多三条，共用账号建连限制和代理物理连接上限。
+等待超时且允许回退时，改用 HTTP/SSE 发送完整输入。该优化不保证上游缓存命中，计费依据仍为实际用量。
+
 携带 `anthropic-version` 时，模型列表返回 Messages 格式
 `{ data, first_id, last_id, has_more }`。支持 `after_id`、`before_id` 和 `limit`，默认 20、
 范围 1–1000；未知游标/无效数量返回 400。详情使用相同的显式头选择格式，不根据 User-Agent 猜测。
@@ -1726,9 +1731,11 @@ requestTuning
 初装和升级时 `openaiRequestSettings.correlationScope` 默认为 `client_account`，可选 `client_key`。
 全量保存时该字段与顶层 `maxRpmPerAccount` 都必须显式提交；旧脚本需先读取当前设置，不能靠省略字段恢复默认值。
 连接池组包含 enabled、maxAgeMs（默认 3300000）、fastPathBudgetMs（默认 800，1..15000）、idleTimeoutMs（默认 300000，非零）、streamIdleTimeoutMs（默认 300000，0 表示传输默认）。已创建连接保留创建时寿命；在线修改不重建共享池。每账号有效并发只限制同时建连，成功/失败/取消释放，普通请求并发独立不变。
-`fastPathBudgetMs` 以连续无进展计时。TCP 连通、实际收到代理、TLS 或 WS 握手数据后重新计时。
+普通建连排队仍计入首次等待。完整历史的并发分支等待空闲连接、账号建连名额和代理名额共用一个 `fastPathBudgetMs` 期限，其他分支归还、取消或重试均不延长。
+并发分支开始建连后单独按连续无进展计时。TCP 连通、实际收到代理、TLS 或 WS 握手数据后重新计时。
 共享建连沿用已有进展；停滞到期后，仅允许回退且尚未发送业务请求的调用改用 HTTP/SSE。
 后台建连可继续，但不能重置已耗尽的前台等待。仍受 15 秒建连上限和剩余连接预算限制。
+请求诊断中，`websocket_fast_path_budget` 回退的 `preconnectContinues` 仅在已启动或共享池化建连时为 `true`；仅等待名额或非池化建连超时为 `false`。
 旧 YAML 及旧数据库 tuning 在首次启动一次导入，之后数据库权威。enabled=false 保留，不提供全局 maxConnecting 覆盖账号上限。
 Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号优先使用 `codex-auto-review`，不覆盖显式模型映射或已确认的续接模型。
 国家策略为 `{"mode":"default"}`（默认，发送 null）、`{"mode":"follow_location"}`（代理位置优先于已启用全局位置，无位置发送 null）、`{"mode":"passthrough"}`（保留原字段）或 `{"mode":"custom","country":"JP"}`（两个大写 ASCII 字母）。策略仅用于 Codex OAuth 账号，在实际选号后应用于原生 HTTP/WS 正文的顶层 `request_country`。透传保留客户端显式 null 或字段缺失，不改写 `client_metadata` 中的同名字段。时区和搜索位置覆盖独立处理；本地没有上游 API Key 账号运行路径。

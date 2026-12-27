@@ -29,6 +29,8 @@ pub struct CodexWebSocketPoolKey {
     account_id: String,
     client_scope: String,
     conversation_id: String,
+    // 只区分本地物理连接；显式续接仍按逻辑身份及响应 ID 查找。
+    pub(super) http_lane: u8,
     connection_profile: String,
     response_exclusions: Vec<(&'static str, String)>,
     installation_id: Option<String>,
@@ -55,6 +57,7 @@ impl PartialEq for CodexWebSocketPoolKey {
             && self.account_id == other.account_id
             && self.client_scope == other.client_scope
             && self.conversation_id == other.conversation_id
+            && self.http_lane == other.http_lane
             && self.routing_affinity_id == other.routing_affinity_id
             && self.response_exclusions == other.response_exclusions
             && self.connection_profile == other.connection_profile
@@ -72,6 +75,7 @@ impl Hash for CodexWebSocketPoolKey {
         self.base_url.hash(state);
         self.account_id.hash(state);
         self.conversation_id.hash(state);
+        self.http_lane.hash(state);
         self.connection_profile.hash(state);
         self.response_exclusions.hash(state);
         self.installation_id.hash(state);
@@ -114,6 +118,7 @@ impl CodexWebSocketPoolKey {
             account_id: account_id.into(),
             client_scope: String::new(),
             conversation_id: conversation_id.into(),
+            http_lane: 0,
             connection_profile: String::new(),
             response_exclusions: Vec::new(),
             installation_id: None,
@@ -164,6 +169,9 @@ impl CodexWebSocketPoolKey {
         connection_id: impl Into<String>,
     ) -> Self {
         self.downstream_connection_id = connection_id.into();
+        if !self.downstream_connection_id.is_empty() {
+            self.http_lane = 0;
+        }
         self
     }
 

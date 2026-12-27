@@ -628,6 +628,60 @@ fn completed(id: &str) -> String {
 }
 
 #[tokio::test]
+async fn parallel_http_managed_proxy_fallback_rechecks_account_before_send() {
+    use crate::transport::websocket::CodexWebSocketPoolConfig;
+    use gateway_core::{routing::ConfigRevision, runtime::AccountConcurrencyHandle};
+
+    let proxy = wiremock::MockServer::start().await;
+    let exit = Arc::new(Exit {
+        proxy: OutboundProxy::parse(&proxy.uri()).unwrap(),
+        reports: Mutex::new(Vec::new()),
+    });
+    let account = managed_proxy_account();
+    let id = account.id().as_str();
+    let limits = AccountConcurrencyHandle::new(
+        ConfigRevision::new(1).unwrap(),
+        [(id.to_owned(), std::num::NonZeroU32::MIN)].into(),
+    );
+    let pool = Arc::new(
+        CodexWebSocketPool::with_config(CodexWebSocketPoolConfig {
+            enabled: false,
+            ..Default::default()
+        })
+        .with_account_concurrency(limits.clone()),
+    );
+    let client = managed_proxy_client()
+        .with_websocket_pool(pool.clone())
+        .for_session_proxy(&account, exit.clone())
+        .unwrap();
+    let mut request = managed_proxy_request(false);
+    request.downstream_websocket_connection_id = None;
+    request
+        .body_mut()
+        .insert("input".into(), json!([{"role":"user","content":"next"}]));
+    let context =
+        CodexRequestContext::auxiliary("Bearer synthetic", Some("workspace"), "queued", None);
+    let prepared = client
+        .prepare_response_transport_with_pool_account(&mut request, context, Some(id))
+        .await
+        .unwrap();
+    assert!(limits.publish(ConfigRevision::new(2).unwrap(), Default::default()));
+    pool.evict_account(id).await;
+    let result = client
+        .create_response_stream_with_prepared(&mut request, context, prepared)
+        .await;
+    assert!(proxy.received_requests().await.unwrap().is_empty());
+    assert!(matches!(
+        result,
+        Err(crate::transport::CodexClientError::Egress(
+            CodexEgressError::ConfigurationChanged
+        ))
+    ));
+    assert!(exit.reports.lock().unwrap().is_empty());
+    pool.shutdown().await;
+}
+
+#[tokio::test]
 async fn native_http_uses_selected_proxy_and_holds_lease_until_body_drop() {
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
     let proxy = MockServer::start().await;

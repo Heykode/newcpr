@@ -551,6 +551,7 @@ impl CodexBackendClient {
                 )
             }),
             self.connection_budget.clone(),
+            can_reduce_history.then_some(&*websocket_request),
         )
         .await;
         if let Ok(WebSocketFastPath::Ready(socket)) = &mut prepared {
@@ -568,7 +569,9 @@ impl CodexBackendClient {
         );
         let prepared = match prepared {
             Ok(WebSocketFastPath::Ready(prepared)) => prepared,
-            Ok(WebSocketFastPath::Missed) => {
+            Ok(WebSocketFastPath::Missed {
+                preconnect_continues,
+            }) => {
                 let decision = CodexTransportDecision::Http2WebSocketBudgetExhausted;
                 let wait_ms = elapsed_duration_millis(prepare_started_at.elapsed());
                 context.trace.cloned().unwrap_or_default().record(
@@ -576,7 +579,7 @@ impl CodexBackendClient {
                     serde_json::json!({
                         "to": "http_sse", "reason": "websocket_fast_path_budget",
                         "requirement": requirement.as_str(), "decision": decision.as_str(),
-                        "waitMs": wait_ms, "preconnectContinues": pool_log_context.is_some(),
+                        "waitMs": wait_ms, "preconnectContinues": preconnect_continues,
                     }),
                 );
                 return Ok(PreparedResponseTransport {
@@ -862,6 +865,15 @@ impl CodexBackendClient {
             attempt_client,
         } = prepared;
         let client = attempt_client.as_deref().unwrap_or(self);
+        // 托管代理不使用普通出口运行时。只核对排队时的账号和出口，不重新选择代理。
+        if client.session_proxy.is_some()
+            && let Some((pool, key)) = client
+                .websocket_pool
+                .as_ref()
+                .zip(client.forced_pool_key.as_ref())
+        {
+            pool.check_route(key)?;
+        }
         if let Some((runtime, account)) = client
             .egress_runtime
             .as_ref()

@@ -38,3 +38,7 @@
   and tested states. A screenshot shows layout, not that a click worked; a
   build proves neither. Label mock previews and distinguish user acceptance
   from automated checks. Redact captures before sharing.
+- For UI review, link accessible screenshots with the entry point, state and
+  revision: before/after for existing views, final state for new views, and
+  expanded overlays. Keep the PR in draft until screenshots are available
+  unless explicitly waived; still document the actual interaction checks.

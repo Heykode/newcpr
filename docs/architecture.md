@@ -437,6 +437,10 @@ Codex OAuth 的 Responses SSE 和 Chat JSON/SSE 完整历史由独占租用的�
 绑定 Client Key、入口协议与请求属性的前缀摘要，随连接回收，不保存完整 transcript。增量只改写出站副本，
 本次完整请求仍可用于安全回退；实际发送帧用于大小检查与审计。账号和出口等池键隔离、
 按账号建连名额与既有空闲回收继续由原连接池管理。
+非空完整历史优先复用空闲连接，同一池键最多三条物理连接。`http_lane` 参与物理键的相等与散列，
+不参与按响应 ID 查找逻辑归属，绑定真实下游时恢复为下游自己的连接键。
+`pool/lanes` 在锁内只取输入及完整历史摘要，锁外按长度比较；选路不能替代领取租约后的增量校验。
+分支等待和握手分别计时。普通新会话保留原代理回收策略，并发分支不为腾出名额驱逐空闲连接。
 续接属性按固定官方实现比较 model、tools、tool_choice、parallel_tool_calls、reasoning、store、stream、
 include、service_tier、prompt_cache_key、prompt_cache_options 和 text；其他请求扩展不额外阻断增量。
 Responses 历史项按 Codex ResponseItem 及嵌套回传结构计算只读摘要，统一缺省值、空 reasoning content 和别名；未知类型按原值比较。

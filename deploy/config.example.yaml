@@ -78,7 +78,7 @@ openai:
   # ws_pool:
   #   enabled: true
   #   max_age_ms: 3300000
-  #   fast_path_budget_ms: 800 # 回退 HTTP 前等待 WS 建连的时长，范围 1–15000 毫秒
+  #   fast_path_budget_ms: 800 # 并发分支等候名额和 WS 建连连续无进展分别计时，范围 1–15000 毫秒
   #   idle_timeout_ms: 300000
   #   stream_idle_timeout_ms: 300000
   wire_profile:

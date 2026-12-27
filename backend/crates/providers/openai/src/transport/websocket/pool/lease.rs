@@ -65,6 +65,7 @@ pub(crate) struct WebSocketPoolConnectLease {
     pub(super) outcome: watch::Sender<WebSocketPoolConnectOutcome>,
     pub(super) cancellation: CancellationToken,
     pub(crate) proxy_permit: Option<super::proxy_capacity::ProxyConnectionPermit>,
+    pub(in crate::transport::websocket) http_branch: bool,
     // slot 分配时即注册，封闭 acquire 与后台 task spawn 之间的 shutdown 竞态。
     _task_registration: TaskTrackerToken,
     armed: bool,
@@ -93,6 +94,7 @@ impl WebSocketPoolConnectLease {
             outcome,
             cancellation,
             proxy_permit: None,
+            http_branch: false,
             _task_registration: task_registration,
             armed: true,
         }

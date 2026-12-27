@@ -170,6 +170,23 @@
 7. Wrong: finish blocking upload before reading a close. Correct: let pump upload
    progress and read simultaneously while retaining original delivery ownership.
 
+## Parallel HTTP Histories
+
+- Only eligible full HTTP histories with a client owner, nonempty array input,
+  generation enabled, no storage and no explicit previous ID can select a lane.
+  Keep native WS, persisted IDs, warmups and downstream cancellation scopes on
+  their original paths. Exact continuation finds its own socket across lanes.
+- Reuse idle sockets before expanding to three per physical identity. Compare
+  sanitized prefixes outside the lock, prefer a complete match on ties and
+  validate again after checkout. Never retain request bodies in the pool.
+- Bound branch contention by one deadline across slot, account and proxy waits,
+  including after the last sibling disappears. Do not evict for a branch.
+  Start a separate opening idle timer only for a parallel opening. Preserve
+  ordinary account admission, connection budgets, cancellation and shutdown.
+- Check actual wire deltas on both branches, full input on eligible timeout,
+  explicit ownership, proxy reductions, cancellation and no ambiguous replay.
+  Do not replace the persisted-ID busy fallback test with a full-history case.
+
 ## Recent Model Load
 
 Smart uses the existing load weight for `1 - clamped_concurrency_utilization - n/(10+n)`,

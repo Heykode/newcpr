@@ -2,6 +2,7 @@
 
 mod capacity;
 mod downstream;
+mod lanes;
 mod lease;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -27,6 +28,8 @@ use self::state::{
     WebSocketPoolConnecting, WebSocketPoolSlot, WebSocketPoolState, close_pooled_connection,
 };
 use super::{CodexWebSocketExchangeError, pump::WebSocketConnectionObservation};
+use crate::transport::egress::CodexEgressError;
+use crate::transport::protocol::responses::CodexResponsesRequest;
 use gateway_core::account::OutboundProxy;
 use gateway_core::runtime::{AccountConcurrencyHandle, RequestTuningHandle};
 
@@ -44,11 +47,22 @@ pub(crate) const DEFAULT_FAST_PATH_BUDGET_MS: u64 = 800;
 const DEFAULT_MAX_AGE: Duration = Duration::from_mins(55);
 const DEFAULT_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const ADMISSION_RECHECK: Duration = Duration::from_millis(50);
 pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 enum PoolWait {
     Slot,
     Proxy,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PoolTarget<'a> {
+    Standard,
+    Continuation(&'a str),
+    HttpHistory {
+        history: &'a CodexResponsesRequest,
+        deadline: tokio::time::Instant,
+    },
 }
 
 /// WebSocket 连接池。
@@ -77,7 +91,7 @@ pub struct CodexWebSocketPoolConfig {
     pub enabled: bool,
     /// 单个 socket 的最大生命周期。
     pub max_age: Duration,
-    /// 允许回退 HTTP 的请求等待建连取得下一次网络进展的时长
+    /// 并发分支等待可用连接的总时长、建连连续无进展的时长，分别计时。
     pub fast_path_budget: Duration,
     /// 后台维护间隔；`None` 表示不启动后台任务。
     pub maintenance_interval: Option<Duration>,
@@ -208,20 +222,66 @@ impl CodexWebSocketPool {
         drop(self.tasks.spawn(future));
     }
 
-    pub(crate) async fn acquire_for_route(
+    fn route_limit(
+        &self,
+        state: &WebSocketPoolState,
+        key: &CodexWebSocketPoolKey,
+    ) -> Result<usize, CodexEgressError> {
+        if let Some(error) = state
+            .egress_config
+            .as_ref()
+            .and_then(|config| key.unavailable_egress(config))
+        {
+            return Err(error);
+        }
+        self.account_limit(key.account_id())
+            .ok_or(CodexEgressError::ConfigurationChanged)
+    }
+
+    pub(in crate::transport) fn check_route(
         &self,
         key: &CodexWebSocketPoolKey,
-        required_response_id: Option<&str>,
+    ) -> Result<(), CodexEgressError> {
+        self.route_limit(&self.lock_state(), key).map(|_| ())
+    }
+
+    pub(super) async fn acquire_for_route(
+        &self,
+        mut key: CodexWebSocketPoolKey,
+        target: PoolTarget<'_>,
         requires_search: bool,
         proxy: Option<&OutboundProxy>,
     ) -> Result<WebSocketPoolAcquire, CodexWebSocketExchangeError> {
+        let required_response_id = match target {
+            PoolTarget::Continuation(id) => Some(id),
+            _ => None,
+        };
+        // 参与过并发竞争的请求不能因其他分支退出而恢复为可驱逐连接的首请求。
+        let mut parallel = false;
+        let mut retry = false;
         let mut proxy_permit = None;
         self.spawn_maintenance_task();
         let mut changed = self.capacity_changed.subscribe();
         loop {
             changed.borrow_and_update();
+            if let PoolTarget::HttpHistory { history, deadline } = target {
+                // 首次无竞争的空闲命中不因同步比较历史而过期。排过队的请求仍遵守原截止。
+                if !self.select_http_lane(&mut key, history, &mut parallel)
+                    || ((retry || parallel) && tokio::time::Instant::now() >= deadline)
+                {
+                    drop(proxy_permit.take());
+                    if let Some(stop) = self
+                        .wait_for_http_change(&key, deadline, &mut changed)
+                        .await
+                    {
+                        return Ok(stop);
+                    }
+                    continue;
+                }
+                retry = true;
+            }
             let (acquire, close) = self.acquire_step(
-                key,
+                &key,
                 required_response_id,
                 requires_search,
                 proxy.is_some() && proxy_permit.is_none(),
@@ -230,14 +290,37 @@ impl CodexWebSocketPool {
             match acquire {
                 Ok(WebSocketPoolAcquire::Connect(mut lease)) => {
                     lease.proxy_permit = proxy_permit;
+                    lease.http_branch = parallel;
                     return Ok(WebSocketPoolAcquire::Connect(lease));
+                }
+                Ok(
+                    WebSocketPoolAcquire::Wait(_)
+                    | WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy),
+                ) if matches!(target, PoolTarget::HttpHistory { .. }) => {
+                    // 快照之后候选被其他请求抢占，重新选路。
+                    parallel = true;
+                    drop(proxy_permit.take());
+                    continue;
                 }
                 Ok(ready) => return Ok(ready),
                 Err(PoolWait::Proxy) => {
-                    // Wait outside the account opening reservation. Recheck the exact owner
-                    // if a concurrent request returns or opens a reusable connection.
-                    proxy_permit =
-                        proxy_capacity::acquire_for_key(proxy, Some(self), Some(key)).await?;
+                    if parallel && let PoolTarget::HttpHistory { deadline, .. } = target {
+                        // 只申请同一进程的物理名额，不传入可驱逐空闲连接的池。
+                        // changed 在选路前已订阅，连接归还时优先重新选路。
+                        proxy_permit = tokio::select! {
+                            biased;
+                            stop = self.wait_for_http_change(&key, deadline, &mut changed) => {
+                                if let Some(stop) = stop {
+                                    return Ok(stop);
+                                }
+                                continue;
+                            }
+                            permit = proxy_capacity::acquire(proxy, None) => permit?,
+                        };
+                    } else {
+                        proxy_permit =
+                            proxy_capacity::acquire_for_key(proxy, Some(self), Some(&key)).await?;
+                    }
                     continue;
                 }
                 Err(PoolWait::Slot) => drop(proxy_permit.take()),
@@ -249,7 +332,7 @@ impl CodexWebSocketPool {
                     return Ok(WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Disabled));
                 }
                 _ = changed.changed() => {}
-                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                _ = tokio::time::sleep(ADMISSION_RECHECK) => {}
             }
         }
     }
@@ -272,17 +355,9 @@ impl CodexWebSocketPool {
                     WebSocketPoolBypassReason::Disabled,
                 ));
             }
-            if let Some(error) = state
-                .egress_config
-                .as_ref()
-                .and_then(|config| key.unavailable_egress(config))
-            {
-                return Ok(WebSocketPoolAcquire::LocalEgress(error));
-            }
-            let Some(limit) = self.account_limit(key.account_id()) else {
-                return Ok(WebSocketPoolAcquire::LocalEgress(
-                    crate::transport::egress::CodexEgressError::ConfigurationChanged,
-                ));
+            let limit = match self.route_limit(&state, key) {
+                Ok(limit) => limit,
+                Err(error) => return Ok(WebSocketPoolAcquire::LocalEgress(error)),
             };
             if state.downstream_closed(key) {
                 return Ok(WebSocketPoolAcquire::Bypass(
