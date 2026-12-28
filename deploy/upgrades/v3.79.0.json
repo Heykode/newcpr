@@ -1,0 +1,14 @@
+{
+  "from_version": "3.78.0",
+  "to_version": "3.79.0",
+  "from_migrations_tree": "71b261b2f0fe0e2fe7d79234a4f12d49e242171d",
+  "to_migrations_tree": "9db1b015e996c131482b9cc13aedc3843bb9d258",
+  "added": [
+    "0132_multi_node_deployment.sql",
+    "0133_openai_correlation_scope_and_account_rpm.sql"
+  ],
+  "modified_documentation": [
+    "README.md"
+  ],
+  "recovery": "manual"
+}
