@@ -118,6 +118,7 @@ pub(super) struct AdminTestFixture {
     pub key_usage_queries: Arc<Mutex<Vec<(TimeRange, String)>>>,
     pub diagnostics: Arc<Mutex<Vec<DiagnosticObservation>>>,
     pub ops_errors: Arc<Mutex<Vec<OpsError>>>,
+    pub ops_query: Arc<Mutex<Option<OpsErrorQuery>>>,
     pub dashboard_observation: Arc<Mutex<Option<DashboardObservation>>>,
     pub dashboard_summary_range: Arc<Mutex<Option<TimeRange>>>,
     pub provider_error: Arc<Mutex<Option<ProviderAdminError>>>,
@@ -171,6 +172,7 @@ impl AdminTestFixture {
         let key_usage_queries = Arc::new(Mutex::new(Vec::new()));
         let diagnostics = Arc::new(Mutex::new(Vec::new()));
         let ops_errors = Arc::new(Mutex::new(Vec::new()));
+        let ops_query = Arc::new(Mutex::new(None));
         let dashboard_observation = Arc::new(Mutex::new(None));
         let dashboard_summary_range = Arc::new(Mutex::new(None));
         let provider_error = Arc::new(Mutex::new(None));
@@ -185,6 +187,7 @@ impl AdminTestFixture {
             key_usage_queries: Arc::clone(&key_usage_queries),
             diagnostics: Arc::clone(&diagnostics),
             ops_errors: Arc::clone(&ops_errors),
+            ops_query: Arc::clone(&ops_query),
             dashboard_observation: Arc::clone(&dashboard_observation),
             dashboard_summary_range: Arc::clone(&dashboard_summary_range),
         });
@@ -266,6 +269,7 @@ impl AdminTestFixture {
             key_usage_queries,
             diagnostics,
             ops_errors,
+            ops_query,
             dashboard_observation,
             dashboard_summary_range,
             provider_error,
@@ -1180,6 +1184,7 @@ struct UnusedStore {
     key_usage_queries: Arc<Mutex<Vec<(TimeRange, String)>>>,
     diagnostics: Arc<Mutex<Vec<DiagnosticObservation>>>,
     ops_errors: Arc<Mutex<Vec<OpsError>>>,
+    ops_query: Arc<Mutex<Option<OpsErrorQuery>>>,
     dashboard_observation: Arc<Mutex<Option<DashboardObservation>>>,
     dashboard_summary_range: Arc<Mutex<Option<TimeRange>>>,
 }
@@ -1660,6 +1665,7 @@ impl ObservabilityStore for UnusedStore {
     }
 
     async fn list_ops_errors(&self, query: OpsErrorQuery) -> AdminStoreResult<OpsErrorPage> {
+        *self.ops_query.lock().unwrap() = Some(query.clone());
         let items = self.ops_errors.lock().expect("ops errors").clone();
         Ok(OpsErrorPage {
             current_page: query.current_page,

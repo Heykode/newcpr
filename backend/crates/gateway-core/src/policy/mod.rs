@@ -138,6 +138,7 @@ impl RateLimits {
 /// 从 `client_api_keys` 冻结的公开准入事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientPolicy {
+    name_snapshot: Option<Arc<str>>,
     validity: ClientKeyValidity,
     peer_sharing: ClientPeerSharing,
     key_id: ClientApiKeyId,
@@ -148,6 +149,18 @@ pub struct ClientPolicy {
 }
 
 impl ClientPolicy {
+    // 名称仅供历史观测，改名不应使排队中的请求失去准入资格。
+    #[must_use]
+    pub fn with_name_snapshot(mut self, name: Option<Arc<str>>) -> Self {
+        self.name_snapshot = name;
+        self
+    }
+
+    #[must_use]
+    pub fn name_snapshot(&self) -> Option<&str> {
+        self.name_snapshot.as_deref()
+    }
+
     pub(crate) fn matches_admission(&self, other: &Self) -> bool {
         self.key_id == other.key_id
             && self.plaintext_key == other.plaintext_key
@@ -184,6 +197,7 @@ impl ClientPolicy {
         limits: RateLimits,
     ) -> Self {
         Self {
+            name_snapshot: None,
             validity: ClientKeyValidity {
                 starts_at: None,
                 expires_at: None,

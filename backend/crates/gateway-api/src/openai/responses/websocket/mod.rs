@@ -17,6 +17,7 @@ use axum::{
 };
 use gateway_core::{
     diagnostics::{TraceContext, diagnostic_json},
+    engine::admission::KeyLimit,
     engine::execution::{AuthenticatedClient, ClientTransport},
     lifecycle::{ConnectionGuard, ConnectionLifecycle},
 };
@@ -245,14 +246,17 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
         {
             Ok(started) => started,
             Err(error) => {
+                let request_id = KeyLimit::rejected_request_id(&error)
+                    .map(|id| Arc::<str>::from(id.as_str()))
+                    .unwrap_or(correlation_id);
                 trace_rejected_request(
-                    &correlation_id,
+                    &request_id,
                     connection.id(),
                     &payload,
                     "start",
                     &error.to_string(),
                 );
-                if send_gateway_error(&mut connection, &error, &correlation_id).await
+                if send_gateway_error(&mut connection, &error, &request_id).await
                     == ForwardOutcome::Disconnect
                 {
                     break;
@@ -295,7 +299,7 @@ async fn disconnect_after_forward(
             && connection.close_for_replay_if_idle().await)
 }
 
-// 尚未建立模型请求的拒绝也保留原文入口，用返回给客户端的 correlation ID 检索。
+// 拒绝日志与客户端共用 ID；未建立模型请求时使用入口关联 ID。
 fn trace_rejected_request(
     correlation_id: &str,
     connection_id: &str,

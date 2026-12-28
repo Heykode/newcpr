@@ -4,7 +4,7 @@ use crate::transport::client::{EndpointBody, EndpointResponse};
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 
 use super::*;
-use crate::transport::{CodexTransportDecision, ResponseChunk};
+use crate::transport::{CodexTransportDecision, ModelRefreshHint, ResponseChunk};
 
 impl CodexProvider {
     pub(super) async fn resolve_turn_affinity(
@@ -1180,13 +1180,17 @@ pub(super) fn cold_response_stream_once<'a>(
         if let Some(observation) = observation_state.observation(None) {
             yield ProviderEvent::observation(observation);
         }
-        if let Some(etag) = response.response_metadata.models_etag.as_deref()
-            && let Err(error) = catalog.observe_response_etag(&active_account, etag)
-        {
-            tracing::warn!(
-                error = %error,
-                "OpenAI model ETag observation was rejected"
-            );
+        let observe_etag = |account: &ProviderAccount, hint: ModelRefreshHint<'_>| {
+            let result = match hint {
+                ModelRefreshHint::Catalog(tag) => catalog.observe_response_etag(account, &tag),
+                ModelRefreshHint::Model(tag) => catalog.observe_model_etag(account, &upstream_model, &tag),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "OpenAI model ETag observation was rejected");
+            }
+        };
+        if let Some(hint) = response.response_metadata.model_refresh_hint(response.transport) {
+            observe_etag(&active_account, hint);
         }
         if capture_cookies
             && !response.set_cookie_headers.is_empty()
@@ -1367,6 +1371,9 @@ pub(super) fn cold_response_stream_once<'a>(
             };
             let first_event_changed =
                 observation_state.observe_stream_chunk(chunk.bytes(), context.timing_started_at());
+            if let Some(hint) = chunk.model_refresh_hint() {
+                observe_etag(&active_account, hint);
+            }
             let decoded = decoder.push_chunk(chunk);
             let (mut events, canonical_failure) = match decoded {
                 CodexCanonicalOutcome::Events(events) => (events, None),

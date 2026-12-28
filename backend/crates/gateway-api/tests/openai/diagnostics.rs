@@ -26,13 +26,19 @@ impl OperationalDiagnostics for RecordingDiagnostics {
 }
 
 async fn fixture() -> (axum::Router, Arc<RecordingDiagnostics>) {
+    fixture_with_admissions(Arc::new(super::UnusedAdmissions)).await
+}
+
+async fn fixture_with_admissions(
+    admissions: Arc<dyn super::ClientAdmissionPort>,
+) -> (axum::Router, Arc<RecordingDiagnostics>) {
     let admin = crate::admin::AdminTestFixture::new().await;
     let diagnostics = Arc::new(RecordingDiagnostics::default());
     let execution = Arc::new(super::DefaultExecutionService::new(
         super::RuntimeSnapshotHandle::new(super::snapshot("sk_ingress_tests", "openai")),
         Arc::new(super::UnusedExecutionStore),
         super::ProviderRegistry::default(),
-        Arc::new(super::UnusedAdmissions),
+        admissions,
         Arc::new(super::UnusedCircuits),
         Arc::new(super::UnusedContinuation),
         Arc::new(super::IgnoredClientApiKeyUsage),
@@ -54,6 +60,71 @@ async fn fixture() -> (axum::Router, Arc<RecordingDiagnostics>) {
     .with_operational_diagnostics(diagnostics.clone())
     .router();
     (router, diagnostics)
+}
+
+#[tokio::test]
+async fn key_limit_returns_the_observed_id_without_a_second_ingress_error() {
+    use futures::future::BoxFuture;
+    use gateway_core::engine::admission::{
+        ClientAdmissionDecision, ClientAdmissionError, ClientAdmissionPort,
+        ClientAdmissionRecovery, ClientAdmissionRejection, ClientAdmissionRequest,
+        ClientAdmissionRestoreResult,
+    };
+
+    struct Limited;
+    impl ClientAdmissionPort for Limited {
+        fn admit(
+            &self,
+            _: ClientAdmissionRequest,
+        ) -> BoxFuture<'_, Result<ClientAdmissionDecision, ClientAdmissionError>> {
+            Box::pin(async {
+                Ok(ClientAdmissionDecision::Rejected(
+                    ClientAdmissionRejection::RateLimited,
+                ))
+            })
+        }
+
+        fn release<'a>(
+            &'a self,
+            _: &'a super::ClientApiKeyId,
+            _: &'a super::ModelRequestId,
+        ) -> BoxFuture<'a, Result<bool, ClientAdmissionError>> {
+            unreachable!("no grant")
+        }
+
+        fn restore(
+            &self,
+            _: ClientAdmissionRecovery,
+        ) -> BoxFuture<'_, Result<ClientAdmissionRestoreResult, ClientAdmissionError>> {
+            unreachable!("no recovery")
+        }
+    }
+
+    let (router, diagnostics) = fixture_with_admissions(Arc::new(Limited)).await;
+    for stream in [false, true] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header("authorization", "Bearer sk_ingress_tests")
+                    .header("x-correlation-id", "ingress-limited")
+                    .body(Body::from(
+                        json!({"model":"model-a","input":"test","stream":stream}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let id = &response.headers()["x-gateway-request-id"];
+        assert_ne!(id, "ingress-limited");
+        assert_eq!(id, &response.headers()["x-request-id"]);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["error"]["code"], "rate_limit_exceeded");
+        assert!(diagnostics.0.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

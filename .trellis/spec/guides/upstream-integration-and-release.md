@@ -125,10 +125,18 @@ discussion before replying. Keep client symptoms distinct from verified gateway
 responses. Drafting is not permission to post, upload evidence or close issues.
 Confirm the repository and sanitized text before posting, then verify the result.
 
-Write release notes for users: group related commits by outcome, mention changed
-defaults, compatibility, required migration or manual action and material limits.
-Omit internal workflow churn without user impact. Distinguish prepared notes,
-tags, published assets and verified deployments; confirm each before reporting it.
+Before writing release notes, review the complete diff and list upgrade risks
+separately. Check user, operator and API impacts. Group related work by outcome
+under 新增功能, 优化改进 and 问题修复; aim for eight or fewer highlights, not a
+hard cap. Use one short sentence per item, without a final full stop or blank
+lines between adjacent items. Omit empty sections, reversions and internal churn.
+Pair changes to outbound destinations or data with required actions.
+Keep 升级须知 uncapped, leading with downtime or incompatibility. List required
+steps in order, one per item. Bold only critical warnings. Recheck affected
+versions, defaults, backup order, migration and rollback limits, permissions and
+required settings against the risk list. State who must act and the consequence.
+Distinguish prepared notes, tags, published assets and verified deployments;
+confirm each before reporting it.
 
 For a separate announcement, verify the full tag, channel, date and matching
 release/deployment links. Mark unreleased previews and omit inactive links.

@@ -305,6 +305,7 @@ impl SnapshotSettingsFacts {
 /// Store 读取到的一个启用 Client API Key 策略事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotClientPolicyFacts {
+    name: Option<Arc<str>>,
     validity: crate::policy::ClientKeyValidity,
     peer_sharing: crate::policy::ClientPeerSharing,
     request_profiles: BTreeMap<ProviderKind, crate::account::OpaqueProviderData>,
@@ -315,6 +316,12 @@ pub struct SnapshotClientPolicyFacts {
 }
 
 impl SnapshotClientPolicyFacts {
+    #[must_use]
+    pub fn with_name(mut self, name: String) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
     #[must_use]
     pub const fn with_validity(mut self, validity: crate::policy::ClientKeyValidity) -> Self {
         self.validity = validity;
@@ -344,6 +351,7 @@ impl SnapshotClientPolicyFacts {
         limits: RateLimits,
     ) -> Self {
         Self {
+            name: None,
             validity: crate::policy::ClientKeyValidity::default(),
             peer_sharing: crate::policy::ClientPeerSharing::default(),
             key_id,
@@ -981,6 +989,7 @@ async fn compile_runtime_snapshot(
                 true,
                 policy.limits,
             )
+            .with_name_snapshot(policy.name)
             .with_peer_sharing(policy.peer_sharing)
             .with_validity(policy.validity),
         );

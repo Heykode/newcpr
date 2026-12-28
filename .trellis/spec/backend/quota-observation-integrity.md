@@ -25,7 +25,9 @@ malformed terminals and explicit failed statuses are not success.
 - Carry `CodexRateLimitObservation { rate_limits, observed_at }` through buffering.
 - Sort a buffered batch by capture time and reject samples older than the stored
   document. Never stamp old opening headers with failure or flush time.
-- Metadata-only samples may merge metadata but retain the quota-window clock.
+- Metadata-only samples advance the document CAS version, not the quota-window
+  clock. Use the actual document version for warmup claims and stale-sample
+  rejection. The in-memory store must reject same-version merges like PostgreSQL.
 - Current SSE/WS error headers use the Codex quota whitelist. Exclude plan,
   authentication, Cookies and turn state. Respect SSE event labels when JSON
   omits `type`; do not rewrite downstream error bytes.
@@ -206,6 +208,20 @@ changes cannot reuse a stale claim; ordinary credential rotation keeps same-iden
 No automatic replay after an ambiguous claimed request. Global Cron uses the same warmup sender,
 records successful use and remains independent from per-bucket opt-in. Existing account egress,
 credential ownership and local observation clocks remain authoritative.
+
+To detect early resets, the bucket worker can refresh usage after 30 minutes without a
+general quota observation. Require an opted-in general window longer than five hours,
+previous nonzero or limit evidence, a future reset, an allowed model and no pending credit
+reset for that window. Plan-only and named updates do not postpone the check. Skip active
+cooldowns (including protection pending recovery). Exhausted, paused and expired used
+windows stay on the regular quota schedule, including its reset grace.
+Reserve one account-wide `next_probe_at` by progress CAS before fetching; failure,
+cancellation and restart retain the interval. Budget extra checks across 30 cycles, never
+charge normal due warmups against that budget. An early clear starts the same five-minute
+idle recheck at observation time; it does not immediately generate a model request.
+Persist the first observed clear of a previously used, opted-in general window
+with the quota snapshot. Further zero readings or named updates must not move
+that boundary past rounded-zero usage, including across a worker restart.
 
 Use each observation's own capture time for its bucket-use evidence, not the maximum
 time of the buffered batch. A newer active refresh wins even if an old stream completes later;

@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use gateway_core::engine::{
-    AttemptRecord, ExecutionStore, IntermediateFailure, ModelRequestFinalization, ModelRequestId,
-    NewModelRequest, ProbeFailure, RecoveryReport,
+    AttemptRecord, ExecutionStore, IntermediateFailure, KeyLimitRejection,
+    ModelRequestFinalization, ModelRequestId, NewModelRequest, ProbeFailure, RecoveryReport,
 };
 use gateway_core::error::{ProviderError, StoreError};
 use gateway_core::task::{DaemonTask, WorkerDaemonContext, WorkerTaskError};
@@ -260,6 +260,14 @@ where
         deadline: gateway_core::lifecycle::Deadline,
     ) -> Box<dyn gateway_core::lifecycle::LeaseGuard> {
         self.inner.maintain_request(request_id, deadline)
+    }
+
+    async fn record_key_limit_rejection(
+        &self,
+        rejection: KeyLimitRejection,
+    ) -> Result<(), StoreError> {
+        self.enqueue(ExecutionObservationWrite::KeyLimit(Box::new(rejection)));
+        Ok(())
     }
 
     async fn record_operational_failure(
@@ -558,6 +566,7 @@ impl Drop for QueuedExecutionObservation {
 }
 
 enum ExecutionObservationWrite {
+    KeyLimit(Box<KeyLimitRejection>),
     OperationalFailure(Box<gateway_core::diagnostics::OperationalFailure>),
     Create(Box<NewModelRequest>),
     Attempt(Box<AttemptRecord>),
@@ -583,15 +592,17 @@ enum ExecutionObservationWrite {
 impl ExecutionObservationWrite {
     fn is_critical(&self) -> bool {
         match self {
-            Self::OperationalFailure(_) | Self::IntermediateFailure(_) | Self::ProbeFailure(_) => {
-                true
-            }
+            Self::KeyLimit(_)
+            | Self::OperationalFailure(_)
+            | Self::IntermediateFailure(_)
+            | Self::ProbeFailure(_) => true,
             Self::Finalize(finalization) => finalization.error.is_some(),
             _ => false,
         }
     }
     const fn operation(&self) -> &'static str {
         match self {
+            Self::KeyLimit(_) => "record_key_limit_rejection",
             Self::OperationalFailure(_) => "record_operational_failure",
             Self::Create(_) => "create_model_request",
             Self::Attempt(_) => "record_attempt",
@@ -607,6 +618,7 @@ impl ExecutionObservationWrite {
 
     fn request_id(&self) -> Option<&str> {
         match self {
+            Self::KeyLimit(rejection) => Some(rejection.request.id.as_str()),
             Self::OperationalFailure(failure) => failure.correlation_id.as_deref(),
             Self::Create(request) => Some(request.id.as_str()),
             Self::Attempt(attempt) => Some(attempt.request_id.as_str()),
@@ -633,6 +645,9 @@ impl ExecutionObservationWrite {
                 failure.upstream_code.as_ref().map(|code| code.as_str()),
                 failure.details.as_ref().map(|details| details.as_str()),
             ])),
+            Self::KeyLimit(rejection) => new_request_bytes(&rejection.request)
+                .saturating_add(size_of::<KeyLimitRejection>() - size_of::<NewModelRequest>())
+                .saturating_add(text_bytes([rejection.name_snapshot.as_deref()])),
             Self::Create(request) => new_request_bytes(request),
             Self::Attempt(attempt) => attempt_bytes(attempt),
             Self::CreateWithAttempt(write) => {
@@ -705,6 +720,7 @@ impl ExecutionObservationWrite {
         S: ExecutionStore + ?Sized,
     {
         match self {
+            Self::KeyLimit(rejection) => store.record_key_limit_rejection(*rejection).await,
             Self::OperationalFailure(failure) => store.record_operational_failure(*failure).await,
             Self::Create(request) => store.create_model_request(*request).await,
             Self::Attempt(attempt) => store.record_attempt(*attempt).await,

@@ -1012,6 +1012,15 @@ pub struct NewModelRequest {
     pub deadline_at: crate::lifecycle::Deadline,
 }
 
+/// Key 准入未通过，只有入口事实，不创建执行租约或上游 attempt。
+#[derive(Debug, Clone)]
+pub struct KeyLimitRejection {
+    pub request: NewModelRequest,
+    pub name_snapshot: Option<String>,
+    pub limit: admission::KeyLimit,
+    pub completed_at: SystemTime,
+}
+
 /// 每次真实上游发送前对同一 `model_requests` 行的更新。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttemptRecord {
@@ -1150,6 +1159,13 @@ pub struct RecoveryReport {
 /// `model_requests` 与必要 `ops_events` 的唯一 Core port。
 #[async_trait]
 pub trait ExecutionStore: Send + Sync {
+    async fn record_key_limit_rejection(
+        &self,
+        _rejection: KeyLimitRejection,
+    ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// Implementations must enqueue without waiting on diagnostic storage.
     async fn record_operational_failure(
         &self,

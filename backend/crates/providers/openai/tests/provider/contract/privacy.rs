@@ -788,10 +788,27 @@ async fn privacy_rewrites_final_http_headers_and_body_once_per_attempt() {
     let provider = provider_with_base_url(&store, server.uri());
     let operation = metadata_operation();
     for aggregate in [false, true] {
+        let mut config = outbound_policy(aggregate);
+        if aggregate {
+            let remove = rule(
+                PrivacyScope::RequestHeader,
+                "content-encoding",
+                PrivacyAction::RemoveField,
+            );
+            config.rules[0].steps.extend(remove.steps);
+            // 对照：先写入编码头再执行同一规则会删掉它，但实际发出的压缩正文必须携带该头。
+            let mut headers = reqwest::header::HeaderMap::new();
+            headers.insert("content-encoding", "zstd".parse().unwrap());
+            provider_openai::transport::privacy::compile(&config)
+                .unwrap()
+                .apply_headers(&mut headers, None, &|| false)
+                .unwrap();
+            assert!(!headers.contains_key("content-encoding"));
+        }
         let mut stream = provider
             .execute(
                 planned_request("openai", operation.clone()),
-                privacy_context(&outbound_policy(aggregate), true),
+                privacy_context(&config, true),
             )
             .await
             .unwrap();
@@ -802,6 +819,7 @@ async fn privacy_rewrites_final_http_headers_and_body_once_per_attempt() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 2);
     for request in requests {
+        assert_eq!(request.headers["content-encoding"], "zstd");
         let body = captured_request_body(&request);
         assert_metadata_filtered(
             request.headers["x-codex-turn-metadata"].to_str().unwrap(),

@@ -35,7 +35,11 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
         .as_object()
         .expect("request object")
         .clone(),
-        &[("x-codex-beta-features", "feature-a")],
+        &[
+            ("x-codex-beta-features", "feature-a"),
+            ("x-codex-exclude", "tools"),
+            ("x-codex-exclude-stream-fields", "delta.sequence_number"),
+        ],
     );
     request.use_websocket = true;
     request.local_conversation_id = Some("conversation-fingerprint".to_owned());
@@ -80,6 +84,8 @@ async fn official_websocket_wire_fingerprint_should_remain_aligned() {
             "authorization",
             "user-agent",
             "version",
+            "x-codex-exclude-stream-fields",
+            "x-codex-exclude",
             "x-codex-beta-features",
             "x-client-request-id",
             "session-id",
@@ -406,10 +412,95 @@ async fn large_responses_use_continuation_frames_for_one_text_message() {
     }
 }
 
+#[tokio::test]
+async fn passthrough_keeps_exclusion_headers_in_extension_order_on_http_and_ws() {
+    for websocket in [false, true] {
+        let mut profile = test_wire_profile().snapshot();
+        profile.passthrough = true;
+        let profile = CodexWireProfileState::new(profile);
+        let mut request = encode_request_with_headers(
+            codex_request_body("gpt-test", "", Vec::new()),
+            &[
+                ("version", "4.5.6"),
+                ("user-agent", "test-client/4.5.6"),
+                ("x-codex-exclude", "tools"),
+                ("x-codex-exclude-stream-fields", "delta.sequence_number"),
+            ],
+        );
+        request.use_websocket = websocket;
+        request.force_http_sse = !websocket;
+        let context = request_context("req_passthrough", Some("account-passthrough"));
+        let opening = if websocket {
+            capture_profiled_response(&request, context, true, profile)
+                .await
+                .0
+        } else {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut stream).await;
+                write_completed_sse_response(&mut stream).await;
+                request
+            });
+            CodexBackendClient::new(
+                reqwest::Client::builder().no_proxy().build().unwrap(),
+                format!("http://{address}"),
+                profile,
+            )
+            .create_response(&request, context)
+            .await
+            .unwrap();
+            server.await.unwrap()
+        };
+        assert_eq!(read_header_value(&opening, "version"), Some("4.5.6"));
+        assert_eq!(
+            read_header_value(&opening, "user-agent"),
+            Some("test-client/4.5.6")
+        );
+        assert_eq!(
+            read_header_value(&opening, "x-codex-exclude"),
+            Some("tools")
+        );
+        assert_eq!(
+            read_header_value(&opening, "x-codex-exclude-stream-fields"),
+            Some("delta.sequence_number")
+        );
+        // 透传保留原有扩展头位置；HTTP 会话投影和 WS 握手的序列化顺序不同。
+        let expected = if websocket {
+            [
+                "x-codex-exclude",
+                "x-codex-exclude-stream-fields",
+                "user-agent",
+                "version",
+            ]
+        } else {
+            [
+                "x-codex-exclude-stream-fields",
+                "version",
+                "user-agent",
+                "x-codex-exclude",
+            ]
+        };
+        let mut names = read_header_names(&opening);
+        names.retain(|name| expected.contains(&name.as_str()));
+        assert_eq!(names, expected);
+    }
+}
+
 async fn capture_response_create(
     request: &CodexResponsesRequest,
     context: CodexRequestContext<'_>,
     deflate: bool,
+) -> (String, Vec<ClientFrame>) {
+    capture_profiled_response(request, context, deflate, test_wire_profile()).await
+}
+
+async fn capture_profiled_response(
+    request: &CodexResponsesRequest,
+    context: CodexRequestContext<'_>,
+    deflate: bool,
+    profile: CodexWireProfileState,
 ) -> (String, Vec<ClientFrame>) {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -438,7 +529,7 @@ async fn capture_response_create(
     let client = CodexBackendClient::new(
         reqwest::Client::builder().no_proxy().build().unwrap(),
         format!("http://{address}/backend-api"),
-        test_wire_profile(),
+        profile,
     )
     .with_websocket_pool(Arc::new(CodexWebSocketPool::new(Duration::from_mins(1))));
     client

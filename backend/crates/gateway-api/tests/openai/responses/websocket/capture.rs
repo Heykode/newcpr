@@ -24,13 +24,13 @@ impl RequestCaptureFactory for Captures {
     }
 }
 
-struct Admissions;
+struct Admissions(ClientAdmissionDecision);
 impl ClientAdmissionPort for Admissions {
     fn admit(
         &self,
         _: ClientAdmissionRequest,
     ) -> BoxFuture<'_, Result<ClientAdmissionDecision, ClientAdmissionError>> {
-        Box::pin(async { Ok(ClientAdmissionDecision::Granted) })
+        Box::pin(async { Ok(self.0) })
     }
     fn release<'a>(
         &'a self,
@@ -115,7 +115,21 @@ impl Provider for CaptureProvider {
 }
 
 async fn app(captures: Arc<Captures>, first_round: usize) -> axum::Router {
-    let store = Arc::new(SettlementPorts::default());
+    app_with_admissions(
+        captures,
+        first_round,
+        Arc::new(SettlementPorts::default()),
+        ClientAdmissionDecision::Granted,
+    )
+    .await
+}
+
+async fn app_with_admissions(
+    captures: Arc<Captures>,
+    first_round: usize,
+    store: Arc<SettlementPorts>,
+    decision: ClientAdmissionDecision,
+) -> axum::Router {
     api_router(Arc::new(
         DefaultExecutionService::new(
             RuntimeSnapshotHandle::new(snapshot("sk_capture_fixture", "openai")),
@@ -124,7 +138,7 @@ async fn app(captures: Arc<Captures>, first_round: usize) -> axum::Router {
                 Arc::new(CaptureProvider(AtomicUsize::new(first_round))) as Arc<dyn Provider>
             ])
             .unwrap(),
-            Arc::new(Admissions),
+            Arc::new(Admissions(decision)),
             store,
             Arc::new(UnusedContinuation),
             Arc::new(IgnoredClientApiKeyUsage),
@@ -132,6 +146,97 @@ async fn app(captures: Arc<Captures>, first_round: usize) -> axum::Router {
         .with_captures(captures),
     ))
     .await
+}
+
+async fn limited_app(captures: Arc<Captures>, store: Arc<SettlementPorts>) -> axum::Router {
+    use gateway_core::engine::admission::ClientAdmissionRejection;
+    app_with_admissions(
+        captures,
+        0,
+        store,
+        ClientAdmissionDecision::Rejected(ClientAdmissionRejection::RateLimited),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn http_key_limit_keeps_one_failed_ingress_capture_and_one_rejection() {
+    for stream in [false, true] {
+        let captures = Arc::new(Captures::default());
+        let store = Arc::new(SettlementPorts::default());
+        let response = limited_app(captures.clone(), store.clone())
+            .await
+            .oneshot(
+                Request::post("/v1/responses")
+                    .header(AUTHORIZATION, "Bearer sk_capture_fixture")
+                    .body(Body::from(
+                        json!({"model":"model-a","input":"test","stream":stream}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        {
+            let rejected = store.rejected.lock().unwrap();
+            assert_eq!(rejected.len(), 1);
+            assert_eq!(
+                response.headers()["x-gateway-request-id"],
+                rejected[0].as_str()
+            );
+        }
+        let body = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        let requests = captures.0.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let facts = requests[0].facts.lock().unwrap();
+        assert!(facts.iter().any(|(stage, fact)| {
+            *stage == "request.finished" && fact["outcome"] == "Failed" && fact["status"] == 429
+        }));
+        let bodies = requests[0].bodies.lock().unwrap();
+        assert!(bodies.iter().any(|(stage, bytes)| {
+            *stage == "ingress.response.body" && bytes.as_slice() == body.as_ref()
+        }));
+    }
+}
+
+#[tokio::test]
+async fn websocket_key_limit_uses_the_recorded_id_for_each_rejected_turn() {
+    let store = Arc::new(SettlementPorts::default());
+    let router = limited_app(Arc::default(), store.clone()).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut request = format!("ws://{address}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert(AUTHORIZATION, "Bearer sk_capture_fixture".parse().unwrap());
+    let (mut socket, _) = connect_async(request).await.unwrap();
+    for turn in 0..2 {
+        let create = json!({"type":"response.create","model":"model-a","input":"test"});
+        socket
+            .send(ClientMessage::Text(create.to_string().into()))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let event: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(event["status"], 429);
+        let rejected = store.rejected.lock().unwrap();
+        assert_eq!(rejected.len(), turn + 1);
+        let id = rejected[turn].as_str();
+        assert_eq!(event["request_id"], id);
+        assert_eq!(event["headers"]["x-request-id"], id);
+        assert_eq!(event["headers"]["x-gateway-request-id"], id);
+    }
+    socket.close(None).await.unwrap();
+    server.abort();
 }
 
 #[tokio::test]

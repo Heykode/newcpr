@@ -227,6 +227,65 @@ async fn credits_query_started_before_new_exhaustion_cannot_restore_access() {
 }
 
 #[tokio::test]
+async fn plan_only_keeps_credit_access_but_an_explicit_spend_limit_revokes_it() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_credit_limit_header";
+    create_account(&store, id).await;
+    store.enable_quota_credits(id);
+    let service = quota_service(&store);
+    let at = SystemTime::now() - Duration::from_secs(10);
+    let update = |headers: Vec<(String, String)>, seconds, authority| {
+        let account = store.account(id).unwrap();
+        let service = &service;
+        async move {
+            assert!(
+                service
+                    .synchronize_passive_headers(
+                        &account,
+                        &headers,
+                        at + Duration::from_secs(seconds),
+                        authority,
+                    )
+                    .await
+                    .unwrap()
+            );
+            service.read_account(account.id()).await.unwrap().unwrap()
+        }
+    };
+    let observe = QuotaRefreshAuthority::ObserveAccess;
+    let initial = update(
+        vec![
+            ("x-codex-primary-used-percent".into(), "100".into()),
+            ("x-codex-credits-has-credits".into(), "true".into()),
+            ("x-codex-credits-unlimited".into(), "false".into()),
+        ],
+        0,
+        observe,
+    )
+    .await;
+    assert_eq!(
+        initial.quota().evidence(),
+        Some(QuotaEvidence::CreditsAvailable)
+    );
+    let plan = update(
+        vec![("x-codex-plan-type".into(), "plus".into())],
+        1,
+        observe,
+    )
+    .await;
+    assert_eq!(plan.quota(), initial.quota());
+    let limit = vec![(
+        "x-codex-rate-limit-reached-type".into(),
+        "spend_limit_reached".into(),
+    )];
+    let failure = update(limit.clone(), 2, QuotaRefreshAuthority::PreserveAccess).await;
+    assert_eq!(failure.quota(), initial.quota());
+    let blocked = update(limit, 3, observe).await;
+    assert!(blocked.quota().is_exhausted());
+    assert_eq!(blocked.observed_at(), at);
+}
+
+#[tokio::test]
 async fn passive_exhaustion_requires_fresh_credits_and_revokes_access_when_spent() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_passive_credit_policy";

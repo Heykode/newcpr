@@ -9,7 +9,7 @@ use gateway_core::{
         ModelRequestId,
         admission::{
             ClientAdmissionError, ClientAdmissionRecovery as CoreAdmissionRecovery,
-            ClientAdmissionRecoveryPort, RecentAdmissionFact, RunningAdmissionFact,
+            ClientAdmissionRecoveryPort, KeyLimit, RecentAdmissionFact, RunningAdmissionFact,
         },
     },
     policy::ClientApiKeyId,
@@ -66,10 +66,12 @@ impl ClientAdmissionRecoveryRepository for PgClientAdmissionRecoveryRepository {
         let rows = sqlx::query_as::<_, (String, String, DateTime<Utc>, DateTime<Utc>, String)>(
             "select client_api_key_ref, id, started_at, deadline_at, outcome
              from model_requests
-             where started_at >= $1 or outcome = 'running'
+             where (started_at >= $1 or outcome = 'running')
+               and coalesce(error_kind, '') <> all($2::text[])
              order by client_api_key_ref, started_at, id",
         )
         .bind(window_started_at)
+        .bind(&KeyLimit::ERROR_KINDS[..])
         .fetch_all(&self.pool)
         .await
         .map_err(|error| {

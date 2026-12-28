@@ -170,6 +170,10 @@ fn observability_query_shared_filters_parse_real_url_parameters() {
 
 #[test]
 fn observability_query_shared_filters_reject_invalid_ranges() {
+    for (field, code) in [("clientStatusCode", 99), ("upstreamStatusCode", 600)] {
+        let query: OpsQuery = serde_json::from_value(json!({(field): code})).unwrap();
+        assert_eq!(query.details.filter().unwrap_err().field(), field);
+    }
     for value in [
         json!({"minLatencyMs": 2, "maxLatencyMs": 1}),
         json!({"clientStatusCode": 99}),

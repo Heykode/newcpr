@@ -126,6 +126,11 @@ wire payload; synthetic success is not proof of a particular production 500 caus
   not the credential, its revision or its export. Check both direct and queued
   admission. Stale responses must not overwrite newer values. Failure feedback
   can affect only entries actually sent and unchanged since selection.
+- OpenAI Responses HTTP/SSE uses one 300-second per-attempt deadline from
+  send through upload, response headers and any error body, with the existing
+  15-second connect cap. Keep known status and request ID on timeout, never
+  forward a partial error body or replay an ambiguous send. Successful headers
+  start a separate 300-second idle timer reset by each chunk, not a total limit.
 - Only automatic WS deltas for HTTP SSE Responses may recover from a 400
   `unsupported_persisted_item_context` naming `previous_response_id` before
   output. Respect retry prohibitions, pin the account, and replay full input
@@ -616,6 +621,11 @@ events, then use the existing encoder and single execution finalization.
   不再按小正文大小跳过，classifier/housekeeper 不压缩。WS 消息压缩仍按原独立规则。
   HTTP zstd 压缩在 blocking pool 执行，提交前按可用 CPU 数限制并发；取消等待或尚未启动任务可释放资源，已运行任务持有许可直到真实结束，不能声称取消会强杀工作线程。
 - `x-codex-turn-id` 作为普通扩展头透传，不再提取为 typed context.turn_id，也不在 HTTP、WS 或 Live 额外屏蔽；正文、client_metadata 和标准 x-codex-turn-metadata 中的轮次身份继续按既有合同解析。
+- Desktop 入口仅在 `version` 精确重复 UA 前缀中的合法 Core 版本且有应用版本后缀时改用后缀；
+  其他显式版本仍优先，非法版本不能借此回退。核对 HTTP 和 WS 升级前的最低版本校验。
+- 非透传 OAuth Responses 在上下文、隐私及编码头处理完毕后按 Core 顺序发送 HTTP 头；
+  WS 握手把两个排除头排在 `version` 后。透传画像及 Live 不套用新排序。
+  在实际出站请求核对顺序、多值字节、会话别名及压缩头与正文的一致性。
 - 所选 OAuth ID token（缺失时 access token）的 FedRAMP claim 决定受管理标记；
   PAT 只信任 `whoami` 的布尔结果，旧记录默认 false，换令牌清除，导出不携带该字段。
   下游不能覆盖该账号的 true。无 claim 的同账号扩展按既有透传合同处理。

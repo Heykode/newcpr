@@ -918,6 +918,7 @@ const TEST_WEBSOCKET_KEY: &str = "AAAAAAAAAAAAAAAAAAAAAA==";
 #[derive(Default)]
 struct SettlementPorts {
     request_id: Mutex<Option<ModelRequestId>>,
+    rejected: Mutex<Vec<ModelRequestId>>,
     finalizations: Mutex<Vec<ModelRequestFinalization>>,
     active: AtomicBool,
     settlement_calls: AtomicUsize,
@@ -930,6 +931,14 @@ struct SettlementPorts {
 
 #[async_trait]
 impl ExecutionStore for SettlementPorts {
+    async fn record_key_limit_rejection(
+        &self,
+        rejection: gateway_core::engine::KeyLimitRejection,
+    ) -> Result<(), StoreError> {
+        self.rejected.lock().unwrap().push(rejection.request.id);
+        Ok(())
+    }
+
     async fn create_model_request(&self, request: NewModelRequest) -> Result<(), StoreError> {
         *self.request_id.lock().unwrap() = Some(request.id);
         Ok(())
@@ -1276,7 +1285,7 @@ fn upgrade_request(authorization: &str) -> Request<Body> {
 async fn codex_client_and_version_checks_run_before_websocket_upgrade() {
     let app = api_router(crate::openai::models::ModelsExecution::with_codex_policy(
         true,
-        None,
+        Some("26.1215.41732"),
         Some("0.170.0"),
     ))
     .await;
@@ -1300,6 +1309,27 @@ async fn codex_client_and_version_checks_run_before_websocket_upgrade() {
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     let value: Value = serde_json::from_slice(response.body().as_deref().unwrap()).unwrap();
     assert_eq!(value["error"]["code"], "codex_client_required");
+
+    let mut desktop = format!("ws://{address}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    desktop.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk_models_test"),
+    );
+    desktop.headers_mut().insert(
+        "user-agent",
+        HeaderValue::from_static(
+            "Codex Desktop/0.179.0-alpha.5.1 (Mac OS 27.3.0; arm64) unknown (Codex Desktop; 26.1215.41732)",
+        ),
+    );
+    desktop
+        .headers_mut()
+        .insert("version", HeaderValue::from_static("0.179.0-alpha.5.1"));
+    let (mut socket, _) = connect_async(desktop)
+        .await
+        .expect("desktop meeting its application minimum upgrades successfully");
+    socket.close(None).await.unwrap();
 
     for (product, version) in [
         ("codex-tui", "0.158.0"),

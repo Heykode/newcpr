@@ -4422,5 +4422,13 @@
     "file_sha256": "4793a04bd0a3bfa5e7a91bf1ed522ea8d09b87221061852fbe2b1e107d47645c",
     "line_sha256": "41cb05bb981b74a674caebdc9827ad3590a53462b5bd1f678e98df97a087fd10",
     "reason": "Manually rechecked the existing synthetic pending enrollment fixture against 2083aade4 line 1981. The full persistence test is byte-identical; a preceding history query regression moved it by 25 lines."
+  },
+  {
+    "path": "backend/apps/gateway/tests/bootstrap.rs",
+    "rule": "authenticated-url",
+    "line": 394,
+    "file_sha256": "6c8da77b3ea94b80ccc22b1b2ba65312e32bc80cb55275c6eafcbf9dd8455f32",
+    "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
+    "reason": "Rechecked the unchanged loopback configuration rejection fixture against 431f5af23, line 394. It is parsed only, not connected to. The new plan-only quota test uses the existing isolated database harness."
   }
 ]

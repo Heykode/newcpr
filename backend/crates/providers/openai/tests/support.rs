@@ -855,10 +855,9 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let current_version = stored.quota.as_ref().map(|quota| quota.observed_at);
-        if observation
-            .merge_base
-            .is_some_and(|base| base.observed_at != current_version)
-        {
+        if observation.merge_base.is_some_and(|base| {
+            base.observed_at != current_version || current_version == Some(observation.observed_at)
+        }) {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         if observation.quota_pause.as_ref().is_some_and(|decision| {
@@ -2451,6 +2450,7 @@ type CooldownReadHook =
 #[derive(Clone, Default)]
 pub(crate) struct MemoryCooldownPort {
     before_read: Option<Arc<CooldownReadHook>>,
+    pub(crate) protection: Option<gateway_core::provider_ports::AccountProtectionState>,
     pub(crate) cooldowns: Arc<Mutex<BTreeMap<ProviderAccountId, ProviderCooldown>>>,
     pub(crate) protection_results: Arc<Mutex<Vec<(ProviderAccountId, bool)>>>,
     pub(crate) scoped:
@@ -2495,6 +2495,23 @@ impl MemoryCooldownPort {
 }
 
 impl ProviderCooldownPort for MemoryCooldownPort {
+    fn read_protection<'a>(
+        &'a self,
+        account_id: &'a ProviderAccountId,
+        revision: CredentialRevision,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<gateway_core::provider_ports::AccountProtectionState>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .protection
+                .as_ref()
+                .filter(|p| p.account_id == *account_id && p.credential_revision == revision)
+                .cloned())
+        })
+    }
+
     fn begin_protection<'a>(
         &'a self,
         account_id: &'a ProviderAccountId,

@@ -8,9 +8,10 @@ use uuid::Uuid;
 
 use gateway_core::diagnostics::MAX_TRACE_SNAPSHOT_BYTES;
 use gateway_core::engine::{
-    AttemptRecord as CoreAttemptRecord, ExecutionStore, IntermediateFailure,
+    AttemptRecord as CoreAttemptRecord, ExecutionStore, IntermediateFailure, KeyLimitRejection,
     ModelRequestFinalization as CoreModelRequestFinalization, ModelRequestId,
     NewModelRequest as CoreNewModelRequest, ProbeFailure, RecoveryReport as CoreRecoveryReport,
+    admission::KeyLimit,
 };
 use gateway_core::error::{StoreError as CoreStoreError, StoreErrorKind as CoreStoreErrorKind};
 use gateway_core::metering::{CostSource as CoreCostSource, Usage as CoreUsage};
@@ -453,6 +454,62 @@ impl PgExecutionStore {
 
     async fn writer(&self) -> StoreResult<super::ObservabilityConnection> {
         self.budget.request_connection(&self.pool).await
+    }
+
+    // 准入拒绝直接写入终态。异步落库时 Key 可能已改名或删除，只使用入口冻结的身份。
+    async fn insert_key_limit_rejection(&self, rejection: KeyLimitRejection) -> StoreResult<()> {
+        let request = new_model_request_row(rejection.request);
+        request.validate()?;
+        sqlx::query(
+            "insert into model_requests (
+               id, client_api_key_ref, client_api_key_name_snapshot, config_revision, protocol,
+               routing_scope, routing_group_refs, routing_group_names_snapshot,
+               operation, endpoint, client_transport, requested_model_id,
+               client_ip, user_agent, reasoning_effort,
+               reasoning_preset, request_kind, subagent_kind, compact,
+               image_generation_requested, admission_decision_ms, started_at, deadline_at,
+               outcome, completed_at, error_kind, error_message, client_status_code
+             ) values (
+               $1, $2, $3, $4, $5, $6, $7, $8,
+               $9, $10, $11, $12, $13::inet, $14, $15,
+               $16, $17, $18, $19, $20, $21, $22, $23,
+               'failed', greatest($22, $24), $25, $26, $27
+             )",
+        )
+        .bind(request.id)
+        .bind(request.client_api_key_ref)
+        .bind(rejection.name_snapshot)
+        .bind(to_i64(request.config_revision, "config_revision")?)
+        .bind(request.protocol)
+        .bind(request.routing_scope)
+        .bind(request.routing_group_refs)
+        .bind(sqlx::types::Json(request.routing_group_names_snapshot))
+        .bind(request.operation)
+        .bind(request.endpoint)
+        .bind(request.client_transport)
+        .bind(request.requested_model_id)
+        .bind(request.client_ip)
+        .bind(request.user_agent)
+        .bind(request.reasoning_effort)
+        .bind(request.reasoning_preset)
+        .bind(request.request_kind)
+        .bind(request.subagent_kind)
+        .bind(request.compact)
+        .bind(request.image_generation_requested)
+        .bind(optional_i64(
+            request.admission_decision_ms,
+            "admission_decision_ms",
+        )?)
+        .bind(request.started_at)
+        .bind(request.deadline_at)
+        .bind(DateTime::<Utc>::from(rejection.completed_at))
+        .bind(rejection.limit.error_kind())
+        .bind(rejection.limit.message())
+        .bind(i32::from(KeyLimit::STATUS.as_u16()))
+        .execute(&mut *self.writer().await?)
+        .await
+        .map_err(|error| postgres_unavailable("insert key limit rejection").with_source(error))?;
+        Ok(())
     }
 
     fn events(&self) -> super::PgOpsEventRepository {
@@ -1045,6 +1102,15 @@ impl ModelRequestRepository for PgExecutionStore {
 
 #[async_trait]
 impl ExecutionStore for PgExecutionStore {
+    async fn record_key_limit_rejection(
+        &self,
+        rejection: KeyLimitRejection,
+    ) -> Result<(), CoreStoreError> {
+        self.insert_key_limit_rejection(rejection)
+            .await
+            .map_err(core_store_error)
+    }
+
     async fn record_operational_failure(
         &self,
         failure: gateway_core::diagnostics::OperationalFailure,
