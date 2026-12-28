@@ -148,7 +148,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/audio/transcriptions` | 上传单个音频文件进行[语音听写](#语音听写)，返回 JSON 或纯文本 |
+| `POST` | `/v1/audio/transcriptions` | 上传录音进行[语音听写](#语音听写)，原样返回上游成功响应正文 |
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)，获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 由创建文件的账号确认上传 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现和调用视频工具和 [Sound](#sound-声音生成) |
@@ -172,18 +172,18 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 混合分组只从允许听写的组中选择 ChatGPT OAuth 账号，使用账号业务出口。
 不按 Live 的套餐门槛排除免费或未知套餐，实际资格和额度由上游决定。听写与 Live、Sound 分开授权。
 
-请求使用 `multipart/form-data`，每个字段最多一次。`file` 必须是非空音频，不能在其他字段上传文件。
-`language` 可选；兼容 `model`、`prompt`，但不用于选模型或发送提示词。`stream` 只能省略或为 `false`。
-`response_format` 默认为 `json`，仅返回 `{"text":"..."}`；`text` 返回纯文本。未知字段、重复字段和不支持的格式返回 `400`。
-上游成功响应缺少字符串 `text` 时返回 `502`，不透传原始响应中的资源指针或会话信息。
+请求须带唯一的、含非空 `boundary` 的 `multipart/form-data` Content-Type，正文不能为空，否则返回 `400`。
+网关原样转发表单，包括文件名、文件字节、字段顺序、重复字段和扩展参数。请勿在文件名和字段中附加无关隐私信息。
+字段是否有效由上游判断。`model` 不参与网关的模型映射、模型限制或计费。
 
-网关通常边接收边转发音频，`language` 和 `response_format` 也可以放在文件之后。响应仍是一次性返回。
-上传过程中发现超限或格式错误时，上游可能已收到部分音频，网关会中止上传，不自动重放一次性上传流。
+网关通常边接收边转发表单。收齐成功响应后保留上游正文和 `Content-Type`，包括资源引用及会话元数据。
+`response_format=text` 和 `stream=true` 也随表单转发；上游仍可返回 JSON，网关不提取纯文本或模拟 SSE。
+上传过程中发现超限或读取错误时，上游可能已收到部分数据，网关会中止上传，不自动重放一次性上传流。
 听写转发不创建临时文件，也不把音频写入出站请求诊断。另行开启[入口报文转储](../deploy/README.md#持久化与备份)
 或命中独立的原始报文采集任务时，采集内容可能包含已读取的音频。
 
 整个表单共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB），包括分块上传与结束边界后的数据。
-非音频部分（表单头、边界和文本字段等）合计最多 64 KiB。超限返回 `413 request_too_large`。
+不再对非音频字段单独限长。总量超限返回 `413 request_too_large`。
 
 ### 视频直传与读取
 
@@ -439,6 +439,11 @@ Codex OAuth 的 SSE 客户端可以每轮提交完整历史。复用同一上游
 请求配置和历史前缀匹配上一轮已完成的输入、输出，网关使用 `previous_response_id` 和新增输入续接。
 换连接或历史不匹配时发送本次完整输入。此优化用于 `store=false` 的流式生成请求；显式续接、
 下游原生 WS 沿用各自的传输合同，不自动裁剪历史。启用隐私规则也允许该优化：先完成隐私改写，再比较实际出站历史；规则结果或配置不匹配时退回完整输入。
+
+仅对 `/v1/responses` HTTP 流式请求，若上游 WS 以 400 `unsupported_persisted_item_context`
+拒绝网关自动补入的 `previous_response_id`，且 `error.param` 正好指向该字段，网关在尚未提交输出且允许重试时，
+用原账号重发一次本轮完整输入。优先使用新 WS，发送前可按原规则回退到 HTTP。
+客户端显式续接、Chat 和已经输出正文的请求不触发此恢复。
 
 符合自动续接条件且带非空完整历史的 HTTP 请求（Responses SSE、Chat JSON/SSE）优先复用空闲 WS。
 有多条空闲连接时选择匹配历史前缀最长的一条，等长优先包含上次输出的匹配；取得连接后再次校验。
@@ -1079,6 +1084,7 @@ OpenAI OAuth 账号白名单精确包含映射后的上游 ID 时，允许请求
 ### 凭据更新
 
 OpenAI 的 CPR 导出保持 OAuth 账号的既有 token 与过期时间字段。
+`cookies` 仅含登录会话及设备标识的快照，不含 Redis 中的临时 Cloudflare Cookie；导入时不使用文件内的 Cookie。
 
 OpenAI rotation 请求字段为：
 

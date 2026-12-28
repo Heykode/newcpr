@@ -1854,22 +1854,9 @@ impl CodexCredentialSelector {
             )?;
             return Ok(None);
         }
-        let cookies = runtime
-            .cookies
-            .into_iter()
-            .filter(|cookie| {
-                cookie
-                    .expires_at
-                    .is_none_or(|expires| expires > chrono::Utc::now())
-                    && self.cookie_policy.may_replay(
-                        request.request_url,
-                        &cookie.domain,
-                        &cookie.path,
-                        cookie.host_only,
-                        cookie.secure,
-                    )
-            })
-            .collect();
+        let (cookies, cloudflare) = self
+            .request_cookies(&candidate.account, request, runtime.cookies)
+            .await;
         let current = if let Some(cached) = state.projection.candidates.as_ref() {
             cached
                 .iter()
@@ -1986,6 +1973,7 @@ impl CodexCredentialSelector {
             transport: runtime.transport,
             authentication: runtime.authentication,
             cookies,
+            cloudflare,
             cyber_policy_scope: state.cyber_policy_scope.clone(),
             diagnostic: false,
             allows_account_state_mutation: true,

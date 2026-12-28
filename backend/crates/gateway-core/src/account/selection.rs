@@ -76,10 +76,11 @@ impl AccountAffinity {
 }
 
 pub const DEFAULT_SESSION_AFFINITY_TTL_HOURS: u32 = 24;
+pub const MAX_SESSION_AFFINITY_TTL_HOURS: u32 = 720;
 
 #[must_use]
 pub fn parse_session_affinity_ttl_hours(hours: u32) -> Option<Duration> {
-    (1..=720)
+    (1..=MAX_SESSION_AFFINITY_TTL_HOURS)
         .contains(&hours)
         .then(|| Duration::from_secs(u64::from(hours) * 3_600))
 }

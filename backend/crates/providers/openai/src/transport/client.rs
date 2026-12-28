@@ -927,6 +927,7 @@ pub type CodexResponseMetadataUpdates = CodexWebSocketResponseMetadataUpdates;
 
 /// Codex Responses 上游 live SSE 响应。
 pub struct CodexBackendStreamingResponse {
+    pub(crate) automatic_continuation: bool,
     pub(crate) final_chunk: Option<super::client_sse::HttpFinalChunk>,
     pub(crate) routing_affinity: Option<super::routing_affinity::ChatGptRoutingAffinity>,
     /// 上游 SSE 字节流。
@@ -961,6 +962,7 @@ pub struct CodexBackendStreamingResponse {
 
 pub(crate) enum EndpointBody {
     Json(Bytes),
+    Raw(Bytes),
     Sse(CodexBackendSseStream),
 }
 
@@ -1355,6 +1357,7 @@ pub(super) enum PreparedResponseRoute {
 }
 
 pub(super) struct PreparedWebSocketRoute {
+    pub(super) automatic_continuation: bool,
     pub(super) request: CodexWebSocketRequest,
     pub(super) prepared: PreparedWebSocket,
 }

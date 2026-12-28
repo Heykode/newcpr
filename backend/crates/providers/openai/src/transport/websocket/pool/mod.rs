@@ -257,14 +257,24 @@ impl CodexWebSocketPool {
             _ => None,
         };
         // 参与过并发竞争的请求不能因其他分支退出而恢复为可驱逐连接的首请求。
-        let mut parallel = false;
+        let fresh =
+            matches!(target, PoolTarget::HttpHistory { history, .. } if history.fresh_http_history);
+        if fresh && !self.select_vacant_lane(&mut key) {
+            if let Err(error) = self.check_route(&key) {
+                return Ok(WebSocketPoolAcquire::LocalEgress(error));
+            }
+            return Ok(WebSocketPoolAcquire::Bypass(
+                WebSocketPoolBypassReason::Busy,
+            ));
+        }
+        let mut parallel = fresh;
         let mut retry = false;
         let mut proxy_permit = None;
         self.spawn_maintenance_task();
         let mut changed = self.capacity_changed.subscribe();
         loop {
             changed.borrow_and_update();
-            if let PoolTarget::HttpHistory { history, deadline } = target {
+            if !fresh && let PoolTarget::HttpHistory { history, deadline } = target {
                 // 首次无竞争的空闲命中不因同步比较历史而过期。排过队的请求仍遵守原截止。
                 if !self.select_http_lane(&mut key, history, &mut parallel)
                     || ((retry || parallel) && tokio::time::Instant::now() >= deadline)
@@ -285,6 +295,7 @@ impl CodexWebSocketPool {
                 required_response_id,
                 requires_search,
                 proxy.is_some() && proxy_permit.is_none(),
+                fresh,
             );
             drop(self.start_closing(close));
             match acquire {
@@ -296,7 +307,7 @@ impl CodexWebSocketPool {
                 Ok(
                     WebSocketPoolAcquire::Wait(_)
                     | WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Busy),
-                ) if matches!(target, PoolTarget::HttpHistory { .. }) => {
+                ) if !fresh && matches!(target, PoolTarget::HttpHistory { .. }) => {
                     // 快照之后候选被其他请求抢占，重新选路。
                     parallel = true;
                     drop(proxy_permit.take());
@@ -343,6 +354,7 @@ impl CodexWebSocketPool {
         required_response_id: Option<&str>,
         requires_search: bool,
         needs_proxy: bool,
+        fresh: bool,
     ) -> (
         Result<WebSocketPoolAcquire, PoolWait>,
         Vec<capacity::RetiredConnection>,
@@ -362,6 +374,12 @@ impl CodexWebSocketPool {
             if state.downstream_closed(key) {
                 return Ok(WebSocketPoolAcquire::Bypass(
                     WebSocketPoolBypassReason::Disabled,
+                ));
+            }
+            // 选路后空位可能被并发请求抢占，恢复时不能借用它的历史。
+            if fresh && state.slots.contains_key(key) {
+                return Ok(WebSocketPoolAcquire::Bypass(
+                    WebSocketPoolBypassReason::Busy,
                 ));
             }
             let requested_key = key;

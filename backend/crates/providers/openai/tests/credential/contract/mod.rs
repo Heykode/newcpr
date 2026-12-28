@@ -1,3 +1,4 @@
+mod cloudflare;
 mod model_cooldown;
 mod recent_load;
 mod scheduling_projection;
@@ -1229,6 +1230,7 @@ fn credential_expired_failure_marks_unified_account_expired() {
     block_on(selector.record_failure(
         lease.account(),
         &store.authentication((lease.account()).id()),
+        lease.cloudflare_cookies(),
         CodexAccountFailure::CredentialExpired,
         None,
     ))
@@ -1271,6 +1273,7 @@ fn terminal_refresh_expiry_survives_later_business_and_diagnostic_rejections() {
             block_on(selector.record_diagnostic_failure(
                 &terminal,
                 &authentication,
+                None,
                 CodexAccountFailure::CredentialExpired,
                 Some("token_revoked".to_owned()),
             ))
@@ -1279,6 +1282,7 @@ fn terminal_refresh_expiry_survives_later_business_and_diagnostic_rejections() {
             block_on(selector.record_failure(
                 &terminal,
                 &authentication,
+                None,
                 CodexAccountFailure::CredentialExpired,
                 Some("token_revoked".to_owned()),
             ))
@@ -1299,6 +1303,7 @@ fn expired_access_recovery_keeps_a_failure_reason_without_an_upstream_message() 
     block_on(selector.record_failure(
         &expired,
         &store.authentication(expired.id()),
+        None,
         CodexAccountFailure::CredentialExpired,
         None,
     ))
@@ -1332,6 +1337,7 @@ fn credential_expired_failure_keeps_expired_oauth_for_bounded_refresh_recovery()
     block_on(selector.record_failure(
         &account,
         &store.authentication(account.id()),
+        None,
         CodexAccountFailure::CredentialExpired,
         Some("token_expired".to_owned()),
     ))
@@ -1379,6 +1385,7 @@ fn rate_limited_failure_records_runtime_cooldown_without_changing_persisted_fact
     block_on(selector.record_failure(
         lease.account(),
         &store.authentication((lease.account()).id()),
+        lease.cloudflare_cookies(),
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1411,6 +1418,7 @@ async fn usage_limit_exhaustion_marks_quota_exhausted_without_usage_probe() {
         .record_failure(
             &account,
             &store.authentication(account.id()),
+            None,
             CodexAccountFailure::UsageLimitExhausted {
                 window_minutes: None,
                 reset_at: Some(SystemTime::now() + Duration::from_secs(30)),
@@ -1440,6 +1448,7 @@ fn rate_limited_failure_does_not_downgrade_persisted_quota_exhaustion() {
     block_on(selector.record_failure(
         &account,
         &store.authentication(account.id()),
+        None,
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1474,6 +1483,7 @@ fn rate_limited_failure_does_not_consult_stale_quota_snapshot() {
     block_on(selector.record_failure(
         &account,
         &store.authentication(account.id()),
+        None,
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1509,6 +1519,7 @@ fn rate_limited_failure_does_not_overwrite_stale_authentication_state() {
     block_on(selector.record_failure(
         &current,
         &store.authentication(current.id()),
+        None,
         CodexAccountFailure::RateLimited {
             retry_after: Some(Duration::from_secs(30)),
         },
@@ -1736,6 +1747,7 @@ fn rate_limited_failures_for_distinct_accounts_do_not_conflict() {
             selector.record_failure(
                 &first,
                 &first_auth,
+                None,
                 CodexAccountFailure::RateLimited {
                     retry_after: Some(Duration::from_secs(30))
                 },
@@ -1744,6 +1756,7 @@ fn rate_limited_failures_for_distinct_accounts_do_not_conflict() {
             selector.record_failure(
                 &second,
                 &second_auth,
+                None,
                 CodexAccountFailure::RateLimited {
                     retry_after: Some(Duration::from_secs(30))
                 },
@@ -1779,6 +1792,7 @@ fn native_continuation_surfaces_the_original_accounts_quota_status_to_the_coordi
     block_on(strict_selector.record_failure(
         &original,
         &store.authentication(original.id()),
+        None,
         CodexAccountFailure::QuotaExhausted,
         None,
     ))
@@ -1928,6 +1942,7 @@ fn identity_verification_failure_isolates_only_selected_account() {
     block_on(selector.record_failure(
         lease.account(),
         &store.authentication((lease.account()).id()),
+        lease.cloudflare_cookies(),
         CodexAccountFailure::IdentityVerificationRequired,
         None,
     ))
@@ -1976,6 +1991,7 @@ fn cloudflare_challenge_does_not_change_persisted_account_facts() {
     block_on(selector.record_failure(
         lease.account(),
         &store.authentication((lease.account()).id()),
+        lease.cloudflare_cookies(),
         CodexAccountFailure::CloudflareChallenge { retry_after: None },
         None,
     ))
@@ -2023,6 +2039,7 @@ fn repeated_cloudflare_path_block_marks_only_the_affected_account_invalid() {
         block_on(selector.record_failure(
             lease.account(),
             &store.authentication((lease.account()).id()),
+            lease.cloudflare_cookies(),
             CodexAccountFailure::CloudflarePathBlocked,
             None,
         ))
@@ -2046,102 +2063,6 @@ fn repeated_cloudflare_path_block_marks_only_the_affected_account_invalid() {
 }
 
 #[test]
-fn cloudflare_challenge_expires_provider_owned_cookies_at_cooldown_boundary() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_primary", "at-primary");
-    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
-    let required = ProviderAccountId::new("acct_primary").expect("account id");
-    let request_url =
-        Url::parse("https://chatgpt.com/backend-api/codex/responses").expect("request URL");
-    let first_attempt = attempt_with_required(BTreeSet::new(), Some(required.clone()));
-    let first = block_on(selector.select(&SelectCodexCredential {
-        upstream_model: "gpt-5.4",
-        request_url: &request_url,
-        attempt: &first_attempt,
-        session_affinity_key: None,
-        guardian: false,
-    }))
-    .expect("select account");
-    block_on(selector.capture_response_cookies(
-        first.account(),
-        &request_url,
-        &["cf_clearance=old; Path=/; Domain=chatgpt.com; Secure; Max-Age=3600".to_owned()],
-    ))
-    .expect("capture cookie");
-
-    let second_attempt = attempt_with_required(BTreeSet::new(), Some(required));
-    let second = block_on(selector.select(&SelectCodexCredential {
-        upstream_model: "gpt-5.4",
-        request_url: &request_url,
-        attempt: &second_attempt,
-        session_affinity_key: None,
-        guardian: false,
-    }))
-    .expect("select revised account");
-    block_on(selector.record_failure(
-        second.account(),
-        &store.authentication((second.account()).id()),
-        CodexAccountFailure::CloudflareChallenge { retry_after: None },
-        None,
-    ))
-    .expect("record challenge");
-
-    let account = store.account("acct_primary").expect("account");
-    let data = block_on(store.repository().load_complete_data(&account)).expect("credential data");
-    assert_eq!(data.cookies().len(), 1);
-    assert!(data.cookies()[0].expires_at.is_some_and(|expires_at| {
-        let expires_at = SystemTime::from(expires_at);
-        expires_at > SystemTime::now() && expires_at <= SystemTime::now() + Duration::from_secs(120)
-    }));
-}
-
-#[test]
-fn cloudflare_path_block_deletes_provider_owned_cookies() {
-    let store = Arc::new(MemoryAccountStore::default());
-    create_account(&store, "acct_primary", "at-primary");
-    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
-    let required = ProviderAccountId::new("acct_primary").expect("account id");
-    let request_url =
-        Url::parse("https://chatgpt.com/backend-api/codex/responses").expect("request URL");
-    let first_attempt = attempt_with_required(BTreeSet::new(), Some(required.clone()));
-    let first = block_on(selector.select(&SelectCodexCredential {
-        upstream_model: "gpt-5.4",
-        request_url: &request_url,
-        attempt: &first_attempt,
-        session_affinity_key: None,
-        guardian: false,
-    }))
-    .expect("select account");
-    block_on(selector.capture_response_cookies(
-        first.account(),
-        &request_url,
-        &["__cf_bm=old; Path=/; Domain=chatgpt.com; Secure; Max-Age=3600".to_owned()],
-    ))
-    .expect("capture cookie");
-
-    let second_attempt = attempt_with_required(BTreeSet::new(), Some(required));
-    let second = block_on(selector.select(&SelectCodexCredential {
-        upstream_model: "gpt-5.4",
-        request_url: &request_url,
-        attempt: &second_attempt,
-        session_affinity_key: None,
-        guardian: false,
-    }))
-    .expect("select revised account");
-    block_on(selector.record_failure(
-        second.account(),
-        &store.authentication((second.account()).id()),
-        CodexAccountFailure::CloudflarePathBlocked,
-        None,
-    ))
-    .expect("record path block");
-
-    let account = store.account("acct_primary").expect("account");
-    let data = block_on(store.repository().load_complete_data(&account)).expect("credential data");
-    assert!(data.cookies().is_empty());
-}
-
-#[test]
 fn routine_cookie_saves_preserve_binding_and_identical_headers_are_noops() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_primary", "synthetic-cookie");
@@ -2152,12 +2073,16 @@ fn routine_cookie_saves_preserve_binding_and_identical_headers_are_noops() {
         .unwrap()
         .installation_id()
         .to_owned();
-    let header = "__cf_bm=synthetic-one; Path=/; Domain=chatgpt.com; Secure";
+    let header = "oai-did=synthetic-one; Path=/; Domain=chatgpt.com; Secure";
     for index in 0..20 {
         let account = store.account("acct_primary").unwrap();
-        let result =
-            block_on(selector.capture_response_cookies(&account, &origin, &[header.to_owned()]))
-                .unwrap();
+        let result = block_on(selector.capture_response_cookies(
+            &account,
+            None,
+            &origin,
+            &[header.to_owned()],
+        ))
+        .unwrap();
         assert_eq!(result.credential_revision, (index == 0).then_some(2));
     }
     let current = store.account("acct_primary").unwrap();
@@ -2168,8 +2093,9 @@ fn routine_cookie_saves_preserve_binding_and_identical_headers_are_noops() {
     );
     let result = block_on(selector.capture_response_cookies(
         &current,
+        None,
         &origin,
-        &["__cf_bm=synthetic-two; Path=/; Domain=chatgpt.com; Secure; Max-Age=3600".to_owned()],
+        &["oai-did=synthetic-two; Path=/; Domain=chatgpt.com; Secure; Max-Age=3600".to_owned()],
     ))
     .unwrap();
     assert_eq!(result.credential_revision, Some(3));
@@ -2186,11 +2112,14 @@ fn routine_cookie_saves_preserve_binding_and_identical_headers_are_noops() {
     );
     // A stale response must not overwrite the Cookie already committed.
     assert!(
-        block_on(selector.capture_response_cookies(&original, &origin, &[header.to_owned()],))
-            .is_err()
+        block_on(
+            selector.capture_response_cookies(&original, None, &origin, &[header.to_owned()],)
+        )
+        .is_err()
     );
     block_on(selector.capture_response_cookies(
         &current,
+        None,
         &origin,
         &["__Secure-next-auth.session-token=synthetic-login; Path=/; Secure".to_owned()],
     ))
@@ -2210,15 +2139,19 @@ fn cookie_capture_deduplicates_scopes_and_preserves_unrelated_cookie_order() {
     let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
     let origin = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
     let original = store.account("acct_primary").unwrap();
-    let header = "__cf_bm=synthetic-one; Path=/; Domain=chatgpt.com; Secure";
-    block_on(selector.capture_response_cookies(
-        &original,
-        &origin,
-        &[
-            header.to_owned(),
-            "cf_clearance=synthetic-other; Path=/; Domain=chatgpt.com; Secure".into(),
-        ],
-    ))
+    let header = "oai-did=synthetic-one; Path=/; Domain=chatgpt.com; Secure";
+    block_on(
+        selector.capture_response_cookies(
+            &original,
+            None,
+            &origin,
+            &[
+                header.to_owned(),
+                "__Secure-authjs.session-token=synthetic-other; Path=/; Domain=chatgpt.com; Secure"
+                    .into(),
+            ],
+        ),
+    )
     .unwrap();
     let account = store.account("acct_primary").unwrap();
     let mut data = block_on(store.repository().load_complete_data(&account)).unwrap();
@@ -2227,25 +2160,46 @@ fn cookie_capture_deduplicates_scopes_and_preserves_unrelated_cookie_order() {
     block_on(store.repository().compare_and_swap_data(&account, data)).unwrap();
     let account = store.account("acct_primary").unwrap();
     assert!(
-        block_on(selector.capture_response_cookies(&account, &origin, &[header.into()]))
+        block_on(selector.capture_response_cookies(&account, None, &origin, &[header.into()]))
             .unwrap()
             .credential_revision
             .is_some()
     );
     let account = store.account("acct_primary").unwrap();
-    let data = block_on(store.repository().load_complete_data(&account)).unwrap();
+    let mut data = block_on(store.repository().load_complete_data(&account)).unwrap();
     assert_eq!(
         data.cookies()
             .iter()
             .map(|cookie| cookie.name.as_str())
             .collect::<Vec<_>>(),
-        ["__cf_bm", "cf_clearance"]
+        ["oai-did", "__Secure-authjs.session-token"]
     );
     assert!(
-        block_on(selector.capture_response_cookies(&account, &origin, &[header.into()]))
+        block_on(selector.capture_response_cookies(&account, None, &origin, &[header.into()]))
             .unwrap()
             .credential_revision
             .is_none()
+    );
+    let duplicate = data.cookies()[0].clone();
+    let mut scoped = duplicate.clone();
+    scoped.path = "/backend-api".into();
+    data.cookies_mut().unwrap().extend([scoped, duplicate]);
+    block_on(store.repository().compare_and_swap_data(&account, data)).unwrap();
+    let account = store.account("acct_primary").unwrap();
+    let deletion = "oai-did=; Path=/; Domain=chatgpt.com; Secure; Max-Age=0";
+    block_on(selector.capture_response_cookies(&account, None, &origin, &[deletion.into()]))
+        .unwrap();
+    let account = store.account("acct_primary").unwrap();
+    let data = block_on(store.repository().load_complete_data(&account)).unwrap();
+    assert_eq!(
+        data.cookies()
+            .iter()
+            .map(|cookie| (cookie.name.as_str(), cookie.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("__Secure-authjs.session-token", "/"),
+            ("oai-did", "/backend-api")
+        ]
     );
 }
 
@@ -2335,9 +2289,9 @@ fn response_cookie_rotation_returns_a_current_account_for_later_fenced_writes() 
     .expect("select account");
 
     let outcome = block_on(selector.capture_response_cookies(
-        lease.account(),
+        lease.account(), None,
         &request_url,
-        &["cf_clearance=updated; Path=/; Domain=chatgpt.com; Secure; Max-Age=3600".to_owned()],
+        &["__Secure-authjs.session-token=updated; Path=/; Domain=chatgpt.com; Secure; Max-Age=3600".to_owned()],
     ))
     .expect("capture response cookie");
     let current = block_on(selector.current_account(lease.account_id())).expect("current account");
@@ -2347,6 +2301,7 @@ fn response_cookie_rotation_returns_a_current_account_for_later_fenced_writes() 
     block_on(selector.record_failure(
         &current,
         &store.authentication(current.id()),
+        None,
         CodexAccountFailure::QuotaExhausted,
         None,
     ))
@@ -3649,6 +3604,7 @@ async fn capacity_wait_fallback_interval_rechecks_and_releases() {
                     .record_failure(
                         &store.account("acct_primary").unwrap(),
                         &store.authentication(store.account("acct_primary").unwrap().id()),
+                        None,
                         CodexAccountFailure::RateLimited {
                             retry_after: Some(Duration::from_secs(30)),
                         },
@@ -3853,6 +3809,7 @@ async fn capacity_wait_never_classifies_non_capacity_blockers_as_busy() {
                     .record_failure(
                         &account,
                         &store.authentication(account.id()),
+                        None,
                         CodexAccountFailure::RateLimited {
                             retry_after: Some(Duration::from_secs(60)),
                         },
@@ -5131,6 +5088,7 @@ fn oauth_recovery_rejects_unexpired_access_token_before_refresh() {
     block_on(selector.record_failure(
         &sent,
         &store.authentication(sent.id()),
+        None,
         CodexAccountFailure::CredentialExpired,
         None,
     ))
@@ -5150,6 +5108,7 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
         block_on(selector.record_failure(
             account,
             &oauth_auth(token),
+            None,
             CodexAccountFailure::CredentialExpired,
             None,
         ))
@@ -5179,6 +5138,7 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
         block_on(selector.record_failure(
             &before,
             &oauth_auth("at-primary"),
+            None,
             CodexAccountFailure::CloudflarePathBlocked,
             None,
         ))
@@ -5200,8 +5160,9 @@ fn credential_expired_failure_refreshes_an_unexpired_oauth_token_once() {
     // 旧请求自己的 Cookie 写回推进了反馈版本，但它使用的仍是被拒的 AT
     block_on(selector.capture_response_cookies(
         &before,
+        None,
         &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
-        &["__cf_bm=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+        &["oai-did=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
     ))
     .unwrap();
     let with_cookie = store.account("acct_primary").unwrap();
@@ -5253,6 +5214,7 @@ fn successful_request_across_cookie_revision_only_rearms_the_same_access_token()
             block_on(selector.record_failure(
                 account,
                 &oauth_auth(token),
+                None,
                 CodexAccountFailure::CredentialExpired,
                 None,
             ))
@@ -5273,6 +5235,7 @@ fn successful_request_across_cookie_revision_only_rearms_the_same_access_token()
             block_on(selector.record_failure(
                 &current(),
                 &oauth_auth(token),
+                None,
                 CodexAccountFailure::CloudflarePathBlocked,
                 None,
             ))
@@ -5283,8 +5246,9 @@ fn successful_request_across_cookie_revision_only_rearms_the_same_access_token()
         // 一条并发响应更新 Cookie，另一条流随后用原请求快照报告成功
         let cookie = block_on(selector.capture_response_cookies(
             &in_flight,
+            None,
             &Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap(),
-            &["__cf_bm=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
+            &["oai-did=test; Path=/; Secure; HttpOnly; Max-Age=3600".to_owned()],
         ))
         .unwrap();
         assert!(cookie.credential_revision.is_some());
@@ -5336,6 +5300,7 @@ fn success_does_not_clear_a_rejection_recorded_while_verifying_the_token() {
         block_on(selector.record_failure(
             &current(),
             &oauth_auth(token),
+            None,
             CodexAccountFailure::CredentialExpired,
             None,
         ))
@@ -5353,8 +5318,9 @@ fn success_does_not_clear_a_rejection_recorded_while_verifying_the_token() {
     let auth = oauth_auth("renewed");
     block_on(selector.capture_response_cookies(
         &sent,
+        None,
         &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
-        &["__cf_bm=test; Path=/; Secure".to_owned()],
+        &["oai-did=test; Path=/; Secure".to_owned()],
     ))
     .unwrap();
 
@@ -5383,6 +5349,7 @@ fn cookie_revision_success_breaks_consecutive_path_blocks_only_for_the_current_t
             block_on(selector.record_failure(
                 &current(),
                 &oauth_auth(token),
+                None,
                 CodexAccountFailure::CloudflarePathBlocked,
                 None,
             ))
@@ -5393,8 +5360,9 @@ fn cookie_revision_success_breaks_consecutive_path_blocks_only_for_the_current_t
         let sent = current();
         let cookie = block_on(selector.capture_response_cookies(
             &sent,
+            None,
             &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
-            &["__cf_bm=test; Path=/; Secure".to_owned()],
+            &["oai-did=test; Path=/; Secure".to_owned()],
         ))
         .unwrap();
         assert!(cookie.credential_revision.is_some());
@@ -5433,15 +5401,16 @@ fn cookie_lease_does_not_swallow_a_rejected_access_token() {
         let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
         let sent = store.account("acct_primary").unwrap();
         let origin = Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap();
-        let headers = ["__cf_bm=test; Path=/; Secure".to_owned()];
+        let headers = ["oai-did=test; Path=/; Secure".to_owned()];
         let release = (!cookie_commits_first).then(|| store.hold_next_current_credential_read());
         let mut capture =
-            std::pin::pin!(selector.capture_response_cookies(&sent, &origin, &headers));
+            std::pin::pin!(selector.capture_response_cookies(&sent, None, &origin, &headers));
         if let Some(release) = release {
             assert!(futures::FutureExt::now_or_never(capture.as_mut()).is_none());
             block_on(selector.record_failure(
                 &sent,
                 &oauth_auth("old-at"),
+                None,
                 CodexAccountFailure::CredentialExpired,
                 None,
             ))
@@ -5453,6 +5422,7 @@ fn cookie_lease_does_not_swallow_a_rejected_access_token() {
             block_on(selector.record_failure(
                 &sent,
                 &oauth_auth("old-at"),
+                None,
                 CodexAccountFailure::CredentialExpired,
                 None,
             ))

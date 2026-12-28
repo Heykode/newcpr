@@ -13,6 +13,14 @@ use tokio::{sync::watch, time::Instant};
 const HTTP_LANES: u8 = 3;
 
 impl CodexWebSocketPool {
+    pub(super) fn select_vacant_lane(&self, key: &mut CodexWebSocketPoolKey) -> bool {
+        let state = self.lock_state();
+        (0..HTTP_LANES).any(|lane| {
+            key.http_lane = lane;
+            !state.slots.contains_key(key)
+        })
+    }
+
     // 无槽可租时同样复核账号与出口。配置快照没有通知，定期复查时保留在途代理申请。
     pub(super) async fn wait_for_http_change(
         &self,

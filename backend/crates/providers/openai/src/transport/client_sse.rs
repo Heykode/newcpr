@@ -308,6 +308,7 @@ impl CodexBackendClient {
             Arc::clone(&rate_limit_updates),
         );
         Ok(CodexBackendStreamingResponse {
+            automatic_continuation: false,
             routing_affinity: None,
             final_chunk,
             body,
@@ -724,6 +725,7 @@ impl CodexBackendClient {
             attempt_client: None,
             requirement,
             route: PreparedResponseRoute::WebSocket(Box::new(PreparedWebSocketRoute {
+                automatic_continuation: projection.prefix.is_some(),
                 request: websocket_create,
                 prepared,
             })),
@@ -903,6 +905,7 @@ impl CodexBackendClient {
             }
             PreparedResponseRoute::WebSocket(route) => {
                 let PreparedWebSocketRoute {
+                    automatic_continuation,
                     request: websocket_request,
                     prepared,
                 } = *route;
@@ -958,6 +961,7 @@ impl CodexBackendClient {
                     Ok(frame)
                 });
                 Ok(CodexBackendStreamingResponse {
+                    automatic_continuation,
                     final_chunk: None,
                     routing_affinity: exchange.routing_affinity,
                     body: ResponseStream::new(

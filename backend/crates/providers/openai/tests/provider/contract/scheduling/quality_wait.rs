@@ -403,8 +403,16 @@ async fn state_probe_wait_uses_each_shots_total_budget_not_business_wait_window(
         .await;
     let ports = Arc::new(QualityPorts::default());
     let interval = Duration::from_millis(1200);
+    let affinity = Arc::new(MemorySessionAffinity::default());
     let service = quality_service(
-        waiting_provider(&accounts, leases.clone(), server.uri()),
+        waiting_provider_with_affinity_and_limit(
+            &accounts,
+            leases.clone(),
+            server.uri(),
+            Arc::new(MemorySessionExclusions::default()),
+            affinity.clone(),
+            NonZeroU32::MIN,
+        ),
         interval,
         true,
         ports.clone(),
@@ -438,6 +446,11 @@ async fn state_probe_wait_uses_each_shots_total_budget_not_business_wait_window(
         ports.finalizations.lock().unwrap()
     );
     assert_eq!(report.shots.len(), 2);
+    assert_eq!(
+        affinity.resource_reads.load(Ordering::SeqCst),
+        0,
+        "isolated state probes must not load ordinary request cookies"
+    );
     assert!(leases.capacity.waits.lock().unwrap().is_empty());
     let sent = server.received_requests().await.unwrap();
     let requests = ports.requests.lock().unwrap();

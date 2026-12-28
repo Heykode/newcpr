@@ -65,6 +65,23 @@ pub(super) fn rate_limit_headers(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// 直接交付上游正文时，保留与原始字节匹配的 Content-Type
+pub(super) fn raw_response_metadata(headers: &HeaderMap) -> CodexResponseMetadata {
+    let mut forwarded = client_headers(headers);
+    forwarded.extend(
+        headers
+            .get_all(reqwest::header::CONTENT_TYPE)
+            .iter()
+            .map(|value| {
+                (
+                    "content-type".to_owned(),
+                    Bytes::copy_from_slice(value.as_bytes()),
+                )
+            }),
+    );
+    response_metadata_from_client_headers(forwarded)
+}
+
 pub(super) fn response_metadata(headers: &HeaderMap) -> CodexResponseMetadata {
     response_metadata_from_client_headers(client_headers(headers))
 }

@@ -118,10 +118,19 @@ wire payload; synthetic success is not proof of a particular production 500 caus
   Apply to the top level and input `configuration_update` entries, preserving other
   fields and unknown item types. Missing/mismatched catalog leaves values intact.
   Reuse the catalog snapshot frozen with the selected lease; never fetch a catalog
-  during the request. Cookie-only CAS carries that snapshot across revisions of the
+  during the request. Login/device Cookie-only CAS carries that snapshot across revisions of the
   same plan; a new account attempt selects its own snapshot. Responses HTTP/WS and Chat conversion share the final selected
   OAuth path. A new account attempt re-evaluates its own catalog from original input.
   Account-free observation/pre-encoding must not apply this rule.
+- Temporary Cloudflare cookies belong to the identity-scoped Redis resource,
+  not the credential, its revision or its export. Check both direct and queued
+  admission. Stale responses must not overwrite newer values. Failure feedback
+  can affect only entries actually sent and unchanged since selection.
+- Only automatic WS deltas for HTTP SSE Responses may recover from a 400
+  `unsupported_persisted_item_context` naming `previous_response_id` before
+  output. Respect retry prohibitions, pin the account, and replay full input
+  once using a fresh lane or the existing pre-send HTTP fallback. Do not extend
+  this to explicit continuations, Chat, downstream WS or unknown events.
 - Native OAuth Generate maps trimmed `minimal` to `none` after selected-account
   scoping and after the explicit-none rule, for HTTP and WS alike; do not chain this
   alias into `low`. This is an explicitly approved alias, not a
@@ -303,15 +312,17 @@ or multipart image editing. These contracts extend, not replace,
 - Check the Client Key and transcription permission before polling the body. Keep
   the Provider's mixed-group and OAuth selection checks. Read the form against
   the authenticated snapshot's request limit, counting actual bytes including
-  the epilogue. Non-audio data has a separate 64 KiB budget. Return
-  `413 request_too_large` for either overflow, including late upload failures.
+  the epilogue. Return `413 request_too_large` even for late overflow.
+  Require exactly one multipart Content-Type with a nonempty boundary and a
+  nonempty body. Preserve the form bytes; do not validate fields or filenames.
 - A buffered first chunk is not a complete body. Only one sender may take the
   remaining stream. Never replay it or capture audio in outbound diagnostics.
   Explicit ingress dumps and raw capture tasks may include consumed audio.
   Keep account egress, privacy and profile processing on the normal client.
 - Verify forwarding before the last chunk arrives, late language/format fields,
-  cancellation, invalid tails and premature upstream success. A complete small
-  form still uses buffered validation. Responses remain JSON or plain text.
+  cancellation, read errors and premature upstream success. Preserve successful
+  upstream response bytes and Content-Type, including non-JSON content. Never
+  synthesize text or SSE based on form fields.
 
 ## Image Uploads
 

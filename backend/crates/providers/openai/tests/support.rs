@@ -1593,6 +1593,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
     resources: Mutex<BTreeMap<String, TestResource>>,
+    pub(crate) resource_reads: AtomicUsize,
 
     cursors: Mutex<HashMap<(String, String), u64>>,
     operation_delay: Duration,
@@ -1713,6 +1714,8 @@ impl ProviderResourceStore for MemorySessionAffinity {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
         Box::pin(async move {
             assert_eq!(provider.as_str(), "openai");
+            self.resource_reads.fetch_add(1, Ordering::SeqCst);
+            self.delay_operation("load_resource").await;
             Ok(self
                 .resources
                 .lock()
@@ -1752,6 +1755,14 @@ impl ProviderResourceStore for MemorySessionAffinity {
                 }
                 ResourceUpdate::Replace { expected, value } if expected == entry.value => {
                     entry.value = value.to_vec()
+                }
+                ResourceUpdate::ReplaceWithTtl {
+                    expected,
+                    value,
+                    ttl,
+                } if expected == entry.value => {
+                    entry.value = value.to_vec();
+                    entry.ttl = ttl;
                 }
                 ResourceUpdate::Remove { expected } if expected == entry.value => {
                     resources.remove(key);

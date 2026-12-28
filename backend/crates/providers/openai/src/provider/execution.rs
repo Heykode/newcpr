@@ -150,17 +150,20 @@ impl CodexProvider {
     ) -> Result<ProviderStream, ProviderError> {
         context.require_group_feature(gateway_core::account::GroupFeature::Transcription)?;
         let payload = request.payload();
+        let invalid = || {
+            provider_error(
+                ProviderErrorKind::InvalidRequest,
+                UpstreamSendState::NotSent,
+            )
+        };
         if request.method() != gateway_core::operation::ProviderHttpMethod::Post
             || request.query().is_some()
-            || !request.headers().is_empty()
             || payload.protocol() != OPENAI_PROTOCOL
             || payload.body().is_empty()
         {
-            return Err(provider_error(
-                ProviderErrorKind::InvalidRequest,
-                UpstreamSendState::NotSent,
-            ));
+            return Err(invalid());
         }
+        let upload = crate::transport::Transcription::from_request(request).ok_or_else(invalid)?;
         let response_origin = self
             .client
             .media_url(crate::transport::endpoints::TRANSCRIBE_PATH)
@@ -176,9 +179,7 @@ impl CodexProvider {
             RawJsonEndpointRequest {
                 response_origin,
                 body: payload.body().clone(),
-                target: JsonTarget::Transcription(crate::transport::Transcription::from_payload(
-                    payload,
-                )),
+                target: JsonTarget::Transcription(upload),
                 passthrough_headers: crate::transport::request::decode_passthrough_headers(fields),
                 image_turn_id: None,
                 turn_metadata: fields
@@ -761,7 +762,7 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
         let allows_account_state_mutation = request.lease.allows_account_state_mutation();
         let image_endpoint = matches!(request.target, JsonTarget::Native(CODEX_IMAGE_GENERATIONS_PATH | CODEX_IMAGE_EDITS_PATH));
         let failure_context = OpenAiFailureContext {
-            authentication: request.lease.authentication(),
+            lease: &request.lease,
             client: &request.client,
             selector: &request.selector,
             quota: &request.quota,
@@ -852,7 +853,7 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
         let mut metrics = response.transport_metrics.clone();
         let elapsed_ms = || i64::try_from(request.context.timing_started_at().elapsed().as_millis()).unwrap_or(i64::MAX);
         let transport = match &response.body {
-            EndpointBody::Json(_) => CodexBackendTransport::HttpJson,
+            EndpointBody::Json(_) | EndpointBody::Raw(_) => CodexBackendTransport::HttpJson,
             EndpointBody::Sse(_) => CodexBackendTransport::HttpSse,
         };
         let observation = |metrics: &CodexTransportMetrics| codex_response_observation(
@@ -899,6 +900,7 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
                     .selector
                     .capture_response_cookies(
                         &active_account,
+                        request.lease.cloudflare_cookies(),
                         &request.response_origin,
                         &response.set_cookie_headers,
                     )
@@ -934,6 +936,12 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
                     }
                 }
                 let wire = ProtocolWireEvent::raw_json(OPENAI_PROTOCOL, body).map_err(|_| {
+                    provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
+                })?;
+                yield ProviderEvent::wire(wire);
+            }
+            EndpointBody::Raw(body) => {
+                let wire = ProtocolWireEvent::raw_http_body(OPENAI_PROTOCOL, body).map_err(|_| {
                     provider_error(ProviderErrorKind::Protocol, UpstreamSendState::Sent)
                 })?;
                 yield ProviderEvent::wire(wire);
@@ -1003,7 +1011,7 @@ pub(super) fn cold_response_stream_once<'a>(
         let cyber_policy_scope = lease.cyber_policy_scope().cloned();
         let allows_account_state_mutation = lease.allows_account_state_mutation();
         let failure_context = OpenAiFailureContext {
-            authentication: lease.authentication(),
+            lease: &lease,
             client: &client,
             image_endpoint: false,
             selector: &selector,
@@ -1186,6 +1194,7 @@ pub(super) fn cold_response_stream_once<'a>(
             match selector
                 .capture_response_cookies(
                     &active_account,
+                    lease.cloudflare_cookies(),
                     &response_origin,
                     &response.set_cookie_headers,
                 )
@@ -1393,6 +1402,11 @@ pub(super) fn cold_response_stream_once<'a>(
                         ReplayBoundary::from_semantic_output(
                             semantic_output_seen || pre_commit_events.is_committed(),
                         ),
+                        if response.automatic_continuation {
+                            automatic_continuation_retry(&events, &context, websocket_retry_count)
+                        } else {
+                            None
+                        },
                     ),
                     atomic_upstream_failure,
                 )
@@ -1568,6 +1582,7 @@ pub(super) fn cold_response_stream_once<'a>(
                     ReplayBoundary::from_semantic_output(
                         semantic_output_seen || pre_commit_events.is_committed(),
                     ),
+                    None,
                 ),
                 atomic_upstream_failure,
             )

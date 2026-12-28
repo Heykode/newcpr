@@ -839,6 +839,7 @@ impl Provider for CodexProvider {
         crate::transport::evidence::record_input(&context.trace(), generate);
         let mut upstream_request = encode_generate_request(generate, upstream_model.as_str(), None)
             .map_err(map_request_error)?;
+        upstream_request.fresh_http_history = context.history_unavailable();
         if is_chat {
             upstream_request.history_protocol = HistoryProtocol::Chat;
             upstream_request.apply_response_exclusion_defaults();

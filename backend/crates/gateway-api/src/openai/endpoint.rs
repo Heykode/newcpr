@@ -1,4 +1,4 @@
-//! OpenAI Provider 原生非流式 JSON 端点的公共交付边界。
+//! OpenAI Provider 原生非流式端点的公共交付边界。
 
 use axum::{
     body::{Body, Bytes},
@@ -17,26 +17,18 @@ use super::{
 
 /// 收集一个 Provider 原生 JSON 响应，并在 Core commit 后按原始 bytes 交付。
 pub(super) async fn collect_raw_json_response(started: StartedExecution) -> Response {
-    collect_rendered_response(started, |body| Some(EndpointBody::Json(body))).await
+    collect_endpoint_response(started, false).await
 }
 
-pub(super) enum EndpointBody {
-    Json(Bytes),
-    Text(String),
-}
-
-pub(super) async fn collect_rendered_response(
+pub(super) async fn collect_endpoint_response(
     started: StartedExecution,
-    render: impl FnOnce(Bytes) -> Option<EndpointBody> + Send,
+    passthrough: bool,
 ) -> Response {
-    let response = collect_raw_json_session(started.session, render).await;
+    let response = collect_session(started.session, passthrough).await;
     super::with_model_request_id(response, &started.request_id)
 }
 
-async fn collect_raw_json_session(
-    session: Box<dyn ExecutionSession>,
-    render: impl FnOnce(Bytes) -> Option<EndpointBody> + Send,
-) -> Response {
+async fn collect_session(session: Box<dyn ExecutionSession>, passthrough: bool) -> Response {
     let mut execution = PendingExecution::new(session);
     let Some(session) = execution.session_mut() else {
         return invalid_upstream_response();
@@ -48,7 +40,7 @@ async fn collect_raw_json_session(
             return execution.record_response_status(response).await;
         }
     };
-    let body = match raw_json_body(events).and_then(render) {
+    let body = match endpoint_body(events, passthrough) {
         Some(body) => body,
         None => {
             let response = invalid_upstream_response();
@@ -63,7 +55,7 @@ async fn collect_raw_json_session(
         .filter(StatusCode::is_success)
         .unwrap_or(StatusCode::OK);
     let response_headers = session.response_headers().to_vec();
-    let response = endpoint_body_response(body, status, &response_headers);
+    let response = endpoint_body_response(body, status, &response_headers, passthrough);
     let Some(session) = execution.session_mut() else {
         return invalid_upstream_response();
     };
@@ -86,14 +78,18 @@ async fn collect_raw_json_session(
     response
 }
 
-fn raw_json_body(events: Vec<ProviderEvent>) -> Option<Bytes> {
+fn endpoint_body(events: Vec<ProviderEvent>, passthrough: bool) -> Option<Bytes> {
     let mut body = None;
     for event in events {
         let (_, wire) = event.into_parts();
         let Some(wire) = wire.filter(|wire| wire.protocol() == OPENAI_PROTOCOL) else {
             continue;
         };
-        let Some(raw) = wire.into_raw_json_body() else {
+        let raw = if let Some(json) = wire.raw_json_body() {
+            json.clone()
+        } else if passthrough && let Some(raw) = wire.into_raw_http_body() {
+            raw
+        } else {
             continue;
         };
         if body.replace(raw).is_some() {
@@ -104,19 +100,19 @@ fn raw_json_body(events: Vec<ProviderEvent>) -> Option<Bytes> {
 }
 
 fn endpoint_body_response(
-    body: EndpointBody,
+    body: Bytes,
     status: StatusCode,
     response_headers: &[ProviderResponseHeader],
+    passthrough: bool,
 ) -> Response {
-    let (body, mime) = match body {
-        EndpointBody::Json(bytes) => (Body::from(bytes), "application/json"),
-        EndpointBody::Text(text) => (Body::from(text), "text/plain; charset=utf-8"),
-    };
-    let mut response = Response::new(body);
+    let mime = response_headers
+        .iter()
+        .find(|header| passthrough && header.name().eq_ignore_ascii_case("content-type"))
+        .and_then(|header| HeaderValue::from_maybe_shared(header.value().clone()).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/json"));
+    let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    response.headers_mut().insert(CONTENT_TYPE, mime);
     for (name, value) in super::responses::forwardable_response_headers(response_headers) {
         response.headers_mut().append(name, value);
     }

@@ -1008,8 +1008,7 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
         | CredentialSelectionError::AccountSnapshotChanged
         | CredentialSelectionError::AccountAdmissionChanged
         | CredentialSelectionError::Store(_)
-        | CredentialSelectionError::Coordinator(_)
-        | CredentialSelectionError::CookiePolicy(_) => provider_error(
+        | CredentialSelectionError::Coordinator(_) => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,
         ),

@@ -39,12 +39,14 @@ use super::repository::{
     only_quota_observation_advanced,
 };
 use super::security::CodexRuntimeAuthentication;
-use super::types::{
-    CODEX_AUTHENTICATION_KIND_OAUTH, CodexCookie, CodexCookieCaptureOutcome, RuntimeCodexCookie,
-};
+use super::types::{CODEX_AUTHENTICATION_KIND_OAUTH, RuntimeCodexCookie};
 
 mod admission;
 mod capacity_wait;
+mod cloudflare;
+mod cookies;
+pub use cloudflare::CloudflareCookieSnapshot;
+use cloudflare::CookieUpdate;
 mod model_eligibility;
 mod projection;
 
@@ -84,12 +86,6 @@ pub enum CodexAccountFailure {
     },
     /// Cloudflare 对当前上游路径返回空 404。
     CloudflarePathBlocked,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CookieRecovery {
-    ExpireAt(SystemTime),
-    Clear,
 }
 
 pub struct SelectCodexCredential<'a> {
@@ -1360,22 +1356,9 @@ impl CodexCredentialSelector {
                         self.verify_followed_root(key, &affinity_expected_binding)
                             .await?;
                     }
-                    let cookies = runtime
-                        .cookies
-                        .into_iter()
-                        .filter(|cookie| {
-                            cookie
-                                .expires_at
-                                .is_none_or(|expires| expires > chrono::Utc::now())
-                                && self.cookie_policy.may_replay(
-                                    request.request_url,
-                                    &cookie.domain,
-                                    &cookie.path,
-                                    cookie.host_only,
-                                    cookie.secure,
-                                )
-                        })
-                        .collect();
+                    let (cookies, cloudflare) = self
+                        .request_cookies(&account, request, runtime.cookies)
+                        .await;
                     if !diagnostic
                         && let Some(observation) = request.session_affinity_observation
                         && !self
@@ -1409,6 +1392,7 @@ impl CodexCredentialSelector {
                         transport: runtime.transport,
                         authentication: runtime.authentication,
                         cookies,
+                        cloudflare,
                         cyber_policy_scope,
                         diagnostic,
                         allows_account_state_mutation,
@@ -1838,10 +1822,11 @@ impl CodexCredentialSelector {
         &self,
         account: &ProviderAccount,
         authentication: &CodexRuntimeAuthentication,
+        cloudflare: Option<&CloudflareCookieSnapshot>,
         failure: CodexAccountFailure,
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
-        self.record_failure_inner(account, authentication, failure, message, false)
+        self.record_failure_inner(account, authentication, cloudflare, failure, message, false)
             .await
     }
 
@@ -1849,10 +1834,11 @@ impl CodexCredentialSelector {
         &self,
         account: &ProviderAccount,
         authentication: &CodexRuntimeAuthentication,
+        cloudflare: Option<&CloudflareCookieSnapshot>,
         failure: CodexAccountFailure,
         message: Option<String>,
     ) -> Result<(), CredentialSelectionError> {
-        self.record_failure_inner(account, authentication, failure, message, true)
+        self.record_failure_inner(account, authentication, cloudflare, failure, message, true)
             .await
     }
 
@@ -1860,6 +1846,7 @@ impl CodexCredentialSelector {
         &self,
         account: &ProviderAccount,
         authentication: &CodexRuntimeAuthentication,
+        cloudflare: Option<&CloudflareCookieSnapshot>,
         failure: CodexAccountFailure,
         message: Option<String>,
         diagnostic: bool,
@@ -1948,8 +1935,8 @@ impl CodexCredentialSelector {
                     .challenge_delay(account.id(), now, retry_after);
                 let recovery = now
                     .checked_add(delay)
-                    .map_or(CookieRecovery::Clear, CookieRecovery::ExpireAt);
-                self.apply_cookie_recovery(account, recovery).await?;
+                    .map_or(CookieUpdate::Clear, CookieUpdate::ExpireAt);
+                self.update_cloudflare_cookies(cloudflare, recovery).await;
                 Ok(())
             }
             // Cloudflare 路径被封：连续超阈值才置 Invalid；否则内存退避。
@@ -1965,8 +1952,8 @@ impl CodexCredentialSelector {
                     )
                     .await?;
                 }
-                self.apply_cookie_recovery(account, CookieRecovery::Clear)
-                    .await?;
+                self.update_cloudflare_cookies(cloudflare, CookieUpdate::Clear)
+                    .await;
                 Ok(())
             }
         }
@@ -2351,83 +2338,6 @@ impl CodexCredentialSelector {
             .ok_or(CredentialSelectionError::InvalidCredential(None))
     }
 
-    pub async fn capture_response_cookies(
-        &self,
-        account: &ProviderAccount,
-        response_origin: &Url,
-        headers: &[String],
-    ) -> Result<CodexCookieCaptureOutcome, CredentialSelectionError> {
-        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: headers.len(),
-            });
-        }
-        let parsed = self.cookie_policy.parse_response_headers(
-            account.id().as_str(),
-            account.revision().get(),
-            response_origin,
-            headers,
-            chrono::Utc::now(),
-        );
-        if parsed.inputs.is_empty() {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        }
-        let Some(_guard) = self.credential_mutation_guard(account).await? else {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        };
-        let mut data = self.repository.cookie_data(account).await?;
-        let cookies = data.cookies_mut();
-        let previous = cookies.clone();
-        for input in parsed.inputs {
-            let scope = self.cookie_policy.validate_capture(
-                &input.response_origin,
-                input.domain_attribute.as_deref(),
-                &input.name,
-                &input.path,
-            )?;
-            let position = cookies.iter().position(|cookie| {
-                cookie.name == input.name
-                    && cookie.domain == scope.domain
-                    && cookie.path == input.path
-            });
-            cookies.retain(|cookie| {
-                !(cookie.name == input.name
-                    && cookie.domain == scope.domain
-                    && cookie.path == input.path)
-            });
-            if !input.delete {
-                let cookie = CodexCookie {
-                    name: input.name,
-                    value: input.value.expose_secret().to_owned(),
-                    domain: scope.domain,
-                    path: input.path,
-                    host_only: scope.host_only,
-                    secure: input.secure,
-                    expires_at: input.expires_at,
-                };
-                cookies.insert(position.unwrap_or(cookies.len()), cookie);
-            }
-        }
-        if *cookies == previous {
-            return Ok(CodexCookieCaptureOutcome {
-                credential_revision: None,
-                rejected: parsed.rejected,
-            });
-        }
-        let revision = self.persist_cookie_data(data).await?;
-        Ok(CodexCookieCaptureOutcome {
-            credential_revision: Some(revision.get()),
-            rejected: parsed.rejected,
-        })
-    }
-
     async fn persist_cookie_data(
         &self,
         data: CookieDataUpdate<'_>,
@@ -2463,38 +2373,6 @@ impl CodexCredentialSelector {
             ProviderLeaseAcquisition::Acquired(guard) => Ok(Some(guard)),
             ProviderLeaseAcquisition::Busy { .. } => Ok(None),
         }
-    }
-
-    async fn apply_cookie_recovery(
-        &self,
-        account: &ProviderAccount,
-        recovery: CookieRecovery,
-    ) -> Result<(), CredentialSelectionError> {
-        if account.authentication_kind() != CODEX_AUTHENTICATION_KIND_OAUTH {
-            return Ok(());
-        }
-        let Some(_guard) = self.credential_mutation_guard(account).await? else {
-            return Ok(());
-        };
-        let mut data = self.repository.cookie_data(account).await?;
-        if data.cookies_mut().is_empty() {
-            return Ok(());
-        }
-        match recovery {
-            CookieRecovery::ExpireAt(expires_at) => {
-                let expires_at = chrono::DateTime::<chrono::Utc>::from(expires_at);
-                for cookie in data.cookies_mut() {
-                    cookie.expires_at = Some(
-                        cookie
-                            .expires_at
-                            .map_or(expires_at, |current| current.min(expires_at)),
-                    );
-                }
-            }
-            CookieRecovery::Clear => data.cookies_mut().clear(),
-        }
-        self.persist_cookie_data(data).await?;
-        Ok(())
     }
 }
 
@@ -2574,6 +2452,7 @@ pub struct CodexCredentialLease {
     account: ProviderAccount,
     authentication: CodexRuntimeAuthentication,
     cookies: Vec<RuntimeCodexCookie>,
+    cloudflare: Option<CloudflareCookieSnapshot>,
     installation_id: String,
     cyber_policy_scope: Option<CodexCyberPolicyScope>,
     diagnostic: bool,
@@ -2665,6 +2544,11 @@ impl CodexCredentialLease {
     #[must_use]
     pub const fn authentication(&self) -> &CodexRuntimeAuthentication {
         &self.authentication
+    }
+
+    #[must_use]
+    pub fn cloudflare_cookies(&self) -> Option<&CloudflareCookieSnapshot> {
+        self.cloudflare.as_ref()
     }
 
     #[must_use]
@@ -2787,8 +2671,6 @@ pub enum CredentialSelectionError {
     Store(#[source] Option<gateway_core::error::ErrorSource>),
     #[error("Codex account lease runtime is unavailable")]
     Coordinator(#[source] Option<gateway_core::error::ErrorSource>),
-    #[error("Codex Cookie policy rejected the value")]
-    CookiePolicy(#[source] Option<gateway_core::error::ErrorSource>),
 }
 
 impl From<CredentialRepositoryError> for CredentialSelectionError {
@@ -2806,12 +2688,6 @@ impl From<CredentialRepositoryError> for CredentialSelectionError {
 impl From<ProviderStoreError> for CredentialSelectionError {
     fn from(error: ProviderStoreError) -> Self {
         Self::Coordinator(Some(error.into()))
-    }
-}
-
-impl From<super::cookie::CookiePolicyError> for CredentialSelectionError {
-    fn from(error: super::cookie::CookiePolicyError) -> Self {
-        Self::CookiePolicy(Some(error.into()))
     }
 }
 

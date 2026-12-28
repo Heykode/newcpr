@@ -218,6 +218,37 @@ fn is_replaceable_prelude(event: &ProviderEvent) -> bool {
     })
 }
 
+fn responses_websocket_error<'a>(
+    events: &'a [ProviderEvent],
+    context: &AttemptContext,
+) -> Option<&'a serde_json::Map<String, Value>> {
+    let [event] = events else { return None };
+    let wire = event.wire_event()?;
+    if context.client_transport() != gateway_core::engine::execution::ClientTransport::HttpSse
+        || context.endpoint() != gateway_protocol::openai::RESPONSES_PATH
+        || wire.raw_websocket_message().is_none()
+        || wire.event_type() != Some("error")
+    {
+        return None;
+    }
+    wire.data().get("error")?.as_object()
+}
+
+pub(super) fn automatic_continuation_retry(
+    events: &[ProviderEvent],
+    context: &AttemptContext,
+    websocket_retry_count: u32,
+) -> Option<NonZeroU32> {
+    let detail = responses_websocket_error(events, context)?;
+    if detail.get("param")?.as_str()? != "previous_response_id"
+        || detail.get("code")?.as_str()? != "unsupported_persisted_item_context"
+        || context.history_unavailable()
+    {
+        return None;
+    }
+    NonZeroU32::new(websocket_retry_count.checked_add(1)?)
+}
+
 /// WS 拒绝请求时也保留原始 error 对象，供原生 Responses 在 HTTP 首字节前交付
 pub(super) fn with_atomic_failure_events(
     mut error: ProviderError,
@@ -226,14 +257,9 @@ pub(super) fn with_atomic_failure_events(
 ) -> ProviderError {
     if error.kind() == ProviderErrorKind::InvalidRequest
         && error.upstream_status() == Some(400)
-        && error.retry_is_prohibited()
-        && context.client_transport() == gateway_core::engine::execution::ClientTransport::HttpSse
-        && context.endpoint() == gateway_protocol::openai::RESPONSES_PATH
-        && let [event] = events.as_slice()
-        && let Some(wire) = event.wire_event()
-        && wire.raw_websocket_message().is_some()
-        && wire.event_type() == Some("error")
-        && let Some(detail) = wire.data().get("error").and_then(Value::as_object)
+        && (error.retry_is_prohibited()
+            || error.continuation_failure() == Some(ContinuationFailure::HistoryUnavailable))
+        && let Some(detail) = responses_websocket_error(&events, context)
     {
         error = error.with_client_visible_upstream_response(ClientVisibleUpstreamResponse::new(
             400,
@@ -265,7 +291,7 @@ impl ReplayBoundary {
 }
 
 pub(super) struct OpenAiFailureContext<'a> {
-    pub(super) authentication: &'a crate::credential::CodexRuntimeAuthentication,
+    pub(super) lease: &'a crate::credential::CodexCredentialLease,
     pub(super) client: &'a CodexBackendClient,
     pub(super) selector: &'a CodexCredentialSelector,
     pub(super) quota: &'a Arc<CodexCredentialQuotaService>,
@@ -481,7 +507,8 @@ pub(super) async fn apply_failure(
                 .selector
                 .record_diagnostic_failure(
                     account,
-                    context.authentication,
+                    context.lease.authentication(),
+                    context.lease.cloudflare_cookies(),
                     account_failure,
                     failure.error_message.clone(),
                 )
@@ -491,7 +518,8 @@ pub(super) async fn apply_failure(
                 .selector
                 .record_failure(
                     account,
-                    context.authentication,
+                    context.lease.authentication(),
+                    context.lease.cloudflare_cookies(),
                     account_failure,
                     failure.error_message.clone(),
                 )
@@ -514,6 +542,7 @@ pub(super) async fn apply_failure(
             .selector
             .capture_response_cookies(
                 account,
+                context.lease.cloudflare_cookies(),
                 context.response_origin,
                 &failure.set_cookie_headers,
             )
@@ -975,6 +1004,7 @@ pub(super) fn map_canonical_error(
     diagnostics: &CodexUpstreamDiagnostics,
     set_cookie_headers: &[String],
     replay_boundary: ReplayBoundary,
+    full_input_retry: Option<NonZeroU32>,
 ) -> MappedProviderFailure {
     match error {
         CodexCanonicalError::Protocol(error) => MappedProviderFailure::plain(error),
@@ -987,6 +1017,7 @@ pub(super) fn map_canonical_error(
             ),
             None,
             replay_boundary,
+            full_input_retry,
         ),
     }
 }
@@ -1039,7 +1070,12 @@ pub(super) fn map_client_error(
     };
     let observation = handshake_account.and_then(|_| codex_error_observation(&error));
     if let Some(failure) = error.upstream_failure() {
-        return map_upstream_failure(failure, observation, ReplayBoundary::BeforeSemanticOutput);
+        return map_upstream_failure(
+            failure,
+            observation,
+            ReplayBoundary::BeforeSemanticOutput,
+            None,
+        );
     }
     let mut failure = match error {
         CodexClientError::MediaPreflight(rejection) | CodexClientError::Upload(rejection) => {
@@ -1664,10 +1700,11 @@ pub(super) fn websocket_client_visible_error(
     ))
 }
 
-pub(super) fn map_upstream_failure(
+fn map_upstream_failure(
     mut failure: CodexUpstreamFailure,
     observation: Option<ProviderResponseObservation>,
     replay_boundary: ReplayBoundary,
+    full_input_retry: Option<NonZeroU32>,
 ) -> MappedProviderFailure {
     let category = failure.category();
     let capacity_unavailable = category == CodexFailureCategory::CapacityUnavailable;
@@ -1691,7 +1728,20 @@ pub(super) fn map_upstream_failure(
     let replay_safe = failure.replay_is_safe() || cyber_policy_failure;
     let upgrade_required = failure.send_phase == CodexUpstreamSendPhase::BeforePayload
         && failure.status == Some(reqwest::StatusCode::UPGRADE_REQUIRED);
-    if matches!(
+    if let Some(index) = full_input_retry
+        && replay_boundary.permits_provider_proof()
+        && failure.status == Some(reqwest::StatusCode::BAD_REQUEST)
+        && error_kind == ProviderErrorKind::InvalidRequest
+        && !failure.no_more_retry
+    {
+        // 只恢复本轮被网关缩减的输入，不授予普通换号重放资格。
+        error = error
+            .with_continuation_failure(ContinuationFailure::HistoryUnavailable)
+            .with_pre_delivery_transport_retry(
+                index,
+                Duration::from_secs(failure.retry_after_seconds.unwrap_or(0)),
+            );
+    } else if matches!(
         category,
         CodexFailureCategory::FlexUnavailable
             | CodexFailureCategory::TurnRateLimited

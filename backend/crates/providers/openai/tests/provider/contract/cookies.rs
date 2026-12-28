@@ -42,7 +42,7 @@ fn cookie_services(
         cooldowns,
         Arc::clone(&feedback),
         // 测试仅允许本机模拟上游，生产 Cookie 白名单不放宽
-        CodexCookiePolicy::new(["cf_clearance"], ["127.0.0.1"]).unwrap(),
+        CodexCookiePolicy::new(["cf_clearance", "oai-did"], ["127.0.0.1"]).unwrap(),
     ));
     let provider = Arc::new(
         CodexProvider::new(
@@ -76,9 +76,7 @@ async fn send_fast(provider: &Arc<CodexProvider>, request: &str) {
 }
 
 #[tokio::test]
-async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
-    use provider_openai::credential::CodexAccountFailure;
-
+async fn credential_cookie_capture_and_deletion_keep_confirmed_fast_without_refetching() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_provider_contract";
     create_account(&store, id).await;
@@ -106,8 +104,8 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
     let origin = url::Url::parse(&server.uri()).unwrap();
     // 让下一条请求在数据库已提交、内存尚未发布的窗口入场，不靠 sleep 命中竞态
     let (committed, resume) = store.after_cookie_commit.hold();
-    let cookie = ["cf_clearance=fixture; Path=/; Max-Age=3600".to_owned()];
-    let writer = selector.capture_response_cookies(&original, &origin, &cookie);
+    let cookie = ["oai-did=fixture; Path=/; Max-Age=3600".to_owned()];
+    let writer = selector.capture_response_cookies(&original, None, &origin, &cookie);
     let reader = async {
         committed.await.unwrap();
         let invalidate = catalog.invalidate_accounts(std::slice::from_ref(original.id()));
@@ -139,16 +137,11 @@ async fn cookie_capture_and_recovery_keep_confirmed_fast_without_refetching() {
         send_fast(&provider, request).await;
         if i == 0 {
             selector
-                .record_failure(
+                .capture_response_cookies(
                     &account,
-                    &store
-                        .repository()
-                        .load_runtime_credential(&account)
-                        .await
-                        .unwrap()
-                        .authentication,
-                    CodexAccountFailure::CloudflarePathBlocked,
                     None,
+                    &origin,
+                    &["oai-did=; Max-Age=0; Path=/".to_owned()],
                 )
                 .await
                 .unwrap();
@@ -210,8 +203,9 @@ async fn cookie_update_fences_a_late_catalog_write_without_losing_confirmed_mode
         selector
             .capture_response_cookies(
                 &original,
+                None,
                 &url::Url::parse(&server.uri()).unwrap(),
-                &["cf_clearance=synthetic; Path=/; Max-Age=3600".to_owned()],
+                &["oai-did=synthetic; Path=/; Max-Age=3600".to_owned()],
             )
             .await
             .unwrap();
@@ -272,8 +266,9 @@ async fn cookie_capture_does_not_discard_another_accounts_concurrent_catalog() {
         selector
             .capture_response_cookies(
                 &old,
+                None,
                 &url::Url::parse(&server.uri()).unwrap(),
-                &["cf_clearance=synthetic; Path=/".into()],
+                &["oai-did=synthetic; Path=/".into()],
             )
             .await
             .unwrap();
@@ -320,8 +315,9 @@ async fn persisted_catalog_refresh_survives_cookie_updates_before_publication() 
             selector
                 .capture_response_cookies(
                     &store.account(id).unwrap(),
+                    None,
                     &origin,
-                    &[format!("cf_clearance={value}; Path=/")],
+                    &[format!("oai-did={value}; Path=/")],
                 )
                 .await
                 .unwrap();
@@ -342,4 +338,60 @@ async fn persisted_catalog_refresh_survives_cookie_updates_before_publication() 
         assert!(service.cached_account_models(&original).unwrap().is_none());
     }
     server.verify().await;
+}
+
+#[tokio::test]
+async fn standalone_search_replays_cloudflare_cookies_without_rotating_the_credential() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_provider_contract";
+    create_account(&store, id).await;
+    let original = store.account(id).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/alpha/search"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "set-cookie",
+                    "cf_clearance=fixture; Path=/codex; Max-Age=3600",
+                )
+                .set_body_json(json!({"output":"result"})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let (provider, _, _) = cookie_services(&store, server.uri());
+    for request_id in ["req_search_first", "req_search_next"] {
+        let payload = RawJsonPayload::new(
+            "openai",
+            Bytes::from_static(br#"{"commands":{"search_query":[{"q":"test"}]}}"#),
+        )
+        .unwrap();
+        let operation = Operation::Search(StandaloneSearchRequest::from_raw_json(payload));
+        let mut stream = provider
+            .clone()
+            .execute(
+                planned_provider_endpoint_request("openai", operation),
+                context(request_id, CancellationToken::new()),
+            )
+            .await
+            .unwrap();
+        while let Some(event) = stream.next().await {
+            event.expect("search event");
+        }
+    }
+    let sent = server.received_requests().await.unwrap();
+    assert!(!sent[0].headers.contains_key("cookie"));
+    assert_eq!(sent[1].headers["cookie"], "cf_clearance=fixture");
+    let current = store.account(id).unwrap();
+    assert_eq!(current.revision(), original.revision());
+    assert!(
+        store
+            .repository()
+            .load_complete_data(&current)
+            .await
+            .unwrap()
+            .cookies()
+            .is_empty()
+    );
 }

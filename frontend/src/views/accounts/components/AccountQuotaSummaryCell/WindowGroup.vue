@@ -39,7 +39,8 @@ const windowItems = computed(() => props.windows.map(window => ({
       {{ label }}
     </span>
 
-    <div class="grid min-w-0 gap-1.5">
+    <!-- 16/20px 行高搭配 4px 间距，常用分数缩放下相邻轨道落在相同的像素位置。 -->
+    <div class="grid min-w-0 gap-1">
       <div
         v-for="item in windowItems"
         :key="item.key"
@@ -60,7 +61,7 @@ const windowItems = computed(() => props.windows.map(window => ({
           {{ item.code }}
         </span>
         <div
-          class="h-1.5 w-full overflow-hidden rounded-full bg-cp-border-secondary"
+          class="h-1.5 w-full overflow-hidden rounded-full bg-cp-border-secondary contain-paint"
           role="progressbar"
           :aria-label="item.labelTooltip"
           aria-valuemin="0"

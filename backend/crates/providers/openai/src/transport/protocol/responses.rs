@@ -210,6 +210,7 @@ pub struct CodexResponsesRequest {
     pub client_api_key_id: Option<String>,
     pub(crate) correlation_scope: gateway_core::settings::OpenAiCorrelationScope,
     pub(crate) history_protocol: HistoryProtocol,
+    pub(crate) fresh_http_history: bool,
     pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
     /// Original protocol anchors retained across wire projections and owned continuations.
     pub(crate) identity_seed: Option<crate::transport::qx_application::CodexIdentitySeed>,
@@ -784,6 +785,7 @@ impl CodexResponsesRequest {
             client_api_key_id: None,
             correlation_scope: Default::default(),
             history_protocol: HistoryProtocol::Responses,
+            fresh_http_history: false,
             identity_seed: None,
             correlation_originals: std::collections::BTreeMap::new(),
             string_digests: std::sync::Weak::new(),

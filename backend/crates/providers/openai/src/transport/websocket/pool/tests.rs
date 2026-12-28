@@ -32,7 +32,8 @@ impl CodexWebSocketPool {
         Option<WebSocketPoolAcquire>,
         Vec<capacity::RetiredConnection>,
     ) {
-        let (ready, close) = self.acquire_step(key, required_response_id, requires_search, false);
+        let (ready, close) =
+            self.acquire_step(key, required_response_id, requires_search, false, false);
         (ready.ok(), close)
     }
 }
@@ -380,6 +381,69 @@ fn history(input: serde_json::Value) -> CodexResponsesRequest {
         CodexResponsesRequest::from_body([("input".to_owned(), input)].into_iter().collect());
     request.client_api_key_id = Some("client".to_owned());
     request
+}
+
+#[tokio::test(start_paused = true)]
+async fn fresh_http_branch_never_reuses_an_idle_or_contended_lane() {
+    let (pool, limits) = pool(1);
+    let mut next = history(json!([{"role":"user","content":"next"}]));
+    next.fresh_http_history = true;
+    let target = PoolTarget::HttpHistory {
+        history: &next,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+    };
+    let mut peers = Vec::new();
+    for lane in 0..3 {
+        let mut slot = key(1);
+        assert!(pool.select_vacant_lane(&mut slot));
+        assert_eq!(slot.http_lane, lane);
+        let (connection, lease, peer) = connected(&pool, &slot).await;
+        peers.push(peer);
+        lease.put(connection).await;
+        // A concurrent request populated this slot between selection and checkout.
+        let (reservation, retired) = pool.acquire_step(&slot, None, false, false, true);
+        assert!(matches!(
+            reservation,
+            Ok(WebSocketPoolAcquire::Bypass(
+                WebSocketPoolBypassReason::Busy
+            ))
+        ));
+        assert!(retired.is_empty());
+        if lane < 2 {
+            let WebSocketPoolAcquire::Connect(branch) = pool
+                .acquire_for_route(key(1), target, false, None)
+                .await
+                .unwrap()
+            else {
+                panic!("recovery must reserve a vacant branch");
+            };
+            assert!(branch.http_branch);
+            branch.failed().await;
+        }
+    }
+    assert!(matches!(
+        futures::poll!(Box::pin(pool.acquire_for_route(
+            key(1),
+            target,
+            false,
+            None
+        ))),
+        std::task::Poll::Ready(Ok(WebSocketPoolAcquire::Bypass(
+            WebSocketPoolBypassReason::Busy
+        )))
+    ));
+    assert!(limits.publish(ConfigRevision::new(2).unwrap(), Default::default()));
+    assert!(matches!(
+        pool.acquire_for_route(key(1), target, false, None)
+            .await
+            .unwrap(),
+        WebSocketPoolAcquire::LocalEgress(
+            crate::transport::egress::CodexEgressError::ConfigurationChanged
+        )
+    ));
+    assert_eq!(pool.lock_state().slots.len(), 3);
+    drop(peers);
+    pool.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]

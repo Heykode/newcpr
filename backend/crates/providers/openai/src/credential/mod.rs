@@ -84,8 +84,8 @@ pub use security::{
     CodexRuntimeCredential,
 };
 pub use selector::{
-    AccountWaitFailure, CodexAccountFailure, CodexCredentialLease, CodexCredentialSelector,
-    CredentialSelectionError, SelectCodexCredential,
+    AccountWaitFailure, CloudflareCookieSnapshot, CodexAccountFailure, CodexCredentialLease,
+    CodexCredentialSelector, CredentialSelectionError, SelectCodexCredential,
 };
 pub(crate) use selector::{
     CodexCyberPolicyScope, ResponsesEligibility, SelectCodexProviderEndpointCredential,
@@ -95,7 +95,7 @@ pub(crate) use types::oauth_identity_key;
 pub use types::{
     CODEX_AUTHENTICATION_KIND_OAUTH, CodexAccountProfile, CodexCookie, CodexCookieCaptureOutcome,
     CodexCredentialData, CodexCredentialPrincipal, CodexOAuthCredentialData, CodexOAuthSecret,
-    RuntimeCodexCookie, UpsertCodexCookie,
+    RuntimeCodexCookie,
 };
 
 fn requires_api_key(model: &str) -> bool {

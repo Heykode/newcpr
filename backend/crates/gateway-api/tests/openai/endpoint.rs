@@ -8,6 +8,7 @@ use gateway_core::error::ProviderError;
 use gateway_core::event::{ProtocolWireEvent, ProviderEvent, ProviderResponseHeader};
 
 pub(super) struct BufferedJsonSession {
+    raw: bool,
     body: Option<Bytes>,
     response_headers: Vec<ProviderResponseHeader>,
     response_status: Option<u16>,
@@ -17,6 +18,17 @@ pub(super) struct BufferedJsonSession {
 }
 
 impl BufferedJsonSession {
+    pub(super) fn raw_success(
+        body: Bytes,
+        status: u16,
+        headers: Vec<ProviderResponseHeader>,
+    ) -> Self {
+        Self {
+            raw: true,
+            ..Self::success(body, status, headers, Arc::default())
+        }
+    }
+
     pub(super) fn success(
         body: Bytes,
         response_status: u16,
@@ -24,6 +36,7 @@ impl BufferedJsonSession {
         committed_statuses: Arc<Mutex<Vec<u16>>>,
     ) -> Self {
         Self {
+            raw: false,
             body: Some(body),
             response_headers,
             response_status: Some(response_status),
@@ -35,6 +48,7 @@ impl BufferedJsonSession {
 
     pub(super) fn failure(error: ProviderError) -> Self {
         Self {
+            raw: false,
             body: None,
             response_headers: Vec::new(),
             response_status: None,
@@ -55,13 +69,13 @@ impl ExecutionSession for BufferedJsonSession {
             if let Some(error) = self.failure.take() {
                 return Err(EngineError::Provider(error));
             }
-            Ok(vec![ProviderEvent::wire(
-                ProtocolWireEvent::raw_json(
-                    "openai",
-                    self.body.take().expect("single buffered JSON response"),
-                )
-                .expect("OpenAI protocol"),
-            )])
+            let body = self.body.take().expect("single buffered response");
+            let wire = if self.raw {
+                ProtocolWireEvent::raw_http_body("openai", body)
+            } else {
+                ProtocolWireEvent::raw_json("openai", body)
+            };
+            Ok(vec![ProviderEvent::wire(wire.expect("OpenAI protocol"))])
         })
     }
 

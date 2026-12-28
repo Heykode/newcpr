@@ -417,7 +417,7 @@ pub(crate) async fn prepare_response_create_request_with_pool(
         WebSocketContinuationRequirement::NewChain
             if downstream_cancellation.is_none()
                 && let Some((history, deadline)) = http_history.zip(decision_deadline)
-                && Prefix::can_route(history) =>
+                && (history.fresh_http_history || Prefix::can_route(history)) =>
         {
             pool::PoolTarget::HttpHistory { history, deadline }
         }

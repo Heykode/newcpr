@@ -1,7 +1,7 @@
 import type { ComputedRef, InjectionKey, Ref } from 'vue'
 import type { FormInstance, FormItemContext, FormItemProp, FormLabelPosition, FormRules } from './types'
 
-export const descriptionOverflowKey: InjectionKey<boolean> = Symbol('descriptionOverflow')
+export const formOverflowKey: InjectionKey<boolean> = Symbol('formOverflow')
 
 export interface FormContext extends FormInstance {
   disabled: ComputedRef<boolean>
