@@ -561,6 +561,12 @@ pagination.
   cycle a row with four aligned columns: period label, flexible progress bar,
   that cycle's used percentage and reset countdown. Bars consume the remaining
   track space; do not copy QX's fixed 32px bar or halve the containing column.
+- Use `cp-progress-track` on the painted quota or capacity track only, not on
+  labels, popovers or request timelines. Check actual pixel thickness under
+  fractional zoom. Forecasts distinguish measured fill from dashed projections;
+  retain the container background and omit `aria-valuenow` when unknown.
+  Keep dashboard slot text authoritative even above capacity, clamp the
+  decorative fill to 100% and leave it empty at zero.
 - Do not show an unlabeled highest-use percentage above the cycle rows.
   Render each known percentage even without local requests, retaining `0%`
   versus unknown `—`. Preserve the existing window costs and recent quota-group

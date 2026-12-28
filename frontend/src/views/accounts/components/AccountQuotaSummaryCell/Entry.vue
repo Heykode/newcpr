@@ -118,7 +118,7 @@ const hasQuotaWindow = computed(() => detailItems.value.some(item => !item.local
           />
           <template v-else>
             <div
-              class="mt-2 h-1 w-full overflow-hidden rounded-full bg-cp-border-secondary"
+              class="cp-progress-track mt-2 h-1 w-full rounded-full bg-cp-border-secondary"
               role="progressbar"
               :aria-label="item.label"
               aria-valuemin="0"

@@ -70,7 +70,7 @@ const alerting = computed(() => Boolean(props.snapshot?.activeAlerts?.length))
       <span>{{ t('groups.metrics.concurrency') }}</span>
       <strong class="shrink-0 font-mono font-emphasis">{{ snapshot?.usedSlots ?? '—' }} / {{ snapshot?.usedSlots == null ? '—' : snapshot.totalSlots }}</strong>
       <div
-        class="h-1 min-w-3 flex-1 overflow-hidden rounded-sm bg-cp-fill-quaternary"
+        class="cp-progress-track h-1 min-w-3 flex-1 rounded-sm bg-cp-fill-quaternary"
         role="progressbar"
         :aria-label="`${group.name}共享并发使用率`"
         :aria-valuenow="snapshot?.usedSlots == null ? undefined : percentage"

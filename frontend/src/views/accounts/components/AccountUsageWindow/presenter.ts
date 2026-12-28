@@ -146,7 +146,7 @@ export function resolveAccountUsageWindowPresentation(
       value: definition.valueClass,
       trackOffset: definition.trackOffsetClass,
       trackShape: definition.trackShapeClass,
-      track: `${definition.trackShapeClass} bg-cp-border-secondary`,
+      track: `cp-progress-track ${definition.trackShapeClass} bg-cp-border-secondary`,
     },
     quota: {
       valueVisible: typeof input.window?.usedPercent === 'number'

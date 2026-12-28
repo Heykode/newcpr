@@ -65,7 +65,7 @@ async function main() {
               targetDays: index ? 30 : 7,
               extrapolated: false,
               lowSample: false,
-              source: { label: index ? '月额度' : '周额度', usedPercent: 30, usedPercentDisplay: '30%', resetAt: '2099-01-01T00:00:00Z', tokensDisplay: '3,000', usdDisplay: '$3.00' },
+              source: { label: index ? '月额度' : '周额度', usedPercent: index ? 70 : 30, usedPercentDisplay: index ? '70%' : '30%', resetAt: '2099-01-01T00:00:00Z', tokensDisplay: '3,000', usdDisplay: '$3.00' },
               estimatedTokensDisplay: index ? '40,000' : '10,000',
               estimatedUsdDisplay: '$10.00',
               remainingTokensDisplay: '7,000',
@@ -80,6 +80,20 @@ async function main() {
             await page.getByRole('button', { name: '打开预测', exact: true }).click()
             const dialog = page.getByRole('dialog', { name: '额度预测', exact: true })
             await dialog.getByText('10,000', { exact: false }).waitFor()
+            const progress = dialog.getByRole('progressbar', { name: '本周期已用', exact: true })
+            const checkProgress = async (percent) => {
+              assert.equal(await progress.count(), 1)
+              assert.equal(await progress.getAttribute('aria-valuenow'), String(percent))
+              assert.equal(await progress.getAttribute('aria-valuetext'), `本周期已用 ${percent}%，其余为推算区域`)
+              assert.ok(await dialog.getByText(`${percent}%`, { exact: true }).isVisible())
+              assert.ok(await progress.evaluate((el, value) => el.offsetHeight === 12
+                && getComputedStyle(el.firstElementChild).borderTopStyle === 'dashed'
+                && Math.abs(el.lastElementChild.offsetWidth - el.clientWidth * value / 100) <= 1, percent))
+              const metric = dialog.getByText('Token 容量', { exact: true })
+              const background = await metric.evaluate(el => getComputedStyle(el.parentElement).backgroundColor)
+              assert.equal(await progress.evaluate(el => getComputedStyle(el).backgroundColor), background)
+            }
+            await checkProgress(30)
             await dialog.getByRole('button', { name: 'DeepSeek', exact: true }).locator('svg').waitFor()
             const name = '额度预测长名称'.repeat(12)
             const identity = dialog.getByRole('button', { name, exact: true })
@@ -98,6 +112,7 @@ async function main() {
             const periods = dialog.getByRole('radiogroup', { name: '预测周期', exact: true })
             await periods.getByRole('radio', { name: '月额度', exact: true }).click()
             await dialog.getByText('40,000', { exact: false }).waitFor()
+            await checkProgress(70)
             await dialog.getByRole('button', { name: '预测说明', exact: true }).click()
             await page.getByRole('tooltip').waitFor()
             await page.keyboard.press('Escape')

@@ -123,7 +123,7 @@ const items = computed(() => props.windows.map((window) => {
           </div>
 
           <div
-            class="h-1.5 w-full overflow-hidden rounded-full bg-cp-border-secondary"
+            class="cp-progress-track h-1.5 w-full rounded-full bg-cp-border-secondary"
             role="progressbar"
             :aria-label="item.ariaLabel"
             aria-valuemin="0"

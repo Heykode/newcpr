@@ -485,6 +485,15 @@ test('forecast capacity preserves partial estimates, keeps unknowns distinct and
     remainingUsdDisplay: '$370,370,367,037,037.01',
   }
   const render = forecast => renderToString(vue.createSSRApp(component.default, { forecast }))
+  for (const usedPercent of [null, 0, 100]) {
+    const usedPercentDisplay = usedPercent === null ? '—' : `${usedPercent}%`
+    const html = await render({ ...base, source: { ...base.source, usedPercent, usedPercentDisplay } })
+    assert.match(html, /role="progressbar"/)
+    if (usedPercent === null)
+      assert.doesNotMatch(html, /aria-valuenow=/)
+    else
+      assert.ok(html.includes(`aria-valuenow="${usedPercent}"`))
+  }
   for (const period of ['weekly', 'monthly']) {
     for (const [incompleteCost, incompleteTokens] of [[false, false], [true, false], [false, true], [true, true]]) {
       const html = await render({ ...base, period, incompleteCost, incompleteTokens })

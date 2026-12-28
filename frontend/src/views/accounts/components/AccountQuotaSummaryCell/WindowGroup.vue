@@ -61,7 +61,7 @@ const windowItems = computed(() => props.windows.map(window => ({
           {{ item.code }}
         </span>
         <div
-          class="h-1.5 w-full overflow-hidden rounded-full bg-cp-border-secondary contain-paint"
+          class="cp-progress-track h-1.5 w-full rounded-full bg-cp-border-secondary"
           role="progressbar"
           :aria-label="item.labelTooltip"
           aria-valuemin="0"
