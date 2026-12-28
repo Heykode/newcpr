@@ -30,6 +30,7 @@ use std::{
 };
 
 mod batch_plans;
+mod email_input;
 mod enrollment;
 mod enrollment_plan;
 mod enrollment_quota;

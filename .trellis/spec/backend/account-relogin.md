@@ -238,8 +238,15 @@ task cancellation and ordinary missing-entry/revision fences.
   email requirements after password/TOTP or during OAuth, and when password entry
   returns to email verification. When a server-authorized mailbox is configured,
   collect only fresh matching login mail for the current flow and submit the code privately.
-  Otherwise report `email_verification_required`. Never expose or persist codes.
-  Cover both password-page representations, no-restart cases and mailbox failures.
+  The admin-owned running process also accepts manual email input and resend through
+  `/api/admin/relogin/input`, fenced by entry and challenge ID. Automatic collection
+  and manual input compete within that same session; only explicit wrong-code errors
+  return to input. Failed pickup falls back to manual input, not a fresh login.
+  Preserve the existing total timeout, fixed egress and cancellation fence. Never
+  persist codes or include them in logs, list views, errors or export. Runtime-only
+  interaction state must disappear on process completion, cancellation and restart.
+  Cover both password-page representations, Web/OAuth challenges, stale inputs,
+  resend limits, no-restart cases and mailbox failures.
 - Old JSONB rows with an empty TOTP secret remain readable/deletable but cannot queue,
   auto-login, enable automatic recovery or push cached credentials. The list hides their
   cached credentials and reports invalid material without mutating storage. Preserve

@@ -4430,5 +4430,21 @@
     "file_sha256": "6c8da77b3ea94b80ccc22b1b2ba65312e32bc80cb55275c6eafcbf9dd8455f32",
     "line_sha256": "be871b5bb1fb717424afe768be0a94bd16324aa95d478d8be07e11d0ed234c75",
     "reason": "Rechecked the unchanged loopback configuration rejection fixture against 431f5af23, line 394. It is parsed only, not connected to. The new plan-only quota test uses the existing isolated database harness."
+  },
+  {
+    "path": "frontend/tests/relogin-maintenance.test.mjs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 44,
+    "file_sha256": "faf6fd6364fca54c1c202b129324ef221f7e83bf74808c225630ec081d5ff4e8",
+    "line_sha256": "ffc67ec5efec89d80303616b56837ce989723744a6083039c35aa38541dc0626",
+    "reason": "Manually rechecked the unchanged public RFC 6238 SHA-1 seed against 7be627f86 line 33. Adding the email verification filter regression moved this deterministic test by 11 lines; no account secret was added."
+  },
+  {
+    "path": "frontend/tests/relogin-maintenance.test.mjs",
+    "rule": "gitleaks:generic-api-key",
+    "line": 167,
+    "file_sha256": "faf6fd6364fca54c1c202b129324ef221f7e83bf74808c225630ec081d5ff4e8",
+    "line_sha256": "3a7f30ef3e0e710d99cd2bfda482f4d47e415715ddd81c091a6ef0ffd385575d",
+    "reason": "Manually rechecked the unchanged mocked material response against 7be627f86 line 156. It contains the same public RFC test seed and explicit fixture password; only the preceding email verification regression changed its line number."
   }
 ]

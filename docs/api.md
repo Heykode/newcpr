@@ -692,6 +692,19 @@ Antigravity 的非空 `plan_description` 在不与账号套餐冲突时用作展
 邮箱大小写无关匹配并展示 2FA 标记。按已锁定身份/工作区、明确工作区选择或唯一邮箱
 候选关联号池统计；同邮箱多工作区未明确目标时计数为 `null`，不能将其当作 0
 或合计值。尚未入池的资料计数为 0，账号 ID 和最近成功时间为空。
+
+运行中的邮箱验证另返回可空 `emailVerification`：`challengeId`、`expiresAt`、
+`state`（`waiting` / `verifying` / `resending`）、`notice` 和 `automatic`。
+`notice` 为 `required`、`incorrect`、`resent`、`resend_limited`、
+`mailbox_unavailable` 或 `mailbox_timeout`。该状态仅来自当前进程，不改变持久任务状态。
+管理员 `POST /api/admin/relogin/input` 接受 `id`、`challengeId`、`action` 和可选 `code`：
+`email_otp` 必须提交 6 位 ASCII 数字，`resend_email` 与 `cancel` 不接受 `code`。
+200 仅表示受理，最终验证状态由列表轮询；验证码格式错误返回 400，未知字段或
+字段类型错误沿用 422；任务结束、过期、
+步骤变化或重复提交返回 409。取消复用任务取消与迟到结果隔离，不自动推送或重试。
+请求验证码不回显、不记日志、不落库；所有入口仍要求管理员认证，列表和输入接口的
+成功响应设置 `Cache-Control: no-store`。
+
 凭证替换、成功事件去重和计数在同一数据库事务中提交；号池已提交而重登资料库
 收尾失败时，计数仍保留，但资料状态仍按原合同进入“推送待核实”，不自动重放。
 已有账号推送在提交前完成凭据格式与身份检查；此阶段失败只返回操作错误，保留

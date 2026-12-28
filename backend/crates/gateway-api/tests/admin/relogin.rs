@@ -40,6 +40,10 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
     for (path, body) in [
         ("/api/admin/relogin", None),
         (
+            "/api/admin/relogin/input",
+            Some(json!({"id":"a","challengeId":"fixture","action":"email_otp","code":"123456"})),
+        ),
+        (
             "/api/admin/team-maintenance/desk",
             Some(json!({"action":"groups"})),
         ),
@@ -128,6 +132,39 @@ async fn relogin_every_endpoint_requires_admin_auth_before_reading_material() {
         let (status, body) = request(&fixture, path, body, false).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
         assert!(!body.contains("test-only-private-material"));
+    }
+}
+
+#[tokio::test]
+async fn relogin_email_input_rejects_invalid_or_stale_commands_without_echoing_codes() {
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    for (command, expected) in [
+        (
+            json!({"id":"fixture","challengeId":"old","action":"email_otp","code":"12345"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"id":"fixture","challengeId":"old","action":"resend_email","code":"123456"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({"id":"fixture","challengeId":"old","action":"email_otp","code":"123456","extra":true}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({"id":"fixture","challengeId":"old","action":"email_otp","code":"123456"}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            json!({"id":"fixture","challengeId":"old","action":"resend_email"}),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let (status, body) =
+            request(&fixture, "/api/admin/relogin/input", Some(command), true).await;
+        assert_eq!(status, expected);
+        assert!(!body.contains("12345"));
     }
 }
 

@@ -1,4 +1,4 @@
-"""Isolated OAuth login worker. One request on stdin, one result on stdout.
+"""Isolated OAuth login worker. JSONL input, safe events and one final result.
 
 Protocol stages follow the supplied ReloginDesktop OAuth implementation.
 Email challenges use the configured account inbox; browser and phone challenges
@@ -10,12 +10,15 @@ import hashlib
 import json
 import imaplib
 import os
+import queue
 import re
 import secrets
+import select
 import sys
 import ssl
 import stat
 import time
+import threading
 import uuid
 from datetime import datetime, timezone
 from http.cookiejar import Cookie
@@ -148,6 +151,16 @@ class LoginMailbox:
                 if self.validity < 1 or self.next_uid < 1:
                     raise ValueError("mailbox cursor")
 
+    def renew(self):
+        if not self.explicit and self.settings(self.email) != self.config:
+            raise LoginError("mailbox_changed")
+        mailbox = self.configured(self.email, self.config)
+        mailbox.explicit = self.explicit
+        mailbox.used.update(self.used)
+        if mailbox.pickup and self.pickup:
+            mailbox.pickup.used.update(self.pickup.used)
+        return mailbox
+
     @staticmethod
     def extract(raw, email):
         if len(raw) >= 262144:
@@ -178,15 +191,19 @@ class LoginMailbox:
         codes = set(re.findall(r"(?<![0-9])[0-9]{6}(?![0-9])", content))
         return codes.pop() if len(codes) == 1 else None
 
-    def wait(self, deadline):
+    def wait(self, deadline, cancelled=lambda: False):
         if self.config is None:
             raise LoginError("email_verification_required")
         deadline = min(deadline, time.monotonic() + 90)
         while time.monotonic() < deadline:
+            if cancelled():
+                return None
             if not self.explicit and self.settings(self.email) != self.config:
                 raise LoginError("mailbox_changed")
             if self.pickup is not None:
                 code = self.pickup.poll()
+                if cancelled():
+                    return None
                 if code:
                     return code
                 time.sleep(min(2, max(0, deadline - time.monotonic())))
@@ -209,6 +226,8 @@ class LoginMailbox:
                         except (ValueError, TypeError, LookupError, UnicodeError):
                             code = None
                         if code and code not in self.used:
+                            if cancelled():
+                                return None
                             if not self.explicit and self.settings(self.email) != self.config:
                                 raise LoginError("mailbox_changed")
                             self.used.add(code)
@@ -409,6 +428,98 @@ def unique_choice(data, scalar_keys, list_keys, id_keys):
     return values.pop()
 
 
+class EmailCommands:
+    def __init__(self):
+        self.queue = queue.Queue(maxsize=8)
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.read, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stopped.set()
+        self.thread.join(timeout=1)
+
+    def read(self):
+        pending = b""
+        descriptor = sys.stdin.fileno()
+        while not self.stopped.is_set():
+            if not select.select([descriptor], [], [], 0.2)[0]:
+                continue
+            chunk = os.read(descriptor, 4096)
+            pending += chunk
+            if not chunk or len(pending) > 4096:
+                try:
+                    self.queue.put_nowait({"action": "closed"})
+                except queue.Full:
+                    pass
+                return
+            while b"\n" in pending:
+                line, pending = pending.split(b"\n", 1)
+                try:
+                    command = json.loads(line)
+                    if isinstance(command, dict):
+                        self.queue.put_nowait(command)
+                except (ValueError, UnicodeError, queue.Full):
+                    continue
+
+
+class EmailPolling:
+    """One inbox reader per challenge sequence; manual actions fence in-flight reads."""
+    def __init__(self, mailbox, deadline):
+        self.mailbox, self.deadline = mailbox, deadline
+        self.results = queue.Queue(maxsize=1)
+        self.wake = threading.Event()
+        self.stopped = threading.Event()
+        self.lock = threading.Lock()
+        self.generation = None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def activate(self, generation):
+        with self.lock:
+            while not self.results.empty():
+                try:
+                    self.results.get_nowait()
+                except queue.Empty:
+                    break
+            self.generation = generation
+            self.wake.set()
+
+    def pause(self):
+        with self.lock:
+            self.generation = None
+            self.wake.clear()
+
+    def close(self):
+        self.stopped.set()
+        self.wake.set()
+
+    def run(self):
+        while not self.stopped.is_set() and time.monotonic() < self.deadline:
+            if not self.wake.wait(0.2):
+                continue
+            generation = self.generation
+            if generation is None:
+                continue
+            cancelled = lambda: self.stopped.is_set() or self.generation != generation
+            try:
+                code = self.mailbox.wait(self.deadline, cancelled=cancelled)
+                result = {"action": "email_otp", "code": code}
+            except LoginError as error:
+                result = {"action": "mailbox_error", "notice":
+                          "mailbox_timeout" if str(error) == "email_verification_timeout" else "mailbox_unavailable"}
+            except Exception:
+                result = {"action": "mailbox_error", "notice": "mailbox_unavailable"}
+            with self.lock:
+                if cancelled():
+                    continue
+                self.wake.clear()
+                result["challengeId"] = generation
+                try:
+                    self.results.put_nowait(result)
+                except queue.Full:
+                    pass
+
+
 class Login:
     def __init__(self, request):
         secret = request.get("mfa_secret")
@@ -506,6 +617,11 @@ class Login:
                     raise AuthenticationRejected("password_rejected")
                 if "mfa/verify" in path and code in ("invalid_totp", "invalid_mfa_code", "incorrect_otp"):
                     raise AuthenticationRejected("mfa_rejected")
+                if path == "/api/accounts/email-otp/validate":
+                    message = error.get("message", "") if isinstance(error, dict) else body.get("message", "")
+                    if (code in ("wrong_email_otp_code", "invalid_email_otp", "invalid_otp", "incorrect_otp")
+                            or re.search(r"wrong code|invalid (?:email )?(?:otp )?code|incorrect (?:email )?(?:otp )?code", str(message), re.I)):
+                        raise LoginError("email_otp_rejected")
                 if (response.status_code == 401 and urlparse(url).hostname == "chatgpt.com"
                         and path.startswith("/backend-api/accounts/")
                         and code in ("token_revoked", "token_expired")):
@@ -532,6 +648,105 @@ class Login:
             return value if isinstance(value, dict) else {}
         except ValueError:
             return {}
+
+    def verify_email(self):
+        if not self.request.get("interactive_email"):
+            if self.mailbox_error:
+                raise LoginError("mailbox_unavailable")
+            try:
+                code = self.login_mailbox.wait(self.deadline - 5)
+            except LoginError:
+                raise
+            except Exception:
+                raise LoginError("mailbox_unavailable") from None
+            return self.fetch("POST", AUTH + "/api/accounts/email-otp/validate", json={"code": code},
+                              headers={"Referer": AUTH + "/email-verification"})
+
+        if not hasattr(self, "email_commands"):
+            self.email_commands = EmailCommands()
+        automatic = not self.mailbox_error and self.login_mailbox.config is not None
+        polling = EmailPolling(self.login_mailbox, self.deadline - 5) if automatic else None
+        notice = "mailbox_unavailable" if self.mailbox_error else "required"
+        expires_at = datetime.fromtimestamp(time.time() + max(0, self.deadline - 5 - time.monotonic()), timezone.utc).isoformat()
+        try:
+            while time.monotonic() < self.deadline - 5:
+                challenge = str(uuid.uuid4())
+                view = {"challengeId": challenge, "expiresAt": expires_at, "state": "waiting",
+                        "notice": notice, "automatic": automatic}
+                print(json.dumps({"event": "email_verification", "view": view}), flush=True)
+                if polling and automatic:
+                    polling.activate(challenge)
+                while time.monotonic() < self.deadline - 5:
+                    try:
+                        command = self.email_commands.queue.get(timeout=0.1)
+                    except queue.Empty:
+                        try:
+                            command = polling.results.get_nowait() if polling else None
+                        except queue.Empty:
+                            continue
+                    if not command:
+                        continue
+                    if command.get("action") == "closed":
+                        raise LoginError("email_verification_cancelled")
+                    if command.get("challengeId") != challenge:
+                        continue
+                    action = command.get("action")
+                    if action == "cancel":
+                        raise LoginError("email_verification_cancelled")
+                    if action == "mailbox_error":
+                        automatic, notice = False, command["notice"]
+                        break
+                    code = command.get("code", "")
+                    if action not in ("email_otp", "resend_email") or (action == "email_otp" and
+                            (not isinstance(code, str) or not re.fullmatch(r"[0-9]{6}", code.strip()))):
+                        continue
+                    if polling:
+                        polling.pause()
+                    view["state"] = "resending" if action == "resend_email" else "verifying"
+                    print(json.dumps({"event": "email_verification", "view": view}), flush=True)
+                    if action == "resend_email":
+                        fresh_mailbox = None
+                        if polling:
+                            try:
+                                # Snapshot before sending, without sharing the in-flight reader's cursor.
+                                fresh_mailbox = self.login_mailbox.renew()
+                            except Exception:
+                                pass
+                        try:
+                            self.fetch("POST", AUTH + "/api/accounts/email-otp/resend", json={},
+                                       headers={"Referer": AUTH + "/email-verification"})
+                            notice = "resent"
+                            if polling:
+                                polling.close()
+                                polling = None
+                                if fresh_mailbox:
+                                    self.login_mailbox = fresh_mailbox
+                                    polling = EmailPolling(fresh_mailbox, self.deadline - 5)
+                                else:
+                                    notice = "mailbox_unavailable"
+                        except LoginError as error:
+                            if str(error) != "rate_limited":
+                                raise
+                            notice = "resend_limited"
+                        automatic = polling is not None
+                        break
+                    try:
+                        if polling:
+                            for source in (self.login_mailbox, getattr(self.login_mailbox, "pickup", None)):
+                                if source is not None and hasattr(source, "used"):
+                                    source.used.add(code.strip())
+                        return self.fetch("POST", AUTH + "/api/accounts/email-otp/validate",
+                                          json={"code": code.strip()}, headers={"Referer": AUTH + "/email-verification"})
+                    except LoginError as error:
+                        if str(error) != "email_otp_rejected":
+                            raise
+                        notice, automatic = "incorrect", polling is not None
+                        break
+            raise LoginError("email_verification_timeout")
+        finally:
+            if polling:
+                polling.close()
+            print(json.dumps({"event": "email_verification_end"}), flush=True)
 
     def session_data(self, body):
         data = {}
@@ -670,24 +885,7 @@ class Login:
                 endpoint = "/api/accounts/mfa/verify"
                 payload = {"id": factor, "type": "totp", "code": self.totp.now()}
             elif page_type in ("email_otp_verification", "email_otp_send"):
-                if self.mailbox_error:
-                    raise LoginError("mailbox_unavailable")
-                if self.login_mailbox.config is not None:
-                    if page_type == "email_otp_send":
-                        response = self.fetch("GET", AUTH + "/api/accounts/email-otp/send",
-                                              headers={"Referer": AUTH + "/email-verification"})
-                        continue
-                    try:
-                        code = self.login_mailbox.wait(self.deadline - 5)
-                    except LoginError:
-                        raise
-                    except Exception:
-                        raise LoginError("mailbox_unavailable") from None
-                    credentials_submitted = True
-                    password_entry_pending = False
-                    endpoint = "/api/accounts/email-otp/validate"
-                    payload = {"code": code}
-                else:
+                if not self.mailbox_error and self.login_mailbox.config is None:
                     # Keep the existing password-first route when no inbox is configured.
                     if (page_type == "email_otp_verification" and not oauth
                             and not password_entry_attempted and not credentials_submitted
@@ -696,7 +894,19 @@ class Login:
                         response = self.fetch("GET", AUTH + "/log-in/password",
                                               headers=password_entry_headers)
                         continue
-                    raise LoginError("email_verification_required")
+                if not self.request.get("interactive_email"):
+                    if self.mailbox_error:
+                        raise LoginError("mailbox_unavailable")
+                    if self.login_mailbox.config is None:
+                        raise LoginError("email_verification_required")
+                if page_type == "email_otp_send":
+                    response = self.fetch("GET", AUTH + "/api/accounts/email-otp/send",
+                                          headers={"Referer": AUTH + "/email-verification"})
+                    continue
+                response = self.verify_email()
+                credentials_submitted = True
+                password_entry_pending = False
+                continue
             elif page_type in ("workspace", "workspace_select", "sign_in_with_chatgpt_codex",
                                "sign_in_with_chatgpt_codex_consent", "codex_consent"):
                 choices = data.get("workspaces") or data.get("workspace_choices") or data.get("available_workspaces")
@@ -1059,7 +1269,7 @@ class Login:
 def main():
     login = None
     try:
-        request = json.loads(sys.stdin.buffer.read(512 * 1024 + 1))
+        request = json.loads(sys.stdin.buffer.readline(512 * 1024 + 1))
         login = Login(request)
         result = run_team(login) if request.get("action") == "team" else login.run()
     except ImportError:
@@ -1077,6 +1287,8 @@ def main():
                   "uncertain": bool(login and login.effect_started)}
     finally:
         if login:
+            if hasattr(login, "email_commands"):
+                login.email_commands.close()
             if login.web_snapshot() and "web_session" not in result:
                 result["web_session"] = login.web_snapshot()
             login.session.close()

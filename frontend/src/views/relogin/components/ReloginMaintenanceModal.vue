@@ -10,6 +10,7 @@ import { errorMessage } from '@/utils/async'
 import { formatDateTime } from '@/utils/date'
 import { confirmedTotpEnabled, maintenanceBusy, maintenanceLabels, maintenanceMessage, passwordStatusLabel, rotationProgress, sessionLabel, totpStatusLabel } from '../maintenance'
 import ReloginEgress from './ReloginEgress.vue'
+import ReloginEmailVerification from './ReloginEmailVerification.vue'
 import ReloginTotpProgress from './ReloginTotpProgress.vue'
 import ReloginTotpStatus from './ReloginTotpStatus.vue'
 import ReloginWorkspaceCard from './ReloginWorkspaceCard.vue'
@@ -109,6 +110,7 @@ function afterLeave() {
       <ReloginEgress class="min-w-0 flex-1" :row="current" maintenance-only />
     </div>
     <BaseSegmented v-model="tab" label="维护项目" :options="tabs" class="mb-5 w-full" />
+    <ReloginEmailVerification v-if="open && entry?.emailVerification" :row="entry" :now="now" @changed="$emit('changed')" />
     <p v-if="failure" role="alert" class="break-words text-cp-error">
       {{ failure }}
     </p>
@@ -116,7 +118,7 @@ function afterLeave() {
       进度刷新失败，正在重试
     </p>
     <ReloginTotpProgress v-if="rotation" :rotation="rotation" :message="view?.message" :now="now" class="mb-4 border-b border-cp-border-secondary pb-4" />
-    <div v-else-if="view?.message" class="mb-4 rounded-cp border border-cp-border-secondary p-3 text-cp-sm" :class="['failed', 'uncertain'].includes(view.state) ? 'text-cp-warning' : view.state === 'succeeded' ? 'text-cp-success' : 'text-cp-text-secondary'" role="status">
+    <div v-else-if="view?.message && !entry?.emailVerification" class="mb-4 rounded-cp border border-cp-border-secondary p-3 text-cp-sm" :class="['failed', 'uncertain'].includes(view.state) ? 'text-cp-warning' : view.state === 'succeeded' ? 'text-cp-success' : 'text-cp-text-secondary'" role="status">
       {{ maintenanceMessage(view) }}
     </div>
     <div v-if="view?.uncertain && tab !== 'security'" class="mb-4 flex flex-wrap items-center justify-between gap-2 text-cp-sm text-cp-warning">

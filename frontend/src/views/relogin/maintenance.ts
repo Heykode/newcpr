@@ -99,6 +99,8 @@ export function passwordStatusLabel(view?: MaintenanceView) {
   return view.passwordEnabled ? '已设置' : '未设置'
 }
 export function maintenanceBusy(row: ReloginEntry) {
+  if (row.emailVerification)
+    return true
   return !!row.maintenance?.recoveryRunning || ['queued', 'running'].includes(row.team?.batch?.status ?? '') || ['queued', 'running'].includes(row.maintenance?.state ?? '') || ['queued', 'running', 'pushing'].includes(row.status)
 }
 export function rotatingTotp(row: ReloginEntry) {
@@ -121,18 +123,22 @@ export function recentOperation(row: ReloginEntry) {
 export function matchesMaintenanceStatus(row: ReloginEntry, status: string) {
   if (!status)
     return true
+  if (status === 'email_verification')
+    return row.emailVerification?.state === 'waiting'
   if (status === 'queued' && row.maintenance?.state === 'queued')
     return true
   if (status === 'active')
-    return row.maintenance?.state === 'running' || ['running', 'pushing'].includes(row.status)
+    return !!row.emailVerification || row.maintenance?.state === 'running' || ['running', 'pushing'].includes(row.status)
   if (status === 'needs_attention')
-    return ['pending', 'awaiting_workspace'].includes(row.status) || Boolean(row.maintenance?.uncertain || row.maintenance?.pendingTotp || row.maintenance?.loginPaused)
+    return row.emailVerification?.state === 'waiting' || ['pending', 'awaiting_workspace'].includes(row.status) || Boolean(row.maintenance?.uncertain || row.maintenance?.pendingTotp || row.maintenance?.loginPaused)
   if (status === 'failed')
     return row.status === 'failed' || row.maintenance?.state === 'failed'
   return processingStatus(row).key === status
 }
 
 export function maintenanceResult(row: ReloginEntry) {
+  if (row.emailVerification)
+    return { label: ({ waiting: '待邮箱码', verifying: '正在验证邮箱码', resending: '正在重发邮箱码' })[row.emailVerification.state], tone: 'text-cp-warning-text' }
   if (row.maintenance?.recoveryRunning)
     return { label: '席位恢复执行中', tone: 'text-cp-primary' }
   const rotation = rotationProgress(row.maintenance)
@@ -167,6 +173,8 @@ export function knownMaintenanceWorkspaces(row: ReloginEntry | null) {
 }
 
 export function queueDisabledReason(row: ReloginEntry, busy: boolean, paused: boolean) {
+  if (row.emailVerification)
+    return '请先完成当前邮箱验证或取消任务'
   if (row.maintenance?.recoveryRunning)
     return '席位恢复正在执行，请等待当前步骤结束'
   if (busy)

@@ -846,6 +846,7 @@ pub fn validate_ids(ids: &[String]) -> Result<(), AdminError> {
 
 #[derive(Clone)]
 pub struct ReloginRequest {
+    pub email_input: Option<super::relogin_input::EmailInputContext>,
     pub mailbox: Option<super::team_mail::Mailbox>,
     pub mailbox_managed: bool,
     pub mailbox_unavailable: bool,

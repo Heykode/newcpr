@@ -17,10 +17,12 @@ import { recoveryCountdown, reloginDisplayName, reloginPlanDisplay, retryProgres
 import AccountName from './AccountName.vue'
 import EnrollmentPlanStatus from './EnrollmentPlanStatus.vue'
 import ReloginEgress from './ReloginEgress.vue'
+import ReloginEmailVerification from './ReloginEmailVerification.vue'
 import ReloginSessionStatus from './ReloginSessionStatus.vue'
 
 defineProps<{ row: EnrollmentEntry, selected: boolean, busy: boolean, paused: boolean, canPush: boolean, now: number }>()
 defineEmits<{
+  changed: []
   arrange: []
   select: [value: boolean]
   automatic: [value: boolean]
@@ -70,12 +72,13 @@ defineEmits<{
         <ReloginEgress class="flex-1" :row="row" />
       </div>
       <EnrollmentPlanStatus v-if="row.enrollmentPlan" :row="row" />
+      <ReloginEmailVerification v-if="row.emailVerification" :row="row" :now="now" @changed="$emit('changed')" />
       <div v-if="row.status !== 'pending' || recentOperationAt(row) || !row.enrollmentPlan || !['draft', 'scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan.state)">
         <button type="button" class="flex min-h-11 w-full items-center gap-2 rounded-cp text-left hover:bg-cp-fill-quaternary" aria-label="查看操作历史" @click="$emit('history')">
           <span class="min-w-0 flex-1">
             <span class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <span class="break-words font-semibold text-cp-link">{{ recentOperation(row) }}</span>
-              <span v-if="row.status !== 'awaiting_workspace' && !rotatingTotp(row)" class="rounded-full bg-cp-fill-tertiary px-2 py-0.5 text-cp-xs font-medium" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || row.message">{{ maintenanceResult(row).label }}</span>
+              <span v-if="row.status !== 'awaiting_workspace' && !rotatingTotp(row) && !row.emailVerification" class="rounded-full bg-cp-fill-tertiary px-2 py-0.5 text-cp-xs font-medium" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || row.message">{{ maintenanceResult(row).label }}</span>
             </span>
             <span v-if="recentOperationAt(row)" class="mt-1 block text-cp-xs tabular-nums text-cp-text-tertiary">{{ formatDateTime(recentOperationAt(row)) }}</span>
           </span>

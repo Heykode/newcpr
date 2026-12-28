@@ -59,6 +59,7 @@ import ReloginBatchMaintenanceModal from './components/ReloginBatchMaintenanceMo
 import ReloginColumnFilter from './components/ReloginColumnFilter.vue'
 import ReloginCredentialsModal from './components/ReloginCredentialsModal.vue'
 import ReloginEgress from './components/ReloginEgress.vue'
+import ReloginEmailVerification from './components/ReloginEmailVerification.vue'
 import ReloginFilterOptions from './components/ReloginFilterOptions.vue'
 import ReloginHistoryModal from './components/ReloginHistoryModal.vue'
 import ReloginMaintenanceModal from './components/ReloginMaintenanceModal.vue'
@@ -309,7 +310,7 @@ const retryIntervalSeconds = shallowRef('30')
 const savedRetrySettings = shallowRef({ maxRetries: 2, retryIntervalSeconds: 30 })
 const retrySettingsError = shallowRef('')
 const now = useNow({ scheduler: callback => useIntervalFn(callback, 1000) })
-const statusOptions = [{ value: '', label: '全部处理状态' }, { value: 'active', label: '处理中' }, { value: 'needs_attention', label: '待处理' }, ...Object.entries({ ...statusLabels, ...recoveryLabels }).map(([value, label]) => ({ value, label })), { value: 'synced', label: '已同步到号池' }]
+const statusOptions = [{ value: '', label: '全部处理状态' }, { value: 'email_verification', label: '待邮箱码' }, { value: 'active', label: '处理中' }, { value: 'needs_attention', label: '待处理' }, ...Object.entries({ ...statusLabels, ...recoveryLabels }).map(([value, label]) => ({ value, label })), { value: 'synced', label: '已同步到号池' }]
 const poolOptions = [
   { value: '', label: '全部号池状态' },
   { value: 'absent', label: '未入池' },
@@ -902,6 +903,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
           <ReloginEgress :row="row" />
         </template>
         <template #status="{ row }">
+          <ReloginEmailVerification v-if="row.emailVerification" :row="row" :now="now.getTime()" @changed="reload()" />
           <EnrollmentPlanStatus v-if="row.enrollmentPlan" :row="row" />
           <template v-if="row.status !== 'pending' || recentOperationAt(row) || !row.enrollmentPlan || !['draft', 'scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan.state)">
             <button type="button" class="mb-1 block text-left font-medium text-cp-link hover:underline" @click="historyEntry = row; historyOpen = true">
@@ -913,7 +915,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
             <button v-if="rotatingTotp(row)" type="button" class="block whitespace-normal break-words text-left hover:underline" :class="maintenanceResult(row).tone" title="查看更换进度" @click="openMaintenance(row, 'security')">
               {{ maintenanceResult(row).label }}
             </button>
-            <span v-else-if="row.status !== 'awaiting_workspace'" class="block whitespace-normal break-words" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || processingStatus(row).detail">{{ maintenanceResult(row).label }}</span>
+            <span v-else-if="row.status !== 'awaiting_workspace' && !row.emailVerification" class="block whitespace-normal break-words" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || processingStatus(row).detail">{{ maintenanceResult(row).label }}</span>
             <button v-if="recentOperationAt(row)" type="button" class="mt-1 block whitespace-nowrap text-cp-xs tabular-nums text-cp-link hover:underline" title="查看操作记录" @click="historyEntry = row; historyOpen = true">
               {{ formatDateTime(recentOperationAt(row)) }}
             </button>
@@ -998,7 +1000,7 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
       </p>
       <ReloginMobileCard
         v-for="row in visible" :key="row.id" :row="row" :selected="selected.has(row.id)" :busy="busy" :paused="paused" :can-push="canPush(row)" :now="now.getTime()"
-        @select="toggle(row.id, $event)" @automatic="changeAutomatic([row.id], $event)"
+        @select="toggle(row.id, $event)" @automatic="changeAutomatic([row.id], $event)" @changed="reload()"
         @arrange="arranging = row"
         @credentials="openCredentials(row)" @history="historyEntry = row; historyOpen = true"
         @cancel="cancelTask(row)" @queue="queue([row.id])" @maintain="openMaintenance(row, $event)" @push="confirm('push', [row.id])" @workspace="edit(row)" @delete="confirm('delete', [row.id])"

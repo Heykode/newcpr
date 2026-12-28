@@ -54,6 +54,7 @@ const MAX_ROTATION_ATTEMPTS: usize = 3;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReloginView {
+    pub email_verification: Option<crate::model::relogin_input::EmailInputView>,
     pub team: crate::model::team_maintenance::TeamView,
     pub enrollment_plan: Option<ReloginEnrollmentPlanView>,
     pub credential_egress: crate::model::relogin_maintenance::ReloginEgressView,
@@ -215,6 +216,11 @@ pub trait ReloginService: Send + Sync {
         context: &MutationContext,
     ) -> Result<crate::model::relogin_maintenance::MaintenanceView, AdminError>;
     async fn cancel(&self, id: &str, revision: u64) -> Result<(), AdminError>;
+    async fn submit_email_input(
+        &self,
+        id: &str,
+        input: crate::model::relogin_input::EmailInput,
+    ) -> Result<(), AdminError>;
     async fn history(&self, id: &str, before: Option<&str>) -> Result<ReloginHistory, AdminError>;
     async fn totp(&self, id: &str, context: &MutationContext) -> Result<ReloginTotp, AdminError>;
     async fn push_with_template(
@@ -319,6 +325,7 @@ impl Gate {
 }
 
 pub(crate) struct DefaultReloginService {
+    email_inputs: Arc<crate::model::relogin_input::EmailInputRegistry>,
     store: Option<Arc<dyn ReloginStore>>,
     accounts: Arc<dyn AccountStore>,
     runtime: Arc<dyn AccountRuntimeStore>,
@@ -340,6 +347,7 @@ impl DefaultReloginService {
         templates: Arc<dyn super::account_templates::AccountTemplatesService>,
     ) -> Self {
         Self {
+            email_inputs: Arc::default(),
             store: stores.relogin(),
             accounts: stores.accounts(),
             runtime: stores.account_runtime(),
@@ -1068,6 +1076,30 @@ fn result(id: String, outcome: Result<(), AdminError>) -> ReloginBatchResult {
 
 #[async_trait]
 impl ReloginService for DefaultReloginService {
+    async fn submit_email_input(
+        &self,
+        id: &str,
+        input: crate::model::relogin_input::EmailInput,
+    ) -> Result<(), AdminError> {
+        if matches!(
+            input.action,
+            crate::model::relogin_input::EmailInputAction::Cancel
+        ) {
+            let gate = self.gate.lock().await;
+            let mut entry = self
+                .entries()
+                .await?
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .ok_or_else(|| AdminError::not_found("账号不存在"))?;
+            self.email_inputs.submit(id, input)?;
+            // Use the existing cancellation fence so manual cancellation cannot retry or push.
+            Self::stop(&gate, &mut entry);
+            return self.save(&mut entry).await;
+        }
+        self.email_inputs.submit(id, input)
+    }
+
     async fn team_desk(
         &self,
         request: crate::model::team_desk::DeskRequest,
@@ -1393,6 +1425,7 @@ impl ReloginService for DefaultReloginService {
             active
         };
         let mut proxies = BTreeMap::new();
+        let mut email_inputs = self.email_inputs.views();
         for entry in entries {
             let recovery = recovery::view(&entry, &pool, &settings, now);
             let imported_at = entry.import_time();
@@ -1489,6 +1522,7 @@ impl ReloginService for DefaultReloginService {
             let enrollment_plan =
                 enrollment_plan::view(&entry, &egress.label, &credential_egress.label, &pool);
             items.push(ReloginView {
+                email_verification: email_inputs.remove(&entry.id),
                 team: entry.maintenance.team.view(false),
                 enrollment_plan,
                 credential_egress,

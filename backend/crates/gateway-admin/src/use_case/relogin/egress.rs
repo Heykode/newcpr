@@ -92,6 +92,10 @@ impl DefaultReloginService {
         let mailbox_unavailable = mailbox.is_err();
         let mailbox = mailbox.ok().flatten();
         Ok(ReloginRequest {
+            email_input: Some(crate::model::relogin_input::EmailInputContext {
+                registry: self.email_inputs.clone(),
+                entry_id: entry.id.clone(),
+            }),
             mailbox_managed: mailbox.is_some(),
             mailbox: mailbox.flatten(),
             mailbox_unavailable,

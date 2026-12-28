@@ -16,7 +16,7 @@ use gateway_core::account::OpaqueProviderData;
 use serde_json::Value;
 use std::{process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -38,6 +38,7 @@ pub(crate) async fn login(
     request: ReloginRequest,
 ) -> Result<ReloginCredential, ProviderAdminError> {
     let input = serde_json::to_vec(&serde_json::json!({
+        "interactive_email": request.email_input.is_some(),
         "email": request.email,
         "mailbox": request.mailbox,
         "mailbox_managed": request.mailbox_managed,
@@ -50,7 +51,7 @@ pub(crate) async fn login(
         "proxy": request.outbound_proxy.as_ref().map(|proxy| proxy.expose_url()),
     }))
     .map_err(|_| error("重登请求编码失败"))?;
-    let payload = run_worker(input).await?;
+    let payload = run_worker(input, request.email_input.as_ref()).await?;
     let session = worker_session(&payload, &request)?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
         if payload.get("code").and_then(Value::as_str) == Some("workspace_ambiguous") {
@@ -89,8 +90,9 @@ pub(crate) async fn login(
             }
             Some("identity_mismatch" | "plan_mismatch") => "新凭据身份、套餐或工作区不符，未推送",
             Some("email_verification_required") => {
-                "登录需要邮箱验证码，请配置该账号的收件邮箱或在官方页面完成验证"
+                "登录需要邮箱验证码，请在账号维护中重试并输入验证码"
             }
+            Some("email_verification_cancelled") => "邮箱验证已取消",
             Some("email_verification_timeout") => "等待登录验证码超时，请检查收件邮箱后重试",
             Some("mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable") => {
                 "登录收件邮箱不可用或配置已变化，请核对后重试"
@@ -206,7 +208,14 @@ async fn prepare_credential(
     })
 }
 
-async fn run_worker(input: Vec<u8>) -> Result<Value, ProviderAdminError> {
+async fn run_worker(
+    input: Vec<u8>,
+    interaction: Option<&gateway_admin::model::relogin_input::EmailInputContext>,
+) -> Result<Value, ProviderAdminError> {
+    let mut interaction = interaction
+        .map(|context| context.start())
+        .transpose()
+        .map_err(|_| error("账号已有登录任务"))?;
     let mut child = Command::new("python3")
         .args(["-I", "-c", WORKER])
         .stdin(Stdio::piped())
@@ -228,15 +237,55 @@ async fn run_worker(input: Vec<u8>) -> Result<Value, ProviderAdminError> {
             .write_all(&input)
             .await
             .map_err(|_| error("重登进程输入失败"))?;
-        drop(stdin);
-        let mut output = Vec::new();
-        stdout
-            .take(MAX_OUTPUT + 1)
-            .read_to_end(&mut output)
+        stdin
+            .write_all(b"\n")
             .await
-            .map_err(|_| error("重登进程读取失败"))?;
-        if output.len() as u64 > MAX_OUTPUT {
-            return Err(error("重登结果超出大小限制"));
+            .map_err(|_| error("重登进程输入失败"))?;
+        let mut stdout = BufReader::new(stdout.take(MAX_OUTPUT + 1));
+        let mut output = Vec::new();
+        let mut total = 0;
+        let payload = loop {
+            tokio::select! {
+                read = stdout.read_until(b'\n', &mut output) => {
+                    let count = read.map_err(|_| error("重登进程读取失败"))?;
+                    total += count as u64;
+                    if total > MAX_OUTPUT {
+                        return Err(error("重登结果超出大小限制"));
+                    }
+                    if count == 0 {
+                        return Err(error("重登未返回结果"));
+                    }
+                    let payload: Value = serde_json::from_slice(&output)
+                        .map_err(|_| error("重登返回格式不合法"))?;
+                    output.clear();
+                    match payload.get("event").and_then(Value::as_str) {
+                        Some("email_verification") => {
+                            let view = serde_json::from_value(payload["view"].clone())
+                                .map_err(|_| error("邮箱验证状态格式不合法"))?;
+                            interaction.as_ref().ok_or_else(|| error("邮箱验证交互不可用"))?.update(Some(view));
+                        }
+                        Some("email_verification_end") => {
+                            if let Some(session) = &interaction { session.update(None); }
+                        }
+                        Some(_) => return Err(error("重登返回未知事件")),
+                        None => break payload,
+                    }
+                }
+                command = async {
+                    match &mut interaction {
+                        Some(session) => session.receive().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let command = command.ok_or_else(|| error("邮箱验证通道已关闭"))?;
+                    let mut line = serde_json::to_vec(&command).map_err(|_| error("邮箱验证请求编码失败"))?;
+                    line.push(b'\n');
+                    stdin.write_all(&line).await.map_err(|_| error("邮箱验证输入失败"))?;
+                }
+            }
+        };
+        if let Some(session) = &interaction {
+            session.update(None);
         }
         if !child
             .wait()
@@ -246,7 +295,7 @@ async fn run_worker(input: Vec<u8>) -> Result<Value, ProviderAdminError> {
         {
             return Err(error("重登进程异常退出"));
         }
-        serde_json::from_slice::<Value>(&output).map_err(|_| error("重登返回格式不合法"))
+        Ok(payload)
     };
     tokio::time::timeout(Duration::from_secs(270), io)
         .await
@@ -259,6 +308,7 @@ pub(crate) async fn maintain(
 ) -> Result<gateway_admin::model::relogin_maintenance::MaintenanceOutcome, ProviderAdminError> {
     use gateway_admin::model::relogin_maintenance::*;
     let input = serde_json::to_vec(&serde_json::json!({
+        "interactive_email": request.login.email_input.is_some(),
         "email": request.login.email, "password": request.login.password,
         "mailbox": request.login.mailbox,
         "mailbox_managed": request.login.mailbox_managed,
@@ -271,7 +321,7 @@ pub(crate) async fn maintain(
         "pending_totp": request.pending_totp,
     }))
     .map_err(|_| error("维护请求编码失败"))?;
-    let payload = run_worker(input).await?;
+    let payload = run_worker(input, request.login.email_input.as_ref()).await?;
     let succeeded = payload.get("ok").and_then(Value::as_bool) == Some(true);
     let ambiguous = payload.get("code").and_then(Value::as_str) == Some("workspace_ambiguous");
     let mut view: MaintenanceView = serde_json::from_value(
@@ -333,9 +383,8 @@ pub(crate) async fn maintain(
             }
             "mfa_factor_missing" => "上游未返回唯一的 TOTP 因子，未执行停用",
             "interaction_required" => "上游要求人工验证，请在官方页面完成",
-            "email_verification_required" => {
-                "登录需要邮箱验证码，请配置收件邮箱或在官方页面完成验证"
-            }
+            "email_verification_required" => "登录需要邮箱验证码，请在账号维护中重试并输入验证码",
+            "email_verification_cancelled" => "邮箱验证已取消",
             "email_verification_timeout" => "等待登录验证码超时，请检查收件邮箱后重试",
             "mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable" => {
                 "登录收件邮箱不可用或配置已变化，请核对后重试"
@@ -411,6 +460,7 @@ pub(crate) async fn maintain_team(
 ) -> Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminError> {
     use gateway_admin::model::team_maintenance::TeamOutcome;
     let input = serde_json::to_vec(&serde_json::json!({
+        "interactive_email": request.login.email_input.is_some(),
         "email": request.login.email, "password": request.login.password,
         "mailbox": request.login.mailbox,
         "mailbox_managed": request.login.mailbox_managed,
@@ -425,7 +475,7 @@ pub(crate) async fn maintain_team(
             "mutation": request.mutation},
     }))
     .map_err(|_| error("团队维护请求编码失败"))?;
-    let payload = run_worker(input).await?;
+    let payload = run_worker(input, request.login.email_input.as_ref()).await?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
         let code = payload.get("code").and_then(Value::as_str);
         let submitted = payload.get("uncertain").and_then(Value::as_bool) == Some(true);
@@ -468,6 +518,7 @@ pub(crate) async fn maintain_team(
             Some("team_pagination_limit") => "成员数量超过查询范围，未将部分结果作为完整列表",
             Some("team_response_invalid") => "上游团队响应格式变化，请稍后核对",
             Some("team_capacity_unknown") => "实时席位容量不完整，请重新扫描后核对",
+            Some("email_verification_cancelled") => "邮箱验证已取消",
             Some("email_verification_timeout") => "等待登录验证码超时，请检查收件邮箱后重试",
             Some("mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable") => {
                 "登录收件邮箱不可用或配置已变化，请核对后重试"

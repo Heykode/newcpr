@@ -961,6 +961,15 @@ real row and checks both themes at 1440/390/320px for clipping and overflow.
 
 ## Relogin Templates and Account Actions
 
+- Email challenges use the shared `ReloginEmailVerification` component in desktop/mobile
+  rows, maintenance dialogs and non-account maintenance tabs. Keep read-only task polling
+  alive during long maintenance calls so a pending challenge cannot become inaccessible.
+  Render runtime `emailVerification` independently of persisted task status; support the
+  waiting filter, Enter submission, resend, cancel and expiry. Bind each submission to its
+  entry and challenge, clear input on challenge changes/disposal, and never persist codes.
+  HTTP acceptance is not verification success; wait for the task state. A failed automatic
+  pickup must retain manual input. Do not duplicate a code in notifications or history.
+
 - Keep the key badge independent from the account action's busy/blocked state.
   The menu uses a bounded current-page action query, immutable clicked target
   and version, independent error state, and cancellation for reads only.
