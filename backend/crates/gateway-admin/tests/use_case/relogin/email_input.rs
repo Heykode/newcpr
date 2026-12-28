@@ -10,7 +10,11 @@ async fn relogin_email_input_continues_or_cancels_the_owning_job() {
         h.provider
             .relogin_email_challenge
             .store(true, Ordering::SeqCst);
-        h.services.relogin().queue(&[id.clone()]).await.unwrap();
+        h.services
+            .relogin()
+            .queue(std::slice::from_ref(&id))
+            .await
+            .unwrap();
         let task = h.task.clone();
         let running = tokio::spawn(async move { task.run_cycle(cycle_context()).await });
         let challenge = tokio::time::timeout(std::time::Duration::from_secs(3), async {
