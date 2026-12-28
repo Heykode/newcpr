@@ -1688,6 +1688,7 @@ dependencies = [
  "futures-timer",
  "gateway-protocol",
  "http",
+ "indexmap",
  "regex-automata",
  "semver",
  "serde",

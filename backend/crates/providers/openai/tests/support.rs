@@ -96,6 +96,8 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) credential_error: Mutex<Option<StoreErrorKind>>,
     pub(crate) maintenance_unavailable: AtomicBool,
     pub(crate) credential_loads: AtomicUsize,
+    pub(crate) credential_batches: Mutex<Vec<usize>>,
+    pub(crate) batch_error: Mutex<Option<(usize, StoreErrorKind)>>,
     pub(crate) pause_account_read: AtomicBool,
     pub(crate) account_reads: AtomicUsize,
     pub(crate) fail_state_write: AtomicBool,
@@ -617,6 +619,36 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Err(store_error(StoreErrorKind::Conflict));
         }
         Ok(loaded)
+    }
+
+    async fn load_credentials(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[(&ProviderAccountId, CredentialRevision)],
+    ) -> Result<gateway_core::account::CredentialBatch, StoreError> {
+        self.credential_batches.lock().unwrap().push(accounts.len());
+        let failure = self.batch_error.lock().unwrap().take();
+        let mut batch = gateway_core::account::CredentialBatch {
+            loaded: Vec::new(),
+            first_error: None,
+        };
+        for (index, &(id, revision)) in accounts.iter().enumerate() {
+            if let Some((_, kind)) = failure.filter(|(at, _)| *at == index) {
+                batch.first_error = Some(store_error(kind));
+                break;
+            }
+            match self.load_credential(id, revision).await {
+                Ok(row) => {
+                    assert_eq!(row.account.provider(), provider);
+                    batch.loaded.push(row);
+                }
+                Err(error) => {
+                    batch.first_error = Some(error);
+                    break;
+                }
+            }
+        }
+        Ok(batch)
     }
 
     async fn load_current_credential(

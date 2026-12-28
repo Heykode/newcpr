@@ -547,6 +547,69 @@ async fn cooldown_batch_preserves_order_partial_errors_and_observation_tokens() 
 }
 
 #[tokio::test]
+async fn cooldown_batches_keep_valid_freezes_when_another_batch_cannot_repair_its_index() {
+    let Some((repository, mut connection, namespace)) = repository().await else {
+        return;
+    };
+    let mut accounts = (0..512)
+        .map(|i| ProviderAccountId::new(format!("acct_group_{i}")).unwrap())
+        .collect::<Vec<_>>();
+    accounts.push(accounts[128].clone());
+    let account = accounts[128].as_str();
+    let policy = protection_policy();
+    repository
+        .publish_protection_policy(
+            &policy,
+            gateway_core::routing::ConfigRevision::new(5).unwrap(),
+        )
+        .await
+        .unwrap();
+    let guard = protection_guard(&repository, &accounts[128], 2, &policy, 5).await;
+    for triggered in [false, true] {
+        assert_eq!(
+            repository
+                .record_protection_failure(&guard, &policy, &protection_matches())
+                .await
+                .unwrap(),
+            triggered
+        );
+    }
+    // NewCPR keeps the freeze and quota cooldown in independent records.
+    repository
+        .cache_credential_cooldown(&cooldown(account, 2, 60))
+        .await
+        .unwrap();
+    let expected = repository.read(&accounts[128]).await.unwrap().unwrap();
+    redis::cmd("SET")
+        .arg(format!("{namespace}:account:active-cooldowns"))
+        .arg("invalid")
+        .query_async::<()>(&mut connection)
+        .await
+        .unwrap();
+    let results = repository.read_many(&accounts).await;
+    assert_eq!(results.len(), accounts.len());
+    let revision = CredentialRevision::new(2).unwrap();
+    let protected = repository
+        .read_protection_many(&[(accounts[128].clone(), revision)])
+        .await;
+    assert!(
+        protected[0]
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .requires_probe
+    );
+    for (index, result) in results.into_iter().enumerate() {
+        if matches!(index, 128 | 512) {
+            assert_eq!(result.unwrap().as_ref(), Some(&expected));
+        } else {
+            assert!(result.is_err(), "{index}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn scoped_cooldown_batch_preserves_model_revision_and_partial_errors() {
     let Some((repository, mut connection, namespace, mut proxy)) = batch_repository().await else {
         return;

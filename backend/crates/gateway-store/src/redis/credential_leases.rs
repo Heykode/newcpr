@@ -102,7 +102,10 @@ local removed = redis.call('ZREM', KEYS[1], ARGV[1])
 if redis.call('ZCARD', KEYS[1]) == 0 then
   redis.call('DEL', KEYS[1])
 end
-return removed
+if removed == 1 and #KEYS == 2 then
+  return {removed, redis.call('ZRANGE', KEYS[2], 0, 0)[1] or false}
+end
+return {removed, false}
 "#;
 
 const SIGNAL_SCRIPT: &str = r#"
@@ -331,6 +334,7 @@ pub trait CredentialLeaseRepository: Send + Sync {
 pub struct RedisCredentialLeaseRepository {
     connection: ConnectionManager,
     namespace: String,
+    pub(super) notifications: std::sync::Arc<super::capacity_wait::CapacityNotifications>,
 }
 
 impl RedisCredentialLeaseRepository {
@@ -338,6 +342,7 @@ impl RedisCredentialLeaseRepository {
         Ok(Self {
             connection,
             namespace: namespace(key_namespace)?,
+            notifications: Default::default(),
         })
     }
 
@@ -756,6 +761,12 @@ impl RedisProviderLeaseCoordinator {
 }
 
 impl ProviderLeasePort for RedisProviderLeaseCoordinator {
+    fn local_wait_queue(
+        &self,
+    ) -> gateway_core::concurrency::ConcurrencyWaitQueue<ProviderAccountId> {
+        self.repository.notifications.local.subscribe()
+    }
+
     fn load_waiting_counts_for_pool<'a>(
         &'a self,
         _provider_kind: &'a ProviderKind,
@@ -933,12 +944,22 @@ impl CredentialLeaseRepository for RedisCredentialLeaseRepository {
         let keys = self.keys(request)?;
         let member = Self::lease_member(request, grant)?;
         let mut connection = self.connection.clone();
-        let released = Script::new(RELEASE_SCRIPT)
-            .key(&keys[0])
+        let script = Script::new(RELEASE_SCRIPT);
+        let mut command = script.key(&keys[0]);
+        if request.scope == CredentialLeaseScope::ProviderAccount {
+            command.key(format!("{}:waiting:order", keys[0]));
+        }
+        let (released, head) = command
             .arg(member)
-            .invoke_async::<i64>(&mut connection)
+            .invoke_async::<(i64, Option<String>)>(&mut connection)
             .await
             .map_err(|error| redis_unavailable("release credential lease").with_source(error))?;
+        if released == 1 && request.scope == CredentialLeaseScope::ProviderAccount {
+            self.notifications.wake(head);
+            if let Ok(account) = ProviderAccountId::new(request.resource_id.clone()) {
+                self.notifications.local.notify_capacity_available(&account);
+            }
+        }
         Ok(released == 1)
     }
 

@@ -387,11 +387,13 @@ impl Provider for CodexProvider {
             gateway_protocol::openai::codex_account_thread_id(payload.body(), payload.context());
         let follows_root = match session.as_ref().zip(thread.as_ref()) {
             Some((session, thread)) => session != thread,
-            None => gateway_protocol::openai::codex_responses_request_semantics(
+            None => gateway_protocol::openai::codex::turn_subagent_kind(
                 payload.body(),
-                payload.context(),
+                gateway_protocol::openai::codex::context_turn_metadata(
+                    payload.body(),
+                    payload.context(),
+                ),
             )
-            .subagent_kind
             .is_some(),
         };
         if !follows_root {
@@ -543,17 +545,24 @@ impl Provider for CodexProvider {
                 ..Default::default()
             };
         }
-        let Ok(encoded) = encode_generate_request(request, "observability", None) else {
+        let payload = request.protocol_payload();
+        if payload.protocol() != OPENAI_PROTOCOL {
             return ProviderRequestObservation::default();
-        };
+        }
         let previous_reasoning_effort_override = decode_openai_session_state(request)
             .and_then(|state| state.reasoning_effort_override)
             .as_ref()
             .and_then(gateway_protocol::openai::codex::reasoning_effort_text);
-        let previous_response_id = encoded.previous_response_id();
+        let previous_response_id = payload
+            .body()
+            .get("previous_response_id")
+            .and_then(Value::as_str);
         let continuation = ContinuationRequestObservation {
-            affinity_hash: derive_codex_session_affinity(&encoded, client_api_key_id)
-                .and_then(|affinity| affinity.persistence_hash().map(ToOwned::to_owned)),
+            affinity_hash: crate::credential::observed_codex_affinity(
+                payload.body(),
+                payload.context(),
+                client_api_key_id,
+            ),
             turn_hash: gateway_protocol::openai::codex_turn_id(
                 request.protocol_payload().body(),
                 request.protocol_payload().context(),
@@ -899,8 +908,18 @@ impl Provider for CodexProvider {
         {
             upstream_request.local_conversation_id = Some(conversation_id.clone());
         }
-        if let Some(identity) = &self.session_identity {
-            identity.prepare_local_conversation(&mut upstream_request);
+        let needs_local =
+            self.session_identity.is_some() && upstream_request.local_conversation_id.is_none();
+        let anchor = (needs_local
+            || upstream_request
+                .client_thread_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty()))
+        .then(|| crate::transport::request::derive_conversation_anchor(&upstream_request))
+        .flatten();
+        if needs_local && let (Some(identity), Some((_, value))) = (&self.session_identity, &anchor)
+        {
+            upstream_request.local_conversation_id = Some(identity.local_conversation_id(value));
         }
         let session_affinity = (!is_chat)
             .then(|| derive_codex_session_affinity(&upstream_request, context.client_api_key_ref()))
@@ -964,8 +983,11 @@ impl Provider for CodexProvider {
                 UpstreamSendState::NotSent,
             ));
         }
-        let transport_affinity_key =
-            derive_codex_transport_key(&upstream_request, context.client_api_key_ref());
+        let transport_affinity_key = derive_codex_transport_key(
+            upstream_request.client_thread_id.as_deref(),
+            anchor,
+            context.client_api_key_ref(),
+        );
 
         let (lease, account_selection_wait_ms) = if let Some(selected) = selected_chat {
             selected
@@ -1254,18 +1276,13 @@ impl Provider for CodexProvider {
             upstream_request.force_http_sse = true;
             upstream_request.use_websocket = false;
         }
-        let requested_transport = selected_transport(&upstream_request, guardian_role);
         let previous_effort = previous_session
             .as_ref()
             .and_then(|state| state.reasoning_effort_override.as_ref());
-        let reasoning_effort_override = {
-            crate::compat::normalize_responses_options(upstream_request.body_mut());
-            gateway_protocol::openai::codex::reasoning_effort_override(
-                upstream_request.body(),
-                previous_effort,
-            )
-            .cloned()
-        };
+        crate::compat::normalize_responses_options(upstream_request.body_mut());
+        let (semantics, effort_override) = upstream_request.stream_semantics(previous_effort);
+        let reasoning_effort_override = effort_override.cloned();
+        let requested_transport = selected_transport(&upstream_request, guardian_role, &semantics);
         if context.account_eligibility()
             == gateway_core::account::AccountEligibilityPolicy::FreezeRecovery
             && let Some(effort) = lease.lowest_reasoning_effort(upstream_model)
@@ -1375,6 +1392,7 @@ impl Provider for CodexProvider {
             client
         };
         let response = ColdResponse {
+            semantics,
             encrypted_history: self.encrypted_history.clone(),
             installation_id,
             client,

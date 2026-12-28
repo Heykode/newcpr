@@ -505,7 +505,7 @@ impl<'a> AnalyticsSnapshot<'a> {
             }
             boundaries
         };
-        // 按生命周期分开筛选，使终态请求复用 completed_at 索引，运行中请求沿用独立索引
+        // 起止时间分别按索引聚合，避免物化完整区间再展开、排序两倍事件
         let mut query = QueryBuilder::<Postgres>::new(
             "with buckets as materialized (select greatest(bucket_start,",
         );
@@ -517,43 +517,60 @@ impl<'a> AnalyticsSnapshot<'a> {
             .push_bind(range.end)
             .push("::timestamptz) as bucket_end,bucket_start from unnest(")
             .push_bind(boundaries)
-            .push("::timestamptz[]) input(bucket_start)), matching as (select mr.started_at,mr.completed_at from request_analytics_source mr where mr.outcome <> 'running' and mr.completed_at > ")
-            .push_bind(range.start)
-            .push(" and mr.started_at < ")
-            .push_bind(range.end);
+            .push("::timestamptz[]) input(bucket_start)), matching as not materialized (
+                select mr.started_at,mr.completed_at,mr.outcome from request_analytics_source mr where true");
         push_analytics_filter(&mut query, filter, "mr");
+        // 窗口内只处理严格位于两端之间的变化，起点已有并发单独统计
+        // completed_at >= started_at 由表约束保证，故窗口内完成的请求一定已开始
         query
-            .push(" union all select mr.started_at,")
-            .push_bind(range.end)
-            .push("::timestamptz as completed_at from request_analytics_source mr where mr.outcome = 'running' and mr.started_at < ")
-            .push_bind(range.end);
-        push_analytics_filter(&mut query, filter, "mr");
-        // 每个请求只产生两个事件，桶边界只切分时间轴，避免请求与所有桶逐一连接
-        // 同时刻先合并增减，再计算下一段并发，遵循左闭右开的执行区间
-        query
-            .push("), events as (select e.occurred_at,e.delta,null::timestamptz as bucket_start from matching m cross join lateral (values (greatest(m.started_at,")
+            .push("), events as (
+                select started_at as occurred_at,count(*) as delta,null::timestamptz as bucket_start
+                from matching where started_at > ")
             .push_bind(range.start)
-            .push("::timestamptz),1::bigint),(least(m.completed_at,")
+            .push(" and started_at < ")
             .push_bind(range.end)
-            .push("::timestamptz),-1::bigint)) e(occurred_at,delta) union all select effective_start,0::bigint,bucket_start from buckets union all select ")
+            .push(" group by started_at
+                union all select completed_at,-count(*),null::timestamptz
+                from matching where outcome <> 'running' and completed_at > ")
+            .push_bind(range.start)
+            .push(" and completed_at < ")
             .push_bind(range.end)
-            .push("::timestamptz,0::bigint,null::timestamptz),
-                event_points as (
-                    select occurred_at,sum(delta)::bigint as delta,max(bucket_start) as bucket_start
-                    from events group by occurred_at
-                ), timeline as (
+            .push(" group by completed_at
+                union all select ")
+            .push_bind(range.start)
+            .push("::timestamptz,count(*),null::timestamptz from matching
+                where outcome <> 'running' and completed_at > ")
+            .push_bind(range.start)
+            .push(" and started_at <= ")
+            .push_bind(range.start)
+            .push(" union all select ")
+            .push_bind(range.start)
+            .push("::timestamptz,count(*),null::timestamptz from matching
+                where outcome = 'running' and started_at <= ")
+            .push_bind(range.start)
+            .push(" union all select effective_start,0::bigint,bucket_start from buckets
+                union all select ")
+            .push_bind(range.end)
+            // 同刻事件在同一窗口内累计，只有最后一行到下一时刻的时长为正，避免瞬时伪峰值
+            .push("::timestamptz,0::bigint,null::timestamptz order by occurred_at),
+                timeline as (
                     select occurred_at,sum(delta) over timeline_order::bigint as concurrency,
                         max(bucket_start) over timeline_order as bucket_start,
-                        lead(occurred_at) over(order by occurred_at) as next_occurred_at
-                    from event_points
+                        lead(occurred_at) over timeline_order as next_occurred_at
+                    from events
                     window timeline_order as (order by occurred_at rows between unbounded preceding and current row)
+                ), per_bucket as (
+                    select bucket_start,
+                        sum(concurrency*extract(epoch from next_occurred_at-occurred_at)) as active_seconds,
+                        max(concurrency) as peak
+                    from timeline where next_occurred_at>occurred_at
+                    group by bucket_start
                 )
                 select b.bucket_start,
-                    coalesce(sum(t.concurrency*extract(epoch from t.next_occurred_at-t.occurred_at))
-                        /nullif(extract(epoch from b.bucket_end-b.effective_start),0),0)::float8 as average_concurrency,
-                    coalesce(max(t.concurrency),0)::bigint as peak_concurrency
-                from buckets b left join timeline t on t.bucket_start=b.bucket_start and t.next_occurred_at>t.occurred_at
-                group by b.bucket_start,b.effective_start,b.bucket_end order by b.bucket_start");
+                    coalesce(t.active_seconds/nullif(extract(epoch from b.bucket_end-b.effective_start),0),0)::float8 as average_concurrency,
+                    coalesce(t.peak,0)::bigint as peak_concurrency
+                from buckets b left join per_bucket t on t.bucket_start=b.bucket_start
+                order by b.bucket_start");
         let rows = query
             .build()
             .fetch_all(&mut *self.tx)

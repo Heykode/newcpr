@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 
-use gateway_core::account::ProviderDeviceCodec;
+use gateway_core::account::{CredentialBatch, ProviderDeviceCodec};
 
 use super::*;
 
@@ -302,8 +302,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
         &self,
         provider: &ProviderKind,
         accounts: &[(&CoreProviderAccountId, CoreCredentialRevision)],
-    ) -> Result<Vec<LoadedCredential>, CoreStoreError> {
-        let mut loaded = Vec::with_capacity(accounts.len());
+    ) -> Result<CredentialBatch, CoreStoreError> {
+        let mut result = CredentialBatch {
+            loaded: Vec::with_capacity(accounts.len()),
+            first_error: None,
+        };
         for batch in accounts.chunks(128) {
             let ids = batch.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
             let rows = sqlx::query(ACCOUNT_SELECT_BY_IDS)
@@ -315,10 +318,11 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                 .map_err(|source| {
                     CoreStoreError::caused_by(CoreStoreErrorKind::Unavailable, source)
                 })?;
-            if rows.len() != batch.len() {
-                return Err(CoreStoreError::new(CoreStoreErrorKind::InvalidData));
-            }
-            for (row, &(id, revision)) in rows.into_iter().zip(batch) {
+            let mut rows = rows.into_iter();
+            let read = batch.iter().try_for_each(|&(id, revision)| {
+                let row = rows
+                    .next()
+                    .ok_or_else(|| CoreStoreError::new(CoreStoreErrorKind::InvalidData))?;
                 let record = account_record_from_row(row).map_err(core_store_error)?;
                 let item = loaded_credential_from_record(record)?;
                 if item.account.id() != id || item.account.provider() != provider {
@@ -327,10 +331,15 @@ impl ProviderAccountStore for PgProviderAccountRepository {
                 if item.account.revision() != revision {
                     return Err(CoreStoreError::new(CoreStoreErrorKind::Conflict));
                 }
-                loaded.push(item);
+                result.loaded.push(item);
+                Ok(())
+            });
+            if let Err(error) = read {
+                result.first_error = Some(error);
+                break;
             }
         }
-        Ok(loaded)
+        Ok(result)
     }
 
     async fn load_current_credential(

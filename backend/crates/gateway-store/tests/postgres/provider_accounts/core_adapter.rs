@@ -190,6 +190,8 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
     let records = repository
         .load_credentials(&provider, &batch)
         .await
+        .unwrap()
+        .into_complete()
         .unwrap();
     assert_eq!(records.len(), batch.len());
     for (record, (expected, _)) in records.iter().zip(&batch) {
@@ -204,12 +206,18 @@ async fn scoped_account_list_filters_ids_provider_and_live_enabled_state() {
         ),
     ] {
         batch[127] = invalid;
+        let result = repository
+            .load_credentials(&provider, &batch)
+            .await
+            .unwrap();
+        assert_eq!(result.loaded.len(), 127);
         assert!(
-            repository
-                .load_credentials(&provider, &batch)
-                .await
-                .is_err()
+            result
+                .loaded
+                .iter()
+                .all(|item| item.account.id() == &account_ids[0])
         );
+        assert!(result.into_complete().is_err());
     }
     assert!(
         repository

@@ -42,7 +42,7 @@ pub(crate) use affinity::{
     derive_codex_cyber_policy_session_key, derive_codex_endpoint_session_affinity,
     derive_codex_session_affinity, derive_codex_transport_key, derive_live_session_affinity,
     derive_messages_session_affinity, derive_turn_alias, derive_video_session_affinity,
-    opaque_affinity_key, root_session_affinity,
+    observed_codex_affinity, opaque_affinity_key, root_session_affinity,
 };
 pub(crate) use oauth::oauth_owner_ref;
 pub(crate) use quota::{observed_quota_window, response_used_quota_credits};

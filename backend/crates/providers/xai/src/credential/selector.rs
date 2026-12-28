@@ -82,7 +82,7 @@ impl GrokAccountSessionSelector {
         session_affinity: Arc<dyn ProviderSessionAffinityPort>,
     ) -> Self {
         Self {
-            waiting: ConcurrencyWaitQueue::default(),
+            waiting: scheduling.local_wait_queue(),
             provider_kind,
             repository,
             catalog_cache,
@@ -334,15 +334,13 @@ impl GrokAccountSessionSelector {
                 .as_ref()
                 .is_some_and(|affinity| affinity.binding_eligible(&candidates, &context));
             let queue_candidates = candidates.clone();
-            candidates.retain(|candidate| waiting.can_try(candidate.account.id()));
+            if candidates.len() == 1 || waiting.may_block() {
+                candidates.retain(|candidate| waiting.can_try(candidate.account.id()));
+            }
             let mut capacity_denied = false;
             let mut retry_after = None;
             let mut lease_rechecks = std::collections::BTreeMap::new();
-            loop {
-                let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
-                let Some(selection) = AccountSelector.select(&candidates, &context) else {
-                    break;
-                };
+            while let Some(selection) = AccountSelector.select(&candidates, &context) {
                 if request.required_account().is_none()
                     && affinity
                         .as_ref()
@@ -360,6 +358,11 @@ impl GrokAccountSessionSelector {
                 }
                 let selected = selection.candidate();
                 let selected_id = selected.account.id().clone();
+                if !waiting.can_try(&selected_id) {
+                    candidates.retain(|candidate| waiting.can_try(candidate.account.id()));
+                    continue;
+                }
+                let capacity = AccountSelector.capacity_snapshot(&candidates, &context);
                 let selected_revision = selected.account.revision();
                 let allows_account_state_mutation = context
                     .eligibility

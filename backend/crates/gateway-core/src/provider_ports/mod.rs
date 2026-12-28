@@ -300,6 +300,11 @@ pub enum ProviderLeaseRequest {
 }
 
 pub trait ProviderLeasePort: Send + Sync {
+    /// 使用进程内排队的 Provider 各自登记普通池队列，不共享等待上限。
+    fn local_wait_queue(&self) -> crate::concurrency::ConcurrencyWaitQueue<ProviderAccountId> {
+        Default::default()
+    }
+
     /// Pool-aware reads must never silently return another pool's capacity.
     fn load_waiting_counts_for_pool<'a>(
         &'a self,

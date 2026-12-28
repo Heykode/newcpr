@@ -905,16 +905,11 @@ impl CodexCredentialSelector {
         if !diagnostic {
             self.quota.prepare_scheduling(&accounts).await;
         }
-        let cooldowns = if diagnostic {
-            Default::default()
-        } else {
-            self.scheduling_cooldowns(&accounts, request).await
-        };
         let account_ids = accounts
             .iter()
             .map(|account| account.id().clone())
             .collect::<Vec<_>>();
-        let (scheduling, planned_resets) = tokio::join!(
+        let (scheduling, planned_resets, cooldowns) = tokio::join!(
             self.leases.load_state_for_pool(
                 request.attempt.client_api_key_ref(),
                 &self.provider_kind,
@@ -922,6 +917,13 @@ impl CodexCredentialSelector {
                 request.concurrency_pool(),
             ),
             self.planned_resets(request, &accounts, projection.candidates.is_some()),
+            async {
+                if diagnostic {
+                    Default::default()
+                } else {
+                    self.scheduling_cooldowns(&accounts, request).await
+                }
+            },
         );
         let scheduling = scheduling?;
         let round_robin_cursor = scheduling.round_robin_cursor();

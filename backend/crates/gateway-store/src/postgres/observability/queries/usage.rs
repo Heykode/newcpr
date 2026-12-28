@@ -256,12 +256,21 @@ pub(crate) async fn list_usage_records(
 ) -> StoreResult<UsageRecordPage> {
     query.filter.validate()?;
     let mut snapshot = analytics::AnalyticsSnapshot::new_for_accounts(connection).await?;
+    let locate_first = query.filter.details.requested_model.is_some()
+        || query.filter.details.upstream_model.is_some();
+    let counts = if query.current_page > 1 || locate_first {
+        projected_usage_counts(&mut snapshot, &query).await?
+    } else {
+        None
+    };
     // 第一页未填满时，当前快照中的行数已是精确总数，无需再次扫描计数
-    let (total, items) = if query.current_page == 1 {
+    let (total, items) = if query.current_page == 1 && counts.is_none() {
         let items = list_usage_record_items(&mut snapshot.tx, &query, None).await?;
         let total = if items.len() < usize::from(query.page_size.get()) {
             items.len() as u64
-        } else if let Some(counts) = projected_usage_counts(&mut snapshot, &query).await? {
+        } else if !locate_first
+            && let Some(counts) = projected_usage_counts(&mut snapshot, &query).await?
+        {
             counts.values().try_fold(0_u64, |sum, count| {
                 sum.checked_add(*count)
                     .ok_or_else(|| invalid("usage count overflows u64"))
@@ -271,18 +280,17 @@ pub(crate) async fn list_usage_records(
         };
         (total, items)
     } else {
-        let (total, page) =
-            if let Some(counts) = projected_usage_counts(&mut snapshot, &query).await? {
-                time_page_from_segments(
-                    counts.into_iter().rev(),
-                    query.range,
-                    observability_page_offset(query.current_page, query.page_size)?,
-                    query.page_size,
-                    TimeDelta::minutes(15),
-                )?
-            } else {
-                usage_time_page(&mut snapshot.tx, &query).await?
-            };
+        let (total, page) = if let Some(counts) = counts {
+            time_page_from_segments(
+                counts.into_iter().rev(),
+                query.range,
+                observability_page_offset(query.current_page, query.page_size)?,
+                query.page_size,
+                TimeDelta::minutes(15),
+            )?
+        } else {
+            usage_time_page(&mut snapshot.tx, &query).await?
+        };
         let items = match page {
             Some(page) => list_usage_record_items_at(&mut snapshot.tx, &query, page).await?,
             None => Vec::new(),
@@ -968,6 +976,9 @@ fn time_page_from_segments(
     let mut page = None;
     let mut selected_count = 0_u64;
     for (bucket, count) in counts {
+        if count == 0 {
+            continue;
+        }
         let next = total
             .checked_add(count)
             .ok_or_else(|| invalid("request count overflows u64"))?;
@@ -975,7 +986,10 @@ fn time_page_from_segments(
             let selected = page.get_or_insert_with(|| TimePage {
                 range: ObservabilityRange {
                     start: bucket.max(range.start),
-                    end: (bucket + width).min(range.end),
+                    end: bucket
+                        .checked_add_signed(width)
+                        .unwrap_or(range.end)
+                        .min(range.end),
                 },
                 offset: (offset - total) as i64,
                 total: None,
@@ -1014,7 +1028,7 @@ async fn projected_usage_counts(
         statement.push_bind(query.range.start);
         statement.push(" and mr.started_at < ");
         statement.push_bind(query.range.end);
-        // NewCPR All includes uncommitted, recovered and prewarm successes as well.
+        // Delivered recovered successes are already included in the corrected counts.
         statement.push(format!(
             " and not coalesce(({}),false)",
             completed_usage_fact_predicate("mr")

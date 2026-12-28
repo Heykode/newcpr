@@ -30,8 +30,9 @@ pub use request_proxy::RequestProxySource;
 pub(crate) use selection::smart_score;
 pub use selection::*;
 pub use store::{
-    AccountCatalogObservation, AccountCatalogOmissions, ProviderAccountStore, QuotaWarmupState,
-    QuotaWarmupStateUpdate, RecentRequestStore, SessionDataRevision, StoredAccountCatalog,
+    AccountCatalogObservation, AccountCatalogOmissions, CredentialBatch, ProviderAccountStore,
+    QuotaWarmupState, QuotaWarmupStateUpdate, RecentRequestStore, SessionDataRevision,
+    StoredAccountCatalog,
 };
 mod location;
 pub use location::{InvalidRequestLocation, OpenAiRequestCountry, RequestLocation};

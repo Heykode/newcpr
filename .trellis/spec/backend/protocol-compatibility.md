@@ -20,8 +20,8 @@ rerun HTTP/WS schema compatibility plus workspace checks after changing it.
 ## 原生请求与图片流
 
 - Responses HTTP 先鉴权再读取正文。分块 zstd 的所有帧共用鉴权快照的解压上限，
-  每帧回溯窗口仍独立限制为 64 MiB。收包与解压计时可以重叠。历史匹配只在完整字节
-  一致时复用上传摘要；改写或索引失效时重新计算，不得改变历史匹配。首个 `next_event`
+  每帧回溯窗口仍独立限制为 64 MiB。收包与解压计时可以重叠。接收时只索引未转义长字符串，
+  历史匹配核对完整字节后按需计算并缓存摘要；改写或索引失效时重新计算，不得改变历史匹配。首个 `next_event`
   等待任务持有索引，心跳不提前释放；首次读取结束或取消即释放，不移交给交付流或连接池。
 - Codex OAuth 在 HTTP 和 WS 最终发送前，仅去掉 `input` 项及其 `content` / `output`
   部件中的 `prompt_cache_breakpoint`。保留工具实参、其他扩展、原始历史和加密内容。

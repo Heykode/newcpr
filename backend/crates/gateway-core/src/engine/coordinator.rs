@@ -874,7 +874,7 @@ where
                 let current = self.current.as_mut().ok_or(EngineError::NoActiveAttempt)?;
                 poll_stream_item(
                     &mut current.stream,
-                    self.cancellation.clone(),
+                    &self.cancellation,
                     self.deadline,
                     &mut self.deadline_timer,
                 )
@@ -2700,7 +2700,7 @@ enum PollBoundary {
 
 async fn poll_stream_item(
     stream: &mut ProviderStream,
-    cancellation: CancellationToken,
+    cancellation: &CancellationToken,
     deadline: Deadline,
     mut deadline_timer: &mut Fuse<BoxFuture<'static, ()>>,
 ) -> PollBoundary {

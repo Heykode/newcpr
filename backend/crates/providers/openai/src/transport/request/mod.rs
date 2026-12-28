@@ -9,7 +9,7 @@ pub use raw_json::scope_raw_json_to_account;
 pub(crate) use raw_json::scope_raw_turn_correlations;
 pub(crate) use raw_json::scope_raw_turn_metadata;
 
-use std::io;
+use std::{borrow::Cow, io};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::operation::GenerateRequest;
@@ -433,16 +433,16 @@ const LEADING_SYSTEM_REMINDER_OPEN: &str = "<system-reminder>";
 const LEADING_SYSTEM_REMINDER_CLOSE: &str = "</system-reminder>";
 
 pub(crate) fn derive_stable_conversation_key(request: &CodexResponsesRequest) -> Option<String> {
-    let instructions = request
-        .instructions()
-        .chars()
-        .take(2_000)
-        .collect::<String>();
+    let instructions = request.instructions();
+    let instructions = instructions
+        .char_indices()
+        .nth(2_000)
+        .map_or(instructions, |(end, _)| &instructions[..end]);
     let content = first_user_content(request.body().get("input"));
     let first_user_text = content.map(first_user_text).unwrap_or_default();
     let normalized = normalize_conversation_anchor_text(&first_user_text);
     let first_user_text = if normalized.is_empty() {
-        first_user_text
+        first_user_text.as_ref()
     } else {
         normalized
     };
@@ -452,7 +452,6 @@ pub(crate) fn derive_stable_conversation_key(request: &CodexResponsesRequest) ->
             parts
                 .iter()
                 .filter(|part| part.get("type").and_then(Value::as_str) != Some("input_text"))
-                .cloned()
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -468,17 +467,24 @@ pub(crate) fn derive_stable_conversation_key(request: &CodexResponsesRequest) ->
     hasher.update(first_user_text.as_bytes());
     // Preserve established text-only keys, while distinguishing tools and non-text input.
     for (name, value) in [
-        ("tools", request.body().get("tools").cloned()),
-        ("functions", request.body().get("functions").cloned()),
-        ("nontext", Some(Value::Array(nontext))),
+        ("tools", request.body().get("tools")),
+        ("functions", request.body().get("functions")),
     ] {
         if let Some(value) = value.filter(|value| {
             !value.is_null() && value.as_array().is_none_or(|array| !array.is_empty())
         }) {
             hasher.update(b"\0");
             hasher.update(name.as_bytes());
-            hash_canonical_json(&mut hasher, &value);
+            hash_canonical_json(&mut hasher, value);
         }
+    }
+    // Preserve the old canonical array encoding without cloning embedded images.
+    if !nontext.is_empty() {
+        hasher.update(b"\0nontext[");
+        for part in nontext {
+            hash_canonical_json(&mut hasher, part);
+        }
+        hasher.update(b"]");
     }
     let digest = hex::encode(hasher.finalize());
     Some(format!(
@@ -506,17 +512,23 @@ fn first_user_content(input: Option<&Value>) -> Option<&Value> {
         .and_then(|item| item.get("content"))
 }
 
-fn first_user_text(content: &Value) -> String {
+fn first_user_text(content: &Value) -> Cow<'_, str> {
     if let Some(text) = content.as_str() {
-        return text.to_owned();
+        return Cow::Borrowed(text);
     }
-    content
+    let mut parts = content
         .as_array()
         .into_iter()
         .flatten()
         .filter(|part| part.get("type").and_then(Value::as_str) == Some("input_text"))
         .filter_map(|part| part.get("text").and_then(Value::as_str))
-        .collect()
+        .peekable();
+    let first = parts.next().unwrap_or_default();
+    if parts.peek().is_none() {
+        Cow::Borrowed(first)
+    } else {
+        Cow::Owned(std::iter::once(first).chain(parts).collect())
+    }
 }
 
 fn hash_canonical_json(hasher: &mut Sha256, value: &Value) {
@@ -546,19 +558,22 @@ fn hash_canonical_json(hasher: &mut Sha256, value: &Value) {
     }
 }
 
-fn normalize_conversation_anchor_text(text: &str) -> String {
+fn normalize_conversation_anchor_text(text: &str) -> &str {
     let mut rest = text.trim_start();
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        if !lower.starts_with(LEADING_SYSTEM_REMINDER_OPEN) {
-            break;
-        }
-        let Some(close_start) = lower.find(LEADING_SYSTEM_REMINDER_CLOSE) else {
+    while rest
+        .get(..LEADING_SYSTEM_REMINDER_OPEN.len())
+        .is_some_and(|tag| tag.eq_ignore_ascii_case(LEADING_SYSTEM_REMINDER_OPEN))
+    {
+        let Some(close_start) = rest
+            .as_bytes()
+            .windows(LEADING_SYSTEM_REMINDER_CLOSE.len())
+            .position(|tag| tag.eq_ignore_ascii_case(LEADING_SYSTEM_REMINDER_CLOSE.as_bytes()))
+        else {
             break;
         };
         rest = rest[close_start + LEADING_SYSTEM_REMINDER_CLOSE.len()..].trim_start();
     }
-    rest.to_owned()
+    rest
 }
 
 /// Apply the same turn decision to every known mirror before account scoping and passthrough.
@@ -927,11 +942,11 @@ fn apply_protocol_context(request: &mut CodexResponsesRequest, context: &Map<Str
         .zip(account_thread.as_ref())
     {
         Some((session, thread)) => session != thread,
-        None => {
-            gateway_protocol::openai::codex_responses_request_semantics(request.body(), context)
-                .subagent_kind
-                .is_some()
-        }
+        None => gateway_protocol::openai::codex::turn_subagent_kind(
+            request.body(),
+            gateway_protocol::openai::codex::context_turn_metadata(request.body(), context),
+        )
+        .is_some(),
     };
 
     request.scheduling_session_hint =
@@ -957,10 +972,9 @@ fn apply_protocol_context(request: &mut CodexResponsesRequest, context: &Map<Str
     }
     request.parent_thread_id =
         context_string(context, "parent_thread_id").or_else(|| request.parent_thread_id.take());
-    let prompt_cache_key = request.prompt_cache_key().map(ToOwned::to_owned);
     request.client_conversation_id = context_string(context, "conversation_id")
         .or_else(|| request.client_conversation_id.take())
-        .or(prompt_cache_key);
+        .or_else(|| request.prompt_cache_key().map(ToOwned::to_owned));
     request.client_session_id = gateway_protocol::openai::codex_session_id(request.body(), context);
     request.client_thread_id = gateway_protocol::openai::codex_thread_id(request.body(), context);
     request.client_request_id =

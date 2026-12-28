@@ -229,6 +229,38 @@ async fn cache_hints_can_change_accounts_when_session_migration_is_disabled() {
 }
 
 #[tokio::test]
+async fn empty_previous_response_id_cannot_become_a_cache_preference() {
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_affinity").await;
+    let affinity = Arc::new(MemorySessionAffinity::default());
+    let provider = provider_with_affinity(&store, affinity.clone());
+    let body = json!({"prompt_cache_key":"client-hint","input":"hello","previous_response_id":""});
+    let payload =
+        ProtocolPayload::json_object("openai", body.as_object().unwrap().clone()).unwrap();
+    let operation = Operation::Generate(GenerateRequest::from_protocol_payload(payload));
+    let attempt = affinity_attempt(
+        "req_empty_response_id",
+        contract_account_scope(),
+        account_policy(),
+        None,
+    );
+    let error = provider
+        .execute(
+            planned_request_with_model("openai", operation, "gpt-5.4"),
+            attempt,
+        )
+        .await
+        .err()
+        .expect("an unbound continuation cannot be sent");
+    assert_eq!(
+        error.kind(),
+        ProviderErrorKind::ContinuationRecoveryRequired
+    );
+    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    assert!(affinity.lookup_keys().is_empty());
+}
+
+#[tokio::test]
 async fn cache_preference_keys_follow_client_hints_or_the_opening_messages() {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_affinity").await;
@@ -269,6 +301,13 @@ async fn cache_preference_keys_follow_client_hints_or_the_opening_messages() {
     };
 
     let model = "gpt-5.4";
+    let shorthand = select("client_a", model, json!({"model":"alias","input":"hello"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        select("client_a", model, json!({"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]})).await,
+        Some(shorthand)
+    );
     let opening = json!({"instructions":"be brief", "input":[{"role":"developer","content":"review"}, {"role":"user","content":"hello"}]});
     let key = select("client_a", model, opening.clone()).await.unwrap();
     let mut next = opening.clone();

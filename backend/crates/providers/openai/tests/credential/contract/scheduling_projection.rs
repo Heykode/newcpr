@@ -429,17 +429,19 @@ async fn strict_bound_waiters_recheck_only_their_account_until_capacity_opens() 
     .with_account_concurrency(capacity_handle(&["acct_first", "acct_second"], 2));
     let key = ProviderSessionAffinityKey::try_new("queued-projection").unwrap();
     let queue_policy = account_policy();
-    let first_attempt =
+    // Admission freezes the route on that attempt. Both waiters must start with
+    // the same unfrozen route as the request that filled the projection.
+    let attempt = || {
         projection_attempt("key_codex_contract", contract_account_scope(), queue_policy)
-            .with_request_tuning(capacity_tuning());
-    let second_attempt =
-        projection_attempt("key_codex_contract", contract_account_scope(), queue_policy)
-            .with_request_tuning(capacity_tuning());
+            .with_request_tuning(capacity_tuning())
+    };
     drop(
-        select(&selector, &first_attempt, &key, "gpt-5.4")
+        select(&selector, &attempt(), &key, "gpt-5.4")
             .await
             .unwrap(),
     );
+    let first_attempt = attempt();
+    let second_attempt = attempt();
     for id in ["acct_first", "acct_second"] {
         leases
             .capacity
@@ -448,11 +450,13 @@ async fn strict_bound_waiters_recheck_only_their_account_until_capacity_opens() 
             .unwrap()
             .insert(ProviderAccountId::new(id).unwrap(), signal(100));
     }
+    let reads_before_queue = store.provider_list_reads();
     let mut first = Box::pin(select(&selector, &first_attempt, &key, "gpt-5.4"));
     assert!(first.as_mut().now_or_never().is_none());
     let mut second = Box::pin(select(&selector, &second_attempt, &key, "gpt-5.4"));
     assert!(second.as_mut().now_or_never().is_none());
     let initial_reads = store.provider_list_reads();
+    assert_eq!(initial_reads, reads_before_queue);
     let release = async {
         tokio::time::sleep(Duration::from_millis(650)).await;
         assert_eq!(store.provider_list_reads(), initial_reads);
@@ -466,6 +470,7 @@ async fn strict_bound_waiters_recheck_only_their_account_until_capacity_opens() 
     for lease in [first.unwrap(), second.unwrap()] {
         assert_eq!(lease.capacity_snapshot().unwrap().total_slots(), 4);
     }
+    assert!(store.provider_list_reads() > initial_reads);
 }
 
 #[tokio::test]

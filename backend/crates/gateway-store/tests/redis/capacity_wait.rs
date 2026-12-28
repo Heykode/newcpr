@@ -22,7 +22,7 @@ use gateway_store::redis::{
 };
 use redis::aio::ConnectionManager;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
@@ -904,6 +904,63 @@ async fn capacity_wait_promotion_is_atomic_and_wait_release_cannot_delete_delive
 }
 
 #[tokio::test]
+async fn actual_release_only_wakes_the_matching_pool_head_and_head_cancellation_promotes_once() {
+    use futures::FutureExt;
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let ttl = Duration::from_secs(20);
+    let request = || scheduling("notice", 1, Duration::ZERO, ttl);
+    let held = fast_acquired(
+        fixture
+            .port
+            .try_acquire_scheduling(request())
+            .await
+            .unwrap(),
+    );
+    let reserved = fast_acquired(
+        fixture
+            .port
+            .try_acquire_scheduling(
+                request().with_concurrency_pool(ProviderConcurrencyPool::Reserved),
+            )
+            .await
+            .unwrap(),
+    );
+    let first = fixture.wait("notice", ttl).await;
+    let mut second = fixture.wait("notice", ttl).await;
+    let third = fixture.wait("notice", ttl).await;
+    let other = fixture.wait("other", ttl).await;
+    let local = fixture.port.local_wait_queue();
+    let ticket = local
+        .enqueue(&[account("notice")], 1, std::time::Instant::now() + ttl)
+        .unwrap();
+    reserved.release().await.unwrap();
+    assert!(first.capacity_changed().now_or_never().is_none());
+    assert!(ticket.retry().now_or_never().is_none());
+    third.release().await.unwrap();
+    assert!(first.capacity_changed().now_or_never().is_none());
+    held.release().await.unwrap();
+    assert_eq!(first.capacity_changed().now_or_never(), Some(()));
+    assert_eq!(ticket.retry().now_or_never(), Some(Ok(())));
+    assert!(first.capacity_changed().now_or_never().is_none());
+    assert!(second.capacity_changed().now_or_never().is_none());
+    assert!(other.capacity_changed().now_or_never().is_none());
+    assert!(matches!(
+        second.try_promote(request()).await.unwrap(),
+        ProviderWaitPromotion::Busy { .. }
+    ));
+    first.release().await.unwrap();
+    assert_eq!(second.capacity_changed().now_or_never(), Some(()));
+    assert!(second.capacity_changed().now_or_never().is_none());
+    let execution = promoted(second.try_promote(request()).await.unwrap());
+    execution.release().await.unwrap();
+    second.release().await.unwrap();
+    other.release().await.unwrap();
+    fixture.finish().await;
+}
+
+#[tokio::test]
 async fn capacity_wait_promotion_honors_existing_slots_live_limit_and_interval() {
     let Some(mut fixture) = Fixture::new().await else {
         return;
@@ -938,6 +995,10 @@ async fn capacity_wait_promotion_honors_existing_slots_live_limit_and_interval()
         ProviderWaitPromotion::Busy { .. }
     ));
     held.release().await.expect("release legacy slot");
+    assert_eq!(
+        futures::FutureExt::now_or_never(waiter.capacity_changed()),
+        Some(())
+    );
     assert!(matches!(
         waiter
             .try_promote(scheduling(
@@ -2271,7 +2332,7 @@ impl FaultProxy {
 }
 
 async fn proxy_connection(
-    mut client: TcpStream,
+    client: TcpStream,
     upstream: &str,
     fault: Fault,
     script: ScriptTarget,
@@ -2279,9 +2340,11 @@ async fn proxy_connection(
     sender: mpsc::UnboundedSender<Vec<u8>>,
     resume: Arc<Notify>,
 ) {
-    let mut server = TcpStream::connect(upstream)
+    let server = TcpStream::connect(upstream)
         .await
         .expect("real isolated Redis");
+    let mut client = BufReader::new(client);
+    let mut server = BufReader::new(server);
     while let Some(command) = frame(&mut client).await {
         let args = command_args(&command);
         let target = args
@@ -2329,15 +2392,51 @@ async fn proxy_connection(
     }
 }
 
-async fn frame(stream: &mut TcpStream) -> Option<Vec<u8>> {
+async fn frame(stream: &mut BufReader<impl AsyncRead + Unpin>) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     loop {
-        let byte = stream.read_u8().await.ok()?;
-        bytes.push(byte);
-        if byte == b'\n' && redis::parse_redis_value(&bytes).is_ok() {
+        let chunk = stream.fill_buf().await.ok()?;
+        if chunk.is_empty() {
+            return None;
+        }
+        let start = bytes.len();
+        let len = chunk.len().min(1_048_576 - start);
+        bytes.extend_from_slice(&chunk[..len]);
+        // The Redis parser accepts trailing frames. Only consume the shortest
+        // complete prefix, without reparsing a large batch after every line.
+        if redis::parse_redis_value(&bytes).is_ok() {
+            let (mut low, mut high) = (start, bytes.len());
+            while high - low > 1 {
+                let mid = low + (high - low) / 2;
+                if redis::parse_redis_value(&bytes[..mid]).is_ok() {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            bytes.truncate(high);
+            stream.consume(high - start);
             return Some(bytes);
         }
+        stream.consume(len);
         assert!(bytes.len() < 1_048_576, "bounded test RESP frame");
+    }
+}
+
+#[tokio::test]
+async fn fault_proxy_preserves_pipelined_frames_and_embedded_newlines() {
+    let frames: [&[u8]; 3] = [
+        b"*2\r\n$4\r\nECHO\r\n$5\r\na\r\nbc\r\n",
+        b"-NOSCRIPT missing\r\n",
+        b"*2\r\n:1\r\n$-1\r\n",
+    ];
+    let wire = frames.concat();
+    for size in [1, 9, wire.len()] {
+        let mut reader = BufReader::with_capacity(size, wire.as_slice());
+        for expected in frames {
+            assert_eq!(frame(&mut reader).await.unwrap(), expected);
+        }
+        assert!(frame(&mut reader).await.is_none());
     }
 }
 

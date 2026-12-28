@@ -475,6 +475,7 @@ pub(super) struct RawJsonEndpointRequest {
 
 #[derive(Clone)]
 pub(super) struct ColdResponse {
+    pub(super) semantics: gateway_protocol::openai::CodexResponsesRequestSemantics,
     pub(super) encrypted_history: super::encrypted_history::InvalidEncryptedHistory,
     pub(super) client: CodexBackendClient,
     pub(super) installation_id: String,
@@ -977,6 +978,7 @@ pub(super) fn cold_response_stream_once<'a>(
     mut body: impl std::borrow::BorrowMut<CodexResponsesRequest> + Send + 'a,
 ) -> futures::stream::BoxStream<'a, Result<ProviderEvent, ProviderError>> {
     let ColdResponse {
+        semantics,
         installation_id,
         encrypted_history: _,
         client,
@@ -1153,7 +1155,9 @@ pub(super) fn cold_response_stream_once<'a>(
         let mut observation_state = OpenAiResponseObservationState::from_backend_response(
             &response,
             request,
+            &semantics,
         );
+        drop(semantics);
         let mut decoder = CodexCanonicalDecoder::new(upstream_model.as_str())
             .with_trace(trace.clone())
             .with_pricing(context.pricing().get("openai").and_then(|models| models.get(upstream_model.as_str())).cloned())
