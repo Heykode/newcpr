@@ -109,6 +109,7 @@ pub struct ProviderAdminError {
     public_message: Option<&'static str>,
     relogin_stop_reason: Option<crate::model::relogin::ReloginStopReason>,
     authentication_rejected: bool,
+    workspace_missing: bool,
     relogin_workspace_choices: Vec<crate::model::relogin::ReloginWorkspaceChoice>,
     relogin_web_session: Option<Box<crate::model::relogin_maintenance::WebSession>>,
 }
@@ -120,6 +121,7 @@ impl PartialEq for ProviderAdminError {
             && self.public_message == other.public_message
             && self.relogin_stop_reason == other.relogin_stop_reason
             && self.authentication_rejected == other.authentication_rejected
+            && self.workspace_missing == other.workspace_missing
             && self.relogin_workspace_choices == other.relogin_workspace_choices
             && self.relogin_web_session == other.relogin_web_session
     }
@@ -159,6 +161,7 @@ impl ProviderAdminError {
             public_message: None,
             relogin_stop_reason: None,
             authentication_rejected: false,
+            workspace_missing: false,
             relogin_workspace_choices: Vec::new(),
             relogin_web_session: None,
         }
@@ -204,6 +207,17 @@ impl ProviderAdminError {
 
     pub const fn authentication_rejected(&self) -> bool {
         self.authentication_rejected
+    }
+
+    /// A usable directory omitted the requested workspace. Not an access denial.
+    #[must_use]
+    pub const fn with_workspace_missing(mut self) -> Self {
+        self.workspace_missing = true;
+        self
+    }
+
+    pub const fn workspace_missing(&self) -> bool {
+        self.workspace_missing
     }
 
     #[must_use]

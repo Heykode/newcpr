@@ -249,7 +249,7 @@ def normalize_plan(value):
 WORKSPACE_DENIAL_CODES = ("deactivated_workspace", "workspace_deactivated", "organization_disabled")
 
 
-def workspace_directory(accounts):
+def _workspace_directory(accounts):
     """Merge aliases without letting an accessible alias erase an explicit denial."""
     if isinstance(accounts, dict):
         iterable = accounts.items()
@@ -258,15 +258,24 @@ def workspace_directory(accounts):
     else:
         raise LoginError("workspace_unknown")
     result = {}
+    complete = True
     for key, item in iterable:
         if not isinstance(item, dict):
+            complete = False
             continue
         account = item.get("account", item)
         if not isinstance(account, dict):
+            complete = False
             continue
-        identifier = account.get("account_id") or account.get("id") or key
+        explicit_id = account.get("account_id") or account.get("id")
+        identifier = explicit_id or key
         if not isinstance(identifier, str) or not identifier or identifier == "default":
+            complete = False
             continue
+        # A key alone (for example an error envelope) cannot prove another
+        # workspace was returned. Preserve normal selection of a present target.
+        if identifier.strip() != identifier or (not explicit_id and not account.get("plan_type")):
+            complete = False
         previous = result.get(identifier, {})
         # An inconclusive directory entry is unsafe to use, but is not proof
         # that the locked workspace was removed. Keep explicit denials across aliases.
@@ -277,6 +286,8 @@ def workspace_directory(accounts):
             for obj in (item, account)
         )
         unknown = any(obj.get("error") for obj in (item, account))
+        if unknown and not denied:
+            complete = False
         plan = normalize_plan(account.get("plan_type"))
         if previous.get("plan") and plan and previous["plan"] != plan:
             raise LoginError("workspace_plan_unknown")
@@ -288,15 +299,19 @@ def workspace_directory(accounts):
             "denied": denied,
             "available": not denied and not unknown and previous.get("available", True),
         }
-    return list(result.values())
+    return list(result.values()), complete and bool(result)
+
+
+def workspace_directory(accounts):
+    return _workspace_directory(accounts)[0]
 
 
 def select_workspace(accounts, preferred=None):
-    items = workspace_directory(accounts)
+    items, complete = _workspace_directory(accounts)
     if preferred:
         matches = [item for item in items if item["id"] == preferred]
         if len(matches) != 1:
-            raise LoginError("workspace_missing")
+            raise LoginError("workspace_missing" if complete else "workspace_unknown")
         if matches[0]["denied"]:
             raise LoginError("workspace_unavailable")
         if not matches[0]["available"]:

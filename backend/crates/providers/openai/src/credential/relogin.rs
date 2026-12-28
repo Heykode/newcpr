@@ -107,7 +107,12 @@ pub(crate) async fn login(
         })
         .with_relogin_web_session(session);
         return Err(
-            if matches!(code, Some("password_rejected" | "mfa_rejected"))
+            if code == Some("workspace_missing")
+                && request.workspace_id.is_some()
+                && payload.get("uncertain").and_then(Value::as_bool) == Some(false)
+            {
+                failure.with_workspace_missing()
+            } else if matches!(code, Some("password_rejected" | "mfa_rejected"))
                 && payload
                     .get("authentication_rejected")
                     .and_then(Value::as_bool)

@@ -1,9 +1,10 @@
 //! Storage operations do not interpret the provider-owned credential document.
 
 use super::store::AdminStoreResult;
-use crate::model::relogin::{EnrollmentProbe, ReloginEntry, ReloginSettings};
+use crate::model::relogin::{EnrollmentProbe, ReloginAttempt, ReloginEntry, ReloginSettings};
 use crate::model::relogin_templates::{ReloginTemplate, ReloginTemplateConfig};
 use async_trait::async_trait;
+use std::collections::BTreeMap;
 
 #[async_trait]
 pub trait ReloginStore: Send + Sync {
@@ -65,6 +66,11 @@ pub trait ReloginStore: Send + Sync {
         before: Option<&str>,
         limit: usize,
     ) -> AdminStoreResult<Vec<crate::model::relogin::ReloginAttempt>>;
+    /// Return the immediate predecessor, without filtering out intervening failures.
+    async fn previous_attempts(
+        &self,
+        cursors: &BTreeMap<String, String>,
+    ) -> AdminStoreResult<BTreeMap<String, ReloginAttempt>>;
     async fn record_totp_access(
         &self,
         id: &str,

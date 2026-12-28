@@ -1821,6 +1821,31 @@ async fn relogin_history_is_atomic_paginated_and_removed_with_material() {
     assert_eq!(page.len(), 50);
     assert_eq!(page[0].id, attempt_ids[54]);
     assert_eq!(page[0].result, ReloginAttemptResult::Failed);
+    let mut second = entry("history-second", "second@example.invalid");
+    second.automatic_job = true;
+    second.begin_attempt();
+    second.status = ReloginStatus::Failed;
+    second.last_attempt.as_mut().unwrap().workspace_missing = Some(true);
+    second.update_attempt();
+    store.save(&second, None).await.unwrap();
+    let before = second.last_attempt.as_ref().unwrap().id.clone();
+    second.begin_attempt();
+    second.revision += 1;
+    store.save(&second, Some(1)).await.unwrap();
+    let previous = store
+        .previous_attempts(&std::collections::BTreeMap::from([
+            (row.id.clone(), page[0].id.clone()),
+            (second.id.clone(), second.last_attempt.unwrap().id),
+            ("other-entry".into(), page[0].id.clone()),
+        ]))
+        .await
+        .unwrap();
+    assert_eq!(previous.len(), 2);
+    assert_eq!(previous[&row.id].id, attempt_ids[53]);
+    assert_eq!(previous[&row.id].workspace_missing, None);
+    assert_eq!(previous[&second.id].id, before);
+    assert_eq!(previous[&second.id].workspace_missing, Some(true));
+    store.delete(&second.id, second.revision).await.unwrap();
     let tail = store
         .history(&row.id, Some(&page[49].id), 50)
         .await

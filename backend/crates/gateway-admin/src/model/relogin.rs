@@ -348,6 +348,9 @@ pub struct ReloginAttempt {
     pub effect_unconfirmed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub authentication_rejected: bool,
+    /// None on older records; an explicit false must never fall back to message text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_missing: Option<bool>,
     #[serde(default)]
     pub operation: Option<super::relogin_maintenance::MaintenanceAction>,
     pub id: String,
@@ -390,6 +393,7 @@ impl ReloginEntry {
         self.last_attempt = Some(ReloginAttempt {
             effect_unconfirmed: false,
             authentication_rejected: false,
+            workspace_missing: None,
             operation: self
                 .maintenance
                 .queued_login

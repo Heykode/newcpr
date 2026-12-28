@@ -6,6 +6,17 @@ from relogin_worker_test import login, worker
 
 
 class FailureTests(unittest.TestCase):
+    def test_inconclusive_directory_is_not_missing_workspace_evidence(self):
+        free = {"id": "free", "plan_type": "free"}
+        for directory in ([], {}, [None], {"other": None}, [free, {}], {"error": {"code": "busy"}},
+                          [free, {"id": " team "}],
+                          [free, {"account": None}], [free, {"id": "other", "error": "timeout"}]):
+            with self.subTest(directory=directory):
+                with self.assertRaisesRegex(worker.LoginError, "^workspace_unknown$"):
+                    worker.select_workspace(directory, "team")
+        with self.assertRaisesRegex(worker.LoginError, "^workspace_missing$"):
+            worker.select_workspace([free], "team")
+
     def test_directory_errors_are_not_confirmed_workspace_denials(self):
         for error in ("temporary failure", {"code": "timeout"}, {"message": "organization_disabled"}):
             with self.subTest(error=error):

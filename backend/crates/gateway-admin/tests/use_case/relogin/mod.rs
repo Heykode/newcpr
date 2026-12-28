@@ -166,6 +166,18 @@ impl ReloginStore for MemoryStore {
             .map(|(_, value)| value.clone())
             .collect())
     }
+    async fn previous_attempts(
+        &self,
+        cursors: &BTreeMap<String, String>,
+    ) -> AdminStoreResult<BTreeMap<String, ReloginAttempt>> {
+        let mut result = BTreeMap::new();
+        for (id, cursor) in cursors {
+            if let Some(previous) = self.history(id, Some(cursor), 1).await?.pop() {
+                result.insert(id.clone(), previous);
+            }
+        }
+        Ok(result)
+    }
     async fn record_totp_access(
         &self,
         id: &str,
