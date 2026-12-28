@@ -282,6 +282,186 @@ async fn monitored_recovery_requires_current_target_and_definitive_failure() {
     }
 }
 
+fn expired_monitor() -> AccountRecord {
+    let mut monitor = account(true);
+    monitor.id = "acct_monitor".into();
+    monitor.email = Some("monitor@example.invalid".into());
+    monitor
+}
+
+async fn workspace_plan(retries: u32) -> (Harness, String, String) {
+    let h = Harness::new(vec![expired_monitor()]).await;
+    let original = h.import("monitor@example.invalid").await;
+    let standby = h.import("test@example.invalid").await;
+    conditions(
+        &h,
+        &standby,
+        Some(95),
+        vec![EnrollmentCondition::WorkspaceUnavailable],
+    )
+    .await;
+    h.provider.set_quota(quota(59.0));
+    h.store.settings.lock().unwrap().max_retries = retries;
+    (h, original, standby)
+}
+
+fn expire_retry_delay(h: &Harness, id: &str) {
+    h.store
+        .rows
+        .lock()
+        .unwrap()
+        .get_mut(id)
+        .unwrap()
+        .next_attempt_at = None;
+}
+
+#[tokio::test]
+async fn consecutive_missing_workspaces_latch_existing_plans_after_retry_exhaustion() {
+    use EnrollmentCondition::*;
+    use gateway_admin::ports::provider::ProviderAdminError;
+    let (h, original, standby) = workspace_plan(1).await;
+    let other = h.import("other@example.invalid").await;
+    conditions(&h, &other, None, vec![RecoveryFailed]).await;
+    *h.provider.relogin_error.lock().unwrap() = Some(
+        ProviderAdminError::new(ProviderAdminErrorKind::Unavailable)
+            .with_public_message("工作区目录未返回原工作区，请核对最新工作区列表"),
+    );
+    h.cycle().await;
+    h.cycle().await;
+    assert_eq!(trigger(&h, &standby).await.reason, None);
+    expire_retry_delay(&h, &original);
+    h.cycle().await;
+    h.store.settings.lock().unwrap().paused = true;
+    let row = h.row(&original).await;
+    assert_eq!(row.automatic_attempts, 2);
+    assert_eq!(row.stop_reason, None);
+    // A new result with the old text but explicit negative evidence is not a miss.
+    h.cycle().await;
+    assert_eq!(trigger(&h, &standby).await.reason, None);
+    // Restore the exact shape persisted before workspaceMissing existed.
+    let mut legacy = serde_json::to_value(&row).unwrap();
+    legacy["last_attempt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("workspaceMissing");
+    h.store
+        .rows
+        .lock()
+        .unwrap()
+        .insert(original, serde_json::from_value(legacy).unwrap());
+    for attempt in h.store.history.lock().unwrap().values_mut() {
+        attempt.workspace_missing = None;
+    }
+    h.cycle().await;
+    let latched = trigger(&h, &standby).await;
+    assert_eq!(latched.reason, Some(WorkspaceUnavailable));
+    assert!(latched.triggered_at.is_some());
+    assert_eq!(trigger(&h, &other).await.reason, None);
+    assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 2);
+    *h.provider.relogin_error.lock().unwrap() = None;
+    h.store.settings.lock().unwrap().paused = false;
+    h.cycle().await;
+    h.cycle().await;
+    assert_eq!(
+        trigger(&h, &standby).await.triggered_at,
+        latched.triggered_at
+    );
+    assert_eq!(h.accounts.import_settings().len(), 1);
+    assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn missing_workspace_waits_for_the_configured_budget_even_after_two_omissions() {
+    use gateway_admin::ports::provider::ProviderAdminError;
+    let (h, original, standby) = workspace_plan(2).await;
+    *h.provider.relogin_error.lock().unwrap() =
+        Some(ProviderAdminError::new(ProviderAdminErrorKind::Unavailable).with_workspace_missing());
+    for count in 1..=3 {
+        expire_retry_delay(&h, &original);
+        h.cycle().await;
+        let row = h.row(&original).await;
+        assert_eq!(row.automatic_attempts, count);
+        assert_eq!(row.stop_reason, None);
+        h.store.settings.lock().unwrap().paused = true;
+        h.cycle().await;
+        assert_eq!(
+            trigger(&h, &standby).await.reason,
+            (count == 3).then_some(EnrollmentCondition::WorkspaceUnavailable)
+        );
+        h.store.settings.lock().unwrap().paused = false;
+    }
+    assert!(h.accounts.import_settings().is_empty());
+}
+
+#[tokio::test]
+async fn missing_workspace_requires_two_adjacent_automatic_failures_on_the_current_binding() {
+    use gateway_admin::ports::provider::ProviderAdminError;
+    let (h, original, standby) = workspace_plan(0).await;
+    let error = ProviderAdminError::new(ProviderAdminErrorKind::Unavailable);
+    let missing = error.clone().with_workspace_missing();
+    *h.provider.relogin_error.lock().unwrap() = Some(missing.clone());
+    h.cycle().await;
+    h.cycle().await;
+    assert_eq!(trigger(&h, &standby).await.reason, None);
+    h.store.settings.lock().unwrap().max_retries = 2;
+    for failure in [error, missing] {
+        *h.provider.relogin_error.lock().unwrap() = Some(failure);
+        expire_retry_delay(&h, &original);
+        h.cycle().await;
+    }
+    h.store.settings.lock().unwrap().paused = true;
+    h.cycle().await;
+    assert_eq!(
+        trigger(&h, &standby).await.reason,
+        None,
+        "intervening error"
+    );
+    let row = h.row(&original).await;
+    assert_eq!(row.automatic_attempts, 3);
+    assert_eq!(
+        row.last_attempt.as_ref().unwrap().workspace_missing,
+        Some(true)
+    );
+    let mut previous = h.store.history(&original, None, 2).await.unwrap().remove(1);
+    assert_eq!(previous.workspace_missing, Some(false));
+    previous.workspace_missing = Some(true);
+    for case in [
+        "manual",
+        "other",
+        "uncertain",
+        "pending",
+        "old_binding",
+        "valid",
+    ] {
+        let mut attempt = previous.clone();
+        let mut current = expired_monitor();
+        match case {
+            "manual" => attempt.source = ReloginAttemptSource::AccountMenu,
+            "other" => attempt.workspace_id = Some("other-workspace".into()),
+            "uncertain" => attempt.effect_unconfirmed = true,
+            "pending" => attempt.push_result = ReloginPushResult::Pending,
+            "old_binding" => {
+                current.credential_revision = revision(2);
+                current.turn_state_binding_revision = revision(2);
+            }
+            _ => {}
+        }
+        h.accounts.set_accounts(vec![current]);
+        h.store
+            .history
+            .lock()
+            .unwrap()
+            .insert((original.clone(), attempt.id.clone()), attempt);
+        h.cycle().await;
+        assert_eq!(
+            trigger(&h, &standby).await.reason,
+            (case == "valid").then_some(EnrollmentCondition::WorkspaceUnavailable),
+            "{case}"
+        );
+    }
+    assert_eq!(h.provider.relogin_requests.lock().unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn disabled_automatic_recovery_must_not_trigger_on_previous_rejection() {
     use gateway_admin::ports::provider::ProviderAdminError;

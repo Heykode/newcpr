@@ -210,11 +210,11 @@ impl RedisCredentialCooldownRepository {
         format!("{}:account:error-protection-policy", self.namespace)
     }
     pub(super) fn protection_key(&self, account: &str) -> StoreResult<String> {
-        Ok(format!(
-            "{}:account:{}:error-protection",
-            self.namespace,
-            resource_fingerprint("credential cooldown", account)?
-        ))
+        let fingerprint = resource_fingerprint("credential cooldown", account)?;
+        Ok(self.protection_key_for_digest(&fingerprint))
+    }
+    pub(super) fn protection_key_for_digest(&self, fingerprint: &str) -> String {
+        format!("{}:account:{fingerprint}:error-protection", self.namespace)
     }
     pub(super) fn protection_state_key(&self, account: &str) -> StoreResult<String> {
         Ok(format!(
@@ -395,19 +395,22 @@ impl RedisCredentialCooldownRepository {
         if !self.protection_enabled.load(Ordering::Acquire) {
             return vec![Ok(None); accounts.len()];
         }
-        let mut results = Vec::with_capacity(accounts.len());
-        for batch in accounts.chunks(128) {
-            let mut command = READ_BATCH.key(self.policy_key());
-            command
-                .key(self.protection_index_key())
-                .key(self.active_index_key());
-            let values = self
-                .read_script_batch(
+        super::credential_cooldown::read_account_batches(
+            accounts,
+            |(account, _)| account,
+            |batch| {
+                let mut command = READ_BATCH.key(self.policy_key());
+                command
+                    .key(self.protection_index_key())
+                    .key(self.active_index_key());
+                self.read_script_batch(
                     command,
                     batch,
                     |command, (account, revision)| {
-                        let protection = self.protection_key(account.as_str())?;
-                        let cooldown = self.key(account.as_str())?;
+                        let fingerprint =
+                            resource_fingerprint("credential cooldown", account.as_str())?;
+                        let protection = self.protection_key_for_digest(&fingerprint);
+                        let cooldown = self.cooldown_key(&fingerprint);
                         command
                             .key(protection)
                             .key(cooldown)
@@ -422,10 +425,9 @@ impl RedisCredentialCooldownRepository {
                         parse_protection(account.as_str(), values)
                     },
                 )
-                .await;
-            results.extend(values);
-        }
-        results
+            },
+        )
+        .await
     }
 
     pub(crate) async fn active_protections(

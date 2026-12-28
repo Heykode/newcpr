@@ -203,7 +203,8 @@ async fn waiting_for_a_full_proxy_does_not_reserve_an_account_opening() {
         .await
         .unwrap();
     let route = key(1).with_proxy_capacity(Some(&proxy));
-    let mut blocked = Box::pin(pool.acquire_for_route(&route, None, false, Some(&proxy)));
+    let mut blocked =
+        Box::pin(pool.acquire_for_route(route, super::PoolTarget::Standard, false, Some(&proxy)));
     assert!(futures::poll!(blocked.as_mut()).is_pending());
     let direct = opening(&pool, &key(2));
     drop(held);

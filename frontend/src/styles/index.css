@@ -244,6 +244,12 @@ html.theme-snapshot *::after {
   height: var(--page-height);
 }
 
+/* 仅隔离轨道绘制，避免非整数缩放时相同行高画出不同粗细。 */
+@utility cp-progress-track {
+  overflow: hidden;
+  contain: paint;
+}
+
 /* 浏览器移交标签页时不会重新挂载应用，标题栏留白直接跟随当前窗口模式 */
 @media (display-mode: standalone), (display-mode: window-controls-overlay) {
   .supports-titlebar-overlay {

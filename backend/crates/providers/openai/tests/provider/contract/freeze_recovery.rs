@@ -35,7 +35,7 @@ fn cookie_provider(store: &Arc<MemoryAccountStore>, base_url: String) -> Arc<Cod
         cooldowns,
         Arc::clone(&feedback),
         // 测试仅允许本机模拟上游，生产 Cookie 白名单不放宽
-        CodexCookiePolicy::new(["cf_clearance"], ["127.0.0.1"]).unwrap(),
+        CodexCookiePolicy::new(["cf_clearance", "oai-did"], ["127.0.0.1"]).unwrap(),
     ));
     Arc::new(
         CodexProvider::new(
@@ -148,7 +148,7 @@ async fn freeze_recovery_receives_upstream_outcome_without_rotating_response_coo
             .respond_with(
                 ResponseTemplate::new(status)
                     .insert_header("content-type", content_type)
-                    .insert_header("set-cookie", "cf_clearance=changed; Path=/; Max-Age=3600")
+                    .insert_header("set-cookie", "oai-did=changed; Path=/; Max-Age=3600")
                     .set_body_string(body),
             )
             .expect(1)

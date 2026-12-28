@@ -181,6 +181,7 @@ pub enum CodexCatalogVisibility {
 /// 一个已完整校验的 Codex 真实模型。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexCatalogModel {
+    model_etag: Option<String>,
     standard_cyber: bool,
     document: RawJsonPayload,
     request_model: UpstreamModelId,
@@ -191,6 +192,10 @@ pub struct CodexCatalogModel {
 }
 
 impl CodexCatalogModel {
+    pub(crate) fn model_etag(&self) -> Option<&str> {
+        self.model_etag.as_deref()
+    }
+
     pub(crate) const fn supports_standard_cyber(&self) -> bool {
         self.standard_cyber
     }
@@ -409,7 +414,8 @@ pub fn parse_codex_model_catalog(
                 daybreak.entry(tier).or_default().insert(wire.slug.clone());
             }
         }
-        let model = normalize_model(wire, document, standard_cyber)?;
+        let model_etag = model.get("model_etag").and_then(serde_json::Value::as_str);
+        let model = normalize_model(wire, document, standard_cyber, model_etag)?;
         if !seen.insert(model.request_model.as_str().to_owned()) {
             return Err(CodexModelCatalogError::DuplicateModelSlug);
         }
@@ -439,6 +445,7 @@ fn normalize_model(
     wire: CodexModelWire,
     document: RawJsonPayload,
     standard_cyber: bool,
+    model_etag: Option<&str>,
 ) -> Result<CodexCatalogModel, CodexModelCatalogError> {
     if !valid_model_slug(&wire.slug) {
         return Err(CodexModelCatalogError::InvalidModelSlug);
@@ -481,6 +488,7 @@ fn normalize_model(
     }
 
     Ok(CodexCatalogModel {
+        model_etag: model_etag.map(str::to_owned),
         standard_cyber,
         document,
         request_model,

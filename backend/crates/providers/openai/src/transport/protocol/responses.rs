@@ -210,6 +210,7 @@ pub struct CodexResponsesRequest {
     pub client_api_key_id: Option<String>,
     pub(crate) correlation_scope: gateway_core::settings::OpenAiCorrelationScope,
     pub(crate) history_protocol: HistoryProtocol,
+    pub(crate) fresh_http_history: bool,
     pub(crate) string_digests: std::sync::Weak<gateway_protocol::request::StringDigests>,
     /// Original protocol anchors retained across wire projections and owned continuations.
     pub(crate) identity_seed: Option<crate::transport::qx_application::CodexIdentitySeed>,
@@ -784,6 +785,7 @@ impl CodexResponsesRequest {
             client_api_key_id: None,
             correlation_scope: Default::default(),
             history_protocol: HistoryProtocol::Responses,
+            fresh_http_history: false,
             identity_seed: None,
             correlation_originals: std::collections::BTreeMap::new(),
             string_digests: std::sync::Weak::new(),
@@ -929,13 +931,31 @@ impl CodexResponsesRequest {
 
     /// 提取 Codex 请求类型、子代理类型、推理预设与压缩语义。
     pub fn semantics(&self) -> CodexRequestSemantics {
-        gateway_protocol::openai::codex::codex_responses_request_semantics_with_turn_metadata(
+        self.semantics_and_override(None).0
+    }
+
+    pub(crate) fn stream_semantics<'a>(
+        &'a self,
+        previous: Option<&'a Value>,
+    ) -> (CodexRequestSemantics, Option<&'a Value>) {
+        let (mut semantics, effort_override) = self.semantics_and_override(previous);
+        // 流内摘要只用预设，实际档位从正文读取；续接仍需原始 JSON 值。
+        semantics.reasoning_effort = None;
+        (semantics, effort_override)
+    }
+
+    fn semantics_and_override<'a>(
+        &'a self,
+        previous: Option<&'a Value>,
+    ) -> (CodexRequestSemantics, Option<&'a Value>) {
+        gateway_protocol::openai::codex::semantics_and_override(
             self.body(),
             gateway_protocol::openai::observed_turn_metadata(
                 self.body(),
                 self.turn_metadata.as_deref(),
                 self.websocket_frame,
             ),
+            previous,
         )
     }
 
@@ -945,18 +965,23 @@ impl CodexResponsesRequest {
     /// `client_metadata.x-openai-subagent` 声明同一语义。它不拆分根会话的账号首选项；
     /// `thread_spawn` 仍用它派生独立 WebSocket/continuation transport identity。
     pub fn subagent_kind(&self) -> Option<String> {
-        self.semantics()
-            .subagent_kind
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                self.client_metadata()
-                    .and_then(Value::as_object)
-                    .and_then(|metadata| metadata.get("x-openai-subagent"))
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-            })
+        gateway_protocol::openai::codex::turn_subagent_kind(
+            self.body(),
+            gateway_protocol::openai::observed_turn_metadata(
+                self.body(),
+                self.turn_metadata.as_deref(),
+                self.websocket_frame,
+            ),
+        )
+        .or_else(|| {
+            self.client_metadata()
+                .and_then(Value::as_object)
+                .and_then(|metadata| metadata.get("x-openai-subagent"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        })
     }
 
     /// 仅识别协议完整且无冲突的 Guardian/review 子请求。

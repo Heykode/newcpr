@@ -1034,6 +1034,188 @@ async fn removing_account_proxy_reuses_the_original_direct_pool() {
         .unwrap();
 }
 
+fn branch_client(
+    pool: &Arc<CodexWebSocketPool>,
+    proxy: &OutboundProxy,
+    limit: u32,
+) -> CodexBackendClient {
+    let account = account("parallel", None)
+        .with_outbound_proxy(Some(proxy.clone().with_max_websocket_connections(limit)));
+    CodexBackendClient::new(
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+        "http://upstream.invalid",
+        test_wire_profile(),
+    )
+    .with_websocket_pool(pool.clone())
+    .for_account(&account)
+    .unwrap()
+}
+
+fn start_branch(
+    client: &CodexBackendClient,
+    conversation: &'static str,
+    index: usize,
+) -> tokio::task::JoinHandle<CodexBackendTransport> {
+    let client = client.clone();
+    tokio::spawn(async move {
+        let mut request = codex_request(
+            "gpt-test",
+            "test",
+            vec![json!({"role":"user","content":format!("branch {index}")})],
+        );
+        request.local_conversation_id = Some(conversation.into());
+        request.client_api_key_id = Some("client".into());
+        client
+            .create_response(&request, request_context("parallel", Some("parallel")))
+            .await
+            .unwrap()
+            .transport
+    })
+}
+
+async fn accept_branch(listener: &TcpListener) -> tokio_tungstenite::WebSocketStream<TcpStream> {
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let connect = read_http_request(&mut stream).await;
+    assert!(connect.starts_with("CONNECT upstream.invalid:80 HTTP/1.1"));
+    stream
+        .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+        .await
+        .unwrap();
+    let mut ws = accept_codex_test_websocket(stream).await;
+    assert!(matches!(ws.next().await, Some(Ok(Message::Text(_)))));
+    ws
+}
+
+#[tokio::test]
+async fn parallel_http_histories_wait_for_reuse_at_proxy_or_conversation_limit() {
+    for (limit, lanes, cancel_first) in [(1, 1, false), (8, 3, false), (2, 2, true)] {
+        timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = OutboundProxy::parse(&format!("http://{}", listener.local_addr().unwrap()))
+                .unwrap();
+            let pool = Arc::new(CodexWebSocketPool::default());
+            let mut client = branch_client(&pool, &proxy, limit);
+            let mut held = Vec::new();
+            for index in 0..lanes {
+                let task = start_branch(&client, "shared", index);
+                held.push((accept_branch(&listener).await, task));
+            }
+            if cancel_first {
+                let (ws, first) = held.remove(0);
+                first.abort();
+                assert!(first.await.unwrap_err().is_cancelled());
+                drop(ws);
+                client = branch_client(&pool, &proxy, 1);
+            }
+            let mut waiting = start_branch(&client, "shared", lanes);
+            assert!(
+                timeout(Duration::from_millis(50), &mut waiting)
+                    .await
+                    .is_err()
+            );
+            let (ws, _) = held.last_mut().unwrap();
+            ws.send(Message::Text(
+                completed_websocket_response("resp_ready", 2, 1).into(),
+            ))
+            .await
+            .unwrap();
+            let frame = ws.next().await.unwrap().unwrap().into_text().unwrap();
+            let frame: Value = serde_json::from_str(&frame).unwrap();
+            assert_eq!(frame["input"][0]["content"], format!("branch {lanes}"));
+            assert!(frame.get("previous_response_id").is_none());
+            for (index, (mut ws, task)) in held.into_iter().enumerate() {
+                ws.send(Message::Text(
+                    completed_websocket_response(&format!("resp_{index}"), 2, 1).into(),
+                ))
+                .await
+                .unwrap();
+                assert_eq!(task.await.unwrap(), CodexBackendTransport::WebSocket);
+            }
+            assert_eq!(waiting.await.unwrap(), CodexBackendTransport::WebSocket);
+            assert!(
+                timeout(Duration::from_millis(20), listener.accept())
+                    .await
+                    .is_err()
+            );
+            pool.shutdown().await;
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn parallel_http_wait_stays_bounded_after_last_sibling_is_cancelled() {
+    use super::latency::complete_with_frozen_clock;
+
+    timeout(Duration::from_secs(5), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy =
+            OutboundProxy::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let budget = Duration::from_millis(300);
+        let pool = Arc::new(CodexWebSocketPool::with_config(CodexWebSocketPoolConfig {
+            fast_path_budget: budget,
+            ..websocket_pool_config_for_tests(None)
+        }));
+        let client = branch_client(&pool, &proxy, 2);
+        let first = start_branch(&client, "shared", 0);
+        let first_ws = accept_branch(&listener).await;
+        let other = start_branch(&client, "other", 1);
+        let mut other_ws = accept_branch(&listener).await;
+        let limited = branch_client(&pool, &proxy, 1);
+        tokio::time::pause();
+        let start = tokio::time::Instant::now();
+        let mut waiting = start_branch(&limited, "shared", 2);
+        assert!(
+            timeout(Duration::from_millis(150), &mut waiting)
+                .await
+                .is_err()
+        );
+        first.abort();
+        assert!(
+            complete_with_frozen_clock(first)
+                .await
+                .unwrap_err()
+                .is_cancelled()
+        );
+        drop(first_ws);
+        // 另一会话归还空闲连接后仍占唯一名额，等待中的分支不能驱逐它。
+        complete_with_frozen_clock(async {
+            other_ws
+                .send(Message::Text(
+                    completed_websocket_response("resp_other", 2, 1).into(),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(other.await.unwrap(), CodexBackendTransport::WebSocket);
+        })
+        .await;
+        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+        // 刚过原期限就必须收到完整 HTTP 回退，不给取消后的第二轮等待留时间。
+        tokio::time::advance(budget.saturating_sub(start.elapsed()) + Duration::from_millis(1))
+            .await;
+        let (mut http, _) = complete_with_frozen_clock(listener.accept()).await.unwrap();
+        tokio::time::resume();
+        let raw = read_http_request_with_body(&mut http).await;
+        assert!(raw.starts_with(b"POST "));
+        write_completed_sse_response(&mut http).await;
+        assert_eq!(waiting.await.unwrap(), CodexBackendTransport::HttpSse);
+        let next = start_branch(&limited, "other", 3);
+        let frame = other_ws.next().await.unwrap().unwrap();
+        assert!(frame.into_text().unwrap().contains("branch 3"));
+        other_ws
+            .send(Message::Text(
+                completed_websocket_response("resp_reused", 2, 1).into(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(next.await.unwrap(), CodexBackendTransport::WebSocket);
+        pool.shutdown().await;
+    })
+    .await
+    .unwrap();
+}
+
 async fn websocket_exit(label: &'static str) -> (String, tokio::task::JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

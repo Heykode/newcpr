@@ -561,6 +561,12 @@ pagination.
   cycle a row with four aligned columns: period label, flexible progress bar,
   that cycle's used percentage and reset countdown. Bars consume the remaining
   track space; do not copy QX's fixed 32px bar or halve the containing column.
+- Use `cp-progress-track` on the painted quota or capacity track only, not on
+  labels, popovers or request timelines. Check actual pixel thickness under
+  fractional zoom. Forecasts distinguish measured fill from dashed projections;
+  retain the container background and omit `aria-valuenow` when unknown.
+  Keep dashboard slot text authoritative even above capacity, clamp the
+  decorative fill to 100% and leave it empty at zero.
 - Do not show an unlabeled highest-use percentage above the cycle rows.
   Render each known percentage even without local requests, retaining `0%`
   versus unknown `—`. Preserve the existing window costs and recent quota-group
@@ -960,6 +966,21 @@ Cover the real SFC, legacy fallback, totals and countdowns in
 real row and checks both themes at 1440/390/320px for clipping and overflow.
 
 ## Relogin Templates and Account Actions
+
+- Email challenges use the shared `ReloginEmailVerification` component in desktop/mobile
+  rows, maintenance dialogs and non-account maintenance tabs. Keep read-only task polling
+  alive during long maintenance calls so a pending challenge cannot become inaccessible.
+  Render runtime `emailVerification` independently of persisted task status; support the
+  waiting filter, Enter submission, resend, cancel and expiry. Bind each submission to its
+  entry and challenge, clear input on challenge changes/disposal, and never persist codes.
+  HTTP acceptance is not verification success; wait for the task state. A failed automatic
+  pickup must retain manual input. Do not duplicate a code in notifications or history.
+  A successful resend notice means the upstream accepted the request, not that the
+  message was delivered. If the task reports an unconfirmed send, remove the stale
+  input and show the authoritative failure; verify this on desktop and mobile.
+  Expose compact result details through TextDetail on hover, focus and click, not
+  native title alone. Mobile result details must not also open operation history;
+  keep the history action separate and test tooltip bounds and Escape dismissal.
 
 - Keep the key badge independent from the account action's busy/blocked state.
   The menu uses a bounded current-page action query, immutable clicked target

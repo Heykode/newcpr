@@ -136,6 +136,26 @@ impl<'de> Deserialize<'de> for BucketTimestamp {
 }
 
 pub(super) const WEEKLY_READINGS_FIELD: &str = "_cpr_weekly_readings";
+pub(super) const WINDOW_CLOCK_FIELD: &str = "_cpr_window_clock";
+
+// 仅元数据更新时，文档版本前进，额度窗口仍沿用上次读数的时间。
+#[derive(Serialize, Deserialize)]
+struct WindowClock {
+    document_micros: i64,
+    window_at: DateTime<Utc>,
+}
+
+pub(super) fn retain_window_clock(
+    document: &mut Map<String, Value>,
+    document_at: SystemTime,
+    window_at: SystemTime,
+) {
+    let clock = WindowClock {
+        document_micros: DateTime::<Utc>::from(document_at).timestamp_micros(),
+        window_at: window_at.into(),
+    };
+    document.insert(WINDOW_CLOCK_FIELD.into(), serde_json::json!(clock));
+}
 
 /// 排班只记最后一次有效的通用周读数，不把旧窗口拼回访问、排序或展示快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -314,6 +334,7 @@ fn update_progress(
 pub struct CodexAccountQuotaSnapshot {
     account_id: ProviderAccountId,
     credential_revision: CredentialRevision,
+    pub(super) document_observed_at: SystemTime,
     observed_at: SystemTime,
     plan_type: Option<String>,
     credits: Option<CreditsSnapshot>,
@@ -325,6 +346,7 @@ pub struct CodexAccountQuotaSnapshot {
     unconfirmed_limits: BTreeMap<String, f64>,
     weekly_progress: BTreeMap<String, WeeklyQuotaProgress>,
     pub(super) last_used_at: BTreeMap<String, BucketTimestamp>,
+    pub(super) cleared_at: BTreeMap<String, BucketTimestamp>,
     pub(super) recovery: Option<QuotaRecovery>,
 }
 
@@ -492,6 +514,16 @@ impl CodexAccountQuotaSnapshot {
         &self.windows
     }
 
+    pub(super) fn earliest_used_window_reset(&self) -> Option<DateTime<Utc>> {
+        self.windows()
+            .iter()
+            .filter(|window| {
+                window.used_percent().is_some_and(|used| used > 0.0) || window.limit_reached()
+            })
+            .filter_map(CodexQuotaWindow::reset_at)
+            .min()
+    }
+
     #[must_use]
     pub const fn quota(&self) -> QuotaState {
         self.quota
@@ -507,6 +539,7 @@ impl CodexAccountQuotaSnapshot {
     /// 只更新展示与调度使用的最后成功查询时间，保留既有额度事实。
     #[must_use]
     pub(crate) const fn with_observed_at(mut self, observed_at: SystemTime) -> Self {
+        self.document_observed_at = observed_at;
         self.observed_at = observed_at;
         self
     }
@@ -569,8 +602,18 @@ fn canonical_quota_object(usage: &Value) -> Result<Map<String, Value>, CodexCred
 pub(crate) fn quota_snapshot_from_observation(
     observation: &QuotaObservation,
 ) -> Option<CodexAccountQuotaSnapshot> {
-    let observed_at = observation.observed_at;
+    let document_at = observation.observed_at;
     let quota = &observation.quota;
+    // touch_quota_observation 只推进数据库时间，不能沿用上个文档版本的覆盖值。
+    let observed_at = quota
+        .expose_to_provider()
+        .get(WINDOW_CLOCK_FIELD)
+        .and_then(|value| WindowClock::deserialize(value).ok())
+        .filter(|clock| {
+            clock.document_micros == DateTime::<Utc>::from(document_at).timestamp_micros()
+                && SystemTime::from(clock.window_at) <= document_at
+        })
+        .map_or(document_at, |clock| clock.window_at.into());
     let mut snapshot = parse_account_quota_snapshot(
         observation.account_id.clone(),
         observation.expected_revision,
@@ -578,6 +621,7 @@ pub(crate) fn quota_snapshot_from_observation(
         &Value::Object(quota.expose_to_provider().clone()),
     )
     .ok()?;
+    snapshot.document_observed_at = document_at;
     // 存量观测没有每日进度，仅用作下一次增量的起点
     if snapshot.weekly_progress.is_empty() {
         snapshot.weekly_progress = snapshot
@@ -779,7 +823,12 @@ pub(crate) fn parse_account_quota_snapshot(
     Ok(CodexAccountQuotaSnapshot {
         account_id,
         credential_revision,
+        document_observed_at: observed_at,
         observed_at,
+        cleared_at: object
+            .get(super::bucket_warmup::EARLY_CLEAR_FIELD)
+            .and_then(|value| BTreeMap::deserialize(value).ok())
+            .unwrap_or_default(),
         last_used_at: object
             .get(super::BUCKET_USAGE_FIELD)
             .and_then(Value::as_object)

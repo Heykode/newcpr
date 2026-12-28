@@ -91,18 +91,18 @@ local wait_deadline = tonumber(ARGV[2])
 local execution_deadline = tonumber(ARGV[3])
 if wait_deadline <= now or execution_deadline <= now
     or redis.call('EXISTS', KEYS[5]) == 1 then
-  return {-1, '0'}
+  return {-1, '0', false}
 end
 if ARGV[7] == '1' and not redis.call('ZSCORE', KEYS[1], ARGV[1]) then
-  return {-1, '0'}
+  return {-1, '0', false}
 end
 if redis.call('ZSCORE', KEYS[2], ARGV[1]) then
-  return {1, '0'}
+  return {1, '0', false}
 end
 -- Both business pools preserve account-local FIFO, including cross-account admission.
 if ARGV[8] == '1' then
   local head = redis.call('ZRANGE', KEYS[6], 0, 0)
-  if #head > 0 and head[1] ~= ARGV[1] then return {0, '100'} end
+  if #head > 0 and head[1] ~= ARGV[1] then return {0, '100', false} end
 end
 local retry = 0
 if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[4]) then
@@ -125,7 +125,7 @@ if rpm > 0 then
   end
 end
 if retry > 0 then
-  return {0, tostring(retry)}
+  return {0, tostring(retry), false}
 end
 local fence = redis.call('INCR', KEYS[3])
 if fence > 9007199254740991 then
@@ -153,7 +153,11 @@ redis.call('ZREM', KEYS[6], ARGV[1])
 if redis.call('ZCARD', KEYS[1]) == 0 then
   redis.call('DEL', KEYS[1])
 end
-return {1, tostring(fence)}
+local next_head = false
+if ARGV[7] == '1' and redis.call('ZCARD', KEYS[2]) < tonumber(ARGV[4]) then
+  next_head = redis.call('ZRANGE', KEYS[6], 0, 0)[1] or false
+end
+return {1, tostring(fence), next_head}
 "#;
 
 const CANCEL_SCRIPT: &str = r#"
@@ -163,9 +167,10 @@ local deadline = tonumber(ARGV[2])
 if deadline > now then
   redis.call('SET', KEYS[3], '1', 'PXAT', deadline)
 end
-redis.call('ZREM', KEYS[1], ARGV[1])
-redis.call('ZREM', KEYS[2], ARGV[1])
+local waiting = redis.call('ZREM', KEYS[1], ARGV[1])
+local released = redis.call('ZREM', KEYS[2], ARGV[1])
 redis.call('DEL', KEYS[2] .. ':detail:' .. ARGV[1])
+local left_head = waiting == 1 and redis.call('ZRANGE', KEYS[4], 0, 0)[1] == ARGV[1]
 redis.call('ZREM', KEYS[4], ARGV[1])
 if redis.call('ZCARD', KEYS[1]) == 0 then
   redis.call('DEL', KEYS[1])
@@ -173,8 +178,63 @@ end
 if redis.call('ZCARD', KEYS[2]) == 0 then
   redis.call('DEL', KEYS[2])
 end
-return 1
+local head = false
+if released == 1 or left_head then
+  head = redis.call('ZRANGE', KEYS[4], 0, 0)[1] or false
+end
+return {released, head}
 "#;
+
+/// Redis 返回真实队首的唯一令牌；本机不维护第二套排序或容量。
+#[derive(Default)]
+pub(super) struct CapacityNotifications {
+    pub(super) local: gateway_core::concurrency::LocalCapacityNotifications<ProviderAccountId>,
+    tickets: StdMutex<HashMap<String, Arc<Notify>>>,
+}
+
+impl CapacityNotifications {
+    pub(super) fn wake(&self, head: Option<String>) {
+        let Some(token) = head else { return };
+        let signal = self
+            .tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&token)
+            .cloned();
+        if let Some(signal) = signal {
+            signal.notify_one();
+        }
+    }
+
+    fn register(self: &Arc<Self>, token: &str) -> WaitSignal {
+        let signal = Arc::new(Notify::new());
+        self.tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(token.to_owned(), signal.clone());
+        WaitSignal {
+            registry: self.clone(),
+            token: token.to_owned(),
+            signal,
+        }
+    }
+}
+
+struct WaitSignal {
+    registry: Arc<CapacityNotifications>,
+    token: String,
+    signal: Arc<Notify>,
+}
+
+impl Drop for WaitSignal {
+    fn drop(&mut self) {
+        self.registry
+            .tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.token);
+    }
+}
 
 pub(super) struct RedisCapacityWait {
     connection: ConnectionManager,
@@ -269,6 +329,9 @@ impl RedisCapacityWait {
             Uuid::new_v4().simple()
         );
         let cleanup = Cleanup {
+            notifications: self.repository.notifications.clone(),
+            ordinary: (!quality && pool == ProviderConcurrencyPool::Shared)
+                .then(|| account.clone()),
             waiting_key: format!("{}:waiting", keys[0]),
             order_key: format!("{}:waiting:order", keys[0]),
             active_key: keys[0].clone(),
@@ -370,6 +433,8 @@ impl RedisCapacityWait {
             )?;
             owner.wait_slot = Some(slot);
             let cleanup = owner.cleanup.as_ref().expect("pending ownership");
+            // 在 Redis 入队前登记。入队前释放由首次立即复核覆盖，回包前释放由 Notify 保留。
+            let signal = cleanup.notifications.register(&cleanup.token);
             let mut connection = self.connection.clone();
             let outcome = Script::new(ENQUEUE_SCRIPT)
                 .key(&cleanup.waiting_key)
@@ -389,6 +454,7 @@ impl RedisCapacityWait {
             match outcome {
                 1 => Ok(ProviderWaitLeaseAcquisition::Acquired(Box::new(
                     RedisWaitLease {
+                        signal,
                         request,
                         keys,
                         owner: Some(owner),
@@ -409,12 +475,17 @@ impl RedisCapacityWait {
 }
 
 struct RedisWaitLease {
+    signal: WaitSignal,
     request: ProviderWaitLeaseRequest,
     keys: [String; 3],
     owner: Option<Ownership>,
 }
 
 impl ProviderWaitLease for RedisWaitLease {
+    fn capacity_changed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.signal.signal.notified())
+    }
+
     fn try_promote(
         &mut self,
         request: ProviderSchedulingLeaseRequest,
@@ -476,6 +547,8 @@ impl ProviderWaitLease for RedisWaitLease {
 }
 
 struct Cleanup {
+    notifications: Arc<CapacityNotifications>,
+    ordinary: Option<ProviderAccountId>,
     waiting_key: String,
     order_key: String,
     active_key: String,
@@ -577,7 +650,7 @@ impl Ownership {
         let cleanup = self.cleanup.as_mut().expect("pending ownership");
         cleanup.cleanup_deadline = cleanup.cleanup_deadline.max(execution_deadline);
         let mut connection = self.connection.clone();
-        let (outcome, value) = Script::new(EXECUTION_SCRIPT)
+        let (outcome, value, head) = Script::new(EXECUTION_SCRIPT)
             .key(&cleanup.waiting_key)
             .key(&cleanup.active_key)
             .key(&keys[1])
@@ -607,6 +680,7 @@ impl Ownership {
             .invoke_async(&mut connection)
             .await
             .map_err(|_| unavailable("acquire account execution capacity"))?;
+        cleanup.notifications.wake(head);
         Ok((outcome, value, execution_deadline))
     }
 
@@ -742,7 +816,7 @@ async fn cleanup_once(
     mut connection: ConnectionManager,
     cleanup: &Cleanup,
 ) -> Result<(), ProviderStoreError> {
-    tokio::time::timeout(IO_TIMEOUT, async {
+    let (released, head) = tokio::time::timeout(IO_TIMEOUT, async {
         Script::new(CANCEL_SCRIPT)
             .key(&cleanup.waiting_key)
             .key(&cleanup.active_key)
@@ -750,12 +824,21 @@ async fn cleanup_once(
             .key(&cleanup.order_key)
             .arg(&cleanup.token)
             .arg(cleanup.wait_deadline)
-            .invoke_async::<i64>(&mut connection)
+            .invoke_async::<(i64, Option<String>)>(&mut connection)
             .await
     })
     .await
     .map_err(|_| unavailable("capacity wait cleanup timed out"))?
     .map_err(|_| unavailable("cancel account capacity wait"))?;
+    cleanup.notifications.wake(head);
+    if released == 1
+        && let Some(account) = &cleanup.ordinary
+    {
+        cleanup
+            .notifications
+            .local
+            .notify_capacity_available(account);
+    }
     Ok(())
 }
 

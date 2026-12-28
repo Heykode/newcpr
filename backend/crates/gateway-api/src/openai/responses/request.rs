@@ -617,19 +617,10 @@ pub(super) fn decode_request_object(
     );
     request_headers.apply_subagent(&mut object, &mut protocol_context, source);
 
-    let semantics =
-        gateway_protocol::openai::codex_responses_request_semantics(&object, &protocol_context);
-    let client_session_id = if semantics.request_kind.as_deref() == Some("prewarm") {
-        None
-    } else {
-        gateway_protocol::openai::codex::codex_account_session_id(&object, &protocol_context)
-    };
-    let client_turn = if semantics.request_kind.as_deref() == Some("turn") && !semantics.compact {
-        gateway_protocol::openai::codex::codex_client_turn_ids(&object, &protocol_context)
-            .and_then(|(thread, turn)| gateway_core::operation::ClientTurn::new(thread, turn))
-    } else {
-        None
-    };
+    let (client_session_id, turn) =
+        gateway_protocol::openai::codex::client_request_ids(&object, &protocol_context);
+    let client_turn =
+        turn.and_then(|(thread, turn)| gateway_core::operation::ClientTurn::new(thread, turn));
 
     let payload = ProtocolPayload::json_object(OPENAI_PROTOCOL, object)
         .map_err(|_| RequestDecodeError::CanonicalContract {

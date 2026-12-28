@@ -14,6 +14,7 @@ use axum::{
     response::Response,
 };
 use gateway_core::diagnostics::{OperationalDiagnostics, OperationalFailure, TraceContext};
+use gateway_core::engine::admission::KeyLimit;
 use http_body::{Body as _, Frame, SizeHint};
 use serde_json::json;
 use tower_http::request_id::RequestId;
@@ -168,8 +169,13 @@ pub(crate) async fn record_ingress(
         }
     }
     if let Some(trace) = dump {
-        let ingress_failure =
-            !execution_observed && (status.is_client_error() || status.is_server_error());
+        // Key 准入拒绝已有请求终态，但尚未启动执行采集，仍由入口保留失败材料。
+        let admission_rejected = gateway
+            .as_ref()
+            .and_then(KeyLimit::rejected_request_id)
+            .is_some();
+        let ingress_failure = (!execution_observed || admission_rejected)
+            && (status.is_client_error() || status.is_server_error());
         trace.record(
             "request.finished",
             json!({

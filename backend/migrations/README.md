@@ -27,7 +27,8 @@ cd backend/migrations
 sha256sum --check --strict .frozen-sha256
 ```
 
-CI 还会检查是否遗漏新 SQL 文件，并在 PR 中检查清单只增不改。
+CI 还会检查是否遗漏新 SQL 文件。PR 对照目标基线，已有 main 分支的推送对照推送前提交，
+在复用验证结果之前检查清单只增不改。应有的基线缺失、读取失败或清单为空均阻止通过。
 遇到 checksum 不一致，先核对运行版本和文件来源；不要修改数据库中的 checksum 来绕过校验。
 
 ## 亲和模式升级兼容

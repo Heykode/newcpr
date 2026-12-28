@@ -1,4 +1,7 @@
 require "minitest/autorun"
+require "fileutils"
+require "open3"
+require "tmpdir"
 require "yaml"
 
 class CiWorkflowsTest < Minitest::Test
@@ -18,6 +21,67 @@ class CiWorkflowsTest < Minitest::Test
     positive, negative = patterns.partition { |pattern| !pattern.start_with?("!") }
     positive.any? { |pattern| File.fnmatch?(pattern, path, File::FNM_DOTMATCH) } &&
       negative.none? { |pattern| File.fnmatch?(pattern.delete_prefix("!"), path, File::FNM_DOTMATCH) }
+  end
+
+  def test_repository_guidance_is_reachable_from_the_task_entry
+    prefix = File.join(ROOT, ".trellis/spec/")
+    pending = [File.join(ROOT, "AGENTS.md")]
+    visited = {}
+    until pending.empty?
+      source = pending.pop
+      next if visited[source]
+
+      visited[source] = true
+      File.read(source).scan(%r{\]\(([^()#\s:]+\.md)(?:#[^)]*)?\)}) do |link,|
+        target = File.expand_path(link, File.dirname(source))
+        next unless target.start_with?(prefix)
+
+        assert File.file?(target), "#{source}: missing #{link}"
+        pending << target
+      end
+    end
+    assert_empty Dir.glob("#{prefix}**/*.md") - visited.keys
+  end
+
+  def test_migration_baseline_is_required_before_reusing_pr_validation
+    check = step(CI, "changes", "Check frozen migrations against base")
+    steps = CI["jobs"]["changes"]["steps"]
+    assert_operator steps.index(check), :<, steps.index(step(CI, "changes", "Reuse matching PR validation after merge"))
+    assert_equal "github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.created)", check.fetch("if")
+    assert_equal "${{ github.event.pull_request.base.sha || github.event.before }}", check.dig("env", "BASE_SHA")
+    Dir.mktmpdir("migration-check") do |repo|
+      dir = File.join(repo, check.fetch("working-directory"))
+      FileUtils.mkdir_p(dir)
+      manifest = File.join(dir, ".frozen-sha256")
+      git = lambda do |*args|
+        out, status = Open3.capture2e("git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args, chdir: repo)
+        assert status.success?, out
+        out.strip
+      end
+      run = lambda do |base, success|
+        out, status = Open3.capture2e({ "BASE_SHA" => base }, "bash", "-c", check.fetch("run"), chdir: dir)
+        assert_equal success, status.success?, out
+      end
+      git.call("init", "-q")
+      git.call("commit", "--allow-empty", "-qm", "missing")
+      missing = git.call("rev-parse", "HEAD")
+      File.write(manifest, "")
+      git.call("add", ".")
+      git.call("commit", "-qm", "empty")
+      empty = git.call("rev-parse", "HEAD")
+      original = "#{'a' * 64}  0001.sql\n"
+      addition = "#{'b' * 64}  0002.sql\n"
+      File.write(manifest, original)
+      git.call("commit", "-qam", "baseline")
+      base = git.call("rev-parse", "HEAD")
+      File.write(manifest, original + addition)
+      run.call(base, true)
+      ["", missing, empty].each { |invalid| run.call(invalid, false) }
+      File.write(manifest, addition)
+      run.call(base, false)
+      File.write(manifest, original.sub("a", "b") + addition)
+      run.call(base, false)
+    end
   end
 
   def test_frontend_only_has_quality_and_a_deployable_image_without_backend_tests

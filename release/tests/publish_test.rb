@@ -66,7 +66,27 @@ class PublishTest < Minitest::Test
       assert_equal "version: \"#{version}\"\n", git("show", "v#{version}:release/version.yaml")
       assert_equal "", git("status", "--porcelain")
       assert_equal git("rev-parse", "HEAD"), git("rev-parse", "origin/main")
+      refute_includes git("log", "-1", "--format=%B"), "Co-authored-by:"
     end
+  end
+
+  def test_only_explicit_co_authors_are_added_and_check_remains_read_only
+    File.write(File.join(@repo, "release/notes.md"), "# v0.1.1\n\nSynthetic update\n")
+    before = [git("rev-parse", "HEAD"), git("status", "--porcelain")]
+    authors = ["First Author <first@users.noreply.github.com>", "Second <second@users.noreply.github.com>"]
+    args = authors.flat_map { |author| ["--co-author", author] } + ["0.1.1"]
+    ["bad", "Bad <bad>", "#{authors.first}\nOther: injected", nil].each do |invalid|
+      output, status = publish("--co-author", *[invalid].compact, "0.1.1")
+      refute status.success?, output
+      assert_includes output, "--co-author requires"
+    end
+    output, status = publish("--check", *args)
+    assert status.success?, output
+    assert_equal before, [git("rev-parse", "HEAD"), git("status", "--porcelain")]
+    assert_equal "", git("tag", "--list")
+    output, status = publish(*args)
+    assert status.success?, output
+    assert_equal authors, git("log", "-1", "--format=%(trailers:key=Co-authored-by,valueonly)").lines.map(&:strip).reject(&:empty?)
   end
 
   def test_preparing_a_version_preserves_the_published_channel_table

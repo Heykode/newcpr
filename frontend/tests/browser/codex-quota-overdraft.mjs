@@ -81,6 +81,9 @@ function accountRows() {
 
 function settings() {
   return {
+    configRevision: 1,
+    openaiRequestSettings: { requestCountry: { mode: 'follow_location' }, correlationScope: 'client_account', oauthGuardianReviewModel: true, residency: 'us', accountRoutingOverride: null },
+    openaiWebsocketPool: { enabled: true, maxAgeMs: 3300000, fastPathBudgetMs: 800, idleTimeoutMs: 300000, streamIdleTimeoutMs: 300000 },
     modelMappings: {},
     refreshMarginSeconds: 300,
     refreshConcurrency: 4,
@@ -145,10 +148,14 @@ async function main() {
           return fulfill({ authenticated: true, expiresAt: new Date(Date.now() + 3600000).toISOString() })
         if (path === '/api/admin/system/version')
           return fulfill({ version: 'local-test', buildType: 'test' })
+        if (path === '/api/admin/system/update/detail')
+          return fulfill({ enabled: false, status: 'idle', currentVersion: 'local-test' })
         if (path === '/api/admin/settings')
           return fulfill(settings())
         if (path === '/api/admin/settings/admin-api-key')
           return fulfill({ exists: false })
+        if (path === '/api/admin/settings/pricing')
+          return fulfill({ defaults: {}, synced: {}, overrides: {}, supportedBands: {}, syncedAt: null, syncedAtDisplay: null })
         if (path === '/api/admin/settings/openai-user-agent')
           return fulfill({ mode: 'auto', customUserAgent: null, defaultUserAgent: 'codex_cli_rs/0.159.0', effectiveUserAgent: 'codex_cli_rs/0.159.0', effectiveDesktopUserAgent: 'Codex Desktop/26.1024', coreVersion: '0.159.0', desktopVersion: '26.1024', osType: 'Mac OS', osVersion: '26.4.1', arch: 'arm64', terminal: 'xterm-256color', verified: true, defaultVerifiedAt: now })
         if (path === '/api/admin/notifications/channels')
@@ -172,6 +179,10 @@ async function main() {
       try {
         await page.goto(`${base}/settings`)
         await page.getByText('Codex 额度透支', { exact: true }).waitFor()
+        const ttl = page.getByRole('spinbutton', { name: '会话账号绑定时长（小时）', exact: true })
+        await page.waitForFunction(input => input.value === '24', await ttl.elementHandle())
+        assert.deepEqual(errors, [])
+        assert.deepEqual(unexpected, [])
         assert.equal(await page.getByRole('textbox', { name: '透支探测模型', exact: true }).inputValue(), 'gpt-6-astra')
         assert.equal(await page.getByRole('switch', { name: '启用额度透支', exact: true }).isChecked(), true)
 

@@ -5,7 +5,8 @@ use gateway_admin::model::relogin_templates::{ReloginTemplate, ReloginTemplateCo
 use gateway_admin::model::team_maintenance::{TeamTaskStatus, TeamView};
 use gateway_admin::{
     model::relogin::{
-        EnrollmentCondition, EnrollmentProbe, MAX_ENTRIES, ReloginEntry, ReloginSettings,
+        EnrollmentCondition, EnrollmentProbe, MAX_ENTRIES, ReloginAttempt, ReloginEntry,
+        ReloginSettings,
     },
     ports::{
         relogin::ReloginStore,
@@ -13,6 +14,7 @@ use gateway_admin::{
     },
 };
 use sqlx::{PgConnection, PgPool, Row};
+use std::collections::BTreeMap;
 
 mod desk;
 
@@ -438,6 +440,28 @@ impl ReloginStore for PgReloginStore {
             })
             .collect()
     }
+    async fn previous_attempts(
+        &self,
+        cursors: &BTreeMap<String, String>,
+    ) -> AdminStoreResult<BTreeMap<String, ReloginAttempt>> {
+        let (entries, attempts): (Vec<_>, Vec<_>) = cursors.iter().unzip();
+        let rows = sqlx::query_as::<_, (String, sqlx::types::Json<ReloginAttempt>)>(
+            "select c.entry_id, p.detail
+             from unnest($1::text[], $2::text[]) as c(entry_id, attempt_id)
+             cross join lateral (
+                 select h.detail from account_relogin_history h
+                 where h.entry_id=c.entry_id and h.id<c.attempt_id
+                 order by h.id desc limit 1
+             ) p",
+        )
+        .bind(entries)
+        .bind(attempts)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(unavailable)?;
+        Ok(rows.into_iter().map(|(id, row)| (id, row.0)).collect())
+    }
+
     async fn record_totp_access(
         &self,
         id: &str,

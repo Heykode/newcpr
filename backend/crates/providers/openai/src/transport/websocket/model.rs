@@ -161,7 +161,7 @@ impl CodexWebSocketConnection {
     ) -> Self {
         Self {
             endpoint: endpoint.into(),
-            headers: crate::transport::headers::websocket_header_pairs(&headers),
+            headers: crate::transport::headers::websocket_header_pairs(&headers, false),
             live_headers: Some(headers),
             outbound_proxy,
             egress_source,

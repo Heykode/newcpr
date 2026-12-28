@@ -695,6 +695,7 @@ impl DefaultReloginService {
         }
         let workspace_locked = request.workspace_id.is_some();
         let mut authentication_rejected = false;
+        let mut workspace_missing = false;
         let outcome = tokio::select! {
             biased;
             () = shutdown.cancelled() => Err((AdminError::conflict("服务正在停止，任务已取消"), None, Vec::new(), None)),
@@ -704,6 +705,7 @@ impl DefaultReloginService {
                     Ok(outcome) => outcome.map_err(|error| {
                         let reason = error.relogin_stop_reason();
                         authentication_rejected = error.authentication_rejected();
+                        workspace_missing = error.workspace_missing();
                         let choices = error.relogin_workspace_choices().to_vec();
                         let session = error.relogin_web_session().cloned();
                         (map_provider_error(error, "relogin"), reason, choices, session)
@@ -795,6 +797,9 @@ impl DefaultReloginService {
                     current.stop_reason = reason;
                     if let Some(attempt) = current.last_attempt.as_mut() {
                         attempt.authentication_rejected = authentication_rejected;
+                        if attempt.source == ReloginAttemptSource::Automatic {
+                            attempt.workspace_missing = Some(workspace_missing && workspace_locked);
+                        }
                     }
                 }
             }

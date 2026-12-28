@@ -1,6 +1,7 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gateway_core::{routing::ConfigRevision, runtime::AccountConcurrencyHandle};
+use serde_json::json;
 use tokio::{io::DuplexStream, time::timeout};
 use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
 
@@ -16,7 +17,8 @@ impl CodexWebSocketPool {
         required_response_id: Option<&str>,
         requires_search: bool,
     ) -> WebSocketPoolAcquire {
-        self.acquire_for_route(key, required_response_id, requires_search, None)
+        let target = required_response_id.map_or(PoolTarget::Standard, PoolTarget::Continuation);
+        self.acquire_for_route(key.clone(), target, requires_search, None)
             .await
             .expect("direct pool acquisition")
     }
@@ -30,7 +32,8 @@ impl CodexWebSocketPool {
         Option<WebSocketPoolAcquire>,
         Vec<capacity::RetiredConnection>,
     ) {
-        let (ready, close) = self.acquire_step(key, required_response_id, requires_search, false);
+        let (ready, close) =
+            self.acquire_step(key, required_response_id, requires_search, false, false);
         (ready.ok(), close)
     }
 }
@@ -370,6 +373,202 @@ async fn connected_with_buffer(
     match opening.connected_reserved(connection).await {
         Ok((connection, lease)) => (*connection, lease, peer),
         Err(_) => panic!("opening must retain its reserved slot"),
+    }
+}
+
+fn history(input: serde_json::Value) -> CodexResponsesRequest {
+    let mut request =
+        CodexResponsesRequest::from_body([("input".to_owned(), input)].into_iter().collect());
+    request.client_api_key_id = Some("client".to_owned());
+    request
+}
+
+#[tokio::test(start_paused = true)]
+async fn fresh_http_branch_never_reuses_an_idle_or_contended_lane() {
+    let (pool, limits) = pool(1);
+    let mut next = history(json!([{"role":"user","content":"next"}]));
+    next.fresh_http_history = true;
+    let target = PoolTarget::HttpHistory {
+        history: &next,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+    };
+    let mut peers = Vec::new();
+    for lane in 0..3 {
+        let mut slot = key(1);
+        assert!(pool.select_vacant_lane(&mut slot));
+        assert_eq!(slot.http_lane, lane);
+        let (connection, lease, peer) = connected(&pool, &slot).await;
+        peers.push(peer);
+        lease.put(connection).await;
+        // A concurrent request populated this slot between selection and checkout.
+        let (reservation, retired) = pool.acquire_step(&slot, None, false, false, true);
+        assert!(matches!(
+            reservation,
+            Ok(WebSocketPoolAcquire::Bypass(
+                WebSocketPoolBypassReason::Busy
+            ))
+        ));
+        assert!(retired.is_empty());
+        if lane < 2 {
+            let WebSocketPoolAcquire::Connect(branch) = pool
+                .acquire_for_route(key(1), target, false, None)
+                .await
+                .unwrap()
+            else {
+                panic!("recovery must reserve a vacant branch");
+            };
+            assert!(branch.http_branch);
+            branch.failed().await;
+        }
+    }
+    assert!(matches!(
+        futures::poll!(Box::pin(pool.acquire_for_route(
+            key(1),
+            target,
+            false,
+            None
+        ))),
+        std::task::Poll::Ready(Ok(WebSocketPoolAcquire::Bypass(
+            WebSocketPoolBypassReason::Busy
+        )))
+    ));
+    assert!(limits.publish(ConfigRevision::new(2).unwrap(), Default::default()));
+    assert!(matches!(
+        pool.acquire_for_route(key(1), target, false, None)
+            .await
+            .unwrap(),
+        WebSocketPoolAcquire::LocalEgress(
+            crate::transport::egress::CodexEgressError::ConfigurationChanged
+        )
+    ));
+    assert_eq!(pool.lock_state().slots.len(), 3);
+    drop(peers);
+    pool.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_http_idle_history_match_is_not_a_capacity_wait() {
+    let (pool, _) = pool(1);
+    let prompt = json!({"role":"user","content":"first"});
+    let answer = json!({"type":"message","role":"assistant","content":[]});
+    let mut peers = Vec::new();
+    for (lane, input, output) in [
+        (0, json!([prompt, answer]), json!([{"type":"other"}])),
+        (1, json!([prompt]), json!([answer])),
+    ] {
+        let mut slot = key(1);
+        slot.http_lane = lane;
+        let (mut connection, lease, peer) = connected(&pool, &slot).await;
+        peers.push(peer);
+        connection.continuation = connection
+            .continuation
+            .begin_http_request(&mut history(input), &mut None);
+        connection.continuation.observe(
+            Some("response.completed"),
+            &json!({"type":"response.completed","response":{"id":format!("resp_{lane}"),"output":output}}),
+        );
+        lease.put(connection).await;
+    }
+    // 摘要比较结束时已到截止点，但没有排过队，且第二条的完整前缀与第一条的输入等长。
+    let next = history(json!([prompt, answer, {"role":"user","content":"next"}]));
+    let target = PoolTarget::HttpHistory {
+        history: &next,
+        deadline: tokio::time::Instant::now(),
+    };
+    let WebSocketPoolAcquire::Reused { connection, lease } = pool
+        .acquire_for_route(key(1), target, false, None)
+        .await
+        .unwrap()
+    else {
+        panic!("idle history should still be reusable");
+    };
+    assert_eq!(connection.continuation.latest_response_id(), Some("resp_1"));
+    lease.put(*connection).await;
+    drop(peers);
+    pool.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_http_full_lanes_respect_online_disable() {
+    use gateway_core::settings::OpenAiWebSocketPoolSettings;
+    let tuning = RequestTuningHandle::default();
+    let pool = pool(1)
+        .0
+        .with_request_tuning_without_account_concurrency(tuning.clone());
+    let mut held = Vec::new();
+    for lane in 0..3 {
+        let mut slot = key(1);
+        slot.http_lane = lane;
+        held.push(connected(&pool, &slot).await);
+    }
+    let next = history(json!([{"role":"user","content":"next"}]));
+    let target = PoolTarget::HttpHistory {
+        history: &next,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+    };
+    let mut queued = Box::pin(pool.acquire_for_route(key(1), target, false, None));
+    assert!(futures::poll!(queued.as_mut()).is_pending());
+    tuning.publish_openai_websocket_pool(OpenAiWebSocketPoolSettings {
+        enabled: false,
+        ..Default::default()
+    });
+    assert!(matches!(
+        futures::poll!(Box::pin(pool.acquire_for_route(
+            key(1),
+            target,
+            false,
+            None
+        ))),
+        std::task::Poll::Ready(Ok(WebSocketPoolAcquire::Bypass(
+            WebSocketPoolBypassReason::Disabled
+        )))
+    ));
+    assert!(matches!(
+        timeout(Duration::from_millis(100), queued).await.unwrap(),
+        Ok(WebSocketPoolAcquire::Bypass(
+            WebSocketPoolBypassReason::Disabled
+        ))
+    ));
+    assert_eq!(pool.lock_state().slots.len(), 3);
+    drop(held);
+    pool.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_http_rechecks_removed_account_at_lane_or_proxy_deadline() {
+    for lanes in [3, 1] {
+        let (pool, limits) = pool(1);
+        let proxy = OutboundProxy::parse(&format!("http://proxy-{}.invalid:8080", Uuid::new_v4()))
+            .unwrap()
+            .with_max_websocket_connections(1);
+        let _permit = proxy_capacity::acquire(Some(&proxy), None).await.unwrap();
+        let route = key(1).with_proxy_capacity(Some(&proxy));
+        let mut held = Vec::new();
+        for lane in 0..lanes {
+            let mut slot = route.clone();
+            slot.http_lane = lane;
+            held.push(connected(&pool, &slot).await);
+        }
+        let next = history(json!([{"role":"user","content":"next"}]));
+        let budget = Duration::from_millis(120);
+        let target = PoolTarget::HttpHistory {
+            history: &next,
+            deadline: tokio::time::Instant::now() + budget,
+        };
+        let mut queued = Box::pin(pool.acquire_for_route(route, target, false, Some(&proxy)));
+        assert!(futures::poll!(queued.as_mut()).is_pending());
+        assert!(limits.publish(ConfigRevision::new(2).unwrap(), Default::default()));
+        pool.evict_account("account").await;
+        tokio::time::advance(budget).await;
+        assert!(matches!(
+            queued.await.unwrap(),
+            WebSocketPoolAcquire::LocalEgress(
+                crate::transport::egress::CodexEgressError::ConfigurationChanged
+            )
+        ));
+        assert_eq!(pool.lock_state().slots.len(), held.len());
+        drop(held);
+        pool.shutdown().await;
     }
 }
 

@@ -149,7 +149,9 @@ impl AntigravityProvider {
                 None
             };
             let mut available = accounts.clone();
-            available.retain(|candidate| waiting.can_try(candidate.account.id()));
+            if available.len() == 1 || waiting.may_block() {
+                available.retain(|candidate| waiting.can_try(candidate.account.id()));
+            }
             let mut retry_after: Option<Duration> = None;
             let mut lease_rechecks = BTreeMap::new();
             while let Some(choice) = AccountSelector.select(&available, &selection) {
@@ -165,6 +167,10 @@ impl AntigravityProvider {
                 }
                 let candidate = choice.candidate();
                 let account = &candidate.account;
+                if !waiting.can_try(account.id()) {
+                    available.retain(|candidate| waiting.can_try(candidate.account.id()));
+                    continue;
+                }
                 let acquire = ProviderSchedulingLeaseRequest::new(
                     self.kind.clone(),
                     account.id().clone(),

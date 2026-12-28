@@ -163,8 +163,14 @@ impl RequestSearchQuery {
             upstream_mode: non_empty(self.upstream_mode.clone()),
             client_transport: non_empty(self.client_transport.clone()),
             upstream_transport: non_empty(self.upstream_transport.clone()),
-            client_status_code: parse_status(self.client_status_code)?,
-            upstream_status_code: parse_status(self.upstream_status_code)?,
+            client_status_code: query::parse_status_field(
+                self.client_status_code,
+                "clientStatusCode",
+            )?,
+            upstream_status_code: query::parse_status_field(
+                self.upstream_status_code,
+                "upstreamStatusCode",
+            )?,
             min_latency_ms: self.min_latency_ms,
             max_latency_ms: self.max_latency_ms,
             min_first_token_ms: self.min_first_token_ms,

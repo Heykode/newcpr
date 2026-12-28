@@ -106,6 +106,9 @@ The following actions are separate authorizations:
   approval and resolved review comments.
 - Creating a version commit, tag, GitHub Release, or dispatching release
   automation requires explicit release authorization.
+- `release/publish` adds no co-author by default. Only pass `--co-author`
+  for an actual contributor with an approved public identity. Repeat it for
+  multiple authors and keep `--check` read-only.
 - Deploying or restarting a running instance requires explicit deployment
   authorization and is not implied by a successful release.
 
@@ -122,10 +125,18 @@ discussion before replying. Keep client symptoms distinct from verified gateway
 responses. Drafting is not permission to post, upload evidence or close issues.
 Confirm the repository and sanitized text before posting, then verify the result.
 
-Write release notes for users: group related commits by outcome, mention changed
-defaults, compatibility, required migration or manual action and material limits.
-Omit internal workflow churn without user impact. Distinguish prepared notes,
-tags, published assets and verified deployments; confirm each before reporting it.
+Before writing release notes, review the complete diff and list upgrade risks
+separately. Check user, operator and API impacts. Group related work by outcome
+under 新增功能, 优化改进 and 问题修复; aim for eight or fewer highlights, not a
+hard cap. Use one short sentence per item, without a final full stop or blank
+lines between adjacent items. Omit empty sections, reversions and internal churn.
+Pair changes to outbound destinations or data with required actions.
+Keep 升级须知 uncapped, leading with downtime or incompatibility. List required
+steps in order, one per item. Bold only critical warnings. Recheck affected
+versions, defaults, backup order, migration and rollback limits, permissions and
+required settings against the risk list. State who must act and the consequence.
+Distinguish prepared notes, tags, published assets and verified deployments;
+confirm each before reporting it.
 
 For a separate announcement, verify the full tag, channel, date and matching
 release/deployment links. Mark unreleased previews and omit inactive links.
@@ -358,6 +369,11 @@ Prepared state is not a deployment result or a permanent recovery guarantee.
   promote an old backend binary merely because only frontend files changed.
 - Keep image scanning/startup/proof, security, privacy, migration and deployment
   gates. Formal Release defaults to complete quality checks and keeps signing.
+- Compare the migration manifest against the PR base or pre-push commit in
+  `changes`, before any image reuse decision. Keep current SQL checks in
+  `_quality.yml`. A missing required baseline is not a successful comparison.
+  Keep all tracked domain guides reachable from `AGENTS.md` through the
+  relevant index; the existing workflow tests verify these links.
 - For CI-only edits, run planner/build-fixture tests, workflow contracts, actionlint
   and the affected release/deployment tests. Record whether real Linux Docker and
   GitHub execution happened; local mocked tests do not establish build latency.

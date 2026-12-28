@@ -19,6 +19,17 @@ const presentation = evaluate(readFileSync(new URL('../src/views/relogin/present
 const maintenance = evaluate(readFileSync(new URL('../src/views/relogin/maintenance.ts', import.meta.url), 'utf8'), { './presentation': presentation })
 const { recentOperationAt, recentOperation } = maintenance
 
+test('email verification stays active and visible in attention filters', () => {
+  const row = { status: 'pending', emailVerification: { state: 'waiting' } }
+  assert.equal(maintenance.maintenanceBusy(row), true)
+  for (const filter of ['email_verification', 'active', 'needs_attention'])
+    assert.equal(maintenance.matchesMaintenanceStatus(row, filter), true)
+  assert.equal(maintenance.maintenanceResult(row).label, '待邮箱码')
+  assert.ok(maintenance.queueDisabledReason(row, false, false))
+  row.emailVerification.state = 'verifying'
+  assert.equal(maintenance.matchesMaintenanceStatus(row, 'email_verification'), false)
+})
+
 test('recent operation time follows the newer login or maintenance for both layouts and filters', () => {
   const row = { lastAttemptAt: '2026-01-02T00:00:00Z', maintenance: { action: 'devices', checkedAt: '2026-01-01T00:00:00Z' } }
   assert.equal(recentOperationAt(row), row.lastAttemptAt)

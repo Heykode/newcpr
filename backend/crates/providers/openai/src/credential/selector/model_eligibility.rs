@@ -5,6 +5,8 @@ use gateway_core::account::ResponsesUpstream;
 use gateway_core::provider_ports::{ProviderCooldownScope, ProviderScopedCooldown};
 use gateway_core::routing::UpstreamModelId;
 
+const TRANSPORT_CHECK_BATCH: usize = 128;
+
 #[derive(Default)]
 pub(super) struct SchedulingCooldowns {
     pub(super) limits: HashMap<ProviderAccountId, SystemTime>,
@@ -40,7 +42,6 @@ impl CodexCredentialSelector {
         request: &CredentialSelectionInput<'_>,
         mut wait_retries: Option<&mut u32>,
     ) -> Result<bool, CredentialSelectionError> {
-        use super::super::ResponsesTransport;
         let attempt = request.attempt;
         let pinned = attempt
             .required_account()
@@ -58,86 +59,140 @@ impl CodexCredentialSelector {
         if request.eligibility != ResponsesEligibility::WebSocket {
             return Ok(false);
         }
+        accounts.retain(|account| pinned.is_none_or(|id| id == account.id()));
+        loop {
+            match self
+                .check_transports(accounts, request, pinned.is_some())
+                .await
+            {
+                Ok(rejected) => return Ok(rejected),
+                Err((CredentialRepositoryError::RevisionConflict(_), index)) => {
+                    // 直接选号由外层重扫。等待者保留原队位、截止和租后复核共用的预算。
+                    let Some(retries) = wait_retries.as_deref_mut() else {
+                        return Err(CredentialSelectionError::AccountSnapshotChanged);
+                    };
+                    super::capacity_wait::retry_account_snapshot(
+                        attempt,
+                        index.map(|i| &accounts[i]),
+                        retries,
+                    )?;
+                }
+                Err((error, _)) => return Err(error.into()),
+            }
+            // 前项已变化，后项的快照和首错都不能继续使用。只重查原候选，不扩大准入范围。
+            *accounts = if let [account] = accounts.as_slice() {
+                self.repository
+                    .store()
+                    .get_account(account.id())
+                    .await
+                    .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
+                    .into_iter()
+                    .collect()
+            } else {
+                let ids = accounts.iter().map(|a| a.id().clone()).collect::<Vec<_>>();
+                self.repository.list_for_accounts(&ids).await?
+            };
+            accounts.retain(|account| self.account_in_scope(account, request));
+            self.retain_model_eligible(accounts, request).await;
+        }
+    }
+
+    async fn check_transports(
+        &self,
+        accounts: &mut Vec<ProviderAccount>,
+        request: &CredentialSelectionInput<'_>,
+        pinned: bool,
+    ) -> Result<bool, (CredentialRepositoryError, Option<usize>)> {
+        use super::super::ResponsesTransport;
+        let attempt = request.attempt;
         let mut rejected = false;
         let mut compatible = Vec::with_capacity(accounts.len());
-        'candidate: for mut account in accounts.drain(..) {
-            if pinned.is_some_and(|id| id != account.id()) {
-                continue;
-            }
-            let transport = loop {
-                // Queue rescans can reuse the transport setting, never the credential itself.
-                let cached = request
+        for batch in accounts.chunks_mut(TRANSPORT_CHECK_BATCH) {
+            let cached = {
+                let cache = request
                     .transport_by_revision
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get(account.id())
-                    .copied()
-                    .filter(|(revision, _)| *revision == account.revision());
-                if let Some((_, transport)) = cached {
-                    break transport;
-                }
-                let runtime = match self.repository.reload_selected_credential(&account).await {
-                    Ok((current, runtime)) => {
-                        account = current;
-                        runtime
-                    }
-                    Err(CredentialRepositoryError::RevisionConflict(_)) => {
-                        // Direct selection retries the entire snapshot. A waiter must keep
-                        // its original deadline, queue position and post-lease retry budget.
-                        let Some(retries) = wait_retries.as_deref_mut() else {
-                            return Err(CredentialSelectionError::AccountSnapshotChanged);
-                        };
-                        super::capacity_wait::retry_account_snapshot(
-                            request.attempt,
-                            &account,
-                            retries,
-                        )?;
-                        let Some(current) = self
-                            .repository
-                            .store()
-                            .get_account(account.id())
-                            .await
-                            .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
-                            .filter(|current| self.account_in_scope(current, request))
-                        else {
-                            continue 'candidate;
-                        };
-                        let mut qualified = vec![current];
-                        self.retain_model_eligible(&mut qualified, request).await;
-                        let Some(current) = qualified.pop() else {
-                            continue 'candidate;
-                        };
-                        account = current;
-                        continue;
-                    }
-                    Err(CredentialRepositoryError::InvalidCredentialData(_))
-                        if pinned.is_none() =>
-                    {
-                        continue 'candidate;
-                    }
-                    Err(error) => return Err(error.into()),
-                };
-                request
-                    .transport_by_revision
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(
-                        account.id().clone(),
-                        (account.revision(), runtime.transport),
-                    );
-                break runtime.transport;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                batch
+                    .iter()
+                    .map(|account| {
+                        cache
+                            .get(account.id())
+                            .copied()
+                            .filter(|(revision, _)| *revision == account.revision())
+                            .map(|(_, transport)| transport)
+                    })
+                    .collect::<Vec<_>>()
             };
-            if transport == ResponsesTransport::Http {
-                rejected |= (attempt.is_diagnostic_required_account()
-                    || account.status_projection(SystemTime::now(), None).status
-                        == AccountStatus::Normal)
-                    && !attempt.excluded_accounts().contains(account.id())
-                    && !attempt.excludes_proxy(account.outbound_proxy());
-            } else {
-                compatible.push(account);
+            let expected = batch
+                .iter()
+                .zip(&cached)
+                .filter(|(_, transport)| transport.is_none())
+                .map(|(account, _)| (account.id(), account.revision()))
+                .collect::<Vec<_>>();
+            let mut rows = Vec::new().into_iter();
+            let mut failure = None;
+            if expected.len() > 1 {
+                let result = self
+                    .repository
+                    .store()
+                    .load_credentials(&self.provider_kind, &expected)
+                    .await
+                    .map_err(|error| (CredentialRepositoryError::from(error), None))?;
+                let length = result.loaded.len();
+                if (result.first_error.is_some() && length >= expected.len())
+                    || (result.first_error.is_none() && length != expected.len())
+                {
+                    return Err((CredentialRepositoryError::InvalidCredentialData(None), None));
+                }
+                rows = result.loaded.into_iter();
+                failure = result.first_error;
+            }
+            let mut prefetched = rows.map(Ok).chain(failure.map(Err));
+            for (account, cached) in batch.iter_mut().zip(cached) {
+                // 先验证首错前的每个快照；缓存仅复用传输类型，不占用预读行。
+                let transport = if let Some(transport) = cached {
+                    transport
+                } else {
+                    let result = match prefetched.next() {
+                        Some(Ok(row)) => self.repository.decode_selected_credential(account, row),
+                        Some(Err(error)) => Err(error.into()),
+                        None => self.repository.reload_selected_credential(account).await,
+                    };
+                    let runtime = match result {
+                        Ok((current, runtime)) => {
+                            *account = current;
+                            runtime
+                        }
+                        Err(CredentialRepositoryError::InvalidCredentialData(_)) if !pinned => {
+                            compatible.push(false);
+                            continue;
+                        }
+                        Err(error) => return Err((error, Some(compatible.len()))),
+                    };
+                    request
+                        .transport_by_revision
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(
+                            account.id().clone(),
+                            (account.revision(), runtime.transport),
+                        );
+                    runtime.transport
+                };
+                if transport == ResponsesTransport::Http {
+                    rejected |= (attempt.is_diagnostic_required_account()
+                        || account.status_projection(SystemTime::now(), None).status
+                            == AccountStatus::Normal)
+                        && !attempt.excluded_accounts().contains(account.id())
+                        && !attempt.excludes_proxy(account.outbound_proxy());
+                }
+                compatible.push(transport != ResponsesTransport::Http);
             }
         }
-        *accounts = compatible;
+        // 全部检查成功后再过滤，否则重试会丢失先前检查过的账号。
+        let mut compatible = compatible.into_iter();
+        accounts.retain(|_| compatible.next() == Some(true));
         Ok(rejected)
     }
 

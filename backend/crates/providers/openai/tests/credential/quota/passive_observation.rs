@@ -157,16 +157,21 @@ async fn metadata_only_observation_does_not_refresh_quota_window_age() {
         )
         .await
         .unwrap();
-    service
+    let updated = service
         .synchronize_passive_headers(
             &account,
-            &[("x-codex-credits-has-credits".to_owned(), "false".to_owned())],
+            &[
+                ("x-codex-credits-has-credits".into(), "false".into()),
+                ("x-codex-credits-unlimited".into(), "false".into()),
+            ],
             SystemTime::now(),
             QuotaRefreshAuthority::PreserveAccess,
         )
         .await
         .unwrap();
+    assert!(updated);
     let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+    assert!(snapshot.credits().is_some());
     assert_eq!(snapshot.observed_at(), at);
     assert_eq!(snapshot.fact().remaining_percent(), Some(40));
 }

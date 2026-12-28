@@ -191,6 +191,7 @@ where
             post(maintain_batch::<S>),
         )
         .route("/api/admin/relogin/cancel", post(cancel::<S>))
+        .route("/api/admin/relogin/input", post(email_input::<S>))
         .route("/api/admin/relogin/history", post(history::<S>))
         .route("/api/admin/relogin/totp", post(totp::<S>))
         .route("/api/admin/relogin/import", post(import::<S>))
@@ -542,9 +543,9 @@ where
         .list()
         .await
         .map_err(map_admin_service_error)?;
-    Ok(AdminResponse::new(
-        StatusCode::OK,
-        AdminEnvelope::ok(result),
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(result)),
     ))
 }
 
@@ -839,6 +840,42 @@ struct CancelRequest {
     id: String,
     revision: u64,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EmailInputRequest {
+    id: String,
+    challenge_id: String,
+    action: gateway_admin::model::relogin_input::EmailInputAction,
+    code: Option<String>,
+}
+
+async fn email_input<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminJson(command): AdminJson<EmailInputRequest>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    state
+        .admin_services()
+        .relogin()
+        .submit_email_input(
+            &command.id,
+            gateway_admin::model::relogin_input::EmailInput {
+                challenge_id: command.challenge_id,
+                action: command.action,
+                code: command.code,
+            },
+        )
+        .await
+        .map_err(map_admin_service_error)?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        AdminResponse::new(StatusCode::OK, AdminEnvelope::ok(())),
+    ))
+}
+
 async fn cancel<S>(
     _auth: AdminAuth,
     State(state): State<S>,

@@ -13,6 +13,12 @@ async fn concurrency_sweeps_overlaps_boundaries_running_and_quality_filters() {
     // First bucket: one request for all 900s + overlapping 450s.
     // Second: the boundary request ends as the running request starts, peak remains one.
     for (id, begin, end, quality) in [
+        ("finish_a", -3600, Some(-2700), false),
+        ("finish_b", -3600, Some(-2700), false),
+        ("start_a", -2700, Some(-1800), false),
+        ("start_b", -2700, Some(-1800), false),
+        ("start_c", -2700, Some(-1800), false),
+        ("instant_boundary", -2700, Some(-2700), false),
         ("crossing", -60, Some(900), false),
         ("overlap", 0, Some(450), false),
         ("boundary", 900, Some(1350), false),
@@ -56,6 +62,21 @@ async fn concurrency_sweeps_overlaps_boundaries_running_and_quality_filters() {
     }
     drain_analytics(&database.pool).await;
     let repository = observability_repository(&database.pool);
+    let handoff = repository
+        .usage_concurrency(
+            ObservabilityRange::new(start - TimeDelta::hours(1), start - TimeDelta::minutes(15))
+                .unwrap(),
+            UsageRecordFilter::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        handoff
+            .iter()
+            .map(|point| (point.average_concurrency, point.peak_concurrency))
+            .collect::<Vec<_>>(),
+        [(2.0, 2), (3.0, 3), (0.0, 0)]
+    );
     let points = repository
         .usage_concurrency(range, UsageRecordFilter::default())
         .await

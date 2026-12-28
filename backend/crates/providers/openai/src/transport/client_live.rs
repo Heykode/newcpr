@@ -244,7 +244,8 @@ impl CodexBackendClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let forwarded_headers = live_forwarded_headers(response.headers());
+        let forwarded_headers =
+            response_meta::raw_response_metadata(response.headers()).client_headers;
         let body = response.bytes().await.map_err(CodexClientError::HttpJson)?;
         trace.capture("upstream.response.body", &body);
         Ok(CodexLiveCallResponse {
@@ -260,23 +261,6 @@ impl CodexBackendClient {
             transport_metrics,
         })
     }
-}
-
-/// 上游 2xx 响应中可回传客户端的头；`Location` 是客户端获知 call id 的合同。
-fn live_forwarded_headers(headers: &HeaderMap) -> Vec<(String, Bytes)> {
-    let mut forwarded = response_meta::client_headers(headers);
-    forwarded.extend(
-        headers
-            .get_all(reqwest::header::CONTENT_TYPE)
-            .iter()
-            .map(|value| {
-                (
-                    "content-type".to_owned(),
-                    Bytes::copy_from_slice(value.as_bytes()),
-                )
-            }),
-    );
-    forwarded
 }
 
 /// Live 通话引导与 hangup 的账号级响应。

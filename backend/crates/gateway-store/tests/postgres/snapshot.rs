@@ -20,6 +20,7 @@ use super::TestDatabase;
 #[test]
 fn snapshot_client_policy_contains_only_common_limits() {
     let policy = ClientApiKeySnapshot {
+        name: "test".to_owned(),
         validity: Default::default(),
         peer_sharing: Default::default(),
         request_profiles: Default::default(),
@@ -56,12 +57,22 @@ async fn runtime_snapshot_loads_enabled_plaintext_key_without_debug_exposure() {
         .await
         .expect("load runtime snapshot");
     assert_eq!(snapshot.client_api_keys.len(), 1);
+    assert_eq!(snapshot.client_api_keys[0].name, "snapshot");
     assert!(snapshot.client_api_keys[0].group_ids.is_empty());
     assert_eq!(
         snapshot.client_api_keys[0].plaintext_key.expose_for_auth(),
         plaintext
     );
     assert!(!format!("{snapshot:?}").contains(&plaintext));
+    let providers = ProviderRegistry::new([Arc::new(SnapshotTestProvider) as Arc<dyn Provider>])
+        .expect("provider registry");
+    let compiler = RuntimeSnapshotCompiler::new(
+        Arc::new(PgRuntimeSnapshotRepository::new(database.pool.clone())),
+        Arc::new(providers),
+    );
+    let compiled = compiler.compile().await.unwrap();
+    let policy = compiled.client_policies().next().unwrap();
+    assert_eq!(policy.name_snapshot(), Some("snapshot"));
     database.close().await;
 }
 

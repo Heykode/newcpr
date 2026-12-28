@@ -127,6 +127,11 @@ impl fmt::Debug for ProviderWaitPromotion {
 /// disarms its cleanup before handing off the execution guard. Dropping either
 /// an acquisition or promotion future must also clean up an uncertain grant.
 pub trait ProviderWaitLease: Send + Sync + 'static {
+    /// 只提示重新检查当前队位；远端释放、过期或丢失通知仍由调用方定时复核。
+    fn capacity_changed(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+
     fn try_promote(
         &mut self,
         request: ProviderSchedulingLeaseRequest,

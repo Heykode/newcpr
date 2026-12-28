@@ -3,6 +3,85 @@ use gateway_store::postgres::{
     ModelRequestAttemptStart, ModelRequestRepository as _, NewModelRequest, PgExecutionStore,
 };
 
+#[tokio::test]
+async fn projected_pages_match_recovered_pending_and_moved_source_rows() {
+    use admin_observability::UsageRecordStatus;
+    let Some(database) = TestDatabase::create("usage_projected_recovery").await else {
+        return;
+    };
+    let start = chrono::DateTime::from_timestamp(1_710_000_000, 0).unwrap();
+    let range = ObservabilityRange::new(start, start + TimeDelta::hours(1)).unwrap();
+    for i in 0..36 {
+        super::super::analytics::seed(
+            &database.pool,
+            &format!("page_{i:02}"),
+            start + TimeDelta::minutes(i),
+            &[],
+        )
+        .await;
+    }
+    sqlx::query("update model_requests set upstream_model_id=case when id < 'page_12' then 'model_b' else 'model_a' end")
+        .execute(&database.pool).await.unwrap();
+    let repo = observability_repository(&database.pool);
+    for stage in 0..3 {
+        if stage == 1 {
+            sqlx::query("update model_requests set started_at=started_at+interval '30 minutes', completed_at=completed_at+interval '30 minutes',deadline_at=deadline_at+interval '30 minutes',downstream_committed_at=downstream_committed_at+interval '30 minutes',requested_model_id='model_b' where id='page_03'")
+                .execute(&database.pool).await.unwrap();
+            sqlx::query("delete from model_requests where id='page_17'")
+                .execute(&database.pool)
+                .await
+                .unwrap();
+            sqlx::query("update model_requests set recovery_request_id='page_23', recovered_at=completed_at, recovery_attempt_count=1,recovery_retry_delay_ms=0,recovery_total_latency_ms=1,outcome=case when id='page_21' then 'failed' else 'succeeded' end where id in ('page_21','page_22')")
+                .execute(&database.pool).await.unwrap();
+        } else {
+            drain_analytics(&database.pool).await;
+        }
+        for (requested, upstream) in [
+            (None, None),
+            (Some("model_a"), Some("model_b")),
+            (None, Some("model_a")),
+            (Some("missing"), None),
+        ] {
+            for status in [UsageRecordStatus::Success, UsageRecordStatus::All] {
+                let expected: Vec<String> = sqlx::query_scalar("select id from model_requests where ($1::bool or outcome='succeeded') and ($2::text is null or requested_model_id=$2) and ($3::text is null or upstream_model_id=$3) order by started_at desc,id desc")
+                    .bind(status == UsageRecordStatus::All).bind(requested).bind(upstream).fetch_all(&database.pool).await.unwrap();
+                for current_page in [1, 2, 3, 6, 8] {
+                    let page = repo
+                        .list_usage_records(UsageRecordQuery {
+                            range,
+                            record_status: status,
+                            current_page,
+                            filter: UsageRecordFilter {
+                                client_api_key_ref: Some("key_analytics".into()),
+                                details: admin_observability::RequestSearchFilter {
+                                    requested_model: requested.map(str::to_owned),
+                                    upstream_model: upstream.map(str::to_owned),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            },
+                            page_size: ObservabilityPageSize::new(7).unwrap(),
+                        })
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        page.total,
+                        expected.len() as u64,
+                        "stage {stage}, {status:?}, {current_page}"
+                    );
+                    assert!(
+                        page.items.iter().map(|item| &item.id).eq(expected
+                            .iter()
+                            .skip((current_page as usize - 1) * 7)
+                            .take(7))
+                    );
+                }
+            }
+        }
+    }
+    database.close().await;
+}
+
 fn admitted_request(id: &str, now: chrono::DateTime<Utc>) -> NewModelRequest {
     NewModelRequest {
         id: id.to_owned(),

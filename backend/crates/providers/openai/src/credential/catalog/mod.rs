@@ -186,14 +186,21 @@ struct AccountEntry {
     content: Arc<CatalogContent>,
     etag: Option<String>,
     // 目录返回不同版本时，触发这次查询的标记只用于去重
-    trigger_etag: Option<String>,
+    trigger: CatalogRefreshHints,
     // 响应只确认这份目录的刷新期限，正文观测时间仍用于并发发布和持久化
     etag_confirmed_at: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
 
 impl AccountEntry {
     fn recognizes_etag(&self, etag: &str) -> bool {
-        self.etag.as_deref() == Some(etag) || self.trigger_etag.as_deref() == Some(etag)
+        self.etag.as_deref() == Some(etag) || self.trigger.catalog.as_deref() == Some(etag)
+    }
+
+    fn needs_model_refresh(&self, model: &UpstreamModelId, etag: &str) -> bool {
+        self.content
+            .model(model)
+            .is_some_and(|row| row.model_etag() != Some(etag))
+            && self.trigger.models.get(model).is_none_or(|tag| tag != etag)
     }
 
     fn is_fresh(&self, now: SystemTime) -> bool {
@@ -341,9 +348,22 @@ impl CodexCredentialCatalogError {
     }
 }
 
+#[derive(Clone, Default)]
+struct CatalogRefreshHints {
+    catalog: Option<String>,
+    // 只登记当前目录已有的模型，每个模型保留最近一个待核对的版本
+    models: BTreeMap<UpstreamModelId, String>,
+}
+
+impl CatalogRefreshHints {
+    fn is_empty(&self) -> bool {
+        self.catalog.is_none() && self.models.is_empty()
+    }
+}
+
 #[derive(Default)]
 struct AccountCatalogRefresh {
-    etag: Option<String>,
+    hints: CatalogRefreshHints,
     retry: Option<CatalogRetry>,
 }
 
@@ -680,7 +700,13 @@ impl CodexCredentialCatalogService {
         let client = self.discovery_client().await?;
         let revision = self.state_revision()?;
         let (catalog, write, entry) = self
-            .fetch_observation(&client, &account, &scope, None, mode)
+            .fetch_observation(
+                &client,
+                &account,
+                &scope,
+                CatalogRefreshHints::default(),
+                mode,
+            )
             .await?;
         if eligible_catalog_account(&account, SystemTime::now())
             && let Err(error) = self.merge_observations(revision, vec![(write, entry)])
@@ -698,7 +724,7 @@ impl CodexCredentialCatalogService {
         client: &CodexBackendClient,
         account: &ProviderAccount,
         scope: &CodexCatalogScope,
-        etag: Option<String>,
+        mut trigger: CatalogRefreshHints,
         mode: CatalogFetchMode,
     ) -> Result<(CodexAccountCatalog, CatalogWrite<'a>, AccountEntry), CodexCredentialCatalogError>
     {
@@ -709,7 +735,7 @@ impl CodexCredentialCatalogService {
             revision: account.revision(),
             plan: account.plan_type().map(str::to_owned),
             observed_at,
-            etag: fetched.etag.or_else(|| etag.clone()),
+            etag: fetched.etag.or_else(|| trigger.catalog.take()),
         };
         let write = CatalogWrite::begin(self, scope)?;
         if !self
@@ -733,7 +759,7 @@ impl CodexCredentialCatalogService {
             AccountEntry {
                 observed_at,
                 content,
-                trigger_etag: etag.filter(|tag| Some(tag) != observed.etag.as_ref()),
+                trigger,
                 etag: observed.etag,
                 etag_confirmed_at: Default::default(),
             },

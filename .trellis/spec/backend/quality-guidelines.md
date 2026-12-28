@@ -37,14 +37,20 @@
 
 ## Transparent forwarding
 
-- Preserve the original request and response on same-protocol paths, including
-  unknown fields. Read only what the gateway needs to decide. Leave business
-  parameter validation to the upstream.
+- Assess request and response forwarding independently. Conversion in one
+  direction does not justify conversion in the other. Preserve unknown fields,
+  repeated parameters, metadata and stream event order. For multipart keep
+  the boundary, field order, filenames and bytes. Do not synthesize a response
+  format from a requested option. Leave business validation to the upstream.
+- Distinguish client usage, SDK declarations and server behavior. Missing SDK
+  fields do not justify filtering; success does not prove an option took effect.
+  With incomplete evidence, forward new inputs and honor existing contracts.
 - For authentication, isolation, scheduling or a verified protocol difference,
   explain what would fail under direct forwarding. Change only the affected
   fragments. Partial inspection alone never justifies rebuilding a message,
   allowlisting fields, dropping extensions or filling defaults.
-- Compare actual inbound and outbound messages. Account for every rejection,
+- Compare direct forwarding and the proposed adaptation on identical inputs.
+  Check both ends of each direction. Account for every rejection,
   addition, omission and rewrite. Test a valid request or response with unknown
   fields at the receiving end and check that permissions and isolation still hold.
 

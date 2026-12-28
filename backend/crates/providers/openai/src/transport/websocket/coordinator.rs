@@ -62,6 +62,7 @@ mod connection_budget_tests {
             false,
             None,
             Some(budget.clone()),
+            None,
         )
         .await
         .unwrap();
@@ -85,6 +86,7 @@ mod connection_budget_tests {
             false,
             None,
             Some(budget),
+            None,
         )
         .await
         .unwrap();
@@ -124,10 +126,16 @@ mod connection_budget_tests {
             false,
             None,
             Some(budget.clone()),
+            None,
         )
         .await
         .unwrap();
-        assert!(matches!(result, WebSocketFastPath::Missed));
+        assert!(matches!(
+            result,
+            WebSocketFastPath::Missed {
+                preconnect_continues: true
+            }
+        ));
         // The foreground HTTP path uses the same budget, then finishes sending.
         budget.begin().unwrap();
         budget.complete();
@@ -173,6 +181,7 @@ mod connection_budget_tests {
                 false,
                 None,
                 Some(budget.clone()),
+                None,
             )
             .await;
             assert!(matches!(result, Err(error) if error.connection_budget_exhausted()));
@@ -205,6 +214,7 @@ mod connection_budget_tests {
             false,
             None,
             Some(budget),
+            None,
         )
         .await;
         assert!(matches!(result, Err(error) if error.connection_budget_exhausted()));
@@ -233,7 +243,7 @@ use super::{
     breaker::{
         WebSocketOriginBreaker, WebSocketOriginBreakerDecision, WebSocketOriginBreakerPermit,
     },
-    continuation::WebSocketContinuationState,
+    continuation::{Prefix, WebSocketContinuationState},
     error::CodexWebSocketExchangeError,
     exchange::{
         CodexWebSocketStreamingExchange, WebSocketStreamPoolReturn, stream_websocket_response,
@@ -256,8 +266,8 @@ use super::{
 pub(crate) enum WebSocketFastPath<T> {
     /// 在前台预算内获得结果。
     Ready(T),
-    /// 前台停止等待；池化 opening 可以继续在后台完成。
-    Missed,
+    /// 只有已启动或共享的池化 opening 能在前台超时后继续。
+    Missed { preconnect_continues: bool },
 }
 
 /// 尚未发送 `response.create` 的 WebSocket。只有该类型可以安全切换到 HTTP。
@@ -373,6 +383,7 @@ pub(crate) async fn prepare_response_create_request_with_pool(
     require_pool: bool,
     fallback_stream_idle_timeout: Option<Duration>,
     connection_budget: Option<gateway_core::engine::connection::ConnectionBudget>,
+    http_history: Option<&CodexResponsesRequest>,
 ) -> Result<WebSocketFastPath<PreparedWebSocket>, CodexWebSocketExchangeError> {
     let decision_started_at = Instant::now();
     let Some((pool, key, downstream_cancellation)) = pool else {
@@ -397,16 +408,23 @@ pub(crate) async fn prepare_response_create_request_with_pool(
     if let Some(cancellation) = &downstream_cancellation {
         pool.register_downstream(&key, cancellation);
     }
-    let required_response_id = match request.continuation() {
+    let capacity = OpeningProgress::new();
+    let decision_deadline = fast_path_budget.map(|budget| capacity.started_at + budget);
+    let target = match request.continuation() {
         WebSocketContinuationRequirement::ConnectionLocal { response_id } => {
-            Some(response_id.as_str())
+            pool::PoolTarget::Continuation(response_id)
+        }
+        WebSocketContinuationRequirement::NewChain
+            if downstream_cancellation.is_none()
+                && let Some((history, deadline)) = http_history.zip(decision_deadline)
+                && (history.fresh_http_history || Prefix::can_route(history)) =>
+        {
+            pool::PoolTarget::HttpHistory { history, deadline }
         }
         WebSocketContinuationRequirement::NewChain
         | WebSocketContinuationRequirement::Persisted { .. }
-        | WebSocketContinuationRequirement::ExternalUnknown { .. } => None,
+        | WebSocketContinuationRequirement::ExternalUnknown { .. } => pool::PoolTarget::Standard,
     };
-    let capacity = OpeningProgress::new();
-    let decision_deadline = fast_path_budget.map(|budget| capacity.started_at + budget);
     let acquired = match wait_for_fast_path(&capacity, fast_path_budget, async {
         tokio::select! {
             biased;
@@ -414,13 +432,13 @@ pub(crate) async fn prepare_response_create_request_with_pool(
                 Some(token) => token.cancelled().await,
                 None => std::future::pending().await,
             }} => Ok(WebSocketPoolAcquire::Bypass(WebSocketPoolBypassReason::Disabled)),
-            acquired = pool.acquire_for_route(&key, required_response_id, request.codex_search_declared, request.connection().outbound_proxy.as_ref()) => acquired,
+            acquired = pool.acquire_for_route(key, target, request.codex_search_declared, request.connection().outbound_proxy.as_ref()) => acquired,
         }
     })
     .await
     {
-        WebSocketFastPath::Ready(acquired) => acquired?,
-        WebSocketFastPath::Missed => return Ok(WebSocketFastPath::Missed),
+        Some(acquired) => acquired?,
+        None => return Ok(WebSocketFastPath::Missed { preconnect_continues: false }),
     };
     match acquired {
         WebSocketPoolAcquire::Reused { connection, lease } => {
@@ -452,13 +470,19 @@ pub(crate) async fn prepare_response_create_request_with_pool(
                     PreviousResponseUnavailableReason::FreshConnectionRequired,
                 ));
             }
+            // 只有并发分支的等待与握手分开计时，普通账号建连排队仍计入首次进展期限。
+            let opening_deadline = if connect_lease.http_branch {
+                fast_path_budget.map(|budget| connect_lease.progress.started_at + budget)
+            } else {
+                decision_deadline
+            };
             prepare_pooled_websocket(
                 request,
                 pool,
                 connect_lease,
                 breaker,
                 origin_key,
-                decision_deadline.zip(fast_path_budget),
+                opening_deadline.zip(fast_path_budget),
                 decision_started_at,
                 connection_budget,
             )
@@ -476,14 +500,16 @@ pub(crate) async fn prepare_response_create_request_with_pool(
                 decision_deadline,
             );
             match wait_for_shared_connect(waiter, shared_budget, fast_path_budget).await {
-                WebSocketFastPath::Missed => Ok(WebSocketFastPath::Missed),
-                WebSocketFastPath::Ready(WebSocketPoolConnectOutcome::Ready) => Err(
-                    continuation_unavailable(PreviousResponseUnavailableReason::ConnectionBusy),
-                ),
-                WebSocketFastPath::Ready(
+                None => Ok(WebSocketFastPath::Missed {
+                    preconnect_continues: true,
+                }),
+                Some(WebSocketPoolConnectOutcome::Ready) => Err(continuation_unavailable(
+                    PreviousResponseUnavailableReason::ConnectionBusy,
+                )),
+                Some(
                     WebSocketPoolConnectOutcome::Failed | WebSocketPoolConnectOutcome::Pending,
                 ) => Err(CodexWebSocketExchangeError::SharedConnectFailed),
-                WebSocketFastPath::Ready(WebSocketPoolConnectOutcome::LocalEgress(error)) => {
+                Some(WebSocketPoolConnectOutcome::LocalEgress(error)) => {
                     Err(CodexWebSocketExchangeError::Egress(error))
                 }
             }
@@ -548,12 +574,14 @@ async fn prepare_unpooled_websocket(
     )
     .await;
     let connected = match connected {
-        Ok(WebSocketFastPath::Ready(connection)) => Ok(connection),
-        Ok(WebSocketFastPath::Missed) => {
+        Ok(Some(connection)) => Ok(connection),
+        Ok(None) => {
             if let Some(permit) = permit {
                 permit.fast_timeout();
             }
-            return Ok(WebSocketFastPath::Missed);
+            return Ok(WebSocketFastPath::Missed {
+                preconnect_continues: false,
+            });
         }
         Err(error) => Err(error),
     };
@@ -603,7 +631,7 @@ async fn prepare_pooled_websocket(
         proxy_permit,
     );
     match waiter.wait(fast_path_budget).await? {
-        WebSocketFastPath::Ready(handoff) => Ok(WebSocketFastPath::Ready(PreparedWebSocket {
+        Some(handoff) => Ok(WebSocketFastPath::Ready(PreparedWebSocket {
             connection: *handoff.connection,
             binding: PoolBinding::Pooled {
                 lease: Box::new(handoff.lease),
@@ -614,7 +642,9 @@ async fn prepare_pooled_websocket(
             decision_wait_elapsed: decision_started_at.elapsed(),
             stream_idle_timeout: pool.stream_idle_timeout(),
         })),
-        WebSocketFastPath::Missed => Ok(WebSocketFastPath::Missed),
+        None => Ok(WebSocketFastPath::Missed {
+            preconnect_continues: true,
+        }),
     }
 }
 
@@ -633,17 +663,15 @@ impl PooledWebSocketConnectWaiter {
     async fn wait(
         &mut self,
         fast_path_budget: Option<(Duration, Duration)>,
-    ) -> Result<WebSocketFastPath<PooledWebSocketHandoff>, CodexWebSocketExchangeError> {
-        let received =
-            match wait_for_opening(&self.progress, fast_path_budget, &mut self.receiver).await {
-                WebSocketFastPath::Ready(received) => received,
-                WebSocketFastPath::Missed => {
-                    return Ok(WebSocketFastPath::Missed);
-                }
-            };
+    ) -> Result<Option<PooledWebSocketHandoff>, CodexWebSocketExchangeError> {
+        let Some(received) =
+            wait_for_opening(&self.progress, fast_path_budget, &mut self.receiver).await
+        else {
+            return Ok(None);
+        };
         received
             .map_err(|_| CodexWebSocketExchangeError::SharedConnectFailed)?
-            .map(WebSocketFastPath::Ready)
+            .map(Some)
     }
 }
 
@@ -804,10 +832,10 @@ async fn connect_with_budget(
     fast_path_budget: Option<Duration>,
     context: PumpLogContext,
     connection_budget: Option<&gateway_core::engine::connection::ConnectionBudget>,
-) -> Result<WebSocketFastPath<(PooledWebSocketConnection, Duration)>, CodexWebSocketExchangeError> {
+) -> Result<Option<(PooledWebSocketConnection, Duration)>, CodexWebSocketExchangeError> {
     // Keep the nested handshake future off the caller's stack.
     let progress = OpeningProgress::new();
-    match wait_for_fast_path(
+    wait_for_fast_path(
         &progress,
         fast_path_budget,
         Box::pin(async {
@@ -821,10 +849,7 @@ async fn connect_with_budget(
         }),
     )
     .await
-    {
-        WebSocketFastPath::Ready(connected) => connected.map(WebSocketFastPath::Ready),
-        WebSocketFastPath::Missed => Ok(WebSocketFastPath::Missed),
-    }
+    .transpose()
 }
 
 async fn connect_websocket_connection(
@@ -910,7 +935,7 @@ async fn wait_for_shared_connect(
     waiter: pool::WebSocketPoolConnectWaiter,
     initial: Option<Duration>,
     fast_path_budget: Option<Duration>,
-) -> WebSocketFastPath<WebSocketPoolConnectOutcome> {
+) -> Option<WebSocketPoolConnectOutcome> {
     wait_for_opening(
         &waiter.progress.clone(),
         initial.zip(fast_path_budget),
@@ -924,7 +949,7 @@ async fn wait_for_fast_path<F: Future>(
     progress: &OpeningProgress,
     budget: Option<Duration>,
     future: F,
-) -> WebSocketFastPath<F::Output> {
+) -> Option<F::Output> {
     wait_for_opening(progress, budget.zip(budget), future).await
 }
 
@@ -932,9 +957,9 @@ async fn wait_for_opening<F: Future>(
     progress: &OpeningProgress,
     budget: Option<(Duration, Duration)>,
     future: F,
-) -> WebSocketFastPath<F::Output> {
+) -> Option<F::Output> {
     let Some((initial, idle)) = budget else {
-        return WebSocketFastPath::Ready(future.await);
+        return Some(future.await);
     };
     // 只在原定期限到达时检查进展，避免每个握手分片唤醒全部等待者
     tokio::pin!(future);
@@ -943,10 +968,10 @@ async fn wait_for_opening<F: Future>(
             break;
         }
         if let Ok(value) = timeout_at(deadline, &mut future).await {
-            return WebSocketFastPath::Ready(value);
+            return Some(value);
         }
     }
-    WebSocketFastPath::Missed
+    None
 }
 
 fn bypass_unavailable_error(reason: WebSocketPoolBypassReason) -> CodexWebSocketExchangeError {

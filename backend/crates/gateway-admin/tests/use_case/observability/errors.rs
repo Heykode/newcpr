@@ -46,6 +46,8 @@ fn usage_error_origin_recognizes_unambiguous_failure_kinds() {
         ("account_pool_quota_exhausted", Proxy),
         ("key_rate_limited", Proxy),
         ("key_concurrency_limited", Proxy),
+        ("key_concurrency_queue_full", Proxy),
+        ("key_concurrency_queue_timeout", Proxy),
         ("middleware_capacity_unavailable", Proxy),
         ("concurrency_queue_full", Proxy),
         ("concurrency_queue_timeout", Proxy),

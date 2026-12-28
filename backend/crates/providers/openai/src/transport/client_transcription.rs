@@ -1,15 +1,13 @@
-//! ChatGPT 听写的单文件上传协议与账号请求身份
+//! ChatGPT 听写表单的原样发送与单次上传约束
 
 use bytes::Bytes;
 use futures::StreamExt;
 use gateway_core::{
     error::{ProviderError, ProviderErrorKind},
-    operation::{HttpUpload, HttpUploadError, HttpUploadFrame, RawHttpPayload},
+    operation::{HttpUpload, HttpUploadError, ProviderHttpRequest},
     upstream::UpstreamSendState,
 };
 use reqwest::header::{HeaderMap, HeaderValue};
-use serde_json::Value;
-use uuid::Uuid;
 
 use super::client::{
     CodexBackendClient, CodexClientError, CodexClientResult, CodexRequestContext, EndpointResponse,
@@ -18,9 +16,7 @@ use super::client_json::EndpointResponseMode;
 use crate::transport::endpoints::TRANSCRIBE_PATH;
 
 pub(crate) struct Transcription {
-    extension: String,
-    mime: String,
-    language: Option<String>,
+    content_type: HeaderValue,
     upload: Option<HttpUpload>,
 }
 
@@ -29,65 +25,18 @@ impl Transcription {
         self.upload.is_some()
     }
 
-    pub(crate) fn from_payload(payload: &RawHttpPayload) -> Self {
-        let context = payload.context();
-        // SDK 常用 application/octet-stream，浏览器 Blob 则可能只有 MIME
-        let mime = context
-            .get("file_type")
-            .and_then(Value::as_str)
-            .filter(|v| HeaderValue::from_str(v).is_ok())
-            .unwrap_or("application/octet-stream");
-        let extension = context
-            .get("file_extension")
-            .and_then(Value::as_str)
-            .or_else(|| match mime {
-                "audio/mpeg" => Some("mp3"),
-                "audio/mp4" => Some("m4a"),
-                "audio/x-wav" => Some("wav"),
-                _ => mime.strip_prefix("audio/"),
-            })
-            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()))
-            .unwrap_or("bin");
-        let mime = if mime == "application/octet-stream" {
-            match extension.to_ascii_lowercase().as_str() {
-                "mp3" | "mpeg" | "mpga" => "audio/mpeg",
-                "mp4" | "m4a" => "audio/mp4",
-                "wav" => "audio/wav",
-                "ogg" => "audio/ogg",
-                "flac" => "audio/flac",
-                "webm" => "audio/webm",
-                _ => mime,
-            }
-        } else {
-            mime
+    pub(crate) fn from_request(request: &ProviderHttpRequest) -> Option<Self> {
+        let [header] = request.headers() else {
+            return None;
         };
-        Self {
-            upload: payload.upload().cloned(),
-            extension: extension.to_owned(),
-            mime: mime.to_owned(),
-            language: context
-                .get("language")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+        if !header.name().eq_ignore_ascii_case("content-type") {
+            return None;
         }
+        Some(Self {
+            content_type: HeaderValue::from_maybe_shared(header.value().clone()).ok()?,
+            upload: request.payload().upload().cloned(),
+        })
     }
-
-    fn prefix(&self, boundary: &str) -> String {
-        let mut prefix = String::new();
-        if let Some(language) = &self.language {
-            prefix.push_str(&language_field(boundary, language));
-            prefix.push_str("\r\n");
-        }
-        prefix.push_str(&format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.{}\"\r\nContent-Type: {}\r\n\r\n",
-            self.extension, self.mime,
-        ));
-        prefix
-    }
-}
-
-fn language_field(boundary: &str, language: &str) -> String {
-    format!("--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}")
 }
 
 fn upload_failure(error: HttpUploadError) -> CodexClientError {
@@ -112,55 +61,35 @@ impl CodexBackendClient {
     ) -> CodexClientResult<EndpointResponse> {
         let profile = self.profile.snapshot();
         let mut headers = self.transcription_request_headers(&profile, context, passthrough)?;
-        let boundary = Uuid::new_v4().simple().to_string();
-        let content_type =
-            HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}"))?;
-        self.finish_endpoint_headers(&mut headers, content_type, None, context);
+        self.finish_endpoint_headers(&mut headers, upload.content_type.clone(), None, context);
         self.apply_header_privacy(&mut headers)?;
-        let prefix = upload.prefix(&boundary);
-        let suffix = format!("\r\n--{boundary}--\r\n");
-        let response_mode = EndpointResponseMode {
-            stream: false,
-            decode: true,
-        };
         let Some(tail) = &upload.upload else {
-            let mut body = Vec::with_capacity(prefix.len() + audio.len() + suffix.len());
-            body.extend_from_slice(prefix.as_bytes());
-            body.extend_from_slice(audio);
-            body.extend_from_slice(suffix.as_bytes());
             return self
                 .send_json_endpoint(
                     TRANSCRIBE_PATH,
                     &profile,
                     headers,
-                    body.into(),
-                    response_mode,
+                    audio.clone().into(),
+                    EndpointResponseMode::Transcription,
                     context,
                 )
                 .await;
         };
-
         let mut tail = tail.take().ok_or_else(|| {
             CodexClientError::Upload(Box::new(
                 ProviderError::new(ProviderErrorKind::Protocol, UpstreamSendState::NotSent)
                     .with_retry_prohibited(),
             ))
         })?;
-        let first = audio.clone();
+        let body = audio.clone();
         let (done, mut completion) = tokio::sync::oneshot::channel();
         let cancel = tokio_util::sync::CancellationToken::new();
         let _guard = cancel.clone().drop_guard();
         let stream = async_stream::stream! {
-            yield Ok(Bytes::from(prefix));
-            yield Ok(first);
+            yield Ok(body);
             while let Some(frame) = tail.next().await {
                 match frame {
-                    Ok(HttpUploadFrame::Data(chunk)) => yield Ok(chunk),
-                    Ok(HttpUploadFrame::Fields(fields)) => {
-                        if let Some(language) = fields.get("language").and_then(Value::as_str) {
-                            yield Ok(Bytes::from(format!("\r\n{}", language_field(&boundary, language))));
-                        }
-                    }
+                    Ok(chunk) => yield Ok(chunk),
                     Err(error) => {
                         let _ = done.send(Err(error));
                         yield Err(std::io::Error::from(std::io::ErrorKind::InvalidData));
@@ -169,7 +98,6 @@ impl CodexBackendClient {
                 }
             }
             let _ = done.send(Ok(()));
-            yield Ok(Bytes::from(suffix));
         };
         let response = self
             .send_json_endpoint(
@@ -177,11 +105,11 @@ impl CodexBackendClient {
                 &profile,
                 headers,
                 reqwest::Body::wrap_stream(stream.take_until(cancel.cancelled_owned())),
-                response_mode,
+                EndpointResponseMode::Transcription,
                 context,
             )
             .await;
-        // 提前返回的成功响应不能掩盖尾部字段错误或不完整上传。
+        // 提前返回的成功响应不能掩盖尾部读取错误或不完整上传。
         match completion.try_recv() {
             Ok(Err(error)) => Err(upload_failure(error)),
             Err(_) if response.is_ok() => Err(CodexClientError::Upload(Box::new(

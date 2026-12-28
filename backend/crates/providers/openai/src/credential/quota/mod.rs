@@ -177,7 +177,7 @@ async fn consume_warmup_sse(
 
 /// OpenAI Provider 主动额度刷新的调度策略。
 ///
-/// 正常账号依赖请求响应的被动额度同步；周期 worker 仅复核已耗尽账号。
+/// 正常账号主要依赖被动同步，窗口到期与已开启的长周期桶预热会触发主动复核。
 /// 该策略保留模型目录的周期刷新频率；额度到期检查使用独立的短周期，
 /// 避免到达 reset 后还要等待完整的目录刷新周期。
 #[derive(Debug, Clone, Copy)]
@@ -613,21 +613,15 @@ fn quota_refresh_candidate(
             .min();
         return Some((account, reset_at));
     }
-    let reset_at = snapshot
-        .windows()
-        .iter()
-        .filter(|window| {
-            window.used_percent().is_some_and(|used| used > 0.0) || window.limit_reached()
-        })
-        .filter_map(CodexQuotaWindow::reset_at)
+    snapshot
+        .earliest_used_window_reset()
         .map(SystemTime::from)
         .filter(|reset| {
             reset
                 .checked_add(QUOTA_RESET_GRACE)
                 .is_some_and(|due_at| due_at <= now)
         })
-        .min()?;
-    Some((account, Some(reset_at)))
+        .map(|reset_at| (account, Some(reset_at)))
 }
 
 fn periodic_quota_refresh_due(
@@ -1635,7 +1629,6 @@ impl CodexCredentialQuotaService {
             };
             let previous = existing.as_ref().and_then(quota_snapshot_from_observation);
             let existing_state = existing.as_ref().map(|observation| observation.state);
-            let existing_observed_at = existing.as_ref().map(|observation| observation.observed_at);
             let current_plan = existing
                 .as_ref()
                 .and_then(|observation| observation.plan_type.as_deref())
@@ -1660,7 +1653,7 @@ impl CodexCredentialQuotaService {
             if let Some(previous) = &previous {
                 previous.write_weekly_readings(&mut existing);
             }
-            let (mut quota, updated_default) = merge_passive_quota(
+            let (mut quota, default_observed_at) = merge_passive_quota(
                 existing,
                 rate_limits
                     .iter()
@@ -1669,12 +1662,16 @@ impl CodexCredentialQuotaService {
                 request_used_quota,
                 self.timezone,
             )?;
+            let updated_default = default_observed_at.is_some();
             let mut snapshot = parse_account_quota_snapshot(
                 account.id().clone(),
                 account.revision(),
                 observed_at,
                 &Value::Object(quota.clone()),
             )?;
+            if let Some(at) = default_observed_at {
+                snapshot.record_early_clears(account, previous.as_ref(), at, &mut quota);
+            }
             snapshot.retain_limit_evidence(account.quota_settings(), previous.as_ref(), &mut quota);
             let credit_access = prior.evidence() == Some(QuotaEvidence::CreditsAvailable);
             let fresh_credits = rate_limits.iter().any(|limits| limits.credits.is_some());
@@ -1703,17 +1700,25 @@ impl CodexCredentialQuotaService {
                 account.auto_use_quota_credits()
                     && (credit_access || (updated_default && fresh_credits)),
             );
-            let state = if authority == QuotaRefreshAuthority::PreserveAccess {
+            // 单独的支出限制也能撤销点数放行，纯套餐更新不能推进访问时钟。
+            let credit_restricted = credit_access
+                && state.is_exhausted()
+                && rate_limits
+                    .iter()
+                    .any(|limits| limits.rate_limit_reached_type.is_some());
+            let state = if authority == QuotaRefreshAuthority::PreserveAccess
+                || (!has_quota_facts && !fresh_credits && !credit_restricted)
+            {
                 prior
             } else {
                 state
             };
-            // 元数据更新不刷新额度窗口时钟；访问事实仍保留原始响应采集时间。
-            let observed_at = if has_quota_facts {
-                observed_at
-            } else {
-                existing_observed_at.unwrap_or(observed_at)
-            };
+            // 文档 CAS 必须使用本次采集时间；不可用旧时间覆盖同版本的并发修改。
+            if has_quota_facts {
+                quota.remove(snapshot::WINDOW_CLOCK_FIELD);
+            } else if let Some(previous) = &previous {
+                snapshot::retain_window_clock(&mut quota, observed_at, previous.observed_at());
+            }
             let outcome = self
                 .store
                 .compare_and_swap_quota(QuotaObservation {
@@ -1767,12 +1772,21 @@ impl CodexCredentialQuotaService {
         Ok(())
     }
 
-    /// 读取账号当前是否处于临时限流（429）冷却，及到期时间。
+    /// 读取账号当前的限流冷却和错误冻结中较晚的调度恢复时间。
     pub async fn scheduling_cooldown(
         &self,
         account: &ProviderAccount,
     ) -> Result<Option<SystemTime>, CodexCredentialQuotaError> {
-        let cooldown = self.rate_limited_until(account.id()).await?;
+        self.scheduling_cooldown_at(account, SystemTime::now())
+            .await
+    }
+
+    async fn scheduling_cooldown_at(
+        &self,
+        account: &ProviderAccount,
+        now: SystemTime,
+    ) -> Result<Option<SystemTime>, CodexCredentialQuotaError> {
+        let cooldown = self.rate_limited_until_at(account.id(), now).await?;
         let protection = self
             .cooldowns
             .read_protection(account.id(), account.revision())
@@ -1780,12 +1794,21 @@ impl CodexCredentialQuotaService {
             .map_err(|error| CodexCredentialQuotaError::Store {
                 detail: error.to_string(),
             })?;
-        Ok(cooldown.max(protection.map(|state| state.scheduling_until(SystemTime::now()))))
+        Ok(cooldown.max(protection.map(|state| state.scheduling_until(now))))
     }
 
     pub async fn rate_limited_until(
         &self,
         account_id: &ProviderAccountId,
+    ) -> Result<Option<SystemTime>, CodexCredentialQuotaError> {
+        self.rate_limited_until_at(account_id, SystemTime::now())
+            .await
+    }
+
+    async fn rate_limited_until_at(
+        &self,
+        account_id: &ProviderAccountId,
+        now: SystemTime,
     ) -> Result<Option<SystemTime>, CodexCredentialQuotaError> {
         let Some(cooldown) = self.cooldowns.read(account_id).await.map_err(|error| {
             CodexCredentialQuotaError::Store {
@@ -1796,7 +1819,7 @@ impl CodexCredentialQuotaService {
             return Ok(None);
         };
         let until = cooldown.until();
-        if until <= SystemTime::now() {
+        if until <= now {
             return Ok(None);
         }
         Ok(Some(until))
@@ -1954,6 +1977,8 @@ impl CodexCredentialQuotaService {
                     .ok_or(CodexCredentialQuotaError::InvalidCredentialData)?,
             );
             object.remove(RECOVERY_FIELD);
+            object.remove(snapshot::WINDOW_CLOCK_FIELD);
+            object.remove(bucket_warmup::EARLY_CLEAR_FIELD);
             object.remove(BUCKET_USAGE_FIELD);
             object.remove(LIMIT_EVIDENCE_FIELD);
             object.remove(snapshot::WEEKLY_READINGS_FIELD);
@@ -2006,6 +2031,7 @@ impl CodexCredentialQuotaService {
                         .with_observed_at(observed_at),
                 });
             }
+            snapshot.record_early_clears(account, previous.as_ref(), observed_at, &mut object);
             snapshot.record_weekly_usage(previous.as_ref(), self.timezone, &mut object);
             snapshot.retain_limit_evidence(
                 account.quota_settings(),
@@ -2283,8 +2309,8 @@ fn merge_passive_quota<'a>(
     observations: impl IntoIterator<Item = (&'a ParsedRateLimits, Option<SystemTime>)>,
     request_used_quota: bool,
     timezone: gateway_core::time::DeploymentTimeZone,
-) -> Result<(Map<String, Value>, bool), CodexCredentialQuotaError> {
-    let mut updated_default = false;
+) -> Result<(Map<String, Value>, Option<SystemTime>), CodexCredentialQuotaError> {
+    let mut default_observed_at = None;
     let mut snapshots = RateLimitSnapshotsByLimitId::take_from_document(&mut quota);
     for (rate_limits, observed_at) in observations {
         let default_is_named_alias = default_limit_is_named_alias(rate_limits);
@@ -2302,7 +2328,7 @@ fn merge_passive_quota<'a>(
                 continue;
             };
             if limit_id == DEFAULT_CODEX_LIMIT_ID {
-                updated_default = true;
+                default_observed_at = observed_at;
                 if let Some(at) = observed_at {
                     snapshot::observe_passive_weekly(&mut quota, details, at, timezone)?;
                 }
@@ -2338,7 +2364,7 @@ fn merge_passive_quota<'a>(
         merge_passive_metadata(&mut quota, rate_limits);
     }
     snapshots.write_to_document(&mut quota);
-    Ok((quota, updated_default))
+    Ok((quota, default_observed_at))
 }
 
 fn merge_passive_metadata(quota: &mut Map<String, Value>, rate_limits: &ParsedRateLimits) {

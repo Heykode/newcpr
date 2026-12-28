@@ -81,6 +81,18 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual([args for command, args in imap.calls if command == 'FETCH'], [('10', '(BODY.PEEK[]<0.262144>)')])
         self.assertEqual(mailbox.next_uid, 11)
 
+    def test_resend_cursor_excludes_mail_present_before_the_new_send(self):
+        imap = Imap()
+        mailbox = self.mailbox(imap)
+        imap.upper, imap.messages = 11, {10: message('111111')}
+        with patch.object(worker.LoginMailbox, 'settings', return_value=self.config), patch.object(worker.LoginMailbox, 'connect', return_value=imap):
+            fresh = mailbox.renew()
+            self.assertIsNot(fresh, mailbox)
+            self.assertEqual(mailbox.next_uid, 10)
+            self.assertEqual(fresh.next_uid, 11)
+            imap.upper, imap.messages = 12, {10: message('111111'), 11: message('123456')}
+            self.assertEqual(fresh.wait(time.monotonic() + 1), '123456')
+
     def test_html_styles_and_scripts_do_not_create_extra_codes(self):
         mail = EmailMessage()
         mail['From'], mail['To'], mail['Subject'] = 'noreply@auth.openai.com', 'test@example.invalid', 'Your login code'

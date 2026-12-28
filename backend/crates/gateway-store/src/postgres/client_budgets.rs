@@ -18,6 +18,7 @@ use gateway_core::{
     policy::ClientApiKeyId,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use tokio::time::Instant;
 
 use crate::{StoreError, StoreResult, mutation_audit, postgres_unavailable};
 
@@ -107,6 +108,7 @@ pub(super) async fn reset_client_key_budget(
 
 pub struct PgClientBudgetStore {
     pool: PgPool,
+    reads: super::admission_reads::AdmissionReads,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -118,14 +120,19 @@ pub(super) enum SettlementLock {
 impl PgClientBudgetStore {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            reads: Default::default(),
+        }
     }
 
     pub(super) async fn admit_with_pending(
         &self,
         key_id: ClientApiKeyId,
         pending: &[ClientBudgetCharge],
+        timeout: Option<Duration>,
     ) -> Result<(), GatewayError> {
+        let deadline = timeout.map(|limit| Instant::now() + limit);
         // 同一语句快照同时读取窗口和已落库请求，避免提交与队列移除之间重复计算费用
         // 普通准入只读，不等待后台结算持有的 Key 行锁
         let now = Utc::now();
@@ -133,7 +140,7 @@ impl PgClientBudgetStore {
             .iter()
             .map(|charge| charge.request_id.as_str())
             .collect::<Vec<_>>();
-        let row = sqlx::query(
+        let read = sqlx::query(
             "select date_trunc('day', $3::timestamptz at time zone 'Asia/Shanghai') at time zone 'Asia/Shanghai' as budget_day, k.enabled, k.starts_at, k.expires_at, k.daily_limit_usd::text, k.weekly_limit_usd::text,
                 w.daily_start, w.daily_end, w.weekly_start, w.weekly_end,
                 coalesce(w.daily_used_usd, 0)::text as daily_used,
@@ -144,9 +151,25 @@ impl PgClientBudgetStore {
             from client_api_keys k left join client_key_budget_windows w on w.client_api_key_id = k.id
             where k.id = $1",
         )
-        .bind(key_id.as_str()).bind(ids).bind(now).fetch_optional(&self.pool).await
+        .bind(key_id.as_str())
+        .bind(ids)
+        .bind(now)
+        .fetch_optional(&self.pool);
+        let row = match deadline {
+            Some(deadline) => self
+                .reads
+                .run(deadline.saturating_duration_since(Instant::now()), read)
+                .await
+                .map_err(|source| unavailable().with_source(source))?,
+            None => read.await,
+        }
         .map_err(|source| unavailable().with_source(source))?
-        .ok_or_else(|| GatewayError::new(GatewayErrorKind::Unauthorized, "Client API key no longer exists."))?;
+        .ok_or_else(|| {
+            GatewayError::new(
+                GatewayErrorKind::Unauthorized,
+                "Client API key no longer exists.",
+            )
+        })?;
         if !row.get::<bool, _>("enabled") {
             return Err(GatewayError::new(
                 GatewayErrorKind::PolicyDenied,
@@ -242,32 +265,47 @@ impl PgClientBudgetStore {
                 );
             }
         }
-        // 首次使用或窗口到期才写入；与重置、结算保持相同锁序
         if open_daily || open_weekly {
-            let mut tx = self
-                .pool
-                .begin()
-                .await
-                .map_err(|source| unavailable().with_source(source))?;
-            sqlx::query("select id from client_api_keys where id = $1 for update")
-                .bind(key_id.as_str())
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(|source| unavailable().with_source(source))?
-                .ok_or_else(|| {
-                    GatewayError::new(
-                        GatewayErrorKind::Unauthorized,
-                        "Client API key no longer exists.",
-                    )
-                })?;
-            advance_windows(&mut tx, key_id.as_str(), now, now)
-                .await
-                .map_err(|source| unavailable().with_source(source))?;
-            tx.commit()
-                .await
-                .map_err(|source| unavailable().with_source(source))?;
+            // 单个 Key 的行锁沿用准入截止时间，但不能触发共享读取的过载恢复。
+            let open = self.open_windows(&key_id, now);
+            return match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, open)
+                    .await
+                    .map_err(|source| unavailable().with_source(source))?,
+                None => open.await,
+            };
         }
         Ok(())
+    }
+
+    async fn open_windows(
+        &self,
+        key_id: &ClientApiKeyId,
+        now: DateTime<Utc>,
+    ) -> Result<(), GatewayError> {
+        // 首次使用或窗口到期才写入；与重置、结算保持相同锁序。
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|source| unavailable().with_source(source))?;
+        sqlx::query("select id from client_api_keys where id = $1 for update")
+            .bind(key_id.as_str())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|source| unavailable().with_source(source))?
+            .ok_or_else(|| {
+                GatewayError::new(
+                    GatewayErrorKind::Unauthorized,
+                    "Client API key no longer exists.",
+                )
+            })?;
+        advance_windows(&mut tx, key_id.as_str(), now, now)
+            .await
+            .map_err(|source| unavailable().with_source(source))?;
+        tx.commit()
+            .await
+            .map_err(|source| unavailable().with_source(source))
     }
 
     pub(super) async fn settle_charges(
@@ -362,7 +400,7 @@ async fn settle_in_transaction(
 
 impl ClientBudgetPort for PgClientBudgetStore {
     fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
-        Box::pin(async move { self.admit_with_pending(key_id, &[]).await })
+        Box::pin(async move { self.admit_with_pending(key_id, &[], None).await })
     }
 
     fn settle(&self, charge: ClientBudgetCharge) -> BoxFuture<'_, Result<(), ClientBudgetError>> {

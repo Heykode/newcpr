@@ -35,13 +35,14 @@ const scheduleStats = computed(() => {
 
 const usedProgressStyle = computed(() => {
   const capacity = props.capacity
-  if (!capacity?.totalSlots || capacity.usedSlots === null)
+  if (!capacity?.totalSlots || capacity.totalSlots < 0 || capacity.usedSlots == null)
     return { width: '0' }
 
-  return {
-    width: `${(capacity.usedSlots / capacity.totalSlots) * 100}%`,
-    minWidth: capacity.usedSlots > 0 ? '3px' : undefined,
-  }
+  const ratio = capacity.usedSlots / capacity.totalSlots
+  if (!Number.isFinite(ratio) || ratio <= 0)
+    return { width: '0' }
+
+  return { width: `${Math.min(1, ratio) * 100}%`, minWidth: '3px' }
 })
 
 const usedRatio = computed(() => {
@@ -184,9 +185,9 @@ const statusBars = computed(() => {
                   {{ usedRatio }}
                 </strong>
               </div>
-              <div class="mt-4 h-2.5 w-full overflow-hidden rounded-full bg-cp-progress-remaining">
+              <div class="cp-progress-track mt-4 h-2.5 w-full rounded-full bg-cp-progress-remaining" aria-hidden="true">
                 <i
-                  class="block h-2.5 rounded-full bg-cp-success motion-safe:transition-[width] motion-safe:duration-400 motion-safe:ease-out"
+                  class="block h-full rounded-full bg-cp-success motion-safe:transition-[width] motion-safe:duration-400 motion-safe:ease-out"
                   :style="usedProgressStyle"
                 />
               </div>

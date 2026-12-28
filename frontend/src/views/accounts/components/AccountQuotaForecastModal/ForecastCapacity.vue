@@ -6,6 +6,10 @@ import { t } from '@/i18n'
 
 const props = defineProps<{ forecast: AccountQuotaForecast }>()
 const source = computed(() => props.forecast.source)
+const usedPercent = computed(() => {
+  const value = source.value?.usedPercent
+  return value == null ? undefined : Math.min(100, Math.max(0, value))
+})
 const metrics = computed(() => [
   {
     label: 'Token 容量',
@@ -39,12 +43,16 @@ const metrics = computed(() => [
 
       <!-- 实心为已观测比例，虚线为待推算容量，不伪造历史趋势或置信区间。 -->
       <div
-        class="relative mt-3 h-3 overflow-hidden rounded-full bg-cp-bg-container"
-        role="img"
-        :aria-label="`本周期已用 ${source.usedPercentDisplay}，其余为推算区域`"
+        class="cp-progress-track relative mt-3 h-3 rounded-full bg-cp-bg-container"
+        role="progressbar"
+        :aria-label="t('accounts.quotaForecast.usedThisCycle')"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="usedPercent"
+        :aria-valuetext="t('accounts.quotaForecast.usedDescription', { rate: source.usedPercentDisplay })"
       >
         <span class="absolute inset-x-0 top-1/2 border-t-2 border-dashed border-cp-primary/50" />
-        <span class="absolute inset-y-0 left-0 rounded-full bg-cp-primary" :style="{ width: `${source.usedPercent ?? 0}%` }" />
+        <span class="absolute inset-y-0 left-0 rounded-full bg-cp-primary" :style="{ width: `${usedPercent ?? 0}%` }" />
       </div>
       <div class="mt-2 flex justify-between font-mono text-[10px] text-cp-text-tertiary" aria-hidden="true">
         <span>0</span><span>25</span><span>50</span><span>75</span><span>100%</span>

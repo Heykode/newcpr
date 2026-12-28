@@ -295,8 +295,12 @@ fn push_request_error_predicates(
         statement.push_bind(i32::try_from(index).unwrap_or(i32::MAX));
     }
     if let Some(status) = filter.status_code {
-        statement.push(" and coalesce(mr.upstream_status_code, mr.client_status_code) = ");
-        statement.push_bind(i32::from(status));
+        statement
+            .push(" and (mr.client_status_code = ")
+            .push_bind(i32::from(status))
+            .push(" or mr.upstream_status_code = ")
+            .push_bind(i32::from(status))
+            .push(")");
     }
     if let Some(search) = &filter.search {
         push_error_search(

@@ -604,13 +604,62 @@ fn selector_should_prioritize_the_highest_weight_for_every_rotation_strategy() {
 }
 
 #[test]
+fn frozen_directory_keeps_account_order_and_filters_sparse_restrictions() {
+    let provider = ProviderKind::new("openai").unwrap();
+    let ids = (0..128)
+        .map(|n| ProviderAccountId::new(format!("acct_{n:03}")).unwrap())
+        .collect::<Vec<_>>();
+    let directory = RuntimeAccountDirectory::new(
+        ids.iter()
+            .rev()
+            .map(|id| {
+                (
+                    id.clone(),
+                    RuntimeAccount::new(provider.clone(), BTreeSet::new()),
+                )
+            })
+            .collect(),
+    );
+    let scope = FrozenAccountScope::new(Arc::new(directory), ClientRoutingScope::all_accounts());
+    let restricted = scope.restricted_to_accounts(
+        &[
+            ids[127].clone(),
+            ids[5].clone(),
+            ProviderAccountId::new("acct_absent").unwrap(),
+        ]
+        .into(),
+    );
+    assert!(restricted.allowed_account_ids().eq([&ids[5], &ids[127]]));
+    assert_eq!(restricted.account_count_upper_bound(), 2);
+    assert_eq!(scope.account_count_upper_bound(), 128);
+    assert!(scope.allowed_account_ids().eq(ids.iter()));
+}
+
+#[test]
+fn preferred_account_uses_the_first_match_even_when_another_candidate_has_the_same_id() {
+    let candidates = [
+        candidate_with_concurrency("acct_repeat", 1, 1),
+        candidate_with_concurrency("acct_repeat", 0, 1),
+    ];
+    let mut selection = context(RotationStrategy::Smart);
+    selection.preferred_account = Some(candidates[0].account.id().clone());
+    selection.preferred_account_overrides_weight = true;
+    let selected = AccountSelector.select(&candidates, &selection).unwrap();
+    assert!(std::ptr::eq(selected.candidate(), &candidates[1]));
+    assert_eq!(
+        selected.preferred(),
+        PreferredAccountSelection::Blocked(AccountSchedulingBlocker::ConcurrencyLimit)
+    );
+}
+
+#[test]
 fn selector_should_not_let_soft_affinity_bypass_a_higher_weight_account() {
     let preferred = weighted_candidate("acct_preferred", 1, 0);
     let preferred_id = preferred.account.id().clone();
     let higher = weighted_candidate("acct_higher", 10, 0);
     let mut selection = context(RotationStrategy::Smart);
     selection.preferred_account = Some(preferred_id);
-    let candidates = [preferred, higher];
+    let mut candidates = [preferred, higher];
 
     let selected = AccountSelector
         .select(&candidates, &selection)
@@ -621,6 +670,10 @@ fn selector_should_not_let_soft_affinity_bypass_a_higher_weight_account() {
         selected.preferred(),
         PreferredAccountSelection::Blocked(AccountSchedulingBlocker::LowerWeight)
     );
+    candidates[1].signals.in_flight = selection.concurrency_limit(&candidates[1].account).get();
+    let fallback = AccountSelector.select(&candidates, &selection).unwrap();
+    assert_eq!(fallback.candidate().account.id().as_str(), "acct_preferred");
+    assert_eq!(fallback.preferred(), PreferredAccountSelection::Hit);
 }
 
 #[test]

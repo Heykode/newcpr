@@ -66,7 +66,7 @@ impl AntigravityProvider {
             leases: ports.leases(),
             cooldowns: ports.cooldowns(),
             session_affinity: ports.session_affinity(),
-            waiting: Default::default(),
+            waiting: Arc::new(ports.leases().local_wait_queue()),
             kind,
             catalog,
             release,

@@ -41,9 +41,10 @@ pub(crate) enum JsonEndpoint<'a> {
     AppsMcp(&'a str, AppsMcp<'a>),
 }
 
-pub(super) struct EndpointResponseMode {
-    pub(super) stream: bool,
-    pub(super) decode: bool,
+pub(super) enum EndpointResponseMode {
+    Native { stream: bool },
+    MediaFile,
+    Transcription,
 }
 
 impl CodexBackendClient {
@@ -126,9 +127,10 @@ impl CodexBackendClient {
             &profile,
             headers,
             body.into(),
-            EndpointResponseMode {
-                stream,
-                decode: matches!(endpoint, JsonEndpoint::Native(_)),
+            if matches!(endpoint, JsonEndpoint::Native(_)) {
+                EndpointResponseMode::Native { stream }
+            } else {
+                EndpointResponseMode::MediaFile
             },
             context,
         )
@@ -159,7 +161,9 @@ impl CodexBackendClient {
         mode: EndpointResponseMode,
         context: CodexRequestContext<'_>,
     ) -> CodexClientResult<EndpointResponse> {
-        let EndpointResponseMode { stream, decode } = mode;
+        let stream = matches!(mode, EndpointResponseMode::Native { stream: true });
+        let decode = !matches!(mode, EndpointResponseMode::MediaFile);
+        let passthrough = matches!(mode, EndpointResponseMode::Transcription);
         let url = endpoint_url(&self.base_url, endpoint_path);
         let trace = context
             .trace
@@ -204,7 +208,11 @@ impl CodexBackendClient {
         let set_cookie_headers = response_meta::set_cookie_headers(response.headers());
         let rate_limit_headers = response_meta::rate_limit_headers(response.headers());
         let rate_limit_observed_at = std::time::SystemTime::now();
-        let response_metadata = response_meta::response_metadata(response.headers());
+        let response_metadata = if passthrough {
+            response_meta::raw_response_metadata(response.headers())
+        } else {
+            response_meta::response_metadata(response.headers())
+        };
         let transport_metrics = CodexTransportMetrics {
             upstream_headers_ms: Some(upstream_headers_ms),
             http_version: Some(http_version),
@@ -215,18 +223,29 @@ impl CodexBackendClient {
             return Err(http_json_upstream_error(response, transport_metrics, Some(&trace)).await);
         }
 
-        let body = if stream
-            && response
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(gateway_protocol::http::is_event_stream)
-        {
+        let media = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok());
+        let raw = passthrough
+            && media.is_some_and(|value| {
+                !value
+                    .split(';')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .eq_ignore_ascii_case("application/json")
+            });
+        let body = if stream && media.is_some_and(gateway_protocol::http::is_event_stream) {
             EndpointBody::Sse(super::client_sse::http_sse_stream(response, trace, None))
         } else {
             let bytes = response.bytes().await.map_err(CodexClientError::HttpJson)?;
             trace.capture("upstream.response.body", &bytes);
-            EndpointBody::Json(bytes)
+            if raw {
+                EndpointBody::Raw(bytes)
+            } else {
+                EndpointBody::Json(bytes)
+            }
         };
         Ok(EndpointResponse {
             body,

@@ -34,6 +34,7 @@ export interface ReloginEgress {
   latencyMs?: number | null
 }
 export interface ReloginEntry {
+  emailVerification?: EmailVerification | null
   team?: import('./team-maintenance').TeamView
   credentialEgress?: ReloginEgress
   enrollmentPlan?: ReloginEnrollmentPlan | null
@@ -216,6 +217,17 @@ export function maintainReloginBatch(data: { revisions: Record<string, number>, 
 }
 export function cancelRelogin(id: string, revision: number) {
   return request<void>({ url: '/api/admin/relogin/cancel', method: 'POST', data: { id, revision } })
+}
+export interface EmailVerification {
+  challengeId: string
+  expiresAt: string
+  state: 'waiting' | 'verifying' | 'resending'
+  notice: 'required' | 'incorrect' | 'resent' | 'resend_limited' | 'mailbox_unavailable' | 'mailbox_timeout'
+  automatic: boolean
+}
+export type EmailInputAction = 'email_otp' | 'resend_email' | 'cancel'
+export function submitReloginEmail(data: { id: string, challengeId: string, action: EmailInputAction, code?: string }) {
+  return request<void>({ url: '/api/admin/relogin/input', method: 'POST', data, silent: true })
 }
 export function getReloginMaterial(id: string, options: RequestOptions = {}) {
   return request<MaintenanceMaterial>({ url: '/api/admin/relogin/material', method: 'POST', data: { id }, ...options })

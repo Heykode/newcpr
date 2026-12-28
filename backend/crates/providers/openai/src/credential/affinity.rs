@@ -290,11 +290,35 @@ pub(crate) fn derive_chat_session_affinity(
     let thread = gateway_protocol::openai::codex_account_thread_id(body, context);
     affinity.follow_only = match session.as_ref().zip(thread.as_ref()) {
         Some((session, thread)) => session != thread,
-        None => gateway_protocol::openai::codex_responses_request_semantics(body, context)
-            .subagent_kind
-            .is_some(),
+        None => gateway_protocol::openai::codex::turn_subagent_kind(
+            body,
+            gateway_protocol::openai::codex::context_turn_metadata(body, context),
+        )
+        .is_some(),
     };
     Some(affinity)
+}
+
+/// Observation records only the binding key, never the migration or Guardian preference.
+pub(crate) fn observed_codex_affinity(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+    client: &ClientApiKeyId,
+) -> Option<String> {
+    let session = gateway_protocol::openai::codex_account_session_id(body, context);
+    let affinity = if non_empty(session.as_deref()).is_some() {
+        root_session_affinity(session.as_deref(), client)?
+    } else if body
+        .get("previous_response_id")
+        .and_then(Value::as_str)
+        .is_none()
+    {
+        let hint = gateway_protocol::openai::OpenAiSchedulingSessionHint::from_context(context)?;
+        scheduling_hint_affinity(&hint, client)?
+    } else {
+        return None;
+    };
+    affinity.persistence_hash().map(ToOwned::to_owned)
 }
 
 pub(crate) fn derive_codex_session_affinity(
@@ -725,12 +749,13 @@ fn hash_text_field<'a>(hash: &mut Sha256, parts: impl Iterator<Item = &'a str> +
 
 /// Transport recovery remains independent of account affinity and cache preferences.
 pub(crate) fn derive_codex_transport_key(
-    request: &CodexResponsesRequest,
+    thread: Option<&str>,
+    conversation: Option<(&'static str, String)>,
     client: &ClientApiKeyId,
 ) -> Option<ProviderSessionAffinityKey> {
-    let (source, anchor) = non_empty(request.client_thread_id.as_deref())
+    let (source, anchor) = non_empty(thread)
         .map(|thread| ("thread-transport", thread.to_owned()))
-        .or_else(|| derive_conversation_anchor(request))?;
+        .or(conversation)?;
     session_affinity(source, anchor, None, client)?.into_key()
 }
 

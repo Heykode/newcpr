@@ -204,8 +204,8 @@ task cancellation and ordinary missing-entry/revision fences.
 - Persist optional JSONB-defaulted `stop_reason`: `account_banned` or
   `workspace_unavailable`. The worker consumes typed Provider errors; never classify
   generic HTTP 401/403, password rejection or arbitrary error text as an account ban.
-  Python recognizes explicit structured denial codes on 400/401/403 and its own
-  missing-locked-workspace result. HTTP 429 remains transient. The one exact legacy
+  Python distinguishes explicit structured denials from a directory omitting the
+  locked workspace. Omission is not a stop reason. HTTP 429 remains transient. The one exact legacy
   message `指定工作区不可访问，未回退到个人空间` is compatible with workspace unavailability.
   Terminal failed rows remain stopped until manual login, material reimport or a
   validated workspace change; settings edits and pool credential writes cannot
@@ -238,8 +238,31 @@ task cancellation and ordinary missing-entry/revision fences.
   email requirements after password/TOTP or during OAuth, and when password entry
   returns to email verification. When a server-authorized mailbox is configured,
   collect only fresh matching login mail for the current flow and submit the code privately.
-  Otherwise report `email_verification_required`. Never expose or persist codes.
-  Cover both password-page representations, no-restart cases and mailbox failures.
+  The admin-owned running process also accepts manual email input and resend through
+  `/api/admin/relogin/input`, fenced by entry and challenge ID. Automatic collection
+  and manual input compete within that same session; only explicit wrong-code errors
+  return to input. Failed pickup falls back to manual input, not a fresh login.
+  Preserve the existing total timeout, fixed egress and cancellation fence. Never
+  persist codes or include them in logs, list views, errors or export. Runtime-only
+  interaction state must disappear on process completion, cancellation and restart.
+  Cover both password-page representations, Web/OAuth challenges, stale inputs,
+  resend limits, no-restart cases and mailbox failures.
+  Sending has a stricter contract than navigation: resend uses POST with empty JSON
+  and accepts 2xx receipts, including empty/text/null bodies, as the reference does.
+  Reject explicit negative JSON, login redirects/pages and identifiable mitigation
+  challenges; do not apply security-mutation JSON-object requirements to resend.
+  Explicit GET send may navigate only to the same-origin verification
+  page; keep bare successful acknowledgements usable. Never infer that an email was
+  not sent solely because no explicit send request occurred. Preserve verification
+  page query parameters and post-MFA navigation, including the email_verification
+  alias; loading the page must not consume an additional authentication attempt.
+  Do not fall back between send/resend after an uncertain response. Cover valid
+  redirects, rejected pages, password fallback then MFA/email and unchanged deadlines.
+  Password submission retains the actual password-page Referer and query, including
+  after redirects. An unrelated password input in a verification-page document is
+  not evidence of session expiry; do not reject the entire page on that heuristic.
+  A verification URL fragment does not invalidate its pathname; strip it for HTTP
+  navigation and Referer while retaining the query and existing origin checks.
 - Old JSONB rows with an empty TOTP secret remain readable/deletable but cannot queue,
   auto-login, enable automatic recovery or push cached credentials. The list hides their
   cached credentials and reports invalid material without mutating storage. Preserve
@@ -792,7 +815,8 @@ Email matching against Antigravity OAuth pool accounts is display-only. Profiles
 - Keep `mode: quota` and `quotaRule: {accountId, usedPercent?, conditions?}` on single, batch and imported plans. A percentage (integer 1–100) selects weekly usage. Other unique conditions are `quality_abnormal`, `recovery_failed`, `account_banned`, `workspace_unavailable`. Require at least one; any selected condition can latch. Legacy percentages never enable additional conditions. Bind the current Codex OAuth account ID/user/workspace. Credential rotation alone does not invalidate a rule. Expose the rule, current display label, trigger reason and time, never stored identity or administrator context. Preserve armed time and latch across edits of settings alone.
 - All three editors freeze the account's opaque `monitorBinding` on selection. Check it against the pool and recheck the actual identity inside the save transaction. Never persist a caller's comparison value as identity. Older callers cannot silently rebind a plan to a replacement on the same account ID. Return `quotaMonitorBinding` only for a still-matching selection.
 - Batch-read only selected facts. Quality uses committed current-revision `state_probe` runs started since arming, with definitive `incorrect` status, independent of policy thresholds. Arm each plan separately under the probe admission lock using database time. Match the private `_monitorBinding` captured at claim against the scan's account snapshot; never expose it in run details or accept an unbound run. Do not infer from summaries, answer mode, unconfirmed overload, errors or missing probes. Never start a probe. A paused rule can still have explicit manual runs.
-- Only a banned account state or a confirmed terminal failure of the exact original target counts for the corresponding terminal condition. Inconclusive directory errors are not denials. Recovery failure requires automatic recovery still enabled, no per-account login pause, a still-expired eligible account and exhausted automatic attempts with explicit authentication rejection on the current binding, not an HTTP status, route error, pause, push result or historical message. These observations authorize no change to the monitored account. Only the independently configured standby plan can execute.
+- A banned account state or a confirmed terminal failure of the exact original target directly satisfies the corresponding selected condition. Recovery failure requires automatic recovery still enabled, no per-account login pause, a still-expired eligible account and exhausted automatic attempts with explicit authentication rejection on the current binding, not an HTTP status, route error, pause, push result or historical message. These observations authorize no change to the monitored account. Only the independently configured standby plan can execute.
+- For `workspace_unavailable` only, the same eligibility and exhausted retry budget also allow two consecutive automatic failures omitting the same original workspace. Check the current binding and its immediate predecessor in one batched history read across eligible entries; never filter past a different outcome. A single omission, even with zero retries, is insufficient. Empty, malformed or uncertain directories are not evidence. Use the provider's `workspaceMissing` fact; only attempts without that field may use the exact legacy static message `工作区目录未返回原工作区，请核对最新工作区列表`. An unavailable history store cannot confirm omissions or block other conditions. Never change the monitor's stop reason, workspace or retry policy.
 - WaitingQuota -> QuotaTriggered is durable before capacity/pause checks in the existing worker. Read only deduplicated monitored IDs via ProviderAdmin::read_quotas; OpenAI batches stored snapshots without network refresh. No inference hook, new scheduler or money forecast. One generic account-wide codex weekly duration window is required; ignore role position, named/image buckets, short windows, invalid percentages and expired/ambiguous observations. Unknown reset uses the existing ten-minute freshness bound.
 - Triggered plans activate through the same capacity-limited queue, settings, workspace verification, retry budget and create-only CAS. Pause may latch a trigger but cannot log in. Shutdown does not create new triggers. Manual active/verification/uncertain/maintenance work owns its row until settlement; do not invalidate its CAS to write a quota observation. Waiting-state messages are saved only when changed, not on every scan, and never replace an earlier login/push outcome. A failed early attempt can latch the threshold while retaining its failure evidence.
 - Match stable identity each time before latching. Missing/changed identities wait for an explicit rule edit; disabled scheduling is not missing identity. After trigger, reset or restart cannot rearm the plan. Cancellation clears the rule into Draft and removes any early enrollment retry/push intent, preserving settings, acquired credentials and maintenance egress for explicit manual use. An early attempt preserves its waiting plan until committed pool creation, including on failure.

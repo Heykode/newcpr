@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use gateway_core::engine::KeyLimitRejection;
+use gateway_core::engine::admission::KeyLimit;
 use gateway_core::engine::budget::{ClientBudgetCharge, ClientBudgetError, ClientBudgetPort};
 use gateway_core::error::GatewayError;
 
@@ -238,6 +240,14 @@ fn queue_service_with_snapshots(
     admissions: Arc<QueueAdmissions>,
     max_waiting: u32,
 ) -> (DefaultExecutionService, RuntimeSnapshotHandle) {
+    queue_service_with_store(admissions, max_waiting, Arc::default())
+}
+
+fn queue_service_with_store(
+    admissions: Arc<QueueAdmissions>,
+    max_waiting: u32,
+    store: Arc<TrackingExecutionStore>,
+) -> (DefaultExecutionService, RuntimeSnapshotHandle) {
     let snapshots = RuntimeSnapshotHandle::new(
         start_snapshot_with_policy(
             1,
@@ -255,7 +265,7 @@ fn queue_service_with_snapshots(
     );
     let service = DefaultExecutionService::new(
         snapshots.clone(),
-        Arc::new(TrackingExecutionStore::default()),
+        store,
         ProviderRegistry::default(),
         admissions,
         Arc::new(UnusedCircuits),
@@ -451,7 +461,8 @@ fn key_queue_reclaims_cancelled_positions_and_wakes_only_the_next_request() {
     block_on(async {
         for at_head in [true, false] {
             let admissions = Arc::new(QueueAdmissions::default());
-            let service = queue_service(admissions.clone(), 2);
+            let store = Arc::new(TrackingExecutionStore::default());
+            let (service, _) = queue_service_with_store(admissions.clone(), 2, store.clone());
             let start = || service.start(request(&service, ClientTransport::HttpSse));
             let running = start().await.unwrap();
             let mut other = start();
@@ -484,6 +495,10 @@ fn key_queue_reclaims_cancelled_positions_and_wakes_only_the_next_request() {
                     .unwrap(),
             );
             assert_eq!(admissions.grants.load(Ordering::SeqCst), 3);
+            let rejected = store.key_rejections.lock().unwrap();
+            assert_eq!(rejected.len(), 1);
+            assert_eq!(rejected[0].limit, KeyLimit::QueueFull);
+            assert_eq!(rejected[0].request.client_transport, "http_sse");
         }
     });
 }
@@ -515,16 +530,68 @@ fn key_queue_disabled_and_rpm_rejections_do_not_wait() {
         let admissions = Arc::new(QueueAdmissions::default());
         admissions.busy.store(true, Ordering::SeqCst);
         admissions.rate_limited.store(rpm, Ordering::SeqCst);
-        let service = queue_service(admissions.clone(), max_waiting);
-        let result = futures::executor::block_on(
-            service.start(request(&service, ClientTransport::HttpJson)),
+        let store = Arc::new(TrackingExecutionStore::default());
+        let (service, _) = queue_service_with_store(admissions.clone(), max_waiting, store.clone());
+        let (transport, kind, limit) = if rpm {
+            (
+                ClientTransport::HttpJson,
+                GatewayErrorKind::KeyRateLimited,
+                KeyLimit::Rate,
+            )
+        } else {
+            (
+                ClientTransport::WebSocket,
+                GatewayErrorKind::KeyConcurrencyLimited,
+                KeyLimit::Concurrency,
+            )
+        };
+        let error = block_on(service.start(request(&service, transport)))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), kind);
+        let rejected = store.key_rejections.lock().unwrap();
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].limit, limit);
+        assert_eq!(rejected[0].name_snapshot.as_deref(), Some("queue-test"));
+        let snapshot = &rejected[0].request;
+        assert_eq!(error.observed_request_id(), Some(&snapshot.id));
+        assert_eq!(snapshot.client_transport, transport.as_str());
+        assert_eq!(
+            snapshot.requested_model.as_ref().unwrap().as_str(),
+            "gpt-start"
         );
-        assert!(
-            matches!(result, Err(error) if error.kind() == if rpm { GatewayErrorKind::KeyRateLimited } else { GatewayErrorKind::KeyConcurrencyLimited })
-        );
+        assert!(snapshot.admission_decision_ms.is_some());
+        assert_eq!(store.creates.load(Ordering::SeqCst), 0);
+        assert!(store.attempts.lock().unwrap().is_empty());
         assert_eq!(admissions.attempts.load(Ordering::SeqCst), 1);
         assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
     }
+}
+
+#[test]
+fn key_limits_exclude_probes_and_budget_rejections() {
+    let admissions = Arc::new(QueueAdmissions::default());
+    let store = Arc::new(TrackingExecutionStore::default());
+    let (service, _) = queue_service_with_store(admissions.clone(), 1, store.clone());
+    admissions.rate_limited.store(true, Ordering::SeqCst);
+    let probe = block_on(service.start(request(&service, ClientTransport::InternalProbe)));
+    assert!(
+        matches!(probe, Err(e) if e.kind() == GatewayErrorKind::KeyRateLimited
+        && e.observed_request_id().is_none())
+    );
+    admissions.rate_limited.store(false, Ordering::SeqCst);
+    admissions.busy.store(true, Ordering::SeqCst);
+    let service = service.with_budget(Arc::new(Budget {
+        reject: true,
+        active: Arc::new(AtomicBool::new(true)),
+        ..Default::default()
+    }));
+    let budget = block_on(service.start(request(&service, ClientTransport::HttpJson)));
+    assert!(
+        matches!(budget, Err(e) if e.kind() == GatewayErrorKind::RateLimited
+        && e.observed_request_id().is_none())
+    );
+    assert!(store.key_rejections.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -599,7 +666,8 @@ fn key_queue_timeout_and_cancelled_request_return_capacity() {
     use futures::FutureExt as _;
     let admissions = Arc::new(QueueAdmissions::default());
     admissions.busy.store(true, Ordering::SeqCst);
-    let service = queue_service(admissions.clone(), 1);
+    let store = Arc::new(TrackingExecutionStore::default());
+    let (service, _) = queue_service_with_store(admissions.clone(), 1, store.clone());
     assert!(
         service
             .start(request(&service, ClientTransport::HttpJson))
@@ -612,6 +680,10 @@ fn key_queue_timeout_and_cancelled_request_return_capacity() {
         matches!(result, Err(error) if error.kind() == GatewayErrorKind::ConcurrencyQueueTimeout)
     );
     assert_eq!(admissions.grants.load(Ordering::SeqCst), 0);
+    let rejected = store.key_rejections.lock().unwrap();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].limit, KeyLimit::QueueTimeout);
+    assert!(rejected[0].request.admission_decision_ms.unwrap() > 0);
 }
 
 fn request(service: &DefaultExecutionService, transport: ClientTransport) -> StartExecution {
@@ -2978,6 +3050,7 @@ impl ClientApiKeyUsageSink for RecordingClientApiKeyUsage {
 
 #[derive(Default)]
 struct TrackingExecutionStore {
+    key_rejections: Mutex<Vec<KeyLimitRejection>>,
     touched: AtomicBool,
     probe_failures: Mutex<Vec<String>>,
     requests: Mutex<Vec<NewModelRequest>>,
@@ -3044,6 +3117,14 @@ impl TrackingExecutionStore {
 
 #[async_trait]
 impl ExecutionStore for TrackingExecutionStore {
+    async fn record_key_limit_rejection(
+        &self,
+        rejection: KeyLimitRejection,
+    ) -> Result<(), StoreError> {
+        self.key_rejections.lock().unwrap().push(rejection);
+        Ok(())
+    }
+
     async fn record_operational_failure(
         &self,
         failure: gateway_core::diagnostics::OperationalFailure,
@@ -3424,13 +3505,16 @@ fn start_snapshot_with_scope(
             UpstreamModelId::new("gpt-start").expect("model ID"),
             capabilities,
         )],
-        vec![ClientPolicy::new(
-            ClientApiKeyId::new("key_start_test").expect("client API key ID"),
-            PlaintextClientApiKey::new("sk_start_test").expect("plaintext client API key"),
-            scope,
-            enabled,
-            limits,
-        )],
+        vec![
+            ClientPolicy::new(
+                ClientApiKeyId::new("key_start_test").expect("client API key ID"),
+                PlaintextClientApiKey::new("sk_start_test").expect("plaintext client API key"),
+                scope,
+                enabled,
+                limits,
+            )
+            .with_name_snapshot(Some("queue-test".into())),
+        ],
     )
     .expect("start snapshot")
 }

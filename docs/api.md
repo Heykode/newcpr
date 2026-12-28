@@ -36,8 +36,10 @@ Client Key 鉴权后，`requireCodexClient` 控制是否只允许能从请求头
 
 `minCodexDesktopVersion` 与 `minCodexCliVersion` 独立生效；只接受 SemVer，`null`
 表示不限制，比较忽略构建元数据。已识别客户端缺少所需版本、版本非法或过低时返回
-`400 Bad Request`。桌面端优先使用 `version`，其次是应用版本后缀；共享 App Server 的
-TUI 按 Core 版本检查。手机远控标记完整且未提供应用版本时只识别身份，不能用远控版本代替
+`400 Bad Request`。桌面端优先使用 `version`，未提供时取 UA 后缀 `(Codex Desktop; <应用版本>)`。
+若 `version` 与 UA 前缀 `Codex Desktop/<Core 版本>` 中的有效 Core 版本完全相同，
+且 UA 包含应用版本后缀，则按后缀校验。共享 App Server 的 TUI 按 Core 版本检查。
+手机远控标记完整且未提供应用版本时只识别身份，不能用远控版本代替
 应用版本；显式提供非法应用版本仍按版本规则拒绝。
 
 低版本响应使用 OpenAI 风格错误格式：
@@ -148,7 +150,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
-| `POST` | `/v1/audio/transcriptions` | 上传单个音频文件进行[语音听写](#语音听写)，返回 JSON 或纯文本 |
+| `POST` | `/v1/audio/transcriptions` | 上传录音进行[语音听写](#语音听写)，原样返回上游成功响应正文 |
 | `POST` | `/v1/openai/backend-api/files` | 创建[视频](#视频直传与读取)或 [Sound 状态文件](#sound-声音生成)，获取上传地址 |
 | `POST` | `/v1/openai/backend-api/files/{file_id}/uploaded` | 由创建文件的账号确认上传 |
 | `POST` | `/v1/openai/backend-api/ps/mcp` | 发现和调用视频工具和 [Sound](#sound-声音生成) |
@@ -172,18 +174,18 @@ Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩
 混合分组只从允许听写的组中选择 ChatGPT OAuth 账号，使用账号业务出口。
 不按 Live 的套餐门槛排除免费或未知套餐，实际资格和额度由上游决定。听写与 Live、Sound 分开授权。
 
-请求使用 `multipart/form-data`，每个字段最多一次。`file` 必须是非空音频，不能在其他字段上传文件。
-`language` 可选；兼容 `model`、`prompt`，但不用于选模型或发送提示词。`stream` 只能省略或为 `false`。
-`response_format` 默认为 `json`，仅返回 `{"text":"..."}`；`text` 返回纯文本。未知字段、重复字段和不支持的格式返回 `400`。
-上游成功响应缺少字符串 `text` 时返回 `502`，不透传原始响应中的资源指针或会话信息。
+请求须带唯一的、含非空 `boundary` 的 `multipart/form-data` Content-Type，正文不能为空，否则返回 `400`。
+网关原样转发表单，包括原始文件名、文件字节、提示词、字段顺序、重复字段和扩展参数。发送前请移除无关隐私信息。
+字段是否有效由上游判断。`model` 不参与网关的模型映射、模型限制或计费。
 
-网关通常边接收边转发音频，`language` 和 `response_format` 也可以放在文件之后。响应仍是一次性返回。
-上传过程中发现超限或格式错误时，上游可能已收到部分音频，网关会中止上传，不自动重放一次性上传流。
+网关通常边接收边转发表单。收齐成功响应后保留上游正文和 `Content-Type`，包括资源引用及会话元数据。
+`response_format=text` 和 `stream=true` 也随表单转发；上游仍可返回 JSON，网关不提取纯文本或模拟 SSE。
+上传过程中发现超限或读取错误时，上游可能已收到部分数据，网关会中止上传，不自动重放一次性上传流。
 听写转发不创建临时文件，也不把音频写入出站请求诊断。另行开启[入口报文转储](../deploy/README.md#持久化与备份)
 或命中独立的原始报文采集任务时，采集内容可能包含已读取的音频。
 
 整个表单共用鉴权时的 `responsesMaxDecompressedBodyBytes` 上限（默认 64 MiB），包括分块上传与结束边界后的数据。
-非音频部分（表单头、边界和文本字段等）合计最多 64 KiB。超限返回 `413 request_too_large`。
+不再对非音频字段单独限长。总量超限返回 `413 request_too_large`。
 
 ### 视频直传与读取
 
@@ -413,6 +415,10 @@ HTTP/SSE 与 WebSocket 共用此规则，发送阶段不再重复转换角色。
 更改账号选择、缓存键或允许跨账号复用密文。流内明确 `invalid_prompt` 归类为请求错误，
 不作为账号不可用或容量累计冻结的依据。
 
+Responses 使用上游 HTTP/SSE 时，每次尝试从发送起，连接、上传、等待响应头和读取错误正文共用 300 秒，
+连接另有 15 秒上限。错误正文超时保留已知的上游状态和请求 ID，不透传残缺正文或据此重放请求。
+成功响应头开启独立的 300 秒正文空闲计时，每收到一个数据块重新计时，不限制持续输出的总时长。
+
 Responses WebSocket 仅接受文本 `response.create`，同一连接串行执行。当前响应期间收到的后续业务帧
 留在有界接收队列中，待当前响应完成终结和写出后再逐条校验、准入与执行，不因请求提前到达而断开。
 这对齐 Codex 客户端 `stream_request` 持锁至本轮结束的串行行为，不表示支持额外控制消息类型。
@@ -439,6 +445,16 @@ Codex OAuth 的 SSE 客户端可以每轮提交完整历史。复用同一上游
 请求配置和历史前缀匹配上一轮已完成的输入、输出，网关使用 `previous_response_id` 和新增输入续接。
 换连接或历史不匹配时发送本次完整输入。此优化用于 `store=false` 的流式生成请求；显式续接、
 下游原生 WS 沿用各自的传输合同，不自动裁剪历史。启用隐私规则也允许该优化：先完成隐私改写，再比较实际出站历史；规则结果或配置不匹配时退回完整输入。
+
+仅对 `/v1/responses` HTTP 流式请求，若上游 WS 以 400 `unsupported_persisted_item_context`
+拒绝网关自动补入的 `previous_response_id`，且 `error.param` 正好指向该字段，网关在尚未提交输出且允许重试时，
+用原账号重发一次本轮完整输入。优先使用新 WS，发送前可按原规则回退到 HTTP。
+客户端显式续接、Chat 和已经输出正文的请求不触发此恢复。
+
+符合自动续接条件且带非空完整历史的 HTTP 请求（Responses SSE、Chat JSON/SSE）优先复用空闲 WS。
+有多条空闲连接时选择匹配历史前缀最长的一条，等长优先包含上次输出的匹配；取得连接后再次校验。
+同一实例内每个连接池键遇到并发才按需扩至最多三条，共用账号建连限制和代理物理连接上限。
+等待超时且允许回退时，改用 HTTP/SSE 发送完整输入。该优化不保证上游缓存命中，计费依据仍为实际用量。
 
 携带 `anthropic-version` 时，模型列表返回 Messages 格式
 `{ data, first_id, last_id, has_more }`。支持 `after_id`、`before_id` 和 `limit`，默认 20、
@@ -676,6 +692,19 @@ Antigravity 的非空 `plan_description` 在不与账号套餐冲突时用作展
 邮箱大小写无关匹配并展示 2FA 标记。按已锁定身份/工作区、明确工作区选择或唯一邮箱
 候选关联号池统计；同邮箱多工作区未明确目标时计数为 `null`，不能将其当作 0
 或合计值。尚未入池的资料计数为 0，账号 ID 和最近成功时间为空。
+
+运行中的邮箱验证另返回可空 `emailVerification`：`challengeId`、`expiresAt`、
+`state`（`waiting` / `verifying` / `resending`）、`notice` 和 `automatic`。
+`notice` 为 `required`、`incorrect`、`resent`、`resend_limited`、
+`mailbox_unavailable` 或 `mailbox_timeout`。该状态仅来自当前进程，不改变持久任务状态。
+管理员 `POST /api/admin/relogin/input` 接受 `id`、`challengeId`、`action` 和可选 `code`：
+`email_otp` 必须提交 6 位 ASCII 数字，`resend_email` 与 `cancel` 不接受 `code`。
+200 仅表示受理，最终验证状态由列表轮询；验证码格式错误返回 400，未知字段或
+字段类型错误沿用 422；任务结束、过期、
+步骤变化或重复提交返回 409。取消复用任务取消与迟到结果隔离，不自动推送或重试。
+请求验证码不回显、不记日志、不落库；所有入口仍要求管理员认证，列表和输入接口的
+成功响应设置 `Cache-Control: no-store`。
+
 凭证替换、成功事件去重和计数在同一数据库事务中提交；号池已提交而重登资料库
 收尾失败时，计数仍保留，但资料状态仍按原合同进入“推送待核实”，不自动重放。
 已有账号推送在提交前完成凭据格式与身份检查；此阶段失败只返回操作错误，保留
@@ -984,9 +1013,15 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 正常请求即使用量取整为 0% 也保留使用证据，主动刷新不会清除，具名桶不算作通用桶使用。
 `premium` 仅为活动标识且只返回通用额度窗口时，使用证据记在通用桶；有独立额度明细时仍按各自归属处理。
 同批到期窗口合并一次请求，持久 CAS 防止跨进程、重启重复领取；已领取请求超时或取消不自动重放。
-已登记周期曾有用量或触顶，而到期前的新观测归零且未触顶时，以观测时刻登记提前重置，五分钟后按原规则复查；实际使用过则不重复预热。边界、确认及使用时间均保留亚秒精度，兼容旧整秒记录。
-无重置时间则等待观测；停用、凭据不可用、额度耗尽、调度暂停或模型不允许时不执行。
-复查失败最多每 5 分钟重查。预热沿账号原有出口执行，不绕过账号的代理或固定 IPv6。
+已登记周期曾有用量或触顶，而到期前的新观测归零且未触顶时，以观测时刻登记提前重置，满 5 分钟后复查，仍空闲才预热。
+始终为 0% 的窗口仍按原边界处理。边界、确认及使用时间均保留亚秒精度，兼容旧整秒记录。
+无重置时间则等待观测；停用、凭据不可用、额度耗尽、调度暂停或模型不允许时不执行预热。
+重置后的复查失败最多每 5 分钟重查。预热沿账号原有出口执行，不绕过账号的代理或固定 IPv6。
+
+为发现提前重置，正常账号连续 30 分钟无新通用额度数据时，后台可额外查询一次额度。
+仅限开启重置预热、周期大于 5 小时、本周期已观察到非零用量或触顶且尚未到期的通用窗口。
+仅更新套餐或具名额度不推迟复查。同一账号的多个窗口共用一次查询，失败或重启仍保留 30 分钟间隔，积压时分批查询。
+冷却或冻结期间跳过额外查询；已耗尽、额度暂停或有已使用窗口到期的账号仍由常规额度任务复核。
 
 ### 账号模型限制
 
@@ -1074,6 +1109,7 @@ OpenAI OAuth 账号白名单精确包含映射后的上游 ID 时，允许请求
 ### 凭据更新
 
 OpenAI 的 CPR 导出保持 OAuth 账号的既有 token 与过期时间字段。
+`cookies` 仅含登录会话及设备标识的快照，不含 Redis 中的临时 Cloudflare Cookie；导入时不使用文件内的 Cookie。
 
 OpenAI rotation 请求字段为：
 
@@ -1170,6 +1206,7 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
   后台每 30 秒检查触发条件。各窗口独立确认恢复，时间到期本身不会直接解除账号耗尽。
 - OpenAI 未耗尽账号的非零用量窗口超过 `resetAt + 2 分钟` 后也会主动刷新，并沿用 30 分钟重试节流；
   零用量窗口不触发这类额外刷新。以成功上游观测更新额度，不因时间到期直接清零本地用量。
+- OpenAI 长周期通用窗口开启重置预热后，满足上述空闲复查条件时也可在原定重置前查询额度。
 - 账号级窗口在明确放行时，也可通过连续两次新鲜、已知用量且未触顶的观测恢复，允许 `resetAt` 持续前移。
   缺失窗口、未知用量或再次触顶会中断该窗口证据；旧观测、重复观测、
   耗尽前观测不推进恢复。新一轮耗尽不复用旧进度，额度恢复不改变凭据错误或启停状态。
@@ -1726,9 +1763,11 @@ requestTuning
 初装和升级时 `openaiRequestSettings.correlationScope` 默认为 `client_account`，可选 `client_key`。
 全量保存时该字段与顶层 `maxRpmPerAccount` 都必须显式提交；旧脚本需先读取当前设置，不能靠省略字段恢复默认值。
 连接池组包含 enabled、maxAgeMs（默认 3300000）、fastPathBudgetMs（默认 800，1..15000）、idleTimeoutMs（默认 300000，非零）、streamIdleTimeoutMs（默认 300000，0 表示传输默认）。已创建连接保留创建时寿命；在线修改不重建共享池。每账号有效并发只限制同时建连，成功/失败/取消释放，普通请求并发独立不变。
-`fastPathBudgetMs` 以连续无进展计时。TCP 连通、实际收到代理、TLS 或 WS 握手数据后重新计时。
+普通建连排队仍计入首次等待。完整历史的并发分支等待空闲连接、账号建连名额和代理名额共用一个 `fastPathBudgetMs` 期限，其他分支归还、取消或重试均不延长。
+并发分支开始建连后单独按连续无进展计时。TCP 连通、实际收到代理、TLS 或 WS 握手数据后重新计时。
 共享建连沿用已有进展；停滞到期后，仅允许回退且尚未发送业务请求的调用改用 HTTP/SSE。
 后台建连可继续，但不能重置已耗尽的前台等待。仍受 15 秒建连上限和剩余连接预算限制。
+请求诊断中，`websocket_fast_path_budget` 回退的 `preconnectContinues` 仅在已启动或共享池化建连时为 `true`；仅等待名额或非池化建连超时为 `false`。
 旧 YAML 及旧数据库 tuning 在首次启动一次导入，之后数据库权威。enabled=false 保留，不提供全局 maxConnecting 覆盖账号上限。
 Guardian 开关默认 true，仅结构化同步审核且有权限的原生账号优先使用 `codex-auto-review`，不覆盖显式模型映射或已确认的续接模型。
 国家策略为 `{"mode":"default"}`（默认，发送 null）、`{"mode":"follow_location"}`（代理位置优先于已启用全局位置，无位置发送 null）、`{"mode":"passthrough"}`（保留原字段）或 `{"mode":"custom","country":"JP"}`（两个大写 ASCII 字母）。策略仅用于 Codex OAuth 账号，在实际选号后应用于原生 HTTP/WS 正文的顶层 `request_country`。透传保留客户端显式 null 或字段缺失，不改写 `client_metadata` 中的同名字段。时区和搜索位置覆盖独立处理；本地没有上游 API Key 账号运行路径。
@@ -2339,6 +2378,16 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 状态和连接退出事实判断，不从任意文案或客户端状态码猜测。SSE 返回 HTTP 200 仍可能在流内失败。
 `attempts[].downstreamCommitted` 的 null 表示未记录，不能解释为 false；`attemptsComplete:false`
 明确提示尝试链路可能不完整，不把现有日志拼成已证明完整的请求历史。
+
+`GET /api/admin/operations/errors` 的 `statusCode` 匹配客户端或上游任一侧。
+`clientStatusCode` 和 `upstreamStatusCode` 只匹配指定侧，多个条件须同时满足。
+运维事件只有上游状态，不借用关联请求的客户端状态。
+
+外部请求在 Key 准入时因限频、并发已满且不排队、队列已满或排队超时被拒绝，
+分别记为 `key_rate_limited`、`key_concurrency_limited`、`key_concurrency_queue_full`、
+`key_concurrency_queue_timeout`。错误来源为 `proxy`，客户端状态为 429。可在全部平台按当时的 Key 名称查找。
+只记录准入耗时，不产生上游状态、平台、账号、尝试、执行耗时或费用。计入失败数，不计入执行并发。
+账号排队仍使用 `concurrency_queue_full`、`concurrency_queue_timeout`，不改变客户端错误码。
 
 
 ### v3.54.5 配额与原生调度补充

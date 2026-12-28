@@ -4,7 +4,7 @@ import type { ReloginEntry, ReloginList } from '@/api/modules/relogin'
 import type { ReportSummary } from '@/api/modules/team-desk'
 import type { TeamAction, TeamBatch, TeamCommand, TeamMember, TeamTarget, TeamView } from '@/api/modules/team-maintenance'
 import { ChevronDown, RefreshCw, Settings2, Upload, UserPlus } from '@lucide/vue'
-import { useEventListener, useIntervalFn } from '@vueuse/core'
+import { useEventListener, useIntervalFn, useNow } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getQualityMonitoring } from '@/api/modules/quality-ops'
@@ -35,6 +35,7 @@ import { accountCreateEgress, accountImportQualityTemplate, accountImportSetting
 import MaintenanceProxySelect from '../accounts/components/MaintenanceProxySelect.vue'
 import AccountName from '../relogin/components/AccountName.vue'
 import ReloginEgress from '../relogin/components/ReloginEgress.vue'
+import ReloginEmailVerification from '../relogin/components/ReloginEmailVerification.vue'
 import ReloginSessionStatus from '../relogin/components/ReloginSessionStatus.vue'
 import { enrollmentPreview } from '../relogin/enrollment-plan'
 import AccountList from '../relogin/index.vue'
@@ -52,6 +53,8 @@ import TeamInbox from './TeamInbox.vue'
 const route = useRoute()
 const list = shallowRef<ReloginList>()
 const entries = computed(() => list.value?.items ?? [])
+const emailChallenges = computed(() => entries.value.filter(entry => entry.emailVerification))
+const emailNow = useNow({ scheduler: callback => useIntervalFn(callback, 1000) })
 const accountList = ref<InstanceType<typeof AccountList>>()
 const syncingMail = ref(false)
 const reportRefresh = ref(0)
@@ -144,7 +147,7 @@ async function reload(poll = false) {
       detail.value = null
     }
     selectingMother = false
-    if (!poll || !detailCurrent.value || !detail.value)
+    if (!poll || ((!busy.value && !accountBusy.value) && (!detailCurrent.value || !detail.value)))
       await loadDetail()
   }
   catch (error) {
@@ -190,7 +193,8 @@ watch(workspaceId, () => {
 onMounted(reload)
 const trackingRotation = computed(() => tab.value === 'accounts' && !paused.value && entries.value.some(rotatingTotp))
 function pollList() {
-  if (!busy.value && !accountBusy.value && !loading.value && !document.hidden)
+  // Long maintenance requests can pause for email input before returning their receipt.
+  if (!loading.value && !document.hidden)
     void reload(true)
 }
 const { pause } = useIntervalFn(pollList, computed(() => trackingRotation.value && !failure.value ? 1500 : 5000))
@@ -906,6 +910,12 @@ const resumable = computed(() => current.value && (autoTask.value || current.val
       <p v-if="!mothers.length" class="text-cp-sm text-cp-text-secondary">
         先导入或登记母号，再刷新它的工作区。
       </p>
+    </section>
+    <section v-if="tab !== 'accounts' && emailChallenges.length" class="grid gap-3 border-b border-cp-border-secondary pb-3" aria-label="待完成邮箱验证">
+      <div v-for="entry in emailChallenges" :key="entry.id" class="min-w-0">
+        <AccountName :row="entry" />
+        <ReloginEmailVerification :row="entry" :now="emailNow.getTime()" @changed="reload(true)" />
+      </div>
     </section>
     <TeamInbox v-if="tab === 'mail' || syncingMail" v-show="tab === 'mail'" v-model:syncing="syncingMail" />
     <NumberDesk v-if="tab === 'numbers'" :entries="entries" @refresh-entries="reload()" />

@@ -15,11 +15,30 @@ fn waiting_trigger(entry: &ReloginEntry) -> Option<&EnrollmentQuotaTrigger> {
         .as_ref()
 }
 
-fn failed_recovery(
-    entry: &ReloginEntry,
+enum RecoveryEvidence<'a> {
+    Confirmed(EnrollmentCondition),
+    MissingWorkspace(&'a ReloginAttempt),
+}
+
+fn missing_workspace(attempt: &ReloginAttempt) -> bool {
+    attempt.source == ReloginAttemptSource::Automatic
+        && attempt.operation.is_none()
+        && attempt.result == ReloginAttemptResult::Failed
+        && attempt.push_result == ReloginPushResult::NotRequested
+        && !attempt.effect_unconfirmed
+        && !attempt.authentication_rejected
+        && attempt.finished_at.is_some_and(|end| end >= attempt.started_at)
+        // Pre-marker history recorded only this exact, provider-owned static message.
+        && attempt.workspace_missing.unwrap_or(
+            attempt.message == "工作区目录未返回原工作区，请核对最新工作区列表",
+        )
+}
+
+fn failed_recovery<'a>(
+    entry: &'a ReloginEntry,
     account: &AccountRecord,
     settings: &ReloginSettings,
-) -> Option<EnrollmentCondition> {
+) -> Option<RecoveryEvidence<'a>> {
     let target = entry.attempted_target.as_ref()?;
     let attempt = entry.last_attempt.as_ref()?;
     if entry.status != ReloginStatus::Failed
@@ -39,16 +58,23 @@ fn failed_recovery(
         return None;
     }
     match entry.automatic_stop_reason() {
-        Some(ReloginStopReason::AccountBanned) => Some(AccountBanned),
-        Some(ReloginStopReason::WorkspaceUnavailable) => Some(WorkspaceUnavailable),
+        Some(ReloginStopReason::AccountBanned) => Some(RecoveryEvidence::Confirmed(AccountBanned)),
+        Some(ReloginStopReason::WorkspaceUnavailable) => {
+            Some(RecoveryEvidence::Confirmed(WorkspaceUnavailable))
+        }
         None if worker::needs_relogin(account)
             && entry.automatic
             && !entry.maintenance.login_paused
             && attempt.source == ReloginAttemptSource::Automatic
-            && attempt.authentication_rejected
             && entry.automatic_attempts > settings.max_retries =>
         {
-            Some(RecoveryFailed)
+            if attempt.authentication_rejected {
+                Some(RecoveryEvidence::Confirmed(RecoveryFailed))
+            } else if entry.automatic_attempts >= 2 && missing_workspace(attempt) {
+                Some(RecoveryEvidence::MissingWorkspace(attempt))
+            } else {
+                None
+            }
         }
         None => None,
     }
@@ -94,6 +120,7 @@ impl DefaultReloginService {
         let mut ids = BTreeSet::new();
         let mut weekly_ids = BTreeSet::new();
         let mut probe_ids = BTreeSet::new();
+        let mut workspace_ids = BTreeSet::new();
         for trigger in entries.iter().filter_map(waiting_trigger) {
             let rule = &trigger.rule;
             ids.insert(rule.account_id.as_str());
@@ -102,6 +129,9 @@ impl DefaultReloginService {
             }
             if rule.conditions.contains(&QualityAbnormal) {
                 probe_ids.insert(rule.account_id.as_str());
+            }
+            if rule.conditions.contains(&WorkspaceUnavailable) {
+                workspace_ids.insert(rule.account_id.as_str());
             }
         }
         if ids.is_empty() {
@@ -112,17 +142,49 @@ impl DefaultReloginService {
             .filter(|account| ids.contains(account.id.as_str()))
             .map(|account| (account.id.as_str(), account))
             .collect();
-        let failures: BTreeMap<_, _> = entries
-            .iter()
-            .filter_map(|entry| {
-                let account =
-                    *accounts.get(entry.attempted_target.as_ref()?.account_id.as_str())?;
-                Some((
-                    account.id.as_str(),
-                    failed_recovery(entry, account, settings)?,
-                ))
-            })
-            .collect();
+        let mut failures = BTreeMap::new();
+        let mut missing = BTreeMap::new();
+        for entry in entries.iter() {
+            let Some(target) = &entry.attempted_target else {
+                continue;
+            };
+            let Some(&account) = accounts.get(target.account_id.as_str()) else {
+                continue;
+            };
+            let id = account.id.as_str();
+            match failed_recovery(entry, account, settings) {
+                Some(RecoveryEvidence::Confirmed(reason)) => {
+                    failures.insert(id, reason);
+                }
+                Some(RecoveryEvidence::MissingWorkspace(attempt)) if workspace_ids.contains(id) => {
+                    missing.insert(entry.id.as_str(), (id, attempt));
+                }
+                _ => {}
+            }
+        }
+        if !missing.is_empty() {
+            let cursors = missing
+                .iter()
+                .map(|(&entry, (_, attempt))| (entry.to_owned(), attempt.id.clone()))
+                .collect();
+            // Never skip a different failure to find two matches. History outages must
+            // not block unrelated triggers or turn a single miss into a denial.
+            if let Ok(previous) = self.store()?.previous_attempts(&cursors).await {
+                for (entry, (id, current)) in missing {
+                    if let Some(prior) = previous.get(entry)
+                        && missing_workspace(prior)
+                        && prior.account_id == current.account_id
+                        && prior.workspace_id == current.workspace_id
+                        && prior.id != current.id
+                        && prior
+                            .finished_at
+                            .is_some_and(|end| end <= current.started_at)
+                    {
+                        failures.insert(id, WorkspaceUnavailable);
+                    }
+                }
+            }
+        }
         let requests: Vec<_> = weekly_ids
             .into_iter()
             .filter_map(|id| accounts.get(id).copied())

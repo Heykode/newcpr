@@ -58,7 +58,7 @@ const items = computed(() => orderedPanelQuotaWindows(props.windows)
       </div>
       <div class="flex min-w-0 items-center gap-3">
         <div
-          class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-cp-border-secondary"
+          class="cp-progress-track h-1.5 min-w-0 flex-1 rounded-full bg-cp-border-secondary"
           role="progressbar"
           :aria-label="`${item.label}剩余额度`"
           aria-valuemin="0"

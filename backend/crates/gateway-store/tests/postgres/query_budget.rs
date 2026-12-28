@@ -122,6 +122,82 @@ async fn store_reserves_one_slot_within_the_background_limit_for_request_writes(
 }
 
 #[tokio::test]
+async fn request_writes_share_one_deadline_for_slot_and_connection() {
+    use gateway_core::{
+        diagnostics::OperationalFailure, engine::ExecutionStore, error::StoreErrorKind,
+    };
+    use gateway_store::{StorePoolConfig, postgres::PgExecutionStore};
+
+    let Some(db) = TestDatabase::create("writer_deadline").await else {
+        return;
+    };
+    let budget = ObservabilityQueryBudget::for_store(StorePoolConfig {
+        max_connections: 2,
+        acquire_timeout_seconds: 1,
+        ..Default::default()
+    })
+    .unwrap();
+    let store = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
+    let request = super::execution::accepted_request("req_writer_deadline");
+    // 单独占住后台名额，避免释放报表时顺带给写入归还业务池连接。
+    let mut report = budget.run_stream(&db.admin, "hold slot", |connection| {
+        async_stream::stream! {
+            yield Ok(());
+            drop(connection);
+        }
+    });
+    report.try_next().await.unwrap().unwrap();
+    let write = || store.create_model_request(request.clone());
+    let event = || {
+        store.record_operational_failure(OperationalFailure::new(
+            "test",
+            "writer_deadline",
+            "unavailable",
+            "synthetic failure",
+        ))
+    };
+    let (request_result, event_result) = tokio::time::timeout(Duration::from_millis(1500), async {
+        tokio::join!(write(), event())
+    })
+    .await
+    .expect("a busy slot must not stall the writer indefinitely");
+    assert_eq!(
+        request_result.unwrap_err().kind(),
+        StoreErrorKind::Unavailable
+    );
+    assert_eq!(
+        event_result.unwrap_err().kind(),
+        StoreErrorKind::Unavailable
+    );
+
+    let held = [
+        db.pool.acquire().await.unwrap(),
+        db.pool.acquire().await.unwrap(),
+    ];
+    let mut second = write();
+    assert!(futures::poll!(&mut second).is_pending());
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    drop(report);
+    let error = tokio::time::timeout(Duration::from_millis(750), second)
+        .await
+        .expect("acquiring the slot must not restart the connection deadline")
+        .unwrap_err();
+    assert_eq!(error.kind(), StoreErrorKind::Unavailable);
+    drop(held);
+    write()
+        .await
+        .expect("a new write can use the released slot");
+    event().await.unwrap();
+    let count: i64 =
+        sqlx::query_scalar("select count(*) from ops_events where operation='writer_deadline'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn observation_timeout_is_scoped_and_restored_on_reused_connections() {
     let Some(database) = TestDatabase::create("budget_restore").await else {
         return;

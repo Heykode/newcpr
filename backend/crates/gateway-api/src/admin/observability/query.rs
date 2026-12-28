@@ -269,12 +269,19 @@ pub fn parse_datetime(value: Option<&str>) -> Result<Option<DateTime<Utc>>, Wire
 
 /// 解析 HTTP 状态码。
 pub fn parse_status(value: Option<i64>) -> Result<Option<u16>, WireValidationError> {
+    parse_status_field(value, "statusCode")
+}
+
+pub(super) fn parse_status_field(
+    value: Option<i64>,
+    field: &'static str,
+) -> Result<Option<u16>, WireValidationError> {
     value
         .map(|value| {
             u16::try_from(value)
                 .ok()
                 .filter(|value| (100..=599).contains(value))
-                .ok_or_else(|| WireValidationError::new("statusCode"))
+                .ok_or_else(|| WireValidationError::new(field))
         })
         .transpose()
 }

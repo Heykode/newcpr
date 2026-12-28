@@ -20,8 +20,8 @@ rerun HTTP/WS schema compatibility plus workspace checks after changing it.
 ## 原生请求与图片流
 
 - Responses HTTP 先鉴权再读取正文。分块 zstd 的所有帧共用鉴权快照的解压上限，
-  每帧回溯窗口仍独立限制为 64 MiB。收包与解压计时可以重叠。历史匹配只在完整字节
-  一致时复用上传摘要；改写或索引失效时重新计算，不得改变历史匹配。首个 `next_event`
+  每帧回溯窗口仍独立限制为 64 MiB。收包与解压计时可以重叠。接收时只索引未转义长字符串，
+  历史匹配核对完整字节后按需计算并缓存摘要；改写或索引失效时重新计算，不得改变历史匹配。首个 `next_event`
   等待任务持有索引，心跳不提前释放；首次读取结束或取消即释放，不移交给交付流或连接池。
 - Codex OAuth 在 HTTP 和 WS 最终发送前，仅去掉 `input` 项及其 `content` / `output`
   部件中的 `prompt_cache_breakpoint`。保留工具实参、其他扩展、原始历史和加密内容。
@@ -118,10 +118,24 @@ wire payload; synthetic success is not proof of a particular production 500 caus
   Apply to the top level and input `configuration_update` entries, preserving other
   fields and unknown item types. Missing/mismatched catalog leaves values intact.
   Reuse the catalog snapshot frozen with the selected lease; never fetch a catalog
-  during the request. Cookie-only CAS carries that snapshot across revisions of the
+  during the request. Login/device Cookie-only CAS carries that snapshot across revisions of the
   same plan; a new account attempt selects its own snapshot. Responses HTTP/WS and Chat conversion share the final selected
   OAuth path. A new account attempt re-evaluates its own catalog from original input.
   Account-free observation/pre-encoding must not apply this rule.
+- Temporary Cloudflare cookies belong to the identity-scoped Redis resource,
+  not the credential, its revision or its export. Check both direct and queued
+  admission. Stale responses must not overwrite newer values. Failure feedback
+  can affect only entries actually sent and unchanged since selection.
+- OpenAI Responses HTTP/SSE uses one 300-second per-attempt deadline from
+  send through upload, response headers and any error body, with the existing
+  15-second connect cap. Keep known status and request ID on timeout, never
+  forward a partial error body or replay an ambiguous send. Successful headers
+  start a separate 300-second idle timer reset by each chunk, not a total limit.
+- Only automatic WS deltas for HTTP SSE Responses may recover from a 400
+  `unsupported_persisted_item_context` naming `previous_response_id` before
+  output. Respect retry prohibitions, pin the account, and replay full input
+  once using a fresh lane or the existing pre-send HTTP fallback. Do not extend
+  this to explicit continuations, Chat, downstream WS or unknown events.
 - Native OAuth Generate maps trimmed `minimal` to `none` after selected-account
   scoping and after the explicit-none rule, for HTTP and WS alike; do not chain this
   alias into `low`. This is an explicitly approved alias, not a
@@ -303,15 +317,17 @@ or multipart image editing. These contracts extend, not replace,
 - Check the Client Key and transcription permission before polling the body. Keep
   the Provider's mixed-group and OAuth selection checks. Read the form against
   the authenticated snapshot's request limit, counting actual bytes including
-  the epilogue. Non-audio data has a separate 64 KiB budget. Return
-  `413 request_too_large` for either overflow, including late upload failures.
+  the epilogue. Return `413 request_too_large` even for late overflow.
+  Require exactly one multipart Content-Type with a nonempty boundary and a
+  nonempty body. Preserve the form bytes; do not validate fields or filenames.
 - A buffered first chunk is not a complete body. Only one sender may take the
   remaining stream. Never replay it or capture audio in outbound diagnostics.
   Explicit ingress dumps and raw capture tasks may include consumed audio.
   Keep account egress, privacy and profile processing on the normal client.
 - Verify forwarding before the last chunk arrives, late language/format fields,
-  cancellation, invalid tails and premature upstream success. A complete small
-  form still uses buffered validation. Responses remain JSON or plain text.
+  cancellation, read errors and premature upstream success. Preserve successful
+  upstream response bytes and Content-Type, including non-JSON content. Never
+  synthesize text or SSE based on form fields.
 
 ## Image Uploads
 
@@ -605,6 +621,11 @@ events, then use the existing encoder and single execution finalization.
   不再按小正文大小跳过，classifier/housekeeper 不压缩。WS 消息压缩仍按原独立规则。
   HTTP zstd 压缩在 blocking pool 执行，提交前按可用 CPU 数限制并发；取消等待或尚未启动任务可释放资源，已运行任务持有许可直到真实结束，不能声称取消会强杀工作线程。
 - `x-codex-turn-id` 作为普通扩展头透传，不再提取为 typed context.turn_id，也不在 HTTP、WS 或 Live 额外屏蔽；正文、client_metadata 和标准 x-codex-turn-metadata 中的轮次身份继续按既有合同解析。
+- Desktop 入口仅在 `version` 精确重复 UA 前缀中的合法 Core 版本且有应用版本后缀时改用后缀；
+  其他显式版本仍优先，非法版本不能借此回退。核对 HTTP 和 WS 升级前的最低版本校验。
+- 非透传 OAuth Responses 在上下文、隐私及编码头处理完毕后按 Core 顺序发送 HTTP 头；
+  WS 握手把两个排除头排在 `version` 后。透传画像及 Live 不套用新排序。
+  在实际出站请求核对顺序、多值字节、会话别名及压缩头与正文的一致性。
 - 所选 OAuth ID token（缺失时 access token）的 FedRAMP claim 决定受管理标记；
   PAT 只信任 `whoami` 的布尔结果，旧记录默认 false，换令牌清除，导出不携带该字段。
   下游不能覆盖该账号的 true。无 claim 的同账号扩展按既有透传合同处理。

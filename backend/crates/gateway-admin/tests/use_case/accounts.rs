@@ -124,6 +124,7 @@ pub(super) struct FakeProviderAdmin {
     pub(super) maintenance_workspaces: Mutex<Vec<Option<String>>>,
     pub(super) relogin_error: Mutex<Option<ProviderAdminError>>,
     pub(super) relogin_delay: Mutex<std::time::Duration>,
+    pub(super) relogin_email_challenge: std::sync::atomic::AtomicBool,
     pub(super) relogin_requests: Mutex<Vec<Option<String>>>,
     pub(super) relogin_proxies: Mutex<Vec<Option<gateway_core::account::OutboundProxy>>>,
     pub(super) relogin_active: std::sync::atomic::AtomicUsize,
@@ -131,6 +132,30 @@ pub(super) struct FakeProviderAdmin {
 }
 
 impl FakeProviderAdmin {
+    async fn email_challenge(&self, request: &gateway_admin::model::relogin::ReloginRequest) {
+        use gateway_admin::model::relogin_input::*;
+        if !self
+            .relogin_email_challenge
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let mut session = request.email_input.as_ref().unwrap().start().unwrap();
+        session.update(Some(EmailInputView {
+            challenge_id: uuid::Uuid::new_v4().to_string(),
+            expires_at: chrono::Utc::now() + chrono::Duration::seconds(60),
+            state: EmailInputState::Waiting,
+            notice: EmailInputNotice::Required,
+            automatic: false,
+        }));
+        let input = session.receive().await.unwrap();
+        if matches!(input.action, EmailInputAction::Cancel) {
+            std::future::pending::<()>().await;
+        }
+        assert!(matches!(input.action, EmailInputAction::EmailOtp));
+        assert_eq!(input.code.as_deref(), Some("123456"));
+    }
+
     pub(super) fn new(kind: &str, events: EventLog) -> Arc<Self> {
         Arc::new(Self {
             team_script: Mutex::new(std::collections::VecDeque::new()),
@@ -175,6 +200,7 @@ impl FakeProviderAdmin {
             maintenance_workspaces: Mutex::new(Vec::new()),
             relogin_error: Mutex::new(None),
             relogin_delay: Mutex::new(std::time::Duration::ZERO),
+            relogin_email_challenge: std::sync::atomic::AtomicBool::new(false),
             relogin_requests: Mutex::new(Vec::new()),
             relogin_proxies: Mutex::new(Vec::new()),
             relogin_active: std::sync::atomic::AtomicUsize::new(0),
@@ -352,6 +378,7 @@ impl ProviderAdmin for FakeProviderAdmin {
         &self,
         request: gateway_admin::model::team_maintenance::TeamRequest,
     ) -> Result<gateway_admin::model::team_maintenance::TeamOutcome, ProviderAdminError> {
+        self.email_challenge(&request.login).await;
         self.team_mutations.lock().unwrap().push(request.mutation);
         self.team_calls.lock().unwrap().push((
             request.operation,
@@ -375,6 +402,7 @@ impl ProviderAdmin for FakeProviderAdmin {
     ) -> Result<gateway_admin::model::relogin_maintenance::MaintenanceOutcome, ProviderAdminError>
     {
         use std::sync::atomic::Ordering;
+        self.email_challenge(&request.login).await;
         let active = self.relogin_active.fetch_add(1, Ordering::SeqCst) + 1;
         self.relogin_peak.fetch_max(active, Ordering::SeqCst);
         struct Active<'a>(&'a std::sync::atomic::AtomicUsize);
@@ -410,6 +438,7 @@ impl ProviderAdmin for FakeProviderAdmin {
         request: gateway_admin::model::relogin::ReloginRequest,
     ) -> Result<gateway_admin::model::relogin::ReloginCredential, ProviderAdminError> {
         use std::sync::atomic::Ordering;
+        self.email_challenge(&request).await;
         self.relogin_requests
             .lock()
             .unwrap()

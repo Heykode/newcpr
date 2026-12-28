@@ -132,6 +132,15 @@ rate. The database implementation remains SQLx/PostgreSQL.
   details/list/search use the snapshot before the current Key name. Grouped
   native diagnostics use the latest request-time snapshot, then the Key ID, as upstream does;
   the local paginated Key/model extension retains its existing current-name fallback.
+- For external Key rate, concurrency, queue-full and queue-timeout rejections,
+  write one failed request directly with the frozen Key name/ref, admission time
+  and client 429. No running lease, attempt, provider, charge or duplicate ingress
+  event. Exclude only these Key errors from RPM recovery and execution concurrency;
+  account queue timeouts have already passed Key admission. Use the recorded ID
+  for HTTP and WS rejections. A terminal row without execution does not replace
+  opt-in HTTP ingress failure capture; do not capture executed failures twice.
+- For operations errors, `statusCode` matches either side. Apply side-specific
+  filters conjunctively to rows and counts; events have no client status.
 - Legacy backfill uses surviving Keys' names at upgrade time. A Key deleted
   before this migration has no recoverable old name; do not invent one.
 - Keep account names/plans, quality-check and prewarm exclusion predicates,

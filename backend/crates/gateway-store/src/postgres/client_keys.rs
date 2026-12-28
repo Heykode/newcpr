@@ -54,6 +54,7 @@ const CLIENT_API_KEY_LAST_USED_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientApiKeySnapshot {
+    pub name: String,
     pub validity: gateway_core::policy::ClientKeyValidity,
     pub peer_sharing: ClientPeerSharing,
     pub request_profiles: BTreeMap<ProviderKind, OpaqueProviderData>,
@@ -66,12 +67,14 @@ pub struct ClientApiKeySnapshot {
 impl ClientApiKeySnapshot {
     pub(crate) fn from_persisted(
         id: String,
+        name: String,
         key: String,
         group_ids: Vec<String>,
         max_concurrency: i64,
         requests_per_minute: i64,
     ) -> StoreResult<Self> {
         Ok(Self {
+            name,
             validity: gateway_core::policy::ClientKeyValidity::default(),
             peer_sharing: ClientPeerSharing::default(),
             request_profiles: BTreeMap::new(),

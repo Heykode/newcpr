@@ -31,12 +31,21 @@ async fn aicode_count_is_unsupported_without_contacting_the_upstream() {
         &Selection::default().resolve("2.43.0", None),
     )
     .unwrap();
-    let error = client
-        .count_tokens("token", br#"{"contents":[]}"#, &[])
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), ProviderErrorKind::Unsupported);
-    assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    for body in [
+        json!({"contents":[]}),
+        json!({"contents":[{"role":"user","parts":[{"text":"hello"}]}]}),
+        json!({"contents":[
+            {"role":"model","parts":[{"functionCall":{"name":"run","args":{}}}]},
+            {"role":"user","parts":[{"functionResponse":{"name":"run","response":{"ok":true}}}]}
+        ]}),
+    ] {
+        let error = client
+            .count_tokens("token", body.to_string().as_bytes(), &[])
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ProviderErrorKind::Unsupported);
+        assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+    }
     assert!(server.received_requests().await.unwrap().is_empty());
     let fixture = Fixture::new(&server.uri());
     let capabilities = fixture.provider.query_model_capabilities().await.unwrap();

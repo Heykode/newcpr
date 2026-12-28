@@ -628,13 +628,27 @@ impl CodexCredentialSelector {
             if let Some(cursor) = state.assignment_cursor {
                 state.context.round_robin_cursor = cursor;
             }
-            if state.projection.candidates.is_some() {
+            let mut queued_from_projection = false;
+            if let Some(owner) = state.projection.owner() {
                 let limits = self.wait_limits()?;
                 let ready =
                     AccountSelector.select_with_live_capacity(&candidates, &state.context, &limits);
-                if ready.is_none_or(|selected| {
-                    Some(selected.candidate().account.id()) != state.projection.owner()
-                }) {
+                let wait_for_owner = !state.follows_root
+                    && state.context.policy.account_affinity()
+                        == gateway_core::account::AccountAffinity::Strict
+                    && state.affinity.bound_account() == Some(owner)
+                    && !request.probes_after_queue_timeout()
+                    && !sticky_tried.contains(owner)
+                    && candidates.iter().any(|candidate| {
+                        candidate.account.id() == owner
+                            && AccountSelector.availability(candidate, &state.context, &limits)
+                                == AccountSchedulingAvailability::Busy
+                    });
+                if wait_for_owner {
+                    // Only this owner may queue; after admission recheck the complete pool.
+                    queued_from_projection = true;
+                    state.projection.candidates = None;
+                } else if ready.is_none_or(|selected| selected.candidate().account.id() != owner) {
                     continue 'rescan;
                 }
             }
@@ -744,6 +758,7 @@ impl CodexCredentialSelector {
                         continue 'rescan;
                     }
                     WaitOutcome::Retry => continue 'rescan,
+                    WaitOutcome::Skipped if queued_from_projection => continue 'rescan,
                     WaitOutcome::Skipped => {}
                     WaitOutcome::Changed => {
                         if state.pinned.is_some() {
@@ -1210,9 +1225,11 @@ impl CodexCredentialSelector {
         let websocket_rejected = self
             .retain_transport_eligible(&mut accounts, request, Some(snapshot_retries))
             .await?;
-        let planned_resets = self.planned_resets(request, &accounts, false).await;
-        self.quota.prepare_scheduling(&accounts).await;
-        let cooldowns = self.scheduling_cooldowns(&accounts, request).await;
+        let (planned_resets, _, cooldowns) = tokio::join!(
+            self.planned_resets(request, &accounts, false),
+            self.quota.prepare_scheduling(&accounts),
+            self.scheduling_cooldowns(&accounts, request),
+        );
         let quota_priority = request.attempt.account_selection_policy().strategy()
             == gateway_core::account::RotationStrategy::QuotaResetPriority;
         for account in accounts {
@@ -1546,7 +1563,13 @@ impl CodexCredentialSelector {
                     {
                         return Ok(WaitOutcome::Changed);
                     }
-                    if !fixed_wait && tokio::time::Instant::now() >= next_pool_recheck {
+                    if !fixed_wait
+                        && !request
+                            .attempt
+                            .account_scope()
+                            .is_some_and(|scope| scope.account_count_upper_bound() <= 1)
+                        && tokio::time::Instant::now() >= next_pool_recheck
+                    {
                         next_pool_recheck =
                             tokio::time::Instant::now() + Duration::from_millis(500);
                         let (candidates, _) = self.reload_wait_pool(request, state).await?;
@@ -1698,7 +1721,10 @@ impl CodexCredentialSelector {
                     }
                     let jitter =
                         Duration::from_millis(u64::from(uuid::Uuid::new_v4().as_bytes()[0] % 25));
-                    tokio::time::sleep(poll + jitter).await;
+                    tokio::select! {
+                        () = waiting.capacity_changed() => {},
+                        () = tokio::time::sleep(poll + jitter) => {},
+                    }
                 }
             })
             .await;
@@ -1734,7 +1760,7 @@ impl CodexCredentialSelector {
             guard.release().await?;
             retry_account_snapshot(
                 request.attempt,
-                acquired_account,
+                Some(acquired_account),
                 &mut state.snapshot_retries,
             )?;
             return Ok(None);
@@ -1756,7 +1782,7 @@ impl CodexCredentialSelector {
             guard.release().await?;
             retry_account_snapshot(
                 request.attempt,
-                acquired_account,
+                Some(acquired_account),
                 &mut state.snapshot_retries,
             )?;
             return Ok(None);
@@ -1786,7 +1812,7 @@ impl CodexCredentialSelector {
                 guard.release().await?;
                 retry_account_snapshot(
                     request.attempt,
-                    &candidate.account,
+                    Some(&candidate.account),
                     &mut state.snapshot_retries,
                 )?;
                 return Ok(None);
@@ -1823,27 +1849,14 @@ impl CodexCredentialSelector {
             guard.release().await?;
             retry_account_snapshot(
                 request.attempt,
-                &candidate.account,
+                Some(&candidate.account),
                 &mut state.snapshot_retries,
             )?;
             return Ok(None);
         }
-        let cookies = runtime
-            .cookies
-            .into_iter()
-            .filter(|cookie| {
-                cookie
-                    .expires_at
-                    .is_none_or(|expires| expires > chrono::Utc::now())
-                    && self.cookie_policy.may_replay(
-                        request.request_url,
-                        &cookie.domain,
-                        &cookie.path,
-                        cookie.host_only,
-                        cookie.secure,
-                    )
-            })
-            .collect();
+        let (cookies, cloudflare) = self
+            .request_cookies(&candidate.account, request, runtime.cookies)
+            .await;
         let current = if let Some(cached) = state.projection.candidates.as_ref() {
             cached
                 .iter()
@@ -1870,7 +1883,7 @@ impl CodexCredentialSelector {
             guard.release().await?;
             retry_account_snapshot(
                 request.attempt,
-                &candidate.account,
+                Some(&candidate.account),
                 &mut state.snapshot_retries,
             )?;
             return Ok(None);
@@ -1960,6 +1973,7 @@ impl CodexCredentialSelector {
             transport: runtime.transport,
             authentication: runtime.authentication,
             cookies,
+            cloudflare,
             cyber_policy_scope: state.cyber_policy_scope.clone(),
             diagnostic: false,
             allows_account_state_mutation: true,
@@ -1976,7 +1990,7 @@ impl CodexCredentialSelector {
 
 pub(super) fn retry_account_snapshot(
     attempt: &AttemptContext,
-    account: &ProviderAccount,
+    account: Option<&ProviderAccount>,
     retries: &mut u32,
 ) -> Result<(), CredentialSelectionError> {
     let retry = *retries < 3;
@@ -1986,8 +2000,8 @@ pub(super) fn retry_account_snapshot(
     attempt.trace().record(
         "account.snapshot_conflict",
         serde_json::json!({
-            "accountId": account.id().as_str(),
-            "credentialRevision": account.revision().get(),
+            "accountId": account.map(|a| a.id().as_str()),
+            "credentialRevision": account.map(|a| a.revision().get()),
             "retry": retry,
             "retryCount": *retries,
             "maxRetries": 3,

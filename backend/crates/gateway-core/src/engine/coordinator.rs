@@ -263,6 +263,7 @@ where
             account_selection,
             continuation,
             continuation_attempt,
+            history_unavailable: false,
             account_state_owner,
             cancellation,
             attempts: 0,
@@ -420,6 +421,7 @@ pub struct ResponseExecutionSession<S: ?Sized> {
     account_selection: AccountSelection,
     continuation: Option<ContinuationBinding>,
     continuation_attempt: ContinuationAttempt,
+    history_unavailable: bool,
     account_state_owner: Option<ProviderAccountStateOwner>,
     provider_routes: BTreeMap<crate::routing::ProviderKind, Arc<std::sync::OnceLock<String>>>,
     cancellation: CancellationToken,
@@ -874,7 +876,7 @@ where
                 let current = self.current.as_mut().ok_or(EngineError::NoActiveAttempt)?;
                 poll_stream_item(
                     &mut current.stream,
-                    self.cancellation.clone(),
+                    &self.cancellation,
                     self.deadline,
                     &mut self.deadline_timer,
                 )
@@ -1216,7 +1218,7 @@ where
                 }
             }
         }
-        let context = AttemptContext::new(
+        let mut context = AttemptContext::new(
             RequestAttemptContext::new(self.request_id.clone(), self.client_api_key_ref.clone())
                 .with_request_started_at(self.request_started_at)
                 .with_pricing(self.plan.pricing())
@@ -1262,6 +1264,7 @@ where
         .with_transport(attempt_transport)
         .with_account_wait_budget(Arc::clone(&self.account_wait_budget))
         .with_request_tuning(self.plan.request_tuning());
+        context.history_unavailable = self.history_unavailable;
         let trigger = if self.attempts == 0 {
             AttemptTrigger::Initial
         } else {
@@ -1938,6 +1941,9 @@ where
                     delay,
                     reserve_rotation,
                 } => {
+                    // 后续传输重试也不能再使用本轮被拒绝的连接历史。
+                    self.history_unavailable |= error.continuation_failure()
+                        == Some(crate::error::ContinuationFailure::HistoryUnavailable);
                     self.pending_retry = Some(PendingAttemptRetry {
                         account: account.clone(),
                         transport,
@@ -2700,7 +2706,7 @@ enum PollBoundary {
 
 async fn poll_stream_item(
     stream: &mut ProviderStream,
-    cancellation: CancellationToken,
+    cancellation: &CancellationToken,
     deadline: Deadline,
     mut deadline_timer: &mut Fuse<BoxFuture<'static, ()>>,
 ) -> PollBoundary {

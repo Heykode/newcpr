@@ -463,6 +463,13 @@ impl fmt::Debug for CodexClientVisibleUpstreamResponse {
     }
 }
 
+/// 建立流超时前收到的响应头，不含未读完的正文。
+pub struct CodexStreamSetupHeaders {
+    pub(crate) diagnostics: CodexUpstreamDiagnostics,
+    pub(crate) response_metadata: CodexResponseMetadata,
+    pub(crate) transport_metrics: CodexTransportMetrics,
+}
+
 /// Codex 上游 HTTP 客户端错误。
 #[derive(Error)]
 pub enum CodexClientError {
@@ -482,6 +489,13 @@ pub enum CodexClientError {
     /// 非流式 JSON 请求的 Reqwest 传输失败。
     #[error("HTTP JSON transport error: {0}")]
     HttpJson(#[source] reqwest::Error),
+    #[error("upstream HTTP/SSE stream setup timed out after {timeout:?}")]
+    StreamSetupTimeout {
+        timeout: Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+        headers: Option<Box<CodexStreamSetupHeaders>>,
+    },
     /// 已收到错误响应头，但未能读取完整正文；不能作为可透传的 HTTP 原响应。
     #[error("upstream error response body read failed for status {status}")]
     ErrorBodyRead {
@@ -566,6 +580,16 @@ impl fmt::Debug for CodexClientError {
             }
             Self::Http(_) => formatter.write_str("CodexClientError::Http([REDACTED])"),
             Self::HttpJson(_) => formatter.write_str("CodexClientError::HttpJson([REDACTED])"),
+            Self::StreamSetupTimeout {
+                timeout, headers, ..
+            } => formatter
+                .debug_struct("CodexClientError::StreamSetupTimeout")
+                .field("timeout", timeout)
+                .field(
+                    "status",
+                    &headers.as_ref().and_then(|h| h.diagnostics.status_code),
+                )
+                .finish_non_exhaustive(),
             Self::ErrorBodyRead {
                 status, transport, ..
             } => formatter
@@ -626,6 +650,7 @@ impl CodexClientError {
     pub fn transport(&self) -> Option<CodexBackendTransport> {
         match self {
             Self::Http(_)
+            | Self::StreamSetupTimeout { .. }
             | Self::StreamIdleTimeout { .. }
             | Self::InvalidSse(_)
             | Self::ModelCatalog(_) => Some(CodexBackendTransport::HttpSse),
@@ -927,6 +952,7 @@ pub type CodexResponseMetadataUpdates = CodexWebSocketResponseMetadataUpdates;
 
 /// Codex Responses 上游 live SSE 响应。
 pub struct CodexBackendStreamingResponse {
+    pub(crate) automatic_continuation: bool,
     pub(crate) final_chunk: Option<super::client_sse::HttpFinalChunk>,
     pub(crate) routing_affinity: Option<super::routing_affinity::ChatGptRoutingAffinity>,
     /// 上游 SSE 字节流。
@@ -961,6 +987,7 @@ pub struct CodexBackendStreamingResponse {
 
 pub(crate) enum EndpointBody {
     Json(Bytes),
+    Raw(Bytes),
     Sse(CodexBackendSseStream),
 }
 
@@ -1355,6 +1382,7 @@ pub(super) enum PreparedResponseRoute {
 }
 
 pub(super) struct PreparedWebSocketRoute {
+    pub(super) automatic_continuation: bool,
     pub(super) request: CodexWebSocketRequest,
     pub(super) prepared: PreparedWebSocket,
 }

@@ -87,6 +87,108 @@ async fn command(h: &Harness, mother: &str, child: &str, action: TeamAction) -> 
 }
 
 #[tokio::test]
+async fn team_email_input_follows_child_identity_and_cancel_stops_the_batch() {
+    use gateway_admin::model::relogin_input::{EmailInput, EmailInputAction};
+    for cancel_child in [false, true] {
+        let (h, mother, child) = setup().await;
+        *h.provider.team_script.lock().unwrap() = [
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(false)),
+            Ok(outcome(true)),
+            Ok(snapshot()),
+        ]
+        .into();
+        h.provider
+            .relogin_email_challenge
+            .store(true, Ordering::SeqCst);
+        h.services
+            .relogin()
+            .team_start(
+                command(&h, &mother, &child, TeamAction::Invite).await,
+                &context("team-email-input"),
+            )
+            .await
+            .unwrap();
+        let task = h.task.clone();
+        let running = tokio::spawn(async move { task.run_cycle(cycle_context()).await });
+        let mut previous = String::new();
+        for owner in [&mother, &mother, &child, &mother, &mother] {
+            let challenge = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                loop {
+                    let list = h.services.relogin().list().await.unwrap();
+                    let pending: Vec<_> = list
+                        .items
+                        .into_iter()
+                        .filter(|row| row.email_verification.is_some())
+                        .collect();
+                    if let Some(row) = pending.first() {
+                        let challenge = row.email_verification.as_ref().unwrap();
+                        if challenge.challenge_id != previous {
+                            assert_eq!(pending.len(), 1);
+                            assert_eq!(&row.id, owner);
+                            break challenge.clone();
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            previous = challenge.challenge_id.clone();
+            let cancel = cancel_child && owner == &child;
+            h.services
+                .relogin()
+                .submit_email_input(
+                    owner,
+                    EmailInput {
+                        challenge_id: challenge.challenge_id,
+                        action: if cancel {
+                            EmailInputAction::Cancel
+                        } else {
+                            EmailInputAction::EmailOtp
+                        },
+                        code: (!cancel).then(|| "123456".into()),
+                    },
+                )
+                .await
+                .unwrap();
+            if cancel {
+                break;
+            }
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(3), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            h.services
+                .relogin()
+                .list()
+                .await
+                .unwrap()
+                .items
+                .iter()
+                .all(|row| row.email_verification.is_none())
+        );
+        assert_eq!(
+            h.provider.team_calls.lock().unwrap().len(),
+            if cancel_child { 2 } else { 5 }
+        );
+        let batch = h
+            .services
+            .relogin()
+            .team_detail(&mother)
+            .await
+            .unwrap()
+            .batch
+            .unwrap();
+        assert_eq!(batch.status == TeamTaskStatus::Succeeded, !cancel_child);
+    }
+}
+
+#[tokio::test]
 async fn team_invite_uses_two_principals_and_confirms_membership_before_success() {
     let (h, mother, child) = setup().await;
     *h.provider.team_script.lock().unwrap() = [

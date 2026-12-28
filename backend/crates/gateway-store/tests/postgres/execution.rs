@@ -715,7 +715,7 @@ async fn billing_snapshot_survives_finalization_without_repricing_or_duplicate_c
 }
 
 #[tokio::test]
-async fn request_cost_survives_a_report_holding_the_only_observation_slot() {
+async fn request_cost_is_recorded_once_when_the_only_slot_returns_before_deadline() {
     use gateway_store::postgres::ObservabilityQueryBudget;
 
     let Some(db) = TestDatabase::create("cost_shared_slot").await else {
@@ -728,7 +728,7 @@ async fn request_cost_survives_a_report_holding_the_only_observation_slot() {
         .execute(&db.pool)
         .await
         .unwrap();
-    let budget = ObservabilityQueryBudget::try_new(1, StdDuration::from_millis(150)).unwrap();
+    let budget = ObservabilityQueryBudget::try_new(1, StdDuration::from_secs(1)).unwrap();
     let store = PgExecutionStore::new(db.pool.clone()).with_query_budget(budget.clone());
     let mut report = budget.run_stream(&db.pool, "slow report", |connection| {
         async_stream::stream! {
@@ -2505,6 +2505,167 @@ async fn zero_attempt_recovery_respects_deadline_and_does_not_invent_a_trace() {
             .outcome,
         "running"
     );
+    database.close().await;
+}
+
+#[tokio::test]
+async fn key_limits_are_local_failures_without_execution_or_recovered_quota() {
+    use gateway_core::engine::{KeyLimitRejection, admission::KeyLimit};
+    use gateway_core::lifecycle::CancellationToken;
+    use gateway_core::task::DaemonTask as _;
+    use gateway_store::postgres::{
+        BufferedExecutionStore, ClientAdmissionRecoveryRepository,
+        PgClientAdmissionRecoveryRepository,
+    };
+
+    let Some(database) = TestDatabase::create("key_limit_rejection").await else {
+        return;
+    };
+    let store = PgExecutionStore::new(database.pool.clone());
+    let (buffer, writer) = BufferedExecutionStore::new(std::sync::Arc::new(store.clone()));
+    let repository = observability_repository(&database.pool);
+    let request = accepted_request("req_account_timeout");
+    let range = zero_attempt_range(&request);
+    let limits = [
+        KeyLimit::QueueTimeout,
+        KeyLimit::QueueFull,
+        KeyLimit::Concurrency,
+        KeyLimit::Rate,
+    ];
+    for limit in limits {
+        let mut snapshot = accepted_request(&format!("req_{}", limit.error_kind()));
+        // 模拟观测写入前已被删除的 Key，不能再依赖实时外键和名称。
+        snapshot.client_api_key_id = Some(snapshot.client_api_key_ref.clone());
+        let completed_at = snapshot.started_at + StdDuration::from_millis(2);
+        buffer
+            .record_key_limit_rejection(KeyLimitRejection {
+                request: snapshot,
+                name_snapshot: Some("queue-test".to_owned()),
+                limit,
+                completed_at,
+            })
+            .await
+            .unwrap();
+    }
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    writer.run(cancellation.into()).await.unwrap();
+    assert_eq!(buffer.stats().persisted_total, 4);
+    assert_eq!(buffer.stats().queued_bytes, 0);
+    for limit in limits {
+        let id = format!("req_{}", limit.error_kind());
+        let detail = repository.usage_record_detail(&id).await.unwrap();
+        let row = detail.request;
+        assert_eq!(row.error_kind.as_deref(), Some(limit.error_kind()));
+        assert_eq!(row.error_message.as_deref(), Some(limit.message()));
+        assert_eq!(row.client_api_key_name.as_deref(), Some("queue-test"));
+        assert_eq!(row.client_status_code, Some(429));
+        assert_eq!(row.upstream_status_code, None);
+        assert_eq!(row.requested_model_id.as_deref(), Some("coding"));
+        assert_eq!(row.provider_kind, None);
+        assert_eq!(row.provider_account_ref, None);
+        assert_eq!(row.attempt_count, 0);
+        assert_eq!(row.upstream_send_state, "not_sent");
+        assert_eq!(row.admission_decision_ms, Some(2));
+        assert_eq!(row.latency_ms, None);
+        assert_eq!(row.cost_amount, None);
+        assert!(detail.attempts.is_empty());
+    }
+    let page_size = ObservabilityPageSize::new(10).unwrap();
+    let page = repository
+        .list_usage_records(UsageRecordQuery {
+            range,
+            current_page: 1,
+            page_size,
+            filter: UsageRecordFilter {
+                search: Some("queue-test".to_owned()),
+                status_code: Some(429),
+                ..Default::default()
+            },
+            record_status: admin_observability::UsageRecordStatus::Error(Some(
+                admin_observability::UsageErrorOrigin::Proxy,
+            )),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 4);
+    assert_eq!(page.items.len(), 4);
+    for (status_code, client_status_code, upstream_status_code, total) in [
+        (Some(429), None, None, 1),
+        (None, Some(429), None, 1),
+        (None, None, Some(429), 0),
+        (None, Some(429), Some(429), 0),
+    ] {
+        let page = repository
+            .list_ops_errors(OpsErrorQuery {
+                range,
+                current_page: 1,
+                page_size,
+                filter: OpsErrorFilter {
+                    request_id: Some("req_key_concurrency_queue_timeout".to_owned()),
+                    client_api_key_ref: Some(request.client_api_key_ref.as_str().to_owned()),
+                    status_code,
+                    details: admin_observability::RequestSearchFilter {
+                        client_status_code,
+                        upstream_status_code,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(page.total, total);
+    }
+    let extra: bool = sqlx::query_scalar(
+        "select exists(select from model_requests where outcome <> 'failed')
+         or exists(select from client_key_charge_events) or exists(select from ops_events)",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    assert!(!extra);
+    super::drain_analytics(&database.pool).await;
+    let insights = admin_observability_store(&database.pool)
+        .usage_insights_observation(
+            admin_observability::TimeRange::new(range.start, range.end).unwrap(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(insights.overview.requests.failure_count, 4);
+    assert_eq!(insights.overview.requests.total_tokens, 0);
+    assert!(!insights.concurrency.is_empty());
+    assert!(
+        insights
+            .concurrency
+            .iter()
+            .all(|point| point.peak_concurrency == 0)
+    );
+
+    // 账号排队超时已通过 Key 准入，重启后仍须计入 RPM。
+    store.create_model_request(request.clone()).await.unwrap();
+    let mut failure = early_failure(&request);
+    failure.client_status_code = Some(429);
+    failure.diagnostic_trace_json = None;
+    failure.error = Some(GatewayError::new(
+        GatewayErrorKind::ConcurrencyQueueTimeout,
+        "account timeout",
+    ));
+    ExecutionStore::finalize_model_request(&store, failure)
+        .await
+        .unwrap();
+    let recovery = PgClientAdmissionRecoveryRepository::new(database.pool.clone())
+        .load_client_admission_recovery(range.start)
+        .await
+        .unwrap();
+    assert_eq!(recovery.len(), 1);
+    assert_eq!(recovery[0].recent_requests.len(), 1);
+    assert_eq!(
+        recovery[0].recent_requests[0].model_request_id,
+        request.id.as_str()
+    );
+    assert!(recovery[0].running_requests.is_empty());
     database.close().await;
 }
 

@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::engine::admission::{
     ClientAdmissionDecision, ClientAdmissionPort, ClientAdmissionRejection, ClientAdmissionRequest,
+    KeyLimit,
 };
 use crate::engine::budget::{ClientBudgetCharge, ClientBudgetPort};
 use crate::engine::continuation::{
@@ -25,12 +26,13 @@ use crate::engine::probe::{
     AccountProbe, AccountProbeError, AccountProbeErrorSource, AccountProbeRequest,
     AccountProbeResult, AccountProbeUpstreamResponse,
 };
-use crate::engine::provider::ProviderRegistry;
+use crate::engine::provider::{ProviderRegistry, ProviderRequestObservation};
 pub use crate::engine::response_commit::ResponseCommit;
 use crate::engine::{
     AttemptCoordinator, AttemptRecord, CoordinatedEvent, EngineError, ExecutionStore,
-    GatewayEngine, IntermediateFailure, ModelRequestFinalization, ModelRequestId, NewModelRequest,
-    ProbeFailure, ProviderAccountId, ProviderAttemptOutcome, RecoveryReport, UpstreamSendState,
+    GatewayEngine, IntermediateFailure, KeyLimitRejection, ModelRequestFinalization,
+    ModelRequestId, NewModelRequest, ProbeFailure, ProviderAccountId, ProviderAttemptOutcome,
+    RecoveryReport, UpstreamSendState,
 };
 use crate::error::{GatewayError, GatewayErrorKind, ProviderErrorKind, StoreError};
 use crate::event::{GatewayEvent, ProviderEvent, ProviderResponseHeader};
@@ -198,6 +200,66 @@ struct PendingStartExecution {
     target: ExecutionTarget,
     operation: Operation,
     metadata: ExecutionRequestMetadata,
+}
+
+impl PendingStartExecution {
+    fn into_observation(
+        self,
+        request_id: &ModelRequestId,
+        started_at: SystemTime,
+        deadline_at: Deadline,
+        config_revision: ConfigRevision,
+        admission_decision_ms: u64,
+        provider_observation: ProviderRequestObservation,
+    ) -> (NewModelRequest, Operation, AuthenticatedClient) {
+        let Self {
+            client,
+            target,
+            operation,
+            metadata,
+        } = self;
+        let observation = match &operation {
+            Operation::Generate(request) => {
+                let payload = request.protocol_payload();
+                gateway_protocol::request::request_observation(
+                    payload.protocol(),
+                    payload.body(),
+                    payload.context(),
+                    provider_observation
+                        .previous_reasoning_effort_override
+                        .as_deref(),
+                )
+            }
+            _ => Default::default(),
+        };
+        let new_request = NewModelRequest {
+            id: request_id.clone(),
+            client_api_key_id: Some(client.policy.key_id().clone()),
+            client_api_key_ref: client.policy.key_id().clone(),
+            config_revision,
+            routing: client.policy.account_scope().routing_snapshot(),
+            protocol: metadata.protocol,
+            operation: operation.kind(),
+            endpoint: metadata.endpoint,
+            client_transport: metadata.transport.as_str().to_owned(),
+            requested_model: target
+                .into_public_model()
+                .or(provider_observation.requested_model),
+            client_ip: metadata.client_ip,
+            user_agent: metadata.user_agent,
+            reasoning_effort: observation.reasoning_effort,
+            reasoning_preset: observation.reasoning_preset,
+            request_kind: observation.request_kind,
+            subagent_kind: observation.subagent_kind,
+            compact: observation.compact,
+            continuation: provider_observation.continuation,
+            image_generation_requested: operation.image_generation_requested(),
+            admission_decision_ms: Some(admission_decision_ms),
+            started_at,
+            deadline_at,
+        };
+        (new_request, operation, client)
+    }
 }
 
 pub struct StartedExecution {
@@ -721,12 +783,7 @@ impl DefaultExecutionService {
         plan: crate::routing::RoutingPlan,
         continuation: Option<ContinuationBinding>,
     ) -> Result<StartedExecution, GatewayError> {
-        let PendingStartExecution {
-            client,
-            target,
-            operation,
-            metadata,
-        } = request;
+        let client = &request.client;
         let deadline_at = Deadline::default();
         let admission_started_at = Instant::now();
         let request_id = guard.request_id.clone();
@@ -735,9 +792,9 @@ impl DefaultExecutionService {
             deadline_at,
             plan.request_tuning(),
         ));
-        let (admission, checked_revision) = cancellation
+        let decision = cancellation
             .run_until_cancelled(self.acquire_client_admission(
-                &client,
+                client,
                 &request_id,
                 deadline_at,
                 plan.request_tuning(),
@@ -749,8 +806,42 @@ impl DefaultExecutionService {
                     GatewayErrorKind::Cancelled,
                     "Request admission was cancelled.",
                 )
-            })??;
+            })?;
         let admission_decision_ms = duration_ms(admission_started_at.elapsed());
+        let (admission, checked_revision) = match decision {
+            Ok(grant) => grant,
+            Err(error) => {
+                // 只有此处的队列错误属于 Key。内部探测不产生客户端 429。
+                let Some(limit) = KeyLimit::from_admission_error(error.kind()) else {
+                    return Err(error);
+                };
+                if !matches!(
+                    request.metadata.transport,
+                    ClientTransport::HttpJson
+                        | ClientTransport::HttpSse
+                        | ClientTransport::WebSocket
+                ) {
+                    return Err(error);
+                }
+                let completed_at = SystemTime::now();
+                let (snapshot, _, client) = request.into_observation(
+                    &request_id,
+                    started_at,
+                    deadline_at,
+                    plan.config_revision(),
+                    admission_decision_ms,
+                    Default::default(),
+                );
+                self.observe_key_limit(KeyLimitRejection {
+                    request: snapshot,
+                    name_snapshot: client.policy.name_snapshot().map(str::to_owned),
+                    limit,
+                    completed_at,
+                })
+                .await;
+                return Err(error.with_observed_request(request_id));
+            }
+        };
         if let Some(budget) = &self.budget {
             let decision = cancellation
                 .run_until_cancelled(budget.admit(client.policy.key_id().clone()))
@@ -761,17 +852,18 @@ impl DefaultExecutionService {
                 return Err(error);
             }
         }
-        if let Err(error) = self.check_admission_policy(&client, checked_revision) {
+        if let Err(error) = self.check_admission_policy(client, checked_revision) {
             admission.release().await;
             return Err(error);
         }
-        let observation_provider = match &target {
+        let observation_provider = match &request.target {
             ExecutionTarget::ProviderEndpoint { provider, .. } => Some(provider),
             ExecutionTarget::Model(_) => plan
                 .candidates()
                 .iter()
                 .find(|candidate| {
-                    operation
+                    request
+                        .operation
                         .provider_session_state(candidate.provider().as_str())
                         .is_some()
                 })
@@ -780,48 +872,17 @@ impl DefaultExecutionService {
         };
         let provider_observation = observation_provider.map_or_else(Default::default, |provider| {
             self.providers
-                .request_observation(provider, &operation, client.policy.key_id())
+                .request_observation(provider, &request.operation, client.policy.key_id())
         });
-        let observation = match &operation {
-            Operation::Generate(request) => {
-                let payload = request.protocol_payload();
-                gateway_protocol::request::request_observation(
-                    payload.protocol(),
-                    payload.body(),
-                    payload.context(),
-                    provider_observation
-                        .previous_reasoning_effort_override
-                        .as_deref(),
-                )
-            }
-            _ => Default::default(),
-        };
-        let new_request = NewModelRequest {
-            id: request_id.clone(),
-            client_api_key_id: Some(client.policy.key_id().clone()),
-            client_api_key_ref: client.policy.key_id().clone(),
-            config_revision: plan.config_revision(),
-            routing: client.policy.account_scope().routing_snapshot(),
-            protocol: metadata.protocol,
-            operation: operation.kind(),
-            endpoint: metadata.endpoint,
-            client_transport: metadata.transport.as_str().to_owned(),
-            requested_model: target
-                .into_public_model()
-                .or(provider_observation.requested_model),
-            client_ip: metadata.client_ip,
-            user_agent: metadata.user_agent,
-            reasoning_effort: observation.reasoning_effort,
-            reasoning_preset: observation.reasoning_preset,
-            request_kind: observation.request_kind,
-            subagent_kind: observation.subagent_kind,
-            compact: observation.compact,
-            continuation: provider_observation.continuation,
-            image_generation_requested: operation.image_generation_requested(),
-            admission_decision_ms: Some(admission_decision_ms),
+        let stream = request.metadata.stream;
+        let (new_request, operation, client) = request.into_observation(
+            &request_id,
             started_at,
             deadline_at,
-        };
+            plan.config_revision(),
+            admission_decision_ms,
+            provider_observation,
+        );
         let core = match self
             .coordinator
             .start(
@@ -866,7 +927,7 @@ impl DefaultExecutionService {
         Ok(StartedExecution {
             request_id,
             created_at: started_at,
-            stream: metadata.stream,
+            stream,
             session: Box::new(DefaultExecutionSession::new(
                 core,
                 admission,
@@ -876,6 +937,24 @@ impl DefaultExecutionService {
                 self.budget.clone(),
             )),
         })
+    }
+
+    async fn observe_key_limit(&self, rejection: KeyLimitRejection) {
+        let request_id = rejection.request.id.clone();
+        let write = self
+            .observations
+            .record_key_limit_rejection(rejection)
+            .fuse();
+        let timeout = Delay::new(COORDINATION_TIMEOUT).fuse();
+        pin_mut!(write, timeout);
+        select_biased! {
+            result = write => {
+                if let Err(error) = result {
+                    tracing::warn!(request_id = request_id.as_str(), error_kind = ?error.kind(), "Key 限流观测写入失败");
+                }
+            },
+            _ = timeout => tracing::warn!(request_id = request_id.as_str(), "Key 限流观测写入超时"),
+        }
     }
 
     fn check_admission_policy(
@@ -971,7 +1050,7 @@ impl DefaultExecutionService {
                         ClientAdmissionRejection::RateLimited => {
                             return Err(GatewayError::new(
                                 GatewayErrorKind::KeyRateLimited,
-                                "The API key's request rate limit was reached.",
+                                KeyLimit::Rate.message(),
                             ));
                         }
                         ClientAdmissionRejection::ConcurrencyLimited
@@ -979,7 +1058,7 @@ impl DefaultExecutionService {
                         {
                             return Err(GatewayError::new(
                                 GatewayErrorKind::KeyConcurrencyLimited,
-                                "The API key's concurrency limit was reached.",
+                                KeyLimit::Concurrency.message(),
                             ));
                         }
                         ClientAdmissionRejection::ConcurrencyLimited => {}

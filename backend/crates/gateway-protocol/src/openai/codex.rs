@@ -190,12 +190,35 @@ pub fn codex_responses_request_semantics_with_continuation(
     previous_reasoning_effort_override: Option<&str>,
 ) -> CodexResponsesRequestSemantics {
     let previous = previous_reasoning_effort_override.map(Value::from);
-    let reasoning_effort = reasoning_effort_override(body, previous.as_ref())
-        .or_else(|| body.get("reasoning")?.get("effort"))
-        .and_then(reasoning_effort_text);
+    semantics_and_override(body, turn_metadata, previous.as_ref()).0
+}
+
+/// 一次遍历同时返回观测语义和保留原始 JSON 类型的续接档位。
+#[must_use]
+pub fn semantics_and_override<'a>(
+    body: &'a Map<String, Value>,
+    turn_metadata: Option<&str>,
+    previous: Option<&'a Value>,
+) -> (CodexResponsesRequestSemantics, Option<&'a Value>) {
     let parsed_turn_metadata = parsed_turn_metadata(body, turn_metadata);
     let turn_field = |key: &str| non_empty_string(parsed_turn_metadata.as_ref()?.get(key));
     let mut request_kind = turn_field("request_kind").map(ToOwned::to_owned);
+    let mut compact = request_kind.as_deref() == Some("compaction");
+    let mut update = None;
+    for (kind, item) in reversed_input_items(body) {
+        if update.is_none() && kind == "configuration_update" {
+            update = Some(item);
+        } else if !compact && is_compaction_trigger(kind) {
+            compact = true;
+        }
+        if compact && update.is_some() {
+            break;
+        }
+    }
+    let effort_override = effective_override(body, update, previous);
+    let reasoning_effort = effort_override
+        .or_else(|| body.get("reasoning")?.get("effort"))
+        .and_then(reasoning_effort_text);
     let subagent_kind = turn_field("subagent_kind").map(ToOwned::to_owned);
     // Codex 在轮次元数据中保留所选预设，正文强度可能已按模型转换或沿用续接基线
     let reasoning_preset = match (subagent_kind.as_ref(), turn_field("reasoning_effort")) {
@@ -203,24 +226,21 @@ pub fn codex_responses_request_semantics_with_continuation(
         (None, Some("persistent")) => Some("persistent"),
         _ => None,
     };
-    let compact_trigger = input_items(body)
-        .iter()
-        .any(|item| non_empty_string(item.get("type")) == Some("compaction_trigger"));
-    let compact = request_kind.as_deref() == Some("compaction") || compact_trigger;
     // generate=false 才是预热，客户端分类提示不能把真实推理排除在用量统计外
-    if body.get("generate").and_then(Value::as_bool) == Some(false) {
+    if is_prewarm(body) {
         request_kind = Some("prewarm".to_owned());
     } else if request_kind.as_deref() == Some("prewarm") {
         request_kind = None;
     }
 
-    CodexResponsesRequestSemantics {
+    let semantics = CodexResponsesRequestSemantics {
         reasoning_effort,
         request_kind,
         subagent_kind,
         reasoning_preset,
         compact,
-    }
+    };
+    (semantics, effort_override)
 }
 
 /// 最后一条更新即使为空也会取消之前的覆盖。原生续接保留数字档位的类型。
@@ -229,10 +249,16 @@ pub fn reasoning_effort_override<'a>(
     body: &'a Map<String, Value>,
     previous: Option<&'a Value>,
 ) -> Option<&'a Value> {
-    let update = input_items(body)
-        .iter()
-        .rev()
-        .find(|item| item.get("type").and_then(Value::as_str) == Some("configuration_update"));
+    let update = reversed_input_items(body)
+        .find_map(|(kind, item)| (kind == "configuration_update").then_some(item));
+    effective_override(body, update, previous)
+}
+
+fn effective_override<'a>(
+    body: &Map<String, Value>,
+    update: Option<&'a Value>,
+    previous: Option<&'a Value>,
+) -> Option<&'a Value> {
     let effort = match update {
         Some(item) => item.get("reasoning")?.get("effort")?,
         None => {
@@ -264,10 +290,40 @@ pub fn collaboration_subagent_requested<'a>(
         header("x-codex-turn-metadata").or_else(|| context_turn_metadata(body, context));
     subagent.is_some_and(is_spawn)
         || client_metadata_string(body, "x-openai-subagent").is_some_and(is_spawn)
-        || parsed_turn_metadata(body, turn_metadata)
-            .as_ref()
-            .and_then(|metadata| non_empty_string(metadata.get("subagent_kind")))
+        || turn_subagent_kind(body, turn_metadata)
+            .as_deref()
             .is_some_and(is_spawn)
+}
+
+#[must_use]
+pub fn turn_subagent_kind(
+    body: &Map<String, Value>,
+    turn_metadata: Option<&str>,
+) -> Option<String> {
+    let metadata = parsed_turn_metadata(body, turn_metadata)?;
+    non_empty_string(metadata.get("subagent_kind")).map(str::to_owned)
+}
+
+fn is_prewarm(body: &Map<String, Value>) -> bool {
+    body.get("generate").and_then(Value::as_bool) == Some(false)
+}
+
+/// 预热不绑定身份，只有完整的正式轮次需要检查历史中的压缩标记。
+#[must_use]
+pub fn client_request_ids(
+    body: &Map<String, Value>,
+    context: &Map<String, Value>,
+) -> (Option<String>, Option<(String, String)>) {
+    if is_prewarm(body) {
+        return (None, None);
+    }
+    let metadata = parsed_turn_metadata(body, context_turn_metadata(body, context));
+    let turn = metadata
+        .as_ref()
+        .filter(|value| non_empty_string(value.get("request_kind")) == Some("turn"))
+        .and_then(|_| codex_client_turn_ids(body, context))
+        .filter(|_| !reversed_input_items(body).any(|(kind, _)| is_compaction_trigger(kind)));
+    (codex_account_session_id(body, context), turn)
 }
 
 fn parsed_turn_metadata(body: &Map<String, Value>, turn_metadata: Option<&str>) -> Option<Value> {
@@ -293,10 +349,17 @@ fn client_metadata_string<'a>(body: &'a Map<String, Value>, key: &str) -> Option
         .and_then(|metadata| non_empty_string(metadata.get(key)))
 }
 
-fn input_items(body: &Map<String, Value>) -> &[Value] {
+fn reversed_input_items(body: &Map<String, Value>) -> impl Iterator<Item = (&str, &Value)> {
     body.get("input")
         .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .rev()
+        .filter_map(|item| Some((item.get("type")?.as_str()?, item)))
+}
+
+fn is_compaction_trigger(kind: &str) -> bool {
+    kind.trim() == "compaction_trigger"
 }
 
 fn non_empty_string(value: Option<&Value>) -> Option<&str> {

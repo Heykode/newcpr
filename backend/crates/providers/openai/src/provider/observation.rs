@@ -3,7 +3,7 @@
 use super::*;
 use crate::credential::QuotaRefreshAuthority;
 use crate::transport::CodexRateLimitObservation;
-use gateway_protocol::openai::OPENAI_PROTOCOL;
+use gateway_protocol::openai::{CodexResponsesRequestSemantics, OPENAI_PROTOCOL};
 
 pub(super) fn endpoint_requested_model(
     payload: &gateway_core::operation::RawJsonPayload,
@@ -84,6 +84,7 @@ impl OpenAiResponseObservationState {
     pub(super) fn from_backend_response(
         response: &CodexBackendStreamingResponse,
         request: &CodexResponsesRequest,
+        semantics: &CodexResponsesRequestSemantics,
     ) -> Self {
         let mut response_metadata = response.response_metadata.clone();
         if request.quality_probe.is_some() {
@@ -99,7 +100,11 @@ impl OpenAiResponseObservationState {
             response_metadata,
             metrics: response.transport_metrics.clone(),
             websocket_pool_decision: response.websocket_pool_decision,
-            request_summary: openai_response_request_summary(request, response.transport),
+            request_summary: openai_response_request_summary(
+                request,
+                semantics,
+                response.transport,
+            ),
             stream: request.stream(),
             requested_service_tier: normalize_service_tier(request.service_tier()),
             upstream_service_tier: None,
@@ -379,6 +384,19 @@ pub(super) fn codex_error_observation(
         UpstreamTransport::new(actual_transport_name(transport)).ok()?,
     );
     match error {
+        CodexClientError::StreamSetupTimeout {
+            headers: Some(headers),
+            ..
+        } => {
+            return codex_response_observation(
+                transport,
+                &headers.diagnostics,
+                &headers.response_metadata,
+                &headers.transport_metrics,
+                None,
+                openai_response_timings(&headers.transport_metrics, &headers.response_metadata),
+            );
+        }
         CodexClientError::Upstream {
             status,
             diagnostics,
@@ -450,14 +468,14 @@ pub(super) fn openai_processing_ms(response_metadata: &CodexResponseMetadata) ->
         .and_then(|value| value.trim().parse::<u64>().ok())
 }
 
-pub(super) fn openai_response_request_summary(
+fn openai_response_request_summary(
     request: &CodexResponsesRequest,
+    semantics: &CodexResponsesRequestSemantics,
     transport: CodexBackendTransport,
 ) -> Value {
     let body = request.body();
     let input = body.get("input");
     let tools = body.get("tools");
-    let semantics = request.semantics();
     let mut summary = json!({
         "model": request.model(),
         "stream": request.stream(),
@@ -740,13 +758,14 @@ pub(super) fn codex_model_presentation(model: &CodexCatalogModel) -> ModelPresen
 pub(super) fn selected_transport(
     request: &CodexResponsesRequest,
     guardian_role: Option<CodexGuardianRole>,
+    semantics: &CodexResponsesRequestSemantics,
 ) -> CodexProviderTransport {
     // 后台压缩和专用 sampler 沿用 HTTP。显式 WS 与已有连接仍沿用原合同。
     let dedicated_http = !request.use_websocket
         && !request.websocket_frame
         && request.downstream_websocket_connection_id.is_none()
         && (guardian_role.is_some_and(CodexGuardianRole::uses_sampler_transport)
-            || request.semantics().compact);
+            || semantics.compact);
     if request.force_http_sse || dedicated_http {
         CodexProviderTransport::HttpOnly
     } else {
@@ -1002,8 +1021,7 @@ pub(super) fn map_selection_error(error: CredentialSelectionError) -> ProviderEr
         | CredentialSelectionError::AccountSnapshotChanged
         | CredentialSelectionError::AccountAdmissionChanged
         | CredentialSelectionError::Store(_)
-        | CredentialSelectionError::Coordinator(_)
-        | CredentialSelectionError::CookiePolicy(_) => provider_error(
+        | CredentialSelectionError::Coordinator(_) => provider_error(
             ProviderErrorKind::ProviderInfrastructureUnavailable,
             UpstreamSendState::NotSent,
         ),

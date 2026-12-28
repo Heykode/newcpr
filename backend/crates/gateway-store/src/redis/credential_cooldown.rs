@@ -11,12 +11,62 @@ use gateway_core::{
     },
 };
 use redis::{Script, aio::ConnectionManager};
-use std::{sync::LazyLock, time::SystemTime};
+use std::{collections::HashSet, sync::LazyLock, time::SystemTime};
 use uuid::Uuid;
 
 use crate::{Revision, StoreError, StoreResult, redis_unavailable, require_nonempty};
 
 use super::{namespace, resource_fingerprint};
+
+const COOLDOWN_READ_BATCH_SIZE: usize = 128;
+const COOLDOWN_READ_IN_FLIGHT: usize = 4;
+
+/// 复用同一连接，保留输入顺序和每个失败项的位置。
+pub(super) async fn read_account_batches<'a, T, R, F>(
+    accounts: &'a [T],
+    account_id: impl Fn(&T) -> &ProviderAccountId,
+    read: impl Fn(&'a [T]) -> F,
+) -> Vec<StoreResult<Option<R>>>
+where
+    F: Future<Output = Vec<StoreResult<Option<R>>>>,
+{
+    if accounts.is_empty() {
+        return Vec::new();
+    }
+    if accounts.len() <= COOLDOWN_READ_BATCH_SIZE {
+        return read(accounts).await;
+    }
+    let mut results = Vec::with_capacity(accounts.len());
+    let mut seen = HashSet::with_capacity(
+        accounts
+            .len()
+            .min(COOLDOWN_READ_BATCH_SIZE * COOLDOWN_READ_IN_FLIGHT),
+    );
+    let mut remaining = accounts;
+    while !remaining.is_empty() {
+        // 读取会迁移或清理旧状态。NOSCRIPT 重试时，同一账号的后批不能抢先执行。
+        seen.clear();
+        let mut end = 0;
+        for batch in remaining
+            .chunks(COOLDOWN_READ_BATCH_SIZE)
+            .take(COOLDOWN_READ_IN_FLIGHT)
+        {
+            if !seen.is_empty() && batch.iter().any(|item| seen.contains(account_id(item))) {
+                break;
+            }
+            seen.extend(batch.iter().map(&account_id));
+            end += batch.len();
+        }
+        let (group, rest) = remaining.split_at(end);
+        remaining = rest;
+        for values in
+            futures::future::join_all(group.chunks(COOLDOWN_READ_BATCH_SIZE).map(&read)).await
+        {
+            results.extend(values);
+        }
+    }
+    results
+}
 
 const WRITE_SCRIPT: &str = r#"
 local current = tonumber(redis.call('HGET', KEYS[1], 'revision') or '0')
@@ -259,7 +309,11 @@ impl RedisCredentialCooldownRepository {
 
     pub(super) fn key(&self, provider_account_id: &str) -> StoreResult<String> {
         let fingerprint = resource_fingerprint("credential cooldown", provider_account_id)?;
-        Ok(format!("{}:account:{fingerprint}:cooldown", self.namespace))
+        Ok(self.cooldown_key(&fingerprint))
+    }
+
+    pub(super) fn cooldown_key(&self, fingerprint: &str) -> String {
+        format!("{}:account:{fingerprint}:cooldown", self.namespace)
     }
 
     pub(super) fn active_index_key(&self) -> String {
@@ -339,8 +393,17 @@ impl RedisCredentialCooldownRepository {
         provider_account_id: &str,
         scope: &ProviderCooldownScope,
     ) -> StoreResult<String> {
-        let account_fingerprint = resource_fingerprint("credential cooldown", provider_account_id)?;
         let scope_fingerprint = resource_fingerprint("credential cooldown scope", scope.value())?;
+        self.scoped_key_for_digest(provider_account_id, scope, &scope_fingerprint)
+    }
+
+    fn scoped_key_for_digest(
+        &self,
+        provider_account_id: &str,
+        scope: &ProviderCooldownScope,
+        scope_fingerprint: &str,
+    ) -> StoreResult<String> {
+        let account_fingerprint = resource_fingerprint("credential cooldown", provider_account_id)?;
         Ok(format!(
             "{}:account:{account_fingerprint}:cooldown:{}:{scope_fingerprint}",
             self.namespace,
@@ -754,17 +817,20 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
     ) -> futures::future::BoxFuture<'a, Vec<Result<Option<ProviderCooldown>, ProviderStoreError>>>
     {
         Box::pin(async move {
-            let mut results = Vec::with_capacity(account_ids.len());
-            for batch in account_ids.chunks(128) {
-                let mut command = READ_ACCOUNTS.key(self.active_index_key());
-                command.key(self.protection_index_key());
-                let values = self
-                    .read_script_batch(
+            let values = read_account_batches(
+                account_ids,
+                |account| account,
+                |batch| {
+                    let mut command = READ_ACCOUNTS.key(self.active_index_key());
+                    command.key(self.protection_index_key());
+                    self.read_script_batch(
                         command,
                         batch,
                         |command, account| {
-                            let cooldown = self.key(account.as_str())?;
-                            let protection = self.protection_key(account.as_str())?;
+                            let fingerprint =
+                                resource_fingerprint("credential cooldown", account.as_str())?;
+                            let cooldown = self.cooldown_key(&fingerprint);
+                            let protection = self.protection_key_for_digest(&fingerprint);
                             command.key(cooldown).key(protection).arg(account.as_str());
                             Ok(())
                         },
@@ -775,8 +841,13 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
                             parse_stored_cooldown(value)
                         },
                     )
-                    .await;
-                results.extend(batch.iter().zip(values).map(|(account, value)| {
+                },
+            )
+            .await;
+            account_ids
+                .iter()
+                .zip(values)
+                .map(|(account, value)| {
                     let value = value.map_err(|source| {
                         provider_unavailable("read credential cooldown").with_source(source)
                     })?;
@@ -792,9 +863,8 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
                             .with_observation_token(record.observation_token))
                         })
                         .transpose()
-                }));
-            }
-            results
+                })
+                .collect()
         })
     }
 
@@ -999,14 +1069,21 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
         Vec<Result<Option<ProviderScopedCooldown>, ProviderStoreError>>,
     > {
         Box::pin(async move {
-            let mut results = Vec::with_capacity(account_ids.len());
-            for batch in account_ids.chunks(128) {
-                let values = self
-                    .read_script_batch(
+            let digest = resource_fingerprint("credential cooldown scope", scope.value());
+            read_account_batches(
+                account_ids,
+                |account| account,
+                |batch| {
+                    self.read_script_batch(
                         READ_MODELS.prepare_invoke(),
                         batch,
                         |command, account| {
-                            command.key(self.scoped_key(account.as_str(), scope)?);
+                            let digest = digest.as_ref().map_err(Clone::clone)?;
+                            command.key(self.scoped_key_for_digest(
+                                account.as_str(),
+                                scope,
+                                digest,
+                            )?);
                             Ok(())
                         },
                         |account, value| {
@@ -1016,14 +1093,16 @@ impl ProviderCooldownPort for RedisCredentialCooldownRepository {
                             parse_scoped_cooldown(value, account, scope)
                         },
                     )
-                    .await;
-                results.extend(values.into_iter().map(|value| {
-                    value.map_err(|source| {
-                        provider_unavailable("read scoped credential cooldown").with_source(source)
-                    })
-                }));
-            }
-            results
+                },
+            )
+            .await
+            .into_iter()
+            .map(|value| {
+                value.map_err(|source| {
+                    provider_unavailable("read scoped credential cooldown").with_source(source)
+                })
+            })
+            .collect()
         })
     }
 

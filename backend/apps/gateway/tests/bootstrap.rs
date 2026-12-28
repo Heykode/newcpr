@@ -855,6 +855,58 @@ async fn configured_antigravity_starts_a_bound_flow_with_the_registered_callback
 }
 
 #[tokio::test]
+async fn plan_only_headers_update_postgres_without_refreshing_quota_or_replaying_old_plans() {
+    use provider_openai::credential::{
+        CodexCredentialQuotaService, CodexCredentialRepository, QuotaRefreshAuthority,
+    };
+    let Some((harness, ports)) = Harness::create_with_ports().await else {
+        return;
+    };
+    let profile = token("user-A", "workspace-A", "plan@example.com", "free");
+    let id = harness.import("opaque-plan", Some(&profile)).await;
+    let account = harness.repository.get_account(&id).await.unwrap().unwrap();
+    let quota = CodexCredentialQuotaService::new(
+        CodexCredentialRepository::new(ports.accounts()),
+        OpenAiConfig::default().wire_profile_state(),
+        provider_openai::transport::client::build_reqwest_client().unwrap(),
+        harness.server.uri(),
+        ports.cooldowns(),
+    );
+    let at = std::time::SystemTime::now() - Duration::from_secs(30);
+    let observe = |headers: Vec<(String, String)>, seconds| {
+        let account = &account;
+        let quota = &quota;
+        async move {
+            quota
+                .synchronize_passive_headers(
+                    account,
+                    &headers,
+                    at + Duration::from_secs(seconds),
+                    QuotaRefreshAuthority::ObserveAccess,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let window = vec![("x-codex-primary-used-percent".into(), "60".into())];
+    assert!(observe(window, 0).await);
+    let before = quota.read_account(&id).await.unwrap().unwrap();
+    let plan = |name: &str| vec![("x-codex-plan-type".into(), name.to_owned())];
+    assert!(observe(plan("plus"), 20).await);
+    assert!(!observe(plan("free"), 10).await);
+    let after = quota.read_account(&id).await.unwrap().unwrap();
+    assert_eq!(after.plan_type(), Some("plus"));
+    assert_eq!(after.observed_at(), before.observed_at());
+    assert_eq!(after.quota(), before.quota());
+    assert_eq!(after.fact().remaining_percent(), Some(40));
+    let current = harness.repository.get_account(&id).await.unwrap().unwrap();
+    assert_eq!(current.plan_type(), Some("plus"));
+    assert_eq!(current.revision(), account.revision());
+    assert_eq!(current.quota_paused(), account.quota_paused());
+    harness.close().await;
+}
+
+#[tokio::test]
 async fn native_plan_sort_uses_registered_labels_and_saved_quota_without_refreshing() {
     use gateway_admin::{
         model::{

@@ -219,12 +219,18 @@ pub(super) fn recovering_stream(
                     }),
                 );
                 request = cleaned;
+                response.semantics = request.stream_semantics(None).0;
             }
         }
     }
     Box::pin(async_stream::try_stream! {
         // 首次发送只借用原文，释放组帧和流的借用后才能构造恢复请求。
-        let mut stream = cold_response_stream_once(response.clone(), &mut request);
+        // 恢复时会按新正文重算，外层无需持有首轮的语义副本。
+        let first = ColdResponse {
+            semantics: std::mem::take(&mut response.semantics),
+            ..response.clone()
+        };
+        let mut stream = cold_response_stream_once(first, &mut request);
         let mut client_committed = false;
         let error = loop {
             match stream.next().await {
@@ -252,6 +258,7 @@ pub(super) fn recovering_stream(
             "attempt":2, "items":digests.len(),
         }));
         tokio::task::yield_now().await;
+        response.semantics = retry.stream_semantics(None).0;
         let mut stream = cold_response_stream_once(response, retry);
         let mut pending_scope = scope;
         while let Some(result) = stream.next().await {

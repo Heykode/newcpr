@@ -96,6 +96,8 @@ pub(crate) struct MemoryAccountStore {
     pub(crate) credential_error: Mutex<Option<StoreErrorKind>>,
     pub(crate) maintenance_unavailable: AtomicBool,
     pub(crate) credential_loads: AtomicUsize,
+    pub(crate) credential_batches: Mutex<Vec<usize>>,
+    pub(crate) batch_error: Mutex<Option<(usize, StoreErrorKind)>>,
     pub(crate) pause_account_read: AtomicBool,
     pub(crate) account_reads: AtomicUsize,
     pub(crate) fail_state_write: AtomicBool,
@@ -619,6 +621,36 @@ impl ProviderAccountStore for MemoryAccountStore {
         Ok(loaded)
     }
 
+    async fn load_credentials(
+        &self,
+        provider: &ProviderKind,
+        accounts: &[(&ProviderAccountId, CredentialRevision)],
+    ) -> Result<gateway_core::account::CredentialBatch, StoreError> {
+        self.credential_batches.lock().unwrap().push(accounts.len());
+        let failure = self.batch_error.lock().unwrap().take();
+        let mut batch = gateway_core::account::CredentialBatch {
+            loaded: Vec::new(),
+            first_error: None,
+        };
+        for (index, &(id, revision)) in accounts.iter().enumerate() {
+            if let Some((_, kind)) = failure.filter(|(at, _)| *at == index) {
+                batch.first_error = Some(store_error(kind));
+                break;
+            }
+            match self.load_credential(id, revision).await {
+                Ok(row) => {
+                    assert_eq!(row.account.provider(), provider);
+                    batch.loaded.push(row);
+                }
+                Err(error) => {
+                    batch.first_error = Some(error);
+                    break;
+                }
+            }
+        }
+        Ok(batch)
+    }
+
     async fn load_current_credential(
         &self,
         account: &ProviderAccountId,
@@ -823,10 +855,9 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let current_version = stored.quota.as_ref().map(|quota| quota.observed_at);
-        if observation
-            .merge_base
-            .is_some_and(|base| base.observed_at != current_version)
-        {
+        if observation.merge_base.is_some_and(|base| {
+            base.observed_at != current_version || current_version == Some(observation.observed_at)
+        }) {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         if observation.quota_pause.as_ref().is_some_and(|decision| {
@@ -1561,6 +1592,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
     resources: Mutex<BTreeMap<String, TestResource>>,
+    pub(crate) resource_reads: AtomicUsize,
 
     cursors: Mutex<HashMap<(String, String), u64>>,
     operation_delay: Duration,
@@ -1681,6 +1713,8 @@ impl ProviderResourceStore for MemorySessionAffinity {
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, ProviderStoreError>> {
         Box::pin(async move {
             assert_eq!(provider.as_str(), "openai");
+            self.resource_reads.fetch_add(1, Ordering::SeqCst);
+            self.delay_operation("load_resource").await;
             Ok(self
                 .resources
                 .lock()
@@ -1720,6 +1754,14 @@ impl ProviderResourceStore for MemorySessionAffinity {
                 }
                 ResourceUpdate::Replace { expected, value } if expected == entry.value => {
                     entry.value = value.to_vec()
+                }
+                ResourceUpdate::ReplaceWithTtl {
+                    expected,
+                    value,
+                    ttl,
+                } if expected == entry.value => {
+                    entry.value = value.to_vec();
+                    entry.ttl = ttl;
                 }
                 ResourceUpdate::Remove { expected } if expected == entry.value => {
                     resources.remove(key);
@@ -2408,6 +2450,7 @@ type CooldownReadHook =
 #[derive(Clone, Default)]
 pub(crate) struct MemoryCooldownPort {
     before_read: Option<Arc<CooldownReadHook>>,
+    pub(crate) protection: Option<gateway_core::provider_ports::AccountProtectionState>,
     pub(crate) cooldowns: Arc<Mutex<BTreeMap<ProviderAccountId, ProviderCooldown>>>,
     pub(crate) protection_results: Arc<Mutex<Vec<(ProviderAccountId, bool)>>>,
     pub(crate) scoped:
@@ -2452,6 +2495,23 @@ impl MemoryCooldownPort {
 }
 
 impl ProviderCooldownPort for MemoryCooldownPort {
+    fn read_protection<'a>(
+        &'a self,
+        account_id: &'a ProviderAccountId,
+        revision: CredentialRevision,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<gateway_core::provider_ports::AccountProtectionState>, ProviderStoreError>,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .protection
+                .as_ref()
+                .filter(|p| p.account_id == *account_id && p.credential_revision == revision)
+                .cloned())
+        })
+    }
+
     fn begin_protection<'a>(
         &'a self,
         account_id: &'a ProviderAccountId,

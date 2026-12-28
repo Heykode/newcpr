@@ -5,7 +5,7 @@ import { computed, nextTick, provide, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
-import { descriptionOverflowKey } from '@/components/base/BaseForm/context'
+import { formOverflowKey } from '@/components/base/BaseForm/context'
 import BaseForm from '@/components/base/BaseForm/index.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
 import BaseSegmented from '@/components/base/BaseSegmented.vue'
@@ -132,7 +132,7 @@ watch(
   },
   { immediate: true },
 )
-provide(descriptionOverflowKey, true)
+provide(formOverflowKey, true)
 </script>
 
 <template>

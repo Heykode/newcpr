@@ -10188,6 +10188,160 @@ fn required_websocket_operation() -> Operation {
 }
 
 #[tokio::test]
+async fn websocket_transport_batches_keep_order_and_only_reload_the_winner() {
+    use std::sync::atomic::Ordering;
+    for wait in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let provider_kind = ProviderKind::new("openai").unwrap();
+        let mut accounts = BTreeMap::new();
+        for n in 0..129 {
+            let id = format!("acct_batch_{n:03}");
+            create_account(&store, &id).await;
+            store.set_http_transport(&id);
+            accounts.insert(
+                ProviderAccountId::new(id).unwrap(),
+                RuntimeAccount::new(provider_kind.clone(), BTreeSet::new()),
+            );
+        }
+        // The fixture's live capacity map grants slots to this account. It
+        // sorts after all HTTP-only accounts, in the second preflight batch.
+        let winner = "acct_subagent_b";
+        create_account(&store, winner).await;
+        accounts.insert(
+            ProviderAccountId::new(winner).unwrap(),
+            RuntimeAccount::new(provider_kind, BTreeSet::new()),
+        );
+        let scope = Arc::new(FrozenAccountScope::new(
+            Arc::new(RuntimeAccountDirectory::new(accounts)),
+            ClientRoutingScope::all_accounts(),
+        ));
+        let server = MockServer::start().await;
+        let provider = provider_with_base_url(&store, server.uri());
+        let attempt = context_with_account_scope("req_batch_ws", CancellationToken::new(), scope)
+            .with_request_tuning(gateway_core::routing::RequestTuning {
+                account_busy_wait_enabled: wait,
+                ..Default::default()
+            });
+        let before = store.credential_loads.load(Ordering::SeqCst);
+        let stream = provider
+            .execute(
+                planned_request("openai", required_websocket_operation()),
+                attempt,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.metadata().provider_account_id().as_str(), winner);
+        assert_eq!(*store.credential_batches.lock().unwrap(), [128, 2]);
+        assert_eq!(store.credential_loads.load(Ordering::SeqCst) - before, 131);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn websocket_batch_retries_a_prefix_change_before_a_later_store_failure() {
+    use std::sync::atomic::Ordering;
+    for wait in [false, true] {
+        for prefix_changed in [false, true] {
+            let store = Arc::new(MemoryAccountStore::default());
+            create_account(&store, "acct_subagent_a").await;
+            create_account(&store, "acct_subagent_b").await;
+            if prefix_changed {
+                let changed = store.clone();
+                *store.before_credential_load.lock().unwrap() = Some(Box::new(move || {
+                    changed.set_quota_paused("acct_subagent_a", true);
+                }));
+            }
+            *store.batch_error.lock().unwrap() =
+                Some((1, gateway_core::error::StoreErrorKind::Unavailable));
+            let server = MockServer::start().await;
+            let provider = provider_with_base_url(&store, server.uri());
+            let result = provider
+                .execute(
+                    planned_request("openai", required_websocket_operation()),
+                    context("req_prefix", CancellationToken::new()).with_request_tuning(
+                        gateway_core::routing::RequestTuning {
+                            account_busy_wait_enabled: wait,
+                            ..Default::default()
+                        },
+                    ),
+                )
+                .await;
+            if prefix_changed {
+                let stream = result.unwrap_or_else(|e| panic!("wait={wait}: {e:?}"));
+                assert_eq!(
+                    stream.metadata().provider_account_id().as_str(),
+                    "acct_subagent_b"
+                );
+            } else {
+                let error = result
+                    .err()
+                    .expect("an unchanged prefix cannot hide a store error");
+                assert_eq!(
+                    error.kind(),
+                    ProviderErrorKind::ProviderInfrastructureUnavailable
+                );
+                assert_eq!(error.send_state(), UpstreamSendState::NotSent);
+                assert_eq!(*store.credential_batches.lock().unwrap(), [2]);
+                assert_eq!(store.credential_loads.load(Ordering::SeqCst), 1);
+            }
+            assert_eq!(store.credential_batches.lock().unwrap().first(), Some(&2));
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn websocket_batch_rechecks_remaining_accounts_after_disable_and_delete() {
+    use futures::FutureExt;
+    for wait in [false, true] {
+        let store = Arc::new(MemoryAccountStore::default());
+        let first = "acct_scope_same";
+        let deleted = "acct_subagent_a";
+        let winner = "acct_subagent_b";
+        for id in [first, deleted, winner] {
+            create_account(&store, id).await;
+        }
+        let changed = store.clone();
+        *store.before_credential_load.lock().unwrap() = Some(Box::new(move || {
+            changed
+                .set_enabled(&ProviderAccountId::new(first).unwrap(), false)
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+            changed
+                .delete_account(&ProviderAccountId::new(deleted).unwrap())
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+        }));
+        let server = MockServer::start().await;
+        let leases = Arc::new(TestLeaseCoordinator::default());
+        let provider = provider_with_affinity_and_base_url_and_leases(
+            &store,
+            Arc::default(),
+            server.uri(),
+            leases.clone(),
+        );
+        let stream = provider
+            .execute(
+                planned_request("openai", required_websocket_operation()),
+                context("req_deleted", CancellationToken::new()).with_request_tuning(
+                    gateway_core::routing::RequestTuning {
+                        account_busy_wait_enabled: wait,
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("wait={wait}: {e:?}"));
+        assert_eq!(stream.metadata().provider_account_id().as_str(), winner);
+        assert_eq!(*store.credential_batches.lock().unwrap(), [3]);
+        assert_eq!(leases.requests.lock().unwrap().len(), 1);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn websocket_transport_snapshot_conflicts_retry_before_acquiring_a_lease() {
     use std::sync::atomic::Ordering;
     for wait in [false, true] {

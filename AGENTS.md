@@ -36,7 +36,9 @@ Managed by Trellis. Edits outside this block are preserved; edits inside may be 
 
 - Select specs by behavior as well as file path. Start with the affected
   [backend](.trellis/spec/backend/index.md) or [frontend](.trellis/spec/frontend/index.md)
-  guide; check both for a shared API. Recheck the final diff for new callers.
+  guide; check both for a shared API. Use the [cross-layer guides](.trellis/spec/guides/index.md)
+  for integration and release work. Follow relevant links on demand rather than
+  loading every domain. Recheck the final diff for new callers.
 - In a read-only review, distinguish observed facts, hypotheses and proposed
   changes. Trace the first divergence from expected behavior. Do not turn
   review or planning into edits, commits or remote mutations.

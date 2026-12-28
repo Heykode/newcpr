@@ -3,6 +3,7 @@
 use super::{AccountModelAccess, FastMode, GroupFeature, GroupPermissions, ProviderAccountId};
 use crate::identity::ProviderKind;
 use crate::validation::{IdentifierError, RoutingError};
+use indexmap::IndexMap;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -114,7 +115,8 @@ impl RuntimeAccount {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimeAccountDirectory {
     pub schedules: super::duty::AccountSchedules,
-    accounts: BTreeMap<ProviderAccountId, RuntimeAccount>,
+    // 从有序输入一次性构造，冻结后保留原遍历顺序并支持按 ID 常数期望时间查找
+    accounts: IndexMap<ProviderAccountId, RuntimeAccount>,
     providers_with_accounts: BTreeSet<ProviderKind>,
     providers_by_group: BTreeMap<AccountGroupId, BTreeSet<ProviderKind>>,
     group_model_access: BTreeMap<AccountGroupId, AccountModelAccess>,
@@ -138,7 +140,7 @@ impl RuntimeAccountDirectory {
         }
         Self {
             schedules: Default::default(),
-            accounts,
+            accounts: accounts.into_iter().collect(),
             providers_with_accounts,
             providers_by_group,
             group_model_access: BTreeMap::new(),
@@ -431,9 +433,22 @@ impl FrozenAccountScope {
         ));
     }
 
+    #[must_use]
+    pub fn account_count_upper_bound(&self) -> usize {
+        self.restricted_accounts
+            .as_ref()
+            .map_or_else(|| self.directory.accounts.len(), |accounts| accounts.len())
+    }
+
     /// Enumerate the accounts actually authorized by the frozen scope.
     pub fn allowed_account_ids(&self) -> impl Iterator<Item = &ProviderAccountId> {
-        self.directory.accounts.keys().filter(|id| self.allows(id))
+        let restricted = self.restricted_accounts.as_deref();
+        let all = restricted.is_none().then(|| self.directory.accounts.keys());
+        restricted
+            .into_iter()
+            .flatten()
+            .chain(all.into_iter().flatten())
+            .filter(|id| self.allows(id))
     }
 
     #[must_use]
