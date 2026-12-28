@@ -41,6 +41,7 @@ async function main() {
     maintenance: { action: 'force_login', state: 'running', message: '正在登录', checkedAt: new Date().toISOString(), sessionState: 'expired', sessionCheckedAt: null, devices: [], workspaces: [], totpEnabled: true, passwordEnabled: true, pendingTotp: false, uncertain: false, loginPaused: false },
   }
   let sequence = 0
+  let failResend = false
   function waiting(notice = 'required') {
     row.emailVerification = { challengeId: `challenge-${++sequence}`, expiresAt: new Date(Date.now() + 180000).toISOString(), state: 'waiting', notice, automatic: false }
   }
@@ -78,12 +79,24 @@ async function main() {
           assert.equal(command.id, row.id)
           assert.equal(command.challengeId, row.emailVerification.challengeId)
           commands.push(command)
-          if (command.action === 'email_otp' && command.code === '111111')
+          if (command.action === 'email_otp' && command.code === '111111') {
             waiting('incorrect')
-          else if (command.action === 'resend_email')
-            waiting('resent')
-          else
+          }
+          else if (command.action === 'resend_email') {
+            if (failResend) {
+              row.emailVerification = null
+              row.status = 'failed'
+              row.message = '邮箱验证码发送结果未确认，请重新登录后重试'
+              row.maintenance.state = 'failed'
+              row.maintenance.message = row.message
+            }
+            else {
+              waiting('resent')
+            }
+          }
+          else {
             row.emailVerification = null
+          }
           if (!row.emailVerification)
             completeMaintenance?.()
           data = null
@@ -120,7 +133,7 @@ async function main() {
       await page.getByText('验证码错误，请重输', { exact: true }).waitFor()
       assert.equal(await input.inputValue(), '')
       await page.getByRole('button', { name: '重发邮箱验证码', exact: true }).click()
-      await page.getByText('验证码已重发', { exact: true }).waitFor()
+      await page.getByText('重发请求已接受', { exact: true }).waitFor()
       assert.equal(await input.getAttribute('autocomplete'), 'one-time-code')
       assert.equal(await input.getAttribute('inputmode'), 'numeric')
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)
@@ -130,6 +143,42 @@ async function main() {
       await input.press('Enter')
       await input.waitFor({ state: 'hidden' })
       assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes('123456')), false)
+
+      // API acceptance is not an upstream delivery acknowledgement.
+      waiting()
+      failResend = true
+      await page.reload()
+      await input.waitFor()
+      await page.getByRole('button', { name: '重发邮箱验证码', exact: true }).click()
+      await input.waitFor({ state: 'hidden' })
+      const failedStatus = page.getByLabel('邮箱验证码发送结果未确认，请重新登录后重试', { exact: true }).first()
+      await failedStatus.waitFor()
+      assert.match(await failedStatus.textContent() ?? '', /失败/)
+      await failedStatus.click()
+      const detail = page.getByRole('tooltip').filter({ hasText: '邮箱验证码发送结果未确认，请重新登录后重试' })
+      await detail.waitFor()
+      const bounds = await detail.boundingBox()
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y >= 0 && bounds.y + bounds.height <= viewport.height)
+      assert.equal(await page.getByRole('dialog').count(), 0)
+      assert.equal(await page.getByText('重发请求已接受', { exact: true }).count(), 0)
+      await page.screenshot({ path: `${output}/${viewport.width}-resend-failed.png`, fullPage: true })
+      await page.keyboard.press('Escape')
+      await detail.waitFor({ state: 'hidden' })
+      await page.keyboard.press('Tab')
+      await page.keyboard.press('Shift+Tab')
+      assert.equal(await failedStatus.evaluate(element => element === document.activeElement), true)
+      await detail.waitFor()
+      await page.keyboard.press('Escape')
+      await detail.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: viewport.width < 768 ? '查看操作历史' : '密码与 2FA 重登', exact: true }).click()
+      const history = page.getByRole('dialog', { name: '操作记录', exact: true })
+      await history.waitFor()
+      await history.getByText('暂无此类操作记录', { exact: true }).waitFor()
+      await page.keyboard.press('Escape')
+      await history.waitFor({ state: 'hidden' })
+      failResend = false
+      row.message = '正在重登'
+      row.maintenance.message = '正在登录'
 
       // The initiating request is still pending when polling exposes the challenge.
       row.status = 'ready'
@@ -159,7 +208,7 @@ async function main() {
       await motherInput.waitFor({ state: 'hidden' })
       await page.close()
     }
-    assert.equal(commands.length, 10)
+    assert.equal(commands.length, 12)
     assert.equal(commands.filter(command => command.action === 'resend_email').every(command => !('code' in command)), true)
     assert.deepEqual(errors, [])
     console.log('Desktop/mobile, pending maintenance modal and mother tab: input, retry, resend, cancel, continuation, clearing and layout passed')

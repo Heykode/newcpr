@@ -40,6 +40,7 @@ import BaseTable from '@/components/base/BaseTable/index.vue'
 import BaseTextarea from '@/components/base/BaseTextarea.vue'
 import { toast } from '@/components/base/BaseToast'
 import ReloginCountCell from '@/components/ReloginCountCell.vue'
+import TextDetail from '@/components/TextDetail.vue'
 import { useAccountGroupCatalog } from '@/composables/useAccountGroupCatalog'
 import { useCopyText } from '@/composables/useCopyText'
 import { useDownload } from '@/composables/useDownload'
@@ -915,7 +916,9 @@ defineExpose({ openRetrySettings, openImport, openMaintenance, addSampleDrafts, 
             <button v-if="rotatingTotp(row)" type="button" class="block whitespace-normal break-words text-left hover:underline" :class="maintenanceResult(row).tone" title="查看更换进度" @click="openMaintenance(row, 'security')">
               {{ maintenanceResult(row).label }}
             </button>
-            <span v-else-if="row.status !== 'awaiting_workspace' && !row.emailVerification" class="block whitespace-normal break-words" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || processingStatus(row).detail">{{ maintenanceResult(row).label }}</span>
+            <TextDetail v-else-if="row.status !== 'awaiting_workspace' && !row.emailVerification" :text="maintenanceMessage(row.maintenance) || processingStatus(row).detail">
+              <span class="block cursor-pointer whitespace-normal break-words" :class="maintenanceResult(row).tone">{{ maintenanceResult(row).label }}</span>
+            </TextDetail>
             <button v-if="recentOperationAt(row)" type="button" class="mt-1 block whitespace-nowrap text-cp-xs tabular-nums text-cp-link hover:underline" title="查看操作记录" @click="historyEntry = row; historyOpen = true">
               {{ formatDateTime(recentOperationAt(row)) }}
             </button>

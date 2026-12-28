@@ -247,6 +247,22 @@ task cancellation and ordinary missing-entry/revision fences.
   interaction state must disappear on process completion, cancellation and restart.
   Cover both password-page representations, Web/OAuth challenges, stale inputs,
   resend limits, no-restart cases and mailbox failures.
+  Sending has a stricter contract than navigation: resend uses POST with empty JSON
+  and accepts 2xx receipts, including empty/text/null bodies, as the reference does.
+  Reject explicit negative JSON, login redirects/pages and identifiable mitigation
+  challenges; do not apply security-mutation JSON-object requirements to resend.
+  Explicit GET send may navigate only to the same-origin verification
+  page; keep bare successful acknowledgements usable. Never infer that an email was
+  not sent solely because no explicit send request occurred. Preserve verification
+  page query parameters and post-MFA navigation, including the email_verification
+  alias; loading the page must not consume an additional authentication attempt.
+  Do not fall back between send/resend after an uncertain response. Cover valid
+  redirects, rejected pages, password fallback then MFA/email and unchanged deadlines.
+  Password submission retains the actual password-page Referer and query, including
+  after redirects. An unrelated password input in a verification-page document is
+  not evidence of session expiry; do not reject the entire page on that heuristic.
+  A verification URL fragment does not invalidate its pathname; strip it for HTTP
+  navigation and Referer while retaining the query and existing origin checks.
 - Old JSONB rows with an empty TOTP secret remain readable/deletable but cannot queue,
   auto-login, enable automatic recovery or push cached credentials. The list hides their
   cached credentials and reports invalid material without mutating storage. Preserve

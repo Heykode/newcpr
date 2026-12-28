@@ -22,7 +22,7 @@ const disabled = computed(() => !!pending.value || submitted.value === key.value
 const notices = {
   required: '待邮箱验证码',
   incorrect: '验证码错误，请重输',
-  resent: '验证码已重发',
+  resent: '重发请求已接受',
   resend_limited: '重发受限，请稍后重试',
   mailbox_unavailable: '自动收码不可用，请手动输入',
   mailbox_timeout: '自动收码超时，请手动输入',

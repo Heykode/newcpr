@@ -9,6 +9,7 @@ import BaseMenuItem from '@/components/base/BaseMenuItem.vue'
 import BasePopover from '@/components/base/BasePopover.vue'
 import BaseSwitch from '@/components/base/BaseSwitch.vue'
 import ReloginCountCell from '@/components/ReloginCountCell.vue'
+import TextDetail from '@/components/TextDetail.vue'
 import { formatDateTime } from '@/utils/date'
 import AccountPlanBadge from '../../accounts/components/AccountPlanBadge.vue'
 import { canArrange } from '../enrollment-plan'
@@ -74,16 +75,24 @@ defineEmits<{
       <EnrollmentPlanStatus v-if="row.enrollmentPlan" :row="row" />
       <ReloginEmailVerification v-if="row.emailVerification" :row="row" :now="now" @changed="$emit('changed')" />
       <div v-if="row.status !== 'pending' || recentOperationAt(row) || !row.enrollmentPlan || !['draft', 'scheduled', 'waiting_quota', 'quota_triggered'].includes(row.enrollmentPlan.state)">
-        <button type="button" class="flex min-h-11 w-full items-center gap-2 rounded-cp text-left hover:bg-cp-fill-quaternary" aria-label="查看操作历史" @click="$emit('history')">
-          <span class="min-w-0 flex-1">
-            <span class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-              <span class="break-words font-semibold text-cp-link">{{ recentOperation(row) }}</span>
-              <span v-if="row.status !== 'awaiting_workspace' && !rotatingTotp(row) && !row.emailVerification" class="rounded-full bg-cp-fill-tertiary px-2 py-0.5 text-cp-xs font-medium" :class="maintenanceResult(row).tone" :title="maintenanceMessage(row.maintenance) || row.message">{{ maintenanceResult(row).label }}</span>
-            </span>
-            <span v-if="recentOperationAt(row)" class="mt-1 block text-cp-xs tabular-nums text-cp-text-tertiary">{{ formatDateTime(recentOperationAt(row)) }}</span>
-          </span>
-          <ChevronRight class="size-4 shrink-0 text-cp-text-tertiary" />
-        </button>
+        <div class="flex min-h-11 w-full items-center gap-2 text-left">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+              <button type="button" class="break-words text-left font-semibold text-cp-link" @click="$emit('history')">
+                {{ recentOperation(row) }}
+              </button>
+              <TextDetail v-if="row.status !== 'awaiting_workspace' && !rotatingTotp(row) && !row.emailVerification" :text="maintenanceMessage(row.maintenance) || row.message">
+                <span class="cursor-pointer rounded-full bg-cp-fill-tertiary px-2 py-0.5 text-cp-xs font-medium" :class="maintenanceResult(row).tone">{{ maintenanceResult(row).label }}</span>
+              </TextDetail>
+            </div>
+            <button v-if="recentOperationAt(row)" type="button" class="mt-1 block text-left text-cp-xs tabular-nums text-cp-text-tertiary" @click="$emit('history')">
+              {{ formatDateTime(recentOperationAt(row)) }}
+            </button>
+          </div>
+          <BaseIconButton label="查看操作历史" @click="$emit('history')">
+            <ChevronRight class="size-4 shrink-0 text-cp-text-tertiary" />
+          </BaseIconButton>
+        </div>
         <button v-if="rotatingTotp(row)" type="button" class="flex min-h-11 w-full items-center justify-between gap-2 text-left" :class="maintenanceResult(row).tone" title="查看更换进度" @click="$emit('maintain', 'security')">
           {{ maintenanceResult(row).label }}<ChevronRight class="size-4 shrink-0" />
         </button>

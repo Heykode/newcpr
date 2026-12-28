@@ -969,6 +969,12 @@ real row and checks both themes at 1440/390/320px for clipping and overflow.
   entry and challenge, clear input on challenge changes/disposal, and never persist codes.
   HTTP acceptance is not verification success; wait for the task state. A failed automatic
   pickup must retain manual input. Do not duplicate a code in notifications or history.
+  A successful resend notice means the upstream accepted the request, not that the
+  message was delivered. If the task reports an unconfirmed send, remove the stale
+  input and show the authoritative failure; verify this on desktop and mobile.
+  Expose compact result details through TextDetail on hover, focus and click, not
+  native title alone. Mobile result details must not also open operation history;
+  keep the history action separate and test tooltip bounds and Escape dismissal.
 
 - Keep the key badge independent from the account action's busy/blocked state.
   The menu uses a bounded current-page action query, immutable clicked target

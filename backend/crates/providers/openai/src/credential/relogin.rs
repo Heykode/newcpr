@@ -94,6 +94,8 @@ pub(crate) async fn login(
             }
             Some("email_verification_cancelled") => "邮箱验证已取消",
             Some("email_verification_timeout") => "等待登录验证码超时，请检查收件邮箱后重试",
+            Some("email_send_unconfirmed") => "邮箱验证码发送结果未确认，请重新登录后重试",
+            Some("email_session_expired") => "邮箱验证会话已失效，请重新登录",
             Some("mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable") => {
                 "登录收件邮箱不可用或配置已变化，请核对后重试"
             }
@@ -386,6 +388,8 @@ pub(crate) async fn maintain(
             "email_verification_required" => "登录需要邮箱验证码，请在账号维护中重试并输入验证码",
             "email_verification_cancelled" => "邮箱验证已取消",
             "email_verification_timeout" => "等待登录验证码超时，请检查收件邮箱后重试",
+            "email_send_unconfirmed" => "邮箱验证码发送结果未确认，请重新登录后重试",
+            "email_session_expired" => "邮箱验证会话已失效，请重新登录",
             "mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable" => {
                 "登录收件邮箱不可用或配置已变化，请核对后重试"
             }
@@ -520,6 +524,8 @@ pub(crate) async fn maintain_team(
             Some("team_capacity_unknown") => "实时席位容量不完整，请重新扫描后核对",
             Some("email_verification_cancelled") => "邮箱验证已取消",
             Some("email_verification_timeout") => "等待登录验证码超时，请检查收件邮箱后重试",
+            Some("email_send_unconfirmed") => "邮箱验证码发送结果未确认，请重新登录后重试",
+            Some("email_session_expired") => "邮箱验证会话已失效，请重新登录",
             Some("mailbox_changed" | "mailbox_overflow" | "mailbox_unavailable") => {
                 "登录收件邮箱不可用或配置已变化，请核对后重试"
             }
