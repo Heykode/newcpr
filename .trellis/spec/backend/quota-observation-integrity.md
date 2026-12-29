@@ -23,11 +23,20 @@ malformed terminals and explicit failed statuses are not success.
 ## Capture And Merge
 
 - Carry `CodexRateLimitObservation { rate_limits, observed_at }` through buffering.
-- Sort a buffered batch by capture time and reject samples older than the stored
-  document. Never stamp old opening headers with failure or flush time.
+- Sort a buffered batch by capture time. Preserve reached limits after each
+  partial window, then persist the batch once. Never stamp old opening headers
+  with failure or flush time.
+- Only `ObserveAccess` may fill a delayed, non-mirrored general bucket. Its
+  capture time must precede the document but follow both the general and access
+  clocks. Never replace newer named buckets, active source, plan or credits.
+  Old documents without a general clock use the document time; explicit null
+  means no general reading yet.
 - Metadata-only samples advance the document CAS version, not the quota-window
-  clock. Use the actual document version for warmup claims and stale-sample
-  rejection. The in-memory store must reject same-version merges like PostgreSQL.
+  clock. Fence merges, nonempty settings saves and warmup claims on the document
+  and access versions. PostgreSQL and the memory store reject same-version
+  merges unless the delayed general write advances access before the document
+  time. Retry with current settings only for the same provider and credential
+  revision, without refetching upstream.
 - Current SSE/WS error headers use the Codex quota whitelist. Exclude plan,
   authentication, Cookies and turn state. Respect SSE event labels when JSON
   omits `type`; do not rewrite downstream error bytes.
@@ -86,7 +95,11 @@ observation fences remain authoritative.
 After every recorded exhausted window reset has passed, a fresh explicit allowed
 observation can recover even if displayed usage is still 100%. Unknown resets,
 windows not yet reset, and boundaries older than the latest denial retain the
-existing recovery rules. Duplicate/out-of-order observations cannot advance recovery.
+existing recovery rules. A change between known, distinct plans can also recover
+early when access is explicitly allowed and at least one general window is
+reported, all with known nonfull usage. Persist the exhausted plan across
+incomplete refreshes; aliases and family refinements do not qualify. A new denial
+starts recovery on the new plan. Duplicate/out-of-order observations cannot advance recovery.
 Test credits depletion, spend/workspace limits, delayed readback after newer denial,
 multiple reset windows and failure throttling on isolated stores.
 
@@ -206,7 +219,8 @@ when the enabled bucket is still unused. A CAS fences credential revision, progr
 settings, observation time, enabled/access/pause state and model policy. Configuration or identity
 changes cannot reuse a stale claim; ordinary credential rotation keeps same-identity progress.
 No automatic replay after an ambiguous claimed request. Global Cron uses the same warmup sender,
-records successful use and remains independent from per-bucket opt-in. Existing account egress,
+records successful use, skips quota-paused accounts and remains independent from
+per-bucket opt-in. Existing account egress,
 credential ownership and local observation clocks remain authoritative.
 
 To detect early resets, the bucket worker can refresh usage after 30 minutes without a

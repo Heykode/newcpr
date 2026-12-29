@@ -48,8 +48,8 @@ use gateway_admin::{
             DashboardDesktopRelease, DashboardObservation, DashboardWireAttribute,
             DashboardWireProfile, DashboardWireTarget, DesktopReleaseStatus, DiagnosticDimension,
             DiagnosticObservationPage, DiagnosticPageQuery, OpsErrorPage, OpsErrorQuery,
-            RequestMetricPoint, TimeRange, UsageDetail, UsageFilter, UsageOverview, UsagePage,
-            UsageQuery,
+            RequestMetricPoint, RequestMetrics, TimeRange, UsageDetail, UsageFilter, UsageOverview,
+            UsagePage, UsageQuery,
         },
         provider_credentials::{
             AuthorizationCommit, AuthorizationStarted, CompleteAuthorization, CredentialDetails,
@@ -767,7 +767,10 @@ impl ObservabilityStore for UnavailableStore {
         Err(unavailable("dashboard"))
     }
 
-    async fn dashboard_trend(&self, _: TimeRange) -> AdminStoreResult<Vec<RequestMetricPoint>> {
+    async fn dashboard_trend(
+        &self,
+        _: TimeRange,
+    ) -> AdminStoreResult<(RequestMetrics, Vec<RequestMetricPoint>)> {
         Err(unavailable("dashboard trend"))
     }
 

@@ -1005,11 +1005,23 @@ async fn selector_should_prefer_session_over_weight_and_soft_health() {
 
 #[tokio::test]
 async fn selector_should_escape_a_quota_exhausted_affinity_account() {
+    check_quota_exhausted_affinity(false, false).await;
+    check_quota_exhausted_affinity(true, false).await;
+    check_quota_exhausted_affinity(true, true).await;
+}
+
+async fn check_quota_exhausted_affinity(overdraft: bool, paused: bool) {
     let store = Arc::new(MemoryAccountStore::default());
     create_account(&store, "acct_first", "at-first");
     create_account(&store, "acct_second", "at-second");
     let first = store.account("acct_first").expect("first account");
     persist_quota_exhaustion(&store, &first, None);
+    if overdraft {
+        store.mark_overdraft_passed("acct_first");
+    }
+    if paused {
+        store.set_quota_paused("acct_first", true);
+    }
     let affinity = Arc::new(MemorySessionAffinity::default());
     let provider = ProviderKind::new("openai").expect("provider");
     let key = ProviderSessionAffinityKey::try_new("quota-session").expect("affinity key");
@@ -1021,7 +1033,8 @@ async fn selector_should_escape_a_quota_exhausted_affinity_account() {
         selector_with_affinity(&store, Arc::new(TestLeaseCoordinator::default()), affinity);
     let request_url =
         Url::parse("https://chatgpt.com/backend-api/codex/responses").expect("request URL");
-    let request_attempt = attempt(BTreeSet::new());
+    let request_attempt =
+        attempt(BTreeSet::new()).with_codex_quota_overdraft_eligibility(overdraft);
 
     let selected = selector
         .select(&SelectCodexCredential {
@@ -1041,7 +1054,11 @@ async fn selector_should_escape_a_quota_exhausted_affinity_account() {
             selected.escape_reason(),
             selected.account_switch(),
         ),
-        ("acct_second", false, Some("quota_exhausted"), true)
+        if overdraft && !paused {
+            ("acct_first", true, None, false)
+        } else {
+            ("acct_second", false, Some("quota_exhausted"), true)
+        }
     );
 }
 
@@ -1404,6 +1421,82 @@ fn rate_limited_failure_records_runtime_cooldown_without_changing_persisted_fact
     assert!(
         cooldown.is_some_and(|cooling| cooling.until() > SystemTime::now()),
         "429 must record a Redis cooldown expiring in the future"
+    );
+}
+
+#[tokio::test]
+async fn plan_change_restores_selection_after_an_incomplete_quota_refresh() {
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{method, path},
+    };
+
+    let store = Arc::new(MemoryAccountStore::default());
+    create_account(&store, "acct_primary", "at-primary");
+    let account = store.account("acct_primary").unwrap();
+    let server = MockServer::start().await;
+    let refresh = async |plan: &str, window: serde_json::Value| {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/api/codex/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "plan_type": plan, "rate_limit": {"allowed": true, "primary_window": window}
+            })))
+            .mount(&server)
+            .await;
+        super::quota::quota_service_with_base_url(&store, reqwest::Client::new(), server.uri())
+            .refresh_account(account.id())
+            .await
+            .unwrap();
+    };
+    let reset = chrono::Utc::now().timestamp() + 3600;
+    let selector = selector(&store, Arc::new(TestLeaseCoordinator::default()));
+    let request = SelectCodexCredential {
+        guardian: false,
+        upstream_model: "gpt-5.4",
+        request_url: &Url::parse(OFFICIAL_CODEX_BASE_URL).unwrap(),
+        attempt: &attempt(BTreeSet::new()),
+        session_affinity_key: None,
+    };
+    refresh(
+        "plus",
+        json!({"limit_window_seconds":18000,"reset_at":reset,"used_percent":99}),
+    )
+    .await;
+    let selected = selector.select(&request).await.unwrap();
+    selector
+        .record_failure(
+            selected.account(),
+            &oauth_auth("at-primary"),
+            None,
+            CodexAccountFailure::UsageLimitExhausted {
+                reset_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(reset as u64)),
+                window_minutes: Some(300),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    drop(selected);
+
+    refresh("prolite", json!({"limit_window_seconds":604800})).await;
+    assert_eq!(
+        store.account("acct_primary").unwrap().plan_type(),
+        Some("prolite")
+    );
+    assert!(matches!(
+        selector.select(&request).await,
+        Err(CredentialSelectionError::QuotaExhausted { .. })
+    ));
+
+    refresh(
+        "prolite",
+        json!({"limit_window_seconds":604800,"used_percent":0}),
+    )
+    .await;
+    assert_eq!(
+        selector.select(&request).await.unwrap().account_id(),
+        account.id()
     );
 }
 

@@ -37,8 +37,8 @@ use gateway_admin::{
         observability::{
             DashboardObservation, DecimalAmount, DiagnosticDimension, DiagnosticObservation,
             DiagnosticObservationPage, DiagnosticPageQuery, OpsError, OpsErrorPage, OpsErrorQuery,
-            RequestMetricPoint, TimeRange, UsageDetail, UsageFilter, UsageListRecord,
-            UsageOverview, UsagePage, UsageQuery,
+            RequestMetricPoint, RequestMetrics, TimeRange, UsageDetail, UsageFilter,
+            UsageListRecord, UsageOverview, UsagePage, UsageQuery,
         },
         provider_credentials::{
             AccountDirectoryItem, AuthorizationCommit, AuthorizationStarted, CompleteAuthorization,
@@ -1572,7 +1572,10 @@ impl ObservabilityStore for UnusedStore {
             .ok_or_else(|| unavailable("dashboard"))
     }
 
-    async fn dashboard_trend(&self, range: TimeRange) -> AdminStoreResult<Vec<RequestMetricPoint>> {
+    async fn dashboard_trend(
+        &self,
+        range: TimeRange,
+    ) -> AdminStoreResult<(RequestMetrics, Vec<RequestMetricPoint>)> {
         let observation = self
             .dashboard_observation
             .lock()
@@ -1580,12 +1583,15 @@ impl ObservabilityStore for UnusedStore {
         let observation = observation
             .as_ref()
             .ok_or_else(|| unavailable("dashboard trend"))?;
-        Ok(observation
-            .trend
-            .iter()
-            .filter(|point| point.bucket_start >= range.start && point.bucket_start < range.end)
-            .cloned()
-            .collect())
+        Ok((
+            observation.requests.clone(),
+            observation
+                .trend
+                .iter()
+                .filter(|point| point.bucket_start >= range.start && point.bucket_start < range.end)
+                .cloned()
+                .collect(),
+        ))
     }
 
     async fn usage_trend(

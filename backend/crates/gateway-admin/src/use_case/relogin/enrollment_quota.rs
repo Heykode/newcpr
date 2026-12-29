@@ -191,6 +191,7 @@ impl DefaultReloginService {
             .map(|account| ProviderQuotaReadRequest {
                 account,
                 rolling_usage: None,
+                for_settings: false,
             })
             .collect();
         // OpenAI's read_quotas batches the stored snapshots; no upstream refresh.

@@ -722,6 +722,7 @@ pub struct DashboardTotals {
 /// 仪表盘所需的当前区间事实及全历史累计。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashboardObservation {
+    pub requests: RequestMetrics,
     pub analytics: AnalyticsMetadata,
     pub range: TimeRange,
     pub totals: DashboardTotals,
@@ -1276,9 +1277,9 @@ pub struct TrendSummary {
     pub average_latency_ms: Option<u64>,
     pub max_latency_ms: Option<u64>,
     pub min_latency_ms: Option<u64>,
-    pub peak_first_token_p95_ms: Option<f64>,
-    pub peak_latency_p95_ms: Option<f64>,
-    pub minimum_output_throughput_p50: Option<u64>,
+    pub first_token_p95_ms: Option<PercentileMilliseconds>,
+    pub latency_p95_ms: Option<PercentileMilliseconds>,
+    pub output_throughput_p50: Option<u64>,
     pub success_rate: Option<f64>,
     pub cache_hit_request_rate: Option<f64>,
     pub costs: Vec<CurrencyCost>,

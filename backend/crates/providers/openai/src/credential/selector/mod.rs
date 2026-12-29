@@ -232,12 +232,11 @@ impl CredentialSelectionInput<'_> {
         candidates: &[AccountCandidate],
         excluded: &mut BTreeSet<ProviderAccountId>,
     ) {
-        // 暂停仅排除本轮候选，严格子线程仍可等待额度恢复或主线程迁移。
+        // 额度暂停由账号状态拦截，提前排除会掩盖同时发生的上游耗尽。
         for candidate in candidates {
-            if (!self.attempt.is_quality_retest() && candidate.account.quota_paused())
-                || self
-                    .attempt
-                    .excludes_proxy(candidate.account.outbound_proxy())
+            if self
+                .attempt
+                .excludes_proxy(candidate.account.outbound_proxy())
             {
                 excluded.insert(candidate.account.id().clone());
             }
@@ -2394,6 +2393,7 @@ fn affinity_selection_for_bound_account(
         .status_projection(now, candidate.signals.rate_limited_until)
         .status;
     let status = if status == AccountStatus::QuotaExhausted
+        && !candidate.account.quota_paused()
         && allow_codex_quota_overdraft
         && candidate.account.codex_quota_overdraft_passed()
         && candidate

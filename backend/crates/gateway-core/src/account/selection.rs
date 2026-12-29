@@ -1323,6 +1323,7 @@ impl AccountSelector {
                 )
                 .status;
             let overdraft_allowed = status == AccountStatus::QuotaExhausted
+                && !candidate.account.quota_paused()
                 && context.allow_codex_quota_overdraft
                 && candidate.account.codex_quota_overdraft_passed()
                 && candidate

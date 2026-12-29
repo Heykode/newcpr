@@ -978,6 +978,8 @@ pub struct ProviderQuotaRequest {
 pub struct ProviderQuotaReadRequest<'a> {
     pub account: &'a crate::model::accounts::AccountRecord,
     pub rolling_usage: Option<&'a AccountUsage>,
+    /// 保存上限时 observed_at 必须对应文档版本；展示和调度使用额度窗口时间。
+    pub for_settings: bool,
 }
 
 /// Provider 已解析的 quota 结果及其不透明差异字段。

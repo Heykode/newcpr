@@ -1081,6 +1081,7 @@ async fn openai_admin_projects_free_plan_from_cached_quota_when_account_claims_o
         .await;
     let account = store.account("acct_free_plan").expect("stored account");
     let observed_at = SystemTime::now();
+    let window_at = DateTime::<Utc>::from(observed_at - Duration::from_secs(30));
     store
         .compare_and_swap_quota(QuotaObservation {
             merge_base: None,
@@ -1091,6 +1092,10 @@ async fn openai_admin_projects_free_plan_from_cached_quota_when_account_claims_o
             quota: OpaqueProviderData::new(
                 json!({
                     "plan_type": "free",
+                    "_cpr_window_clock": {
+                        "document_micros": DateTime::<Utc>::from(observed_at).timestamp_micros(),
+                        "window_at": window_at
+                    },
                     "rate_limit": {
                         "allowed": true,
                         "primary_window": {
@@ -1133,20 +1138,30 @@ async fn openai_admin_projects_free_plan_from_cached_quota_when_account_claims_o
         gateway_admin::model::provider_credentials::ProviderQuotaReadRequest {
             account: &record,
             rolling_usage: None,
+            for_settings: false,
         },
         gateway_admin::model::provider_credentials::ProviderQuotaReadRequest {
             account: &stale,
             rolling_usage: None,
+            for_settings: true,
         },
         gateway_admin::model::provider_credentials::ProviderQuotaReadRequest {
             account: &record,
             rolling_usage: None,
+            for_settings: true,
         },
     ];
     let reads_before = store.quota_reads();
     let quotas = admin.read_quotas(&requests).await;
     assert_eq!(store.quota_reads(), reads_before + 1);
     assert_eq!(quotas.len(), 3);
+    assert_eq!(quota.observed_at, Some(window_at));
+    assert_eq!(quotas[0].as_ref().unwrap().observed_at, Some(window_at));
+    assert_eq!(
+        quotas[2].as_ref().unwrap().observed_at,
+        Some(DateTime::<Utc>::from(observed_at)),
+        "settings must compare the document version, not the last window reading"
+    );
     assert_eq!(
         quotas[0].as_ref().unwrap().plan_type.as_deref(),
         Some("free")

@@ -145,18 +145,6 @@ struct WindowClock {
     window_at: DateTime<Utc>,
 }
 
-pub(super) fn retain_window_clock(
-    document: &mut Map<String, Value>,
-    document_at: SystemTime,
-    window_at: SystemTime,
-) {
-    let clock = WindowClock {
-        document_micros: DateTime::<Utc>::from(document_at).timestamp_micros(),
-        window_at: window_at.into(),
-    };
-    document.insert(WINDOW_CLOCK_FIELD.into(), serde_json::json!(clock));
-}
-
 /// 排班只记最后一次有效的通用周读数，不把旧窗口拼回访问、排序或展示快照。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct WeeklyReading {
@@ -403,9 +391,11 @@ impl CodexAccountQuotaSnapshot {
     pub(super) fn pause_decision(
         &self,
         limits: &gateway_core::account::AccountQuotaSettings,
+        prior: QuotaState,
     ) -> gateway_core::account::QuotaPauseDecision {
         gateway_core::account::QuotaPauseDecision {
             limits: limits.clone(),
+            expected_access_observed_at: prior.observed_at(),
             paused: self
                 .limit_usage()
                 .any(|(key, used)| limits.reached(key, Some(used))),
@@ -541,6 +531,30 @@ impl CodexAccountQuotaSnapshot {
     pub(crate) const fn with_observed_at(mut self, observed_at: SystemTime) -> Self {
         self.document_observed_at = observed_at;
         self.observed_at = observed_at;
+        self
+    }
+
+    // 迟到的通用读数不能借用较新的元数据时间，也不能回退已经更新的具名窗口时间。
+    pub(super) fn with_merged_clock(
+        mut self,
+        document: &mut Map<String, Value>,
+        document_at: SystemTime,
+        previous: Option<&Self>,
+        incoming_window_at: Option<SystemTime>,
+    ) -> Self {
+        self.document_observed_at = document_at;
+        self.observed_at = incoming_window_at
+            .max(previous.map(Self::observed_at))
+            .unwrap_or(document_at);
+        if self.observed_at == document_at {
+            document.remove(WINDOW_CLOCK_FIELD);
+        } else {
+            let clock = WindowClock {
+                document_micros: DateTime::<Utc>::from(document_at).timestamp_micros(),
+                window_at: self.observed_at.into(),
+            };
+            document.insert(WINDOW_CLOCK_FIELD.into(), serde_json::json!(clock));
+        }
         self
     }
 }

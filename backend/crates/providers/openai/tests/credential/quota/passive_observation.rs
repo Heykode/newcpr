@@ -47,6 +47,30 @@ async fn passive_quota_retains_capture_time_and_rejects_stale_buffered_samples()
 }
 
 #[tokio::test]
+async fn malformed_final_window_rejects_the_whole_passive_write() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_invalid_final_window";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let now = SystemTime::now();
+    let result = quota_service(&store)
+        .synchronize_passive_rate_limits(
+            &account,
+            &[
+                sample("93", now - Duration::from_secs(1)),
+                sample("-1", now),
+            ],
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(CodexCredentialQuotaError::InvalidCredentialData)
+    ));
+    assert!(store.quota_json(id).is_none());
+}
+
+#[tokio::test]
 async fn passive_quota_orders_buffered_samples_by_capture_time() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_quota_sample_order";
@@ -149,6 +173,7 @@ async fn metadata_only_observation_does_not_refresh_quota_window_age() {
     let account = store.account(id).unwrap();
     let service = quota_service(&store);
     let at = SystemTime::now() - Duration::from_secs(20);
+    let document_at = at + Duration::from_secs(20);
     service
         .synchronize_passive_rate_limits(
             &account,
@@ -164,7 +189,7 @@ async fn metadata_only_observation_does_not_refresh_quota_window_age() {
                 ("x-codex-credits-has-credits".into(), "false".into()),
                 ("x-codex-credits-unlimited".into(), "false".into()),
             ],
-            SystemTime::now(),
+            document_at,
             QuotaRefreshAuthority::PreserveAccess,
         )
         .await
@@ -174,6 +199,83 @@ async fn metadata_only_observation_does_not_refresh_quota_window_age() {
     assert!(snapshot.credits().is_some());
     assert_eq!(snapshot.observed_at(), at);
     assert_eq!(snapshot.fact().remaining_percent(), Some(40));
+
+    let captured = at + Duration::from_secs(10);
+    assert!(
+        service
+            .synchronize_passive_rate_limits(
+                &account,
+                &[sample("70", captured)],
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap()
+    );
+    let snapshot = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(snapshot.fact().remaining_percent(), Some(30));
+    assert!(snapshot.credits().is_some());
+    assert_eq!(snapshot.observed_at(), captured);
+    assert_eq!(
+        store
+            .get_quotas(std::slice::from_ref(account.id()))
+            .await
+            .unwrap()[0]
+            .observed_at,
+        document_at
+    );
+}
+
+#[tokio::test]
+async fn delayed_refresh_keeps_the_window_time_when_only_metadata_arrived_first() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_refresh_metadata_clock";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/codex/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rate_limit": {"allowed": true, "primary_window": {"limit_window_seconds": 18000, "used_percent": 70}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let service = quota_service_with_base_url(&store, reqwest::Client::new(), server.uri());
+    service
+        .synchronize_passive_rate_limits(
+            &account,
+            &[sample("60", SystemTime::now() - Duration::from_secs(20))],
+            QuotaRefreshAuthority::ObserveAccess,
+        )
+        .await
+        .unwrap();
+    let (read, release) = store.hold_next_quota_read();
+    let mut refresh = std::pin::pin!(service.refresh_account(account.id()));
+    tokio::select! {
+        result = &mut refresh => panic!("refresh finished before metadata: {result:?}"),
+        ready = read => ready.unwrap(),
+    }
+    let document_at = SystemTime::now();
+    assert!(
+        service
+            .synchronize_passive_headers(
+                &account,
+                &[("x-codex-plan-type".into(), "plus".into())],
+                document_at,
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap()
+    );
+    release.send(()).unwrap();
+    let refreshed = refresh.await.unwrap();
+    let captured = refreshed.quota().observed_at().unwrap();
+    assert!(captured < document_at);
+    assert_eq!(refreshed.observed_at(), captured);
+    let stored = service.read_account(account.id()).await.unwrap().unwrap();
+    assert_eq!(stored.observed_at(), captured);
+    assert_eq!(stored.plan_type(), Some("plus"));
+    assert_eq!(stored.fact().remaining_percent(), Some(30));
 }
 
 #[tokio::test]

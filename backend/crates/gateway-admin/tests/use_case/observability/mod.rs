@@ -396,37 +396,73 @@ async fn dashboard_uses_only_matching_observed_subscription_names() {
 }
 
 #[tokio::test]
-async fn dashboard_summary_should_derive_first_token_average_from_trend() {
+async fn dashboard_latency_uses_range_metrics_and_preserves_each_bucket() {
     let now = Utc::now();
     let current_slot = quarter_hour_start(now);
-    let store = Arc::new(FixtureObservabilityStore::new(observation_range(now)));
+    let range = observation_range(now);
+    let store = Arc::new(FixtureObservabilityStore::new(range));
+    let p95 = |value| LatencyPercentiles {
+        p95_ms: Some(PercentileMilliseconds::new(value).unwrap()),
+        ..Default::default()
+    };
+    store.overview.lock().unwrap().requests = RequestMetrics {
+        request_count: 3,
+        first_token_latency_sum_ms: 300,
+        first_token_latency_count: 3,
+        first_token_latency_percentiles: p95(168.0),
+        latency_percentiles: p95(2_800.0),
+        output_throughput_p50: Some(40),
+        ..Default::default()
+    };
     store.replace_trend(vec![
         health_metric_point(
             current_slot - Duration::minutes(15),
             RequestMetrics {
+                request_count: 2,
                 first_token_latency_sum_ms: 120,
                 first_token_latency_count: 2,
+                first_token_latency_percentiles: p95(60.0),
+                latency_percentiles: p95(1_000.0),
+                output_throughput_p50: Some(40),
                 ..RequestMetrics::default()
             },
         ),
         health_metric_point(
             current_slot,
             RequestMetrics {
+                request_count: 1,
                 first_token_latency_sum_ms: 180,
                 first_token_latency_count: 1,
+                first_token_latency_percentiles: p95(180.0),
+                latency_percentiles: p95(3_000.0),
+                output_throughput_p50: Some(10),
                 ..RequestMetrics::default()
             },
         ),
     ]);
     let services = observability_services(store).await;
 
-    let summary = services
-        .observability()
-        .dashboard_summary(observation_range(now), TrendKind::Usage)
+    let service = services.observability();
+    let summary = service
+        .dashboard_summary(range, TrendKind::Latency)
         .await
         .expect("dashboard summary");
-
+    let trend = service
+        .dashboard_trend(range, TrendKind::Latency)
+        .await
+        .unwrap();
     assert_eq!(summary.average_first_token_latency_ms, Some(100));
+    assert_eq!(summary.trend, trend);
+    assert_eq!(trend.kind, TrendKind::Latency);
+    assert_eq!(trend.summary.first_token_p95_ms, p95(168.0).p95_ms);
+    assert_eq!(trend.summary.latency_p95_ms, p95(2_800.0).p95_ms);
+    assert_eq!(trend.summary.output_throughput_p50, Some(40));
+    assert_eq!(
+        trend.points[1].metrics.first_token_latency_percentiles,
+        p95(180.0)
+    );
+    assert_eq!(trend.points[1].metrics.latency_percentiles, p95(3_000.0));
+    assert_eq!(trend.points[1].metrics.output_throughput_p50, Some(10));
 }
 
 #[tokio::test]
@@ -1080,6 +1116,7 @@ impl ObservabilityStore for FixtureObservabilityStore {
             tokio::time::sleep(dashboard_delay).await;
         }
         Ok(DashboardObservation {
+            requests: self.overview.lock().unwrap().requests.clone(),
             analytics: gateway_admin::model::observability::AnalyticsMetadata {
                 generated_at: Utc::now(),
                 state: gateway_admin::model::observability::AnalyticsState::Ready,
@@ -1109,8 +1146,14 @@ impl ObservabilityStore for FixtureObservabilityStore {
         Ok(*self.runtime_slots.lock().expect("runtime slots"))
     }
 
-    async fn dashboard_trend(&self, _: TimeRange) -> AdminStoreResult<Vec<RequestMetricPoint>> {
-        Ok(self.trend.lock().expect("trend").clone())
+    async fn dashboard_trend(
+        &self,
+        _: TimeRange,
+    ) -> AdminStoreResult<(RequestMetrics, Vec<RequestMetricPoint>)> {
+        Ok((
+            self.overview.lock().unwrap().requests.clone(),
+            self.trend.lock().expect("trend").clone(),
+        ))
     }
 
     async fn usage_trend(

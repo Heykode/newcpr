@@ -977,23 +977,22 @@ impl ProviderAdmin for OpenAiAdminProvider {
             .zip(identities)
             .map(|(request, identity)| {
                 let (id, revision) = identity?;
-                let snapshot = {
-                    observations
-                        .as_ref()
-                        .map_err(Clone::clone)?
-                        .get(&id)
-                        .map(|observation| {
-                            self.quota.project_observation(&id, revision, observation)
-                        })
-                        .transpose()
-                        .map_err(map_quota_error)?
-                        .flatten()
-                };
-                Ok(project_quota(
+                let observation = observations.as_ref().map_err(Clone::clone)?.get(&id);
+                let snapshot = observation
+                    .map(|obs| self.quota.project_observation(&id, revision, obs))
+                    .transpose()
+                    .map_err(map_quota_error)?
+                    .flatten();
+                let mut quota = project_quota(
                     snapshot,
                     request.account.quota,
                     &request.account.quota_settings,
-                ))
+                );
+                if request.for_settings {
+                    // 纯套餐或点数更新只推进文档版本，不能用旧窗口时间做设置 CAS。
+                    quota.observed_at = observation.map(|obs| obs.observed_at.into());
+                }
+                Ok(quota)
             })
             .collect()
     }

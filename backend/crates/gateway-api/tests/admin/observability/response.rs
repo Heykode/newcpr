@@ -250,6 +250,7 @@ async fn dashboard_summary_should_include_quota_exhaustion_in_unavailable_headli
         .dashboard_observation
         .lock()
         .expect("dashboard observation") = Some(DashboardObservation {
+        requests: Default::default(),
         analytics: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).expect("dashboard range"),
         totals: Default::default(),
@@ -335,6 +336,7 @@ async fn dashboard_summary_should_use_lifetime_totals_for_card_footers() {
         .dashboard_observation
         .lock()
         .expect("dashboard observation") = Some(DashboardObservation {
+        requests: Default::default(),
         analytics: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).expect("dashboard range"),
         totals: DashboardTotals {
@@ -407,6 +409,7 @@ async fn dashboard_summary_should_default_to_current_china_day() {
         .dashboard_observation
         .lock()
         .expect("dashboard observation") = Some(DashboardObservation {
+        requests: Default::default(),
         analytics: Default::default(),
         range: TimeRange::new(now - Duration::hours(1), now).expect("dashboard range"),
         totals: Default::default(),
@@ -437,6 +440,75 @@ async fn dashboard_summary_should_default_to_current_china_day() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(range.start, china_day_start(range.end));
+}
+
+#[tokio::test]
+async fn dashboard_latency_formats_summary_without_rounding_the_series() {
+    use crate::admin::{AdminTestFixture, AdminTestState};
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, StatusCode, header},
+    };
+    use chrono::{Duration, Utc};
+    use gateway_admin::model::observability::{
+        DashboardObservation, Granularity, LatencyPercentiles, PercentileMilliseconds,
+        RequestMetricPoint, RequestMetrics, TimeRange,
+    };
+    use gateway_api::admin::observability;
+    use tower::ServiceExt as _;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let now = Utc::now();
+    let requests = RequestMetrics {
+        request_count: 10,
+        first_token_latency_percentiles: LatencyPercentiles {
+            p95_ms: Some(PercentileMilliseconds::new(500.5).unwrap()),
+            ..Default::default()
+        },
+        latency_percentiles: LatencyPercentiles {
+            p95_ms: Some(PercentileMilliseconds::new(47_250.0).unwrap()),
+            ..Default::default()
+        },
+        output_throughput_p50: Some(29),
+        ..Default::default()
+    };
+    *fixture.dashboard_observation.lock().unwrap() = Some(DashboardObservation {
+        requests: requests.clone(),
+        analytics: Default::default(),
+        range: TimeRange::new(now - Duration::hours(1), now).unwrap(),
+        totals: Default::default(),
+        provider_accounts: Default::default(),
+        trend: vec![RequestMetricPoint {
+            bucket_start: now - Duration::minutes(15),
+            granularity: Granularity::FifteenMinutes,
+            metrics: requests,
+            cost_coverage: Default::default(),
+            costs: Vec::new(),
+        }],
+        account_usage: Vec::new(),
+        recent_requests: Vec::new(),
+    });
+    let response = observability::router::<AdminTestState>()
+        .with_state(fixture.state())
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/dashboard/summary?kind=latency")
+                .header(header::COOKIE, "cpr_admin_session=valid-session")
+                .header("x-request-id", "req_dashboard_latency")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let trend = &value["data"]["trend"];
+    assert_eq!(trend["summary"][0]["value"], "501 ms");
+    assert_eq!(trend["summary"][1]["value"], "47.3 s");
+    assert_eq!(trend["summary"][2]["value"], "29 tok/s");
+    assert_eq!(trend["points"][0]["firstTokenP95Ms"], 500.5);
 }
 
 async fn request_detail(fixture: &crate::admin::AdminTestFixture) -> serde_json::Value {

@@ -39,8 +39,8 @@ use crate::model::{
     observability::{
         DashboardObservation, DashboardRuntimeSlots, DiagnosticDimension,
         DiagnosticObservationPage, DiagnosticPageQuery, OpsErrorPage, OpsErrorQuery,
-        RequestMetricPoint, TimeRange, UsageCalculatedBillingFact, UsageDetail, UsageFilter,
-        UsageOverview, UsagePage, UsageQuery,
+        RequestMetricPoint, RequestMetrics, TimeRange, UsageCalculatedBillingFact, UsageDetail,
+        UsageFilter, UsageOverview, UsagePage, UsageQuery,
     },
     provider_credentials::{
         AuthorizationCommit, AuthorizationCommitResult, AuthorizationReceiptKey, CredentialDetails,
@@ -849,7 +849,10 @@ pub trait ObservabilityStore: Send + Sync {
         Ok(None)
     }
 
-    async fn dashboard_trend(&self, range: TimeRange) -> AdminStoreResult<Vec<RequestMetricPoint>>;
+    async fn dashboard_trend(
+        &self,
+        range: TimeRange,
+    ) -> AdminStoreResult<(RequestMetrics, Vec<RequestMetricPoint>)>;
 
     /// Calendar comparison reads counters independently of the selected trend window.
     async fn dashboard_card_metrics(
@@ -857,7 +860,7 @@ pub trait ObservabilityStore: Send + Sync {
         range: TimeRange,
     ) -> AdminStoreResult<crate::model::observability::RequestMetrics> {
         let mut result = crate::model::observability::RequestMetrics::default();
-        for point in self.dashboard_trend(range).await? {
+        for point in self.dashboard_trend(range).await?.1 {
             if point.bucket_start < range.start || point.bucket_start >= range.end {
                 continue;
             }

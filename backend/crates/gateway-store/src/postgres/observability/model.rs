@@ -492,6 +492,7 @@ pub struct DashboardTotals {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DashboardObservation {
+    pub requests: RequestMetrics,
     pub analytics: admin_observability::AnalyticsMetadata,
     pub range: ObservabilityRange,
     pub totals: DashboardTotals,
@@ -857,7 +858,7 @@ pub trait ObservabilityRepository: Send + Sync {
     async fn dashboard_trend(
         &self,
         range: ObservabilityRange,
-    ) -> StoreResult<Vec<RequestMetricPoint>>;
+    ) -> StoreResult<(RequestMetrics, Vec<RequestMetricPoint>)>;
     async fn usage_trend(
         &self,
         range: ObservabilityRange,

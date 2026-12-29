@@ -438,6 +438,7 @@ impl DefaultAccountsService {
                     crate::model::provider_credentials::ProviderQuotaReadRequest {
                         account,
                         rolling_usage: rolling_usage.get(&account.id),
+                        for_settings: false,
                     }
                 })
                 .collect::<Vec<_>>();
@@ -1312,6 +1313,7 @@ impl AccountsService for DefaultAccountsService {
                         .read_quotas(&[ProviderQuotaReadRequest {
                             account: &item.account,
                             rolling_usage: None,
+                            for_settings: true,
                         }])
                         .await
                         .into_iter()
@@ -1340,6 +1342,7 @@ impl AccountsService for DefaultAccountsService {
                         previous_settings,
                         revision: item.account.credential_revision,
                         observed_at,
+                        access_observed_at: item.account.quota.observed_at().map(Into::into),
                         paused,
                     },
                 );

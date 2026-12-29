@@ -212,6 +212,7 @@ impl PeerLinkService for DefaultPeerLinkService {
                     .map(|account| ProviderQuotaReadRequest {
                         account,
                         rolling_usage: None,
+                        for_settings: false,
                     })
                     .collect::<Vec<_>>();
                 for (account, quota) in accounts

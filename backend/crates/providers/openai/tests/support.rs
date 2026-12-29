@@ -37,6 +37,16 @@ use provider_openai::credential::{
 use secrecy::SecretString;
 use tokio::sync::oneshot;
 
+pub(crate) fn quota_header_observations(
+    headers: &[(String, String)],
+    observed_at: SystemTime,
+) -> [provider_openai::transport::CodexRateLimitObservation; 1] {
+    [
+        provider_openai::transport::CodexRateLimitObservation::from_headers(headers, observed_at)
+            .expect("quota headers"),
+    ]
+}
+
 #[derive(Clone)]
 struct StoredAccount {
     account: ProviderAccount,
@@ -167,6 +177,17 @@ impl MemoryAccountStore {
             .account
             .clone()
             .with_quota_settings(stored.account.quota_settings().clone(), paused);
+    }
+
+    pub(crate) fn mark_overdraft_passed(&self, id: &str) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored
+            .account
+            .clone()
+            .with_codex_quota_overdraft_passed(true);
     }
 
     pub(crate) fn hold_next_quota_read(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -379,6 +400,7 @@ impl ProviderAccountStore for MemoryAccountStore {
             || stored.account.quota_settings() != update.account.quota_settings()
             || stored.account.credential_state() != update.account.credential_state()
             || stored.account.quota().access() != update.account.quota().access()
+            || stored.account.quota().observed_at() != update.account.quota().observed_at()
             || stored.account.quota_paused() != update.account.quota_paused()
             || stored.quota.as_ref().map(|quota| quota.observed_at)
                 != update.expected_quota_observed_at
@@ -855,15 +877,23 @@ impl ProviderAccountStore for MemoryAccountStore {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         let current_version = stored.quota.as_ref().map(|quota| quota.observed_at);
-        if observation.merge_base.is_some_and(|base| {
-            base.observed_at != current_version || current_version == Some(observation.observed_at)
-        }) {
-            return Ok(QuotaWriteOutcome::Conflict);
-        }
-        if observation.quota_pause.as_ref().is_some_and(|decision| {
-            &decision.limits != stored.account.quota_settings()
-                || current_version == Some(observation.observed_at)
-        }) {
+        let access_at = stored.account.quota().observed_at();
+        let delayed = observation.merge_base.is_some()
+            && observation.quota_pause.is_some()
+            && observation.state.observed_at().is_some_and(|at| {
+                at < observation.observed_at && access_at.is_none_or(|prior| at > prior)
+            });
+        if observation
+            .merge_base
+            .is_some_and(|base| base.observed_at != current_version)
+            || observation.quota_pause.as_ref().is_some_and(|decision| {
+                &decision.limits != stored.account.quota_settings()
+                    || decision.expected_access_observed_at != access_at
+            })
+            || (current_version == Some(observation.observed_at)
+                && (observation.merge_base.is_some() || observation.quota_pause.is_some())
+                && !delayed)
+        {
             return Ok(QuotaWriteOutcome::Conflict);
         }
         if stored

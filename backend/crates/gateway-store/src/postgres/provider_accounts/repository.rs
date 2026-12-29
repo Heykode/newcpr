@@ -242,8 +242,10 @@ impl PgProviderAccountRepository {
                  updated_at = greatest(now(), updated_at, $4, $7)
              where id = $1 and credential_revision = $2
                and (quota_observed_at is null or quota_observed_at <= $4)
-               and ($11::jsonb is null or (quota_settings = $11 and quota_observed_at is distinct from $4))
-               and (not $12 or (quota_observed_at is not distinct from $13 and quota_observed_at is distinct from $4))",
+               and ($11::jsonb is null or (quota_settings = $11 and quota_access_observed_at is not distinct from $17))
+               and (not $12 or quota_observed_at is not distinct from $13)
+               and (quota_observed_at is distinct from $4 or ($11 is null and not $12)
+                    or ($11 is not null and $12 and $7 < $4 and ($17 is null or $17 < $7)))",
         )
         .bind(account_id)
         .bind(to_i64(expected_revision.get())?)
@@ -261,6 +263,7 @@ impl PgProviderAccountRepository {
         .bind(state.limit_window_minutes().map(i32::from))
         .bind(state.exhaustion_deadline().map(DateTime::<Utc>::from))
         .bind(state.group_limited_until().map(DateTime::<Utc>::from))
+        .bind(quota_pause.and_then(|d| d.expected_access_observed_at).map(DateTime::<Utc>::from))
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
@@ -1010,10 +1013,12 @@ impl ProviderAccountAdminRepository for PgProviderAccountRepository {
                     let pause = command.pauses.get(id).ok_or_else(|| invalid("缺少额度桶设置结论"))?;
                     let updated = sqlx::query("update provider_accounts set quota_settings = $2, quota_paused = $3
                         where id = $1 and credential_revision = $4 and quota_settings = $6
-                          and ($7 or quota_observed_at is not distinct from $5)")
+                          and ($7 or (quota_observed_at is not distinct from $5
+                                      and quota_access_observed_at is not distinct from $8))")
                         .bind(id).bind(sqlx::types::Json(&pause.settings)).bind(pause.paused)
                         .bind(to_i64(pause.revision.get())?).bind(pause.observed_at)
                         .bind(sqlx::types::Json(&pause.previous_settings)).bind(pause.settings.is_empty())
+                        .bind(pause.access_observed_at)
                         .execute(&mut *transaction).await.map_err(|source| postgres_unavailable("set account quota settings").with_source(source))?;
                     if updated.rows_affected() == 0 {
                         return Err(StoreError::Conflict { entity: ENTITY, id: id.clone(), kind: ConflictKind::StaleRevision });
