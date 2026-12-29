@@ -1,6 +1,7 @@
 //! 账号管理请求、响应与查询 wire contract。
 
 use super::*;
+use gateway_core::time::DeploymentTimeZone;
 
 #[derive(Debug, Clone)]
 pub struct AccountProxyUpdate(pub Option<gateway_core::account::OutboundProxy>);
@@ -743,6 +744,13 @@ impl AccountIdQuery {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AccountSubscriptionQuery {
+    pub account_id: String,
+    pub expected_proxy_id: Option<String>,
+}
+
 /// 头像 GET 的固定 query；`version` 只参与浏览器缓存键，不进入上游请求。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1058,8 +1066,8 @@ pub struct AccountPersonalInfoData {
     pub subscription: Option<AccountSubscriptionData>,
 }
 
-impl From<AccountPersonalInfo> for AccountPersonalInfoData {
-    fn from(info: AccountPersonalInfo) -> Self {
+impl From<(AccountPersonalInfo, DeploymentTimeZone)> for AccountPersonalInfoData {
+    fn from((info, timezone): (AccountPersonalInfo, DeploymentTimeZone)) -> Self {
         let (profile, profile_error) = match info.profile {
             Ok(profile) => (Some(AccountProfileStatisticsData::from(profile)), None),
             Err(error) => (None, Some(error.message().to_owned())),
@@ -1067,7 +1075,9 @@ impl From<AccountPersonalInfo> for AccountPersonalInfoData {
         Self {
             profile,
             profile_error,
-            subscription: info.subscription.map(AccountSubscriptionData::from),
+            subscription: info
+                .subscription
+                .map(|item| AccountSubscriptionData::from((item, timezone))),
         }
     }
 }
@@ -1077,22 +1087,47 @@ impl From<AccountPersonalInfo> for AccountPersonalInfoData {
 #[serde(rename_all = "camelCase")]
 pub struct AccountSubscriptionData {
     pub starts_at: Option<String>,
-    pub expires_at: String,
+    pub starts_at_display: Option<String>,
+    pub expires_at: Option<String>,
+    pub expires_at_display: Option<String>,
+    pub plan_type: Option<String>,
+    pub plan_type_display: Option<String>,
+    pub is_active: Option<bool>,
+    pub is_delinquent: Option<bool>,
+    pub delinquent_since: Option<String>,
+    pub delinquent_since_display: Option<String>,
+    pub grace_ends_at: Option<String>,
+    pub grace_ends_at_display: Option<String>,
     pub will_renew: Option<bool>,
     pub billing_period: Option<String>,
     pub billing_currency: Option<String>,
     pub observed_at: String,
+    pub observed_at_display: String,
 }
 
-impl From<ProviderSubscription> for AccountSubscriptionData {
-    fn from(subscription: ProviderSubscription) -> Self {
+impl From<(ProviderSubscription, DeploymentTimeZone)> for AccountSubscriptionData {
+    fn from((subscription, timezone): (ProviderSubscription, DeploymentTimeZone)) -> Self {
+        let display = |value| timezone_datetime(value, timezone);
         Self {
             starts_at: subscription.starts_at.map(|value| value.to_rfc3339()),
-            expires_at: subscription.expires_at.to_rfc3339(),
+            starts_at_display: subscription.starts_at.as_ref().map(display),
+            expires_at: subscription.expires_at.map(|value| value.to_rfc3339()),
+            expires_at_display: subscription.expires_at.as_ref().map(display),
+            plan_type: subscription.plan_type,
+            plan_type_display: subscription.plan_type_display,
+            is_active: subscription.is_active,
+            is_delinquent: subscription.is_delinquent,
+            delinquent_since: subscription
+                .delinquent_since
+                .map(|value| value.to_rfc3339()),
+            delinquent_since_display: subscription.delinquent_since.as_ref().map(display),
+            grace_ends_at: subscription.grace_ends_at.map(|value| value.to_rfc3339()),
+            grace_ends_at_display: subscription.grace_ends_at.as_ref().map(display),
             will_renew: subscription.will_renew,
             billing_period: subscription.billing_period,
             billing_currency: subscription.billing_currency,
             observed_at: subscription.observed_at.to_rfc3339(),
+            observed_at_display: display(&subscription.observed_at),
         }
     }
 }

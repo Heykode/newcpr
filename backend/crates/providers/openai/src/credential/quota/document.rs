@@ -11,6 +11,8 @@ use serde_json::{Map, Value};
 pub(super) const DEFAULT_CODEX_LIMIT_ID: &str = "codex";
 pub(super) const RATE_LIMITS_BY_LIMIT_ID: &str = "rate_limits_by_limit_id";
 const GENERAL_OBSERVED_AT_FIELD: &str = "_cpr_general_observed_at";
+pub(super) const PASSIVE_CREDITS_AT: &str = "_cpr_passive_credits_at";
+pub(super) const PASSIVE_REASON_AT: &str = "_cpr_passive_limit_reason_at";
 
 // 仅当通用桶落后于整份快照时单独记时，旧快照沿用原观测时间，null 表示尚未收到通用桶
 pub(super) fn general_observed_at(observation: &QuotaObservation) -> Option<SystemTime> {
@@ -53,10 +55,11 @@ pub(super) fn can_merge_delayed_general(current: &QuotaObservation, at: SystemTi
             .is_none_or(|previous| at > previous)
 }
 
-/// 刷新晚于具名桶提交时，只取该次刷新中的通用窗口
+/// 迟到的刷新只补通用窗口及未被更新的点数事实，不覆盖套餐和具名桶。
 pub(super) fn merge_delayed_usage(
     current: QuotaObservation,
     mut usage: Map<String, Value>,
+    observed_at: SystemTime,
 ) -> Option<Map<String, Value>> {
     let mut buckets = RateLimitSnapshotsByLimitId::take_from_document(&mut usage);
     let general = buckets.snapshots.remove(DEFAULT_CODEX_LIMIT_ID)?;
@@ -66,7 +69,58 @@ pub(super) fn merge_delayed_usage(
         .snapshots
         .insert(DEFAULT_CODEX_LIMIT_ID.into(), general);
     previous.write_to_document(&mut document);
+    merge_credit_facts(&mut document, usage, observed_at);
     Some(document)
+}
+
+fn merge_credit_facts(
+    document: &mut Map<String, Value>,
+    mut usage: Map<String, Value>,
+    observed_at: SystemTime,
+) {
+    // 主动刷新已晚于上一次通用读数，只有期间单独上报的点数或限制原因可能更新。
+    let newer = |key: &str| {
+        document
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(|time| time.parse::<DateTime<Utc>>().ok())
+            .is_some_and(|time| SystemTime::from(time) >= observed_at)
+    };
+    let keep_credits = newer(PASSIVE_CREDITS_AT);
+    let keep_reason = newer(PASSIVE_REASON_AT);
+    if keep_credits {
+        // 被动响应只更新余额和可用标志，overage_limit_reached 仍由 /usage 提供。
+        if let Some(credits) = document.get_mut("credits").and_then(Value::as_object_mut) {
+            credits.remove("overage_limit_reached");
+            if let Some(limit) = usage
+                .get("credits")
+                .and_then(|c| c.get("overage_limit_reached"))
+            {
+                credits.insert("overage_limit_reached".into(), limit.clone());
+            }
+        }
+    }
+    for (field, clock, keep) in [
+        ("credits", Some(PASSIVE_CREDITS_AT), keep_credits),
+        (
+            "rate_limit_reached_type",
+            Some(PASSIVE_REASON_AT),
+            keep_reason,
+        ),
+        ("spend_control", None, false),
+    ] {
+        if keep {
+            continue;
+        }
+        if let Some(clock) = clock {
+            document.remove(clock);
+        }
+        if let Some(value) = usage.remove(field) {
+            document.insert(field.into(), value);
+        } else {
+            document.remove(field);
+        }
+    }
 }
 
 /// 官方新协议的多桶视图：每个 `limit_id` 对应一个独立快照。

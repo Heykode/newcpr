@@ -128,6 +128,15 @@ impl UnmatchedQuotaReset {
 }
 
 impl QuotaRecovery {
+    fn write_to(&self, document: &mut Map<String, Value>) -> Result<(), CodexCredentialQuotaError> {
+        document.insert(
+            RECOVERY_FIELD.to_owned(),
+            serde_json::to_value(self)
+                .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)?,
+        );
+        Ok(())
+    }
+
     fn new(state: QuotaState, baseline: &CodexAccountQuotaSnapshot) -> Self {
         let mut pending = BTreeMap::new();
         for window in baseline.general_windows() {
@@ -361,6 +370,29 @@ impl CodexAccountQuotaSnapshot {
             .filter(|r| r.exhausted_at_micros == exhaustion_time(state))
     }
 
+    // 被动耗尽可能还没经过主动复查。单独更新套餐名时，先保留拒绝时的基线，不推进确认次数。
+    pub(super) fn preserve_exhausted_plan(
+        &self,
+        account_plan: Option<&str>,
+        observed_plan: &str,
+        document: &mut Map<String, Value>,
+    ) -> Result<(), CodexCredentialQuotaError> {
+        let state = self.quota();
+        let existing = self.recovery_for(state);
+        if state.is_exhausted()
+            && existing.is_none_or(|r| r.exhausted_plan.is_none())
+            && let Some(old) = self.plan_type().or(account_plan).and_then(known_plan_name)
+            && known_plan_name(observed_plan) != Some(old)
+        {
+            let mut recovery = existing
+                .cloned()
+                .unwrap_or_else(|| QuotaRecovery::new(state, self));
+            recovery.exhausted_plan = Some(old.to_owned());
+            recovery.write_to(document)?;
+        }
+        Ok(())
+    }
+
     // 周用量先回落时仍需完成该窗口的恢复确认，其他耗尽窗口不延长用卡复查
     pub(crate) fn weekly_recovery_pending(&self, state: QuotaState) -> bool {
         state.is_exhausted()
@@ -437,6 +469,7 @@ pub(super) fn reconcile_refresh(
     refreshed: &mut CodexAccountQuotaSnapshot,
     previous: Option<&CodexAccountQuotaSnapshot>,
     previous_general_at: Option<SystemTime>,
+    usage_plan: Option<&str>,
     document: &mut Map<String, Value>,
 ) -> Result<QuotaState, CodexCredentialQuotaError> {
     document.remove(RECOVERY_FIELD);
@@ -463,8 +496,9 @@ pub(super) fn reconcile_refresh(
         QuotaRecovery::new(state, refreshed)
     };
     if current.is_exhausted() && recovery.begin_observation(refreshed, previous_general_at) {
+        // 展示套餐可能来自稍后提交的响应，不能用它证明本次 /usage 属于新套餐。
         if let Some(old) = recovery.exhausted_plan.as_deref()
-            && let Some(new) = refreshed.plan_type().and_then(known_plan_name)
+            && let Some(new) = usage_plan.and_then(known_plan_name)
             && plan_changed(old, new)
         {
             // 换套餐只改变提前恢复的条件，仍可按已确认的窗口到期恢复。
@@ -490,8 +524,7 @@ pub(super) fn reconcile_refresh(
         }
     }
     if recovery.exhausted_plan.is_none() {
-        recovery.exhausted_plan = refreshed
-            .plan_type()
+        recovery.exhausted_plan = usage_plan
             .or(account.plan_type())
             .and_then(known_plan_name)
             .map(str::to_owned);
@@ -518,11 +551,7 @@ pub(super) fn reconcile_refresh(
         refreshed.recovery = None;
         return Ok(state);
     }
-    document.insert(
-        RECOVERY_FIELD.to_owned(),
-        serde_json::to_value(&recovery)
-            .map_err(|_| CodexCredentialQuotaError::InvalidCredentialData)?,
-    );
+    recovery.write_to(document)?;
     refreshed.recovery = Some(recovery);
     Ok(state)
 }

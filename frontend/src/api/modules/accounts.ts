@@ -447,11 +447,22 @@ export interface AccountProfileActivityInsights {
 
 export interface AccountSubscription {
   startsAt: string | null
-  expiresAt: string
+  startsAtDisplay: string | null
+  expiresAt: string | null
+  expiresAtDisplay: string | null
+  planType: string | null
+  planTypeDisplay: string | null
+  isActive: boolean | null
+  isDelinquent: boolean | null
+  delinquentSince: string | null
+  delinquentSinceDisplay: string | null
+  graceEndsAt: string | null
+  graceEndsAtDisplay: string | null
   willRenew: boolean | null
   billingPeriod: string | null
   billingCurrency: string | null
   observedAt: string
+  observedAtDisplay: string
 }
 
 export interface AccountProfileStatisticsResponse {
@@ -724,6 +735,15 @@ export function recoverAccount(data: AccountIdParam, options: RequestOptions = {
     url: '/api/admin/accounts/recover',
     method: 'POST',
     data,
+    ...options,
+  })
+}
+
+export function getAccountSubscription(data: AccountIdParam & { expectedProxyId?: string }, options: RequestOptions = {}) {
+  return request<AccountSubscription | null>({
+    url: '/api/admin/accounts/subscription',
+    method: 'GET',
+    params: data,
     ...options,
   })
 }

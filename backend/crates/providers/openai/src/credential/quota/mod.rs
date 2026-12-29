@@ -1666,6 +1666,15 @@ impl CodexCredentialQuotaService {
                     index < late_count,
                     authority,
                 )?;
+                let last = snapshot.as_ref().or(previous.as_ref());
+                if !updated
+                    && index >= late_count
+                    && authority == QuotaRefreshAuthority::ObserveAccess
+                    && let Some(plan) = observation.rate_limits.plan_type.as_deref()
+                    && let Some(last) = last
+                {
+                    last.preserve_exhausted_plan(account.plan_type(), plan, &mut quota)?;
+                }
                 if !updated && index + 1 != pending.len() {
                     continue;
                 }
@@ -1683,7 +1692,6 @@ impl CodexCredentialQuotaService {
                     }
                     result => result?,
                 };
-                let last = snapshot.as_ref().or(previous.as_ref());
                 if updated {
                     general_at = Some(at);
                     general_state = Some(current.quota());
@@ -2031,8 +2039,11 @@ impl CodexCredentialQuotaService {
                     return Err(CodexCredentialQuotaError::RevisionConflict);
                 }
                 snapshot_at = current.observed_at;
-                object = document::merge_delayed_usage(current, object)
+                object = document::merge_delayed_usage(current, object, observed_at)
                     .ok_or(CodexCredentialQuotaError::RevisionConflict)?;
+            } else {
+                object.remove(document::PASSIVE_CREDITS_AT);
+                object.remove(document::PASSIVE_REASON_AT);
             }
             // 迟到的 /usage 也从本次通用窗口重算周读数，不能把旧读数再次记账。
             document::record_general_time(&mut object, snapshot_at, Some(observed_at));
@@ -2101,6 +2112,7 @@ impl CodexCredentialQuotaService {
                     &mut snapshot,
                     previous.as_ref(),
                     previous_general_at,
+                    value.get("plan_type").and_then(Value::as_str),
                     &mut object,
                 )?
             };
@@ -2455,10 +2467,9 @@ fn merge_passive_quota(
         .or_else(|| resolved_limit_ids.get(DEFAULT_CODEX_LIMIT_ID).cloned());
     if let Some(active_limit) = active_limit.filter(|_| {
         !general_only
-            || rate_limits
-                .active_limit
-                .as_deref()
-                .is_none_or(|active| active == DEFAULT_CODEX_LIMIT_ID)
+            || rate_limits.active_limit.as_deref().is_none_or(|active| {
+                bucket_usage_source(rate_limits, active) == DEFAULT_CODEX_LIMIT_ID
+            })
     }) {
         if let Some(used_at) = observed_at.filter(|_| request_used_quota) {
             let usage = quota
@@ -2476,7 +2487,7 @@ fn merge_passive_quota(
         }
     }
     if !general_only {
-        merge_passive_metadata(quota, rate_limits, authority);
+        merge_passive_metadata(quota, rate_limits, authority, observed_at);
     }
     snapshots.write_to_document(quota);
     Ok(updated_default)
@@ -2486,6 +2497,7 @@ fn merge_passive_metadata(
     quota: &mut Map<String, Value>,
     rate_limits: &ParsedRateLimits,
     authority: QuotaRefreshAuthority,
+    observed_at: Option<SystemTime>,
 ) {
     if let Some(plan_type) = rate_limits
         .plan_type
@@ -2501,12 +2513,24 @@ fn merge_passive_metadata(
         );
     }
     if let Some(reached_type) = rate_limits.rate_limit_reached_type.as_ref() {
+        if let Some(at) = observed_at {
+            quota.insert(
+                document::PASSIVE_REASON_AT.into(),
+                serde_json::json!(chrono::DateTime::<chrono::Utc>::from(at)),
+            );
+        }
         quota.insert(
             "rate_limit_reached_type".to_owned(),
             Value::String(reached_type.clone()),
         );
     }
     if let Some(credits) = rate_limits.credits.as_ref() {
+        if let Some(at) = observed_at {
+            quota.insert(
+                document::PASSIVE_CREDITS_AT.into(),
+                serde_json::json!(chrono::DateTime::<chrono::Utc>::from(at)),
+            );
+        }
         let mut value = quota
             .remove("credits")
             .and_then(|value| value.as_object().cloned())

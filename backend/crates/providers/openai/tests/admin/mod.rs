@@ -67,6 +67,114 @@ const COMPLETED_SESSION_SSE: &str = concat!(
 );
 
 #[tokio::test]
+async fn subscription_displays_the_account_plan_alias_without_changing_the_raw_type() {
+    let origin = MockServer::start().await;
+    let store = Arc::new(MemoryAccountStore::default());
+    let admin = initialized_test_bundle(store.clone(), origin.uri())
+        .await
+        .admin_provider();
+    let id = "acct_subscription_plan";
+    store
+        .seed_oauth_credential(ImportCodexOAuthCredential {
+            account_id: id.into(),
+            name: id.into(),
+            secret: secret("fixture"),
+            verified_account: profile("workspace"),
+            next_refresh_at: None,
+            enabled: true,
+        })
+        .await;
+    let account = account_record(&store.account(id).unwrap());
+    let alias = "self_serve_business_usage_based";
+    Mock::given(method("GET"))
+        .and(path("/backend-api/subscriptions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"plan_type":alias})))
+        .expect(1)
+        .mount(&origin)
+        .await;
+    let subscription = admin.subscription(&account, None).await.unwrap().unwrap();
+    assert_eq!(subscription.plan_type.as_deref(), Some(alias));
+    assert_eq!(subscription.plan_type_display.as_deref(), Some("Business"));
+}
+
+#[tokio::test]
+async fn subscription_rejects_stale_identity_and_proxy_changes_before_sending() {
+    let origin = MockServer::start().await;
+    let proxy = MockServer::start().await;
+    let bound = gateway_core::account::OutboundProxy::parse(&proxy.uri()).unwrap();
+    let store = Arc::new(MemoryAccountStore::default());
+    let admin = initialized_test_bundle(store.clone(), origin.uri())
+        .await
+        .admin_provider();
+    let id = "acct_subscription_binding";
+    let seed = async |workspace: &str| {
+        store
+            .seed_oauth_credential(ImportCodexOAuthCredential {
+                account_id: id.to_owned(),
+                name: id.to_owned(),
+                secret: secret("fixture"),
+                verified_account: profile(workspace),
+                next_refresh_at: None,
+                enabled: true,
+            })
+            .await;
+        store.set_outbound_proxy(id, bound.clone());
+        store.account(id).unwrap()
+    };
+    let first = seed("workspace-a").await;
+    let original = account_record(&first);
+    store.delete_account(first.id()).await.unwrap();
+    let second = seed("workspace-b").await;
+    let before_rotation = account_record(&second);
+    assert_eq!(
+        admin
+            .subscription(&original, Some(&bound))
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderAdminErrorKind::Conflict
+    );
+    store
+        .repository()
+        .rotate_refreshed_oauth_secret(&second, secret("rotated"), None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        admin
+            .subscription(&before_rotation, None)
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderAdminErrorKind::Conflict
+    );
+    let current = account_record(&store.account(id).unwrap());
+    let changed = store.clone();
+    let replacement = MockServer::start().await;
+    let other = gateway_core::account::OutboundProxy::parse(&replacement.uri()).unwrap();
+    *store.before_credential_load.lock().unwrap() = Some(Box::new(move || {
+        changed.set_outbound_proxy(id, other);
+    }));
+    assert_eq!(
+        admin
+            .subscription(&current, Some(&bound))
+            .await
+            .unwrap_err()
+            .kind(),
+        ProviderAdminErrorKind::Conflict
+    );
+    assert_ne!(store.account(id).unwrap().outbound_proxy(), Some(&bound));
+    store.set_non_oauth_account(id);
+    let record = account_record(&store.account(id).unwrap());
+    assert_eq!(
+        admin.subscription(&record, None).await.unwrap_err().kind(),
+        ProviderAdminErrorKind::Unsupported
+    );
+    assert!(origin.received_requests().await.unwrap().is_empty());
+    assert!(proxy.received_requests().await.unwrap().is_empty());
+    assert!(replacement.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn passthrough_key_previews_keep_seed_without_changing_global_identity() {
     use gateway_admin::model::user_agent::ProviderUserAgentOverride;
     let bundle = provider_openai::initialize(valid_config().config, provider_ports())
@@ -2722,7 +2830,7 @@ fn provider_ports_with_affinity(
     )
 }
 
-fn account_record(account: &ProviderAccount) -> AccountRecord {
+pub(crate) fn account_record(account: &ProviderAccount) -> AccountRecord {
     let now = Utc::now();
     AccountRecord {
         credential_proxy_id: None,
@@ -2734,7 +2842,7 @@ fn account_record(account: &ProviderAccount) -> AccountRecord {
         model_access: Default::default(),
         custom_name: None,
         outbound_proxy_id: None,
-        outbound_proxy: None,
+        outbound_proxy: account.outbound_proxy().cloned(),
         id: account.id().to_string(),
         provider_kind: account.provider().clone(),
         groups: Vec::new(),

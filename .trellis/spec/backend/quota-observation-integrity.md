@@ -29,6 +29,10 @@ malformed terminals and explicit failed statuses are not success.
 - Only `ObserveAccess` may fill a delayed, non-mirrored general bucket. Its
   capture time must precede the document but follow both the general and access
   clocks. Never replace newer named buckets, active source, plan or credits.
+  A delayed `/usage` replaces older credit facts, including missing balances
+  and restrictions, as a normal refresh would. Compare passive credit flags
+  and limit reasons at their own capture times, not the document time. Passive
+  flags do not supersede `/usage` spend control or overage limits.
   Old documents without a general clock use the document time; explicit null
   means no general reading yet.
 - Metadata-only samples advance the document CAS version, not the quota-window
@@ -97,8 +101,11 @@ observation can recover even if displayed usage is still 100%. Unknown resets,
 windows not yet reset, and boundaries older than the latest denial retain the
 existing recovery rules. A change between known, distinct plans can also recover
 early when access is explicitly allowed and at least one general window is
-reported, all with known nonfull usage. Persist the exhausted plan across
-incomplete refreshes; aliases and family refinements do not qualify. A new denial
+reported, all with known nonfull usage. The new plan must come from that same
+`/usage` response, never from the merged display metadata. Retain the original
+plan when metadata changes after a passive denial, without counting a recovery
+observation. Persist the exhausted plan across incomplete refreshes; aliases
+and family refinements do not qualify. A new denial
 starts recovery on the new plan. Duplicate/out-of-order observations cannot advance recovery.
 Test credits depletion, spend/workspace limits, delayed readback after newer denial,
 multiple reset windows and failure throttling on isolated stores.
@@ -212,6 +219,8 @@ at rounded zero percent. Active refresh preserves this evidence; named/image buc
 generic subscription use. Bucket progress is durable and separate from quota observations.
 If `premium` is only a marker and the sole observation is a generic bucket with
 a real window, keep `active_limit` intact but record usage against `codex`.
+This applies to delayed general readings too: preserve the newer active marker
+and use the original request's capture time for the usage evidence.
 Do not extrapolate this exception to a dedicated bucket, unknown marker,
 metadata alone, or a failed request without usage evidence.
 The worker rechecks five minutes after a registered reset and claims one combined request only

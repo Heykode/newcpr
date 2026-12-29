@@ -490,8 +490,12 @@ impl ProviderAdmin for FakeProviderAdmin {
 
     async fn subscription(
         &self,
-        _: &ProviderAccountId,
+        account: &AccountRecord,
+        expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
+        if let Some(proxy) = expected_proxy {
+            assert_eq!(Some(proxy), account.effective_outbound_proxy());
+        }
         self.record("provider.subscription");
         self.wait_personal_info_queries().await;
         self.subscription_result
@@ -4951,12 +4955,78 @@ fn empty_profile_statistics() -> ProviderProfileStatistics {
 fn personal_info_subscription() -> ProviderSubscription {
     ProviderSubscription {
         starts_at: None,
-        expires_at: Utc::now(),
+        expires_at: Some(Utc::now()),
+        plan_type: Some("plus".to_owned()),
+        plan_type_display: Some("Plus".to_owned()),
+        is_active: Some(true),
+        is_delinquent: Some(false),
+        delinquent_since: None,
+        grace_ends_at: None,
         will_renew: Some(true),
         billing_period: Some("monthly".to_owned()),
         billing_currency: Some("USD".to_owned()),
         observed_at: Utc::now(),
     }
+}
+
+#[tokio::test]
+async fn subscription_queries_only_the_bound_account_and_keeps_a_plan_without_a_period() {
+    let events = events();
+    let provider = FakeProviderAdmin::new("openai", events.clone());
+    let mut plan = personal_info_subscription();
+    plan.expires_at = None;
+    *provider.subscription_result.lock().unwrap() = Ok(Some(plan.clone()));
+    let store = FakeAccountStore::new("openai", events.clone());
+    let services = accounts_service(provider, store.clone()).await;
+    let id = ProviderAccountId::new("acct_test").unwrap();
+    let mut account = account_record("openai");
+    account.outbound_proxy_id = Some("proxy_bound".to_owned());
+    account.outbound_proxy =
+        Some(gateway_core::account::OutboundProxy::parse("http://proxy.example:8080").unwrap());
+    for (enabled, expected) in [(true, "proxy_other"), (false, "proxy_bound")] {
+        account.outbound_proxy_enabled = enabled;
+        store.set_accounts(vec![account.clone()]);
+        let error = services
+            .accounts()
+            .subscription(&id, Some(expected))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), gateway_admin::model::AdminErrorKind::Conflict);
+    }
+    assert_eq!(
+        recorded(&events),
+        ["store.load_account", "store.load_account"]
+    );
+    account.outbound_proxy_enabled = true;
+    store.set_accounts(vec![account]);
+    for expected in [Some("proxy_bound"), None] {
+        assert_eq!(
+            services
+                .accounts()
+                .subscription(&id, expected)
+                .await
+                .unwrap(),
+            Some(plan.clone())
+        );
+    }
+    assert_eq!(
+        &recorded(&events)[2..],
+        [
+            "store.load_account",
+            "provider.subscription",
+            "store.load_account",
+            "provider.subscription"
+        ]
+    );
+    assert!(
+        services
+            .accounts()
+            .personal_info(&id)
+            .await
+            .unwrap()
+            .subscription
+            .is_none()
+    );
 }
 
 #[tokio::test]

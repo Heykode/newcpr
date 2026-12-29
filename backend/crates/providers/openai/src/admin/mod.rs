@@ -1021,16 +1021,34 @@ impl ProviderAdmin for OpenAiAdminProvider {
 
     async fn subscription(
         &self,
-        account_id: &ProviderAccountId,
+        record: &AccountRecord,
+        expected_proxy: Option<&gateway_core::account::OutboundProxy>,
     ) -> Result<Option<ProviderSubscription>, ProviderAdminError> {
-        self.account(account_id).await?;
+        let id = ProviderAccountId::new(record.id.clone())
+            .map_err(|_| provider_admin_error(ProviderAdminErrorKind::Invalid))?;
+        let account = self.account(&id).await?;
+        if !account_matches_record(&account, record)
+            || account.revision().get() != record.credential_revision.get()
+        {
+            return Err(provider_admin_error(ProviderAdminErrorKind::Conflict)
+                .with_public_message("账号身份已变化，请刷新信息后重试"));
+        }
         self.profile_statistics
-            .subscription(account_id)
+            .subscription(account, expected_proxy)
             .await
             .map(|subscription| {
                 subscription.map(|subscription| ProviderSubscription {
                     starts_at: subscription.starts_at,
                     expires_at: subscription.expires_at,
+                    plan_type_display: subscription
+                        .plan_type
+                        .as_deref()
+                        .and_then(|plan| self.plan_type_display(plan)),
+                    plan_type: subscription.plan_type,
+                    is_active: subscription.is_active,
+                    is_delinquent: subscription.is_delinquent,
+                    delinquent_since: subscription.delinquent_since,
+                    grace_ends_at: subscription.grace_ends_at,
                     will_renew: subscription.will_renew,
                     billing_period: subscription.billing_period,
                     billing_currency: subscription.billing_currency,
@@ -1061,7 +1079,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileStatistics, ProviderAdminError> {
-        self.account(account_id).await?;
         let statistics = self
             .profile_statistics
             .profile_statistics(account_id)
@@ -1074,7 +1091,6 @@ impl ProviderAdmin for OpenAiAdminProvider {
         &self,
         account_id: &ProviderAccountId,
     ) -> Result<ProviderProfileAvatar, ProviderAdminError> {
-        self.account(account_id).await?;
         self.profile_statistics
             .profile_avatar(account_id)
             .await
@@ -2349,6 +2365,13 @@ fn map_profile_statistics_error(error: CodexProfileStatisticsError) -> ProviderA
     use CodexProfileStatisticsError as Error;
 
     match error {
+        Error::UnsupportedAuthentication => {
+            provider_admin_error(ProviderAdminErrorKind::Unsupported)
+        }
+        Error::ProxyBindingChanged => provider_admin_error(ProviderAdminErrorKind::Conflict)
+            .with_public_message("账号代理绑定已变化或不可用"),
+        Error::AccountChanged => provider_admin_error(ProviderAdminErrorKind::Conflict)
+            .with_public_message("账号信息已变化，请刷新后重试"),
         Error::InvalidCredentialData => provider_admin_error(ProviderAdminErrorKind::Invalid),
         Error::NotFound => provider_admin_error(ProviderAdminErrorKind::NotFound),
         Error::Store { .. } | Error::TransportUnavailable => {

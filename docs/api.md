@@ -595,6 +595,7 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `POST` | `/api/admin/accounts/schedules/update` | `{ revision, policy?, targets, clear? }` | 按配置版本原子保存排班，返回新版本 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 访问 Provider 并刷新额度，同时同步额度所属状态 |
+| `GET` | `/api/admin/accounts/subscription` | `accountId`，可选 `expectedProxyId` | 只读当前订阅和付款状态，不查询个人资料 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 OpenAI/Codex 官方个人资料、累计活动与订阅信息，不更新额度或 credential |
 | `GET` | `/api/admin/accounts/reset-credits` | `accountId` | 查询 OpenAI 上游主动额度重置卡，不读取本地库存 |
 | `GET` | `/api/admin/accounts/devices` | `accountId` | 按需查询 OpenAI OAuth 登录设备和版本 |
@@ -1327,23 +1328,37 @@ OAuth 声明或 PAT 验证结果为 FedRAMP 时附加 `x-openai-fedramp: true`�
 
 #### 订阅信息
 
+`GET /api/admin/accounts/subscription?accountId=...` 要求管理员会话，只查订阅，不同时读取个人资料。
+可选 `expectedProxyId` 只能核对已绑定的业务代理，不能指定新出口。指定后如无绑定、代理停用或
+绑定不匹配，返回 409，不发送订阅请求。省略时沿用账号现有业务出口策略。
+发送前发现账号身份或凭据版本冲突也返回 409。
+
 后端使用当前凭据、绑定的上游账号 ID 和账号出站代理访问 `/backend-api/subscriptions?account_id=...`，
 不枚举其他账号，不返回上游订阅 ID 或原始响应。
 
-`subscription` 为 `null`（未获得可用订阅周期），或包含以下字段：
+独立查询只要有套餐或有效周期结束时间即返回 `data` 对象，否则返回 `null`。
+有套餐但结束时间未知时 `expiresAt` 与 `expiresAtDisplay` 均为 `null`。
+原 `personal-info` 中的 `subscription` 仍要求有效结束时间。两接口的订阅对象共用以下字段，
+每个时间另有按部署时区格式化的同名 `Display` 字段。
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
+| `planType` | string 或 null | 上游订阅套餐标识 |
+| `planTypeDisplay` | string 或 null | 按本次订阅的套餐标识解析，沿用账号列表的显示名称，未知套餐保留原名 |
+| `isActive` | boolean 或 null | 订阅是否生效 |
+| `isDelinquent` | boolean 或 null | 付款是否逾期，独立于订阅生效状态 |
+| `delinquentSince` | RFC 3339 字符串或 null | 逾期开始时间 |
+| `graceEndsAt` | RFC 3339 字符串或 null | 宽限截止时间，不凭时间推断是否逾期 |
 | `startsAt` | RFC 3339 字符串或 null | 上游本期开始时间 |
-| `expiresAt` | RFC 3339 字符串 | 上游本期结束时间，不代表自动续费账号最终失效 |
+| `expiresAt` | RFC 3339 字符串或 null | 上游本期结束时间，不代表自动续费账号最终失效 |
 | `willRenew` | boolean 或 null | 自动续费状态；未知不推断为 false |
 | `billingPeriod` | string 或 null | 上游计费周期标识 |
 | `billingCurrency` | string 或 null | 上游计费币种 |
 | `observedAt` | RFC 3339 字符串 | 本次查询时间 |
 
 订阅不写入额度快照或数据库，不参与账号状态或调度；单次上游查询最多 5 秒、响应最多 64 KiB，不重试。
-上游失败或未提供有效周期时返回未知，不据此标记免费、过期或禁用；请求期间账号身份或 credential
-revision 变化时丢弃结果。
+返回的上游账号标识不符，或请求期间账号身份、工作区、凭据版本变化时丢弃订阅结果。
+上游查询失败或缺少可用数据时保持未知，不据此标记免费、过期、欠费或禁用。
 
 ### OpenAI 登录设备
 
