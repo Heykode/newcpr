@@ -5,6 +5,7 @@
 Codex/xAI 提供原生 Responses，Antigravity 提供原生 GenAI；Chat Completions 按所选平台转换。
 模型、Token 计数、额度及现有兼容路由的使用边界见 [接口文档](docs/api.md)。
 账号分组可分别限定模型范围和[功能权限](docs/api.md#分组功能权限)。
+在 Codex 账号的「个人信息」中可查看[订阅和付款状态](docs/api.md#订阅信息)，「仅查订阅」不刷新个人资料。
 
 ## 问题反馈
 

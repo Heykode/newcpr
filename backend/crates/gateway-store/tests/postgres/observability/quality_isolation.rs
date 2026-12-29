@@ -191,7 +191,7 @@ async fn quality_history_is_isolated_from_all_business_projections_without_delet
     assert_eq!(actual_dashboard, dashboard);
     assert_eq!(
         repository.dashboard_trend(range).await.unwrap(),
-        dashboard.trend
+        (dashboard.requests, dashboard.trend)
     );
     let mut actual_summary = repository
         .usage_summary(range, Default::default())

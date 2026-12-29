@@ -155,6 +155,13 @@ checks because this project does not authorize extra CI quota.
 
 ### Development Guidance Adaptation
 
+Resolve short follow-ups against the current task (`0d588dc6`). When moving
+from investigation to implementation, publication or a reply, apply the new
+scope's guidance. A reply belongs on the thread where the question was asked:
+fixing an Issue in a PR does not move the original question to that PR.
+If the target is ambiguous, finish the clear work and confirm before posting.
+Draft-only requests never authorize a post.
+
 Official `839054cd` and `530e99e` apply to issue/PR communication. Write as an
 individual maintainer, use first person for decisions and describe product behavior
 directly. Give the relevant entry point or verified outcome, explain tradeoffs in

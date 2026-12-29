@@ -1448,6 +1448,10 @@ pub(super) struct CappedResponseBody {
 }
 
 impl CappedResponseBody {
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub(super) const fn limit_exceeded(&self) -> bool {
         self.limit_exceeded
     }

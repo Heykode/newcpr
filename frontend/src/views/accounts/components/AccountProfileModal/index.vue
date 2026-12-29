@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { AccountRow } from '../../constants'
 import { RefreshCw, TriangleAlert } from '@lucide/vue'
-import { toRef } from 'vue'
+import { computed, toRef } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 
 import BaseEmpty from '@/components/base/BaseEmpty.vue'
@@ -18,7 +18,9 @@ import AccountProfileTokenActivity from './TokenActivity.vue'
 const props = defineProps<{ account: AccountRow }>()
 const open = defineModel<boolean>({ required: true })
 const accountId = toRef(() => props.account.id)
-const { profile, subscription, loading, error, load } = useAccountPersonalInfo(accountId, open)
+const canQuerySubscription = computed(() => props.account.capabilities?.subscription
+  ?? (props.account.provider === 'openai' && props.account.authenticationKind === 'oauth'))
+const { profile, subscription, loading, error, load, loadSubscription, loadingSubscription, subscriptionError } = useAccountPersonalInfo(accountId, open)
 </script>
 
 <template>
@@ -29,11 +31,28 @@ const { profile, subscription, loading, error, load } = useAccountPersonalInfo(a
         <AccountProfileMetrics :profile="profile" :loading="loading" />
       </div>
 
-      <section v-if="subscription" class="grid min-w-0 grid-cols-1 gap-4" aria-labelledby="profile-subscription-title">
-        <h3 id="profile-subscription-title" class="m-0 text-cp font-heavy text-cp-text">
-          {{ t('accounts.profile.subscriptionInformation') }}
-        </h3>
-        <AccountSubscription :subscription="subscription" />
+      <section v-if="subscription || canQuerySubscription" class="grid min-w-0 grid-cols-1 gap-2" aria-labelledby="profile-subscription-title" :aria-busy="loadingSubscription">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h3 id="profile-subscription-title" class="m-0 text-cp font-heavy text-cp-text">
+            {{ t('accounts.profile.subscriptionInformation') }}
+          </h3>
+          <BaseButton
+            v-if="canQuerySubscription" variant="link" size="sm" :loading="loadingSubscription" :disabled="loading"
+            @click="loadSubscription(account.outboundProxyId)"
+          >
+            <template #icon>
+              <RefreshCw class="size-3.5" />
+            </template>
+            {{ t('accounts.profile.subscription.query') }}
+          </BaseButton>
+        </div>
+        <p v-if="subscriptionError" role="alert" class="m-0 wrap-anywhere text-cp-sm text-cp-error">
+          {{ subscriptionError }}
+        </p>
+        <AccountSubscription v-else-if="subscription" :subscription="subscription" />
+        <p v-else role="status" class="m-0 text-cp-sm text-cp-text-secondary">
+          {{ loading || loadingSubscription ? t('accounts.profile.loadingSubscription') : t('accounts.profile.noSubscriptionInformationYet') }}
+        </p>
       </section>
 
       <AccountProfileSkeleton v-if="loading && !profile" />
@@ -65,7 +84,7 @@ const { profile, subscription, loading, error, load } = useAccountPersonalInfo(a
       <BaseButton variant="secondary" @click="open = false">
         {{ t('common.actions.close') }}
       </BaseButton>
-      <BaseButton :aria-busy="loading" :aria-disabled="loading" @click="load">
+      <BaseButton :aria-busy="loading" :disabled="loading || loadingSubscription" @click="load">
         <template #icon>
           <RefreshCw class="size-4" :class="loading ? 'animate-spin motion-reduce:animate-none' : undefined" />
         </template>

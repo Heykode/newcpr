@@ -62,46 +62,84 @@ mod personal_info {
         provider_credentials::{AccountPersonalInfo, ProviderSubscription},
     };
     use gateway_api::admin::accounts::{AccountPersonalInfoData, AccountSubscriptionData};
+    use gateway_core::time::DeploymentTimeZone;
     use serde_json::json;
 
     #[test]
     fn subscription_response_exposes_only_display_fields_and_preserves_unknowns() {
         let observed = Utc.with_ymd_and_hms(2026, 9, 14, 0, 0, 0).unwrap();
-        let response = AccountSubscriptionData::from(ProviderSubscription {
+        let subscription = ProviderSubscription {
             starts_at: None,
-            expires_at: observed,
+            expires_at: Some(observed),
+            plan_type: Some("self_serve_business_usage_based".to_owned()),
+            plan_type_display: Some("Business".to_owned()),
+            is_active: Some(true),
+            is_delinquent: Some(true),
+            delinquent_since: Some(observed),
+            grace_ends_at: Some(observed + chrono::Duration::days(1)),
             will_renew: None,
             billing_period: None,
             billing_currency: Some("USD".to_owned()),
             observed_at: observed,
-        });
+        };
+        let response =
+            AccountSubscriptionData::from((subscription.clone(), DeploymentTimeZone::default()));
         assert_eq!(
             serde_json::to_value(response).unwrap(),
             json!({
-                "startsAt": null, "expiresAt": "2026-09-14T00:00:00+00:00",
+                "startsAt": null, "startsAtDisplay": null,
+                "expiresAt": "2026-09-14T00:00:00+00:00", "expiresAtDisplay":"2026-09-14 08:00:00",
+                "planType":"self_serve_business_usage_based", "planTypeDisplay":"Business",
+                "isActive":true, "isDelinquent":true,
+                "delinquentSince":"2026-09-14T00:00:00+00:00", "delinquentSinceDisplay":"2026-09-14 08:00:00",
+                "graceEndsAt":"2026-09-15T00:00:00+00:00", "graceEndsAtDisplay":"2026-09-15 08:00:00",
                 "willRenew": null, "billingPeriod": null, "billingCurrency": "USD",
-                "observedAt": "2026-09-14T00:00:00+00:00"
+                "observedAt": "2026-09-14T00:00:00+00:00", "observedAtDisplay":"2026-09-14 08:00:00"
             })
+        );
+        let no_period = AccountSubscriptionData::from((
+            ProviderSubscription {
+                expires_at: None,
+                ..subscription
+            },
+            "UTC".parse::<DeploymentTimeZone>().unwrap(),
+        ));
+        assert_eq!(no_period.expires_at, None);
+        assert_eq!(no_period.expires_at_display, None);
+        assert_eq!(
+            no_period.grace_ends_at_display.as_deref(),
+            Some("2026-09-15 00:00:00")
         );
     }
 
     #[test]
     fn personal_info_response_preserves_subscription_when_profile_fails() {
         let observed = Utc.with_ymd_and_hms(2026, 9, 14, 0, 0, 0).unwrap();
-        let response = AccountPersonalInfoData::from(AccountPersonalInfo {
-            profile: Err(AdminError::bad_gateway("上游服务请求失败")),
-            subscription: Some(ProviderSubscription {
-                starts_at: None,
-                expires_at: observed,
-                will_renew: None,
-                billing_period: None,
-                billing_currency: None,
-                observed_at: observed,
-            }),
-        });
+        let response = AccountPersonalInfoData::from((
+            AccountPersonalInfo {
+                profile: Err(AdminError::bad_gateway("上游服务请求失败")),
+                subscription: Some(ProviderSubscription {
+                    starts_at: None,
+                    expires_at: Some(observed),
+                    plan_type: None,
+                    plan_type_display: None,
+                    is_active: None,
+                    is_delinquent: None,
+                    delinquent_since: None,
+                    grace_ends_at: None,
+                    will_renew: None,
+                    billing_period: None,
+                    billing_currency: None,
+                    observed_at: observed,
+                }),
+            },
+            DeploymentTimeZone::default(),
+        ));
         let value = serde_json::to_value(response).unwrap();
         assert!(value["profile"].is_null());
         assert_eq!(value["profileError"], "上游服务请求失败");
+        assert!(value["subscription"]["delinquentSinceDisplay"].is_null());
+        assert!(value["subscription"]["graceEndsAtDisplay"].is_null());
         assert_eq!(
             value["subscription"]["expiresAt"],
             "2026-09-14T00:00:00+00:00"
@@ -111,10 +149,13 @@ mod personal_info {
 
     #[test]
     fn personal_info_response_preserves_unknown_subscription_and_profile_error() {
-        let response = AccountPersonalInfoData::from(AccountPersonalInfo {
-            profile: Err(AdminError::unavailable("Provider 服务暂不可用")),
-            subscription: None,
-        });
+        let response = AccountPersonalInfoData::from((
+            AccountPersonalInfo {
+                profile: Err(AdminError::unavailable("Provider 服务暂不可用")),
+                subscription: None,
+            },
+            DeploymentTimeZone::default(),
+        ));
         assert_eq!(
             serde_json::to_value(response).unwrap(),
             json!({
@@ -954,6 +995,51 @@ mod response {
                 }]
             })
         );
+    }
+
+    #[tokio::test]
+    async fn subscription_checks_the_expected_proxy_only_on_its_own_route() {
+        let fixture = AdminTestFixture::new().await;
+        fixture.auth.insert_session("valid-session");
+        let mut account = account_fixture();
+        account.account.outbound_proxy_id = Some("proxy_bound".to_owned());
+        account.account.outbound_proxy_enabled = false;
+        account.account.outbound_proxy =
+            Some(gateway_core::account::OutboundProxy::parse("http://proxy.example:8080").unwrap());
+        *fixture.account.lock().unwrap() = Some(account);
+        let app = gateway_api::admin::router::<AdminTestState>().with_state(fixture.state());
+        for (query, status) in [
+            (
+                "subscription?accountId=acct_cost&expectedProxyId=proxy_bound",
+                StatusCode::CONFLICT,
+            ),
+            (
+                "personal-info?accountId=acct_cost&expectedProxyId=proxy_bound",
+                StatusCode::BAD_REQUEST,
+            ),
+            ("subscription?accountId=acct_missing", StatusCode::NOT_FOUND),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/admin/accounts/{query}"))
+                        .header(header::COOKIE, "cpr_admin_session=valid-session")
+                        .header("x-request-id", "check-subscription")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status, "{query}");
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            if status == StatusCode::CONFLICT {
+                let body = to_bytes(response.into_body(), 4096).await.unwrap();
+                let value: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(value["code"], 40901);
+                assert_eq!(value["message"], "账号代理绑定已变化或不可用");
+            }
+        }
     }
 
     #[tokio::test]

@@ -2125,10 +2125,11 @@ async fn admin_observability_adapter_preserves_utc_queries_metrics_costs_and_det
         "1.25",
     );
 
-    let dashboard_trend = store
+    let (requests, dashboard_trend) = store
         .dashboard_trend(range)
         .await
         .expect("admin dashboard trend");
+    assert_eq!(requests, dashboard.requests);
     assert_eq!(
         dashboard_trend
             .iter()

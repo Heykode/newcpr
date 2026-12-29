@@ -978,6 +978,8 @@ pub struct ProviderQuotaRequest {
 pub struct ProviderQuotaReadRequest<'a> {
     pub account: &'a crate::model::accounts::AccountRecord,
     pub rolling_usage: Option<&'a AccountUsage>,
+    /// 保存上限时 observed_at 必须对应文档版本；展示和调度使用额度窗口时间。
+    pub for_settings: bool,
 }
 
 /// Provider 已解析的 quota 结果及其不透明差异字段。
@@ -1016,11 +1018,17 @@ pub(crate) fn explicit_plan_type(value: Option<&str>) -> Option<&str> {
     })
 }
 
-/// 按需查询的订阅周期，不参与额度或账号可用性判断。
+/// 按需查询的订阅与付款状态，不参与额度或账号可用性判断。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSubscription {
     pub starts_at: Option<DateTime<Utc>>,
-    pub expires_at: DateTime<Utc>,
+    pub expires_at: Option<DateTime<Utc>>,
+    pub plan_type: Option<String>,
+    pub plan_type_display: Option<String>,
+    pub is_active: Option<bool>,
+    pub is_delinquent: Option<bool>,
+    pub delinquent_since: Option<DateTime<Utc>>,
+    pub grace_ends_at: Option<DateTime<Utc>>,
     pub will_renew: Option<bool>,
     pub billing_period: Option<String>,
     pub billing_currency: Option<String>,

@@ -226,6 +226,11 @@ async fn zero_percent_request_skips_cycle_and_survives_usage_refresh() {
 
 #[tokio::test]
 async fn premium_marker_with_only_general_usage_skips_zero_percent_warmup() {
+    check_premium_usage(false).await;
+    check_premium_usage(true).await;
+}
+
+async fn check_premium_usage(delayed: bool) {
     let (store, server, now, reset) = setup().await;
     let quota = service(&store, &server);
     quota
@@ -234,6 +239,20 @@ async fn premium_marker_with_only_general_usage_skips_zero_percent_warmup() {
         .unwrap();
     let account = store.account("acct_bucket_warmup").unwrap();
     let next = reset + 604800;
+    let captured = SystemTime::now() - Duration::from_secs(20);
+    if delayed {
+        assert!(
+            quota
+                .synchronize_passive_headers(
+                    &account,
+                    &[("x-codex-plan-type".into(), "plus".into())],
+                    captured + Duration::from_secs(10),
+                    QuotaRefreshAuthority::ObserveAccess,
+                )
+                .await
+                .unwrap()
+        );
+    }
     quota
         .synchronize_passive_headers(
             &account,
@@ -243,13 +262,21 @@ async fn premium_marker_with_only_general_usage_skips_zero_percent_warmup() {
                 ("x-codex-secondary-window-minutes".into(), "10080".into()),
                 ("x-codex-secondary-reset-at".into(), next.to_string()),
             ],
-            SystemTime::now(),
+            captured,
             QuotaRefreshAuthority::ObserveAccess,
         )
         .await
         .unwrap();
     let saved = store.quota_json("acct_bucket_warmup").unwrap();
-    assert_eq!(saved["active_limit"], "premium");
+    if delayed {
+        assert!(saved.get("active_limit").is_none());
+    } else {
+        assert_eq!(saved["active_limit"], "premium");
+    }
+    assert_eq!(
+        saved["_cpr_bucket_last_used_at"]["codex"],
+        json!(chrono::DateTime::<Utc>::from(captured))
+    );
     assert!(saved["rate_limits_by_limit_id"].get("premium").is_none());
     mount_usage(&server, next, 0, 1).await;
     mount_warmup(&server, 0).await;

@@ -595,6 +595,7 @@ HTTP 建连重试按 200、400、800ms 指数退避，每次加入约 ±10% 抖�
 | `POST` | `/api/admin/accounts/schedules/update` | `{ revision, policy?, targets, clear? }` | 按配置版本原子保存排班，返回新版本 |
 | `GET` | `/api/admin/accounts/quota` | `accountId` | 读取当前额度，不强制访问上游 |
 | `POST` | `/api/admin/accounts/quota/refresh` | `{ accountId }` | 访问 Provider 并刷新额度，同时同步额度所属状态 |
+| `GET` | `/api/admin/accounts/subscription` | `accountId`，可选 `expectedProxyId` | 只读当前订阅和付款状态，不查询个人资料 |
 | `GET` | `/api/admin/accounts/personal-info` | `accountId` | 按需汇聚 OpenAI/Codex 官方个人资料、累计活动与订阅信息，不更新额度或 credential |
 | `GET` | `/api/admin/accounts/reset-credits` | `accountId` | 查询 OpenAI 上游主动额度重置卡，不读取本地库存 |
 | `GET` | `/api/admin/accounts/devices` | `accountId` | 按需查询 OpenAI OAuth 登录设备和版本 |
@@ -1002,6 +1003,13 @@ OpenAI OAuth 账号的 `capabilities.quotaSettingsSupported` 为真。通过
 在途请求继续，状态为 `quota_paused`，`quota.pausedWindows` 给出触发窗口。
 缺少观测或仅到达 resetAt 不视作恢复；触发窗口观测全部低于阈值或解除配置才恢复。
 该状态独立于上游额度耗尽、cooldown 和手动启停，专属模型窗口不参与判断。
+同一响应内分次上报的窗口逐条判断上限，不会因下一条只带周窗口而忘记五小时暂停。
+具名窗口先写入时，迟到但比已有通用窗口和访问结论都新的有效观测可补写通用窗口，
+不覆盖较新的套餐、点数、活动桶或具名窗口。并发保存非空上限设置时同时核对快照和访问时间；
+读取之后额度已经改变则返回冲突，不能用旧用量解除暂停。
+只有本地上限暂停不等于整池耗尽；可选范围内账号均已确认上游耗尽时，即使同时暂停，
+HTTP 初始响应或 WebSocket 错误帧仍报告 429，按已知的完整恢复时间给出重试提示。
+SSE 已发保活时保留 HTTP 200，在 `response.failed` 事件中返回额度错误及可用的重试提示。
 严格子线程不向暂停账号发送请求，也不自行换号。即使关闭普通并发等待，仍按原队列上限和时限
 等待根账号额度恢复或主线程迁移。等待期间触发暂停不会重置时限；超时时仍确认暂停则返回
 `429 concurrency_queue_timeout` 并说明额度原因，队满仍返回 `429 concurrency_queue_full`。
@@ -1210,6 +1218,10 @@ OpenAI OAuth 在账号列表、详情及单账号更新中使用 `connection: {t
 - 账号级窗口在明确放行时，也可通过连续两次新鲜、已知用量且未触顶的观测恢复，允许 `resetAt` 持续前移。
   缺失窗口、未知用量或再次触顶会中断该窗口证据；旧观测、重复观测、
   耗尽前观测不推进恢复。新一轮耗尽不复用旧进度，额度恢复不改变凭据错误或启停状态。
+- 手动或后台主动刷新确认从一个已知套餐换到另一个已知套餐后，若上游明确放行，
+  且至少返回一个通用窗口、所有返回的通用窗口用量均已知且未触顶，可提前恢复访问。
+  套餐别名、同族泛称与细分名互换不算换套餐。仅收到新套餐名时继续等待；
+  新套餐再次耗尽则改按新窗口复核。已确认的原耗尽窗口全部到期后明确放行的规则仍适用。
 - `POST /accounts/recover` 对停用账号只设置启用，保留额度、凭据错误、cooldown、
   State 设置及身份字段。对已经启用的账号，仍是管理员对本地错误/额度/cooldown 的强制恢复；
   它不验证上游是否已经恢复，下一次真实请求仍可重新写入失败事实。
@@ -1316,23 +1328,37 @@ OAuth 声明或 PAT 验证结果为 FedRAMP 时附加 `x-openai-fedramp: true`�
 
 #### 订阅信息
 
+`GET /api/admin/accounts/subscription?accountId=...` 要求管理员会话，只查订阅，不同时读取个人资料。
+可选 `expectedProxyId` 只能核对已绑定的业务代理，不能指定新出口。指定后如无绑定、代理停用或
+绑定不匹配，返回 409，不发送订阅请求。省略时沿用账号现有业务出口策略。
+发送前发现账号身份或凭据版本冲突也返回 409。
+
 后端使用当前凭据、绑定的上游账号 ID 和账号出站代理访问 `/backend-api/subscriptions?account_id=...`，
 不枚举其他账号，不返回上游订阅 ID 或原始响应。
 
-`subscription` 为 `null`（未获得可用订阅周期），或包含以下字段：
+独立查询只要有套餐或有效周期结束时间即返回 `data` 对象，否则返回 `null`。
+有套餐但结束时间未知时 `expiresAt` 与 `expiresAtDisplay` 均为 `null`。
+原 `personal-info` 中的 `subscription` 仍要求有效结束时间。两接口的订阅对象共用以下字段，
+每个时间另有按部署时区格式化的同名 `Display` 字段。
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
+| `planType` | string 或 null | 上游订阅套餐标识 |
+| `planTypeDisplay` | string 或 null | 按本次订阅的套餐标识解析，沿用账号列表的显示名称，未知套餐保留原名 |
+| `isActive` | boolean 或 null | 订阅是否生效 |
+| `isDelinquent` | boolean 或 null | 付款是否逾期，独立于订阅生效状态 |
+| `delinquentSince` | RFC 3339 字符串或 null | 逾期开始时间 |
+| `graceEndsAt` | RFC 3339 字符串或 null | 宽限截止时间，不凭时间推断是否逾期 |
 | `startsAt` | RFC 3339 字符串或 null | 上游本期开始时间 |
-| `expiresAt` | RFC 3339 字符串 | 上游本期结束时间，不代表自动续费账号最终失效 |
+| `expiresAt` | RFC 3339 字符串或 null | 上游本期结束时间，不代表自动续费账号最终失效 |
 | `willRenew` | boolean 或 null | 自动续费状态；未知不推断为 false |
 | `billingPeriod` | string 或 null | 上游计费周期标识 |
 | `billingCurrency` | string 或 null | 上游计费币种 |
 | `observedAt` | RFC 3339 字符串 | 本次查询时间 |
 
 订阅不写入额度快照或数据库，不参与账号状态或调度；单次上游查询最多 5 秒、响应最多 64 KiB，不重试。
-上游失败或未提供有效周期时返回未知，不据此标记免费、过期或禁用；请求期间账号身份或 credential
-revision 变化时丢弃结果。
+返回的上游账号标识不符，或请求期间账号身份、工作区、凭据版本变化时丢弃订阅结果。
+上游查询失败或缺少可用数据时保持未知，不据此标记免费、过期、欠费或禁用。
 
 ### OpenAI 登录设备
 
@@ -1700,7 +1726,8 @@ Claude 原生生成在相邻 model/user 轮次按工具名补齐缺失 ID：同�
 逗号保留为单个 Cron 字段的列表；不产生小时/分钟交叉组合。总长度最多 255 UTF-8 字节，
 每条均须合法，不接受尾分号、空规则或换行。停用可保存空字符串；启用必须有规则和模型。
 管理界面以标签编辑，回车或离开输入框保存当前规则；既有单条 Cron 无需迁移。
-历史迁移 0088 曾关闭旧的单时间计划；本次多规则更新不清空现有 Cron。只对明确空闲窗口
+历史迁移 0088 曾关闭旧的单时间计划；本次多规则更新不清空现有 Cron。全局预热跳过
+额度耗尽或已达到调度上限的账号，不停止其正常额度复核。只对明确空闲窗口
 预热，真实 0% 用量允许检查，未知用量不能当作空闲。
 
 预热每轮采用当前 OpenAI 全局客户端画像，保留实际选中账号的凭据和出口，并在 `client_metadata.x-codex-installation-id` 携带该账号的持久安装身份。
@@ -2468,7 +2495,10 @@ AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex �
 默认热点诊断中，同名模型合并成一行，`providers` 返回当前筛选范围实际出现的平台集合；账号项附当前 `platformIcon`，历史名称、套餐与认证不由当前图标回填。
 本地 Key × 模型分页继续使用原始记录路径，不展示平台列；其他维度不接受分页参数，模型/账号诊断使用维护聚合。
 Dashboard、用量汇总及热点诊断的平均延迟只计算有效用量中有延迟记录的样本，包含零毫秒。
-结果舍去不足一毫秒的部分，无样本时返回 `null`；不改变 P95 的计算口径。
+结果舍去不足一毫秒的部分，无样本时返回 `null`。
+`kind=latency` 时，首页汇总和独立趋势的 `summary[]` 按整个查询区间的有效样本计算
+首字 P95、总耗时 P95 和吞吐 P50，与同区间未筛选的用量性能卡一致。
+`points[]` 中每个点只统计本时间桶，不用分桶极值代替汇总。
 
 ### 通道版本查询
 

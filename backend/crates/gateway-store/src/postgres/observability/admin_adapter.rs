@@ -171,7 +171,7 @@ impl PgObservabilityRepository {
             current_page: 1,
             page_size: ObservabilityPageSize::new(10)?,
         };
-        let (totals, trend, account_usage, analytics) = self
+        let (totals, (requests, trend), account_usage, analytics) = self
             .query_budget
             .run(
                 &self.pool,
@@ -180,13 +180,7 @@ impl PgObservabilityRepository {
                     let mut snapshot = analytics::AnalyticsSnapshot::new(&mut connection).await?;
                     let totals = snapshot.totals().await?;
                     let trend = snapshot
-                        .trend(
-                            range,
-                            &UsageRecordFilter::default(),
-                            granularity_for(range),
-                            self.timezone,
-                            false,
-                        )
+                        .dashboard_metrics(range, granularity_for(range), self.timezone)
                         .await?;
                     let account_usage =
                         provider_account_usage(&mut snapshot, account_usage_query).await?;
@@ -210,6 +204,7 @@ impl PgObservabilityRepository {
             .await?;
         Ok((
             DashboardObservation {
+                requests,
                 range,
                 totals,
                 provider_accounts,
@@ -320,7 +315,7 @@ impl ObservabilityRepository for PgObservabilityRepository {
     async fn dashboard_trend(
         &self,
         range: ObservabilityRange,
-    ) -> StoreResult<Vec<RequestMetricPoint>> {
+    ) -> StoreResult<(RequestMetrics, Vec<RequestMetricPoint>)> {
         self.query_budget
             .run(
                 &self.pool,
@@ -328,13 +323,7 @@ impl ObservabilityRepository for PgObservabilityRepository {
                 |mut connection| async move {
                     let mut snapshot = analytics::AnalyticsSnapshot::new(&mut connection).await?;
                     let result = snapshot
-                        .trend(
-                            range,
-                            &UsageRecordFilter::default(),
-                            granularity_for(range),
-                            self.timezone,
-                            false,
-                        )
+                        .dashboard_metrics(range, granularity_for(range), self.timezone)
                         .await?;
                     snapshot.finish().await?;
                     Ok(result)
@@ -736,14 +725,20 @@ impl AdminObservabilityStore for PgAdminObservabilityStore {
     async fn dashboard_trend(
         &self,
         range: admin_observability::TimeRange,
-    ) -> AdminStoreResult<Vec<admin_observability::RequestMetricPoint>> {
-        self.repository
+    ) -> AdminStoreResult<(
+        admin_observability::RequestMetrics,
+        Vec<admin_observability::RequestMetricPoint>,
+    )> {
+        let (requests, points) = self
+            .repository
             .dashboard_trend(store_range(range)?)
             .await
-            .map_err(observability_error)?
+            .map_err(observability_error)?;
+        let trend = points
             .into_iter()
             .map(admin_request_metric_point)
-            .collect()
+            .collect::<AdminStoreResult<_>>()?;
+        Ok((admin_request_metrics(requests)?, trend))
     }
 
     async fn usage_trend(

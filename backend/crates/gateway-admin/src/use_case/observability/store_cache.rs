@@ -242,7 +242,10 @@ impl ObservabilityStore for CachedObservabilityStore {
     async fn dashboard_card_metrics(&self, range: TimeRange) -> AdminStoreResult<RequestMetrics> {
         self.inner.dashboard_card_metrics(range).await
     }
-    async fn dashboard_trend(&self, range: TimeRange) -> AdminStoreResult<Vec<RequestMetricPoint>> {
+    async fn dashboard_trend(
+        &self,
+        range: TimeRange,
+    ) -> AdminStoreResult<(RequestMetrics, Vec<RequestMetricPoint>)> {
         self.inner.dashboard_trend(range).await
     }
     async fn client_key_statistics(

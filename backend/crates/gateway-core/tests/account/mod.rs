@@ -181,6 +181,12 @@ fn passed_overdraft_only_overrides_quota_exhaustion_when_request_allows_it() {
     assert!(AccountSelector.select(&candidates, &denied).is_some());
     candidates[0].signals.rate_limited_until = Some(now + Duration::from_secs(60));
     assert!(AccountSelector.select(&candidates, &denied).is_none());
+    candidates[0].signals.rate_limited_until = None;
+    candidates[0].account = candidates[0].account.clone().with_quota_settings(
+        serde_json::from_value(serde_json::json!({"codex:604800s":{"limitPercent":95}})).unwrap(),
+        true,
+    );
+    assert!(AccountSelector.select(&candidates, &denied).is_none());
 }
 
 #[test]

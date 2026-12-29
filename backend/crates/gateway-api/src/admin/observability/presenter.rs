@@ -18,19 +18,25 @@ pub(crate) fn display_duration(value: Option<u64>) -> String {
     }
 }
 
-fn display_duration_f64(value: Option<f64>) -> String {
-    let Some(value) = value.filter(|value| value.is_finite() && *value >= 0.0) else {
+fn display_percentile_duration(value: Option<domain::PercentileMilliseconds>) -> String {
+    let Some(value) = value.map(domain::PercentileMilliseconds::as_f64) else {
         return "—".to_owned();
     };
     if value < 1_000.0 {
-        format!("{value:.0} ms")
-    } else if value < 60_000.0 {
-        format!("{:.2} s", value / 1_000.0)
-    } else if value < 3_600_000.0 {
-        format!("{:.1} min", value / 60_000.0)
-    } else {
-        format!("{:.1} h", value / 3_600_000.0)
+        return format!("{} ms", value.round());
     }
+    let (duration, scale, unit) = if value < 10_000.0 {
+        (value / 1_000.0, 100.0, "s")
+    } else if value < 60_000.0 {
+        (value / 1_000.0, 10.0, "s")
+    } else {
+        (value / 60_000.0, 10.0, "min")
+    };
+    // 对齐性能卡片的 JS toFixed 中点舍入，避免缩放后二次舍入。
+    let whole = (duration * scale).trunc();
+    let fraction = duration.mul_add(scale, -whole);
+    let rounded = (whole + fraction.round()) / scale;
+    format!("{rounded} {unit}")
 }
 
 pub(crate) fn display_rate(value: f64) -> String {
@@ -865,18 +871,18 @@ pub(crate) fn trend_summary_view(
         TrendKind::Latency => vec![
             TrendSummaryView {
                 label: "首字 P95".to_owned(),
-                value: display_duration_f64(summary.peak_first_token_p95_ms),
+                value: display_percentile_duration(summary.first_token_p95_ms),
                 ratio: None,
             },
             TrendSummaryView {
                 label: "总耗时 P95".to_owned(),
-                value: display_duration_f64(summary.peak_latency_p95_ms),
+                value: display_percentile_duration(summary.latency_p95_ms),
                 ratio: None,
             },
             TrendSummaryView {
                 label: "吞吐 P50".to_owned(),
                 value: summary
-                    .minimum_output_throughput_p50
+                    .output_throughput_p50
                     .map_or_else(|| "—".to_owned(), |value| format!("{value} tok/s")),
                 ratio: None,
             },

@@ -34,6 +34,10 @@ where
         )
         .route("/api/admin/accounts/quota", get(account_quota::<S>))
         .route(
+            "/api/admin/accounts/subscription",
+            get(account_subscription::<S>),
+        )
+        .route(
             "/api/admin/accounts/personal-info",
             get(account_personal_info::<S>),
         )
@@ -546,6 +550,33 @@ where
     ))
 }
 
+async fn account_subscription<S>(
+    _auth: AdminAuth,
+    State(state): State<S>,
+    AdminQuery(query): AdminQuery<AccountSubscriptionQuery>,
+) -> Result<impl IntoResponse, AdminError>
+where
+    S: AdminSessionState + Send + Sync,
+{
+    let account_id = AccountIdQuery {
+        account_id: query.account_id,
+    }
+    .into_id()
+    .map_err(map_wire_error)?;
+    let result = state
+        .admin_services()
+        .accounts()
+        .subscription(&account_id, query.expected_proxy_id.as_deref())
+        .await
+        .map_err(map_service_error)?;
+    Ok(AdminResponse::new(
+        StatusCode::OK,
+        AdminEnvelope::ok(
+            result.map(|value| AccountSubscriptionData::from((value, state.deployment_timezone()))),
+        ),
+    ))
+}
+
 async fn account_personal_info<S>(
     _auth: AdminAuth,
     State(state): State<S>,
@@ -563,7 +594,10 @@ where
         .map_err(map_service_error)?;
     Ok(AdminResponse::new(
         StatusCode::OK,
-        AdminEnvelope::ok(AccountPersonalInfoData::from(result)),
+        AdminEnvelope::ok(AccountPersonalInfoData::from((
+            result,
+            state.deployment_timezone(),
+        ))),
     ))
 }
 

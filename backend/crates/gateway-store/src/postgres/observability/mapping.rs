@@ -95,6 +95,7 @@ pub(crate) fn admin_dashboard_observation(
     observation: DashboardObservation,
 ) -> AdminStoreResult<admin_observability::DashboardObservation> {
     let DashboardObservation {
+        requests,
         range,
         totals,
         provider_accounts,
@@ -104,6 +105,7 @@ pub(crate) fn admin_dashboard_observation(
         analytics,
     } = observation;
     Ok(admin_observability::DashboardObservation {
+        requests: admin_request_metrics(requests)?,
         analytics,
         range: admin_range(range),
         totals: admin_dashboard_totals(totals)?,
