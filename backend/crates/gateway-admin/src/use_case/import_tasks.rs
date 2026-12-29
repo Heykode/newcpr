@@ -31,6 +31,9 @@ const MAX_RETAINED_TASKS: usize = 100;
 const RETENTION: Duration = Duration::from_secs(3600);
 
 pub trait ImportTasksService: Send + Sync {
+    fn prepare_handoff(&self, _sharing: bool) -> bool {
+        true
+    }
     fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError>;
     fn list(&self, context: &MutationContext) -> Vec<ImportTaskSummary>;
     fn detail(
@@ -123,6 +126,7 @@ impl Entry {
 struct Registry {
     tasks: VecDeque<Entry>,
     shutting_down: bool,
+    handoff: bool,
 }
 
 pub(crate) struct DefaultImportTasksService {
@@ -274,6 +278,20 @@ impl DefaultImportTasksService {
 }
 
 impl ImportTasksService for DefaultImportTasksService {
+    fn prepare_handoff(&self, sharing: bool) -> bool {
+        let mut registry = self.registry();
+        if sharing
+            && registry
+                .tasks
+                .iter()
+                .any(|entry| entry.finished_at.is_none())
+        {
+            return false;
+        }
+        registry.handoff = sharing;
+        true
+    }
+
     fn submit(&self, command: SubmitImportTask) -> Result<ImportTaskSummary, AdminError> {
         if command.submission_id.is_nil()
             || command.items.is_empty()
@@ -298,6 +316,11 @@ impl ImportTasksService for DefaultImportTasksService {
                     "Submission ID already used for different input",
                 ))
             };
+        }
+        if registry.handoff {
+            return Err(AdminError::unavailable(
+                "Import paused during application handoff",
+            ));
         }
         if registry.shutting_down {
             return Err(AdminError::unavailable("Import worker is shutting down"));

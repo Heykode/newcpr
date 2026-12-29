@@ -49,6 +49,7 @@ use task::{WorkerContribution, WorkerDefinitionError};
 /// Store 提供给数据面 Core 的封闭能力集合。
 #[derive(Clone)]
 pub struct CoreStorePorts {
+    standby: bool,
     account_error_protection: Option<Arc<dyn provider_ports::ProviderCooldownPort>>,
     session_protection: Option<Arc<dyn engine::session_protection::SessionProtectionStore>>,
     client_retry: Option<Arc<dyn engine::client_retry::ClientRetryStore>>,
@@ -65,6 +66,12 @@ pub struct CoreStorePorts {
 }
 
 impl CoreStorePorts {
+    #[must_use]
+    pub fn with_standby(mut self, standby: bool) -> Self {
+        self.standby = standby;
+        self
+    }
+
     #[must_use]
     pub fn with_account_error_protection(
         mut self,
@@ -120,6 +127,7 @@ impl CoreStorePorts {
             session_protection: None,
             client_retry: None,
             account_error_protection: None,
+            standby: false,
         }
     }
 
@@ -196,14 +204,16 @@ pub async fn initialize_with_request_tuning(
     providers: ProviderRegistry,
     request_tuning: RequestTuningHandle,
 ) -> Result<CoreBundle, CoreError> {
-    restore_client_admission_startup(
-        ports.execution.as_ref(),
-        ports.admission_recovery.as_ref(),
-        ports.admissions.as_ref(),
-        SystemTime::now(),
-    )
-    .await
-    .map_err(|_| CoreError::AdmissionRecoveryUnavailable)?;
+    if !ports.standby {
+        restore_client_admission_startup(
+            ports.execution.as_ref(),
+            ports.admission_recovery.as_ref(),
+            ports.admissions.as_ref(),
+            SystemTime::now(),
+        )
+        .await
+        .map_err(|_| CoreError::AdmissionRecoveryUnavailable)?;
+    }
     let mut compiler =
         RuntimeSnapshotCompiler::new(Arc::clone(&ports.snapshots), Arc::new(providers.clone()));
     if let Some(privacy) = providers.privacy_compiler.clone() {
@@ -223,7 +233,9 @@ pub async fn initialize_with_request_tuning(
     request_tuning.publish(initial.request_tuning());
     request_tuning.publish_openai_websocket_pool(initial.openai_websocket_pool());
     request_tuning.publish_openai_turn_state_policy(initial.openai_turn_state_policy().clone());
-    if let Some(store) = &ports.account_error_protection {
+    if !ports.standby
+        && let Some(store) = &ports.account_error_protection
+    {
         store
             .publish_protection_policy(
                 initial.account_error_protection().policy(),

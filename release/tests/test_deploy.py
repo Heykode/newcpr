@@ -26,10 +26,39 @@ def profile():
 class DeployTests(unittest.TestCase):
     def test_profile(self):
         self.assertEqual(deploy.validate_profile(profile()), profile())
+        self.assertIn("deploy/blue_green.py", deploy.DEPLOY_FILES)
+        enabled = {**profile(), "strategy": "blue-green"}
+        self.assertEqual(deploy.validate_profile(enabled), enabled)
+
+    def test_rotation_plan_uses_active_image_and_checks_live_route(self):
+        bg = deploy.blue_green
+        entry = {"Id": "entry", "Config": {"Labels": {bg.ROLE: "entry", bg.VERSION: "1"}},
+                 "NetworkSettings": {"Networks": {}}, "HostConfig": {}, "State": {"Running": True}}
+        record = {"entry": "entry", "active": "a", "image": "actual", "generation": 2,
+                  "application": "active", "phase": "stable", "identity": bg.entry_identity(entry)}
+        slot = {"Id": "active", "Image": "actual", "State": {"Running": True}}
+        image = {"Architecture": "amd64", "Os": "linux", "Config": {"Labels": {bg.VERSION: "1"}}}
+        for selected in ("a", "b"):
+            values = [json.dumps([entry]), "present", json.dumps(record), json.dumps([slot]),
+                      "x-cpr-slot: " + selected, json.dumps([image])]
+            with patch.object(deploy, "ssh", side_effect=values):
+                if selected == "a":
+                    actual, labels = deploy.current_image({**profile(), "strategy": "blue-green"})
+                    self.assertEqual(actual, "actual")
+                    self.assertEqual(labels["_rotation"]["target"], "b")
+                else:
+                    with self.assertRaises(images.Unavailable):
+                        deploy.current_image({**profile(), "strategy": "blue-green"})
+
+    def test_missing_entry_cannot_silently_revert_to_single_instance(self):
+        old = {"Config": {"Labels": {}}, "State": {"Running": True}}
+        with patch.object(deploy, "ssh", side_effect=[json.dumps([old]), "present", "{}"]), \
+                self.assertRaises(ValueError):
+            deploy.current_image(profile())
 
     def test_invalid_profiles(self):
         for field, value in {
-            "repository": "../repo", "ssh_host": "-oProxyCommand=invalid",
+            "repository": "../repo", "ssh_host": "-oProxyCommand=invalid", "strategy": "unknown",
             "compose_file": "relative.yaml", "service": "--invalid", "container": None,
             "health_url": "file:///etc/hosts", "health_status": 500,
             "protected_containers": "example-db-1", "config_files": ["relative.yaml"],
@@ -321,10 +350,16 @@ class DeployTests(unittest.TestCase):
             ssh.assert_not_called()
 
     def run_mutation(self, *, prepare=False, staged=None, change_request=None, skip_backup=False,
-                     archive_digest=None, server_status=0):
+                     archive_digest=None, server_status=0, rotation=None, compatible=True):
         _, proof, artifact = fixtures()
         selected = {"target_commit": SOURCE, "proof": proof, "artifact": artifact}
-        request = {"profile": profile(), "selected": selected, "expected_old_image": "old"}
+        config = profile()
+        labels = {}
+        request = {"profile": config, "selected": selected, "expected_old_image": "old"}
+        if rotation:
+            config["strategy"] = "blue-green"
+            labels["_rotation"] = rotation
+            request["rotation"] = dict(rotation)
         if skip_backup:
             request["skip_backup"] = True
         if change_request:
@@ -336,20 +371,35 @@ class DeployTests(unittest.TestCase):
             commands.append(args)
             return subprocess.CompletedProcess(args, server_status if args[0] == "ssh" else 0)
         with contextlib.redirect_stdout(output), \
-                patch.object(images, "git", return_value="same"), \
+                patch.object(images, "git", return_value='LABEL io.newcpr.handoff-version="1"' if compatible else "same"), \
                 patch.object(images, "command", return_value=REPOSITORY), \
                 patch.object(images, "require_security") as security, \
                 patch.object(images, "resolve", return_value=selected), \
-                patch.object(deploy, "current_image", return_value=("old", {})), \
+                patch.object(deploy, "current_image", return_value=("old", labels)), \
                 patch.object(deploy, "validate_upgrade"), \
                 patch.object(deploy, "require_target_ci") as ci, \
                 patch.object(images, "artifact_file") as download, \
                 patch.object(images, "sha256", return_value=archive_digest or proof["archive_sha256"]), \
                 patch.object(deploy, "ssh", return_value=json.dumps(request) if staged else remote) as ssh, \
                 patch.object(deploy.subprocess, "run", side_effect=command):
-            deploy.run(profile(), SOURCE, not prepare, prepare=prepare, staged=staged,
+            deploy.run(config, SOURCE, not prepare, prepare=prepare, staged=staged,
                        skip_backup=skip_backup)
         return commands, output.getvalue(), download, ssh, ci, security
+
+    def test_blue_green_uses_same_command_and_rechecks_generation(self):
+        rotation = {"mode": "rotate", "source": "b", "target": "a", "generation": 2}
+        staged = "/var/tmp/cpr-deploy.example"
+        commands, output, *_ = self.run_mutation(rotation=rotation, staged=staged)
+        self.assertIn('"drain_seconds": 120', output)
+        self.assertIn('"to_slot": "a"', output)
+        self.assertTrue(any(arg.endswith("/blue_green.py") for cmd in commands for arg in cmd))
+        with self.assertRaises(images.Unavailable):
+            self.run_mutation(rotation=rotation, staged=staged,
+                              change_request=lambda req: req["rotation"].update(generation=1))
+        with self.assertRaises(images.Unavailable):
+            self.run_mutation(rotation=rotation, compatible=False)
+        with self.assertRaises(images.Unavailable):
+            self.run_mutation(rotation={**rotation, "mode": "enroll", "source": None}, skip_backup=True)
 
     def test_prepare_invokes_only_server_prepare(self):
         commands, output, download, _, ci, security = self.run_mutation(prepare=True)

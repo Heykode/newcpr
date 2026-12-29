@@ -21,6 +21,68 @@ fn context() -> MutationContext {
 }
 
 #[tokio::test]
+async fn handoff_reuses_active_capture_without_interrupting_the_old_writer() {
+    let Some(db) = TestDatabase::create("capture_handoff").await else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    sqlx::query("insert into provider_accounts (
+        id,provider_kind,name,upstream_user_id,authentication_kind,provider_credentials_json,
+        has_refresh_token,credential_observed_at,created_at,updated_at
+    ) values ('capture-owner','openai','Capture','fixture-user','oauth','{}',false,now(),now(),now())")
+        .execute(&db.pool).await.unwrap();
+    let gate = CancellationToken::new();
+    gate.cancel();
+    let (old, writer_a) =
+        CaptureManager::open_for_deployment(db.pool.clone(), directory.path().into(), Some(gate))
+            .await
+            .unwrap();
+    let task = enable(&old).await;
+    let (new, writer_b) = CaptureManager::open_for_deployment(
+        db.pool.clone(),
+        directory.path().into(),
+        Some(CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    let a = tokio::spawn(async move {
+        writer_a.run(stop.into()).await.unwrap();
+    });
+    let stop = cancel.clone();
+    let b = tokio::spawn(async move {
+        writer_b.run(stop.into()).await.unwrap();
+    });
+    for (manager, id) in [(&old, "old-stream"), (&new, "new-stream")] {
+        let request = trace(manager, id);
+        request.capture_request("client.request.body", br#"{"input":"test"}"#);
+        let first = request.attempt(1);
+        select(&first, "capture-owner");
+        first.record("upstream.business_result", json!({"outcome":"failed"}));
+        request.record("request.finished", json!({"outcome":"Failed"}));
+    }
+    assert_eq!(wait_request(&new, "old-stream").await.task_id, task.id);
+    assert_eq!(wait_request(&old, "new-stream").await.task_id, task.id);
+    new.stop(&task.id, &context()).await.unwrap();
+    let stale = trace(&old, "stale-stream");
+    stale.capture_request("client.request.body", b"{}");
+    let attempt = stale.attempt(1);
+    select(&attempt, "capture-owner");
+    attempt.record("upstream.business_result", json!({"outcome":"failed"}));
+    stale.record("request.finished", json!({"outcome":"Failed"}));
+    cancel.cancel();
+    a.await.unwrap();
+    b.await.unwrap();
+    let count: i64 = sqlx::query_scalar("select count(*) from request_capture_records")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 2);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn capture_terminal_evidence_survives_fragment_limit_and_redacts_untrusted_text() {
     let Some(db) = TestDatabase::create("capture_evidence").await else {
         return;

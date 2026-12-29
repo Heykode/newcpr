@@ -21,6 +21,7 @@ use tokio::task::JoinHandle;
 
 /// 进程内所有后台任务的唯一监督器。
 pub struct WorkerSupervisor {
+    owner: Option<CancellationToken>,
     cancellation: CancellationToken,
     health: Arc<WorkerHealthRegistry>,
     started: AtomicBool,
@@ -28,6 +29,14 @@ pub struct WorkerSupervisor {
 }
 
 impl WorkerSupervisor {
+    pub(crate) fn incomplete_shutdown(&self) -> bool {
+        self.health.incomplete_shutdown.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_owner_gate(&mut self, owner: CancellationToken) {
+        self.owner = Some(owner);
+    }
+
     pub fn set_operational_diagnostics(
         &self,
         diagnostics: Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>,
@@ -38,6 +47,7 @@ impl WorkerSupervisor {
     #[must_use]
     pub fn new(cancellation: CancellationToken) -> Self {
         Self {
+            owner: None,
             cancellation,
             health: Arc::new(WorkerHealthRegistry::default()),
             started: AtomicBool::new(false),
@@ -86,28 +96,48 @@ impl WorkerSupervisor {
             .into_values()
             .map(|registration| {
                 let id = registration.id.clone();
-                let handle = match registration.runnable {
-                    WorkerRunnable::Scheduled {
-                        schedule,
-                        lease,
-                        task,
-                    } => tokio::spawn(supervise_scheduled(
-                        id.clone(),
-                        task,
-                        schedule,
-                        lease,
-                        Arc::clone(&leader_lease),
-                        self.cancellation.clone(),
-                        Arc::clone(&self.health),
-                    )),
-                    WorkerRunnable::Daemon { restart, task } => tokio::spawn(supervise_daemon(
-                        id.clone(),
-                        task,
-                        restart,
-                        self.cancellation.clone(),
-                        Arc::clone(&self.health),
-                    )),
-                };
+                // Queue writers, import inboxes and snapshots are process-local.
+                // Redis account load is a replacing snapshot, never a second writer.
+                let local = (id.kind() == WorkerKind::OpsFlush
+                    && id.owner() != "redis_account_load")
+                    || id.owner() == "runtime_snapshot"
+                    || id.kind() == WorkerKind::AccountImport;
+                let gate = self.owner.clone().filter(|_| !local);
+                let worker = id.clone();
+                let health = Arc::clone(&self.health);
+                let cancellation = self.cancellation.clone();
+                let leader_lease = Arc::clone(&leader_lease);
+                let handle = tokio::spawn(async move {
+                    if let Some(gate) = gate {
+                        health.standby(&worker);
+                        tokio::select! {
+                            biased;
+                            () = cancellation.cancelled() => return,
+                            () = gate.cancelled() => {}
+                        }
+                    }
+                    match registration.runnable {
+                        WorkerRunnable::Scheduled {
+                            schedule,
+                            lease,
+                            task,
+                        } => {
+                            supervise_scheduled(
+                                worker,
+                                task,
+                                schedule,
+                                lease,
+                                leader_lease,
+                                cancellation,
+                                health,
+                            )
+                            .await
+                        }
+                        WorkerRunnable::Daemon { restart, task } => {
+                            supervise_daemon(worker, task, restart, cancellation, health).await
+                        }
+                    }
+                });
                 (id, handle)
             })
             .collect();
@@ -126,14 +156,20 @@ impl WorkerSupervisor {
         };
         let deadline = tokio::time::Instant::now() + timeout;
         for (worker, handle) in &mut shutdown.handles {
-            if tokio::time::timeout_at(deadline, &mut *handle)
-                .await
-                .is_err()
-            {
-                tracing::warn!(target: "gateway_shutdown", %worker, "后台任务收尾超时，强制终止");
-                handle.abort();
-                let _ = handle.await;
+            match tokio::time::timeout_at(deadline, &mut *handle).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) => {
+                    tracing::warn!(target: "gateway_shutdown", %worker, "后台任务异常退出")
+                }
+                Err(_) => {
+                    tracing::warn!(target: "gateway_shutdown", %worker, "后台任务收尾超时，强制终止");
+                    handle.abort();
+                    let _ = handle.await;
+                }
             }
+            self.health
+                .incomplete_shutdown
+                .store(true, Ordering::Release);
         }
     }
 }
@@ -243,6 +279,7 @@ struct HealthEntry {
 
 #[derive(Default)]
 struct WorkerHealthRegistry {
+    incomplete_shutdown: AtomicBool,
     diagnostics: Mutex<Option<Arc<dyn gateway_core::diagnostics::OperationalDiagnostics>>>,
     states: Mutex<BTreeMap<WorkerHealthKey, HealthEntry>>,
 }
@@ -642,7 +679,9 @@ async fn supervise_daemon(
                 biased;
                 () = cancellation.cancelled() => {
                     context.cancellation().cancel();
-                    let _ = run.await;
+                    if !matches!(run.await, Ok(Ok(()))) && id.kind() == WorkerKind::OpsFlush {
+                        health.incomplete_shutdown.store(true, Ordering::Release);
+                    }
                     break None;
                 }
                 result = &mut run => Some(result),

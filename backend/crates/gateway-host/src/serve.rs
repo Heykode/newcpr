@@ -1,7 +1,7 @@
 //! HTTP 监听、OS signal、原子连接注册与优雅 drain。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::{
@@ -12,7 +12,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use gateway_core::lifecycle::CancellationToken;
-use gateway_core::lifecycle::{ConnectionDraining, ConnectionGuard, ConnectionLifecycle};
+use gateway_core::lifecycle::{
+    ConnectionDraining, ConnectionGuard, ConnectionLifecycle, HttpAdmitted,
+};
 use tokio::sync::Notify;
 
 const DRAINING_BIT: usize = 1usize << (usize::BITS - 1);
@@ -26,6 +28,9 @@ const BIND_RETRY_MAX_DELAY: Duration = Duration::from_secs(1);
 pub struct ConnectionTracker {
     state: Arc<ConnectionState>,
     cancellation: CancellationToken,
+    retirement: Mutex<CancellationToken>,
+    finishing: AtomicBool,
+    slot: Option<axum::http::HeaderValue>,
 }
 
 struct ConnectionState {
@@ -42,15 +47,64 @@ impl ConnectionTracker {
                 idle: Notify::new(),
             }),
             cancellation,
+            retirement: Mutex::new(CancellationToken::new()),
+            finishing: AtomicBool::new(false),
+            slot: None,
         }
     }
 
     pub(crate) fn begin_draining(&self) {
-        let previous = self.state.value.fetch_or(DRAINING_BIT, Ordering::AcqRel);
         self.cancellation.cancel();
+        self.pause();
+    }
+
+    pub(crate) fn set_slot(&mut self, slot: &str) {
+        self.slot = Some(axum::http::HeaderValue::from_str(slot).expect("validated slot"));
+    }
+
+    pub(crate) fn finish_handoff(&self) {
+        self.finishing.store(true, Ordering::Release);
+        self.begin_draining();
+    }
+
+    pub(crate) fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::Acquire)
+    }
+
+    /// The old entry can still forward requests it accepted before the reload.
+    pub fn retire_websockets(&self) {
+        self.retirement
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancel();
+    }
+
+    pub fn pause(&self) {
+        let token = self
+            .retirement
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = self.state.value.fetch_or(DRAINING_BIT, Ordering::AcqRel);
+        token.cancel();
         if previous & ACTIVE_MASK == 0 {
             self.state.idle.notify_waiters();
         }
+    }
+
+    pub fn resume(&self) {
+        let mut token = self
+            .retirement
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.cancellation.is_cancelled() && token.is_cancelled() {
+            *token = CancellationToken::new();
+            self.state.value.fetch_and(ACTIVE_MASK, Ordering::AcqRel);
+        }
+    }
+
+    #[must_use]
+    pub fn active(&self) -> usize {
+        self.state.value.load(Ordering::Acquire) & ACTIVE_MASK
     }
 
     pub async fn wait_until_idle(&self, timeout: Duration) {
@@ -99,6 +153,13 @@ impl ConnectionLifecycle for ConnectionTracker {
         self.cancellation.clone()
     }
 
+    fn retirement(&self) -> CancellationToken {
+        self.retirement
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn is_draining(&self) -> bool {
         self.state.value.load(Ordering::Acquire) & DRAINING_BIT != 0
     }
@@ -142,19 +203,55 @@ pub async fn bind_listener(address: &str) -> std::io::Result<tokio::net::TcpList
 
 async fn admit_http(
     State(connections): State<Arc<ConnectionTracker>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if matches!(request.uri().path(), "/livez" | "/healthz" | "/readyz") {
         if request.uri().path() == "/readyz" && connections.is_draining() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        return next.run(request).await;
+        let mut response = next.run(request).await;
+        if let Some(slot) = &connections.slot {
+            response.headers_mut().insert("x-cpr-slot", slot.clone());
+        }
+        return response;
     }
-    let Ok(_request) = connections.try_register() else {
+    let Ok(guard) = connections.try_register() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    next.run(request).await
+    request.extensions_mut().insert(HttpAdmitted);
+    next.run(request).await.map(|inner| {
+        axum::body::Body::new(TrackedBody {
+            inner,
+            _guard: guard,
+        })
+    })
+}
+
+// Keep the registration through trailers, errors and downstream disconnects.
+struct TrackedBody {
+    inner: axum::body::Body,
+    _guard: Box<dyn ConnectionGuard>,
+}
+
+impl http_body::Body for TrackedBody {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 pub(crate) async fn serve_router(
@@ -186,9 +283,15 @@ pub(crate) async fn serve_router(
     let drain_deadline_at = Arc::new(OnceLock::new());
     let drain_deadline = {
         let cancellation = cancellation.clone();
+        let connections = Arc::clone(&connections);
         let deadline_at = Arc::clone(&drain_deadline_at);
         async move {
             cancellation.cancelled().await;
+            let drain_timeout = if connections.finishing() {
+                Duration::ZERO
+            } else {
+                drain_timeout
+            };
             let deadline = tokio::time::Instant::now() + drain_timeout;
             let _ = deadline_at.set(deadline);
             tokio::time::sleep_until(deadline).await;

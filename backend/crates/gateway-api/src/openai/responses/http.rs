@@ -22,7 +22,7 @@ use gateway_core::engine::execution::{ClientTransport, ExecutionSession, Started
 use gateway_core::engine::{CommitRequirement, EngineError};
 use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::event::{ProviderEvent, ProviderResponseHeader};
-use gateway_core::lifecycle::ConnectionGuard;
+use gateway_core::lifecycle::{ConnectionGuard, HttpAdmitted};
 use gateway_protocol::request::StringDigests;
 
 use crate::ApiState;
@@ -46,6 +46,7 @@ pub(crate) async fn responses(
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
     ingress_started: Option<Extension<IngressStarted>>,
+    admitted: Option<Extension<HttpAdmitted>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -94,7 +95,7 @@ pub(crate) async fn responses(
     );
     let decoded = decoded.with_client_context(client_ip, user_agent);
     let streaming = decoded.metadata().stream();
-    let connection_guard = if streaming {
+    let connection_guard = if streaming && admitted.is_none() {
         match service.try_register_connection() {
             Ok(guard) => Some(guard),
             Err(_) => return runtime_unavailable_response().into_response(),

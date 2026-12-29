@@ -28,6 +28,12 @@ pub struct StoreConfig {
     #[serde(skip)]
     backup_staging_dir: PathBuf,
     #[serde(skip)]
+    pub(crate) handoff: Option<PathBuf>,
+    #[serde(skip)]
+    pub(crate) owner: Option<gateway_core::lifecycle::CancellationToken>,
+    #[serde(skip)]
+    pub(crate) standby: bool,
+    #[serde(skip)]
     pub(crate) timezone: gateway_core::time::DeploymentTimeZone,
     #[serde(skip)]
     pub(crate) log_files: Option<Arc<dyn gateway_admin::ports::log_cleanup::LogFileMaintenance>>,
@@ -101,6 +107,18 @@ impl StorePoolConfig {
 }
 
 impl StoreConfig {
+    #[must_use]
+    pub fn with_handoff(
+        mut self,
+        state: Option<&Path>,
+        owner: Option<gateway_core::lifecycle::CancellationToken>,
+    ) -> Self {
+        self.handoff = state.map(Path::to_path_buf);
+        self.standby = owner.as_ref().is_some_and(|token| !token.is_cancelled());
+        self.owner = owner;
+        self
+    }
+
     #[must_use]
     pub fn with_timezone(mut self, timezone: gateway_core::time::DeploymentTimeZone) -> Self {
         self.timezone = timezone;

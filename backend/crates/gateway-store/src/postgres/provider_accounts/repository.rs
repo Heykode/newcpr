@@ -110,6 +110,7 @@ pub trait ProviderAccountAdminRepository: Send + Sync {
 
 #[derive(Clone)]
 pub struct PgProviderAccountRepository {
+    pub(super) standby: bool,
     pub(super) scheduling_reads: std::sync::Arc<super::super::admission_reads::AdmissionReads>,
     pub(crate) pool: PgPool,
     pub(crate) device_codecs: DeviceCodecs,
@@ -117,6 +118,11 @@ pub struct PgProviderAccountRepository {
 }
 
 impl PgProviderAccountRepository {
+    pub(crate) fn with_standby(mut self, standby: bool) -> Self {
+        self.standby = standby;
+        self
+    }
+
     pub(super) async fn load_export_records(
         executor: impl sqlx::postgres::PgExecutor<'_>,
         provider_kind: &str,
@@ -407,6 +413,7 @@ impl PgProviderAccountRepository {
             pool,
             scheduling_reads: Default::default(),
             device_codecs: DeviceCodecs::default(),
+            standby: false,
             protection: None,
         }
     }

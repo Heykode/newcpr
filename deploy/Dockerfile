@@ -55,7 +55,7 @@ ENV TZ=Asia/Shanghai
 RUN printf 'security refresh: %s\n' "${CPR_SECURITY_REFRESH}" >/dev/null \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl tzdata libpq5 python3 python3-venv \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl tzdata libpq5 python3 python3-venv nginx-light \
     && install -d /usr/lib/postgresql/18/bin \
     && ln -snf "/usr/share/zoneinfo/${TZ}" /etc/localtime \
     && printf '%s\n' "${TZ}" > /etc/timezone \
@@ -85,6 +85,7 @@ assert importlib.util.find_spec('setuptools') is None; \
 assert pyotp.TOTP('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ').at(59) == '287082'; \
 requests.Session(impersonate='firefox133').close()"
 ENV CPR_DEPLOYMENT_MODE=docker
+LABEL io.newcpr.handoff-version="1"
 ENV PATH="/opt/relogin/bin:/app/bin:/usr/lib/postgresql/18/bin:${PATH}"
 
 EXPOSE 8080

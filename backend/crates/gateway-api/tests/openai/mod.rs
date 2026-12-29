@@ -82,6 +82,21 @@ async fn api_router_with_origins_and_worker_health(
     cors_allowed_origins: Vec<String>,
     worker_health: Arc<dyn WorkerHealthSource>,
 ) -> axum::Router {
+    api_router_with_lifecycle(
+        execution,
+        cors_allowed_origins,
+        worker_health,
+        Arc::new(TestLifecycle::default()),
+    )
+    .await
+}
+
+async fn api_router_with_lifecycle(
+    execution: Arc<dyn ExecutionService>,
+    cors_allowed_origins: Vec<String>,
+    worker_health: Arc<dyn WorkerHealthSource>,
+    lifecycle: Arc<dyn ConnectionLifecycle>,
+) -> axum::Router {
     let admin = crate::admin::AdminTestFixture::new().await;
     gateway_api::initialize(
         gateway_api::ApiConfig {
@@ -94,7 +109,7 @@ async fn api_router_with_origins_and_worker_health(
         admin.services,
         Vec::new(),
         worker_health,
-        Arc::new(TestLifecycle::default()),
+        lifecycle,
     )
     .expect("API bundle")
     .router()
@@ -331,6 +346,9 @@ impl ConnectionGuard for TestConnectionGuard {}
 
 impl ConnectionLifecycle for TestLifecycle {
     fn try_register(&self) -> Result<Box<dyn ConnectionGuard>, ConnectionDraining> {
+        if self.is_draining() {
+            return Err(ConnectionDraining);
+        }
         Ok(Box::new(TestConnectionGuard))
     }
 

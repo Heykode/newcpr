@@ -154,6 +154,11 @@ impl std::error::Error for ConnectionDraining {}
 /// 实现必须在 guard `Drop` 时原子减少活跃连接计数。
 pub trait ConnectionGuard: Send + 'static {}
 
+/// Host has already registered this HTTP request through the end of its body.
+/// Upgraded connections still need their own guard after HTTP completes.
+#[derive(Clone, Copy)]
+pub struct HttpAdmitted;
+
 /// API 消费、Host 实现的进程连接生命周期。
 pub trait ConnectionLifecycle: Send + Sync {
     /// 原子地检查 drain 状态并注册一个活跃连接。
@@ -163,6 +168,11 @@ pub trait ConnectionLifecycle: Send + Sync {
     fn try_register(&self) -> Result<Box<dyn ConnectionGuard>, ConnectionDraining>;
 
     fn cancellation(&self) -> CancellationToken;
+
+    /// Stop accepting WebSocket turns without cancelling the current execution.
+    fn retirement(&self) -> CancellationToken {
+        CancellationToken::new()
+    }
 
     fn is_draining(&self) -> bool;
 }

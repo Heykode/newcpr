@@ -387,6 +387,12 @@ Prepared state is not a deployment result or a permanent recovery guarantee.
 
 ### Container Egress
 
+- Enrolled single-host deployments keep `strategy: blue-green` in the private
+  profile. Use the same verified deploy command, not manual slot selection or
+  single-instance replacement. Follow [the rollout contract](../../../deploy/verified-deployment.md#单机蓝绿轮换)
+  for enrollment downtime, protocol compatibility, drain and recovery. Review
+  new startup writes, queue ownership, pending charges and local state before
+  marking future builds handoff-compatible; never overlap incompatible schemas.
 - An unchanged/disabled application IPv6 policy means unbound automatic
   dual-stack connections, not IPv4-only. Do not add source binding or change
   provider identity, State or scheduling to repair a missing container route.

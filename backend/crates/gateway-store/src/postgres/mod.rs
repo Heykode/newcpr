@@ -30,6 +30,7 @@ mod egress;
 mod execution;
 mod execution_buffer;
 mod google_profiles;
+mod handoff_charges;
 mod log_cleanup;
 pub(crate) mod migrations;
 mod notifications;
@@ -96,6 +97,14 @@ pub async fn connect_and_migrate(
     database_url: &str,
     pool_config: StorePoolConfig,
 ) -> StoreResult<PgPool> {
+    connect_standalone(database_url, pool_config, false).await
+}
+
+pub(crate) async fn connect_standalone(
+    database_url: &str,
+    pool_config: StorePoolConfig,
+    verify_only: bool,
+) -> StoreResult<PgPool> {
     if database_url.trim().is_empty() {
         return Err(postgres_unavailable("connect PostgreSQL"));
     }
@@ -111,6 +120,9 @@ pub async fn connect_and_migrate(
             .map_err(|e| postgres_unavailable("connect for standalone migration").with_source(e))?;
         conn.close_on_drop();
         migrations::require_standalone(&mut conn).await?;
+        if verify_only {
+            return migrations::exact_history(&mut conn).await;
+        }
         migrate_schema(&mut conn, &MIGRATOR)
             .await
             .map_err(|e| postgres_unavailable("apply PostgreSQL migrations").with_source(e))?;

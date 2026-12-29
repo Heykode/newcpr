@@ -10,6 +10,7 @@ use axum::{
 };
 use gateway_core::{
     error::{GatewayError, GatewayErrorKind},
+    lifecycle::HttpAdmitted,
     operation::{GenerateRequest, Operation, ProtocolPayload, RawJsonPayload, TokenCountRequest},
 };
 use gateway_protocol::{anthropic, openai::sse::encode_sse_event};
@@ -30,6 +31,7 @@ pub(super) async fn messages(
     State(state): State<ApiState>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
+    admitted: Option<Extension<HttpAdmitted>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -37,6 +39,7 @@ pub(super) async fn messages(
         state,
         connect_info,
         ingress_id,
+        admitted,
         headers,
         body,
         HttpResponseFormat::Messages,
@@ -55,6 +58,7 @@ pub(super) async fn count_tokens(
         state,
         connect_info,
         ingress_id,
+        None,
         headers,
         body,
         HttpResponseFormat::MessageTokenCount,
@@ -66,6 +70,7 @@ async fn execute(
     state: ApiState,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
+    admitted: Option<Extension<HttpAdmitted>>,
     headers: HeaderMap,
     body: Bytes,
     protocol: HttpResponseFormat,
@@ -86,7 +91,7 @@ async fn execute(
         connect_info.map(|Extension(ConnectInfo(address))| address),
     );
     let streaming = decoded.metadata().stream();
-    let guard = if streaming {
+    let guard = if streaming && admitted.is_none() {
         match service.try_register_connection() {
             Ok(guard) => Some(guard),
             Err(_) => {

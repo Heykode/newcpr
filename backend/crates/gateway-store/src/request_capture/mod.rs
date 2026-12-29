@@ -13,6 +13,7 @@ use gateway_admin::{
     model::request_capture::*,
     ports::store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
 };
+use gateway_core::lifecycle::CancellationToken;
 use gateway_core::task::{DaemonTask, WorkerTaskError};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -39,6 +40,7 @@ pub struct CaptureManager {
     directory: PathBuf,
     instance_id: String,
     io: Mutex<()>,
+    owner: Option<CancellationToken>,
     exports: Arc<Semaphore>,
     _directory_lock: Option<std::fs::File>,
 }
@@ -94,6 +96,16 @@ impl CaptureManager {
         pool: PgPool,
         directory: PathBuf,
     ) -> AdminStoreResult<(Arc<Self>, CaptureWriter)> {
+        Self::open_for_deployment(pool, directory, None).await
+    }
+
+    pub async fn open_for_deployment(
+        pool: PgPool,
+        directory: PathBuf,
+        owner: Option<CancellationToken>,
+    ) -> AdminStoreResult<(Arc<Self>, CaptureWriter)> {
+        let handoff = owner.is_some();
+        let standby = owner.as_ref().is_some_and(|gate| !gate.is_cancelled());
         let path = directory.clone();
         let storage = tokio::task::spawn_blocking(move || {
             use fs2::FileExt;
@@ -112,7 +124,11 @@ impl CaptureManager {
                     .write(true)
                     .mode(0o600)
                     .open(path.join(".lock"))?;
-                lock.try_lock_exclusive()?;
+                if handoff {
+                    std::fs::File::try_lock_shared(&lock).map_err(std::io::Error::other)?;
+                } else {
+                    lock.try_lock_exclusive()?;
+                }
                 let identity = path.join(".instance");
                 let id = match std::fs::read_to_string(&identity) {
                     Ok(id) => Uuid::parse_str(id.trim())
@@ -158,7 +174,10 @@ impl CaptureManager {
                 .map_err(unavailable)?;
         let config: RequestCaptureConfig = serde_json::from_value(value).map_err(unavailable)?;
         config.validate().map_err(unavailable)?;
-        if !storage_fault {
+        if handoff && storage_fault {
+            return Err(unavailable("handoff storage lock"));
+        }
+        if !storage_fault && !handoff {
             sqlx::query("update request_capture_tasks set task=jsonb_set(jsonb_set(task,'{status}','\"interrupted\"'),'{expiresAt}',to_jsonb(least(expires_at,now()))), expires_at=least(expires_at,now()) where instance_id::text=$1 and task->>'status'='running'")
                 .bind(&instance_id).execute(&pool).await.map_err(unavailable)?;
         }
@@ -179,13 +198,20 @@ impl CaptureManager {
             directory,
             instance_id,
             io: Mutex::new(()),
+            owner,
             exports: Arc::new(Semaphore::new(2)),
             _directory_lock: lock,
         });
-        if !storage_fault && manager.cleanup().await.is_err() {
+        if handoff {
+            let _io = manager.io_guard().await?;
+            manager.refresh_tasks().await?;
+        }
+        if !storage_fault && !standby && manager.cleanup().await.is_err() {
             manager.fault();
         }
-        if !manager.shared.fault.load(Ordering::Acquire)
+        // On handoff the persisted task list is authoritative, including quota stops.
+        if !handoff
+            && !manager.shared.fault.load(Ordering::Acquire)
             && manager.restore_global_capture().await.is_err()
         {
             manager.fault();
@@ -197,6 +223,66 @@ impl CaptureManager {
                 receiver: Mutex::new(receiver),
             },
         ))
+    }
+
+    async fn io_guard(
+        &self,
+    ) -> AdminStoreResult<(tokio::sync::MutexGuard<'_, ()>, Option<std::fs::File>)> {
+        let guard = self.io.lock().await;
+        if self.owner.is_none() {
+            return Ok((guard, None));
+        }
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.directory.join(".io"))
+            .map_err(unavailable)?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok((guard, Some(file))),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(unavailable(error)),
+            }
+        }
+    }
+
+    async fn refresh_tasks(&self) -> AdminStoreResult<()> {
+        let config: Value =
+            sqlx::query_scalar("select config from request_capture_config where singleton")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(unavailable)?;
+        let config: RequestCaptureConfig = serde_json::from_value(config).map_err(unavailable)?;
+        config.validate().map_err(unavailable)?;
+        let tasks: Vec<Value> = sqlx::query_scalar(
+            "select task from request_capture_tasks where instance_id::text=$1 and expires_at>now() and task->>'status'='running' order by expires_at desc"
+        ).bind(&self.instance_id).fetch_all(&self.pool).await.map_err(unavailable)?;
+        let tasks = tasks
+            .into_iter()
+            .map(serde_json::from_value::<CaptureTask>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(unavailable)?;
+        let mut control = self.shared.control.write().map_err(unavailable)?;
+        control.config = config;
+        control.tasks.retain(|entry| {
+            let keep = tasks.iter().any(|task| task.id == entry.task.id);
+            if !keep {
+                entry.stopped.store(true, Ordering::Release);
+            }
+            keep
+        });
+        for task in tasks {
+            if !control.tasks.iter().any(|entry| entry.task.id == task.id) {
+                control.tasks.push(Arc::new(ActiveTask {
+                    task,
+                    stopped: AtomicBool::new(false),
+                }));
+            }
+        }
+        Ok(())
     }
 
     fn fault(&self) {
@@ -265,7 +351,13 @@ impl CaptureManager {
         if self.shared.fault.load(Ordering::Acquire) {
             return Ok(());
         }
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
+        if let Some(owner) = &self.owner {
+            self.refresh_tasks().await?;
+            if !owner.is_cancelled() {
+                return Ok(());
+            }
+        }
         // Retention is owned by log cleanup. Expiry still stops capture sessions.
         sqlx::query("update request_capture_tasks set task=jsonb_set(task,'{status}','\"expired\"') where instance_id::text=$1 and expires_at<=now() and task->>'status'='running'")
             .bind(&self.instance_id).execute(&self.pool).await.map_err(unavailable)?;
@@ -304,13 +396,14 @@ impl CaptureManager {
     }
 
     async fn persist(&self, bundle: CaptureBundle) -> AdminStoreResult<()> {
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
         if self.shared.fault.load(Ordering::Acquire) {
             return Ok(());
         }
         for (task_index, task) in &bundle.tasks {
-            let exists: bool = sqlx::query_scalar("select exists(select 1 from request_capture_tasks where id::text=$1 and instance_id::text=$2)")
-                .bind(&task.task.id).bind(&self.instance_id).fetch_one(&self.pool).await.map_err(unavailable)?;
+            // Another slot may have stopped this task since the last local refresh.
+            let exists: bool = sqlx::query_scalar("select exists(select 1 from request_capture_tasks where id::text=$1 and instance_id::text=$2 and (not $3 or (task->>'status'='running' and expires_at>now())))")
+                .bind(&task.task.id).bind(&self.instance_id).bind(self.owner.is_some()).fetch_one(&self.pool).await.map_err(unavailable)?;
             if !exists {
                 continue;
             }
@@ -467,7 +560,15 @@ impl DaemonTask for CaptureWriter {
             loop {
                 tokio::select! {
                     biased;
-                    () = cancellation.cancelled() => return Ok(()),
+                    () = cancellation.cancelled() => {
+                        if self.manager.owner.is_some() {
+                            receiver.close();
+                            while let Some(bundle) = receiver.recv().await {
+                                self.manager.persist(bundle).await.map_err(|_| WorkerTaskError::safe("capture drain failed"))?;
+                            }
+                        }
+                        return Ok(());
+                    }
                     _ = cleanup.tick() => {
                         if self.manager.cleanup().await.is_err() { self.manager.fault(); } else { context.succeeded(); }
                     }

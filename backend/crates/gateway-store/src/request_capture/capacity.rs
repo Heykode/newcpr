@@ -141,9 +141,9 @@ impl CaptureManager {
     ) -> AdminStoreResult<CaptureClearResult> {
         input.validate().map_err(unavailable)?;
         let cutoff = input.cutoff_at.unwrap_or_else(Utc::now);
-        let _io = tokio::time::timeout(Duration::from_secs(5), self.io.lock())
+        let _io = tokio::time::timeout(Duration::from_secs(5), self.io_guard())
             .await
-            .map_err(unavailable)?;
+            .map_err(unavailable)??;
         if self.shared.fault.load(Ordering::Acquire) {
             return Err(unavailable("storage"));
         }

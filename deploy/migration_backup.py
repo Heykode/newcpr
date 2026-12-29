@@ -67,7 +67,8 @@ def check_schema(container, expected):
 def prepare(worker):
     container = database_container(worker.old, worker.protected)
     worker.migration_database = container
-    check_schema(container, worker.upgrade["before"])
+    if worker.upgrade:
+        check_schema(container, worker.upgrade["before"])
     if worker.skip_backup:
         return
     mounts = [mount for mount in worker.old.get("Mounts", [])
@@ -85,7 +86,16 @@ def prepare(worker):
     )
     if size.returncode:
         raise RuntimeError("Cannot estimate database backup space")
-    runtime_size = sum(path.stat().st_size for path in data.rglob("*")
+    sources = {"runtime-data": data}
+    if getattr(worker, "handoff", None) and worker.handoff.old:
+        root = worker.handoff.root
+        for relative in ("deployment.json", "control", "entry", "state", worker.handoff.old + "/mihomo"):
+            path = root / relative
+            if path.is_symlink() or not path.exists():
+                raise RuntimeError("Unexpected handoff backup path")
+            sources["handoff/" + relative] = path
+    runtime_size = sum(path.stat().st_size for source in sources.values()
+                       for path in (source.rglob("*") if source.is_dir() else [source])
                        if not path.is_symlink() and path.is_file())
     if shutil.disk_usage(worker.backup).free < int(size.stdout) + runtime_size + 1024**3:
         raise RuntimeError("Insufficient free space for migration backups and safety reserve")
@@ -110,7 +120,8 @@ def prepare(worker):
     runtime = worker.backup / "runtime-data.tar"
     # This is an online copy, not an atomic application/database recovery point.
     with tarfile.open(runtime, "w") as output:
-        output.add(data, arcname="runtime-data", recursive=True)
+        for name, path in sources.items():
+            output.add(path, arcname=name, recursive=True)
     runtime.chmod(0o600)
     with tarfile.open(runtime, "r") as source:
         for member in source:
