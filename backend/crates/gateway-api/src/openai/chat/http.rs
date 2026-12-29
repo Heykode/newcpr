@@ -7,6 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use gateway_core::engine::execution::ClientTransport;
+use gateway_core::lifecycle::HttpAdmitted;
 use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
 use gateway_protocol::chat_completions::{CHAT_PROTOCOL, parse_request};
 use serde_json::Value;
@@ -27,6 +28,7 @@ pub(crate) async fn chat_completions(
     State(state): State<ApiState>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
+    admitted: Option<Extension<HttpAdmitted>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -83,7 +85,7 @@ pub(crate) async fn chat_completions(
         &headers,
         connect_info.map(|Extension(ConnectInfo(address))| address),
     );
-    let guard = if streaming {
+    let guard = if streaming && admitted.is_none() {
         match service.try_register_connection() {
             Ok(guard) => Some(guard),
             Err(_) => return runtime_unavailable_response().into_response(),

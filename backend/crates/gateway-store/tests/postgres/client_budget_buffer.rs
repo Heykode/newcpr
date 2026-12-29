@@ -80,6 +80,53 @@ async fn drain(writer: &ClientBudgetWriter) {
 }
 
 #[tokio::test]
+async fn handoff_counts_uncommitted_charges_once_and_recovers_orphans() {
+    let Some(database) = TestDatabase::create("budget_handoff").await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let slot = |standby| {
+        BufferedClientBudgetStore::for_handoff(
+            PgClientBudgetStore::new(database.pool.clone()),
+            Arc::new(RecordingDiagnostics),
+            dir.path(),
+            standby,
+        )
+        .unwrap()
+    };
+    let (old, writer) = slot(false);
+    let (new, successor) = slot(true);
+    seed(&database, "shared", "1", "0").await;
+    old.admit(key_id("shared")).await.unwrap();
+    let fee = charge("shared", "same", "0.6");
+    old.settle(fee.clone()).await.unwrap();
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("charges"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert!(new.admit(key_id("shared")).await.is_err());
+    old.share_pending(true).unwrap();
+    new.settle(fee).await.unwrap();
+    new.admit(key_id("shared")).await.unwrap();
+    drain(&successor).await;
+    old.admit(key_id("shared")).await.unwrap();
+    old.settle(charge("shared", "second", "0.5")).await.unwrap();
+    let (other, recovery) = slot(true);
+    assert!(other.admit(key_id("shared")).await.is_err());
+    drop(writer);
+    drop(old);
+    other.share_pending(false).unwrap();
+    drain(&recovery).await;
+    assert_eq!(
+        status(&database, "shared").await.daily_used_usd.canonical(),
+        "1.1"
+    );
+    database.close().await;
+}
+
+#[tokio::test]
 async fn slow_settlement_does_not_block_receipt_or_concurrent_admission() {
     let Some(database) = TestDatabase::create("budget_buffer_slow").await else {
         return;

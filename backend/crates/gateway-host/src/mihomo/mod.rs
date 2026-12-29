@@ -52,6 +52,10 @@ pub struct ManagedMihomo {
 }
 
 impl ManagedMihomo {
+    pub(super) fn freeze_changes(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.mutation.clone().try_lock_owned().ok()
+    }
+
     pub async fn open<E>(
         dir: PathBuf,
         cancellation: CancellationToken,

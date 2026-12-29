@@ -580,6 +580,71 @@ async fn http_request_with_body_and_limit(
 }
 
 #[tokio::test]
+async fn handoff_during_upload_does_not_readmit_an_http_stream() {
+    use crate::openai::{EmptyWorkerHealth, TestLifecycle, api_router_with_lifecycle};
+    use gateway_core::lifecycle::{ConnectionLifecycle, HttpAdmitted};
+
+    let messages = json!([{"role":"user","content":"hello"}]);
+    for (path, payload) in [
+        (
+            "/v1/responses",
+            json!({"model":"model-a","input":"hello","stream":true}),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"model":"model-a","messages":messages,"stream":true}),
+        ),
+        (
+            "/v1/messages",
+            json!({"model":"model-a","max_tokens":20,"messages":messages,"stream":true}),
+        ),
+        (
+            "/v1beta/models/model-a:streamGenerateContent?alt=sse",
+            json!({"contents":[{"parts":[{"text":"hello"}]}]}),
+        ),
+    ] {
+        for admitted in [false, true] {
+            let lifecycle = Arc::new(TestLifecycle::default());
+            let pause = lifecycle.cancellation();
+            let observed = Arc::new(Mutex::new(None));
+            let execution = Arc::new(ContextCaptureExecution {
+                observed: Arc::clone(&observed),
+                client: authenticated_client_for_provider("sk_context_test", "openai"),
+            });
+            let router = api_router_with_lifecycle(
+                execution,
+                vec![],
+                Arc::new(EmptyWorkerHealth),
+                lifecycle,
+            )
+            .await;
+            let mut request = Request::post(path)
+                .header(AUTHORIZATION, "Bearer sk_context_test")
+                .header(CONTENT_TYPE, "application/json");
+            if admitted {
+                request = request.extension(HttpAdmitted);
+            }
+            let wire = payload.to_string();
+            let body = Body::from_stream(futures::stream::once(async move {
+                pause.cancel();
+                Ok::<_, std::io::Error>(Bytes::from(wire))
+            }));
+            let response = router.oneshot(request.body(body).unwrap()).await.unwrap();
+            // The context fixture stops at execution, without contacting a provider.
+            assert_eq!(
+                observed.lock().unwrap().is_some(),
+                admitted,
+                "{path}: {}",
+                response.status()
+            );
+            if !admitted {
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{path}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn streamed_responses_preserve_input_and_bound_concatenated_zstd() {
     let input = json!([{"type":"function_call_output","output":"abc".repeat(64_000),
         "call_id":"tool","future_field":{"text":"a\\b\"c"}}]);

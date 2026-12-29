@@ -1726,6 +1726,7 @@ dependencies = [
  "gateway-egress",
  "gateway-protocol",
  "hex",
+ "http-body",
  "lettre",
  "reqwest",
  "scraper",

@@ -3,6 +3,7 @@
 use super::*;
 
 pub(crate) struct AdminAuthStoreAdapter {
+    pub(crate) standby: bool,
     pub(crate) security: postgres::PgAdminSecurityAuditRepository,
     pub(crate) settings: postgres::PgRuntimeSettingsRepository,
     pub(crate) state: redis::RedisAdminAuthStateRepository,
@@ -412,6 +413,19 @@ impl AuthStore for AdminAuthStoreAdapter {
         admin_user_id: &str,
         password_hash: &str,
     ) -> AdminStoreResult<bool> {
+        if self.standby {
+            return self
+                .load_password_hash(admin_user_id)
+                .await?
+                .map(|_| false)
+                .ok_or_else(|| {
+                    gateway_admin::ports::store::AdminStoreError::new(
+                        gateway_admin::ports::store::AdminStoreErrorKind::Unavailable,
+                        "admin authentication",
+                        "missing administrator during handoff",
+                    )
+                });
+        }
         postgres::AdminSecurityAuditRepository::create_password_hash_if_absent(
             &self.security,
             admin_user_id,

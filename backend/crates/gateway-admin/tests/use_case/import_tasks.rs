@@ -119,6 +119,23 @@ async fn wait_finished(services: &AdminServices, id: Uuid) {
 }
 
 #[tokio::test]
+async fn handoff_waits_for_pending_imports_and_keeps_retries_idempotent() {
+    let (bundle, _, _) = harness().await;
+    let services = bundle.services();
+    let tasks = services.import_tasks();
+    let id = Uuid::now_v7();
+    let first = tasks.submit(command(id, 2)).unwrap();
+    assert!(!tasks.prepare_handoff(true));
+    tasks.stop(&context("stop"), first.task_id).unwrap();
+    assert!(tasks.prepare_handoff(true));
+    assert_eq!(tasks.submit(command(id, 2)).unwrap().task_id, first.task_id);
+    let next = Uuid::now_v7();
+    assert!(tasks.submit(command(next, 1)).is_err());
+    assert!(tasks.prepare_handoff(false));
+    assert!(tasks.submit(command(next, 1)).is_ok());
+}
+
+#[tokio::test]
 async fn retry_returns_same_task_but_rejects_changed_content_even_after_stop() {
     let (bundle, _, _) = harness().await;
     let services = bundle.services();

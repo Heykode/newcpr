@@ -16,6 +16,7 @@ import time
 import urllib.request
 
 import egress_check
+import blue_green
 
 
 def digest(path):
@@ -65,6 +66,10 @@ def healthy(profile):
 class Rollout:
     def __init__(self, request, archive):
         self.profile = request["profile"]
+        self.entry_profile = self.profile
+        self.rotation = request.get("rotation")
+        if self.rotation and self.rotation["source"]:
+            self.profile = blue_green.slot_profile(self.entry_profile, self.rotation["source"])
         self.selected = request["selected"]
         self.proof = self.selected["proof"]
         self.old_image = request["expected_old_image"]
@@ -128,6 +133,13 @@ class Rollout:
         if self.compose.is_symlink() or not self.compose.is_absolute():
             raise RuntimeError("Use a regular absolute Compose file")
         self.old = inspect(self.profile["container"])
+        self.handoff = blue_green.Rotation(self) if self.rotation else None
+        if self.handoff:
+            self.handoff.validate()
+        elif (self.profile.get("strategy") == "blue-green"
+              or (self.old["Config"].get("Labels") or {}).get(blue_green.ROLE)
+              or (self.compose.parent / blue_green.ROOT / "deployment.json").exists()):
+            raise RuntimeError("Enrolled deployment cannot use single-instance replacement")
         if (self.old["Image"] != self.old_image or not self.old["State"]["Running"]
                 or not healthy(self.profile)):
             raise RuntimeError("Current deployment changed or is unhealthy")
@@ -140,7 +152,7 @@ class Rollout:
         files = labels.get("com.docker.compose.project.config_files", "")
         if files != str(self.compose):
             raise RuntimeError("Fast deployment requires the current single-file Compose configuration")
-        if (self.old["Config"].get("StopTimeout") or 75) > 150:
+        if (self.old["Config"].get("StopTimeout") or 75) > (180 if self.handoff else 150):
             raise RuntimeError("Drain budget exceeds the fast deployment timeout")
         if self.profile["container"] in self.profile["protected_containers"]:
             raise RuntimeError("Invalid protected container list")
@@ -164,6 +176,8 @@ class Rollout:
                 or image["Architecture"] != "amd64" or image["Os"] != "linux"):
             raise RuntimeError("Imported image identity mismatch")
         self.new_image = image["Id"]
+        if self.handoff and labels.get(blue_green.VERSION) != "1":
+            raise RuntimeError("Image does not support single-host handoff")
         # Docker's classic and containerd stores can expose different archive image IDs.
         # The transferred bytes are pinned above; deploy the destination's immutable ID.
         self.compose_digest = digest(self.compose)
@@ -187,7 +201,12 @@ class Rollout:
             document = egress_check.ipv6_disabled_document(
                 document, json.loads(rendered.stdout), self.profile["service"],
                 transition=self.disable_ipv6)
-        updated = changed_image(document, self.profile["service"], self.new_image)
+        if self.handoff:
+            updated = blue_green.compose_for(document, self.entry_profile, self.rotation,
+                                             self.new_image, self.handoff.root)
+            self.handoff.check_entry_config()
+        else:
+            updated = changed_image(document, self.profile["service"], self.new_image)
         self.pending = temporary_sibling(self.compose)
         self.pending.write_text(yaml.safe_dump(updated, sort_keys=False))
         shutil.copystat(self.compose, self.pending)
@@ -205,7 +224,7 @@ class Rollout:
             shutil.copystat(self.compose, rollback)
             os.chown(rollback, stat.st_uid, stat.st_gid)
         (self.backup / "selected.json").write_text(json.dumps(self.selected, indent=2))
-        if self.upgrade:
+        if self.upgrade or self.handoff:
             import migration_backup
             migration_backup.prepare(self)
 
@@ -216,6 +235,8 @@ class Rollout:
             raise RuntimeError("Compose configuration changed during preparation")
         if any(digest(path) != expected for path, expected in self.configs.items()):
             raise RuntimeError("Application configuration changed during preparation")
+        if self.handoff:
+            self.handoff.validate()
         if self.upgrade:
             import migration_backup
             if any(inspect(name)["Id"] != old["Id"] for name, old in self.protected.items()):
@@ -238,12 +259,15 @@ class Rollout:
         monitor.start()
         started = time.monotonic()
         try:
-            os.replace(self.pending, self.compose)
-            switched = True
-            print("Verified image ready; switching application only. Backup mode: "
-                  + result["backup_mode"], flush=True)
-            self.up("upgrade.log")
-            current = self.ready(self.new_image)
+            if self.handoff:
+                current = self.handoff.start(result)
+            else:
+                os.replace(self.pending, self.compose)
+                switched = True
+                print("Verified image ready; switching application only. Backup mode: "
+                      + result["backup_mode"], flush=True)
+                self.up("upgrade.log")
+                current = self.ready(self.new_image)
             if self.upgrade:
                 import migration_backup
                 migration_backup.check_schema(self.migration_database, self.upgrade["after"])
@@ -256,17 +280,26 @@ class Rollout:
                     raise RuntimeError("A protected service changed during deployment")
             if any(digest(path) != expected for path, expected in self.configs.items()):
                 raise RuntimeError("Application configuration changed")
-            result["egress_after"] = egress_check.verify(self.profile, current, self.protected)
+            if not self.handoff:
+                result["egress_after"] = egress_check.verify(self.profile, current, self.protected)
             for _ in range(5):
                 time.sleep(1)
                 if not healthy(self.profile):
                     raise RuntimeError("Post-switch health check failed")
+            if self.handoff:
+                self.handoff.complete(result)
             result["status"] = "deployed"
         except BaseException as error:
             result["failure_type"] = type(error).__name__
             import traceback
             (self.backup / "failure.txt").write_text(traceback.format_exc())
-            if switched and self.upgrade:
+            if self.handoff:
+                try:
+                    result["status"] = self.handoff.recover(result)
+                except BaseException:
+                    (self.backup / "recovery-failure.txt").write_text(traceback.format_exc())
+                    result["status"] = "manual_recovery_required"
+            elif switched and self.upgrade:
                 # SQLx refuses unknown migrations in the old binary. Never
                 # restart it against a possibly upgraded schema or erase new data.
                 result["status"] = "migration_recovery_required"

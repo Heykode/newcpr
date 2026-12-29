@@ -105,6 +105,14 @@ fn batch_marker<'a>(base: i64, entries: impl Iterator<Item = (i64, &'a [u8])>) -
     )
 }
 
+pub(super) async fn exact_history(conn: &mut PgConnection) -> StoreResult<()> {
+    let expected = forward_migrations();
+    if checked_history(conn, &expected).await?.len() != expected.len() {
+        return Err(invalid("single-host handoff requires identical migrations"));
+    }
+    Ok(())
+}
+
 pub async fn verify_migrations(pool: &PgPool) -> StoreResult<()> {
     let expected = forward_migrations();
     let applied = checked_history(pool, &expected).await?;

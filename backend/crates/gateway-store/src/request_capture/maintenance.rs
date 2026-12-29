@@ -55,9 +55,9 @@ impl CaptureManager {
         if self.shared.fault.load(Ordering::Acquire) {
             return Err(unavailable("storage"));
         }
-        let _io = tokio::time::timeout(Duration::from_secs(1), self.io.lock())
+        let _io = tokio::time::timeout(Duration::from_secs(1), self.io_guard())
             .await
-            .map_err(unavailable)?;
+            .map_err(unavailable)??;
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         sqlx::query("set local statement_timeout='3s'")
             .execute(&mut *tx)

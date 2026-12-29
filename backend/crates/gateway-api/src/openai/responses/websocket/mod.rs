@@ -142,6 +142,7 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
     );
     let _connection_guard = connection_guard;
     let cancellation = lifecycle.cancellation();
+    let retirement = lifecycle.retirement();
     let mut connection = ResponsesWebSocketConnection::new(socket, connection_id, cancellation);
     let mut request_count = 0_u64;
     let mut replay = ConnectionReplaySnapshot::default();
@@ -149,6 +150,10 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
 
     loop {
         let event = tokio::select! {
+            () = retirement.cancelled() => {
+                connection.close_for_connection_limit("Service restart; reconnect with full input.").await;
+                break;
+            }
             event = connection.next_event() => event,
             event = control.receive() => {
                 let outcome = forward_control_event(&mut connection, &control, event).await;
@@ -186,6 +191,12 @@ async fn serve_responses_websocket(socket: Socket, session: ResponsesWebSocketSe
             }
             continue;
         };
+        if retirement.is_cancelled() {
+            connection
+                .close_for_connection_limit("Service restart; reconnect with full input.")
+                .await;
+            break;
+        }
         request_count = request_count.saturating_add(1);
         let correlation_id = Arc::<str>::from(service.next_request_id());
         let request_headers = OpenAiRequestHeaders::from_headers(&raw_headers)

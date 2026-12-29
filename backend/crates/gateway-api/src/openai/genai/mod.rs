@@ -25,6 +25,7 @@ pub(in crate::openai) use error::error_frame;
 pub(crate) use error::project_error_response;
 use gateway_core::{
     error::{GatewayError, GatewayErrorKind},
+    lifecycle::HttpAdmitted,
     operation::{GenerateRequest, Operation, ProtocolPayload, RawJsonPayload, TokenCountRequest},
 };
 use gateway_protocol::genai::GENAI_PROTOCOL;
@@ -162,8 +163,8 @@ async fn generate(
     State(state): State<ApiState>,
     connect_info: Option<Extension<ConnectInfo<SocketAddr>>>,
     ingress_id: Option<Extension<tower_http::request_id::RequestId>>,
-    Path(resource): Path<String>,
-    RawQuery(query): RawQuery,
+    (Path(resource), RawQuery(query)): (Path<String>, RawQuery),
+    admitted: Option<Extension<HttpAdmitted>>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -208,7 +209,7 @@ async fn generate(
         &headers,
         connect_info.map(|Extension(ConnectInfo(address))| address),
     );
-    let guard = if route.stream {
+    let guard = if route.stream && admitted.is_none() {
         match service.try_register_connection() {
             Ok(guard) => Some(guard),
             Err(_) => return super::error::runtime_unavailable_response().into_response(),

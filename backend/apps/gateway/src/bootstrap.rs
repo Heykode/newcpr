@@ -101,17 +101,20 @@ pub async fn run() -> Result<(), BootstrapError> {
     host.report_startup_ready("Host");
     let mut store = gateway_store::initialize(
         store
+            .with_handoff(host.handoff_state(), host.handoff_owner())
             .with_timezone(timezone)
             .with_log_files(host.log_file_maintenance()),
     )
     .await?;
-    store
-        .import_legacy_openai_settings(
-            openai.wire_profile.residency.clone(),
-            openai.wire_profile.account_routing_override.clone(),
-            openai.ws_pool.runtime_settings(),
-        )
-        .await?;
+    if !host.is_standby() {
+        store
+            .import_legacy_openai_settings(
+                openai.wire_profile.residency.clone(),
+                openai.wire_profile.account_routing_override.clone(),
+                openai.ws_pool.runtime_settings(),
+            )
+            .await?;
+    }
     host.report_startup_ready("Store");
     host.set_operational_diagnostics(store.operational_diagnostics());
     let request_tuning = RequestTuningHandle::default();
@@ -202,7 +205,9 @@ pub async fn run() -> Result<(), BootstrapError> {
     plan.extend(admin.take_worker_contributions());
     host.start_workers(plan, store.worker_leader_lease())?;
     host.report_startup_ready("Workers");
-    host.serve(api.router(), core.shutdown_executions()).await?;
+    host.with_handoff_checks(admin.services(), store.charge_handoff())
+        .serve(api.router(), core.shutdown_executions())
+        .await?;
     Ok(())
 }
 

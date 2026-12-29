@@ -7,6 +7,7 @@ use super::*;
 
 /// 已完成连接、迁移与 hydration 的 Store 能力集合。
 pub struct StoreBundle {
+    budget: Arc<postgres::BufferedClientBudgetStore>,
     runtime_settings: postgres::PgRuntimeSettingsRepository,
     request_analytics: postgres::PgRequestAnalyticsRepository,
     admin_ports: AdminStorePorts,
@@ -19,6 +20,11 @@ pub struct StoreBundle {
 }
 
 impl StoreBundle {
+    pub fn charge_handoff(&self) -> impl Fn(bool) -> std::io::Result<()> + Send + Sync + use<> {
+        let budget = Arc::clone(&self.budget);
+        move |sharing| budget.share_pending(sharing)
+    }
+
     pub async fn import_legacy_openai_settings(
         &self,
         residency: Option<String>,
@@ -88,7 +94,12 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
             message: "standalone mode cannot use CPR_CLUSTER_ID".to_owned(),
         });
     }
-    let pool = postgres::connect_and_migrate(&config.database_url()?, config.pool).await?;
+    let pool = postgres::connect_standalone(
+        &config.database_url()?,
+        config.pool,
+        config.handoff.is_some(),
+    )
+    .await?;
     let observability_query_budget = postgres::ObservabilityQueryBudget::for_store(config.pool)?;
     let request_analytics = postgres::PgRequestAnalyticsRepository::new(
         pool.clone(),
@@ -108,6 +119,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     )?);
     let provider_accounts = Arc::new(
         postgres::PgProviderAccountRepository::new(pool.clone())
+            .with_standby(config.standby)
             .with_error_protection(cooldowns.clone()),
     );
     let account_store: Arc<dyn ProviderAccountStore> = provider_accounts.clone();
@@ -142,17 +154,24 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         REDIS_NAMESPACE,
     )?);
 
-    let capture = request_capture::CaptureManager::open(
+    let capture = request_capture::CaptureManager::open_for_deployment(
         pool.clone(),
         config
             .backup_staging_dir()
             .with_file_name("request-captures"),
+        config.owner.clone(),
     )
-    .await
-    .map_err(|_| {
-        tracing::warn!("request capture unavailable; ordinary gateway remains enabled");
-    })
-    .ok();
+    .await;
+    let capture = match capture {
+        Ok(capture) => Some(capture),
+        Err(_) if config.handoff.is_some() => {
+            return Err(postgres_unavailable("handoff request capture"));
+        }
+        Err(_) => {
+            tracing::warn!("request capture unavailable; ordinary gateway remains enabled");
+            None
+        }
+    };
 
     let log_cleanup = Arc::new(
         postgres::PgLogCleanupStore::new(
@@ -178,6 +197,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
             Arc::new(postgres::PgProxyRepository::new(pool.clone())),
         ),
         Arc::new(AdminAuthStoreAdapter {
+            standby: config.standby,
             security: postgres::PgAdminSecurityAuditRepository::new(pool.clone()),
             settings: postgres::PgRuntimeSettingsRepository::new(pool.clone()),
             state: redis::RedisAdminAuthStateRepository::new(
@@ -229,10 +249,18 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     ));
     let (client_key_usage, client_key_usage_writer) =
         postgres::PgClientApiKeyUsageSink::new(pool.clone());
-    let (budget, budget_writer) = postgres::BufferedClientBudgetStore::new(
-        postgres::PgClientBudgetStore::new(pool.clone()),
-        operational_diagnostics.clone(),
-    );
+    let budget_store = postgres::PgClientBudgetStore::new(pool.clone());
+    let (budget, budget_writer) = if let Some(state) = &config.handoff {
+        postgres::BufferedClientBudgetStore::for_handoff(
+            budget_store,
+            operational_diagnostics.clone(),
+            state,
+            config.standby,
+        )
+        .map_err(|error| postgres_unavailable("open pending handoff charges").with_source(error))?
+    } else {
+        postgres::BufferedClientBudgetStore::new(budget_store, operational_diagnostics.clone())
+    };
     let admissions: Arc<dyn gateway_core::engine::admission::ClientAdmissionPort> =
         Arc::new(client_admissions);
     let circuits: Arc<dyn gateway_core::engine::execution::ProviderCircuitPort> =
@@ -250,6 +278,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
     let (admissions, admission_release_writer) =
         redis::BufferedClientAdmissionPort::new(admissions);
     let (circuits, circuit_feedback_writer) = redis::BufferedProviderCircuitPort::new(circuits);
+    let budget = Arc::new(budget);
     let mut core_ports = CoreStorePorts::new(
         execution,
         (
@@ -273,7 +302,8 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         Arc::new(client_key_usage),
     )
     .with_account_error_protection(cooldowns.clone())
-    .with_budget(Arc::new(budget))
+    .with_standby(config.standby)
+    .with_budget(budget.clone())
     .with_session_protection(Arc::new(redis::RedisSessionProtectionRepository::new(
         redis_connection.clone(),
         REDIS_NAMESPACE,
@@ -359,6 +389,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         ));
     }
     Ok(StoreBundle {
+        budget,
         runtime_settings: postgres::PgRuntimeSettingsRepository::new(pool.clone()),
         request_analytics,
         operational_diagnostics,

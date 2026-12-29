@@ -23,6 +23,86 @@ fn host_bundle_serve_is_a_consuming_process_entrypoint() {
     let _: fn(HostBundle, Router, std::future::Ready<()>) -> _ = HostBundle::serve;
 }
 
+#[tokio::test]
+async fn reversible_handoff_does_not_cancel_existing_work() {
+    let token = CancellationToken::new();
+    let tracker = ConnectionTracker::new(token.clone());
+    let guard = tracker.try_register().unwrap();
+    let first_ws = tracker.retirement();
+    tracker.retire_websockets();
+    assert!(first_ws.is_cancelled());
+    assert!(!tracker.is_draining());
+    let late_http = tracker.try_register().unwrap();
+    tracker.resume();
+    let idle_ws = tracker.retirement();
+    assert!(!idle_ws.is_cancelled());
+    assert!(first_ws.is_cancelled());
+    assert_eq!(tracker.active(), 2);
+    drop(late_http);
+    tracker.retire_websockets();
+    tracker.pause();
+    assert!(idle_ws.is_cancelled());
+    assert!(tracker.try_register().is_err());
+    assert!(!token.is_cancelled());
+    assert_eq!(tracker.active(), 1);
+    drop(guard);
+    assert_eq!(tracker.active(), 0);
+    tracker.resume();
+    assert!(!tracker.retirement().is_cancelled());
+    assert!(tracker.try_register().is_ok());
+    tracker.pause();
+    token.cancel();
+    tracker.resume();
+    assert!(tracker.try_register().is_err());
+}
+
+#[test]
+fn response_body_keeps_admission_until_stream_finishes() {
+    run_in_child(
+        "serve::response_body_keeps_admission_until_stream_finishes",
+        async {
+            let directory = tempfile::tempdir().unwrap();
+            let (host, address) = listening_host(directory.path()).await;
+            let cancellation = host.cancellation();
+            let connections = host.connection_lifecycle();
+            let finish = CancellationToken::new();
+            let stream_end = finish.clone();
+            let router = Router::new()
+                .route(
+                    "/",
+                    get(move |_: axum::Extension<gateway_core::lifecycle::HttpAdmitted>| async move {
+                        axum::body::Body::from_stream(futures::stream::once(async move {
+                            stream_end.cancelled().await;
+                            Ok::<_, std::io::Error>("done")
+                        }))
+                    }),
+                )
+                .route("/livez", get(|| async { "alive" }));
+            let server = tokio::spawn(host.serve(router, std::future::ready(())));
+            let mut client = connect_request(address).await;
+            let mut header = [0; 12];
+            client.read_exact(&mut header).await.unwrap();
+            assert_eq!(&header, b"HTTP/1.1 200");
+            cancellation.cancel();
+            wait_for_draining(connections.as_ref()).await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let mut probe = tokio::net::TcpStream::connect(address).await.unwrap();
+            probe
+                .write_all(b"GET /livez HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = String::new();
+            probe.read_to_string(&mut response).await.unwrap();
+            assert!(response.ends_with("alive"));
+            finish.cancel();
+            let mut body = String::new();
+            client.read_to_string(&mut body).await.unwrap();
+            assert!(body.contains("done"));
+            server.await.unwrap().unwrap();
+        },
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn wait_until_idle_should_return_immediately_without_active_connections() {
     let tracker = ConnectionTracker::new(CancellationToken::new());

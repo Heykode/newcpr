@@ -35,10 +35,13 @@ struct PendingCharges {
     ready: VecDeque<(String, String)>,
     count: usize,
     closing: bool,
+    sharing: bool,
+    published: BTreeSet<(String, String)>,
 }
 
 #[derive(Default)]
 struct BudgetQueue {
+    journal: Option<super::handoff_charges::Journal>,
     pending: Mutex<PendingCharges>,
     changed: Notify,
 }
@@ -51,6 +54,77 @@ pub struct BufferedClientBudgetStore {
 }
 
 impl BufferedClientBudgetStore {
+    pub fn for_handoff(
+        inner: PgClientBudgetStore,
+        diagnostics: Arc<dyn OperationalDiagnostics>,
+        state: &std::path::Path,
+        standby: bool,
+    ) -> std::io::Result<(Self, ClientBudgetWriter)> {
+        let journal = super::handoff_charges::Journal::open(state)?;
+        let queue = BudgetQueue {
+            journal: Some(journal),
+            pending: Mutex::new(PendingCharges {
+                sharing: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let pair = Self::build(inner, DEFAULT_PENDING_CAPACITY, diagnostics, queue);
+        if !standby {
+            pair.0.share_pending(false)?;
+        }
+        Ok(pair)
+    }
+
+    // Mirror the backlog and change settlement mode under the same queue lock.
+    // The active slot does no filesystem I/O per request outside a rotation.
+    pub fn share_pending(&self, sharing: bool) -> std::io::Result<()> {
+        let Some(journal) = &self.queue.journal else {
+            return Ok(());
+        };
+        let mut pending = self
+            .queue
+            .pending
+            .lock()
+            .map_err(|_| std::io::Error::other("budget queue"))?;
+        if pending.sharing == sharing {
+            return Ok(());
+        }
+        if sharing {
+            let PendingCharges {
+                by_key, published, ..
+            } = &mut *pending;
+            for charge in by_key.values().flat_map(|items| items.values()) {
+                journal.publish(charge)?;
+                published.insert((
+                    charge.key_id.as_str().to_owned(),
+                    charge.request_id.as_str().to_owned(),
+                ));
+            }
+            journal.ready()?;
+        } else {
+            // After acquiring ownership, retry receipts whose old writer exited early.
+            for charge in journal.pending(None)? {
+                let key = charge.key_id.as_str().to_owned();
+                let request = charge.request_id.as_str().to_owned();
+                pending.published.insert((key.clone(), request.clone()));
+                if let std::collections::btree_map::Entry::Vacant(item) = pending
+                    .by_key
+                    .entry(key.clone())
+                    .or_default()
+                    .entry(request.clone())
+                {
+                    item.insert(charge);
+                    pending.ready.push_back((key, request));
+                    pending.count += 1;
+                }
+            }
+            self.queue.changed.notify_one();
+        }
+        pending.sharing = sharing;
+        Ok(())
+    }
+
     #[must_use]
     pub fn new(
         inner: PgClientBudgetStore,
@@ -65,8 +139,17 @@ impl BufferedClientBudgetStore {
         capacity: NonZeroUsize,
         diagnostics: Arc<dyn OperationalDiagnostics>,
     ) -> (Self, ClientBudgetWriter) {
+        Self::build(inner, capacity, diagnostics, BudgetQueue::default())
+    }
+
+    fn build(
+        inner: PgClientBudgetStore,
+        capacity: NonZeroUsize,
+        diagnostics: Arc<dyn OperationalDiagnostics>,
+        queue: BudgetQueue,
+    ) -> (Self, ClientBudgetWriter) {
         let inner = Arc::new(inner);
-        let queue = Arc::new(BudgetQueue::default());
+        let queue = Arc::new(queue);
         (
             Self {
                 inner: inner.clone(),
@@ -86,17 +169,34 @@ impl BufferedClientBudgetStore {
 impl ClientBudgetPort for BufferedClientBudgetStore {
     fn admit(&self, key_id: ClientApiKeyId) -> BoxFuture<'_, Result<(), GatewayError>> {
         Box::pin(async move {
-            let pending = {
+            let (mut pending, sharing) = {
                 let state = self.queue.pending.lock().map_err(|_| unavailable())?;
                 if state.closing || state.count >= self.capacity.get() {
                     return Err(unavailable());
                 }
-                state
-                    .by_key
-                    .get(key_id.as_str())
-                    .map(|charges| charges.values().cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
+                (
+                    state
+                        .by_key
+                        .get(key_id.as_str())
+                        .map(|charges| charges.values().cloned().collect::<Vec<_>>())
+                        .unwrap_or_default(),
+                    state.sharing,
+                )
             };
+            if sharing && let Some(journal) = &self.queue.journal {
+                let mut seen = pending
+                    .iter()
+                    .map(|charge| charge.request_id.as_str().to_owned())
+                    .collect::<BTreeSet<_>>();
+                for charge in journal
+                    .pending(Some(key_id.as_str()))
+                    .map_err(|_| unavailable())?
+                {
+                    if seen.insert(charge.request_id.as_str().to_owned()) {
+                        pending.push(charge);
+                    }
+                }
+            }
             crate::timing::observe(
                 "pg_budget",
                 self.inner
@@ -115,16 +215,31 @@ impl ClientBudgetPort for BufferedClientBudgetStore {
                 .map_err(|_| ClientBudgetError(None))?;
             let key = charge.key_id.as_str().to_owned();
             let request = charge.request_id.as_str().to_owned();
+            let sharing = state.sharing;
             let charges = state.by_key.entry(key.clone()).or_default();
             if charges.contains_key(&request) {
                 return Ok(());
             }
+            let shared = self
+                .queue
+                .journal
+                .as_ref()
+                .filter(|_| sharing)
+                .map(|journal| {
+                    journal
+                        .publish(&charge)
+                        .inspect_err(|_| journal.invalidate())
+                })
+                .transpose();
             charges.insert(request.clone(), charge);
+            if sharing && shared.is_ok() {
+                state.published.insert((key.clone(), request.clone()));
+            }
             state.ready.push_back((key, request));
             state.count += 1;
             // 达到容量后拒绝新准入，但已准入请求的费用必须接收，不能丢弃或反向等待写入
             self.queue.changed.notify_one();
-            if state.closing {
+            if state.closing || shared.is_err() {
                 return Err(ClientBudgetError(None));
             }
             Ok(())
@@ -155,6 +270,17 @@ enum WriteOutcome {
 impl PendingWrite {
     fn complete(&mut self) -> Result<bool, WorkerTaskError> {
         let mut state = self.queue.pending.lock().map_err(|_| queue_error())?;
+        if !state.published.is_empty()
+            && let Some(journal) = &self.queue.journal
+        {
+            for charge in &self.charges {
+                let id = (self.key.clone(), charge.request_id.as_str().to_owned());
+                if state.published.contains(&id) {
+                    journal.committed(charge).map_err(|_| queue_error())?;
+                    state.published.remove(&id);
+                }
+            }
+        }
         let charges = state.by_key.get_mut(&self.key).ok_or_else(queue_error)?;
         let before = charges.len();
         // 在同一临界区解除重排队责任，避免 Drop 再次加锁并碰到同 ID 的新登记

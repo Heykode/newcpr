@@ -49,6 +49,9 @@ impl PgProviderAccountRepository {
             .write()
             .map_err(|_| invalid("provider device codecs are unavailable"))?
             .insert(codec.provider_kind().to_owned(), Arc::clone(&codec));
+        if self.standby {
+            return Ok(());
+        }
         let mut transaction = self.pool.begin().await.map_err(|error| {
             postgres_unavailable("begin provider device backfill").with_source(error)
         })?;

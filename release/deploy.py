@@ -17,10 +17,11 @@ import verified_image as images
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "deploy"))
 import egress_check
+import blue_green
 
 DEPLOY_FILES = [
     "release/deploy.py", "release/verified_image.py", "deploy/rollout.py",
-    "deploy/migration_backup.py", "deploy/egress_check.py",
+    "deploy/migration_backup.py", "deploy/egress_check.py", "deploy/blue_green.py",
 ]
 
 
@@ -31,6 +32,8 @@ def ssh(host, *args):
 def validate_profile(profile):
     if not isinstance(profile, dict):
         raise images.Unavailable("Deployment profile must be an object")
+    if profile.get("strategy", "single") not in ("single", "blue-green"):
+        raise images.Unavailable("Unknown deployment strategy")
     for field in ("repository", "ssh_host", "compose_file", "container", "service", "health_url"):
         if not isinstance(profile.get(field), str):
             raise images.Unavailable("Missing or invalid deployment profile field")
@@ -72,12 +75,31 @@ def validate_profile(profile):
 def current_image(profile):
     host = profile["ssh_host"]
     container = json.loads(ssh(host, "docker", "inspect", profile["container"]))[0]
+    record = None
+    path = Path(profile["compose_file"]).parent / blue_green.ROOT / "deployment.json"
+    if (ssh(host, "sh", "-ec", 'if test -e "$1" || test -L "$1"; then printf present; fi',
+            "sh", str(path)) == "present"):
+        record = json.loads(ssh(host, "cat", str(path)))
+    rotation = blue_green.plan(profile, container, record)
+    if rotation and rotation["source"]:
+        if blue_green.entry_identity(container) != record["identity"]:
+            raise images.Unavailable("Stable entry network changed")
+        current = blue_green.slot_profile(profile, rotation["source"])
+        container = json.loads(ssh(host, "docker", "inspect", current["container"]))[0]
+        if (container["Id"] != rotation["application"] or container["Image"] != rotation["image"]
+                or not blue_green.probe_via_ssh(ssh, host, profile["container"], rotation["source"])):
+            raise images.Unavailable("Active deployment or route differs from its record")
     image = json.loads(ssh(host, "docker", "image", "inspect", container["Image"]))[0]
     if not container["State"]["Running"]:
         raise images.Unavailable("The current service is not running")
     if image["Architecture"] != "amd64" or image["Os"] != "linux":
         raise images.Unavailable("The fast deployment path supports linux/amd64 only")
-    return container["Image"], image["Config"].get("Labels", {}) or {}
+    labels = image["Config"].get("Labels", {}) or {}
+    if rotation:
+        if rotation["source"] and labels.get(blue_green.VERSION) != "1":
+            raise images.Unavailable("Incompatible active handoff protocol")
+        labels = {**labels, "_rotation": rotation}
+    return container["Image"], labels
 
 
 def validate_upgrade(old_labels, proof):
@@ -168,6 +190,13 @@ def run(profile, commit, apply, migration_plan=None, *, prepare=False, staged=No
     images.require_security(repository, commit)
     selected = images.resolve(repository, commit)
     old_id, old_labels = current_image(profile)
+    rotation = old_labels.get("_rotation")
+    if rotation:
+        if migration_plan or disable_ipv6 or (skip_backup and not rotation["source"]):
+            raise images.Unavailable("Enrollment needs backups; topology or schema changes require maintenance")
+        source = selected["proof"]["source_commit"]
+        if 'LABEL io.newcpr.handoff-version="1"' not in images.git("show", source + ":deploy/Dockerfile"):
+            raise images.Unavailable("Target does not declare the single-host handoff protocol")
     upgrade = None
     if migration_plan:
         upgrade = reviewed_upgrade(migration_plan, old_labels, selected["proof"], commit)
@@ -175,6 +204,11 @@ def run(profile, commit, apply, migration_plan=None, *, prepare=False, staged=No
         validate_upgrade(old_labels, selected["proof"])
     print(json.dumps({
         "mode": "apply" if apply else "prepare" if prepare else "plan",
+        "strategy": rotation["mode"] if rotation else "single",
+        **({"from_slot": rotation["source"], "to_slot": rotation["target"],
+            "generation": rotation["generation"], "drain_seconds": blue_green.DRAIN,
+            "cleanup_seconds": blue_green.CLEANUP, "absolute_limit_seconds": blue_green.LIMIT,
+            "maintenance_interruption": not rotation["source"]} if rotation else {}),
         "target_commit": commit, "tested_commit": selected["proof"]["source_commit"],
         "ci_run": selected["proof"]["run_id"], "platform": selected["proof"]["platform"],
         "build_required": False, "migrations_changed": upgrade is not None,
@@ -190,6 +224,8 @@ def run(profile, commit, apply, migration_plan=None, *, prepare=False, staged=No
         directory = Path(temporary)
         archive = directory / "image.tar.gz"
         request = {"profile": profile, "selected": selected, "expected_old_image": old_id}
+        if rotation:
+            request["rotation"] = rotation
         if skip_backup:
             request["skip_backup"] = True
         if disable_ipv6:
@@ -219,6 +255,7 @@ def run(profile, commit, apply, migration_plan=None, *, prepare=False, staged=No
         subprocess.run([
             "scp", *transfer, str(request_path), str(ROOT / "deploy/rollout.py"),
             str(ROOT / "deploy/migration_backup.py"), str(ROOT / "deploy/egress_check.py"),
+            str(ROOT / "deploy/blue_green.py"),
             host + ":" + remote + "/",
         ], check=True)
         if prepare:

@@ -1139,6 +1139,7 @@ impl Provider for ChargedWebSocketProvider {
 #[derive(Default)]
 struct SettlementConnectionLifecycle {
     closed: Arc<tokio::sync::Notify>,
+    retirement: CancellationToken,
 }
 
 struct SettlementConnectionGuard(Arc<tokio::sync::Notify>);
@@ -1152,6 +1153,10 @@ impl Drop for SettlementConnectionGuard {
 }
 
 impl ConnectionLifecycle for SettlementConnectionLifecycle {
+    fn retirement(&self) -> CancellationToken {
+        self.retirement.clone()
+    }
+
     fn try_register(&self) -> Result<Box<dyn ConnectionGuard>, ConnectionDraining> {
         Ok(Box::new(SettlementConnectionGuard(self.closed.clone())))
     }
@@ -1167,6 +1172,15 @@ impl ConnectionLifecycle for SettlementConnectionLifecycle {
 
 #[tokio::test]
 async fn websocket_disconnect_during_core_settlement_finishes_charge_before_releasing_admission() {
+    verify_settlement(false).await;
+}
+
+#[tokio::test]
+async fn websocket_retirement_preserves_the_current_turn_then_closes_for_reconnect() {
+    verify_settlement(true).await;
+}
+
+async fn verify_settlement(retire: bool) {
     let (release_settlement, gate) = tokio::sync::oneshot::channel();
     let ports = Arc::new(SettlementPorts {
         settlement_gate: Mutex::new(Some(gate)),
@@ -1240,16 +1254,43 @@ async fn websocket_disconnect_during_core_settlement_finishes_charge_before_rele
     assert!(ports.charges.lock().unwrap().is_empty());
     assert_eq!(ports.releases.load(Ordering::SeqCst), 0);
 
-    // 等到生产连接 guard 释放，保证 forward 的 select 已因断连取消 next_event；
-    // 在此之前不能打开结算屏障，否则只会验证正常完成而错过取消窗口。
-    socket.close(None).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), lifecycle.closed.notified())
-        .await
-        .expect("production WebSocket handler exited");
+    if retire {
+        lifecycle.retirement.cancel();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(80), lifecycle.closed.notified())
+                .await
+                .is_err()
+        );
+    } else {
+        // 等到生产连接 guard 释放，保证 forward 的 select 已因断连取消 next_event。
+        socket.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), lifecycle.closed.notified())
+            .await
+            .expect("production WebSocket handler exited");
+    }
     assert!(ports.active.load(Ordering::SeqCst));
     release_settlement
         .send(())
         .expect("the original settlement future survived disconnect");
+    if retire {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut completed = false;
+            while let Some(message) = socket.next().await {
+                match message.unwrap() {
+                    ClientMessage::Text(text) => completed |= text.contains("response.completed"),
+                    ClientMessage::Close(Some(frame)) => {
+                        assert!(completed);
+                        assert!(frame.reason.contains("reconnect"));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("expected explicit service restart close");
+        })
+        .await
+        .unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(5), ports.released.notified())
         .await
         .expect("detached Core cleanup released admission");

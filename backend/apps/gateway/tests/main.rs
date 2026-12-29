@@ -227,6 +227,25 @@ fn is_audited_private_test(member: &str, relative: &Path, item: &Item) -> bool {
                 && module.content.is_some()
                 && matches!(module.vis, syn::Visibility::Inherited)
         }
+        // File ownership must be exercised without exposing a configurable control mount.
+        ("crates/gateway-host", Some("handoff.rs"), Item::Mod(module)) => {
+            module.ident == "tests"
+                && module.content.as_ref().is_some_and(|(_, items)| {
+                    items.iter().all(|item| match item {
+                        Item::Use(_) => true,
+                        Item::Fn(function) => {
+                            function.sig.ident == "standby_cannot_steal_ownership_or_start_again"
+                                && matches!(function.vis, syn::Visibility::Inherited)
+                                && function
+                                    .attrs
+                                    .iter()
+                                    .any(|attribute| attribute.path().is_ident("test"))
+                        }
+                        _ => false,
+                    })
+                })
+                && matches!(module.vis, syn::Visibility::Inherited)
+        }
         ("crates/gateway-host", Some("mihomo/mod.rs"), Item::Mod(module)) => {
             module.ident == "tests"
                 && module.content.is_none()

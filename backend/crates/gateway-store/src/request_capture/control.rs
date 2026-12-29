@@ -145,7 +145,10 @@ impl RequestCaptureStore for CaptureManager {
         context: &MutationContext,
     ) -> AdminStoreResult<()> {
         config.validate().map_err(unavailable)?;
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
+        if self.owner.is_some() {
+            self.refresh_tasks().await?;
+        }
         let reset = {
             let control = self.shared.control.read().map_err(unavailable)?;
             !config.enabled
@@ -213,7 +216,10 @@ impl RequestCaptureStore for CaptureManager {
         context: &MutationContext,
     ) -> AdminStoreResult<CaptureTask> {
         input.validate().map_err(unavailable)?;
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
+        if self.owner.is_some() {
+            self.refresh_tasks().await?;
+        }
         self.enabled()?;
         if self
             .shared
@@ -294,7 +300,7 @@ impl RequestCaptureStore for CaptureManager {
 
     async fn stop(&self, id: &str, context: &MutationContext) -> AdminStoreResult<()> {
         let id = uuid(id)?;
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         let result = sqlx::query("update request_capture_tasks set task=jsonb_set(jsonb_set(task,'{status}','\"stopped\"'),'{expiresAt}',to_jsonb(least(expires_at,now()))), expires_at=least(expires_at,now()) where id::text=$1 and instance_id::text=$2")
             .bind(&id).bind(&self.instance_id).execute(&mut *tx).await.map_err(unavailable)?;
@@ -328,7 +334,7 @@ impl RequestCaptureStore for CaptureManager {
 
     async fn delete(&self, id: &str, context: &MutationContext) -> AdminStoreResult<()> {
         self.stop(id, context).await?;
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
         let mut tx = self.pool.begin().await.map_err(unavailable)?;
         let records: Vec<String> = sqlx::query_scalar(
             "select id::text from request_capture_records where task_id::text=$1",
@@ -375,7 +381,7 @@ impl RequestCaptureStore for CaptureManager {
         offset: u64,
         context: &MutationContext,
     ) -> AdminStoreResult<CapturePage> {
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
         let mut file = self.record_file(id).await?;
         self.audit("request_capture.read", id, context).await?;
         let size = file.metadata().await.map_err(unavailable)?.len();
@@ -405,7 +411,7 @@ impl RequestCaptureStore for CaptureManager {
     }
 
     async fn export(&self, id: &str, context: &MutationContext) -> AdminStoreResult<CaptureExport> {
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
         let permit = self
             .exports
             .clone()
@@ -431,7 +437,7 @@ impl RequestCaptureStore for CaptureManager {
         context: &MutationContext,
     ) -> AdminStoreResult<CaptureExport> {
         let id = uuid(id)?;
-        let _io = self.io.lock().await;
+        let _io = self.io_guard().await?;
         let permit = self
             .exports
             .clone()

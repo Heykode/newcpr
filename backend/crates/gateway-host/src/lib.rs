@@ -2,6 +2,7 @@
 
 pub mod client_distribution;
 pub mod config;
+mod handoff;
 mod logging;
 mod mihomo;
 mod notifications;
@@ -34,6 +35,7 @@ use self::workers::WorkerSupervisor;
 
 /// Host 初始化的能力集；字段全部私有，不暴露内部监督器或进程状态。
 pub struct HostBundle {
+    handoff: Option<handoff::Handoff>,
     config: HostConfig,
     log_guard: LogGuard,
     cancellation: CancellationToken,
@@ -55,11 +57,22 @@ pub async fn initialize_with_proxy_client_builder<E>(
     config: HostConfig,
     build: impl Fn(reqwest::ClientBuilder) -> Result<reqwest::Client, E> + Send + Sync + 'static,
 ) -> Result<HostBundle, HostError> {
+    let handoff = handoff::Handoff::from_environment().map_err(HostError::Handoff)?;
     let log_guard = initialize_logging(&config.logging, config.timezone)?;
     let cancellation = CancellationToken::new();
-    let connections = Arc::new(ConnectionTracker::new(cancellation.clone()));
+    let mut tracker = ConnectionTracker::new(cancellation.clone());
+    if let Some(slot) = &handoff {
+        tracker.set_slot(&slot.slot);
+        if !slot.owner.is_cancelled() {
+            tracker.pause();
+        }
+    }
+    let connections = Arc::new(tracker);
     // Keep writers and account egress alive until all admitted requests drain.
-    let workers = WorkerSupervisor::new(CancellationToken::new());
+    let mut workers = WorkerSupervisor::new(CancellationToken::new());
+    if let Some(slot) = &handoff {
+        workers.set_owner_gate(slot.owner.clone());
+    }
     let egress_cancellation = CancellationToken::new();
     let mut system =
         ProcessSystemOperations::new(cancellation.clone(), config.system_update.clone());
@@ -75,6 +88,7 @@ pub async fn initialize_with_proxy_client_builder<E>(
         .map_err(|_| HostError::Mihomo)?,
     );
     Ok(HostBundle {
+        handoff,
         config,
         log_guard,
         cancellation,
@@ -88,6 +102,48 @@ pub async fn initialize_with_proxy_client_builder<E>(
 }
 
 impl HostBundle {
+    #[must_use]
+    pub fn with_handoff_checks(
+        mut self,
+        services: gateway_admin::AdminServices,
+        share_charges: impl Fn(bool) -> std::io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        if let Some(slot) = &mut self.handoff {
+            let failed = std::sync::atomic::AtomicBool::new(false);
+            slot.check = Some(Box::new(move |sharing| {
+                if sharing && !services.import_tasks().prepare_handoff(true) {
+                    return false;
+                }
+                if let Err(error) = share_charges(sharing) {
+                    if !failed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        tracing::error!(kind = ?error.kind(), "pending charge handoff failed");
+                    }
+                    return false;
+                }
+                failed.store(false, std::sync::atomic::Ordering::Relaxed);
+                sharing || services.import_tasks().prepare_handoff(false)
+            }));
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn handoff_state(&self) -> Option<&std::path::Path> {
+        self.handoff.as_ref().map(|slot| slot.state.as_path())
+    }
+
+    #[must_use]
+    pub fn handoff_owner(&self) -> Option<CancellationToken> {
+        self.handoff.as_ref().map(|slot| slot.owner.clone())
+    }
+
+    #[must_use]
+    pub fn is_standby(&self) -> bool {
+        self.handoff
+            .as_ref()
+            .is_some_and(|slot| !slot.owner.is_cancelled())
+    }
+
     #[must_use]
     pub fn runtime_data_dir(&self) -> &std::path::Path {
         &self.config.runtime_data_dir
@@ -202,24 +258,40 @@ impl HostBundle {
         router: Router,
         shutdown_executions: impl Future<Output = ()>,
     ) -> Result<(), HostError> {
-        let result = serve_router(
+        let server = serve_router(
             router,
             &self.config.listen.host,
             self.config.listen.port,
             self.cancellation.clone(),
             Arc::clone(&self.connections),
             self.config.drain_timeout(),
-        )
-        .await;
+        );
+        let result = if let Some(slot) = &self.handoff {
+            tokio::pin!(server);
+            tokio::select! {
+                result = &mut server => result.map_err(HostError::Serve),
+                Err(error) = slot.supervise(&self.connections, &self.mihomo) => {
+                    self.cancellation.cancel();
+                    let _ = server.await;
+                    Err(HostError::Handoff(error))
+                }
+            }
+        } else {
+            server.await.map_err(HostError::Serve)
+        };
         self.cancellation.cancel();
-        let budget = self.config.worker_shutdown_timeout();
+        let budget = if self.connections.finishing() {
+            Duration::from_secs(30)
+        } else {
+            self.config.worker_shutdown_timeout()
+        };
         let started = tokio::time::Instant::now();
         // 即使下游阻塞，也至少保留一半后台预算给队列落盘和租约清理。
         let handoff = (budget / 2).min(Duration::from_secs(2));
-        if tokio::time::timeout(handoff, shutdown_executions)
+        let incomplete = tokio::time::timeout(handoff, shutdown_executions)
             .await
-            .is_err()
-        {
+            .is_err();
+        if incomplete {
             tracing::warn!(target: "gateway_shutdown", "请求收尾超时，继续关闭后台任务");
         }
         self.workers
@@ -228,6 +300,9 @@ impl HostBundle {
         self.egress_cancellation.cancel();
         self.mihomo.shutdown().await;
         result?;
+        if self.connections.finishing() && (incomplete || self.workers.incomplete_shutdown()) {
+            return Err(HostError::IncompleteHandoff);
+        }
         Ok(())
     }
 }
@@ -241,6 +316,10 @@ impl Drop for HostBundle {
 
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
+    #[error("handoff did not confirm completion of all pending writes")]
+    IncompleteHandoff,
+    #[error("invalid single-host deployment state")]
+    Handoff(#[source] std::io::Error),
     #[error("managed proxy initialization failed; saved configuration retained")]
     Mihomo,
     #[error("notification delivery initialization failed")]

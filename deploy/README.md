@@ -162,7 +162,8 @@ Compose 默认只绑定 `127.0.0.1`。从其他设备访问时，在应用前配
 反向代理需要保留 `Authorization`，支持 `/v1/responses` 的 WebSocket Upgrade，
 并关闭 SSE 响应缓冲。读取超时应覆盖长时间生成任务。
 客户端使用 `https://你的域名/v1`，不要使用前端开发服务的 `5173/dev/v1`。
-当前应用只支持单副本，不能通过复制容器扩容。
+当前应用只支持单副本，不能通过复制容器扩容。仅[单机蓝绿轮换](verified-deployment.md#单机蓝绿轮换)
+可在正式部署器控制下短暂共存；不要手动复制应用、修改活动槽或绕过单一后台所有权。
 
 流式响应在首个上游事件提交后，每 15 秒无输出会发送一次 SSE 注释保活，
 并设置 `X-Accel-Buffering: no` 和 `Cache-Control: no-cache, no-transform`。
