@@ -351,6 +351,10 @@ impl FakeProviderAdmin {
 
 #[async_trait]
 impl ProviderAdmin for FakeProviderAdmin {
+    fn needs_rolling_usage_for_quota(&self, authentication_kind: &str) -> bool {
+        self.kind.as_str() == "xai" && authentication_kind == "oauth"
+    }
+
     fn account_usage_lookback(
         &self,
     ) -> gateway_admin::model::provider_credentials::AccountUsageLookback {
@@ -888,7 +892,8 @@ pub(super) struct FakeAccountStore {
     quota_window_usage: Mutex<Vec<AccountUsageWindowResult>>,
     quota_window_queries: Mutex<Vec<AccountUsageWindowQuery>>,
     rolling_usage: Mutex<Vec<AccountUsage>>,
-    usage_queries: Mutex<Vec<(TimeRange, Vec<String>)>>,
+    pub(super) usage_queries: Mutex<Vec<(TimeRange, Vec<String>)>>,
+    summary_queries: Mutex<Vec<Vec<String>>>,
     quota_forecast_history: Mutex<QuotaForecastHistory>,
     quota_learning_observations: Mutex<Vec<QuotaLearningObservation>>,
     quota_learning_estimates: Mutex<Vec<QuotaLearningEstimate>>,
@@ -934,6 +939,7 @@ impl FakeAccountStore {
             quota_window_queries: Mutex::new(Vec::new()),
             rolling_usage: Mutex::default(),
             usage_queries: Mutex::default(),
+            summary_queries: Mutex::default(),
             quota_forecast_history: Mutex::new(QuotaForecastHistory::default()),
             quota_learning_observations: Mutex::new(Vec::new()),
             quota_learning_estimates: Mutex::new(Vec::new()),
@@ -1155,6 +1161,15 @@ impl AccountStore for FakeAccountStore {
             .filter(|usage| ids.contains(&usage.account_id))
             .cloned()
             .collect())
+    }
+
+    async fn load_account_usage_summary(
+        &self,
+        range: TimeRange,
+        ids: &[String],
+    ) -> AdminStoreResult<Vec<AccountUsage>> {
+        self.summary_queries.lock().unwrap().push(ids.to_vec());
+        self.load_account_usage(range, ids).await
     }
 
     async fn load_account_health_timeline(
@@ -2829,6 +2844,53 @@ async fn accounts_should_fill_missing_plan_from_quota_without_overriding_known_s
     }
 }
 
+struct PageRuntime {
+    counts: AdminStoreResult<Option<BTreeMap<String, u64>>>,
+}
+
+#[async_trait]
+impl gateway_admin::ports::store::AccountRuntimeStore for PageRuntime {
+    async fn active_rate_limits(&self) -> AdminStoreResult<AccountRuntimeSnapshot> {
+        Ok(AccountRuntimeSnapshot::default())
+    }
+
+    async fn account_runtime(&self, _: &[String]) -> AdminStoreResult<AccountRuntimeSnapshot> {
+        panic!("the directory already loaded rate limits before paging")
+    }
+
+    async fn account_in_flight(
+        &self,
+        ids: &[String],
+    ) -> AdminStoreResult<Option<BTreeMap<String, u64>>> {
+        assert_eq!(ids, ["acct_test"]);
+        self.counts.clone()
+    }
+}
+
+#[tokio::test]
+async fn accounts_list_only_reads_page_occupancy_and_distinguishes_unknown_from_zero() {
+    for (counts, expected) in [
+        (Ok(Some(BTreeMap::from([("acct_test".into(), 2)]))), Some(2)),
+        (Ok(Some(BTreeMap::new())), Some(0)),
+        (Ok(None), None),
+        (Err(store_unavailable()), None),
+    ] {
+        let services = super::AdminHarness::new()
+            .accounts(FakeAccountStore::new("openai", events()))
+            .account_runtime(Arc::new(PageRuntime { counts }))
+            .settings(Arc::new(StaticSettingsStore))
+            .provider(FakeProviderAdmin::new("openai", events()))
+            .build()
+            .await;
+        let page = services
+            .accounts()
+            .list(account_list_query())
+            .await
+            .unwrap();
+        assert_eq!(page.items[0].in_flight, expected);
+    }
+}
+
 #[tokio::test]
 async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_dropping_page() {
     let events = events();
@@ -2865,7 +2927,18 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     let store = FakeAccountStore::new("openai", events.clone());
     let mut xai_account = account_record("xai");
     xai_account.id = "acct_bad_xai".to_owned();
-    store.set_accounts(vec![account_record("openai"), xai_account]);
+    let daily = quota_local_usage("acct_bad_xai", 91);
+    *store.rolling_usage.lock().unwrap() = vec![daily.clone()];
+    let mut xai_healthy = account_record("xai");
+    xai_healthy.id = "acct_healthy_xai".into();
+    let mut second_openai = account_record("openai");
+    second_openai.id = "acct_second_openai".into();
+    store.set_accounts(vec![
+        account_record("openai"),
+        xai_account,
+        xai_healthy,
+        second_openai,
+    ]);
     store.set_cumulative_costs("acct_test", vec![cumulative_cost("USD", "100")]);
     store.set_cumulative_costs("acct_bad_xai", vec![cumulative_cost("USD", "105")]);
     let services = super::AdminHarness::new()
@@ -2892,7 +2965,16 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
         .await
         .expect("one failing quota must not fail the directory page");
 
-    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items.len(), 4);
+    let queries = store.usage_queries.lock().unwrap();
+    assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0].1, ["acct_bad_xai", "acct_healthy_xai"]);
+    assert_eq!(queries[1].1, ["acct_test", "acct_second_openai"]);
+    assert_eq!(queries[0].0, queries[1].0);
+    assert_eq!(
+        *store.summary_queries.lock().unwrap(),
+        [queries[1].1.clone()]
+    );
     let by_id = page
         .items
         .iter()
@@ -2909,12 +2991,13 @@ async fn accounts_list_should_degrade_quota_failure_to_empty_window_without_drop
     assert!(degraded.quota.windows.is_empty());
     assert!(degraded.quota.observed_at.is_none());
     assert!(degraded.quota.provider_data.is_none());
-    assert!(degraded.usage.is_none());
+    assert_eq!(degraded.usage.as_ref(), Some(&daily));
+    assert!(by_id["acct_healthy_xai"].usage.is_none());
     assert_eq!(
         degraded.cumulative_costs,
         vec![cumulative_cost("USD", "105")]
     );
-    assert_eq!(page.summary.total, 2);
+    assert_eq!(page.summary.total, 4);
 }
 
 #[tokio::test]
@@ -4419,6 +4502,7 @@ async fn accounts_list_and_quota_refresh_should_select_the_same_weekly_or_monthl
             .expect("selected query");
         assert_eq!(selected.range.start, reset_at - TimeDelta::days(duration));
         assert_eq!(selected.range.end, reset_at);
+        assert!(store.usage_queries.lock().unwrap().is_empty());
     }
 }
 

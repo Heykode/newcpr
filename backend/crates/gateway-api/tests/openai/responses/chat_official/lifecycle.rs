@@ -1,6 +1,6 @@
 //! NewCPR execution ownership around the official Chat conversion.
 
-use std::{io::Write, sync::atomic::Ordering, time::Duration};
+use std::{sync::atomic::Ordering, time::Duration};
 
 use axum::{
     body::{Body, Bytes, to_bytes},
@@ -19,7 +19,7 @@ use super::{
     delivery::sse_body,
     http::{Execution, Fixture, KEY, Session, json_body},
 };
-use crate::openai::authenticated_client_with_response_limit;
+use crate::openai::{authenticated_client_with_response_limit, gzip_body};
 
 const PATH: &str = "/v1/chat/completions";
 
@@ -76,6 +76,28 @@ async fn rejects_missing_authentication_before_decoding_or_execution() {
 }
 
 #[tokio::test]
+async fn invalid_chat_envelopes_keep_distinct_errors_before_execution() {
+    let fixture = Fixture::new(Session::new(Vec::new())).await;
+    for (body, code) in [
+        ("{", "invalid_json"),
+        ("[", "invalid_json"),
+        ("[]", "invalid_request_body"),
+        ("null", "invalid_request_body"),
+        ("{}", "missing_required_parameter"),
+    ] {
+        let response = fixture
+            .router
+            .clone()
+            .oneshot(request(Body::from(body)))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(json_body(response).await["error"]["code"], code, "{body}");
+    }
+    assert!(fixture.execution.captured.lock().unwrap().is_none());
+}
+
+#[tokio::test]
 async fn chat_enters_execution_with_original_chat_body() {
     for stream in [false, true] {
         let fixture = Fixture::new(Session::new(vec![created(), completed("ok")])).await;
@@ -93,6 +115,10 @@ async fn chat_enters_execution_with_original_chat_body() {
         assert_eq!(response.status(), StatusCode::OK);
         let _ = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let captured = fixture.captured();
+        assert_eq!(
+            serde_json::from_slice::<Value>(captured.raw.as_deref().expect("Chat JSON")).unwrap(),
+            captured.body
+        );
         assert_eq!(captured.endpoint, PATH);
         assert_eq!(
             captured.transport,
@@ -117,11 +143,10 @@ async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
         ProviderResponseHeader::new("x-hop-only", Bytes::from_static(b"removed")),
     ];
     let fixture = Fixture::new(session).await;
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    encoder
-        .write_all(chat_request(false).to_string().as_bytes())
-        .unwrap();
-    let compressed = encoder.finish().unwrap();
+    let mut body = chat_request(false);
+    body["opaque"] = json!({"extension":"保留"});
+    let body = format!("  {body}\n");
+    let compressed = gzip_body(&body);
     let request = Request::post(PATH)
         .header("authorization", format!("Bearer {KEY}"))
         .header("content-type", "application/json")
@@ -152,6 +177,7 @@ async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
         "ok"
     );
     let captured = fixture.captured();
+    assert_eq!(captured.raw.as_deref(), Some(body.as_bytes()));
     assert_eq!(captured.client_ip.unwrap().to_string(), "203.0.113.42");
     assert_eq!(captured.user_agent.as_deref(), Some("chat-fixture"));
     assert_eq!(captured.context["session_id"], "chat-session");
@@ -173,11 +199,8 @@ async fn gzip_and_headers_reuse_the_responses_ingress_contract() {
 
 #[tokio::test]
 async fn corrupt_or_oversized_compressed_chat_never_starts_execution() {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    encoder
-        .write_all(chat_request(false).to_string().as_bytes())
-        .unwrap();
-    for bytes in [b"broken gzip".to_vec(), encoder.finish().unwrap()] {
+    let compressed = gzip_body(&chat_request(false).to_string());
+    for bytes in [b"broken gzip".to_vec(), compressed] {
         let mut execution = Execution::new(Session::new(Vec::new()));
         execution.client = authenticated_client_with_response_limit(KEY, "openai", 16);
         let fixture = Fixture::with_execution(execution).await;

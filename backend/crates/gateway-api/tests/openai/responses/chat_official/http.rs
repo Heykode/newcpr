@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, Bytes, to_bytes},
     http::{
         Request,
         header::{AUTHORIZATION, CONTENT_TYPE},
@@ -123,6 +123,7 @@ impl Session {
 #[derive(Clone)]
 pub(super) struct Captured {
     pub body: Value,
+    pub raw: Option<Bytes>,
     pub context: Value,
     pub endpoint: String,
     pub transport: String,
@@ -186,6 +187,7 @@ impl ExecutionService for Execution {
             };
             *self.captured.lock().unwrap() = Some(Captured {
                 body: Value::Object(generation.protocol_payload().body().clone()),
+                raw: generation.protocol_payload().raw_json_body().cloned(),
                 context: Value::Object(generation.protocol_payload().context().clone()),
                 endpoint: request.metadata.endpoint,
                 transport: format!("{:?}", request.metadata.transport),

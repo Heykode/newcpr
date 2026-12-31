@@ -644,9 +644,9 @@ events, then use the existing encoder and single execution finalization.
 ## Antigravity GenAI 与 Chat
 
 - For personal OAuth, filter downstream environment, account and session headers
-  even in passthrough mode. Only native generation with valid CLI labels can derive
-  request and session identifiers. Preserve explicit session fields. Count, search
-  and translated Chat must not acquire native CLI trajectory identifiers.
+  even in passthrough mode. Only native generation with valid CLI or Cascade labels
+  can derive request and session identifiers. Preserve explicit session fields.
+  Count, search and translated Chat must not acquire native trajectory identifiers.
 - Only the two known Gemini Team tier IDs get a fallback label. Prefer the actual
   description and tolerate quota groups without buckets.
 - AGY accepts native GenAI and Chat; Responses/Messages compatibility is retired by approved scope.

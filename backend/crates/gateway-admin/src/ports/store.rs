@@ -204,6 +204,15 @@ pub trait AccountStore: Send + Sync {
         account_ids: &[String],
     ) -> AdminStoreResult<Vec<AccountUsage>>;
 
+    /// Account-list fallbacks need totals, not the short hourly health series.
+    async fn load_account_usage_summary(
+        &self,
+        range: TimeRange,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Vec<AccountUsage>> {
+        self.load_account_usage(range, account_ids).await
+    }
+
     async fn load_account_cumulative_costs(
         &self,
         account_ids: &[String],
@@ -466,6 +475,14 @@ pub trait AccountRuntimeStore: Send + Sync {
         &self,
         account_ids: &[String],
     ) -> AdminStoreResult<AccountRuntimeSnapshot>;
+
+    /// The directory already loaded cooldown and protection state before paging.
+    async fn account_in_flight(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Option<std::collections::BTreeMap<String, u64>>> {
+        Ok(self.account_runtime(account_ids).await?.in_flight)
+    }
 
     /// Read existing admission leases; unavailable is not zero occupancy.
     async fn client_in_flight(

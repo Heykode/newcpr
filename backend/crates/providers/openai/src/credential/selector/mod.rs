@@ -11,7 +11,7 @@ use gateway_core::account::{
     AccountCandidate, AccountCapacitySnapshot, AccountEligibilityPolicy, AccountErrorReason,
     AccountFeedbackStats, AccountRuntimeSignals, AccountSchedulingBlocker, AccountSelectionContext,
     AccountSelector, AccountStatus, CredentialRevision, CredentialState, PreferredAccountSelection,
-    ProviderAccount, ProviderAccountId, QuotaEvidence,
+    ProviderAccount, ProviderAccountId, QuotaEvidence, QuotaState,
 };
 use gateway_core::engine::{AttemptContext, ClientReplayTrigger, ContinuationAttempt};
 use gateway_core::provider_ports::{
@@ -55,6 +55,12 @@ pub use capacity_wait::AccountWaitFailure;
 const MAX_ACCOUNT_SNAPSHOT_RETRIES: usize = 3;
 const CYBER_POLICY_TIMEOUT: Duration = Duration::from_millis(100);
 const CYBER_POLICY_SESSION_TTL: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone)]
+struct CreditProbe {
+    account: ProviderAccount,
+    snapshot_at: SystemTime,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexAccountFailure {
@@ -462,6 +468,48 @@ struct AffinityTelemetry {
 impl CodexCredentialSelector {
     pub(crate) fn affinity_store(&self) -> (ProviderKind, Arc<dyn ProviderSessionAffinityPort>) {
         (self.provider_kind.clone(), self.session_affinity.clone())
+    }
+
+    fn prepare_credit_probes(
+        &self,
+        request: &CredentialSelectionInput<'_>,
+        candidates: &mut [AccountCandidate],
+        unavailable: &BTreeSet<ProviderAccountId>,
+    ) -> HashMap<ProviderAccountId, CreditProbe> {
+        if !request.responses_model
+            || request.attempt.is_diagnostic_required_account()
+            || request.attempt.is_quality_check()
+            || request.attempt.is_native_quality_probe()
+            || request.attempt.codex_quota_overdraft_eligible()
+        {
+            return HashMap::new();
+        }
+
+        let mut probes = HashMap::new();
+        for candidate in candidates {
+            if unavailable.contains(candidate.account.id()) {
+                continue;
+            }
+            let Some(snapshot_at) = self.quota.credit_probe_snapshot(&candidate.account) else {
+                continue;
+            };
+            let account = candidate.account.clone();
+            candidate.account = account.clone().with_account_facts(
+                account.enabled(),
+                account.credential_state(),
+                QuotaState::unknown(),
+                account.last_error_reason(),
+                account.last_error_message().map(str::to_owned),
+            );
+            probes.insert(
+                account.id().clone(),
+                CreditProbe {
+                    account,
+                    snapshot_at,
+                },
+            );
+        }
+        probes
     }
 
     #[must_use]
@@ -990,6 +1038,8 @@ impl CodexCredentialSelector {
             self.publish_projection(&projection, &candidates);
         }
         drop(projection.fill.take());
+        let mut unavailable_probes = BTreeSet::new();
+        let probes = self.prepare_credit_probes(request, &mut candidates, &unavailable_probes);
         for candidate in &mut candidates {
             candidate.planned_weekly_reset = planned_resets.get(candidate.account.id()).copied();
         }
@@ -1207,24 +1257,26 @@ impl CodexCredentialSelector {
             };
             affinity.observe_preferred_selection(selection.preferred());
             let account = &selection.candidate().account;
+            let probe = probes.get(account.id());
             let allows_account_state_mutation = context
                 .eligibility
                 .allows_account_state_mutation(account.enabled());
             // Snapshot conflicts must not consume capacity or the request interval.
-            let (account, runtime) = match self.repository.reload_selected_credential(account).await
-            {
-                Ok(reloaded) => reloaded,
-                Err(CredentialRepositoryError::InvalidCredentialData(_))
-                    if pinned_account.is_none() =>
-                {
-                    if affinity.bound_account() == Some(account.id()) {
-                        affinity.escape(AffinityEscapeReason::HardUnavailable);
+            let original = probe.map_or(account, |probe| &probe.account);
+            let (account, runtime) =
+                match self.repository.reload_selected_credential(original).await {
+                    Ok(reloaded) => reloaded,
+                    Err(CredentialRepositoryError::InvalidCredentialData(_))
+                        if pinned_account.is_none() =>
+                    {
+                        if affinity.bound_account() == Some(account.id()) {
+                            affinity.escape(AffinityEscapeReason::HardUnavailable);
+                        }
+                        excluded.insert(account.id().clone());
+                        continue;
                     }
-                    excluded.insert(account.id().clone());
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
-            };
+                    Err(error) => return Err(error.into()),
+                };
             if !diagnostic && account.quota_paused() {
                 self.invalidate_projection(&projection);
                 return Err(CredentialSelectionError::AccountSnapshotChanged);
@@ -1232,7 +1284,9 @@ impl CodexCredentialSelector {
             // 凭据 revision 不变也可能在异步读取期间跨过到期时间或班次边界。
             context.now = SystemTime::now();
             let mut current = selection.candidate().clone();
-            current.account = account.clone();
+            if probe.is_none() {
+                current.account = account.clone();
+            }
             if AccountSelector
                 .select(std::slice::from_ref(&current), &context)
                 .is_none()
@@ -1288,6 +1342,38 @@ impl CodexCredentialSelector {
                         self.invalidate_projection(&projection);
                         return Err(CredentialSelectionError::AccountSnapshotChanged);
                     }
+                    if let Some(probe) = probe {
+                        match self
+                            .quota
+                            .claim_credit_probe(&account, probe.snapshot_at)
+                            .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                guard.release().await?;
+                                if let Some(candidate) = candidates
+                                    .iter_mut()
+                                    .find(|candidate| candidate.account.id() == account.id())
+                                {
+                                    candidate.account = probe.account.clone();
+                                }
+                                if self
+                                    .quota
+                                    .credit_probe_snapshot(&account)
+                                    .is_some_and(|latest| latest != probe.snapshot_at)
+                                {
+                                    return Err(CredentialSelectionError::AccountSnapshotChanged);
+                                }
+                                unavailable_probes.insert(account.id().clone());
+                                excluded.insert(account.id().clone());
+                                continue;
+                            }
+                            Err(error) => {
+                                guard.release().await?;
+                                return Err(CredentialSelectionError::Store(Some(error.into())));
+                            }
+                        }
+                    }
                     let admitted = self
                         .admit_selected_session(
                             request,
@@ -1308,12 +1394,40 @@ impl CodexCredentialSelector {
                                 selection.preferred() != PreferredAccountSelection::Hit
                             }),
                         )
-                        .await?;
-                    let Some(affinity_expected_binding) = admitted else {
-                        guard.release().await?;
-                        self.invalidate_projection(&projection);
-                        return Err(CredentialSelectionError::AccountAdmissionChanged);
+                        .await;
+                    let affinity_expected_binding = match admitted {
+                        Ok(Some(binding)) => binding,
+                        Ok(None) => {
+                            let released = guard.release().await;
+                            if probe.is_some() {
+                                self.quota
+                                    .release_unadmitted_credit_probe(&account)
+                                    .await
+                                    .map_err(|error| {
+                                        CredentialSelectionError::Store(Some(error.into()))
+                                    })?;
+                            }
+                            released?;
+                            self.invalidate_projection(&projection);
+                            return Err(CredentialSelectionError::AccountAdmissionChanged);
+                        }
+                        Err(error) => {
+                            let released = guard.release().await;
+                            if probe.is_some() {
+                                self.quota
+                                    .release_unadmitted_credit_probe(&account)
+                                    .await
+                                    .map_err(|error| {
+                                        CredentialSelectionError::Store(Some(error.into()))
+                                    })?;
+                            }
+                            released?;
+                            return Err(error);
+                        }
                     };
+                    if let Some(probe) = probe {
+                        self.quota.retire_credit_probe(&account, probe.snapshot_at);
+                    }
                     let affinity_telemetry =
                         affinity.telemetry(account.id(), request.is_cache_preference());
                     let affinity_observation = request.session_affinity_observation;
@@ -1395,6 +1509,7 @@ impl CodexCredentialSelector {
                         cyber_policy_scope,
                         diagnostic,
                         allows_account_state_mutation,
+                        credit_probe: probe.is_some(),
                         affinity_telemetry,
                         guardian_parent_record_key: request
                             .session_affinity_observation
@@ -2457,6 +2572,7 @@ pub struct CodexCredentialLease {
     cyber_policy_scope: Option<CodexCyberPolicyScope>,
     diagnostic: bool,
     allows_account_state_mutation: bool,
+    credit_probe: bool,
     affinity_telemetry: AffinityTelemetry,
     guardian_parent_record_key: Option<ProviderSessionAffinityKey>,
     capacity: Option<AccountCapacitySnapshot>,
@@ -2464,6 +2580,10 @@ pub struct CodexCredentialLease {
 }
 
 impl CodexCredentialLease {
+    pub(crate) fn credit_probe_quota(&self) -> Option<QuotaState> {
+        self.credit_probe.then_some(self.account.quota())
+    }
+
     pub(crate) fn advertises_standard_cyber(&self, model: &UpstreamModelId) -> bool {
         self.catalog
             .as_ref()

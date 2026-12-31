@@ -5,7 +5,7 @@ use super::*;
 pub(crate) struct AdminAuthStoreAdapter {
     pub(crate) standby: bool,
     pub(crate) security: postgres::PgAdminSecurityAuditRepository,
-    pub(crate) settings: postgres::PgRuntimeSettingsRepository,
+    pub(crate) control_plane: postgres::PgControlPlaneRepository,
     pub(crate) state: redis::RedisAdminAuthStateRepository,
 }
 
@@ -124,9 +124,10 @@ impl SettingsStore for AdminSettingsStoreAdapter {
     }
 
     async fn admin_api_key_exists(&self) -> AdminStoreResult<bool> {
-        postgres::ControlPlaneRepository::load_control_plane(&self.control_plane)
+        self.control_plane
+            .load_admin_api_key()
             .await
-            .map(|snapshot| snapshot.settings.admin_api_key.is_some())
+            .map(|key| key.is_some())
             .map_err(|error| admin_store_error("admin API key", error))
     }
 
@@ -436,9 +437,10 @@ impl AuthStore for AdminAuthStoreAdapter {
     }
 
     async fn load_admin_api_key(&self) -> AdminStoreResult<Option<AdminApiKey>> {
-        postgres::RuntimeSettingsRepository::load_runtime_settings(&self.settings)
+        self.control_plane
+            .load_admin_api_key()
             .await
-            .map(|settings| settings.admin_api_key.map(AdminApiKey::new))
+            .map(|key| key.map(AdminApiKey::new))
             .map_err(|error| admin_store_error("admin API key", error))
     }
 

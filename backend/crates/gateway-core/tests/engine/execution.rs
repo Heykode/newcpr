@@ -276,6 +276,98 @@ fn queue_service_with_store(
 }
 
 #[test]
+fn session_protection_freezes_at_execution_and_refreshes_on_the_next_request() {
+    use gateway_core::account::SessionErrorProtection;
+    use gateway_core::engine::session_protection::{
+        SessionFailureLimits, SessionProtectionKey, SessionProtectionState, SessionProtectionStore,
+    };
+
+    struct FrozenSessions {
+        revisions: Mutex<Vec<u64>>,
+        first_read: Mutex<Option<oneshot::Receiver<()>>>,
+    }
+
+    impl SessionProtectionStore for FrozenSessions {
+        fn load<'a>(
+            &'a self,
+            key: &'a SessionProtectionKey,
+        ) -> BoxFuture<'a, Result<SessionProtectionState, StoreError>> {
+            let gate = self.first_read.lock().unwrap().take();
+            Box::pin(async move {
+                if let Some(gate) = gate {
+                    gate.await.unwrap();
+                }
+                self.revisions.lock().unwrap().push(key.revision);
+                Ok(SessionProtectionState::Frozen(Duration::from_secs(5)))
+            })
+        }
+
+        fn failure<'a>(
+            &'a self,
+            _: &'a SessionProtectionKey,
+            _: uuid::Uuid,
+            _: SessionFailureLimits,
+        ) -> BoxFuture<'a, Result<bool, StoreError>> {
+            panic!("a frozen session must not reach the provider")
+        }
+
+        fn success<'a>(
+            &'a self,
+            _: &'a SessionProtectionKey,
+            _: uuid::Uuid,
+        ) -> BoxFuture<'a, Result<(), StoreError>> {
+            panic!("a frozen session must not be cleared")
+        }
+    }
+
+    let (release, gate) = oneshot::channel();
+    let sessions = Arc::new(FrozenSessions {
+        revisions: Mutex::default(),
+        first_read: Mutex::new(Some(gate)),
+    });
+    let (service, snapshots) = queue_service_with_snapshots(Arc::default(), 1);
+    let service = service.with_session_protection(sessions.clone());
+    let publish = |revision, version| {
+        snapshots.publish(
+            start_snapshot_with_policy(revision, true, RateLimits::unlimited())
+                .with_session_error_protection(
+                    SessionErrorProtection {
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    version,
+                ),
+        );
+    };
+    let authenticated = || {
+        let mut start = request(&service, ClientTransport::HttpJson);
+        let Operation::Generate(generate) = start.operation else {
+            unreachable!()
+        };
+        start.operation =
+            Operation::Generate(generate.with_client_session_id(Some("session-test".into())));
+        start
+    };
+    block_on(async {
+        publish(2, 17);
+        let mut first = service.start(authenticated());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        let next = authenticated();
+        publish(3, 18);
+        let error = service
+            .start(next)
+            .await
+            .err()
+            .expect("new session rejected");
+        assert_eq!(error.client_error_code(), Some("session_frozen"));
+        release.send(()).unwrap();
+        let error = first.await.err().expect("in-flight session rejected");
+        assert_eq!(error.client_error_code(), Some("session_frozen"));
+    });
+    assert_eq!(*sessions.revisions.lock().unwrap(), [18, 17]);
+}
+
+#[test]
 fn key_queue_rejects_a_stale_policy_before_grant_and_rechecks_new_requests() {
     block_on(async {
         let admissions = Arc::new(QueueAdmissions::default());

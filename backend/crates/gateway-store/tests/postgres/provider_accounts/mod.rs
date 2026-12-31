@@ -2425,14 +2425,13 @@ async fn terminal_admin_usage_chunks_large_selections_and_preserves_exact_costs(
     let mut account_ids = vec!["acct_usage_exact".to_owned()];
     account_ids.extend((0..200).map(|index| format!("missing_account_{index}")));
 
-    let usage = admin_account_store(&database.pool)
-        .load_account_usage(
-            TimeRange {
-                start: now - TimeDelta::hours(1),
-                end: now + TimeDelta::hours(1),
-            },
-            &account_ids,
-        )
+    let range = TimeRange {
+        start: now - TimeDelta::hours(1),
+        end: now + TimeDelta::hours(1),
+    };
+    let store = admin_account_store(&database.pool);
+    let mut usage = store
+        .load_account_usage(range, &account_ids)
         .await
         .expect("load account usage in bounded chunks");
     assert_eq!(usage.len(), 1);
@@ -2454,6 +2453,12 @@ async fn terminal_admin_usage_chunks_large_selections_and_preserves_exact_costs(
     assert_eq!(usage[0].models.len(), 1);
     assert_eq!(usage[0].models[0].model, "gpt-exact");
     assert_eq!(usage[0].models[0].costs[0].amount.as_str(), "1.2345678901");
+    usage[0].request_buckets.clear();
+    let summary = store
+        .load_account_usage_summary(range, &account_ids)
+        .await
+        .unwrap();
+    assert_eq!(summary, usage);
 
     database.close().await;
 }
@@ -5296,6 +5301,7 @@ async fn quota_warmup_claim_is_persistent_and_fenced_by_configuration_usage_and_
     assert_eq!(state.version, 1);
     assert_eq!(state.data["claimed"], true);
     for mutation in [
+        "update provider_accounts set auto_use_quota_credits = true where id = 'acct_warmup'",
         "update provider_accounts set quota_settings = '{\"codex:604800s\":{\"warmup\":{\"model\":\"test-model\"}}}' where id = 'acct_warmup'",
         "update provider_accounts set quota_observed_at = now(), updated_at = now(), provider_quota_json = '{}' where id = 'acct_warmup'",
         "update provider_accounts set enabled = false where id = 'acct_warmup'",
@@ -5315,7 +5321,7 @@ async fn quota_warmup_claim_is_persistent_and_fenced_by_configuration_usage_and_
                 .await
                 .unwrap()
         );
-        sqlx::query("update provider_accounts set quota_settings = '{}', quota_observed_at = null, provider_quota_json = null, enabled = true, credential_state = $1, credential_revision = $2 where id = 'acct_warmup'")
+        sqlx::query("update provider_accounts set auto_use_quota_credits = false, quota_settings = '{}', quota_observed_at = null, provider_quota_json = null, enabled = true, credential_state = $1, credential_revision = $2 where id = 'acct_warmup'")
             .bind(current.credential_state().as_str()).bind(i64::try_from(current.revision().get()).unwrap())
             .execute(&database.pool).await.unwrap();
     }

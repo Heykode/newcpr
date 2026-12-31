@@ -287,6 +287,11 @@ pub trait PrivacyPolicyAdmin: PrivacyPolicyCompiler {
 /// 全部由 [`crate::ports::store::AccountStore`] 提交。运行时资源通知只在事务成功后发生。
 #[async_trait]
 pub trait ProviderAdmin: Send + Sync {
+    /// Only providers whose quota projection consumes rolling local usage need it preloaded.
+    fn needs_rolling_usage_for_quota(&self, _authentication_kind: &str) -> bool {
+        false
+    }
+
     /// 只有所属平台可以解释出站摘要，不支持时不猜测缓存或历史是否相同。
     fn compare_replay(&self, _before: &ReplayAttempt, _first: &ReplayAttempt) -> ReplayComparison {
         ReplayComparison::default()

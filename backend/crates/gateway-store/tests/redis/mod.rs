@@ -12,6 +12,7 @@ mod provider_circuit;
 mod provider_session_affinity;
 mod provider_session_exclusion;
 mod recent_requests;
+mod runtime_change;
 mod session_protection;
 mod worker_lease;
 

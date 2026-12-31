@@ -28,6 +28,7 @@ gateway-core = { path = "../../gateway-core" }
 gateway-protocol = { path = "../../gateway-protocol" }
 getrandom = "0.4.3"
 hex = "0.4.3"
+lru = "0.18.5"
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["aws_lc_rs"] }
 jsonschema = { version = "0.67.0", default-features = false, features = ["arbitrary-precision"] }
 # TLS 依赖按官方 Core 锁文件固定，包含用于约束传递依赖的直接声明。

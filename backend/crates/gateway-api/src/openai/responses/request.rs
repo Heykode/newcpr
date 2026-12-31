@@ -3,6 +3,7 @@
 use gateway_protocol::openai::OPENAI_PROTOCOL;
 use std::{borrow::Cow, fmt, net::IpAddr};
 
+use axum::body::Bytes;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload, ProviderSessionState};
@@ -528,6 +529,17 @@ pub(in crate::openai) fn decompress_request_body_limit<'a>(
     max_decompressed_bytes: usize,
 ) -> Result<Cow<'a, [u8]>, RequestDecodeError> {
     RequestEncoding::from_headers(headers)?.decompress(body, max_decompressed_bytes)
+}
+
+pub(in crate::openai) fn decompress_request_bytes(
+    body: Bytes,
+    headers: &HeaderMap,
+    max_decompressed_bytes: usize,
+) -> Result<Bytes, RequestDecodeError> {
+    match decompress_request_body_limit(&body, headers, max_decompressed_bytes)? {
+        Cow::Borrowed(_) => Ok(body),
+        Cow::Owned(bytes) => Ok(bytes.into()),
+    }
 }
 
 fn read_bounded<R: std::io::Read>(

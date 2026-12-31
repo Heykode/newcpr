@@ -9,7 +9,7 @@ use axum::{
 use gateway_core::engine::execution::ClientTransport;
 use gateway_core::lifecycle::HttpAdmitted;
 use gateway_core::operation::{GenerateRequest, Operation, ProtocolPayload};
-use gateway_protocol::chat_completions::{CHAT_PROTOCOL, parse_request};
+use gateway_protocol::chat_completions::{CHAT_PROTOCOL, parse_request, validate_request};
 use serde_json::Value;
 
 use crate::ApiState;
@@ -19,7 +19,7 @@ use crate::openai::{
     error::{gateway_error_response, protocol_error_response, runtime_unavailable_response},
     responses::{
         DecodedResponsesRequest, OpenAiRequestHeaders, ProtocolError, ProtocolErrorBody,
-        collect_execution_response_as, decompress_request_body_limit, request_client_context,
+        collect_execution_response_as, decompress_request_bytes, request_client_context,
         stream_execution_response_as,
     },
 };
@@ -37,8 +37,8 @@ pub(crate) async fn chat_completions(
         Ok(client) => client,
         Err(error) => return client_access_error_response(error),
     };
-    let body = match decompress_request_body_limit(
-        &body,
+    let body = match decompress_request_bytes(
+        body,
         &headers,
         client.snapshot().responses_max_decompressed_body_bytes(),
     ) {
@@ -47,35 +47,47 @@ pub(crate) async fn chat_completions(
             return protocol_error_response(StatusCode::BAD_REQUEST, error.protocol_body());
         }
     };
-    let chat = match parse_request(&body) {
-        Ok(body) => body,
-        Err(error) => {
-            return protocol_error_response(
-                StatusCode::BAD_REQUEST,
-                ProtocolErrorBody {
-                    error: ProtocolError {
-                        kind: "invalid_request_error",
-                        code: error.code(),
-                        message: error.to_string(),
-                        param: error.parameter().map(str::to_owned),
-                    },
-                },
-            );
-        }
-    };
-    let requested_model = chat["model"].as_str().unwrap_or_default().to_owned();
-    let streaming = chat.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let context = OpenAiRequestHeaders::from_headers(&headers).session_context();
-    let payload =
-        match ProtocolPayload::from_json_bytes(CHAT_PROTOCOL, Bytes::copy_from_slice(&body)) {
-            Ok(payload) => payload.with_context(context),
-            Err(_) => {
+    let payload = match ProtocolPayload::from_json_bytes(CHAT_PROTOCOL, body.clone()) {
+        Ok(payload) => payload.with_context(context),
+        Err(_) => match parse_request(&body) {
+            Err(error) => {
+                return protocol_error_response(
+                    StatusCode::BAD_REQUEST,
+                    ProtocolErrorBody {
+                        error: ProtocolError {
+                            kind: "invalid_request_error",
+                            code: error.code(),
+                            message: error.to_string(),
+                            param: error.parameter().map(str::to_owned),
+                        },
+                    },
+                );
+            }
+            Ok(_) => {
                 return protocol_error_response(
                     StatusCode::BAD_REQUEST,
                     crate::openai::responses::RequestDecodeError::ExpectedObject.protocol_body(),
                 );
             }
-        };
+        },
+    };
+    if let Err(error) = validate_request(payload.body()) {
+        return protocol_error_response(
+            StatusCode::BAD_REQUEST,
+            ProtocolErrorBody {
+                error: ProtocolError {
+                    kind: "invalid_request_error",
+                    code: error.code(),
+                    message: error.to_string(),
+                    param: error.parameter().map(str::to_owned),
+                },
+            },
+        );
+    }
+    let chat = payload.body();
+    let requested_model = chat["model"].as_str().unwrap_or_default().to_owned();
+    let streaming = chat.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let decoded = DecodedResponsesRequest::from_protocol_operation(
         Operation::Generate(GenerateRequest::from_protocol_payload(payload)),
         requested_model,

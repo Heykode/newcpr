@@ -3283,6 +3283,7 @@ dependencies = [
  "hyper-util",
  "jsonschema",
  "jsonwebtoken",
+ "lru",
  "native-tls",
  "openssl",
  "regex",

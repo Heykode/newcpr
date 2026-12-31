@@ -54,6 +54,13 @@ use gateway_core::routing::{
 use gateway_core::runtime::RuntimeSnapshotHandle;
 use gateway_core::upstream::UpstreamSendState;
 
+fn gzip_body(body: &str) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(body.as_bytes()).unwrap();
+    encoder.finish().unwrap()
+}
+
 pub(super) async fn api_router(execution: Arc<dyn ExecutionService>) -> axum::Router {
     api_router_with_origins(execution, Vec::new()).await
 }

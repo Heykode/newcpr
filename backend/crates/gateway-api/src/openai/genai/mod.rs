@@ -7,7 +7,7 @@ use super::{
     encoding::HttpResponseFormat,
     error::gateway_error_response,
     responses::{
-        DecodedResponsesRequest, collect_execution_response_as, decompress_request_body_limit,
+        DecodedResponsesRequest, collect_execution_response_as, decompress_request_bytes,
         request_client_context, stream_execution_response_as,
     },
 };
@@ -178,12 +178,13 @@ async fn generate(
         Ok(route) => route,
         Err(error) => return gateway_error_response(&error),
     };
-    let decoded_body = match decompress_request_body_limit(
-        &body,
+    let trace_body = body.clone();
+    let decoded_body = match decompress_request_bytes(
+        body,
         &headers,
         client.snapshot().responses_max_decompressed_body_bytes(),
     ) {
-        Ok(body) => Bytes::copy_from_slice(&body),
+        Ok(body) => body,
         Err(error) => {
             return (
                 axum::http::StatusCode::BAD_REQUEST,
@@ -235,7 +236,7 @@ async fn generate(
     };
     let trace = started.session.trace();
     trace.headers("client.request", json!({"ingressRequestId": ingress_id.as_ref().and_then(|Extension(id)| id.header_value().to_str().ok())}), headers.iter().map(|(name,value)| (name.as_str(),value.as_bytes())));
-    trace.capture_request("client.request.body", &body);
+    trace.capture_request("client.request.body", &trace_body);
     let response = if route.stream {
         stream_execution_response_as(started.session, guard, route.endpoint).await
     } else {

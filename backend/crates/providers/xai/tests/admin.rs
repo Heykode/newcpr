@@ -84,6 +84,9 @@ async fn xai_quota_capabilities_require_oauth() {
     let id = ProviderAccountId::new("acct_quota").unwrap();
     let oauth = provider.account_capabilities(&id, "oauth");
     assert!(oauth.quota && oauth.quota_refresh && oauth.quota_forecast);
+    assert!(provider.needs_rolling_usage_for_quota("oauth"));
+    assert!(!provider.needs_rolling_usage_for_quota("api_key"));
+    assert!(!provider.needs_rolling_usage_for_quota("unknown"));
     let unknown = provider.account_capabilities(&id, "unknown");
     assert!(!unknown.quota && !unknown.quota_refresh && !unknown.quota_forecast);
 }

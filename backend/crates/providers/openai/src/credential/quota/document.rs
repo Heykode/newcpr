@@ -13,6 +13,8 @@ pub(super) const RATE_LIMITS_BY_LIMIT_ID: &str = "rate_limits_by_limit_id";
 const GENERAL_OBSERVED_AT_FIELD: &str = "_cpr_general_observed_at";
 pub(super) const PASSIVE_CREDITS_AT: &str = "_cpr_passive_credits_at";
 pub(super) const PASSIVE_REASON_AT: &str = "_cpr_passive_limit_reason_at";
+pub(super) const PASSIVE_SPEND_AT: &str = "_cpr_passive_spend_at";
+pub(super) const PASSIVE_OVERAGE_AT: &str = "_cpr_passive_overage_at";
 
 // 仅当通用桶落后于整份快照时单独记时，旧快照沿用原观测时间，null 表示尚未收到通用桶
 pub(super) fn general_observed_at(observation: &QuotaObservation) -> Option<SystemTime> {
@@ -78,7 +80,7 @@ fn merge_credit_facts(
     mut usage: Map<String, Value>,
     observed_at: SystemTime,
 ) {
-    // 主动刷新已晚于上一次通用读数，只有期间单独上报的点数或限制原因可能更新。
+    // 点数、限制原因和两种支出限制可以分别上报，不能用整份文档的时间判断新旧。
     let newer = |key: &str| {
         document
             .get(key)
@@ -88,37 +90,40 @@ fn merge_credit_facts(
     };
     let keep_credits = newer(PASSIVE_CREDITS_AT);
     let keep_reason = newer(PASSIVE_REASON_AT);
-    if keep_credits {
-        // 被动响应只更新余额和可用标志，overage_limit_reached 仍由 /usage 提供。
-        if let Some(credits) = document.get_mut("credits").and_then(Value::as_object_mut) {
-            credits.remove("overage_limit_reached");
-            if let Some(limit) = usage
-                .get("credits")
-                .and_then(|c| c.get("overage_limit_reached"))
-            {
-                credits.insert("overage_limit_reached".into(), limit.clone());
-            }
-        }
+    let keep_spend = newer(PASSIVE_SPEND_AT);
+    let keep_overage = newer(PASSIVE_OVERAGE_AT);
+    let overage = if keep_overage { &*document } else { &usage }
+        .get("credits")
+        .and_then(|credits| credits.get("overage_limit_reached"))
+        .cloned();
+    if !keep_overage {
+        document.remove(PASSIVE_OVERAGE_AT);
     }
     for (field, clock, keep) in [
-        ("credits", Some(PASSIVE_CREDITS_AT), keep_credits),
-        (
-            "rate_limit_reached_type",
-            Some(PASSIVE_REASON_AT),
-            keep_reason,
-        ),
-        ("spend_control", None, false),
+        ("credits", PASSIVE_CREDITS_AT, keep_credits),
+        ("rate_limit_reached_type", PASSIVE_REASON_AT, keep_reason),
+        ("spend_control", PASSIVE_SPEND_AT, keep_spend),
     ] {
         if keep {
             continue;
         }
-        if let Some(clock) = clock {
-            document.remove(clock);
-        }
+        document.remove(clock);
         if let Some(value) = usage.remove(field) {
             document.insert(field.into(), value);
         } else {
             document.remove(field);
+        }
+    }
+    // 仅当余额和超额限制来自不同观测时，修正嵌套字段。
+    if keep_credits != keep_overage {
+        if let Some(limit) = overage {
+            let credits = document.entry("credits").or_insert(Value::Null);
+            if !credits.is_object() {
+                *credits = Value::Object(Map::new());
+            }
+            credits["overage_limit_reached"] = limit;
+        } else if let Some(credits) = document.get_mut("credits").and_then(Value::as_object_mut) {
+            credits.remove("overage_limit_reached");
         }
     }
 }

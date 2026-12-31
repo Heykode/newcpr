@@ -1272,6 +1272,39 @@ impl CodexCredentialQuotaService {
             .map_or_else(|| state.reset_at(), |hint| hint.for_state(state))
     }
 
+    pub(crate) fn credit_probe_snapshot(&self, account: &ProviderAccount) -> Option<SystemTime> {
+        if !account.auto_use_quota_credits()
+            || account.quota_paused()
+            || !account.quota().is_exhausted()
+            || account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
+        {
+            return None;
+        }
+        self.scheduling.read_entry(account, |entry| {
+            entry.reset_hint?.probe_snapshot(account.quota())
+        })
+    }
+
+    pub(in crate::credential) fn retire_credit_probe(
+        &self,
+        account: &ProviderAccount,
+        snapshot_at: SystemTime,
+    ) {
+        let mut state = self
+            .scheduling
+            .state
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = state.entries.get_mut(account.id())
+            && entry.revision == account.revision()
+            && Instant::now() < entry.expires_at
+            && let Some(hint) = &mut entry.reset_hint
+            && hint.probe_snapshot(account.quota()) == Some(snapshot_at)
+        {
+            hint.credit_probe_snapshot = None;
+        }
+    }
+
     pub(crate) fn invalidate_scheduling(&self, account_ids: &[ProviderAccountId]) {
         self.scheduling.invalidate(account_ids);
     }
@@ -1570,6 +1603,7 @@ impl CodexCredentialQuotaService {
             observations,
             authority,
             authority == QuotaRefreshAuthority::ObserveAccess,
+            None,
         )
         .await
     }
@@ -1580,6 +1614,7 @@ impl CodexCredentialQuotaService {
         observations: &[CodexRateLimitObservation],
         authority: QuotaRefreshAuthority,
         request_used_quota: bool,
+        credit_probe: Option<QuotaState>,
     ) -> Result<bool, CodexCredentialQuotaError> {
         if account.authentication_kind() != crate::credential::CODEX_AUTHENTICATION_KIND_OAUTH
             || observations.is_empty()
@@ -1651,7 +1686,9 @@ impl CodexCredentialQuotaService {
                 }
                 if !delayed && !update.stale_general {
                     fresh_credits |= observation.rate_limits.credits.is_some();
-                    fresh_reason |= observation.rate_limits.rate_limit_reached_type.is_some();
+                    fresh_reason |= observation.rate_limits.rate_limit_reached_type.is_some()
+                        || observation.rate_limits.spend_control_reached.is_some()
+                        || observation.rate_limits.overage_limit_reached.is_some();
                     if authority == QuotaRefreshAuthority::ObserveAccess
                         && let Some(plan) = observation.rate_limits.plan_type.as_deref()
                     {
@@ -1715,6 +1752,14 @@ impl CodexCredentialQuotaService {
             let credit_access = prior.evidence() == Some(QuotaEvidence::CreditsAvailable);
             // 具名桶和元数据不改变套餐结论；点数不能再用时，仍须撤销原先仅凭点数的放行
             let subscription = match general_state {
+                Some(state)
+                    if state.is_exhausted()
+                        && prior.is_exhausted()
+                        && account.auto_use_quota_credits() =>
+                {
+                    // 探测响应和并发的普通响应都不能把同一耗尽窗口重新计为新批次。
+                    prior
+                }
                 Some(state) if state.is_exhausted() => state,
                 Some(state)
                     if state.access() != QuotaAccessState::Unknown
@@ -1730,11 +1775,19 @@ impl CodexCredentialQuotaService {
                 _ => prior,
             };
             // 套餐刚耗尽时不能拿合并快照里的旧余额作为首次放行依据
-            let state = snapshot.access_with_credits(
-                subscription,
-                account.auto_use_quota_credits()
-                    && (credit_access || (general_state.is_some() && fresh_credits)),
-            );
+            let state = if credit_probe.is_some_and(|claimed| claimed != prior) {
+                // A newer denial or quota observation wins over an in-flight probe response.
+                prior
+            } else {
+                snapshot.access_with_credits(
+                    subscription,
+                    account.auto_use_quota_credits()
+                        && (credit_access
+                            || (fresh_credits
+                                && (general_state.is_some()
+                                    || (credit_probe.is_some() && request_used_quota)))),
+                )
+            };
             // 单独的支出限制也能撤销点数放行，纯套餐更新不能推进访问时钟。
             let credit_restricted = credit_access && state.is_exhausted() && fresh_reason;
             let state = if authority == QuotaRefreshAuthority::PreserveAccess
@@ -1769,7 +1822,7 @@ impl CodexCredentialQuotaService {
             if outcome == QuotaWriteOutcome::Conflict {
                 continue;
             }
-            if has_quota_facts {
+            if has_quota_facts || state != prior {
                 self.scheduling.observe(&snapshot.with_quota_state(state));
             }
             return Ok(true);
@@ -2047,6 +2100,8 @@ impl CodexCredentialQuotaService {
             } else {
                 object.remove(document::PASSIVE_CREDITS_AT);
                 object.remove(document::PASSIVE_REASON_AT);
+                object.remove(document::PASSIVE_SPEND_AT);
+                object.remove(document::PASSIVE_OVERAGE_AT);
             }
             // 迟到的 /usage 也从本次通用窗口重算周读数，不能把旧读数再次记账。
             document::record_general_time(&mut object, snapshot_at, Some(observed_at));
@@ -2539,23 +2594,53 @@ fn merge_passive_metadata(
             Value::String(reached_type.clone()),
         );
     }
-    if let Some(credits) = rate_limits.credits.as_ref() {
-        quota.insert(
-            document::PASSIVE_CREDITS_AT.into(),
-            serde_json::json!(chrono::DateTime::<chrono::Utc>::from(observed_at)),
-        );
+    if rate_limits.credits.is_some() || rate_limits.overage_limit_reached.is_some() {
         let mut value = quota
             .remove("credits")
-            .and_then(|value| value.as_object().cloned())
+            .and_then(|value| match value {
+                Value::Object(credits) => Some(credits),
+                _ => None,
+            })
             .unwrap_or_default();
-        value.insert("has_credits".to_owned(), Value::Bool(credits.has_credits));
-        value.insert("unlimited".to_owned(), Value::Bool(credits.unlimited));
-        if let Some(balance) = credits.balance.as_ref() {
-            value.insert("balance".to_owned(), Value::String(balance.clone()));
-        } else {
-            value.remove("balance");
+        if let Some(reached) = rate_limits.overage_limit_reached {
+            quota.insert(
+                document::PASSIVE_OVERAGE_AT.into(),
+                serde_json::json!(chrono::DateTime::<chrono::Utc>::from(observed_at)),
+            );
+            value.insert("overage_limit_reached".to_owned(), Value::Bool(reached));
+        }
+        if let Some(credits) = rate_limits.credits.as_ref() {
+            quota.insert(
+                document::PASSIVE_CREDITS_AT.into(),
+                serde_json::json!(chrono::DateTime::<chrono::Utc>::from(observed_at)),
+            );
+            for (key, flag) in [
+                ("has_credits", credits.has_credits),
+                ("unlimited", credits.unlimited),
+            ] {
+                if let Some(flag) = flag {
+                    value.insert(key.to_owned(), Value::Bool(flag));
+                } else {
+                    value.remove(key);
+                }
+            }
+            if let Some(balance) = credits.balance.as_ref() {
+                value.insert("balance".to_owned(), Value::String(balance.clone()));
+            } else {
+                value.remove("balance");
+            }
         }
         quota.insert("credits".to_owned(), Value::Object(value));
+    }
+    if let Some(reached) = rate_limits.spend_control_reached {
+        quota.insert(
+            document::PASSIVE_SPEND_AT.into(),
+            serde_json::json!(chrono::DateTime::<chrono::Utc>::from(observed_at)),
+        );
+        quota.insert(
+            "spend_control".to_owned(),
+            serde_json::json!({"reached": reached}),
+        );
     }
 }
 
@@ -2688,7 +2773,7 @@ pub(crate) fn response_used_quota_credits(parsed: &ParsedRateLimits) -> bool {
         && parsed
             .credits
             .as_ref()
-            .is_some_and(|credits| credits.has_credits || credits.unlimited)
+            .is_some_and(snapshot::credits_available)
 }
 
 #[cfg(test)]

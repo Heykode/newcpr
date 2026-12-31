@@ -210,6 +210,40 @@ async fn count_tokens_uses_its_own_operation_without_generation_budget() {
 }
 
 #[tokio::test]
+async fn compressed_messages_preserve_generation_extensions_and_count_bytes() {
+    for count in [false, true] {
+        let (path, response) = if count {
+            ("/v1/messages/count_tokens", json!({"input_tokens":9}))
+        } else {
+            ("/v1/messages", message())
+        };
+        let (router, execution) = fixture(Session::new(vec![wire(response)])).await;
+        let mut body = json!({"model":"model-a","messages":[{"role":"user","content":"你好"}],"extension":{"keep":true}});
+        if !count {
+            body["max_tokens"] = json!(12);
+        }
+        let raw = format!("  {body}\n");
+        let req = Request::post(path)
+            .header("x-api-key", "sk_messages_test")
+            .header("content-type", "application/json")
+            .header("content-encoding", "gzip")
+            .body(Body::from(super::gzip_body(&raw)))
+            .unwrap();
+        let response = router.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        match execution.captured.lock().unwrap().take().unwrap() {
+            Operation::Generate(op) if !count => {
+                assert_eq!(op.protocol_payload().body(), body.as_object().unwrap())
+            }
+            Operation::CountTokens(op) if count => {
+                assert_eq!(op.payload().body().as_ref(), raw.as_bytes())
+            }
+            _ => panic!("unexpected operation for {path}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn authentication_errors_use_messages_envelope() {
     let (router, _) = fixture(Session::new(vec![])).await;
     let response = router

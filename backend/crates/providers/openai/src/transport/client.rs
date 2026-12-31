@@ -207,8 +207,8 @@ mod connection_tests {
 }
 
 use std::{
-    collections::VecDeque,
     fmt,
+    num::NonZeroUsize,
     pin::Pin,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -223,6 +223,7 @@ use gateway_protocol::openai::{
     WS_REQUEST_HEADER_RESPONSES_LITE_CLIENT_METADATA_KEY, events::retry_after_seconds_from_body,
     sse::SseError,
 };
+use lru::LruCache;
 use reqwest::{
     Client, Response as ReqwestResponse, StatusCode,
     header::{HeaderMap, RETRY_AFTER},
@@ -260,42 +261,59 @@ type ReqwestClientCacheKey = (Option<String>, String, String, Duration);
 
 struct ReqwestClientCacheEntry {
     account_id: String,
-    key: ReqwestClientCacheKey,
     client: Client,
 }
 
-#[derive(Default)]
 struct ReqwestClientCache {
-    entries: VecDeque<ReqwestClientCacheEntry>,
+    entries: LruCache<ReqwestClientCacheKey, ReqwestClientCacheEntry>,
+}
+
+impl Default for ReqwestClientCache {
+    fn default() -> Self {
+        Self {
+            entries: LruCache::new(
+                NonZeroUsize::new(MAX_CACHED_REQWEST_CLIENTS).expect("positive client cache size"),
+            ),
+        }
+    }
 }
 
 impl ReqwestClientCache {
     fn get(&mut self, key: &ReqwestClientCacheKey) -> Option<Client> {
-        let index = self.entries.iter().position(|entry| &entry.key == key)?;
-        let entry = self.entries.remove(index)?;
-        let client = entry.client.clone();
-        self.entries.push_back(entry);
-        Some(client)
+        self.entries.get(key).map(|entry| entry.client.clone())
     }
 
-    fn insert(&mut self, entry: ReqwestClientCacheEntry) -> Client {
-        if let Some(client) = self.get(&entry.key) {
+    fn insert(&mut self, key: ReqwestClientCacheKey, entry: ReqwestClientCacheEntry) -> Client {
+        if let Some(client) = self.get(&key) {
             return client;
         }
-        while self.entries.len() >= MAX_CACHED_REQWEST_CLIENTS {
-            self.entries.pop_front();
-        }
         let client = entry.client.clone();
-        self.entries.push_back(entry);
+        self.entries.put(key, entry);
         client
     }
 
     fn evict_account(&mut self, account_id: &str) {
-        self.entries.retain(|entry| entry.account_id != account_id);
+        let keys = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.account_id == account_id)
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in keys {
+            self.entries.pop(&key);
+        }
     }
 
     fn evict_account_entries(&mut self) {
-        self.entries.retain(|entry| entry.account_id.is_empty());
+        let keys = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.account_id.is_empty())
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        for key in keys {
+            self.entries.pop(&key);
+        }
     }
 }
 
@@ -353,11 +371,13 @@ fn build_account_http_client_with_timeout(
     let mut clients = reqwest_clients()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    Ok(clients.insert(ReqwestClientCacheEntry {
-        account_id: account_id.to_owned(),
-        key: cache_key,
-        client,
-    }))
+    Ok(clients.insert(
+        cache_key,
+        ReqwestClientCacheEntry {
+            account_id: account_id.to_owned(),
+            client,
+        },
+    ))
 }
 
 pub fn evict_account_http_clients(account_id: &str) {

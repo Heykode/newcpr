@@ -712,7 +712,7 @@ async fn compile_runtime_snapshot(
         };
         if let Some(previous) = previous.filter(|_| models.is_none()) {
             if let Some(accounts) = previous.model_catalog_accounts.get(provider) {
-                catalog_accounts.insert(provider.clone(), accounts.clone());
+                catalog_accounts.insert(provider.clone(), Arc::clone(accounts));
             }
             if previous.exhaustive_provider_catalogs.contains(provider) {
                 exhaustive_provider_catalogs.insert(provider.clone());
@@ -739,12 +739,10 @@ async fn compile_runtime_snapshot(
         if catalogs.model_catalog_is_exhaustive(provider) {
             exhaustive_provider_catalogs.insert(provider.clone());
         }
+        let mut sources = BTreeMap::new();
         provider_models.extend(models.into_iter().map(|model| {
             if let Some(accounts) = model.catalog_accounts() {
-                catalog_accounts
-                    .entry(provider.clone())
-                    .or_default()
-                    .insert(model.upstream_model().as_str().to_owned(), accounts.clone());
+                sources.insert(model.upstream_model().as_str().to_owned(), accounts.clone());
             }
             let compiled = ProviderModel::new(
                 provider.clone(),
@@ -756,6 +754,9 @@ async fn compile_runtime_snapshot(
                 None => compiled,
             }
         }));
+        if !sources.is_empty() {
+            catalog_accounts.insert(provider.clone(), Arc::new(sources));
+        }
     }
 
     let mut groups = BTreeMap::new();
@@ -1072,7 +1073,8 @@ async fn compile_runtime_snapshot(
     })
 }
 
-type ModelCatalogAccounts = BTreeMap<ProviderKind, BTreeMap<String, BTreeSet<ProviderAccountId>>>;
+type ModelCatalogAccounts =
+    BTreeMap<ProviderKind, Arc<BTreeMap<String, BTreeSet<ProviderAccountId>>>>;
 
 /// 数据面使用的不可变配置快照。
 #[derive(Debug, Clone)]
