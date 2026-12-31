@@ -214,7 +214,7 @@ impl CodexBackendClient {
                 "http_sse",
                 &headers,
             );
-            let encoded = encode_request_body(&projection.body)
+            let encoded = encode_request_body(&projection.body, projection.body.as_object())
                 .map_err(CodexClientError::RequestBodyEncode)?;
             (encoded, trace)
         };

@@ -138,6 +138,10 @@ OpenAI 模型目录是发现结果，不是推理白名单。列表尚未包含�
 Client Key 账号范围及调度规则发往上游；实际不支持的模型仍由上游返回错误。
 此规则同时适用于即时选账号和账号并发等待，不放宽账号权限、健康或额度限制。
 
+`/v1/responses` 的 HTTP、SSE 和 WebSocket 出口不发送单账号的 `x-models-etag` 与
+`x-model-etag`，包括错误响应和响应元数据事件的 `headers`。网关内部仍使用这些提示刷新账号模型；
+其他端点不因这条规则过滤同名头。业务正文中的同名字段不变。
+
 除下述 JSON 入站解压和 multipart 上传保护外，Responses、Images 和 standalone Search HTTP body、
 WebSocket message 和 frame 不设置网关私有长度上限；协议可接受性由上游决定。
 
@@ -419,10 +423,13 @@ Responses 使用上游 HTTP/SSE 时，每次尝试从发送起，连接、上传
 连接另有 15 秒上限。错误正文超时保留已知的上游状态和请求 ID，不透传残缺正文或据此重放请求。
 成功响应头开启独立的 300 秒正文空闲计时，每收到一个数据块重新计时，不限制持续输出的总时长。
 
-Responses WebSocket 仅接受文本 `response.create`，同一连接串行执行。当前响应期间收到的后续业务帧
+Responses WebSocket 用文本 `response.create` 发起生成，同一连接串行执行。当前响应期间收到的后续创建帧
 留在有界接收队列中，待当前响应完成终结和写出后再逐条校验、准入与执行，不因请求提前到达而断开。
-这对齐 Codex 客户端 `stream_request` 持锁至本轮结束的串行行为，不表示支持额外控制消息类型。
 接收队列容量为 32 个事件，超载仍关闭连接；Ping/Pong、客户端关闭和服务关闭不等待队列中的请求执行。
+
+控制消息不创建新的推理请求。复用同一条上游 WebSocket 后，只忽略 `response_id` 与上一轮终态非空 ID
+完全相同的 `response.interrupt.accepted` 和 `response.interrupt.failed`。这两种迟到回执不算本轮首帧，
+不改变重放条件；本轮回执、归属不明的回执及未知事件仍按原顺序交付。
 
 上游 WS 每 25 秒发送 Ping 保活并回复上游 Ping，Ping/Pong 写入最多等待 5 秒，不设等待 Pong 的断开期限。
 绑定的上游 WS 发生 Close（任意关闭码）、EOF 或读写失败时，网关在当前请求结算完成且下游空闲后
@@ -436,6 +443,11 @@ Responses WebSocket 仅接受文本 `response.create`，同一连接串行执行
 带非成功 `status`/`status_code` 的错误，以及 `websocket_connection_limit_reached`、
 `previous_response_not_found` 控制错误仍保留原样。包装不增加重试、不生成成功用量，
 也不把失败记为成功。
+
+原生续接在仅交付可重放前导事件（如 `response.created`）后，若上游明确拒绝且满足完整重放条件，
+WebSocket 错误帧仍返回 `status: 400` 和 `previous_response_not_found`，保留关联 ID 和上游等待提示。
+客户端须移除旧 ID 并携带完整历史重发；网关不把原增量输入转交其他账号。
+已交付语义输出、发送结果不明或普通限流不因该规则获得重放资格。
 
 客户端使用 HTTP/SSE 时，OpenAI Provider 仍可能选择上游 WebSocket。
 客户端配置的 `supports_websockets` 只控制第一段连接，不是服务端传输策略开关。
@@ -887,6 +899,9 @@ concurrent proxy mutations return 409. OAuth commits still reject a deleted, cha
 OpenAI 的主、副周窗分别累计，取当日增量的最大值。只更新一个窗口、模型专属额度、短窗或元数据时，
 缺报周窗保留自己的排班进度，不补入本次额度展示或排序。xAI 账单缺少周比例时也保留已确认的进度；
 明确改为其他周期后，直到重新取得有效周读数才参与提前下班。局部刷新不延长无重置时间读数的有效期。
+OpenAI 被动反馈的通用周窗重置时间比同一窗口已确认的时间早超过 60 秒时，忽略这条反馈中的
+通用额度、套餐、点数与访问结论，独立具名额度仍可更新。相差不超过 60 秒按同一周期计量。
+旧排班进度缺少重置字段时保留账号额度和访问状态，按下一次有效周读数重新建立进度。
 账号列表的可选 `scheduleDuty` 为 `onDuty`、`offDuty`、`quotaReached`。
 固定账号的质量复测和连接诊断不受排班限制；普通账号请求并发与 WS 建连名额合同不变。
 
@@ -2211,12 +2226,19 @@ Worker 按 `expiresAt <= 当前时间` 判定到期。
 | --- | --- | --- |
 | `GET` | `/api/admin/dashboard/summary` | Dashboard 汇总；支持 `kind`、`startTime`、`endTime` |
 | `GET` | `/api/admin/dashboard/trend` | Dashboard 趋势；`kind=usage|latency|errors` |
+| `POST` | `/api/admin/queues` | 管理员只读查询，按输入顺序返回账号和 Client Key 的实时并发与排队数 |
 | `GET` | `/api/admin/usage/records` | 请求记录分页列表 |
 | `GET` | `/api/admin/usage/records/detail` | 按 `id` 查询请求详情 |
 | `GET` | `/api/admin/usage/records/summary` | 当前筛选条件的请求汇总 |
 | `GET` | `/api/admin/usage/insights/overview` | 用量、成本与成功率洞察 |
 | `GET` | `/api/admin/usage/insights/diagnostics` | 按维度聚合诊断 |
 | `GET` | `/api/admin/operations/errors` | 运维错误分页列表 |
+
+`/api/admin/queues` 请求体接受 `accountIds`、`clientKeyIds` 两个可选字符串数组，合计 1–200 个 ID。
+`data.accounts[]` 含 `accountId`、`ordinary`（普通）和 `reserved`（Guardian 预留），后两者各含
+`inFlight`（执行中）及 `waiting`（排队）。`data.clientKeys[]` 直接含 `clientKeyId`、`inFlight` 和 `waiting`。
+`0` 表示已读取且没有请求，`null` 表示对应计数不可用。查询不领取名额或推进队列，不含质量检测池。
+Redis 租约按查询时未到期的记录统计；进程内等待只反映当前实例。各计数独立采集，不构成原子快照。
 
 用量查询可组合页码/游标、时间范围、Provider、Client Key、账号、模型、route、transport、状态码、
 request/response/upstream ID、outcome 与搜索文本。诊断 `dimension` 可取 `model`、`keyModel`、

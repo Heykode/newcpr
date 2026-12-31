@@ -160,8 +160,11 @@
    reuse an old exact connection; unchanged values preserve normal reuse.
    Preserve empty and repeated values; changing only the header name is also a different identity.
    With active privacy rules, the preliminary egress lookup may use a unique scoped response owner. Physical checkout still matches the final exclusion headers.
-   Handshake models ETag is delivered only on the first actual generation, using `generate` from the projected upstream frame. Warmup
-   preserves the pooled ETag without delivering it; later reuse cannot reconfirm it.
+   The provider consumes the handshake models ETag only on the first actual generation, using `generate` from the projected upstream frame.
+   Warmup preserves the pooled hint; later reuse cannot reconfirm it. On Responses only, strip both model refresh hints
+   from client-facing HTTP, SSE and WS headers, including errors and metadata events. Preserve unrelated headers and payloads.
+   A late interrupt acknowledgement must match the previous nonempty terminal ID on the same socket and an exact
+   accepted/failed event type. It does not count as the new exchange's first reply or authorize a retry.
 5. Good: peer rejection while uploading is observed promptly. Base: small payload
    stays below the configured compression threshold. Bad: replay after metadata.
 6. Tests: partial upload/peer reply, ambiguous disconnect, Ping, compression,

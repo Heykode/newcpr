@@ -13,6 +13,7 @@ const snapshot = (page, total, ids) => ({ page, pageSize: 100, total, items: ids
 
 function harness(t) {
   const requests = []
+  const queues = []
   const timers = new Map()
   const visibility = vue.ref('visible')
   const account = vue.ref('account-a')
@@ -32,6 +33,7 @@ function harness(t) {
     require: name => ({
       'vue': vue,
       '@vueuse/core': { useDocumentVisibility: () => visibility },
+      '@/api/modules/queues': { getQueues: (params, options) => new Promise((resolve, reject) => queues.push({ params, options, resolve, reject })) },
       '@/api/modules/accounts': { getAccountConcurrency: (params, options) => new Promise((resolve, reject) => requests.push({ params, options, resolve, reject })) },
     })[name],
   })
@@ -48,8 +50,59 @@ function harness(t) {
     timers.delete(id)
     void timer.callback()
   }
-  return { requests, timers, visibility, account, open, pool, query, scope, tick }
+  return { requests, queues, timers, visibility, account, open, pool, query, scope, tick }
 }
+
+test('live counters are pool-specific, cancellable and independent of detail pages', async (t) => {
+  const h = harness(t)
+  const counts = { accounts: [{ accountId: 'account-a', ordinary: { inFlight: 5, waiting: 0 }, reserved: { inFlight: null, waiting: 2 } }] }
+  h.pool.value = 'reserved'
+  await vue.nextTick()
+  assert.equal(h.queues[0].options.signal.aborted, true)
+  h.queues[1].resolve(counts)
+  h.queues[0].resolve(counts)
+  await flush()
+  assert.equal(h.query.counts.value, counts.accounts[0].reserved)
+  h.pool.value = 'quality'
+  await vue.nextTick()
+  assert.equal(h.query.counts.value, undefined)
+  assert.equal(h.queues.length, 2)
+  h.pool.value = 'shared'
+  await vue.nextTick()
+  h.queues[2].reject(new Error('unavailable'))
+  h.requests[3].resolve(snapshot(1, 1, ['still-available']))
+  await flush()
+  assert.equal(h.query.data.value.total, 1)
+  assert.equal(h.query.counts.value, undefined)
+})
+
+test('slow queue reads survive detail refreshes without overlapping or leaving stale counts', async (t) => {
+  const h = harness(t)
+  const counts = inFlight => ({ accounts: [{ accountId: 'account-a', ordinary: { inFlight, waiting: 0 } }] })
+  h.queues[0].resolve(counts(7))
+  h.requests[0].resolve(snapshot(1, 7, ['a']))
+  await flush()
+  assert.equal(h.query.counts.value.inFlight, 7)
+  h.tick()
+  const slow = h.queues[1]
+  h.requests[1].resolve(snapshot(1, 0, []))
+  await flush()
+  h.tick()
+  assert.equal(slow.options.signal.aborted, false)
+  assert.equal(h.queues.length, 2)
+  assert.equal(h.query.counts.value, undefined)
+  h.requests[2].resolve(snapshot(1, 1, ['b']))
+  await flush()
+  assert.equal(h.query.data.value.items[0].leaseId, 'b')
+  slow.resolve(counts(1))
+  await flush()
+  assert.equal(h.query.counts.value.inFlight, 1)
+  h.tick()
+  assert.equal(h.queues.length, 3)
+  h.queues[2].reject(new Error('timeout'))
+  await flush()
+  assert.equal(h.query.counts.value, undefined)
+})
 
 test('concurrency refresh is bounded by its first page, deduplicates leases, and never overlaps', async (t) => {
   const h = harness(t)

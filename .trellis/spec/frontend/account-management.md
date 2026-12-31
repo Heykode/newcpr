@@ -1135,10 +1135,12 @@ Correct: pass only that row's ID and download the selected-account native result
 ## Concurrency Detail Refresh
 
 - Read ordinary, Guardian reserved and quality pools independently. The UI never changes lease acquisition or release.
-- The fixed-height scroll view fetches pages of 100, bounds each refresh by the first response's total, and deduplicates by lease ID. Missing legacy IDs retain every row.
-- Poll only while the dialog and document are visible. Account/pool changes, dismissal and disposal abort pending reads and invalidate their generation.
-- Publish only a complete refresh; keep the previous snapshot on transient refresh failure. Never turn displayed row counts into scheduling capacity.
-- Test bounded pagination under changing totals, duplicate IDs, stale responses, hidden/closed lifecycle, old-server compatibility and mobile overflow.
+- Let details grow with the rows and scroll the viewport. Fetch pages of 100, bound each refresh by the first response's total, and deduplicate by lease ID. Missing legacy IDs retain every row.
+- Refresh every five seconds only while the dialog and document are visible. Account/pool changes, dismissal and disposal abort pending reads and invalidate their generation.
+- Allow one queue read per visible account and pool at a time. If it spans a refresh, hide the stale counts and keep refreshing details without canceling or duplicating the slow read.
+- Publish only a complete detail refresh; keep the previous snapshot on transient detail failure. Read ordinary and reserved queue counts independently of the detail pages. Quality has no queue projection. A failed queue read or null field is unknown, never zero or a reason to discard details.
+- For client keys, query the current page in batches of at most 200 while the concurrency column and document are visible. Support manual refresh, cancel superseded reads, and preserve the configured limits when counts are unavailable. Do not infer scheduling capacity from row counts.
+- Test bounded pagination under changing totals, duplicate IDs, stale responses, hidden/closed lifecycle, old-server compatibility, key batches, refresh and mobile overflow.
 
 ## Codex Quota Overdraft Presentation
 

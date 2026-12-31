@@ -2562,6 +2562,28 @@ mod guardian_pool {
                 .unwrap()[&ids[0]],
             1
         );
+        use gateway_admin::{model::observability::QueueCounts, ports::store::QueueStore};
+        use gateway_store::redis::{RedisClientAdmissionRepository, RedisQueueStore};
+        let queues = RedisQueueStore::new(
+            fixture.repository.clone(),
+            RedisClientAdmissionRepository::new(fixture.connection.clone(), &fixture.namespace)
+                .unwrap(),
+        );
+        let lookup = [ids[0].clone(), ids[1].clone(), ids[0].clone()];
+        for (pool, waiting, active) in [
+            (ProviderConcurrencyPool::Shared, 1, 2),
+            (ProviderConcurrencyPool::Reserved, 2, 1),
+        ] {
+            let count = QueueCounts {
+                waiting: Some(waiting),
+                in_flight: Some(active),
+            };
+            let empty = QueueCounts {
+                waiting: Some(0),
+                in_flight: Some(0),
+            };
+            assert_eq!(queues.accounts(&lookup, pool).await, [count, empty, count]);
+        }
         for waiter in waiters {
             waiter.release().await.unwrap();
         }

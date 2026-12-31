@@ -35,8 +35,23 @@ malformed terminals and explicit failed statuses are not success.
   flags do not supersede `/usage` spend control or overage limits.
   Old documents without a general clock use the document time; explicit null
   means no general reading yet.
-- Metadata-only samples advance the document CAS version, not the quota-window
-  clock. Fence merges, nonempty settings saves and warmup claims on the document
+- Check each passive weekly reset against the latest accepted general window,
+  including a reset without a percentage. Fall back to the matching scheduling
+  reading and its progress when the boundary is unavailable. A regression of
+  more than 60 seconds rejects that sample's entire general bucket and related
+  metadata, not independent named buckets. Re-evaluate after a CAS conflict.
+  Active observations can still correct a reset.
+- Keep equal-duration primary and secondary readings separate. Carry progress
+  across a slot change only for an unambiguous match. A reset-only window
+  participates in that match even without a scheduling reading. Retain confirmed
+  boundaries across short-only or undated samples and restarts, without adding
+  missing windows to display, ranking or daily usage. An explicit `reset_at: null`
+  is valid; discard legacy progress missing the field without discarding the
+  quota snapshot or access decision. Rebuild on the next valid reading.
+- Metadata-only samples advance an existing document's CAS version, not the
+  quota-window clock. Without an existing observation, retain metadata for the
+  first window in that batch; do not write an empty quota or report invalid data.
+  Fence merges, nonempty settings saves and warmup claims on the document
   and access versions. PostgreSQL and the memory store reject same-version
   merges unless the delayed general write advances access before the document
   time. Retry with current settings only for the same provider and credential

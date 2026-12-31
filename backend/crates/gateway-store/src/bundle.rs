@@ -206,6 +206,10 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
             )?,
         }),
         Arc::new(postgres::PgAdminClientKeyStore::new(pool.clone())),
+        Arc::new(redis::RedisQueueStore::new(
+            credential_leases.clone(),
+            client_admissions.clone(),
+        )),
         Arc::new(
             postgres::PgAdminObservabilityStore::new(
                 pool.clone(),

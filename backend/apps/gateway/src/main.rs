@@ -2,6 +2,13 @@ use std::{error::Error, io};
 
 use provider_openai::ensure_rustls_provider;
 
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     ensure_rustls_provider();
     let mut arguments = gateway_host::system_update::startup_arguments()?;

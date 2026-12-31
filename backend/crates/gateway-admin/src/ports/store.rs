@@ -1087,6 +1087,7 @@ pub struct AdminStorePorts {
     accounts: AdminAccountStorePorts,
     auth: Arc<dyn AuthStore>,
     client_keys: Arc<dyn ClientKeyStore>,
+    queues: Arc<dyn QueueStore>,
     observability: Arc<dyn ObservabilityStore>,
     settings: Arc<dyn SettingsStore>,
     backup: BackupStorePorts,
@@ -1141,6 +1142,7 @@ impl AdminStorePorts {
         accounts: AdminAccountStorePorts,
         auth: Arc<dyn AuthStore>,
         client_keys: Arc<dyn ClientKeyStore>,
+        queues: Arc<dyn QueueStore>,
         observability: Arc<dyn ObservabilityStore>,
         settings: Arc<dyn SettingsStore>,
         backup: BackupStorePorts,
@@ -1149,6 +1151,7 @@ impl AdminStorePorts {
             accounts,
             auth,
             client_keys,
+            queues,
             observability,
             settings,
             backup,
@@ -1191,6 +1194,11 @@ impl AdminStorePorts {
     #[must_use]
     pub fn client_keys(&self) -> Arc<dyn ClientKeyStore> {
         self.client_keys.clone()
+    }
+
+    #[must_use]
+    pub fn queues(&self) -> Arc<dyn QueueStore> {
+        self.queues.clone()
     }
 
     #[must_use]
@@ -1276,4 +1284,19 @@ pub trait UsageBillingProjector: Send + Sync {
         &self,
         fact: &UsageCalculatedBillingFact,
     ) -> Result<crate::model::analytics::UsageBillingProjection, crate::AdminError>;
+}
+
+/// 按输入顺序读取已经装配的队列与租约，不参与准入和队位分配
+#[async_trait]
+pub trait QueueStore: Send + Sync {
+    async fn accounts(
+        &self,
+        ids: &[gateway_core::account::ProviderAccountId],
+        pool: gateway_core::provider_ports::ProviderConcurrencyPool,
+    ) -> Vec<crate::model::observability::QueueCounts>;
+
+    async fn keys(
+        &self,
+        ids: &[gateway_core::policy::ClientApiKeyId],
+    ) -> Vec<crate::model::observability::QueueCounts>;
 }

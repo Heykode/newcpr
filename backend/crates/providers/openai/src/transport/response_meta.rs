@@ -4,6 +4,7 @@ use std::{borrow::Cow, fmt};
 
 use bytes::Bytes;
 use gateway_protocol::openai::events::{is_codex_quota_header_name, is_rate_limit_header_name};
+use gateway_protocol::openai::{MODEL_ETAG_HEADER, MODELS_ETAG_HEADER};
 use reqwest::header::{HeaderMap, SET_COOKIE};
 
 use super::diagnostics::CodexUpstreamDiagnostics;
@@ -29,7 +30,7 @@ impl CodexResponseMetadata {
         let (_, value) = self
             .client_headers
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("x-model-etag"))?;
+            .find(|(name, _)| name.eq_ignore_ascii_case(MODEL_ETAG_HEADER))?;
         let tag = std::str::from_utf8(value).ok()?.trim();
         (!tag.is_empty()).then_some(ModelRefreshHint::Model(tag.into()))
     }
@@ -60,9 +61,9 @@ impl ResponseChunk {
                 _ => None,
             }
         };
-        read("x-models-etag")
+        read(MODELS_ETAG_HEADER)
             .map(ModelRefreshHint::Catalog)
-            .or_else(|| read("x-model-etag").map(ModelRefreshHint::Model))
+            .or_else(|| read(MODEL_ETAG_HEADER).map(ModelRefreshHint::Model))
     }
 }
 
@@ -191,7 +192,7 @@ fn observe_typed_response_header(metadata: &mut CodexResponseMetadata, name: &st
         return;
     }
     match name.trim().to_ascii_lowercase().as_str() {
-        "x-models-etag" => metadata.models_etag = Some(value.to_string()),
+        MODELS_ETAG_HEADER => metadata.models_etag = Some(value.to_string()),
         "x-reasoning-included" => metadata.reasoning_included = true,
         _ => {}
     }

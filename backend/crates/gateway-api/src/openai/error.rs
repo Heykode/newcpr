@@ -3,7 +3,7 @@
 use axum::{
     Json,
     body::Body,
-    http::{HeaderName, HeaderValue, StatusCode, header::CONTENT_TYPE},
+    http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 use gateway_core::{
@@ -274,13 +274,7 @@ pub fn engine_error_response(error: &EngineError) -> Response {
         {
             response.headers_mut().insert(CONTENT_TYPE, content_type);
         }
-        for header in upstream.headers() {
-            let Ok(name) = HeaderName::from_bytes(header.name().as_bytes()) else {
-                continue;
-            };
-            let Ok(value) = HeaderValue::from_bytes(header.value()) else {
-                continue;
-            };
+        for (name, value) in super::responses::forwardable_response_headers(upstream.headers()) {
             response.headers_mut().append(name, value);
         }
         if preferred_response_request_id(|name| response.headers().get(name)?.to_str().ok())

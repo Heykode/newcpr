@@ -25,14 +25,24 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 100))
     }
     browser = await chromium.launch({ headless: true })
-    for (const width of [1440, 390]) {
+    for (const width of [1440, 390, 320]) {
       const page = await browser.newPage({ locale: 'zh-CN', viewport: { width, height: 1000 }, reducedMotion: 'reduce' })
       page.setDefaultTimeout(30000)
       const errors = []
+      let queueReads = 0
       page.on('pageerror', error => errors.push(error.message))
       await page.route('**/*', (route) => {
         const url = new URL(route.request().url())
         assert.equal(url.origin, base, 'fixture must not contact any external backend')
+        if (url.pathname === '/dev/api/admin/queues') {
+          assert.equal(route.request().method(), 'POST')
+          assert.deepEqual(route.request().postDataJSON(), { clientKeyIds: ['synthetic-key'] })
+          queueReads++
+          return route.fulfill({ json: { code: 200, message: 'ok', data: {
+            accounts: [],
+            clientKeys: [{ clientKeyId: 'synthetic-key', inFlight: 1, waiting: queueReads === 1 ? 0 : 3 }],
+          } } })
+        }
         if (url.pathname === '/dev/api/admin/client-keys') {
           return route.fulfill({ json: { code: 200, message: 'ok', data: { items: [{
             id: 'synthetic-key',
@@ -64,6 +74,29 @@ async function main() {
       ]) {
         const isListRequest = request => new URL(request.url()).pathname === `/dev/api/admin/${endpoint}`
         await Promise.all([page.waitForRequest(isListRequest), page.goto(`${base}/${path}`)])
+        if (path === 'api-keys') {
+          await page.locator('[data-key-concurrency]').filter({ hasText: '1 / 2' }).first().waitFor()
+          assert.equal((await page.locator('[data-key-waiting]').first().textContent()).trim(), '0')
+          await page.getByRole('button', { name: '刷新并发和排队' }).click()
+          await page.locator('[data-key-waiting]').filter({ hasText: '3' }).first().waitFor()
+          assert.equal(queueReads, 2)
+          if (width < 768) {
+            const name = page.getByText('Synthetic key', { exact: true })
+            const nameBox = await name.boundingBox()
+            const actions = await page.locator('tbody td[data-column-key="actions"]').first().boundingBox()
+            assert.ok(nameBox.x + nameBox.width <= actions.x, `key name under actions at ${width}px`)
+          }
+          for (const selector of ['[data-key-concurrency]', '[data-key-waiting]']) {
+            const readable = await page.locator(selector).first().evaluate((el) => {
+              const range = document.createRange()
+              range.selectNodeContents(el)
+              return [...range.getClientRects()].every(r =>
+                el.contains(document.elementFromPoint(r.right - 1, r.top + r.height / 2)))
+            })
+            assert.ok(readable, `${selector} covered in the ${width}px initial viewport`)
+          }
+          await page.screenshot({ path: `${output}/queues-${width}.png`, fullPage: true })
+        }
         const storageKey = `codex-proxy:table-sort:${path}`
         if (width === 1440) {
           const query = page.waitForRequest((request) => {

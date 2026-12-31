@@ -15,12 +15,27 @@ use super::history::{ChatItem, ChatStream, HistoryItem, fingerprint};
 #[derive(Default)]
 pub(super) struct WebSocketContinuationState {
     latest_response_id: Option<String>,
+    defer_failed_continuation: bool,
     history: Option<HttpHistory>,
 }
 
 impl WebSocketContinuationState {
-    pub(super) fn clear_http_history(&mut self) {
+    pub(super) fn begin_websocket_request(&mut self, defer: bool) {
         self.history = None;
+        self.defer_failed_continuation = defer && self.latest_response_id.is_some();
+    }
+
+    pub(super) fn defer_failed_continuation(&self) -> bool {
+        self.defer_failed_continuation
+    }
+
+    pub(super) fn is_late_interrupt_reply(&self, event: &Value) -> bool {
+        matches!(
+            event.get("type").and_then(Value::as_str),
+            Some("response.interrupt.accepted" | "response.interrupt.failed")
+        ) && self.latest_response_id().is_some_and(|id| {
+            !id.trim().is_empty() && event.get("response_id").and_then(Value::as_str) == Some(id)
+        })
     }
 
     pub(super) fn latest_response_id(&self) -> Option<&str> {
@@ -60,7 +75,6 @@ impl WebSocketContinuationState {
             request.set_previous_response_id(Some(id));
         }
         Self {
-            latest_response_id: None,
             history: Some(HttpHistory {
                 input,
                 total: input,
@@ -68,6 +82,7 @@ impl WebSocketContinuationState {
                 protocol,
                 chat: ChatStream::default(),
             }),
+            ..Self::default()
         }
     }
 

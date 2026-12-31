@@ -103,7 +103,33 @@ impl<K> Default for LocalCapacityNotifications<K> {
     }
 }
 
+fn add_local_depths<K: Eq + Hash>(queue: &LocalQueue<K>, keys: &[K], counts: &mut [usize]) {
+    let state = queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (key, count) in keys.iter().zip(counts) {
+        *count += state.queues.get(key).map_or(0, VecDeque::len);
+    }
+}
+
 impl<K: Eq + Hash> LocalCapacityNotifications<K> {
+    /// 单机各选择器持有独立队列，按有效订阅汇总，不参与唤醒或取得队位
+    #[must_use]
+    pub fn depths(&self, keys: &[K]) -> Vec<usize> {
+        let queues = self
+            .queues
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect::<Vec<_>>();
+        let mut counts = vec![0; keys.len()];
+        for queue in queues {
+            add_local_depths(&queue, keys, &mut counts);
+        }
+        counts
+    }
+
     #[must_use]
     pub fn subscribe(&self) -> ConcurrencyWaitQueue<K> {
         let queue = ConcurrencyWaitQueue::default();
@@ -151,6 +177,13 @@ impl<K> Default for ConcurrencyWaitQueue<K> {
 }
 
 impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
+    #[must_use]
+    pub fn depths(&self, keys: &[K]) -> Vec<usize> {
+        let mut counts = vec![0; keys.len()];
+        add_local_depths(&self.state, keys, &mut counts);
+        counts
+    }
+
     /// 仅通知当前队首重查容量，实际名额仍由准入端口裁决
     pub fn notify_capacity_available(&self, key: &K) {
         if let Some(head) = record_release(&self.state, key) {

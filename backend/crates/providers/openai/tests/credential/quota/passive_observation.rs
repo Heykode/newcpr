@@ -47,6 +47,43 @@ async fn passive_quota_retains_capture_time_and_rejects_stale_buffered_samples()
 }
 
 #[tokio::test]
+async fn first_plan_only_observation_does_not_create_an_invalid_quota() {
+    let store = Arc::new(MemoryAccountStore::default());
+    let id = "acct_initial_plan_only";
+    create_account(&store, id).await;
+    let account = store.account(id).unwrap();
+    let service = quota_service(&store);
+    let now = SystemTime::now();
+    let plan = CodexRateLimitObservation::from_headers(
+        &[("x-codex-plan-type".into(), "team".into())],
+        now,
+    )
+    .unwrap();
+    assert!(
+        !service
+            .synchronize_passive_rate_limits(
+                &account,
+                std::slice::from_ref(&plan),
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(store.quota_json(id).is_none());
+    assert!(
+        service
+            .synchronize_passive_rate_limits(
+                &account,
+                &[plan, sample("8", now + Duration::from_secs(1))],
+                QuotaRefreshAuthority::ObserveAccess,
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.account(id).unwrap().plan_type(), Some("team"));
+}
+
+#[tokio::test]
 async fn malformed_final_window_rejects_the_whole_passive_write() {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_invalid_final_window";

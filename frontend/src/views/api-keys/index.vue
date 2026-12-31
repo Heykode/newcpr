@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import type { ApiKey } from '@/api'
+import { RefreshCw } from '@lucide/vue'
+import { useMediaQuery } from '@vueuse/core'
 import { ref, shallowRef, watch } from 'vue'
 import BaseButton from '@/components/base/BaseButton.vue'
 import BaseCard from '@/components/base/BaseCard.vue'
 import BaseCheckbox from '@/components/base/BaseCheckbox.vue'
 import BaseConfirmModal from '@/components/base/BaseConfirmModal.vue'
+import BaseIconButton from '@/components/base/BaseIconButton.vue'
 import BaseModal from '@/components/base/BaseModal/index.vue'
 import BasePageHeader from '@/components/base/BasePageHeader.vue'
 
@@ -34,6 +37,7 @@ import ApiKeyUseModal from './components/ApiKeyUseModal.vue'
 import { useApiKeyMutations } from './composables/useApiKeyMutations'
 import { useApiKeysQuery } from './composables/useApiKeysQuery'
 import { useApiKeyUse } from './composables/useApiKeyUse'
+import { useKeyQueues } from './composables/useKeyQueues'
 import { apiKeyColumns } from './constants'
 
 const ruler = useColumnRuler('api-keys')
@@ -59,6 +63,12 @@ const {
   handlePageSizeChange,
   handleSortChange,
 } = useApiKeysQuery()
+
+const compact = useMediaQuery('(max-width: 767px)')
+const limitsVisible = () => columns.visibleColumns.value.some(column => column.key === 'limits')
+const { counts, loading: queuesLoading, reload: reloadQueues } = useKeyQueues(
+  () => limitsVisible() ? apiKeys.value.map(key => key.id) : [],
+)
 
 const {
   groups,
@@ -179,6 +189,9 @@ watch(
           @delete-selected="showDeleteModal = true"
         >
           <template #columns>
+            <BaseIconButton v-if="limitsVisible()" :label="t('keys.page.refreshQueues')" :loading="queuesLoading" :disabled="!apiKeys.length" @click="reloadQueues">
+              <RefreshCw class="size-4" />
+            </BaseIconButton>
             <BaseTableColumnSettings
               :label="t('common.table.keyColumns')"
               :ruler="ruler"
@@ -191,7 +204,7 @@ watch(
       </template>
 
       <template #body>
-        <div class="flex h-full min-h-0 flex-col">
+        <div class="@container/key-list flex h-full min-h-0 flex-col">
           <BaseTable
             :ruler="ruler"
             class="min-h-0 flex-1"
@@ -219,7 +232,14 @@ watch(
               />
             </template>
             <template #identity="{ row }">
-              <ApiKeyIdentityCell :api-key="row" />
+              <!-- Leave room for selection (48px), three pinned actions (144px) and cell padding. -->
+              <div :class="{ 'max-w-[clamp(2rem,calc(100cqw-216px),100%)]': compact }">
+                <ApiKeyIdentityCell :api-key="row" />
+                <div v-if="compact && limitsVisible()" class="mt-0.5 flex flex-wrap gap-x-2 text-xs wrap-anywhere text-cp-text-secondary tabular-nums">
+                  <span data-key-concurrency :aria-label="t('keys.page.concurrency')">{{ counts.get(row.id)?.inFlight ?? '—' }} / {{ row.maxConcurrency || '∞' }}</span>
+                  <span :class="{ 'text-cp-warning-text': counts.get(row.id)?.waiting }">{{ t('keys.page.waiting') }} <span data-key-waiting>{{ counts.get(row.id)?.waiting ?? '—' }}</span></span>
+                </div>
+              </div>
             </template>
             <template #prefix="{ row }">
               <ApiKeyPrefixCell
@@ -239,8 +259,14 @@ watch(
                 <dt class="text-cp-text-tertiary">
                   {{ t('keys.page.concurrency') }}
                 </dt>
-                <dd class="m-0 truncate text-cp-text" :title="String(row.maxConcurrency || '∞')">
-                  {{ row.maxConcurrency || '∞' }}
+                <dd class="m-0 wrap-anywhere text-cp-text" data-key-concurrency>
+                  {{ counts.get(row.id)?.inFlight ?? '—' }} / {{ row.maxConcurrency || '∞' }}
+                </dd>
+                <dt class="text-cp-text-tertiary">
+                  {{ t('keys.page.waiting') }}
+                </dt>
+                <dd class="m-0 wrap-anywhere" :class="counts.get(row.id)?.waiting ? 'text-cp-warning-text' : 'text-cp-text'" data-key-waiting>
+                  {{ counts.get(row.id)?.waiting ?? '—' }}
                 </dd>
                 <dt class="text-cp-text-tertiary" :aria-description="t('common.units.requestsPerMinute')">
                   {{ t('keys.page.requestRate') }}

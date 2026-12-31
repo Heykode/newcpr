@@ -538,6 +538,36 @@ impl RedisCredentialLeaseRepository {
         Ok([active, fence, started])
     }
 
+    pub(super) async fn live_counts(
+        &self,
+        ids: &[ProviderAccountId],
+        pool: ProviderConcurrencyPool,
+        waiting: bool,
+    ) -> Option<Vec<usize>> {
+        // 与领取和释放使用相同的 Redis 时钟与过期边界，不执行回收。
+        let mut connection = self.connection.clone();
+        let mut counts = Vec::with_capacity(ids.len());
+        for batch in ids.chunks(RUNTIME_SIGNAL_BATCH_SIZE) {
+            let mut pipeline = redis::pipe();
+            for id in batch {
+                let [mut key, _, _] = self.scheduling_keys(id.as_str(), pool).ok()?;
+                if waiting {
+                    key.push_str(":waiting");
+                }
+                pipeline.cmd("EVAL")
+                    .arg("local t = redis.call('TIME'); local now = tonumber(t[1])*1000 + math.floor(tonumber(t[2])/1000); return redis.call('ZCOUNT', KEYS[1], '('..now, '+inf')")
+                    .arg(1).arg(key);
+            }
+            counts.extend(
+                pipeline
+                    .query_async::<Vec<usize>>(&mut connection)
+                    .await
+                    .ok()?,
+            );
+        }
+        Some(counts)
+    }
+
     pub(super) async fn concurrency_page(
         &self,
         account_id: &str,

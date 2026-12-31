@@ -6,9 +6,15 @@ use std::{
     sync::Arc,
 };
 
+use crate::model::{
+    PageSize,
+    observability::{AccountQueues, QueueSnapshot},
+};
+use crate::ports::store::QueueStore;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Timelike as _, Utc};
 use gateway_core::{account::ProviderAccountId, routing::ProviderKind, time::DeploymentTimeZone};
+use gateway_core::{policy::ClientApiKeyId, provider_ports::ProviderConcurrencyPool};
 
 use crate::{
     model::{
@@ -48,6 +54,12 @@ const HEALTH_TIMELINE_STABLE_RELIABILITY: f64 = 95.0;
 /// API 消费的观测控制面服务。
 #[async_trait]
 pub trait ObservabilityService: Send + Sync {
+    async fn queue_snapshot(
+        &self,
+        accounts: Vec<ProviderAccountId>,
+        keys: Vec<ClientApiKeyId>,
+    ) -> Result<QueueSnapshot, AdminError>;
+
     async fn export_diagnostics(
         &self,
         target: crate::model::diagnostics::DiagnosticTarget,
@@ -106,6 +118,7 @@ pub trait ObservabilityService: Send + Sync {
 }
 
 pub(crate) struct DefaultObservabilityService {
+    queues: Arc<dyn QueueStore>,
     store: Arc<dyn ObservabilityStore>,
     accounts: Arc<dyn AccountStore>,
     settings: Arc<dyn SettingsStore>,
@@ -117,6 +130,7 @@ impl DefaultObservabilityService {
     #[must_use]
     pub(crate) fn new_with_timezone(
         store: Arc<dyn ObservabilityStore>,
+        queues: Arc<dyn QueueStore>,
         accounts: Arc<dyn AccountStore>,
         settings: Arc<dyn SettingsStore>,
         providers: ProviderAdminRegistry,
@@ -124,6 +138,7 @@ impl DefaultObservabilityService {
     ) -> Self {
         Self {
             store: Arc::new(store_cache::CachedObservabilityStore::new(store)),
+            queues,
             accounts,
             settings,
             providers,
@@ -231,6 +246,42 @@ impl DefaultObservabilityService {
 
 #[async_trait]
 impl ObservabilityService for DefaultObservabilityService {
+    async fn queue_snapshot(
+        &self,
+        accounts: Vec<ProviderAccountId>,
+        keys: Vec<ClientApiKeyId>,
+    ) -> Result<QueueSnapshot, AdminError> {
+        let limit = usize::from(PageSize::MAX);
+        if !(1..=limit).contains(&(accounts.len() + keys.len())) {
+            return Err(AdminError::invalid(format!(
+                "账号和 Key 的 ID 数量合计须为 1 到 {limit} 个"
+            )));
+        }
+        let (ordinary, reserved, counts) = tokio::join!(
+            self.queues
+                .accounts(&accounts, ProviderConcurrencyPool::Shared),
+            self.queues
+                .accounts(&accounts, ProviderConcurrencyPool::Reserved),
+            self.queues.keys(&keys),
+        );
+        Ok(QueueSnapshot {
+            accounts: accounts
+                .into_iter()
+                .enumerate()
+                .map(|(i, account_id)| AccountQueues {
+                    account_id,
+                    ordinary: ordinary.get(i).copied().unwrap_or_default(),
+                    reserved: reserved.get(i).copied().unwrap_or_default(),
+                })
+                .collect(),
+            client_keys: keys
+                .into_iter()
+                .enumerate()
+                .map(|(i, id)| (id, counts.get(i).copied().unwrap_or_default()))
+                .collect(),
+        })
+    }
+
     async fn export_diagnostics(
         &self,
         target: crate::model::diagnostics::DiagnosticTarget,

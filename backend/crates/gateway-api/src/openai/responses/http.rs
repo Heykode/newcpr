@@ -194,7 +194,15 @@ const fn is_private_or_loopback(address: IpAddr) -> bool {
 
 /// 编码完整 canonical event 集合，并在完整 JSON 成功后提交下游。
 pub async fn collect_execution_response(session: Box<dyn ExecutionSession>) -> Response {
-    collect_execution_response_as(session, HttpResponseFormat::Responses).await
+    responses_egress(collect_execution_response_as(session, HttpResponseFormat::Responses).await)
+}
+
+fn responses_egress(mut response: Response) -> Response {
+    // 单账号的版本不能代表网关聚合目录。只在 Responses 最终出口过滤。
+    use gateway_protocol::openai::{MODEL_ETAG_HEADER, MODELS_ETAG_HEADER};
+    response.headers_mut().remove(MODELS_ETAG_HEADER);
+    response.headers_mut().remove(MODEL_ETAG_HEADER);
+    response
 }
 
 pub(in crate::openai) async fn collect_execution_response_as(
@@ -360,7 +368,7 @@ async fn stream_responses(
         HttpResponseFormat::Responses,
         digests,
     );
-    super::keepalive::response(first, commit).await
+    responses_egress(super::keepalive::response(first, commit).await)
 }
 
 pub(in crate::openai) async fn stream_execution_response_as(

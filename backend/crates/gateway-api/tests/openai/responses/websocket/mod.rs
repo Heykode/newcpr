@@ -326,7 +326,7 @@ struct AtomicFailureTrace {
     finalized: AtomicBool,
     downstream_websocket_connection_ids: Mutex<Vec<String>>,
     request_turn_headers: Mutex<Vec<[Option<String>; 2]>>,
-    initial_errors: Mutex<std::collections::VecDeque<EngineError>>,
+    pending_errors: Mutex<std::collections::VecDeque<EngineError>>,
     first_batch: Mutex<Option<CoordinatedEvent>>,
     commit_error: Mutex<Option<EngineError>>,
     after_first_error: Mutex<Option<EngineError>>,
@@ -346,7 +346,12 @@ impl ExecutionSession for AtomicFailureSession {
     fn next_event(&mut self) -> BoxFuture<'_, Result<Option<CoordinatedEvent>, EngineError>> {
         Box::pin(async move {
             let next_call = self.trace.next_calls.fetch_add(1, Ordering::AcqRel);
-            if let Some(error) = self.trace.initial_errors.lock().unwrap().pop_front() {
+            if next_call == 0
+                && let Some(batch) = self.trace.first_batch.lock().unwrap().take()
+            {
+                return Ok(Some(batch));
+            }
+            if let Some(error) = self.trace.pending_errors.lock().unwrap().pop_front() {
                 self.trace.finalized.store(true, Ordering::Release);
                 return Err(error);
             }
@@ -363,14 +368,7 @@ impl ExecutionSession for AtomicFailureSession {
                 return Err(error);
             }
             match next_call {
-                0 => Ok(Some(
-                    self.trace
-                        .first_batch
-                        .lock()
-                        .unwrap()
-                        .take()
-                        .unwrap_or_else(atomic_failure_batch),
-                )),
+                0 => Ok(Some(atomic_failure_batch())),
                 1 => {
                     let active = self.trace.interrupt_owner.lock().unwrap().take();
                     if let Some(active) = active {
@@ -515,8 +513,8 @@ impl ExecutionService for AtomicFailureExecution {
     }
 }
 
-fn atomic_failure_batch() -> CoordinatedEvent {
-    let started = ProviderEvent::canonical_with_wire(
+fn created_event() -> ProviderEvent {
+    ProviderEvent::canonical_with_wire(
         vec![GatewayEvent::Started(ResponseMeta::new(
             "resp_ws_atomic",
             "model-a",
@@ -534,7 +532,11 @@ fn atomic_failure_batch() -> CoordinatedEvent {
             }),
         )
         .expect("created wire"),
-    );
+    )
+}
+
+fn atomic_failure_batch() -> CoordinatedEvent {
+    let started = created_event();
     let failed = ProviderEvent::wire(
         ProtocolWireEvent::json(
             "openai",
