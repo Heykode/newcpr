@@ -199,7 +199,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
         Arc::new(AdminAuthStoreAdapter {
             standby: config.standby,
             security: postgres::PgAdminSecurityAuditRepository::new(pool.clone()),
-            settings: postgres::PgRuntimeSettingsRepository::new(pool.clone()),
+            control_plane: postgres::PgControlPlaneRepository::new(pool.clone()),
             state: redis::RedisAdminAuthStateRepository::new(
                 redis_connection.clone(),
                 REDIS_NAMESPACE,
@@ -300,6 +300,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
             ),
             Arc::new(redis::RedisRuntimeChangeRepository::new(
                 redis_client,
+                redis_connection.clone(),
                 REDIS_NAMESPACE,
             )?),
         ),

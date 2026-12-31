@@ -322,6 +322,10 @@ impl XaiAdminProvider {
 
 #[async_trait]
 impl ProviderAdmin for XaiAdminProvider {
+    fn needs_rolling_usage_for_quota(&self, authentication_kind: &str) -> bool {
+        authentication_kind == crate::credential::XAI_AUTHENTICATION_KIND_OAUTH
+    }
+
     fn account_capabilities(
         &self,
         _account_id: &ProviderAccountId,

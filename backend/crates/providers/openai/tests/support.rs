@@ -217,6 +217,14 @@ impl MemoryAccountStore {
         stored.account = stored.account.clone().with_auto_use_quota_credits(true);
     }
 
+    pub(crate) fn set_rpm_limit(&self, id: &str, limit: u32) {
+        let mut accounts = self.accounts.lock().unwrap();
+        let stored = accounts
+            .get_mut(&ProviderAccountId::new(id).unwrap())
+            .unwrap();
+        stored.account = stored.account.clone().with_rpm_limit(Some(limit));
+    }
+
     pub(crate) fn provider_list_reads(&self) -> usize {
         self.provider_list_reads.load(Ordering::SeqCst)
     }
@@ -398,6 +406,7 @@ impl ProviderAccountStore for MemoryAccountStore {
         if stored.account.revision() != update.account.revision()
             || !stored.account.enabled()
             || stored.account.quota_settings() != update.account.quota_settings()
+            || stored.account.auto_use_quota_credits() != update.account.auto_use_quota_credits()
             || stored.account.credential_state() != update.account.credential_state()
             || stored.account.quota().access() != update.account.quota().access()
             || stored.account.quota().observed_at() != update.account.quota().observed_at()
@@ -1169,6 +1178,7 @@ fn rebuild_account(current: &ProviderAccount, rebuild: AccountRebuild) -> Provid
         rebuild.last_error_message,
     )
     .with_scheduling(current.concurrency_limit(), current.weight())
+    .with_rpm_limit(current.rpm_limit())
     .with_auto_use_quota_credits(current.auto_use_quota_credits())
     .with_quota_settings(current.quota_settings().clone(), current.quota_paused())
     .with_turn_state_injection_enabled(current.turn_state_injection_enabled())
@@ -1622,6 +1632,7 @@ impl ProviderLeasePort for TestLeaseCoordinator {
 #[derive(Default)]
 pub(crate) struct MemorySessionAffinity {
     resources: Mutex<BTreeMap<String, TestResource>>,
+    pub(crate) before_admission: StorePause,
     pub(crate) resource_reads: AtomicUsize,
 
     cursors: Mutex<HashMap<(String, String), u64>>,
@@ -1854,6 +1865,7 @@ impl ProviderSessionAffinityPort for MemorySessionAffinity {
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
             use gateway_core::provider_ports::ProviderAccountAdmission;
+            self.before_admission.wait().await;
             let claim = admission.session();
             if let Some(claim) = claim {
                 self.delay_operation(if claim.expected.is_none() {

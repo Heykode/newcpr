@@ -6,6 +6,12 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn google_api_key_authenticates_native_endpoints_without_changing_wire() {
+    for compressed in [false, true] {
+        check_native_wire(compressed).await;
+    }
+}
+
+async fn check_native_wire(compressed: bool) {
     for action in [
         "generateContent",
         "streamGenerateContent?alt=sse",
@@ -29,6 +35,11 @@ async fn google_api_key_authenticates_native_endpoints_without_changing_wire() {
             ..Default::default()
         });
         let mut req = request(&format!("{SHORT}:{action}"));
+        if compressed {
+            req.headers_mut()
+                .insert("content-encoding", "gzip".parse().unwrap());
+            *req.body_mut() = Body::from(crate::openai::gzip_body(BODY));
+        }
         req.headers_mut().remove("authorization");
         req.headers_mut()
             .insert("x-goog-api-key", KEY.parse().unwrap());

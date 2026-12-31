@@ -7,7 +7,7 @@ use crate::model::provider_credentials::ProviderQuotaReadRequest;
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use futures::StreamExt as _;
 use gateway_core::{
     account::{AccountConcurrencyLimit, ProviderAccountId},
@@ -347,16 +347,27 @@ impl DefaultAccountsService {
         self
     }
 
-    async fn load_lookback_usage(
+    async fn load_rolling_usage(
         &self,
         items: &[AccountPageItem],
-        now: chrono::DateTime<Utc>,
-    ) -> Result<Vec<AccountUsage>, crate::ports::store::AdminStoreError> {
+        now: DateTime<Utc>,
+        quotas: Option<&[ProviderQuota]>,
+    ) -> Result<BTreeMap<String, AccountUsage>, crate::ports::store::AdminStoreError> {
         let mut groups = BTreeMap::<AccountUsageLookback, Vec<String>>::new();
-        for item in items {
-            let lookback = self
-                .providers
-                .require(&item.account.provider_kind)
+        for (index, item) in items.iter().enumerate() {
+            let provider = self.providers.require(&item.account.provider_kind).ok();
+            let needed_for_quota = provider.as_ref().is_some_and(|provider| {
+                provider.needs_rolling_usage_for_quota(&item.account.authentication_kind)
+            });
+            if let Some(quotas) = quotas {
+                if needed_for_quota || quotas[index].usage_window().is_some() {
+                    continue;
+                }
+            } else if !needed_for_quota {
+                continue;
+            }
+            let lookback = provider
+                .as_deref()
                 .map(|provider| provider.account_usage_lookback())
                 .unwrap_or_default();
             groups
@@ -364,7 +375,7 @@ impl DefaultAccountsService {
                 .or_default()
                 .push(item.account.id.clone());
         }
-        let mut usage = Vec::new();
+        let mut usage = BTreeMap::new();
         for (lookback, ids) in groups {
             let range = lookback.range(now, self.timezone).map_err(|_| {
                 crate::ports::store::AdminStoreError::new(
@@ -373,7 +384,14 @@ impl DefaultAccountsService {
                     "time range is unsupported",
                 )
             })?;
-            usage.extend(self.accounts.load_account_usage(range, &ids).await?);
+            let rows = if quotas.is_some() {
+                self.accounts
+                    .load_account_usage_summary(range, &ids)
+                    .await?
+            } else {
+                self.accounts.load_account_usage(range, &ids).await?
+            };
+            usage.extend(rows.into_iter().map(|row| (row.account_id.clone(), row)));
         }
         Ok(usage)
     }
@@ -642,16 +660,15 @@ impl DefaultAccountsService {
             .await
             .map_err(|e| map_store_error(e, "account protection"))?;
         let now = Utc::now();
-        let lookback = provider.account_usage_lookback();
         let ids = vec![account.id.clone()];
         let (
-            rolling_usage,
+            mut rolling_usage,
             health_usage,
             mut cumulative_costs,
             mut purchase_costs,
             mut codex_quota_overdraft,
         ) = futures::try_join!(
-            self.load_lookback_usage(std::slice::from_ref(&stored), now),
+            self.load_rolling_usage(std::slice::from_ref(&stored), now, None),
             self.accounts
                 .load_account_health_timeline(account_health_range(now), &ids),
             self.accounts.load_account_cumulative_costs(&ids),
@@ -688,7 +705,6 @@ impl DefaultAccountsService {
                     .cloned();
             }
         }
-        let rolling_usage = rolling_usage.into_iter().next();
         let health_timeline = health_usage
             .into_iter()
             .next()
@@ -699,7 +715,7 @@ impl DefaultAccountsService {
             .quota(ProviderQuotaRequest {
                 account_id: account_id.clone(),
                 refresh: refresh_quota,
-                rolling_usage: rolling_usage.clone(),
+                rolling_usage: rolling_usage.get(&account.id).cloned(),
             })
             .await
             .map_err(|error| map_provider_error(error, "provider quota"))?;
@@ -713,7 +729,15 @@ impl DefaultAccountsService {
             std::slice::from_mut(&mut quota),
         )
         .await?;
-        let (usage, usage_period) = resolve_account_usage(&quota, rolling_usage, lookback);
+        let quota_slice = std::slice::from_ref(&quota);
+        rolling_usage.extend(
+            self.load_rolling_usage(std::slice::from_ref(&stored), now, Some(quota_slice))
+                .await
+                .map_err(|error| map_store_error(error, "account usage"))?,
+        );
+        let lookback = provider.account_usage_lookback();
+        let (usage, usage_period) =
+            resolve_account_usage(&quota, rolling_usage.remove(&stored.account.id), lookback);
         let mut overdraft = codex_quota_overdraft.remove(account_id.as_str());
         project_overdraft(overdraft.as_mut(), &quota);
         let default_concurrency = self.default_concurrency_limit().await?;
@@ -818,11 +842,10 @@ impl AccountsService for DefaultAccountsService {
             .map(|item| item.account.id.clone())
             .collect::<Vec<_>>();
         if !page_ids.is_empty()
-            && let Ok(runtime) = self.account_runtime.account_runtime(&page_ids).await
+            && let Ok(in_flight) = self.account_runtime.account_in_flight(&page_ids).await
         {
             for item in &mut page.items {
-                item.in_flight = runtime
-                    .in_flight
+                item.in_flight = in_flight
                     .as_ref()
                     .map(|values| values.get(&item.account.id).copied().unwrap_or(0));
             }
@@ -834,13 +857,13 @@ impl AccountsService for DefaultAccountsService {
             .map(|item| item.account.id.clone())
             .collect::<Vec<_>>();
         let (
-            rolling_usage,
+            mut rolling_usage,
             health_usage,
             mut cumulative_costs,
             mut purchase_costs,
             mut codex_quota_overdraft,
         ) = futures::try_join!(
-            self.load_lookback_usage(&page.items, now),
+            self.load_rolling_usage(&page.items, now, None),
             self.accounts
                 .load_account_health_timeline(account_health_range(now), &ids),
             self.accounts.load_account_cumulative_costs(&ids),
@@ -877,10 +900,6 @@ impl AccountsService for DefaultAccountsService {
                     .cloned();
             }
         }
-        let mut rolling_usage = rolling_usage
-            .into_iter()
-            .map(|usage| (usage.account_id.clone(), usage))
-            .collect::<BTreeMap<_, _>>();
         let health_usage = health_usage
             .into_iter()
             .map(|usage| (usage.account_id.clone(), usage))
@@ -888,6 +907,11 @@ impl AccountsService for DefaultAccountsService {
         let mut quotas = Self::read_quotas(&self.providers, &page.items, &rolling_usage).await;
         self.attach_quota_local_usage(&page.items, &mut quotas)
             .await?;
+        rolling_usage.extend(
+            self.load_rolling_usage(&page.items, now, Some(&quotas))
+                .await
+                .map_err(|error| map_store_error(error, "account usage"))?,
+        );
         let default_concurrency = self.default_concurrency_limit().await?;
         let published = self.published.as_ref().and_then(|p| p.acquire().ok());
         let items = page

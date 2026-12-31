@@ -481,10 +481,10 @@ pub(super) async fn apply_failure(
     }
     synchronize_passive_quota_headers(
         context.quota,
+        context.lease,
         account,
         &failure.rate_limit_headers,
         context.image_endpoint,
-        false,
         failure.rate_limit_observed_at,
         crate::credential::QuotaRefreshAuthority::PreserveAccess,
     )

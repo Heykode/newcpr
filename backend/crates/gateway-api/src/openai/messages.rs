@@ -22,7 +22,7 @@ use super::{
     error::gateway_error_response,
     responses::{
         DecodedResponsesRequest, OpenAiRequestHeaders, collect_execution_response_as,
-        decompress_request_body_limit, request_client_context, stream_execution_response_as,
+        decompress_request_bytes, request_client_context, stream_execution_response_as,
     },
 };
 use crate::ApiState;
@@ -82,7 +82,8 @@ async fn execute(
         Err(error) => return project_error_response(client_access_error_response(error)).await,
     };
     let maximum = client.snapshot().responses_max_decompressed_body_bytes();
-    let decoded = match decode_request(&body, &headers, maximum, &protocol) {
+    let trace_body = body.clone();
+    let decoded = match decode_request(body, &headers, maximum, &protocol) {
         Ok(decoded) => decoded,
         Err(error) => return project_error_response(gateway_error_response(&error)).await,
     };
@@ -129,7 +130,7 @@ async fn execute(
     trace.headers("client.request", serde_json::json!({
         "ingressRequestId": ingress_id.as_ref().and_then(|Extension(id)| id.header_value().to_str().ok()),
     }), headers.iter().map(|(name, value)| (name.as_str(), value.as_bytes())));
-    trace.capture_request("client.request.body", &body);
+    trace.capture_request("client.request.body", &trace_body);
     let request_id = started.request_id;
     let response = if streaming {
         stream_execution_response_as(started.session, guard, protocol).await
@@ -140,18 +141,17 @@ async fn execute(
 }
 
 pub(super) fn decode_request(
-    body: &[u8],
+    body: Bytes,
     headers: &HeaderMap,
     maximum: usize,
     protocol: &HttpResponseFormat,
 ) -> Result<DecodedResponsesRequest, GatewayError> {
     let invalid = |message| GatewayError::new(GatewayErrorKind::InvalidRequest, message);
-    let body = decompress_request_body_limit(body, headers, maximum)
+    let body = decompress_request_bytes(body, headers, maximum)
         .map_err(|_| invalid("Request body could not be decoded."))?;
-    let object = serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|value| value.as_object().cloned())
-        .ok_or_else(|| invalid("Request body must be a JSON object."))?;
+    let Ok(Value::Object(object)) = serde_json::from_slice(&body) else {
+        return Err(invalid("Request body must be a JSON object."));
+    };
     let counted = matches!(protocol, HttpResponseFormat::MessageTokenCount);
     let validation = if counted {
         anthropic::validate_count_request(&object)
@@ -176,10 +176,9 @@ pub(super) fn decode_request(
             .unwrap_or(false);
     let context = OpenAiRequestHeaders::from_headers(headers).session_context();
     let operation = if counted {
-        let payload =
-            RawJsonPayload::new(anthropic::ANTHROPIC_PROTOCOL, Bytes::copy_from_slice(&body))
-                .map_err(|_| invalid("Request protocol is invalid."))?
-                .with_context(context);
+        let payload = RawJsonPayload::new(anthropic::ANTHROPIC_PROTOCOL, body)
+            .map_err(|_| invalid("Request protocol is invalid."))?
+            .with_context(context);
         Operation::CountTokens(TokenCountRequest::from_raw_json(payload))
     } else {
         let payload = ProtocolPayload::json_object(anthropic::ANTHROPIC_PROTOCOL, object)

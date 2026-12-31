@@ -395,7 +395,7 @@ pub struct CodexAccountQuotaSnapshot {
     observed_at: SystemTime,
     plan_type: Option<String>,
     credits: Option<CreditsSnapshot>,
-    credits_usable: bool,
+    credit_restricted: bool,
     fact: CodexQuotaFact,
     quota: QuotaState,
     windows: Vec<CodexQuotaWindow>,
@@ -596,15 +596,30 @@ impl CodexAccountQuotaSnapshot {
         subscription: QuotaState,
         enabled: bool,
     ) -> QuotaState {
-        if enabled && subscription.is_exhausted() && self.credits_usable {
+        if enabled && subscription.is_exhausted() && self.credits_usable() {
             QuotaState::credits_only(self.observed_at, subscription.reset_at())
         } else {
             subscription
         }
     }
 
-    pub(super) const fn credits_usable(&self) -> bool {
-        self.credits_usable
+    pub(super) fn credits_usable(&self) -> bool {
+        !self.credit_restricted && self.credits.as_ref().is_some_and(credits_available)
+    }
+
+    // 仅通用套餐窗口触顶可领取一次探测；不把独立支出/工作区拒绝当作机会。
+    pub(super) fn can_probe_credits(&self) -> bool {
+        (self.quota.evidence() == Some(QuotaEvidence::AccountLimitReached)
+            || self.legacy_subscription_limit())
+            && !self.credit_restricted
+            && !self.credits.as_ref().is_some_and(|credits| {
+                credits.has_credits == Some(false) && credits.unlimited != Some(true)
+            })
+            && self.windows.iter().any(|window| {
+                window.is_account_wide()
+                    && window.limit_reached()
+                    && quota_window_ttl(window, self.observed_at, SystemTime::now()).is_some()
+            })
     }
 
     #[must_use]
@@ -943,7 +958,7 @@ pub(crate) fn parse_account_quota_snapshot(
             .cmp(&quota_source_order(right.source()))
             .then_with(|| left.key.cmp(&right.key))
     });
-    let credits_usable = has_usable_credits(&object);
+    let credit_restricted = has_restricted_credit_limit(&object);
     let quota = authoritative_quota_state(&object, &windows, observed_at)?;
     // 旧文档尚无独立读数，首次合并前以原观测时间解释，不能借用后续具名桶的时钟。
     let mut weekly_progress = read_progress(&object);
@@ -989,7 +1004,7 @@ pub(crate) fn parse_account_quota_snapshot(
             .and_then(Value::as_str)
             .map(str::to_owned),
         credits: object.get("credits").and_then(parse_credits_from_object),
-        credits_usable,
+        credit_restricted,
         fact,
         quota,
         windows,
@@ -1006,12 +1021,12 @@ pub(crate) fn parse_account_quota_snapshot(
     })
 }
 
-fn has_usable_credits(usage: &Map<String, Value>) -> bool {
-    let Some(credits) = usage.get("credits") else {
-        return false;
-    };
-    let available = credits.get("has_credits").and_then(Value::as_bool) == Some(true)
-        || credits.get("unlimited").and_then(Value::as_bool) == Some(true);
+pub(super) fn credits_available(credits: &CreditsSnapshot) -> bool {
+    credits.has_credits == Some(true) || credits.unlimited == Some(true)
+}
+
+fn has_restricted_credit_limit(usage: &Map<String, Value>) -> bool {
+    let credits = usage.get("credits");
     // 套餐耗尽不阻止点数支出，但不能绕过显式支出上限或工作区限制
     let spend_reached = usage
         .get("spend_control")
@@ -1023,10 +1038,10 @@ fn has_usable_credits(usage: &Map<String, Value>) -> bool {
         .and_then(|reason| reason.as_str().or_else(|| reason.get("type")?.as_str()))
         .is_some_and(|reason| reason != "rate_limit_reached");
     let overage_reached = credits
-        .get("overage_limit_reached")
+        .and_then(|credits| credits.get("overage_limit_reached"))
         .and_then(Value::as_bool)
         == Some(true);
-    available && !spend_reached && !other_limit_reached && !overage_reached
+    spend_reached || other_limit_reached || overage_reached
 }
 
 fn quota_source_order(source: &str) -> u8 {
@@ -1080,7 +1095,7 @@ fn authoritative_quota_state(
         })
         .map(SystemTime::from);
 
-    if allowed == Some(false) {
+    if allowed == Some(false) && !window_reached {
         return Ok(QuotaState::exhausted(
             QuotaEvidence::ProviderDenied,
             observed_at,

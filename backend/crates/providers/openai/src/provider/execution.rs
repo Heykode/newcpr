@@ -887,10 +887,10 @@ pub(super) fn cold_json_response_stream(mut request: ColdJsonResponse) -> EventS
         if allows_account_state_mutation {
             synchronize_passive_quota_headers(
                 &request.quota,
+                &request.lease,
                 &active_account,
                 &response.rate_limit_headers,
                 image_endpoint,
-                true,
                 response.rate_limit_observed_at,
                 crate::credential::QuotaRefreshAuthority::ObserveAccess,
             )
@@ -1249,6 +1249,7 @@ pub(super) fn cold_response_stream_once<'a>(
                 if allows_account_state_mutation {
                     synchronize_passive_quota(
                         &quota,
+                        &lease,
                         &active_account,
                         passive_quota_observation.rate_limits(),
                         decoder.semantic_output_seen(),
@@ -1340,6 +1341,7 @@ pub(super) fn cold_response_stream_once<'a>(
                     if allows_account_state_mutation {
                         synchronize_passive_quota(
                             &quota,
+                            &lease,
                             &active_account,
                             passive_quota_observation.rate_limits(),
                             decoder.semantic_output_seen(),
@@ -1457,6 +1459,7 @@ pub(super) fn cold_response_stream_once<'a>(
                 let started = Instant::now();
                 synchronize_passive_quota(
                     &quota,
+                    &lease,
                     &active_account,
                     passive_quota_observation.rate_limits(),
                     quota_success && terminal_failure.is_none() || decoder.semantic_output_seen(),
@@ -1618,6 +1621,7 @@ pub(super) fn cold_response_stream_once<'a>(
         if allows_account_state_mutation {
             synchronize_passive_quota(
                 &quota,
+                &lease,
                 &active_account,
                 passive_quota_observation.rate_limits(),
                 quota_success && terminal_failure.is_none() || decoder.semantic_output_seen(),

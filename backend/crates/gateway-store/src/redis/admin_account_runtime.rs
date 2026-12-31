@@ -207,4 +207,21 @@ impl AccountRuntimeStore for RedisAdminAccountRuntimeStore {
             in_flight,
         })
     }
+
+    async fn account_in_flight(
+        &self,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Option<BTreeMap<String, u64>>> {
+        Ok(self
+            .leases
+            .credential_runtime_signals(account_ids)
+            .await
+            .ok()
+            .map(|signals| {
+                signals
+                    .into_iter()
+                    .map(|signal| (signal.resource_id, u64::from(signal.in_flight)))
+                    .collect()
+            }))
+    }
 }

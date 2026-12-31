@@ -14,6 +14,7 @@ pub(super) use http::{PendingExecution, request_client_context};
 pub use http::{collect_execution_response, stream_execution_response};
 pub(in crate::openai) use http::{collect_execution_response_as, stream_execution_response_as};
 pub(in crate::openai) use request::decompress_request_body_limit;
+pub(in crate::openai) use request::decompress_request_bytes;
 pub(crate) use request::passthrough_request_headers;
 pub use request::{
     ContinuationIntent, DecodedResponsesRequest, OpenAiRequestHeaders, ResponsesRequestMetadata,

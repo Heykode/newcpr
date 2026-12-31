@@ -618,6 +618,7 @@ pub(super) fn passive_quota_success(events: &[ProviderEvent]) -> bool {
 
 pub(super) async fn synchronize_passive_quota(
     quota: &CodexCredentialQuotaService,
+    lease: &crate::credential::CodexCredentialLease,
     account: &ProviderAccount,
     rate_limits: &[CodexRateLimitObservation],
     request_used_quota: bool,
@@ -632,6 +633,7 @@ pub(super) async fn synchronize_passive_quota(
             rate_limits,
             authority,
             request_used_quota,
+            lease.credit_probe_quota(),
         )
         .await
     {
@@ -645,10 +647,10 @@ pub(super) async fn synchronize_passive_quota(
 
 pub(super) async fn synchronize_passive_quota_headers(
     quota: &CodexCredentialQuotaService,
+    lease: &crate::credential::CodexCredentialLease,
     account: &ProviderAccount,
     headers: &[(String, String)],
     image_endpoint: bool,
-    request_used_quota: bool,
     observed_at: SystemTime,
     authority: QuotaRefreshAuthority,
 ) {
@@ -666,9 +668,10 @@ pub(super) async fn synchronize_passive_quota_headers(
     };
     synchronize_passive_quota(
         quota,
+        lease,
         account,
         std::slice::from_ref(&observation),
-        request_used_quota,
+        authority == QuotaRefreshAuthority::ObserveAccess,
         authority,
     )
     .await;

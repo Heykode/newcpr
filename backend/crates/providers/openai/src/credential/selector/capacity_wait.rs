@@ -120,6 +120,8 @@ struct WaitingSelection {
     image_primary: Option<ProviderAccountId>,
     universe: BTreeSet<ProviderAccountId>,
     invalid_credentials: BTreeSet<ProviderAccountId>,
+    unavailable_probes: BTreeSet<ProviderAccountId>,
+    probes: HashMap<ProviderAccountId, CreditProbe>,
     context: AccountSelectionContext,
     pinned: Option<ProviderAccountId>,
     affinity: AffinitySelection,
@@ -327,6 +329,8 @@ impl CodexCredentialSelector {
             self.publish_projection(&projection, &candidates);
         }
         drop(projection.fill.take());
+        let unavailable_probes = BTreeSet::new();
+        let probes = self.prepare_credit_probes(request, &mut candidates, &unavailable_probes);
         let continuation = match request.attempt.continuation_attempt() {
             ContinuationAttempt::Native => request
                 .attempt
@@ -463,6 +467,8 @@ impl CodexCredentialSelector {
             image_primary,
             universe,
             invalid_credentials: BTreeSet::new(),
+            unavailable_probes,
+            probes,
             context: AccountSelectionContext {
                 bound_session_account: continuation.clone().or_else(|| {
                     observed_affinity_binding
@@ -1283,8 +1289,12 @@ impl CodexCredentialSelector {
             .leases
             .load_signals_for_pool(&self.provider_kind, &ids, request.concurrency_pool())
             .await?;
-        self.wait_candidates(accounts, &signals, request, &mut state.snapshot_retries)
-            .await
+        let (mut candidates, websocket_rejected) = self
+            .wait_candidates(accounts, &signals, request, &mut state.snapshot_retries)
+            .await?;
+        state.probes =
+            self.prepare_credit_probes(request, &mut candidates, &state.unavailable_probes);
+        Ok((candidates, websocket_rejected))
     }
 
     async fn reload_wait_target(
@@ -1319,7 +1329,7 @@ impl CodexCredentialSelector {
                 request.concurrency_pool(),
             )
             .await?;
-        let candidate = self
+        let mut candidate = self
             .wait_candidates(
                 vec![account],
                 &signals,
@@ -1329,6 +1339,19 @@ impl CodexCredentialSelector {
             .await?
             .0
             .pop();
+        if let Some(candidate) = candidate.as_mut() {
+            let mut updated = vec![candidate.clone()];
+            let probes =
+                self.prepare_credit_probes(request, &mut updated, &state.unavailable_probes);
+            *candidate = updated.pop().expect("single candidate");
+            if let Some(probe) = probes.into_iter().next() {
+                state.probes.insert(probe.0, probe.1);
+            } else {
+                state.probes.remove(id);
+            }
+        } else {
+            state.probes.remove(id);
+        }
         if state.follows_root {
             // 排队期间也可能触发或解除暂停，超时不能沿用入队时的原因。
             state.parent_wait_reason = parent_wait_reason(request, id, candidate.as_ref());
@@ -1756,7 +1779,7 @@ impl CodexCredentialSelector {
         immediate: bool,
     ) -> Result<Option<CodexCredentialLease>, CredentialSelectionError> {
         let id = acquired_account.id();
-        let Some(mut candidate) = self.reload_wait_target(id, request, state).await? else {
+        let Some(candidate) = self.reload_wait_target(id, request, state).await? else {
             guard.release().await?;
             retry_account_snapshot(
                 request.attempt,
@@ -1765,6 +1788,10 @@ impl CodexCredentialSelector {
             )?;
             return Ok(None);
         };
+        let probe = state.probes.get(id).cloned();
+        let original = probe
+            .as_ref()
+            .map_or(&candidate.account, |probe| &probe.account);
         let mut qualified = vec![candidate.account.clone()];
         let catalog_snapshot = self.retain_model_eligible(&mut qualified, request).await;
         if qualified.is_empty() {
@@ -1799,15 +1826,8 @@ impl CodexCredentialSelector {
             guard.release().await?;
             return Ok(None);
         }
-        let runtime = match self
-            .repository
-            .reload_selected_credential(&candidate.account)
-            .await
-        {
-            Ok((account, runtime)) => {
-                candidate.account = account;
-                runtime
-            }
+        let runtime = match self.repository.reload_selected_credential(original).await {
+            Ok((account, runtime)) => (account, runtime),
             Err(CredentialRepositoryError::RevisionConflict(_)) => {
                 guard.release().await?;
                 retry_account_snapshot(
@@ -1829,7 +1849,8 @@ impl CodexCredentialSelector {
             }
             Err(error) => return Err(error.into()),
         };
-        if !request.attempt.is_quality_retest() && candidate.account.quota_paused() {
+        let (lease_account, runtime) = runtime;
+        if !request.attempt.is_quality_retest() && lease_account.quota_paused() {
             guard.release().await?;
             return Ok(None);
         }
@@ -1844,18 +1865,18 @@ impl CodexCredentialSelector {
             .await
             .map_err(|source| CredentialSelectionError::Store(Some(source.into())))?
             .as_ref()
-            .is_none_or(|current| !only_quota_observation_advanced(&candidate.account, current))
+            .is_none_or(|current| !only_quota_observation_advanced(&lease_account, current))
         {
             guard.release().await?;
             retry_account_snapshot(
                 request.attempt,
-                Some(&candidate.account),
+                Some(&lease_account),
                 &mut state.snapshot_retries,
             )?;
             return Ok(None);
         }
         let (cookies, cloudflare) = self
-            .request_cookies(&candidate.account, request, runtime.cookies)
+            .request_cookies(&lease_account, request, runtime.cookies)
             .await;
         let current = if let Some(cached) = state.projection.candidates.as_ref() {
             cached
@@ -1908,7 +1929,38 @@ impl CodexCredentialSelector {
             &state.context,
             &current_limits,
         );
-        let Some(expected) = self
+        if let Some(probe) = probe.as_ref() {
+            match self
+                .quota
+                .claim_credit_probe(&lease_account, probe.snapshot_at)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    guard.release().await?;
+                    if self
+                        .quota
+                        .credit_probe_snapshot(&lease_account)
+                        .is_some_and(|latest| latest != probe.snapshot_at)
+                    {
+                        retry_account_snapshot(
+                            request.attempt,
+                            Some(&lease_account),
+                            &mut state.snapshot_retries,
+                        )?;
+                    } else {
+                        state.unavailable_probes.insert(id.clone());
+                        state.probes.remove(id);
+                    }
+                    return Ok(None);
+                }
+                Err(error) => {
+                    guard.release().await?;
+                    return Err(CredentialSelectionError::Store(Some(error.into())));
+                }
+            }
+        }
+        let admission = self
             .admit_selected_session(
                 request,
                 state.observed_affinity_binding.as_ref(),
@@ -1932,11 +1984,23 @@ impl CodexCredentialSelector {
                     .assignment_cursor
                     .filter(|_| immediate && state.context.preferred_account.as_ref() != Some(id)),
             )
-            .await?
-        else {
-            guard.release().await?;
-            return Ok(None);
+            .await;
+        let Ok(Some(expected)) = admission else {
+            let released = guard.release().await;
+            if probe.is_some() {
+                // 游标或绑定竞争不消耗未发出的探测，重扫时同一账号仍可参与。
+                self.quota
+                    .release_unadmitted_credit_probe(&lease_account)
+                    .await
+                    .map_err(|error| CredentialSelectionError::Store(Some(error.into())))?;
+            }
+            released?;
+            return admission.map(|_| None);
         };
+        if let Some(probe) = probe.as_ref() {
+            self.quota
+                .retire_credit_probe(&lease_account, probe.snapshot_at);
+        }
         if state.follows_root
             && let Some(key) = request.affinity_key()
             && let Err(error) = self.verify_followed_root(key, &expected).await
@@ -1963,13 +2027,13 @@ impl CodexCredentialSelector {
         Ok(Some(CodexCredentialLease {
             catalog: catalog_snapshot
                 .as_ref()
-                .and_then(|s| s.account_content(&candidate.account)),
+                .and_then(|s| s.account_content(&lease_account)),
             session_binding_ttl: request
                 .attempt
                 .account_selection_policy()
                 .session_affinity_ttl(),
             installation_id: runtime.installation_id,
-            account: candidate.account,
+            account: lease_account,
             transport: runtime.transport,
             authentication: runtime.authentication,
             cookies,
@@ -1977,6 +2041,7 @@ impl CodexCredentialSelector {
             cyber_policy_scope: state.cyber_policy_scope.clone(),
             diagnostic: false,
             allows_account_state_mutation: true,
+            credit_probe: probe.is_some(),
             affinity_telemetry: state.affinity.telemetry(id, request.is_cache_preference()),
             guardian_parent_record_key: request
                 .session_affinity_observation

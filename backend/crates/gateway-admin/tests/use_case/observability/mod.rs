@@ -327,7 +327,7 @@ async fn health_timeline_should_keep_exactly_china_day_quarter_hour_slots() {
 
 #[tokio::test]
 async fn dashboard_uses_only_matching_observed_subscription_names() {
-    use super::accounts::{FakeProviderAdmin, empty_quota, events};
+    use super::accounts::{FakeAccountStore, FakeProviderAdmin, empty_quota, events};
 
     let range = observation_range(Utc::now());
     let provider = FakeProviderAdmin::new("antigravity", events());
@@ -371,10 +371,22 @@ async fn dashboard_uses_only_matching_observed_subscription_names() {
             models: Vec::new(),
         });
     }
+    for (id, kind) in [("acct_daily", "oauth"), ("acct_key", "api_key")] {
+        store.account_usage.push(DashboardAccountUsage {
+            account_id: id.into(),
+            provider_kind: "xai".into(),
+            authentication_kind: kind.into(),
+            plan_type: None,
+            ..store.account_usage[0].clone()
+        });
+    }
+    let accounts = FakeAccountStore::new("openai", events());
     let services = super::AdminHarness::new()
+        .accounts(accounts.clone())
         .observability(Arc::new(store))
         .settings(Arc::new(FixtureSettingsStore))
         .provider(provider.clone())
+        .provider(FakeProviderAdmin::new("xai", events()))
         .build()
         .await;
     let summary = services
@@ -383,7 +395,14 @@ async fn dashboard_uses_only_matching_observed_subscription_names() {
         .await
         .expect("dashboard summary");
     let rows = summary.observation.account_usage;
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 5);
+    let usage = accounts.usage_queries.lock().unwrap();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].1, ["acct_daily"]);
+    assert_eq!(
+        usage[0].0.end - usage[0].0.start,
+        chrono::Duration::hours(24)
+    );
     for row in &rows[..2] {
         assert_eq!(row.plan_type.as_deref(), Some("observed-tier"));
         assert_eq!(row.plan_type_display.as_deref(), Some("Team Standard"));

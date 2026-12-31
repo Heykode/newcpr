@@ -30,9 +30,10 @@ malformed terminals and explicit failed statuses are not success.
   capture time must precede the document but follow both the general and access
   clocks. Never replace newer named buckets, active source, plan or credits.
   A delayed `/usage` replaces older credit facts, including missing balances
-  and restrictions, as a normal refresh would. Compare passive credit flags
-  and limit reasons at their own capture times, not the document time. Passive
-  flags do not supersede `/usage` spend control or overage limits.
+  and restrictions, as a normal refresh would. Compare passive credit flags,
+  limit reason, spend control and overage limit at their own capture times.
+  An explicit true or false supersedes the same older field only. A balance
+  update alone cannot clear a spending limit, or vice versa.
   Old documents without a general clock use the document time; explicit null
   means no general reading yet.
 - Check each passive weekly reset against the latest accepted general window,
@@ -110,6 +111,12 @@ option off revokes credit-only access, including late writes fenced by the SQL t
 Fresh permitted credits clear recovery markers; never retry the business request because the
 background readback restored access. Credential revision and independent access
 observation fences remain authoritative.
+
+When opted in and credit availability is unknown, only a qualifying exhausted
+general window may admit one real request per exhaustion batch. A repeated
+exhausted observation does not create a new batch. Revalidate the account after
+lease acquisition, retry changed snapshots within the existing budget and return
+an unused claim on admission conflict. Do not reissue a sent probe on restart.
 
 After every recorded exhausted window reset has passed, a fresh explicit allowed
 observation can recover even if displayed usage is still 100%. Unknown resets,

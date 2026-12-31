@@ -655,6 +655,20 @@ impl AccountStore for PgAdminAccountStore {
             .collect()
     }
 
+    async fn load_account_usage_summary(
+        &self,
+        range: TimeRange,
+        account_ids: &[String],
+    ) -> AdminStoreResult<Vec<AccountUsage>> {
+        let range = ObservabilityRange::new(range.start, range.end)
+            .map_err(|error| admin_store_error(ENTITY, error))?;
+        self.usage_observations(range, account_ids, None)
+            .await?
+            .into_iter()
+            .map(admin_account_usage)
+            .collect()
+    }
+
     async fn load_account_health_timeline(
         &self,
         range: TimeRange,

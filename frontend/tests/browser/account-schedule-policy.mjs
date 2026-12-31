@@ -19,6 +19,8 @@ async function checkPolicy(browser, base, locale, width, heading) {
   const errors = []
   const updates = []
   let revision = 17
+  let queryAttempts = 0
+  let failQueries = false
   let policy = { enabled: true, offShiftSession: 'rebind', earlyFinish: false, limitPercent: 73 }
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(value => localStorage.setItem('codex-proxy-rs-locale', value), locale)
@@ -27,6 +29,13 @@ async function checkPolicy(browser, base, locale, width, heading) {
     const path = new URL(request.url()).pathname
     const respond = data => route.fulfill({ json: { code: 200, message: 'ok', data } })
     if (path.endsWith('/schedules/query')) {
+      queryAttempts += 1
+      if (failQueries) {
+        return route.fulfill({
+          status: 503,
+          json: { code: 50301, message: 'fixture schedule query failed', data: null },
+        })
+      }
       return respond({
         revision,
         policy,
@@ -64,7 +73,19 @@ async function checkPolicy(browser, base, locale, width, heading) {
   const percent = dialog.getByRole('spinbutton', { name: schedule.threshold, exact: true })
   async function open() {
     await page.goto(`${base}/accounts`)
+    const initialQuery = page.waitForResponse(response => response.url().endsWith('/schedules/query') && response.status() === 200)
     await button(schedule.entry).click()
+    await initialQuery
+    failQueries = true
+    const failedQuery = page.waitForResponse(response => response.url().endsWith('/schedules/query') && response.status() === 503)
+    await page.getByRole('textbox', { name: schedule.searchSchedule, exact: true }).fill('retry')
+    await failedQuery
+    await button(actions.refresh).waitFor()
+    failQueries = false
+    const recovered = page.waitForResponse(response => response.url().endsWith('/schedules/query') && response.status() === 200)
+    await button(actions.refresh).click()
+    await recovered
+    assert.ok(queryAttempts >= 3)
     await button(schedule.policy).click()
     await dialog.getByText(heading, { exact: true }).waitFor()
     assert.ok(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1))

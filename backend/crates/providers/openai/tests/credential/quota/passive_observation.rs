@@ -408,6 +408,25 @@ async fn refresh_behind_metadata(
     metadata: &[(&str, &str)],
     retry_after_conflict: Option<serde_json::Value>,
 ) -> (ProviderAccount, serde_json::Value) {
+    let headers = metadata
+        .iter()
+        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+        .collect::<Vec<_>>();
+    refresh_behind_observation(
+        initial,
+        update,
+        |at| CodexRateLimitObservation::from_headers(&headers, at).unwrap(),
+        retry_after_conflict,
+    )
+    .await
+}
+
+async fn refresh_behind_observation(
+    initial: serde_json::Value,
+    update: serde_json::Value,
+    metadata: impl FnOnce(SystemTime) -> CodexRateLimitObservation,
+    retry_after_conflict: Option<serde_json::Value>,
+) -> (ProviderAccount, serde_json::Value) {
     let store = Arc::new(MemoryAccountStore::default());
     let id = "acct_delayed_usage";
     create_account(&store, id).await;
@@ -435,16 +454,11 @@ async fn refresh_behind_metadata(
         result = &mut refresh => panic!("refresh finished before metadata: {result:?}"),
         ready = read => ready.unwrap(),
     }
-    let headers = metadata
-        .iter()
-        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-        .collect::<Vec<_>>();
     assert!(
         service
-            .synchronize_passive_headers(
+            .synchronize_passive_rate_limits(
                 &current,
-                &headers,
-                SystemTime::now(),
+                &[metadata(SystemTime::now())],
                 QuotaRefreshAuthority::ObserveAccess,
             )
             .await
@@ -472,6 +486,44 @@ async fn refresh_behind_metadata(
         assert_eq!(result.unwrap().quota(), saved.quota());
     }
     (saved, document)
+}
+
+#[tokio::test]
+async fn delayed_usage_keeps_newer_spend_and_overage_independent_of_credit_balance() {
+    for (field, reached) in [
+        ("spend_control", true),
+        ("credits", true),
+        ("spend_control", false),
+        ("credits", false),
+    ] {
+        let mut event = json!({"type":"codex.rate_limits"});
+        let mut usage = json!({
+            "rate_limit":{"allowed":false,"primary_window":{"used_percent":100}},
+            "credits":{"has_credits":true,"balance":"12"}
+        });
+        let flag = if field == "credits" {
+            "overage_limit_reached"
+        } else {
+            "reached"
+        };
+        event[field][flag] = json!(reached);
+        usage[field][flag] = json!(!reached);
+        let (account, saved) = refresh_behind_observation(
+            json!({"rate_limit":{"allowed":true,"primary_window":{"used_percent":20}},
+                "credits":{"has_credits":false,"balance":"0"}}),
+            usage,
+            |observed_at| CodexRateLimitObservation {
+                rate_limits: parse_rate_limits_event(&event).unwrap(),
+                observed_at,
+            },
+            None,
+        )
+        .await;
+        assert_eq!(saved[field][flag], reached, "{event}");
+        assert_eq!(saved["credits"]["has_credits"], true);
+        assert_eq!(saved["credits"]["balance"], "12");
+        assert_eq!(account.quota().is_exhausted(), reached, "{event}");
+    }
 }
 
 #[tokio::test]

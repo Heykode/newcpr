@@ -497,10 +497,14 @@ fn provider_services_with_cooldowns(
         )
         .with_account_concurrency(gateway_core::runtime::AccountConcurrencyHandle::new(
             ConfigRevision::new(1).unwrap(),
-            ["acct_subagent_a", "acct_subagent_b"]
-                .into_iter()
-                .map(|id| (id.to_owned(), NonZeroU32::new(3).unwrap()))
-                .collect(),
+            [
+                "acct_subagent_a",
+                "acct_subagent_b",
+                "acct_provider_contract",
+            ]
+            .into_iter()
+            .map(|id| (id.to_owned(), NonZeroU32::new(3).unwrap()))
+            .collect(),
         )),
     );
 

@@ -261,6 +261,38 @@ async fn privacy_and_three_profiles_commit_atomically_and_legacy_identity_uses_s
 }
 
 #[tokio::test]
+async fn admin_authentication_observes_key_rotation_and_revocation_immediately() {
+    use gateway_admin::model::{MutationActor, MutationContext, settings::AdminApiKey};
+
+    let Some((db, bundle)) = super::pricing::pricing_store("admin_key").await else {
+        return;
+    };
+    let auth = bundle.admin_ports().auth();
+    let settings = bundle.admin_ports().settings();
+    let context = MutationContext {
+        actor: MutationActor::System,
+        request_id: "key-rotation".into(),
+    };
+    assert!(auth.load_admin_api_key().await.unwrap().is_none());
+    for value in ["first-test-key", "second-test-key"] {
+        settings
+            .replace_admin_api_key(AdminApiKey::new(value), &context)
+            .await
+            .unwrap();
+        assert!(settings.admin_api_key_exists().await.unwrap());
+        let key = auth.load_admin_api_key().await.unwrap().unwrap();
+        assert!(key.expose_for_auth() == value);
+    }
+    settings.delete_admin_api_key(&context).await.unwrap();
+    assert!(!settings.admin_api_key_exists().await.unwrap());
+    assert!(auth.load_admin_api_key().await.unwrap().is_none());
+    drop(auth);
+    drop(settings);
+    drop(bundle);
+    db.close().await;
+}
+
+#[tokio::test]
 async fn audit_failure_rolls_back_privacy_profiles_prices_and_both_revisions() {
     use gateway_admin::model::{
         MutationActor, MutationContext,
