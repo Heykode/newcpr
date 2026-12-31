@@ -47,7 +47,8 @@ pub use codex::{
 };
 pub(crate) use headers::{INSTALLATION_ID_HEADER, is_private_request_header};
 pub use headers::{
-    is_private_response_header, is_transport_managed_request_header, parse_retry_after_seconds,
+    MODEL_ETAG_HEADER, MODELS_ETAG_HEADER, is_model_refresh_header, is_private_response_header,
+    is_transport_managed_request_header, parse_retry_after_seconds,
 };
 pub use scheduling::{
     OPENAI_SCHEDULING_SESSION_HINT_CONTEXT_KEY, OPENAI_SCHEDULING_SESSION_HINT_HEADERS,

@@ -28,6 +28,6 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" \
   --env RUST_MIN_STACK=16777216 \
   --env CPR_VERSION --env CPR_GIT_SHA --env CPR_BUILD_TIME --env CPR_BUILD_TYPE=release \
   --volume "$cache:/cargo" --volume "$staging:/app:ro" --workdir /app/backend \
-  "$CPR_BACKEND_IMAGE" cargo build --release --locked --bin codex-proxy-rs
+  "$CPR_BACKEND_IMAGE" cargo build --config apps/gateway/jemalloc.toml --release --locked --bin codex-proxy-rs
 
 cp "$cache/target/release/codex-proxy-rs" "$root/dist/docker/linux-amd64/codex-proxy-rs"

@@ -121,7 +121,7 @@ async fn assert_no_duplicate_failure(socket: &mut TestSocket) {
 
 async fn initial_error(error: EngineError, response_headers: Vec<ProviderResponseHeader>) -> Value {
     let trace = Arc::new(AtomicFailureTrace {
-        initial_errors: Mutex::new(VecDeque::from([error])),
+        pending_errors: Mutex::new(VecDeque::from([error])),
         ..AtomicFailureTrace::default()
     });
     let (mut socket, _server) = connect(Arc::clone(&trace), response_headers).await;
@@ -134,6 +134,26 @@ async fn initial_error(error: EngineError, response_headers: Vec<ProviderRespons
     assert_no_duplicate_failure(&mut socket).await;
     socket.close(None).await.unwrap();
     error
+}
+
+async fn error_after_created(error: EngineError) -> Value {
+    let trace = Arc::new(AtomicFailureTrace {
+        first_batch: Mutex::new(Some(CoordinatedEvent::single(
+            super::created_event().with_replayable_prelude(),
+            CommitRequirement::CommitBeforeDelivery,
+        ))),
+        pending_errors: Mutex::new(VecDeque::from([error])),
+        ..AtomicFailureTrace::default()
+    });
+    let (mut socket, _server) = connect(Arc::clone(&trace), Vec::new()).await;
+    send_request(&mut socket).await;
+    assert_eq!(next_event(&mut socket).await["type"], "response.metadata");
+    assert_eq!(next_event(&mut socket).await["type"], "response.created");
+    let after_created = next_error(&mut socket).await;
+    assert!(trace.committed.load(Ordering::Acquire));
+    assert_no_duplicate_failure(&mut socket).await;
+    socket.close(None).await.unwrap();
+    after_created
 }
 
 fn header(name: &str, value: &'static [u8]) -> ProviderResponseHeader {
@@ -387,6 +407,12 @@ async fn provider_failure_facts_survive_without_a_complete_http_response() {
         error["error"]["message"],
         "Communication with the upstream service failed."
     );
+
+    // 没有明确客户端响应时，流中断仍按网关的传输错误返回
+    let transport = ProviderError::new(ProviderErrorKind::Transport, UpstreamSendState::Ambiguous)
+        .with_status(429);
+    let error = error_after_created(EngineError::Provider(transport)).await;
+    assert_eq!(error["status"], 502);
 }
 
 #[tokio::test]
@@ -397,6 +423,8 @@ async fn initial_error_headers_apply_the_response_security_boundary() {
         vec![
             header("X-Request-Id", b"req_safe"),
             header("x-gateway-request-id", b"upstream-cannot-claim-gateway-id"),
+            header("X-Models-ETag", b"catalog"),
+            header("x-model-etag", b"row"),
             header("x-future-header", b"first"),
             header("x-future-header", b"second"),
             header("cf-ray", b"synthetic-ray"),
@@ -477,7 +505,7 @@ async fn opening_ids_stay_in_metadata_but_do_not_identify_initial_failures() {
         ),
     ] {
         let trace = Arc::new(AtomicFailureTrace {
-            initial_errors: Mutex::new(VecDeque::from([failure])),
+            pending_errors: Mutex::new(VecDeque::from([failure])),
             ..AtomicFailureTrace::default()
         });
         let (mut socket, _server) = connect(
@@ -488,6 +516,8 @@ async fn opening_ids_stay_in_metadata_but_do_not_identify_initial_failures() {
                 header("x-openai-request-id", b"req_observed_openai"),
                 header("x-ms-request-id", b"req_observed_ms"),
                 header("x-codex-turn-state", b"observed-turn-state"),
+                header("x-models-etag", br#"W/"upstream-catalog""#),
+                header("X-Model-Etag", b"upstream-row"),
                 header("x-future-header", b"future-value"),
             ],
         )
@@ -537,7 +567,7 @@ async fn metadata_prefers_readable_upstream_aliases_before_the_model_id() {
     ];
     for (name, value, expected) in cases {
         let trace = Arc::new(AtomicFailureTrace {
-            initial_errors: Mutex::new(VecDeque::from([EngineError::Deadline])),
+            pending_errors: Mutex::new(VecDeque::from([EngineError::Deadline])),
             ..AtomicFailureTrace::default()
         });
         let (mut socket, _server) = connect(
@@ -575,7 +605,7 @@ async fn errors_on_a_reused_connection_keep_their_own_upstream_ids() {
         )
     });
     let trace = Arc::new(AtomicFailureTrace {
-        initial_errors: Mutex::new(VecDeque::from(errors)),
+        pending_errors: Mutex::new(VecDeque::from(errors)),
         ..AtomicFailureTrace::default()
     });
     let mut opening = axum::http::HeaderMap::new();
@@ -941,6 +971,67 @@ async fn strict_child_quota_timeout_preserves_reason_on_http_and_websocket() {
     let ws = initial_error(error, vec![]).await;
     assert_eq!(ws["status"], 429);
     assert_eq!(ws["error"], body["error"]);
+}
+
+#[tokio::test]
+async fn explicit_recovery_after_created_keeps_status_retry_and_request_ids() {
+    let provider = upstream_failure(
+        400,
+        b"{}",
+        vec![
+            header("retry-after", b"9"),
+            header("x-request-id", b"req_previous"),
+            header("x-model-etag", b"internal"),
+        ],
+    )
+    .with_client_visible_upstream_error(ClientVisibleUpstreamError::new(
+        "Full request required",
+        Some("previous_response_not_found".into()),
+        Some("invalid_request_error".into()),
+    ));
+    let error = error_after_created(EngineError::Provider(provider)).await;
+    assert_eq!(error["status"], 400);
+    assert_eq!(error["error"]["code"], "previous_response_not_found");
+    assert_eq!(error["headers"]["x-request-id"], "req_previous");
+    assert_eq!(error["headers"]["x-gateway-request-id"], "req_ws_atomic");
+    assert_eq!(error["headers"]["retry-after"], "9");
+    assert!(error["headers"].get("x-model-etag").is_none());
+}
+
+#[test]
+fn response_metadata_hides_only_refresh_hints_and_private_headers() {
+    for kind in ["response.metadata", "codex.response.metadata"] {
+        let mut expected = json!({
+            "type":kind,
+            "headers":{
+                "X-MODELS-ETAG":"old", "x-model-etag":"row",
+                "x-future-header":["first","second"], "x-codex-turn-state":"turn-1",
+                "authorization":"private", "set-cookie":"private", "chatgpt-account-id":"private",
+                "connection":"x-private-hop", "x-private-hop":"private"
+            },
+            "metadata":{"type":"safety_buffering","use_cases":["cyber"],"reasons":["user_risk"],
+                "openai_verification_recommendation":{"future":true},
+                "openai_chatgpt_moderation_metadata":{"future":true}},
+            "future_extension":{"keep":true}
+        });
+        let raw = expected.to_string();
+        let event = ProviderEvent::wire(
+            ProtocolWireEvent::json("openai", Some(kind.to_owned()), expected.clone())
+                .unwrap()
+                .with_raw_websocket_message(raw.as_str()),
+        );
+        let mut encoder = OpenAiResponsesEncoder::new();
+        let frames = encoder.push_websocket(&event);
+        expected["headers"] =
+            json!({"x-future-header":["first","second"],"x-codex-turn-state":"turn-1"});
+        assert_eq!(serde_json::from_str::<Value>(&frames[0]).unwrap(), expected);
+        let sse = encoder.push_sse(&event);
+        let parsed = parse_sse_events(std::str::from_utf8(&sse[0]).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&parsed[0].data).unwrap(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]

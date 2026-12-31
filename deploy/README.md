@@ -401,7 +401,7 @@ Compose 的 `stop_grace_period` 为 75 秒，覆盖默认 30 秒 HTTP drain、30
 ```bash
 docker compose -f deploy/compose.yaml up -d postgres redis
 cd backend
-cargo run -p codex-proxy-rs
+cargo run --config apps/gateway/jemalloc.toml -p codex-proxy-rs
 ```
 
 后端会从当前目录向上查找 `deploy/config.yaml`。`host.runtime_data_dir` 是运行数据的统一根目录，
@@ -490,6 +490,18 @@ OpenAI 主动额度重置卡及其消费结果由上游持有，不写入 Postgr
 安排维护窗口，避免应用和 Redis 在过渡期间使用不同密码。
 
 ## 镜像升级与源码构建
+
+### 应用空闲内存回收
+
+Linux x86_64 和 aarch64 网关使用 jemalloc，不需要 `LD_PRELOAD`。其他平台沿用系统分配器。
+GNU 镜像和独立二进制共用[编译配置](../backend/apps/gateway/jemalloc.toml)；
+直接用 Cargo 编译时也要传入上面的 `--config`，省略则使用 jemalloc 自身默认值。
+
+默认 `narenas:4` 限制自动分配的 arena 数量，`background_thread:true` 启用后台回收，
+`dirty_decay_ms:50,muzzy_decay_ms:50` 控制两类空闲页的渐进回收，`thp:never` 只影响分配器管理的数据映射。
+如需调整，在启动进程前通过环境变量 `_RJEM_MALLOC_CONF` 覆盖相应项，移除覆盖并重启即恢复编译默认值。
+它不是管理端热更新项，也不设置内存上限。对比时统一请求大小、并发和停流后的采样时间，
+同时观察匿名内存、RSS、CPU 及请求延迟。仍在使用的缓冲不会被回收。
 
 ### 默认发布平台
 

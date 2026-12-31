@@ -27,7 +27,7 @@ const app = createApp({ setup: () => () => h('main', { style: 'padding:12px' }, 
   }) : null,
   mode.value === 'error' ? h(Detail, { ref:detail }) : null,
   mode.value === 'diagnostics' ? h(Diagnostics, { requestId:'fail' }) : null,
-  mode.value === 'concurrency' ? h(Concurrency, {accountId:'synthetic', modelValue:open.value,'onUpdate:modelValue':v=>open.value=v}) : null,
+  mode.value === 'concurrency' ? h(Concurrency, {accountId:'acct_synthetic', modelValue:open.value,'onUpdate:modelValue':v=>open.value=v}) : null,
 ]) }).use(pinia).use(i18n)
 useThemeStore(pinia).initializeTheme()
 app.mount('#app')
@@ -66,7 +66,13 @@ async function main() {
           return route.continue()
         calls.push(path)
         let data
-        if (path === '/api/admin/accounts/concurrency') {
+        if (path === '/api/admin/queues') {
+          assert.equal(route.request().method(), 'POST')
+          assert.deepEqual(route.request().postDataJSON(), { accountIds: ['acct_synthetic'] })
+          data = { accounts: [{ accountId: 'acct_synthetic', ordinary: { waiting: 0, inFlight: 101 }, reserved: { waiting: 4, inFlight: 2 } }], clientKeys: [] }
+        }
+        else if (path === '/api/admin/accounts/concurrency') {
+          assert.equal(url.searchParams.get('accountId'), 'acct_synthetic')
           const pageNumber = Number(url.searchParams.get('page'))
           const ids = pageNumber === 1 ? Array.from({ length: 100 }, (_, i) => i) : [99, 100]
           data = { page: pageNumber, pageSize: 100, total: 101, items: ids.map(id => ({ leaseId: `lease-${id}`, expiresAtMs: Date.now() + 30000, detail: { requestId: `request-${id}`, clientKeyId: 'public-key-id', model: 'test-model', startedAtMs: Date.now() } })) }
@@ -223,6 +229,10 @@ async function main() {
       assert.equal(await page.locator('tbody tr').count(), 101)
       // Rows grow with the table; the modal owns the bounded scrolling area.
       const dialog = page.getByRole('dialog', { name: '账号实时并发' })
+      await dialog.locator('[data-account-queue]').getByText('执行中 101').waitFor()
+      await dialog.locator('[data-account-queue]').getByText('排队 0').waitFor()
+      if (output)
+        await page.screenshot({ path: join(output, `account-queue-${width}.png`), fullPage: true })
       const scrollArea = dialog.locator('div[tabindex="0"].overflow-auto').first()
       const lastRow = dialog.locator('tbody tr').last()
       assert.match(await lastRow.textContent(), /request-100/)
@@ -235,6 +245,10 @@ async function main() {
       assert.ok(await scrollArea.evaluate(el => el.scrollTop > 0))
       if (output)
         await page.screenshot({ path: join(output, `post-concurrency-${width}.png`), fullPage: true })
+      await dialog.getByText('Guardian 预留', { exact: true }).click()
+      await dialog.locator('[data-account-queue]').getByText('排队 4').waitFor()
+      await dialog.getByText('质量检测', { exact: true }).click()
+      assert.doesNotMatch(await dialog.locator('[data-account-queue]').textContent(), /排队/)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
       assert.deepEqual(errors, [])
       await page.close()

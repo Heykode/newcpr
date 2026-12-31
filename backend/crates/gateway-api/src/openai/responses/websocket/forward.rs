@@ -10,14 +10,12 @@ use gateway_core::error::{GatewayError, GatewayErrorKind};
 use gateway_core::operation::ProviderSessionState;
 use tokio::time::Instant;
 
-use crate::openai::error::gateway_error_from_engine;
-
 use super::{
     super::{DecodedResponsesRequest, OpenAiResponsesEncoder, PendingExecution, ProtocolErrorBody},
     connection::{ConnectionEvent, FramePhase, ResponsesWebSocketConnection, WriteContext},
     interrupt::ResponseInterrupt,
     protocol::{
-        error_event, gateway_error_event, initial_engine_error_event, is_response_create,
+        engine_error_event, error_event, gateway_error_event, is_response_create,
         response_metadata_event,
     },
 };
@@ -365,7 +363,7 @@ async fn send_initial_engine_error(
     }
     send_error_message(
         connection,
-        initial_engine_error_event(error, request_id, &response_headers),
+        engine_error_event(error, request_id, Some(&response_headers)),
         request_id,
     )
     .await
@@ -505,12 +503,9 @@ async fn send_engine_error(
     error: &EngineError,
     request_id: &Arc<str>,
 ) -> ForwardOutcome {
-    let gateway = gateway_error_from_engine(error);
-    let headers = crate::openai::error::upstream_retry_headers(error);
     send_error_message(
         connection,
-        gateway_error_event(&gateway, None, request_id, headers,
-            !matches!(error, EngineError::Provider(p) if p.client_visible_upstream_response().is_some())),
+        engine_error_event(error, request_id, None),
         request_id,
     )
     .await

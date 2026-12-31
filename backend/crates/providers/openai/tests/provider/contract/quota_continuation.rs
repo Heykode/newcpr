@@ -334,7 +334,7 @@ async fn quota_continuation_after_output_item_preserves_original_failure() {
 
 #[tokio::test]
 async fn continuation_full_client_replay_selects_another_account() {
-    for capacity in [false, true] {
+    for (capacity, late) in [(false, false), (true, false), (false, true), (true, true)] {
         let store = Arc::new(MemoryAccountStore::default());
         create_account(&store, "acct_provider_contract").await;
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -364,6 +364,13 @@ async fn continuation_full_client_replay_selects_another_account() {
                 delta["input"],
                 json!([{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}])
             );
+            if late {
+                let reply = json!({"type":"response.interrupt.failed","response_id":"resp_previous",
+                    "error":{"code":"response_not_in_progress","param":"response_id"}});
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
             let failure = if capacity {
                 json!({"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","message":"Our servers are currently overloaded. Please try again later.","headers":{"retry-after":"309","retry-after-ms":"309000"}}})
             } else {
@@ -425,6 +432,7 @@ async fn continuation_full_client_replay_selects_another_account() {
             }
         };
         drop(stream);
+        assert!(error.replay_is_safe());
         assert_eq!(
             error.continuation_recovery_disposition(),
             Some(ContinuationRecoveryDisposition::ClientReplayRequired)

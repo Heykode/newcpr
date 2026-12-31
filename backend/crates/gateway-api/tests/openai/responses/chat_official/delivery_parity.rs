@@ -183,6 +183,8 @@ async fn precommit_http_failures_preserve_original_bytes_and_headers() {
             }
             session.headers = vec![
                 ProviderResponseHeader::new("x-request-id", Bytes::from_static(b"req-opening")),
+                ProviderResponseHeader::new("x-models-etag", Bytes::from_static(b"chat-catalog")),
+                ProviderResponseHeader::new("x-model-etag", Bytes::from_static(b"chat-row")),
                 ProviderResponseHeader::new(
                     "x-codex-turn-state",
                     Bytes::from_static(b"fixture-state"),
@@ -198,6 +200,8 @@ async fn precommit_http_failures_preserve_original_bytes_and_headers() {
             assert_eq!(response.headers()["retry-after"], "7");
             assert_eq!(response.headers()["x-request-id"], "req-failure");
             assert_eq!(response.headers()["x-codex-turn-state"], "fixture-state");
+            assert_eq!(response.headers()["x-models-etag"], "chat-catalog");
+            assert_eq!(response.headers()["x-model-etag"], "chat-row");
             assert_eq!(
                 response.headers().get_all("x-future-error").iter().count(),
                 2

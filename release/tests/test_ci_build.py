@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 class CachedBackendBuildTests(unittest.TestCase):
     def fixture(self, temporary):
         root = Path(temporary)
-        for directory in ("release", "backend/apps", "backend/crates", "backend/migrations", "backend/runtime", "bin"):
+        for directory in ("release", "backend/apps/gateway", "backend/crates", "backend/migrations", "backend/runtime", "bin"):
             (root / directory).mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "release/build_ci_backend.sh", root / "release/build_ci_backend.sh")
-        for path in ("backend/Cargo.toml", "backend/Cargo.lock", "backend/apps/source.rs",
+        for path in ("backend/Cargo.toml", "backend/Cargo.lock", "backend/apps/gateway/jemalloc.toml", "backend/apps/source.rs",
                      "backend/crates/source.rs", "backend/migrations/0001_fixture.sql", "backend/runtime/mail_pickup.py", "release/version.yaml"):
             (root / path).write_text("fixture\n")
         (root / "backend/rust-toolchain.toml").write_text("must not select the checkout toolchain\n")
@@ -53,13 +53,14 @@ if os.environ.get("FAIL_BUILD"):
                 subprocess.run(["bash", str(root / "release/build_ci_backend.sh")], env=env, check=True)
                 record = json.loads((root / "record.json").read_text())
                 self.assertEqual(record["files"], [
-                    "backend/Cargo.lock", "backend/Cargo.toml", "backend/apps/source.rs",
+                    "backend/Cargo.lock", "backend/Cargo.toml", "backend/apps/gateway/jemalloc.toml", "backend/apps/source.rs",
                     "backend/crates/source.rs", "backend/migrations/0001_fixture.sql",
                     "backend/runtime/mail_pickup.py", "release/version.yaml",
                 ])
                 self.assertEqual(record["metadata"]["CPR_GIT_SHA"], revision)
-                self.assertEqual(record["args"][-7:],
-                                 ["fixture-toolchain", "cargo", "build", "--release", "--locked", "--bin", "codex-proxy-rs"])
+                self.assertEqual(record["args"][-9:],
+                                 ["fixture-toolchain", "cargo", "build", "--config", "apps/gateway/jemalloc.toml",
+                                  "--release", "--locked", "--bin", "codex-proxy-rs"])
                 self.assertIn("CARGO_TARGET_DIR=/cargo/target", record["args"])
                 self.assertEqual((root / "dist/docker/linux-amd64/codex-proxy-rs").read_text(), revision)
                 self.assertEqual(list(root.glob("cpr-ci-backend.*")), [])

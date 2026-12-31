@@ -9,6 +9,48 @@ use super::super::continuation::WebSocketContinuationState;
 use super::*;
 use crate::transport::websocket::pump::{PumpLogContext, PumpedWebSocket};
 
+#[test]
+fn late_interrupt_reply_requires_the_last_terminal_id_and_known_kind() {
+    let mut state = WebSocketContinuationState::default();
+    let reply = |id: &str| json!({"type":"response.interrupt.accepted","response_id":id});
+    assert!(!state.is_late_interrupt_reply(&reply("last")));
+    state.observe(
+        Some("response.completed"),
+        &json!({"type":"response.completed","response":{"id":"last"}}),
+    );
+    state.begin_websocket_request(false);
+    assert!(!state.defer_failed_continuation());
+    assert!(state.is_late_interrupt_reply(&reply("last")));
+    assert!(state.is_late_interrupt_reply(
+        &json!({"type":"response.interrupt.failed","response_id":"last"})
+    ));
+    for visible in [
+        reply("current"),
+        reply(""),
+        json!({"type":"response.interrupt.failed"}),
+        json!({"type":"response.interrupt.accepted","response_id":123}),
+        json!({"type":"response.interrupt.future","response_id":"last"}),
+    ] {
+        assert!(!state.is_late_interrupt_reply(&visible));
+    }
+    state.observe(
+        Some("response.incomplete"),
+        &json!({"type":"response.incomplete","response":{"id":"current","incomplete_details":{"reason":"interrupted"}}}),
+    );
+    state.begin_websocket_request(true);
+    assert!(state.defer_failed_continuation());
+    assert!(!state.is_late_interrupt_reply(&reply("last")));
+    assert!(state.is_late_interrupt_reply(&reply("current")));
+    for missing in [
+        json!({"type":"response.completed"}),
+        json!({"type":"response.completed","response":{"id":""}}),
+    ] {
+        state.observe(Some("response.completed"), &missing);
+        assert!(!state.is_late_interrupt_reply(&reply("current")));
+        assert!(!state.is_late_interrupt_reply(&reply("")));
+    }
+}
+
 // Test adapters live under the existing private test module.
 impl CodexWebSocketPool {
     pub(crate) async fn acquire(

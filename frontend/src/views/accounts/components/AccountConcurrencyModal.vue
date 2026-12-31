@@ -10,7 +10,7 @@ import { useAccountConcurrency } from '../composables/useAccountConcurrency'
 const props = defineProps<{ accountId: string }>()
 const open = defineModel<boolean>({ default: false })
 const pool = ref<AccountConcurrencyPool>('shared')
-const { data, loading, error } = useAccountConcurrency(() => props.accountId, open, pool)
+const { data, counts, loading, error } = useAccountConcurrency(() => props.accountId, open, pool)
 const now = useNow({ scheduler: callback => useIntervalFn(callback, 1000) })
 const options = [{ label: '普通请求', value: 'shared' }, { label: 'Guardian 预留', value: 'reserved' }, { label: '质量检测', value: 'quality' }]
 function time(value: number) {
@@ -25,6 +25,10 @@ function duration(value: number) {
   <BaseModal v-model="open" title="账号实时并发" size="lg">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <BaseSegmented v-model="pool" label="并发池" :options="options" />
+      <div class="flex items-center gap-4 text-cp-sm text-cp-text-secondary tabular-nums" data-account-queue>
+        <span>{{ t('keys.page.inFlight') }} <strong class="text-cp-text">{{ (pool === 'quality' ? data?.total : counts?.inFlight) ?? '—' }}</strong></span>
+        <span v-if="pool !== 'quality'">{{ t('keys.page.waiting') }} <strong :class="counts?.waiting ? 'text-cp-warning-text' : 'text-cp-text'">{{ counts?.waiting ?? '—' }}</strong></span>
+      </div>
     </div>
     <div class="h-auto min-h-[min(60dvh,20rem)] overflow-auto" :aria-busy="loading">
       <p v-if="loading && !data" role="status">

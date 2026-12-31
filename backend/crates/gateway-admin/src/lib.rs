@@ -620,6 +620,7 @@ pub async fn initialize_with_timezone(
         client_distribution: Arc::new(DefaultClientDistributionService::new(client_distribution)),
         observability: Arc::new(DefaultObservabilityService::new_with_timezone(
             store.observability(),
+            store.queues(),
             store.accounts(),
             store.settings(),
             registry.clone(),

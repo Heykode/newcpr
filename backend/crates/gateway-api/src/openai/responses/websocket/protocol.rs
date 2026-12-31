@@ -5,6 +5,7 @@ use gateway_core::engine::EngineError;
 use gateway_core::error::GatewayError;
 use gateway_core::event::ProviderResponseHeader;
 use gateway_protocol::http::{RESPONSE_REQUEST_ID_HEADERS, preferred_response_request_id};
+use gateway_protocol::openai::is_model_refresh_header;
 use serde_json::{Map, Value, json};
 use thiserror::Error;
 
@@ -176,6 +177,9 @@ pub(super) fn response_metadata_event(
 fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<String, Value> {
     let mut headers = Map::new();
     for (name, http_value) in super::super::forwardable_response_headers(response_headers) {
+        if is_model_refresh_header(name.as_str()) {
+            continue;
+        }
         let Ok(value) = std::str::from_utf8(http_value.as_bytes()) else {
             continue;
         };
@@ -190,14 +194,20 @@ fn response_event_headers(response_headers: &[ProviderResponseHeader]) -> Map<St
     headers
 }
 
-pub(super) fn initial_engine_error_event(
+pub(super) fn engine_error_event(
     error: &EngineError,
     request_id: &str,
-    response_headers: &[ProviderResponseHeader],
+    opening_headers: Option<&[ProviderResponseHeader]>,
 ) -> String {
     let gateway = gateway_error_from_engine(error);
     let provider = match error {
-        EngineError::Provider(provider) => Some(provider),
+        // 已交付前导后只采用明确的客户端响应，其他流内错误沿用网关错误合同
+        EngineError::Provider(provider)
+            if opening_headers.is_some()
+                || provider.client_visible_upstream_response().is_some() =>
+        {
+            Some(provider)
+        }
         _ => None,
     };
     let upstream = provider.and_then(|error| error.client_visible_upstream_response());
@@ -206,8 +216,10 @@ pub(super) fn initial_engine_error_event(
         let mut headers = response.headers().to_vec();
         provider.extend_client_retry_headers(&mut headers, &[]);
         response_event_headers(&headers)
+    } else if opening_headers.is_none() {
+        crate::openai::error::upstream_retry_headers(error)
     } else {
-        response_event_headers(response_headers)
+        response_event_headers(opening_headers.unwrap_or_default())
     };
     if upstream.is_none() {
         // 会话 opening 身份不证明当前失败属于该请求；仅保留其他允许的会话头。

@@ -201,6 +201,7 @@ impl AdminTestFixture {
             ),
             auth.clone(),
             client_keys.clone(),
+            unused.clone(),
             unused,
             settings.clone(),
             gateway_admin::ports::backup::BackupStorePorts::disabled(),
@@ -2141,3 +2142,31 @@ impl gateway_admin::ports::pricing::PricingSource for OfflinePricing {
 }
 
 use gateway_admin::model::client_keys::{ClientKeyOptionsPage, ClientKeyOptionsQuery};
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::store::QueueStore for UnusedStore {
+    async fn accounts(
+        &self,
+        ids: &[gateway_core::account::ProviderAccountId],
+        pool: gateway_core::provider_ports::ProviderConcurrencyPool,
+    ) -> Vec<gateway_admin::model::observability::QueueCounts> {
+        let waiting = match pool {
+            gateway_core::provider_ports::ProviderConcurrencyPool::Shared => Some(2),
+            gateway_core::provider_ports::ProviderConcurrencyPool::Reserved => Some(0),
+        };
+        vec![
+            gateway_admin::model::observability::QueueCounts {
+                waiting,
+                in_flight: None
+            };
+            ids.len()
+        ]
+    }
+
+    async fn keys(
+        &self,
+        ids: &[gateway_core::policy::ClientApiKeyId],
+    ) -> Vec<gateway_admin::model::observability::QueueCounts> {
+        vec![Default::default(); ids.len()]
+    }
+}

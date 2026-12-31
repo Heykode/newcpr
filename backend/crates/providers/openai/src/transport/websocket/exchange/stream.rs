@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use crate::transport::response_stream::{ResponseChunk, ResponseStream};
 use gateway_core::diagnostics::{TraceContext, diagnostic_json};
 use gateway_core::engine::response_control::{ActiveResponseInterrupt, ResponseControl};
+use gateway_protocol::openai::MODELS_ETAG_HEADER;
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -90,7 +91,7 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
     omit_etag.models_etag = None;
     omit_etag
         .client_headers
-        .retain(|(name, _)| !name.eq_ignore_ascii_case("x-models-etag"));
+        .retain(|(name, _)| !name.eq_ignore_ascii_case(MODELS_ETAG_HEADER));
     let rate_limit_updates = Arc::new(Mutex::new(Vec::new()));
     let rate_limit_updates_for_task = Arc::clone(&rate_limit_updates);
     let response_metadata_updates = Arc::new(Mutex::new(CodexWebSocketResponseMetadataUpdate {
@@ -137,7 +138,7 @@ pub(in crate::transport::websocket) async fn stream_websocket_response(
         rx.recv().await.map(|item| (item, rx))
     });
 
-    // 在暴露传输类型前处理上游对当前请求的明确拒绝；首个文本（含内部元数据）即确定 WS
+    // 在暴露传输类型前处理上游对当前请求的明确拒绝；本轮首个文本（含内部元数据）即确定 WS
     if let Ok(error) = size_rejection.await {
         return Err(error);
     }
@@ -233,7 +234,6 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         .as_mut()
         .map(|pool_return| std::mem::take(&mut pool_return.continuation))
         .unwrap_or_default();
-    let defer_failed_continuation = continuation.latest_response_id().is_some();
     let mut last_event_type = None;
     let mut active_interrupt: Option<ActiveResponseInterrupt> = None;
     let mut interrupt_requested: futures::future::BoxFuture<'static, ()> =
@@ -311,10 +311,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
             break;
         };
         let raw = match message {
-            tungstenite::Message::Text(text) => {
-                first_reply.take();
-                text
-            }
+            tungstenite::Message::Text(text) => text,
             tungstenite::Message::Binary(bytes) => {
                 drop(active_interrupt.take());
                 trace.capture("upstream.binary", &bytes);
@@ -412,6 +409,11 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
         });
         trace.capture_parsed("upstream.event", raw.as_bytes(), parsed);
         while let Some((raw, value)) = documents.next() {
+            // 拼接消息内逐条判断，旧回执不能确认本轮已收到首帧。
+            if continuation.is_late_interrupt_reply(&value) {
+                continue;
+            }
+            first_reply.take();
             let reduced =
                 match reduce_websocket_event(raw, &value, &mut metadata, &mut continuation) {
                     Ok(reduced) => reduced,
@@ -533,7 +535,7 @@ async fn forward_websocket_response_stream(state: WebSocketStreamForwardState) {
                         )
                         .await;
                     }
-                    WebSocketTerminalKind::Failed if defer_failed_continuation => {
+                    WebSocketTerminalKind::Failed if continuation.defer_failed_continuation() => {
                         // 交给解码该帧的 Provider 一次性裁决，期间保持独占，不能让其他请求取走连接
                         metadata.response_metadata = opening_response_metadata;
                         response_metadata_updates.lock().await.failed_continuation =

@@ -149,7 +149,10 @@ class CiWorkflowsTest < Minitest::Test
     assert_equal "${{ inputs.ref }}", binary["env"]["CPR_GIT_SHA"]
     action = YAML.load_file(File.join(ROOT, ".github/actions/build-binary/action.yml"))
     build = action["runs"]["steps"].find { |item| item["name"] == "Build binary" }
-    assert_includes build["run"], "cargo build --release --locked --timings"
+    assert_includes build["run"], "cargo build --config apps/gateway/jemalloc.toml --release --locked --timings"
+    %w[release/build_ci_backend.sh deploy/Dockerfile].each do |path|
+      assert_includes File.read(File.expand_path("../../#{path}", __dir__)), "cargo build --config apps/gateway/jemalloc.toml --release --locked"
+    end
     assert_includes build["run"], 'test -s "target/$BUILD_TARGET/release/$BUILD_BINARY"'
     assert_includes build["run"], 'test -x "target/$BUILD_TARGET/release/$BUILD_BINARY"'
     assert_includes build["run"], 'export CPR_BUILD_TYPE="${CPR_BUILD_TYPE:-release}"'

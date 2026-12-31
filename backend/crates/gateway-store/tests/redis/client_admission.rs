@@ -219,6 +219,39 @@ async fn monitor_reads_live_key_leases_without_mutation_and_observes_release() {
         .unwrap();
     assert_eq!(counts[key], 2);
     assert_eq!(counts["empty-key"], 0);
+    use gateway_admin::{model::observability::QueueCounts, ports::store::QueueStore};
+    use gateway_store::redis::{RedisCredentialLeaseRepository, RedisQueueStore};
+    let queues = RedisQueueStore::new(
+        RedisCredentialLeaseRepository::new(connection.clone(), &namespace).unwrap(),
+        repository.clone(),
+    );
+    let ids = [
+        ClientApiKeyId::new(key).unwrap(),
+        ClientApiKeyId::new("empty-key").unwrap(),
+    ];
+    let ticket = repository
+        .admission_wait_queue()
+        .enqueue(
+            &ids[..1],
+            2,
+            std::time::Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(
+        queues.keys(&ids).await,
+        [
+            QueueCounts {
+                waiting: Some(1),
+                in_flight: Some(2)
+            },
+            QueueCounts {
+                waiting: Some(0),
+                in_flight: Some(0)
+            },
+        ]
+    );
+    drop(ticket);
+    assert_eq!(queues.keys(&ids).await[0].waiting, Some(0));
     assert_eq!(
         zcard(&mut connection, active).await,
         3,
