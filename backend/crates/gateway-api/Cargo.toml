@@ -43,6 +43,7 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 
 [dev-dependencies]
 async-trait = "0.1.89"
+hyper = { version = "=1.11.1", default-features = false, features = ["client", "http1"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1.52.3", default-features = false, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tokio-tungstenite = "0.29.0"

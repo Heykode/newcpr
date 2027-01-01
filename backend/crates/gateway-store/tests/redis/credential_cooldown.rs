@@ -789,6 +789,69 @@ fn protection_matches() -> Vec<gateway_core::account::AccountProtectionMatch> {
 }
 
 #[tokio::test]
+async fn local_count_between_failures_preserves_the_protection_threshold() {
+    use futures::{StreamExt, stream};
+    use gateway_core::{
+        engine::provider::{ProviderCallMetadata, ProviderStream},
+        event::{GatewayEvent, ProviderEvent, ResponseMeta},
+        routing::{ConfigRevision, ProviderKind, UpstreamModelId},
+        upstream::UpstreamTransport,
+    };
+    use std::sync::Arc;
+
+    let Some((repository, _, _)) = repository().await else {
+        return;
+    };
+    let repository = Arc::new(repository);
+    let policy = protection_policy();
+    repository
+        .publish_protection_policy(&policy, ConfigRevision::new(5).unwrap())
+        .await
+        .unwrap();
+    for (transport, local) in [("http_sse", false), ("local_tokenizer", true)] {
+        let account = ProviderAccountId::new(format!("acct_{transport}")).unwrap();
+        let guard = protection_guard(&repository, &account, 1, &policy, 5).await;
+        assert!(
+            !repository
+                .record_protection_failure(&guard, &policy, &protection_matches())
+                .await
+                .unwrap()
+        );
+        let metadata = ProviderCallMetadata::new(
+            ProviderKind::new("openai").unwrap(),
+            UpstreamModelId::new("fixture").unwrap(),
+            account.clone(),
+            UpstreamTransport::new(transport).unwrap(),
+        )
+        .with_credential_revision(CredentialRevision::new(1).unwrap());
+        let meta = ResponseMeta::new("test", "fixture");
+        let events = stream::iter([
+            Ok(ProviderEvent::canonical(GatewayEvent::Started(
+                meta.clone(),
+            ))),
+            Ok(ProviderEvent::canonical(GatewayEvent::Completed(meta))),
+        ]);
+        let stream = if local {
+            ProviderStream::local(metadata, events, ())
+        } else {
+            ProviderStream::new(metadata, events, ())
+        };
+        let mut stream = stream
+            .with_account_error_protection(repository.clone(), Arc::new(policy.compile()), 5)
+            .await;
+        while let Some(event) = stream.next().await {
+            event.unwrap();
+        }
+        let guard = protection_guard(&repository, &account, 1, &policy, 5).await;
+        let frozen = repository
+            .record_protection_failure(&guard, &policy, &protection_matches())
+            .await
+            .unwrap();
+        assert_eq!(frozen, local, "{transport}");
+    }
+}
+
+#[tokio::test]
 async fn protection_survives_unrelated_policy_publish_and_recovery_preserves_quota_cooldown() {
     use gateway_admin::ports::store::AccountRuntimeStore;
     let Some((repository, connection, namespace)) = repository().await else {

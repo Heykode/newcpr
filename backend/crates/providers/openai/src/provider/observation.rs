@@ -696,10 +696,15 @@ pub(super) fn compile_model_capabilities(
     // Catalog membership is enough to publish Generate. `supported_in_api` is advisory;
     // the upstream response is authoritative for normal and diagnostic requests.
     let mut capabilities = ModelCapabilities::new(
-        BTreeSet::from([OperationKind::Generate, OperationKind::Compact]),
+        BTreeSet::from([
+            OperationKind::Generate,
+            OperationKind::Compact,
+            OperationKind::CountTokens,
+        ]),
         None,
     )
     .with_generation_protocol(OPENAI_PROTOCOL)
+    .with_local_count_protocol(gateway_protocol::anthropic::ANTHROPIC_PROTOCOL)
     .with_translated_generation_protocols([gateway_protocol::chat_completions::CHAT_PROTOCOL])
     .with_upstream_feature_validation();
     for tier in tiers {

@@ -42,9 +42,16 @@ async fn projected_pages_match_recovered_pending_and_moved_source_rows() {
             (None, Some("model_a")),
             (Some("missing"), None),
         ] {
-            for status in [UsageRecordStatus::Success, UsageRecordStatus::All] {
-                let expected: Vec<String> = sqlx::query_scalar("select id from model_requests where ($1::bool or outcome='succeeded') and ($2::text is null or requested_model_id=$2) and ($3::text is null or upstream_model_id=$3) order by started_at desc,id desc")
-                    .bind(status == UsageRecordStatus::All).bind(requested).bind(upstream).fetch_all(&database.pool).await.unwrap();
+            for (status, outcomes) in [
+                (UsageRecordStatus::Success, Some(vec!["succeeded"])),
+                (UsageRecordStatus::All, None),
+                (
+                    UsageRecordStatus::Error(None),
+                    Some(vec!["failed", "incomplete"]),
+                ),
+            ] {
+                let expected: Vec<String> = sqlx::query_scalar("select id from model_requests where ($1::text[] is null or outcome=any($1)) and ($2::text is null or requested_model_id=$2) and ($3::text is null or upstream_model_id=$3) order by started_at desc,id desc")
+                    .bind(outcomes).bind(requested).bind(upstream).fetch_all(&database.pool).await.unwrap();
                 for current_page in [1, 2, 3, 6, 8] {
                     let page = repo
                         .list_usage_records(UsageRecordQuery {

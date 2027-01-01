@@ -30,6 +30,21 @@ fn waiting_is_bounded_per_owner_and_cancelled_head_wakes_the_next_request() {
     });
 }
 
+#[tokio::test(start_paused = true)]
+async fn queue_deadline_and_wakeup_use_the_same_runtime_clock() {
+    let queue = ConcurrencyWaitQueue::default();
+    let deadline = tokio::time::Instant::now().into_std() + Duration::from_secs(1);
+    let head = queue.enqueue(&["key"], 2, deadline).unwrap();
+    let second = queue.enqueue(&["key"], 2, deadline).unwrap();
+    let mut pending = Box::pin(second.turn());
+    assert!(futures::poll!(pending.as_mut()).is_pending());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    drop(head);
+    assert_eq!(pending.await, Err(QueueRejection::Timeout));
+    drop(second);
+    assert!(!queue.has_waiters(&"key"));
+}
+
 #[test]
 fn capacity_notifications_only_wake_the_matching_head_and_coalesce_between_retries() {
     use std::sync::Arc;

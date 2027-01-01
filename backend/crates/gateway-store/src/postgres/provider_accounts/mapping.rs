@@ -118,7 +118,7 @@ pub(crate) fn admin_account_usage(
         image_request_count: usage.image_request_count,
         image_request_failed_count: usage.image_request_failed_count,
         total_tokens: usage.total_tokens,
-        cost_coverage: admin_account_cost_coverage(usage.cost_coverage),
+        cost_coverage: usage.cost_coverage,
         costs: admin_account_costs(usage.costs)?,
         last_used_at: usage.last_used_at,
         request_buckets: usage
@@ -185,22 +185,10 @@ pub(crate) fn admin_account_model_usage(
         image_request_count: usage.image_request_count,
         image_request_failed_count: usage.image_request_failed_count,
         total_tokens: usage.total_tokens,
-        cost_coverage: admin_account_cost_coverage(usage.cost_coverage),
+        cost_coverage: usage.cost_coverage,
         costs: admin_account_costs(usage.costs)?,
         last_used_at: usage.last_used_at,
     })
-}
-
-pub(crate) const fn admin_account_cost_coverage(
-    coverage: crate::postgres::CostCoverage,
-) -> AdminCostCoverage {
-    AdminCostCoverage {
-        provider_reported_count: coverage.provider_reported_count,
-        calculated_count: coverage.calculated_count,
-        partial_count: 0,
-        unavailable_count: coverage.unavailable_count,
-        not_billable_count: 0,
-    }
 }
 
 pub(crate) fn admin_account_costs(

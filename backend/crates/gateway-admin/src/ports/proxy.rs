@@ -11,6 +11,11 @@ use crate::model::{
     },
 };
 
+pub const PROXY_BUSY: &str = "proxy operation";
+pub const PROXY_BINDINGS: &str = "proxy bindings";
+pub const PROXY_REFERENCE: &str = "proxy reference";
+pub const PROXY_STALE: &str = "proxy revision";
+
 #[async_trait]
 pub trait ProxyStore: Send + Sync {
     async fn test_targets(&self) -> AdminStoreResult<ProxyTestTargets>;

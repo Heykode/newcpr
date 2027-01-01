@@ -177,6 +177,7 @@ const SAVED_ERROR_FACTS: &str = "(select exists (
      ) saved_error) facts";
 
 fn usage_list_record_select() -> String {
+    let cost_source = usage_cost_source("mr");
     format!(
     "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.provider_observation_json->'upstreamTimingMetrics' as upstream_timing, mr.id, mr.outcome, mr.provider_error_code as error_code, mr.error_message, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name, mr.billing_snapshot_json,
             mr.error_kind, mr.upstream_status_code, mr.client_status_code,
@@ -199,7 +200,7 @@ fn usage_list_record_select() -> String {
             (mr.provider_observation_json #> '{{turnState,summary}}')::text as turn_state_summary_json,
             mr.input_tokens, mr.output_tokens, mr.cached_tokens, mr.cache_write_tokens,
             mr.reasoning_tokens, mr.image_input_tokens, mr.image_output_tokens,
-            mr.total_tokens, mr.cost_source, mr.cost_amount::text, mr.cost_currency,
+            mr.total_tokens, {cost_source} as cost_source, mr.cost_amount::text, mr.cost_currency,
             mr.transport_decision_wait_ms, mr.connect_ms, mr.headers_ms,
             mr.first_event_ms, mr.first_reasoning_ms, mr.first_text_ms, mr.first_token_ms,
             mr.provider_processing_ms, mr.latency_ms, mr.admission_decision_ms,
@@ -215,6 +216,7 @@ fn usage_list_record_select() -> String {
 }
 
 fn usage_record_detail_select() -> String {
+    let cost_source = usage_cost_source("mr");
     format!(
     "select {UPSTREAM_RESPONSE_MS_SQL} as upstream_response_ms, mr.provider_observation_json->'upstreamTimingMetrics' as upstream_timing, mr.id, mr.client_api_key_ref, coalesce(mr.client_api_key_name_snapshot, ck.name) as client_api_key_name,
             mr.billing_snapshot_json, mr.config_revision,
@@ -236,7 +238,7 @@ fn usage_record_detail_select() -> String {
             (mr.recovery_request_id is not null and mr.recovered_at is not null) as recovered,
             mr.input_tokens, mr.output_tokens, mr.cached_tokens, mr.cache_write_tokens,
             mr.reasoning_tokens, mr.image_input_tokens, mr.image_output_tokens,
-            mr.total_tokens, mr.cost_source, mr.cost_amount::text,
+            mr.total_tokens, {cost_source} as cost_source, mr.cost_amount::text,
             mr.cost_currency, mr.transport_decision_wait_ms, mr.connect_ms, mr.headers_ms,
             mr.first_event_ms, mr.first_reasoning_ms, mr.first_text_ms, mr.first_token_ms,
             mr.provider_processing_ms, mr.latency_ms, mr.admission_decision_ms,
@@ -259,7 +261,7 @@ pub(crate) async fn list_usage_records(
     let locate_first = query.filter.details.requested_model.is_some()
         || query.filter.details.upstream_model.is_some();
     let counts = if query.current_page > 1 || locate_first {
-        projected_usage_counts(&mut snapshot, &query).await?
+        snapshot.projected_usage_counts(&query).await?
     } else {
         None
     };
@@ -269,7 +271,7 @@ pub(crate) async fn list_usage_records(
         let total = if items.len() < usize::from(query.page_size.get()) {
             items.len() as u64
         } else if !locate_first
-            && let Some(counts) = projected_usage_counts(&mut snapshot, &query).await?
+            && let Some(counts) = snapshot.projected_usage_counts(&query).await?
         {
             counts.values().try_fold(0_u64, |sum, count| {
                 sum.checked_add(*count)
@@ -447,7 +449,7 @@ pub(crate) async fn count_usage_records(
     to_u64(total)
 }
 
-fn push_record_status(
+pub(crate) fn push_record_status(
     query: &mut QueryBuilder<Postgres>,
     status: admin_observability::UsageRecordStatus,
 ) {
@@ -684,12 +686,13 @@ pub(crate) async fn usage_diagnostics(
         0
     };
     let dimension_sql = diagnostic_dimension_sql(dimension);
+    let cost_source = usage_cost_source("mr");
     let completed_usage = completed_usage_fact_predicate("mr");
     let mut statement = QueryBuilder::<Postgres>::new("with matched as (select ");
     statement.push(dimension_sql);
     statement.push(format!(
         " as dimension_name, mr.outcome, mr.attempt_count, mr.total_tokens,
-                mr.latency_ms, mr.first_token_ms, mr.cost_source, mr.cost_amount,
+                mr.latency_ms, mr.first_token_ms, {cost_source} as cost_source, mr.cost_amount,
                 mr.cost_currency, mr.downstream_committed_at, mr.client_transport,
                 mr.client_status_code, ({completed_usage}) as is_completed_usage
          from model_requests mr where mr.started_at >= ",
@@ -735,6 +738,9 @@ pub(crate) async fn usage_diagnostics(
                     where is_completed_usage and cost_source = 'unavailable'
                   )::bigint
                     as unavailable_count,
+                  count(*) filter (
+                    where is_completed_usage and cost_source = 'not_billable'
+                  )::bigint as not_billable_count,
                   sum(cost_amount) filter (
                     where is_completed_usage
                   )::text as amount
@@ -1003,98 +1009,4 @@ fn time_page_from_segments(
         page.total = Some(selected_count);
     }
     Ok((total, page))
-}
-async fn projected_usage_counts(
-    snapshot: &mut analytics::AnalyticsSnapshot<'_>,
-    query: &UsageRecordQuery,
-) -> StoreResult<Option<BTreeMap<DateTime<Utc>, u64>>> {
-    use admin_observability::UsageRecordStatus;
-    if matches!(query.record_status, UsageRecordStatus::Error(_)) {
-        return Ok(None);
-    }
-    let Some(mut counts) = snapshot
-        .completed_request_counts(query.range, &query.filter)
-        .await?
-    else {
-        return Ok(None);
-    };
-    if query.record_status == UsageRecordStatus::All {
-        // 成功计数已校正未投影差量；其他状态直接读同一快照源表，保留恢复记录和执行中请求
-        let mut statement = QueryBuilder::<Postgres>::new(
-            "select date_bin(interval '15 minutes',mr.started_at,timestamptz 'epoch') as bucket_start,
-                    count(*)::bigint as request_count
-             from request_analytics_source mr where mr.started_at >= ",
-        );
-        statement.push_bind(query.range.start);
-        statement.push(" and mr.started_at < ");
-        statement.push_bind(query.range.end);
-        // Delivered recovered successes are already included in the corrected counts.
-        statement.push(format!(
-            " and not coalesce(({}),false)",
-            completed_usage_fact_predicate("mr")
-        ));
-        push_non_success_count_filter(&mut statement, &query.filter);
-        statement.push(" group by bucket_start");
-        let rows = statement
-            .build()
-            .fetch_all(&mut *snapshot.tx)
-            .await
-            .map_err(|source| {
-                postgres_unavailable("count non-success usage records").with_source(source)
-            })?;
-        for row in rows {
-            let count = counts.entry(get(&row, "bucket_start")?).or_default();
-            *count = count
-                .checked_add(to_u64(get(&row, "request_count")?)?)
-                .ok_or_else(|| invalid("usage count overflows u64"))?;
-        }
-    }
-    Ok(Some(counts))
-}
-fn push_non_success_count_filter(
-    statement: &mut QueryBuilder<Postgres>,
-    filter: &UsageRecordFilter,
-) {
-    let model_filter = UsageRecordFilter {
-        provider_kind: filter.provider_kind.clone(),
-        model: filter.model.clone(),
-        outcome: filter.outcome.clone(),
-        ..Default::default()
-    };
-    let Some(model) = filter.model.as_ref().filter(|_| *filter == model_filter) else {
-        push_usage_filter(statement, filter, "mr");
-        return;
-    };
-    let outcome_only = UsageRecordFilter {
-        outcome: filter.outcome.clone(),
-        ..Default::default()
-    };
-    push_usage_filter(statement, &outcome_only, "mr");
-    // outcome 索引没有模型或供应方字段；用同一记录的三列等值探测现有索引，避免大批错误回宽表
-    // 其他筛选仍需读取源行，继续使用原谓词；两个 EXISTS 的 OR 不会重复计算双模型匹配
-    statement.push(" and (");
-    for (index, column) in ["requested_model_id", "upstream_model_id"]
-        .iter()
-        .enumerate()
-    {
-        if index > 0 {
-            statement.push(" or ");
-        }
-        statement.push(format!(
-            "exists(select 1 from model_requests modeled where modeled.{column}="
-        ));
-        statement.push_bind(model.clone());
-        statement.push(" and modeled.started_at=mr.started_at and modeled.id=mr.id");
-        if let Some(provider) = &filter.provider_kind {
-            // 放在模型候选内，避免外层同表 EXISTS 被合并为 mr.provider_kind 而重新回宽表
-            statement.push(
-                " and exists(select 1 from model_requests provided where provided.provider_kind=",
-            );
-            statement.push_bind(provider.clone());
-            statement
-                .push(" and provided.started_at=modeled.started_at and provided.id=modeled.id)");
-        }
-        statement.push(")");
-    }
-    statement.push(")");
 }

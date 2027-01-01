@@ -106,7 +106,13 @@ impl RequestSearchQuery {
             (
                 "upstreamTransport",
                 &self.upstream_transport,
-                &["http", "http_sse", "websocket", "unknown"][..],
+                &[
+                    "http",
+                    "http_sse",
+                    "websocket",
+                    "local_tokenizer",
+                    "unknown",
+                ][..],
             ),
             (
                 "cacheMatch",

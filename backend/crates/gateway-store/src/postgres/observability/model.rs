@@ -204,12 +204,7 @@ pub struct CurrencyCostTotal {
     pub amount: DecimalAmount,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CostCoverage {
-    pub provider_reported_count: u64,
-    pub calculated_count: u64,
-    pub unavailable_count: u64,
-}
+pub use gateway_admin::model::observability::CostCoverage;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RequestMetrics {

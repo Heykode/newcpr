@@ -121,6 +121,35 @@ fn snapshot() -> RuntimeSnapshot {
 }
 
 #[test]
+#[ignore = "explicit native benchmark only"]
+fn bench_native_routing() {
+    let samples: usize = std::env::var("CPR_BENCH_SAMPLES").unwrap().parse().unwrap();
+    let snapshot = snapshot();
+    let public = PublicModelId::new("gpt-5.4").unwrap();
+    let operation = operation();
+    let scope = account_scope();
+    let context = RoutingContext::default();
+    let route = || {
+        let plan = snapshot
+            .plan(&public, &operation, scope.clone(), &context)
+            .unwrap();
+        assert_eq!(plan.candidates().len(), 1);
+        std::hint::black_box(plan);
+    };
+    route();
+    let allocations = allocation_counter::measure(route);
+    println!(
+        "CPR_ALLOCS {} {}",
+        allocations.count_total, allocations.bytes_total
+    );
+    for _ in 0..samples {
+        let start = std::time::Instant::now();
+        route();
+        println!("CPR_SAMPLE core {} 0", start.elapsed().as_nanos());
+    }
+}
+
+#[test]
 fn config_revision_should_reject_zero() {
     assert!(ConfigRevision::new(0).is_err());
 }
@@ -835,6 +864,61 @@ fn generation_routes_only_to_models_that_accept_the_wire_and_the_key() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn local_message_count_respects_scope_and_does_not_advertise_native_generation() {
+    let caps = ModelCapabilities::new(
+        BTreeSet::from([OperationKind::Generate, OperationKind::CountTokens]),
+        None,
+    )
+    .with_generation_protocol("openai")
+    .with_local_count_protocol("anthropic");
+    let snapshot = RuntimeSnapshot::new(
+        ConfigRevision::new(1).unwrap(),
+        scheduling(),
+        vec![
+            ProviderKind::new("openai").unwrap(),
+            ProviderKind::new("xai").unwrap(),
+        ],
+        vec![model("openai", "shared", caps)],
+        vec![],
+    )
+    .unwrap()
+    .with_account_directory(account_directory());
+    let public = PublicModelId::new("shared").unwrap();
+    let request = TokenCountRequest::from_raw_json(
+        RawJsonPayload::new("anthropic", Bytes::from_static(b"{}")).unwrap(),
+    );
+    let count = Operation::CountTokens(request.clone());
+    let route =
+        |op: &Operation, scope| snapshot.plan(&public, op, scope, &RoutingContext::default());
+    assert_eq!(
+        route(&count, account_scope()).unwrap().candidates().len(),
+        1
+    );
+    let restricted = Arc::new(
+        account_scope()
+            .restricted_to_accounts(&[ProviderAccountId::new("acct_xai").unwrap()].into()),
+    );
+    assert!(route(&count, restricted).is_err());
+    assert!(
+        route(
+            &Operation::CountTokens(request.requiring_native_protocol()),
+            account_scope()
+        )
+        .is_err()
+    );
+    for protocol in ["openai", "token-count"] {
+        let wrong = TokenCountRequest::from_raw_json(
+            RawJsonPayload::new(protocol, Bytes::from_static(b"{}")).unwrap(),
+        );
+        assert!(route(&Operation::CountTokens(wrong), account_scope()).is_err());
+    }
+    let generate = Operation::Generate(GenerateRequest::from_protocol_payload(
+        ProtocolPayload::json_object("anthropic", Default::default()).unwrap(),
+    ));
+    assert!(route(&generate, account_scope()).is_err());
 }
 
 #[test]

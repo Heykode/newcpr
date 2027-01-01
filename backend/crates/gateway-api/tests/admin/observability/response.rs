@@ -624,6 +624,40 @@ async fn replay_detail_and_export_only_compare_attempts_from_one_registered_prov
 }
 
 #[tokio::test]
+async fn free_count_tokens_detail_reports_non_billable_without_estimated_cost() {
+    use crate::admin::AdminTestFixture;
+    use gateway_admin::model::observability::UsageDetail;
+
+    let fixture = AdminTestFixture::new().await;
+    fixture.auth.insert_session("valid-session");
+    let mut record = usage_record_with_account(
+        "req_detail",
+        "acct_count",
+        "Count",
+        "count@example.invalid",
+        "oauth",
+        chrono::Utc::now(),
+    );
+    record.endpoint = "/v1/messages/count_tokens".to_owned();
+    record.operation = "count_tokens".to_owned();
+    record.cost_source = "not_billable".to_owned();
+    fixture.usage_detail.lock().unwrap().replace(UsageDetail {
+        replay: None,
+        trace: None,
+        related_requests: Vec::new(),
+        request: record,
+        attempts: Vec::new(),
+    });
+    let value = request_detail(&fixture).await;
+    assert_eq!(
+        value["data"]["costCoverage"],
+        serde_json::json!({"known":0,"partial":0,"unknown":0,"notBillable":1})
+    );
+    assert_eq!(value["data"]["costs"], serde_json::json!([]));
+    assert!(value["data"]["billing"].is_null());
+}
+
+#[tokio::test]
 async fn usage_detail_should_keep_attempt_snapshot_contract() {
     use crate::admin::AdminTestFixture;
     use chrono::Utc;
@@ -1443,6 +1477,14 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
         failed.upstream_error_message = Some("Retry once capacity is available.".to_owned());
         failed.retry_after_ms = Some(30_000);
         records.push(failed);
+        let mut local = records[0].clone();
+        local.id = "local_count".to_owned();
+        local.endpoint = "/v1/messages/count_tokens".to_owned();
+        local.provider_kind = Some("openai".to_owned());
+        local.upstream_transport = Some("local_tokenizer".to_owned());
+        local.cost_source = "not_billable".to_owned();
+        local.billing = None;
+        records.push(local);
     }
     let response = observability::router::<AdminTestState>()
         .with_state(fixture.state())
@@ -1463,6 +1505,14 @@ async fn usage_route_should_expose_table_facts_without_detail_payload() {
     let value: serde_json::Value = serde_json::from_slice(&body).expect("usage response JSON");
 
     assert_eq!(value["data"]["items"][0]["accountPlanType"], "pro");
+    let local = &value["data"]["items"][4];
+    assert_eq!(local["upstreamTransport"], "local_tokenizer");
+    assert!(local["billing"].is_null());
+    assert_eq!(
+        local["costCoverage"],
+        serde_json::json!({"known":0,"partial":0,"unknown":0,"notBillable":1})
+    );
+    assert_eq!(value["data"]["items"][3]["costCoverage"]["notBillable"], 0);
     assert!(value["data"]["items"][0]["errorCode"].is_null());
     assert_eq!(value["data"]["items"][3]["errorCode"], "rate_limit");
     assert_eq!(

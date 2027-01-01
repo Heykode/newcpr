@@ -111,6 +111,20 @@ pub(crate) fn cost_coverage_view(coverage: &domain::CostCoverage) -> CostCoverag
     }
 }
 
+fn record_cost_coverage(source: &str) -> CostCoverageView {
+    let (known, unknown, not_billable) = match source {
+        "provider_reported" | "calculated" => (1, 0, 0),
+        "not_billable" => (0, 0, 1),
+        _ => (0, 1, 0),
+    };
+    CostCoverageView {
+        known,
+        partial: 0,
+        unknown,
+        not_billable,
+    }
+}
+
 pub(crate) fn cost_views(costs: &[domain::CurrencyCost]) -> Vec<CostView> {
     costs
         .iter()
@@ -349,6 +363,7 @@ pub(crate) fn usage_list_record_view_with_timezone(
         compact: record.compact,
         token_details,
         billing,
+        cost_coverage: record_cost_coverage(&record.cost_source),
         latency_details: UsageLatencyDetailsView {
             upstream_response_ms: record.upstream_response_ms,
             upstream_timing: record.upstream_timing,
@@ -402,20 +417,7 @@ pub(crate) fn usage_record_view_with_timezone(
         .unwrap_or_else(|| outcome.clone());
     let first_token_display = display_duration(record.first_token_ms);
     let latency_display = display_duration(record.latency_ms);
-    let cost_coverage = match record.cost_source.as_str() {
-        "provider_reported" | "calculated" => CostCoverageView {
-            known: 1,
-            partial: 0,
-            unknown: 0,
-            not_billable: 0,
-        },
-        _ => CostCoverageView {
-            known: 0,
-            partial: 0,
-            unknown: 1,
-            not_billable: 0,
-        },
-    };
+    let cost_coverage = record_cost_coverage(&record.cost_source);
     let model = record
         .upstream_model_id
         .clone()

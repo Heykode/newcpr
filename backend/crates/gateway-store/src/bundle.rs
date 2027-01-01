@@ -224,6 +224,7 @@ pub async fn initialize(mut config: StoreConfig) -> StoreResult<StoreBundle> {
             notifications: postgres::PgNotificationRepository::new(pool.clone()),
         }),
         backup_ports(pool.clone(), &config, observability_query_budget.clone())?,
+        Arc::new(postgres::PgMigrationStore(pool.clone())),
     )
     .with_schedules(Arc::new(postgres::account_schedules::PgScheduleStore(
         pool.clone(),

@@ -26,6 +26,7 @@
       "completionRate": "完成率"
     },
     "billing": {
+      "notBillable": "不计费",
       "serviceLevel": "服务档位",
       "totalCost": "总费用",
       "standardFee": "标准费用",
@@ -284,6 +285,7 @@
       "upstreamModel": "上游模型",
       "clientTransfer": "客户端传输",
       "upstreamTransport": "上游传输",
+      "localTokenizer": "本地计数",
       "upstreamStatusCode": "上游状态码",
       "requestId": "请求 ID",
       "upstreamRequestId": "上游请求 ID",

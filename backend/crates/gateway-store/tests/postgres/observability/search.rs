@@ -22,6 +22,57 @@ async fn error_page(
 }
 
 #[tokio::test]
+async fn local_tokenizer_search_distinguishes_free_counts_from_missing_prices() {
+    let Some(database) = TestDatabase::create("local_count_search").await else {
+        return;
+    };
+    let now = Utc::now();
+    seed_observability_facts(&database.pool, now).await.unwrap();
+    sqlx::query(
+        "insert into model_requests(id, client_api_key_ref, config_revision, protocol, operation,
+         endpoint, client_transport, requested_model_id, provider_kind, provider_account_ref, upstream_transport,
+         attempt_count, upstream_send_state, downstream_committed_at, outcome, client_status_code,
+         cost_source, started_at, deadline_at, completed_at, routing_scope)
+         values ('req_local_count','key_observe',1,'anthropic','count_tokens',
+         '/v1/messages/count_tokens','http','public-model','openai','acct_observe','local_tokenizer',
+         1,'sent',$1,'succeeded',200,'unavailable',$1,$1+interval '1 minute',$1,'all')",
+    )
+    .bind(now)
+    .execute(&database.pool)
+    .await
+    .unwrap();
+    let range =
+        ObservabilityRange::new(now - TimeDelta::hours(1), now + TimeDelta::hours(1)).unwrap();
+    let filter = UsageRecordFilter {
+        details: admin_observability::RequestSearchFilter {
+            upstream_transport: Some("local_tokenizer".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let repository = observability_repository(&database.pool);
+    let page = repository
+        .list_usage_records(UsageRecordQuery {
+            record_status: Default::default(),
+            range,
+            filter: filter.clone(),
+            current_page: 1,
+            page_size: ObservabilityPageSize::new(10).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.items[0].id, "req_local_count");
+    assert_eq!(page.items[0].cost_source, "not_billable");
+    drain_analytics(&database.pool).await;
+    let summary = repository.usage_summary(range, filter).await.unwrap();
+    assert_eq!(summary.requests.request_count, 1);
+    assert_eq!(summary.attempts.cost_coverage.not_billable_count, 1);
+    assert_eq!(summary.attempts.cost_coverage.unavailable_count, 0);
+    database.close().await;
+}
+
+#[tokio::test]
 async fn usage_search_shared_filters_match_real_facts_and_analytics() {
     let Some(database) = TestDatabase::create("usage_shared_filters").await else {
         return;

@@ -1587,12 +1587,11 @@ async fn import_reservation_blocks_proxy_mutations_until_rotated_credentials_are
             .await
             .is_err()
     );
-    assert!(
-        other_process
-            .delete(&saved.id, saved.revision, &context)
-            .await
-            .is_err()
-    );
+    let busy = other_process
+        .delete(&saved.id, saved.revision, &context)
+        .await
+        .unwrap_err();
+    assert_eq!(busy.resource(), "proxy operation");
     assert!(
         other_process
             .record_test(
@@ -1824,6 +1823,31 @@ async fn managed_proxies_persist_bind_update_all_accounts_and_protect_stale_test
     );
     let before: Vec<serde_json::Value> = sqlx::query_scalar("select to_jsonb(a) - 'updated_at' - 'outbound_proxy_id' - 'outbound_proxy_url' from provider_accounts a order by id")
         .fetch_all(&database.pool).await.unwrap();
+    sqlx::query("create table other_binding (proxy text references outbound_proxies(id) on delete restrict)")
+        .execute(&database.pool).await.unwrap();
+    sqlx::query("insert into other_binding values ($1)")
+        .bind(&created.id)
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let blocked = store
+        .delete(&created.id, edited.revision, &context)
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.kind(), AdminStoreErrorKind::Conflict);
+    assert_eq!(blocked.resource(), "proxy reference");
+    assert_eq!(store.get(&created.id).await.unwrap().account_count, 2);
+    assert!(
+        read()
+            .await
+            .iter()
+            .all(|row| row.1.as_ref() == Some(&created.id)
+                && row.2.as_deref() == Some(new_proxy.expose_url()))
+    );
+    sqlx::query("delete from other_binding")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     let deleted = store
         .delete(&created.id, edited.revision, &context)
         .await

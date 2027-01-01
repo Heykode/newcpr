@@ -70,6 +70,14 @@ async function flush() {
 }
 const range = { startTime: '2026-09-01T00:00:00Z', endTime: '2026-09-02T00:00:00Z' }
 
+test('local tokenization is an upstream-only filter, including restored queries', () => {
+  const { utils } = harness()
+  const draft = utils.readUsageFilterDraft({ upstreamTransport: 'local_tokenizer' })
+  assert.equal(utils.usageFilterError(draft), '')
+  assert.equal(utils.usageFilterParams(draft).upstreamTransport, 'local_tokenizer')
+  assert.notEqual(utils.usageFilterError({ clientTransport: 'local_tokenizer' }), '')
+})
+
 test('manual refresh keeps the visible page and only advances the range after success', async (t) => {
   const { table, calls } = harness()
   const scope = vue.effectScope()

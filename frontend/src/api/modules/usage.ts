@@ -134,6 +134,7 @@ export interface UsageListRecord {
   compact: boolean
   tokenDetails: UsageTokenDetails
   billing: UsageBilling | null
+  costCoverage?: UsageCostCoverage
   latencyDetails: UsageLatencyDetails
   firstTokenLatencyMs: number | null
   latencyMs: number | null

@@ -227,6 +227,7 @@ impl SystemOperations for ProgressSystem {
         &self,
         target: Option<String>,
         _channel: Option<gateway_admin::model::system::SystemUpdateChannel>,
+        _: std::sync::Arc<dyn gateway_admin::ports::system::SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError> {
         Ok(SystemOperationAccepted::Update {
             operation_id: "update-1".to_owned(),

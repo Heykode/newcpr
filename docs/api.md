@@ -151,7 +151,7 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 | `GET` | `/v1/responses` | 通过 HTTP Upgrade 建立 Responses WebSocket |
 | `POST` | `/v1/chat/completions` | 原始 Chat 路由和选号后直转目标协议，返回 Chat JSON/SSE |
 | `POST` | `/v1/messages` | 原生 Messages 入口；当前内置 OAuth 账号没有可执行目标 |
-| `POST` | `/v1/messages/count_tokens` | 原生 Messages Token 计数；当前内置 OAuth 账号不支持 |
+| `POST` | `/v1/messages/count_tokens` | Codex OAuth 按目标模型和账号授权范围在本地估算输入 Token |
 | `POST` | `/v1/responses/compact` | 显式上下文压缩；模型准入后走独立 HTTP JSON，不自动调用 |
 | `POST` | `/v1/alpha/search` | Codex standalone web search；JSON 请求与响应正文原样转发 |
 | `POST` | `/v1/audio/transcriptions` | 上传录音进行[语音听写](#语音听写)，原样返回上游成功响应正文 |
@@ -168,7 +168,8 @@ WebSocket message 和 frame 不设置网关私有长度上限；协议可接受�
 
 ### Messages 请求
 
-Messages 入口保留鉴权、协议校验、错误信封和 CORS，但当前 Codex/xAI/AGY OAuth 账号均不执行该原生协议，也不执行 Messages count_tokens。不会再转为 Responses 或 GenAI。
+Messages 入口保留鉴权、协议校验、错误信封和 CORS。Codex/xAI/AGY OAuth 均不执行 Messages 生成，不会转为 Responses 或 GenAI。
+Codex OAuth 的 `count_tokens` 使用重写后的文本、工具定义和调用内容在本地用 `o200k_base` 估算，返回 `{"input_tokens":整数}`，不计图片、音视频或二进制文档。结果不代表上游实际结算量。仅计数，不发送推理请求，不公开原生生成能力。
 `/v1/models` 携带 `anthropic-version` 时，列表及详情仅返回 Messages 可执行模型；当前 OAuth-only 组合可返回空列表。分页默认 20，范围 1..1000，支持 after_id/before_id。普通 OpenAI 目录独立。
 Authorization 优先于备用 Key 头，缺失/无效鉴权不能被空目录掩盖。
 
@@ -1659,6 +1660,8 @@ HTTP 返回 `429`，`error.code` 为 `key_daily_budget_exceeded` 或 `key_weekly
 批改拒绝空变更、重复 ID、不存在的 Key 和非法分组；失败整批回滚。修改限额或画像不重置用量、预算窗口与未选择字段。画像使用 `providerRequestProfileOverrides`，旧 `openaiClientProfileOverride` / `xaiClientProfileOverride` 已拒绝。
 
 统计日期按部署时区计算，`asOf` 为不晚于当前时间的毫秒时间戳，趋势与模型表应使用同一个值。未知费用为 null 并标记 `hasMissingCost`，估算费用用 `hasEstimatedCost` 标注，不将缺失当成确定零。
+用量列表和详情均返回 `costCoverage`。成功且没有计费信息的 `count_tokens` 计入 `costCoverage.notBillable`，不作为额度预测或缺价样本。没有请求或只有免费计数时 Key 费用为零，混有缺价推理且没有已知金额时仍为 null。上游明确报告的费用保留。
+`upstreamTransport=local_tokenizer` 仅筛选本地计数，不是客户端传输选项，也不代表发生了上游网络请求。是否计费以费用事实为准，不由传输类型推断。
 预算对齐只接受缓存中当前有效的 86400 秒日窗口或 604800 秒周窗口，不用 5 小时窗口代替一天，也不发起上游刷新。确认重读账号访问范围和窗口边界；失效或变化返回冲突。
 独立预算 revision 在 Key 行锁中校验，与结算共享锁；同版本同参数的最近一次重试幂等，冲突参数拒绝。按永久费用账本的 `completed_at` 重算所选窗口，保留另一周期、历史费用和限额；到期后恢复 Key 自身日/周规则。
 参考账号资格重读与预算写事务并非全局配置 CAS；不承诺阻止二者之间发生的所有管理员配置变化。
@@ -2386,6 +2389,8 @@ OpenAI 账号队满或超时后的重选记录为 `account.queue.reselect`；绑
 更新任务不依赖 HTTP 连接存活。接受响应不表示安装完成；通过 status 的
 `operation.status` 和 `needRestart` 判断结果。终态先落盘再发送 SSE，SSE 按
 `operationId` 归属；浏览器重开后读取状态，提交响应丢失时先查询而不自动重复 POST。
+`preflight` 阶段在文件替换前[只读核对数据库](architecture.md#在线升级预检)。未通过时任务为
+`failed`，保留已有程序与备份。已登记的可修复差异在进度中列出迁移编号，实际修复在目标程序启动时复核执行。
 已完成但未重启的更新拒绝再次提交。Host 关闭或任务中断收敛为失败，
 孤立的 running 状态只在没有执行锁时恢复。没有新版本时仍可显示当前 Release 说明。
 这不替换经校验镜像部署流程，也不自动执行生产容器切换。
@@ -2507,8 +2512,8 @@ HTTP 与 WS 错误使用同一分类，日志历史不改写。Key 预算仍保�
 按配置顺序取首个命中，命中后即使结果不变也停止。只匹配首条系统指令的开头，
 不遍历用户消息、工具结果或全部历史；空替换文本删除匹配内容。Responses/Chat 优先
 `instructions`，否则取首条 system/developer 消息；GenAI 取首个系统文本 part。
-AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex 不增加上游 API Key
-或 Messages 计数产品入口。生成改写在账号选择之后执行，重试始终从原请求开始。
+AGY 原生计数解开 `generateContentRequest` 后应用同一规则。Codex 本地 Messages 计数在选号后应用计数改写，不增加上游 API Key
+入口。生成改写在账号选择之后执行，重试始终从原请求开始。
 
 
 ### 账号平台图标

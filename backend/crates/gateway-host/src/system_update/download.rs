@@ -143,7 +143,7 @@ fn checksum_for(body: &str, file_name: &str) -> Option<String> {
     })
 }
 
-fn sha256_file(path: &Path) -> Result<String, OperationError> {
+pub(super) fn sha256_file(path: &Path) -> Result<String, OperationError> {
     let mut file = fs::File::open(path)
         .map_err(|error| super::internal("无法打开待校验文件").with_source(error))?;
     let mut hasher = sha2::Sha256::new();

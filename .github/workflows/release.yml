@@ -250,6 +250,7 @@ jobs:
 
           print JSON.generate(YAML.load_file("release/platforms.yaml"))
           RUBY
+          ruby release/migration-manifest.rb > dist/migration-steps.json
           python3 release/package_release.py
 
       - name: Upload release assets

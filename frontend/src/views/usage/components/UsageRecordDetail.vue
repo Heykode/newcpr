@@ -146,7 +146,7 @@ const attemptRows = computed<AttemptRow[]>(() =>
     outcome: usageDisplayOutcome(attempt.outcome, attempt.providerErrorCode, attempt.failureClass),
     provider: attempt.provider,
     model: attempt.model,
-    transport: attempt.transport,
+    transport: usageTransportType(attempt.transport),
     statusCode: attempt.statusCode,
     account: attempt,
     latencyMs: attempt.latencyMs,

@@ -129,6 +129,7 @@ pub struct UsageListRecordView {
     pub compact: bool,
     pub token_details: TokenDetailsView,
     pub billing: Option<BillingView>,
+    pub cost_coverage: CostCoverageView,
     pub latency_details: UsageLatencyDetailsView,
     pub first_token_latency_ms: Option<u64>,
     pub latency_ms: Option<u64>,

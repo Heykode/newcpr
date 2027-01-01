@@ -101,6 +101,7 @@ use crate::transport::{
 
 mod chat;
 mod compact;
+mod count;
 mod encrypted_history;
 mod execution;
 mod failure;
@@ -658,6 +659,9 @@ impl Provider for CodexProvider {
                 ProviderErrorKind::Timeout,
                 UpstreamSendState::NotSent,
             ));
+        }
+        if let Operation::CountTokens(count) = request.operation() {
+            return self.execute_count_tokens(count, candidate, context).await;
         }
         if let Operation::GenerateImage(image) = request.operation() {
             return self.execute_image(image, candidate, context).await;

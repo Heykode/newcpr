@@ -879,6 +879,7 @@ impl ExecutionStore for FakeStore {
 }
 
 enum Script {
+    Prepared(Box<ProviderStream>),
     Stream {
         account_id: &'static str,
         items: Vec<Result<GatewayEvent, ProviderError>>,
@@ -975,6 +976,7 @@ impl Provider for ScriptedProvider {
             .pop_front()
             .expect("one script per provider call");
         match script {
+            Script::Prepared(stream) => Ok(*stream),
             Script::Waiting => {
                 self.contexts
                     .lock()
@@ -8287,10 +8289,9 @@ fn prepare_quota_reselection_uses_current_cause_across_providers() {
         let mut registry = ProviderRegistry::builder();
         registry.register(original.clone()).unwrap();
         registry.register(alternate.clone()).unwrap();
-        let coordinator = AttemptCoordinator::new(GatewayEngine::new(
-            Arc::new(FakeStore::default()),
-            registry.build(),
-        ));
+        let store = Arc::new(FakeStore::default());
+        let coordinator =
+            AttemptCoordinator::new(GatewayEngine::new(store.clone(), registry.build()));
         let mut session = block_on(coordinator.start(
             model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
             operation,
@@ -8310,6 +8311,21 @@ fn prepare_quota_reselection_uses_current_cause_across_providers() {
         assert_eq!(
             alternate.contexts.lock().unwrap().len(),
             usize::from(permitted)
+        );
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.attempts.len(), 1 + usize::from(permitted));
+        let last = state.attempts.last().unwrap();
+        assert_eq!(
+            last.provider_kind.as_str(),
+            if permitted { "xai" } else { "openai" }
+        );
+        assert_eq!(
+            last.provider_account_ref.as_ref().unwrap().as_str(),
+            if permitted {
+                "acct_second"
+            } else {
+                "acct_first"
+            }
         );
         if !permitted {
             assert!(
@@ -9151,4 +9167,204 @@ fn prompt_rules_reach_each_coordinator_retry_without_mutating_the_source_operati
         );
         assert_eq!(outbound.protocol_payload().body()["input"], "Keep user");
     }
+}
+
+#[test]
+fn rejected_canonical_event_does_not_contribute_metering() {
+    block_on(async {
+        let operation = generate_operation();
+        let meta = ResponseMeta::new("duplicate", "gpt-5");
+        let event = ProviderEvent::canonical(GatewayEvent::Started(meta.clone()))
+            .with_fact(GatewayEvent::CalculatedCost(
+                CalculatedCost::from_usd_ticks(25).unwrap(),
+            ))
+            .with_fact(GatewayEvent::Started(meta));
+        let (coordinator, store, _) = coordinator(vec![Script::ObservedStream {
+            account_id: "acct_first",
+            items: vec![Ok(event)],
+        }]);
+        let route = plan(&operation);
+        let mut session = coordinator
+            .start(
+                model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+                operation,
+                route,
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            session.next_event().await,
+            Err(EngineError::Provider(error)) if error.kind() == ProviderErrorKind::Protocol
+        ));
+        assert_eq!(session.budget_charge().amount_usd.scaled(), 0);
+        assert_eq!(
+            store.state.lock().unwrap().finalizations[0].cost_ticks,
+            None
+        );
+    });
+}
+
+#[test]
+fn cancelling_the_first_send_write_keeps_the_entire_validated_event() {
+    block_on(async {
+        let (release, gate) = oneshot::channel();
+        let operation = generate_operation();
+        let meta = ResponseMeta::new("charged", "gpt-5");
+        let event = ProviderEvent::canonical(GatewayEvent::Started(meta.clone()))
+            .with_fact(GatewayEvent::Usage(Usage {
+                total_tokens: Some(7),
+                ..Usage::new()
+            }))
+            .with_fact(GatewayEvent::CalculatedCost(
+                CalculatedCost::from_usd_ticks(25).unwrap(),
+            ))
+            .with_fact(GatewayEvent::Completed(meta));
+        let (coordinator, store, provider) = coordinator(vec![Script::ObservedStream {
+            account_id: "acct_first",
+            items: vec![Ok(event)],
+        }]);
+        let mut session = coordinator
+            .start(
+                model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+                operation.clone(),
+                plan(&operation),
+                None,
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        *store.send_state_gate.lock().unwrap() = Some(gate);
+        let mut next = Box::pin(session.next_event());
+        assert!(futures::poll!(next.as_mut()).is_pending());
+        drop(next);
+        session.cancel_and_finalize().await.unwrap();
+        assert!(release.is_canceled());
+        assert_eq!(session.budget_charge().amount_usd.scaled(), 25);
+        let state = store.state.lock().unwrap();
+        assert_eq!(state.finalizations.len(), 1);
+        let result = &state.finalizations[0];
+        assert_eq!(result.outcome, ExecutionOutcome::Cancelled);
+        assert_eq!(result.send_state, UpstreamSendState::Sent);
+        assert_eq!(result.total_tokens, Some(7));
+        assert_eq!(result.cost_ticks, Some(25));
+        assert!(!result.committed);
+        assert_eq!(provider.contexts.lock().unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn cancelling_during_protection_feedback_keeps_validated_terminal_metering_once() {
+    use super::account_protection::{Feedback, policy};
+    use gateway_core::account::CredentialRevision;
+
+    block_on(async {
+        for (stalled, expected, source) in [
+            (false, ExecutionOutcome::Succeeded, CostSource::Calculated),
+            (
+                true,
+                ExecutionOutcome::Succeeded,
+                CostSource::ProviderReported,
+            ),
+            (true, ExecutionOutcome::Cancelled, CostSource::Calculated),
+            (
+                true,
+                ExecutionOutcome::Incomplete,
+                CostSource::ProviderReported,
+            ),
+        ] {
+            let feedback = Arc::new(if stalled {
+                Feedback::stalled()
+            } else {
+                Feedback::default()
+            });
+            let metadata = ProviderCallMetadata::new(
+                ProviderKind::new("openai").unwrap(),
+                UpstreamModelId::new("gpt-5").unwrap(),
+                ProviderAccountId::new("acct_first").unwrap(),
+                UpstreamTransport::new("http_sse").unwrap(),
+            )
+            .with_credential_revision(CredentialRevision::new(1).unwrap());
+            let meta = ResponseMeta::new("charged", "gpt-5");
+            let mut facts = vec![GatewayEvent::Usage(Usage {
+                total_tokens: Some(7),
+                ..Usage::new()
+            })];
+            let ticks = if source == CostSource::ProviderReported {
+                facts.push(GatewayEvent::ProviderCost(
+                    ProviderReportedCost::from_usd_ticks(40).unwrap(),
+                ));
+                40
+            } else {
+                25
+            };
+            facts.push(GatewayEvent::CalculatedCost(
+                CalculatedCost::from_usd_ticks(25).unwrap(),
+            ));
+            facts.push(GatewayEvent::Completed(meta.clone()));
+            let completed = ProviderEvent::canonical_with_wire(
+                facts,
+                ProtocolWireEvent::json("openai", Some("response.completed".into()), json!({}))
+                    .unwrap(),
+            );
+            let events = futures::stream::iter([
+                Ok(ProviderEvent::canonical(GatewayEvent::Started(meta))),
+                Ok(completed),
+            ]);
+            let stream = ProviderStream::new(metadata, events, ())
+                .with_account_error_protection(feedback.clone(), Arc::new(policy().compile()), 1)
+                .await;
+            let (coordinator, store, provider) =
+                coordinator(vec![Script::Prepared(Box::new(stream))]);
+            let operation = generate_operation();
+            let mut session = coordinator
+                .start(
+                    model_request(&operation, SystemTime::now() + Duration::from_secs(30)),
+                    operation.clone(),
+                    plan(&operation),
+                    None,
+                    None,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            assert!(session.next_event().await.unwrap().is_some());
+            session.commit_downstream(Some(200)).await.unwrap();
+            if expected == ExecutionOutcome::Succeeded {
+                assert!(session.next_event().await.unwrap().is_some());
+                assert!(session.next_event().await.unwrap().is_none());
+            } else {
+                let mut next = Box::pin(session.next_event());
+                assert!(futures::poll!(next.as_mut()).is_pending());
+                assert_eq!(feedback.successes.load(Ordering::SeqCst), 1);
+                drop(next);
+                if expected == ExecutionOutcome::Incomplete {
+                    session
+                        .fail_delivery(GatewayError::new(
+                            GatewayErrorKind::Internal,
+                            "downstream delivery failed",
+                        ))
+                        .await
+                        .unwrap();
+                } else {
+                    session.cancel_and_finalize().await.unwrap();
+                }
+            }
+            session.cancel_and_finalize().await.unwrap();
+            assert_eq!(session.budget_charge().amount_usd.scaled(), ticks);
+            let state = store.state.lock().unwrap();
+            assert_eq!(state.finalizations.len(), 1);
+            let result = &state.finalizations[0];
+            assert_eq!(result.outcome, expected);
+            assert_eq!(result.send_state, UpstreamSendState::Sent);
+            assert_eq!(result.total_tokens, Some(7));
+            assert_eq!(result.cost_source, source);
+            assert_eq!(result.cost_ticks, Some(ticks));
+            assert_eq!(provider.contexts.lock().unwrap().len(), 1);
+            assert_eq!(feedback.successes.load(Ordering::SeqCst), 1);
+        }
+    });
 }

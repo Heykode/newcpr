@@ -17,9 +17,7 @@ use gateway_admin::{
             BatchUpdateAccounts, CumulativeCostAmount, DeleteAccounts,
             SortDirection as AdminSortDirection, UpdateAccount,
         },
-        observability::{
-            CostCoverage as AdminCostCoverage, DecimalAmount as AdminDecimalAmount, TimeRange,
-        },
+        observability::{DecimalAmount as AdminDecimalAmount, TimeRange},
         provider_credentials::{
             AuthorizationCommit, AuthorizationCredentialCommit, CredentialCursor,
             CredentialDetails, CredentialExportScope, CredentialImportCommit,

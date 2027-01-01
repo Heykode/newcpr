@@ -17,7 +17,7 @@ import { formatLocalizedCompactNumber as formatCompactNumber } from '@/utils/num
 import AccountPlanBadge from '@/views/accounts/components/AccountPlanBadge.vue'
 import { formatDuration, formatPercent, formatUsd } from '../utils/format'
 
-import { usageAccountDisplay } from '../utils/records'
+import { usageAccountDisplay, usageTransportType } from '../utils/records'
 
 type Diagnostics = Awaited<ReturnType<typeof getUsageRecordInsightsDiagnostics>>
 
@@ -128,8 +128,7 @@ function diagnosticNameDisplay(item: Diagnostics['items'][number]) {
     return { ...display, full: display.secondary ? `${display.primary} (${display.secondary})` : display.primary }
   }
   const raw = name.trim() || '未知'
-  const full
-    = resultDimension.value === 'transport' ? ({ websocket: 'WS', http_sse: 'SSE' }[raw] ?? raw) : raw
+  const full = resultDimension.value === 'transport' ? usageTransportType(raw) : raw
   if (resultDimension.value === 'keyModel') {
     try {
       const pair: unknown = JSON.parse(key)

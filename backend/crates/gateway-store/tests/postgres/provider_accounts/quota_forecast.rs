@@ -306,6 +306,7 @@ async fn quota_forecast_pairs_completed_usage_and_preserves_missing_pending_and_
         ("tie_a", 5, 200),
         ("tie_b", 5, 300),
         ("missing", 10, 400),
+        ("free_count", 11, 0),
         ("eur", 15, 500),
         ("late", 20, 600),
         ("cancelled", 21, 0),
@@ -338,11 +339,15 @@ async fn quota_forecast_pairs_completed_usage_and_preserves_missing_pending_and_
     sqlx::query(
         "update model_requests set total_tokens = null, input_tokens = null,
           output_tokens = null, cost_source = 'unavailable', cost_amount = null, cost_currency = null
-         where id = 'missing'",
+         where id in ('missing','free_count')",
     )
     .execute(&database.pool)
     .await
     .unwrap();
+    sqlx::query("update model_requests set operation = 'count_tokens' where id = 'free_count'")
+        .execute(&database.pool)
+        .await
+        .unwrap();
     sqlx::query("update model_requests set cost_currency = 'EUR' where id = 'eur'")
         .execute(&database.pool)
         .await
@@ -380,7 +385,7 @@ async fn quota_forecast_pairs_completed_usage_and_preserves_missing_pending_and_
     assert_eq!(history.usage.known_cost_count, 4);
     assert_eq!(history.usage.unavailable_cost_count, 2);
     assert_eq!(history.usage.usd, 4.0);
-    assert_eq!(history.usage.excluded_request_count, 2);
+    assert_eq!(history.usage.excluded_request_count, 3);
     assert_eq!(history.pending_request_count, 1);
     let learning = store
         .load_quota_learning_usage(&AccountUsageWindowQuery {

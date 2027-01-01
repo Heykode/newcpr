@@ -18,6 +18,7 @@ use crate::{
     require_nonempty,
 };
 
+use super::usage_facts::usage_cost_source;
 use super::{
     business_request_predicate, completed_usage_fact_predicate, push_business_request_filter,
     push_completed_usage_fact_filter, push_unrecovered_request_filter,

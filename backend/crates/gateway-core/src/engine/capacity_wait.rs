@@ -42,7 +42,7 @@ impl AccountWaitDeadline {
     #[must_use]
     pub fn remaining(self) -> Duration {
         self.monotonic_deadline
-            .saturating_duration_since(Instant::now())
+            .saturating_duration_since(crate::concurrency::wait_now())
     }
 }
 
@@ -82,7 +82,12 @@ impl AccountWaitBudget {
 
     #[must_use]
     pub fn new(request_deadline: impl Into<Deadline>, tuning: RequestTuning) -> Self {
-        Self::new_at(request_deadline, tuning, SystemTime::now(), Instant::now())
+        Self::new_at(
+            request_deadline,
+            tuning,
+            SystemTime::now(),
+            crate::concurrency::wait_now(),
+        )
     }
 
     /// Supply one clock observation when coordinating an existing request.
@@ -112,7 +117,7 @@ impl AccountWaitBudget {
         &self,
         mode: AccountWaitMode,
     ) -> Result<AccountWaitDeadline, AccountWaitBudgetError> {
-        self.enter_at(mode, Instant::now())
+        self.enter_at(mode, crate::concurrency::wait_now())
     }
 
     /// The supplied observation uses this request's monotonic clock.
@@ -130,7 +135,7 @@ impl AccountWaitBudget {
     /// Strict descendants must follow their session owner even when optional
     /// capacity waiting is disabled. Reuse the same bounded sticky window.
     pub fn enter_session_affinity(&self) -> Result<AccountWaitDeadline, AccountWaitBudgetError> {
-        self.enter_window(AccountWaitMode::Sticky, Instant::now())
+        self.enter_window(AccountWaitMode::Sticky, crate::concurrency::wait_now())
     }
 
     fn enter_window(
@@ -188,7 +193,7 @@ impl AccountWaitBudget {
 
     #[must_use]
     pub fn is_exhausted(&self) -> bool {
-        self.is_exhausted_at(Instant::now())
+        self.is_exhausted_at(crate::concurrency::wait_now())
     }
 
     #[must_use]

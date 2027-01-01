@@ -60,7 +60,7 @@ pub use execution::*;
 pub use execution_buffer::*;
 pub use google_profiles::PgGoogleProfilesStore;
 pub use log_cleanup::PgLogCleanupStore;
-pub use migrations::{check_migrations, migrate_schema, verify_migrations};
+pub use migrations::{PgMigrationStore, check_migrations, migrate_schema, verify_migrations};
 pub use notifications::*;
 pub use observability::*;
 pub use ops_events::*;

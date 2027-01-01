@@ -56,6 +56,120 @@ mod turn_states;
 
 static TEST_MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
+#[tokio::test]
+async fn full_migration_refuses_history_gap_before_replaying_settings_defaults() {
+    let Some(db) = TestDatabase::create("history_gap").await else {
+        return;
+    };
+    let mut conn = db.pool.acquire().await.unwrap();
+    // 0112 rewrites a former default that can now be an explicit user choice.
+    sqlx::query(
+        r#"update runtime_settings set openai_request_settings_json =
+           openai_request_settings_json || '{"residency":"us"}'::jsonb where id = 1"#,
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("delete from _sqlx_migrations where version = 112")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let result = gateway_store::postgres::migrate_schema(&mut conn, &TEST_MIGRATOR).await;
+    let (residency, replayed): (Option<String>, bool) = sqlx::query_as(
+        "select openai_request_settings_json->>'residency',
+                exists(select 1 from _sqlx_migrations where version = 112)
+         from runtime_settings where id = 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(residency.as_deref(), Some("us"));
+    assert!(!replayed);
+    assert!(result.unwrap_err().to_string().contains("migration 112"));
+    drop(conn);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn migration_preflight_checks_identity_history_and_pending_inputs_without_writes() {
+    use gateway_admin::ports::store::{MigrationReadiness, MigrationStore};
+    use gateway_store::postgres::PgMigrationStore;
+    use serde_json::json;
+    let Some(db) = TestDatabase::create("preflight").await else {
+        return;
+    };
+    let mut steps = TEST_MIGRATOR
+        .iter()
+        .map(|m| {
+            json!({
+                "version":m.version, "checksum":hex::encode(m.checksum.as_ref()), "changes":{}
+            })
+        })
+        .collect::<Vec<_>>();
+    let identity = "a".repeat(64);
+    let store = PgMigrationStore(db.pool.clone());
+    let version = TEST_MIGRATOR.iter().last().unwrap().version + 1;
+    let pending = steps.len();
+    steps[0]["changes"] = json!({"runtime_settings": "b".repeat(64)});
+    steps.push(json!({"version":version, "checksum":"0".repeat(96), "changes":{"future_table":"c".repeat(64)}}));
+    let mut manifest =
+        json!({"schema_version":1,"release_sha256":identity,"target":version,"steps":steps});
+    let encode = |m: &serde_json::Value| serde_json::to_vec(m).unwrap();
+    assert!(store.preflight("wrong", &encode(&manifest)).await.is_err());
+    let mut missing = manifest.clone();
+    missing["steps"].as_array_mut().unwrap().remove(1);
+    assert!(store.preflight(&identity, &encode(&missing)).await.is_err());
+    assert_eq!(
+        store
+            .preflight(&identity, &encode(&manifest))
+            .await
+            .unwrap(),
+        MigrationReadiness::Ready { repairs: vec![] }
+    );
+    let future = &mut manifest["steps"][pending];
+    future["changes"] = json!({"runtime_settings":"c".repeat(64)});
+    assert_eq!(
+        store
+            .preflight(&identity, &encode(&manifest))
+            .await
+            .unwrap(),
+        MigrationReadiness::SchemaConflict {
+            version,
+            object: "runtime_settings".into()
+        }
+    );
+    let catalog: sqlx::types::Json<serde_json::Value> =
+        sqlx::query_scalar(include_str!("../../src/postgres/migrations/catalog.sql"))
+            .bind(vec!["runtime_settings"])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    manifest["steps"][pending]["repair"] = json!({
+        "object":"runtime_settings","observed":catalog.0["runtime_settings"],"expected":"b".repeat(64)
+    });
+    assert_eq!(
+        store
+            .preflight(&identity, &encode(&manifest))
+            .await
+            .unwrap(),
+        MigrationReadiness::Ready {
+            repairs: vec![version]
+        }
+    );
+    manifest["steps"][0]["checksum"] = json!("0".repeat(96));
+    assert_eq!(
+        store
+            .preflight(&identity, &encode(&manifest))
+            .await
+            .unwrap(),
+        MigrationReadiness::HistoryConflict { version: 1 }
+    );
+    gateway_store::postgres::verify_migrations(&db.pool)
+        .await
+        .unwrap();
+    db.close().await;
+}
+
 pub(super) struct TestDatabase {
     admin: PgPool,
     pub(super) pool: PgPool,

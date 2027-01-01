@@ -26,6 +26,7 @@
       "completionRate": "Completion"
     },
     "billing": {
+      "notBillable": "Not billed",
       "serviceLevel": "Service tier",
       "totalCost": "Total cost",
       "standardFee": "Standard cost",
@@ -284,6 +285,7 @@
       "upstreamModel": "Upstream model",
       "clientTransfer": "Client transfer",
       "upstreamTransport": "Upstream transport",
+      "localTokenizer": "Local count",
       "upstreamStatusCode": "Upstream status code",
       "requestId": "Request ID",
       "upstreamRequestId": "Upstream request ID",

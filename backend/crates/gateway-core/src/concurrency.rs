@@ -14,6 +14,23 @@ pub const MAX_TOTAL_WAITING: usize = 1_024;
 const CAPACITY_RECHECK_INTERVAL: Duration = Duration::from_millis(100);
 const NON_HEAD_RECHECK_INTERVAL: Duration = Duration::from_millis(500);
 
+pub(crate) fn wait_now() -> Instant {
+    tokio::time::Instant::now().into_std()
+}
+
+// 原生网关共用运行时时钟；不带 Tokio 的独立执行器仍使用原计时器。
+async fn wait_until(at: Instant) {
+    let remaining = at.saturating_duration_since(wait_now());
+    if remaining.is_zero() {
+        return;
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::time::sleep_until(at.into()).await;
+    } else {
+        Delay::new(remaining).await;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ConcurrencyQueuePolicy {
     pub max_waiting: u32,
@@ -36,7 +53,7 @@ impl ConcurrencyWaitBudget {
     }
 
     fn deadline(&self, timeout: Duration, request_deadline: Option<SystemTime>) -> Instant {
-        let now = Instant::now();
+        let now = wait_now();
         let remaining = request_deadline.map_or(timeout, |at| {
             at.duration_since(SystemTime::now()).unwrap_or_default()
         });
@@ -257,7 +274,7 @@ impl<K: Clone + Eq + Hash> ConcurrencyWaitQueue<K> {
         observed_releases: Option<u64>,
         mut priority: impl FnMut(&K, usize) -> f64,
     ) -> Result<WaitTicket<K>, QueueRejection> {
-        if Instant::now() >= deadline {
+        if wait_now() >= deadline {
             return Err(QueueRejection::Timeout);
         }
         let mut state = self
@@ -321,7 +338,7 @@ impl<K: Eq + Hash> WaitTicket<K> {
     }
 
     pub(crate) fn remaining(&self) -> Duration {
-        self.deadline.saturating_duration_since(Instant::now())
+        self.deadline.saturating_duration_since(wait_now())
     }
 
     fn is_head(&self) -> bool {
@@ -346,11 +363,11 @@ impl<K: Eq + Hash> WaitTicket<K> {
             }
         })
         .fuse();
-        let timeout = Delay::new(self.deadline.saturating_duration_since(Instant::now())).fuse();
+        let timeout = wait_until(self.deadline).fuse();
         pin_mut!(ready, timeout);
         select_biased! {
             _ = timeout => Err(QueueRejection::Timeout),
-            () = ready => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
+            () = ready => if wait_now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
         }
     }
 
@@ -369,7 +386,7 @@ impl<K: Eq + Hash> WaitTicket<K> {
             }
         })
         .fuse();
-        let timer = Delay::new(interval.min(self.remaining())).fuse();
+        let timer = wait_until((wait_now() + interval).min(self.deadline)).fuse();
         pin_mut!(changed, timer);
         select_biased! {
             () = changed => {},
@@ -390,15 +407,16 @@ impl<K: Eq + Hash> WaitTicket<K> {
         if !self.is_head() {
             // 非队首由位置释放唤醒，低频重查覆盖外部调度状态变化
             let turn = self.turn().fuse();
-            let recheck = Delay::new(NON_HEAD_RECHECK_INTERVAL).fuse();
+            let recheck =
+                wait_until((wait_now() + NON_HEAD_RECHECK_INTERVAL).min(self.deadline)).fuse();
             pin_mut!(turn, recheck);
             return select_biased! {
                 result = turn => result,
-                () = recheck => if Instant::now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
+                () = recheck => if wait_now() < self.deadline { Ok(()) } else { Err(QueueRejection::Timeout) },
             };
         }
         self.wait_for_capacity_change(interval).await;
-        if Instant::now() < self.deadline {
+        if wait_now() < self.deadline {
             Ok(())
         } else {
             Err(QueueRejection::Timeout)
@@ -526,8 +544,9 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
 
     #[must_use]
     pub fn elapsed(&self) -> Duration {
-        self.started_at
-            .map_or(Duration::ZERO, |start| start.elapsed())
+        self.started_at.map_or(Duration::ZERO, |start| {
+            wait_now().saturating_duration_since(start)
+        })
     }
 
     pub async fn wait(&mut self, keys: &[K]) -> Result<(), QueueRejection> {
@@ -552,7 +571,7 @@ impl<'a, K: Clone + Eq + Hash> CapacityWait<'a, K> {
         priority: impl FnMut(&K, usize) -> f64,
         retry_after: impl FnOnce(&K) -> Option<Duration>,
     ) -> Result<(), QueueRejection> {
-        self.started_at.get_or_insert_with(Instant::now);
+        self.started_at.get_or_insert_with(wait_now);
         let deadline = self
             .budget
             .deadline(self.policy.timeout, self.request_deadline);
