@@ -56,5 +56,7 @@ pub(crate) fn coverage_from_row(row: &sqlx::postgres::PgRow) -> StoreResult<Cost
         provider_reported_count: unsigned(row, "provider_reported_count")?,
         calculated_count: unsigned(row, "calculated_count")?,
         unavailable_count: unsigned(row, "unavailable_count")?,
+        not_billable_count: unsigned(row, "not_billable_count")?,
+        partial_count: 0,
     })
 }

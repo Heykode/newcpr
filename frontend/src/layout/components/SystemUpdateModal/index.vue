@@ -4,6 +4,7 @@ import type { NativeRestartPlan } from '@/stores/modules/system-update'
 import {
   ArrowUpCircle,
   Circle,
+  CircleAlert,
   Download,
   ExternalLink,
   Power,
@@ -27,7 +28,7 @@ import { t } from '@/i18n'
 import { systemUpdateChannelLabels } from '@/layout/constants/system-update-channels'
 import { normalizeSystemVersion, useSystemUpdateStore } from '@/stores/modules/system-update'
 import { errorMessage } from '@/utils/async'
-import { formatTime } from '@/utils/date'
+import { formatDateTime, formatTime } from '@/utils/date'
 import {
   resolveSystemUpdateLogClasses,
   resolveSystemUpdatePresentation,
@@ -44,6 +45,7 @@ const {
   updating,
   restarting,
   updateError,
+  lastFailedOperation,
   needRestart,
   pendingVersion,
   updateLogs,
@@ -222,10 +224,25 @@ watch(
               {{ t('systemUpdate.application') }}
             </p>
           </div>
-          <span
-            class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-cp-sm font-heavy"
-            :class="presentation.status.badge"
-          >
+          <BasePopover v-if="presentation.status.error" trigger="hover-click" placement="bottom-end" role="tooltip">
+            <template #trigger="{ open: expanded, id }">
+              <button
+                type="button"
+                :aria-expanded="expanded"
+                :aria-describedby="expanded ? id : undefined"
+                class="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-0 px-2.5 text-cp-sm font-heavy focus-visible:ring-2"
+                :class="presentation.status.badge"
+              >
+                <component :is="presentation.status.icon" class="size-3.5" :class="presentation.status.iconClass" />
+                {{ presentation.status.label }}
+              </button>
+              <span role="alert" class="sr-only">{{ presentation.status.error }}</span>
+            </template>
+            <div tabindex="0" class="max-h-[min(18rem,60dvh)] w-max max-w-[min(26rem,calc(100vw-2rem))] overflow-y-auto px-3 py-2 text-cp-sm leading-relaxed whitespace-pre-wrap text-cp-text select-text [overflow-wrap:anywhere]">
+              {{ presentation.status.error }}
+            </div>
+          </BasePopover>
+          <span v-else class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-cp-sm font-heavy" :class="presentation.status.badge">
             <component
               :is="presentation.status.icon"
               class="size-3.5"
@@ -264,11 +281,32 @@ watch(
           </div>
         </div>
 
+        <BasePopover v-if="lastFailedOperation" trigger="hover-click" placement="bottom-start" role="tooltip" class="justify-self-start">
+          <template #trigger="{ open: expanded, id }">
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1.5 text-cp-sm font-bold text-cp-error-text focus-visible:ring-2"
+              :aria-expanded="expanded"
+              :aria-describedby="expanded ? id : undefined"
+            >
+              <CircleAlert class="size-3.5" aria-hidden="true" />
+              {{ t('systemUpdate.status.lastFailed') }}
+            </button>
+          </template>
+          <div tabindex="0" class="grid max-h-[min(18rem,60dvh)] w-max max-w-[min(26rem,calc(100vw-2rem))] gap-1 overflow-y-auto px-3 py-2 text-cp-sm leading-relaxed text-cp-text select-text [overflow-wrap:anywhere]">
+            <div v-if="lastFailedOperation.targetVersion || lastFailedOperation.finishedAt" class="flex flex-wrap gap-x-3 text-cp-xs text-cp-text-secondary">
+              <span v-if="lastFailedOperation.targetVersion">{{ t('systemUpdate.targetVersion', { version: normalizeSystemVersion(lastFailedOperation.targetVersion) }) }}</span>
+              <time v-if="lastFailedOperation.finishedAt" :datetime="lastFailedOperation.finishedAt">{{ formatDateTime(lastFailedOperation.finishedAt) }}</time>
+            </div>
+            <span class="whitespace-pre-wrap">{{ lastFailedOperation.error || lastFailedOperation.message || t('systemUpdate.errors.updateFailed') }}</span>
+          </div>
+        </BasePopover>
         <p
-          v-if="updateError || updateInfo?.warning"
+          v-if="updateInfo?.warning || updateInfo?.retryAt"
+          role="status"
           class="m-0 rounded-cp bg-cp-error-container px-3 py-2 text-cp-sm leading-normal font-bold text-cp-error-on-container"
         >
-          {{ updateError || updateInfo?.warning }}
+          {{ updateInfo.warning }}
           <span v-if="updateInfo?.retryAt" class="mt-2 block">可重试时间：<time :datetime="updateInfo.retryAt">{{ new Date(updateInfo.retryAt).toLocaleString() }}</time></span>
         </p>
       </section>

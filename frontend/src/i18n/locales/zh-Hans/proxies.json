@@ -38,7 +38,7 @@
       "invalidConnectionLimit": "连接上限须为 0 到 4294967295 之间的整数",
       "saved": "代理已保存",
       "proxyEnabled": "代理已启用",
-      "disabled": "代理已禁用，关联账号已使用部署默认出口",
+      "disabled": "代理已禁用",
       "deleted": "代理已删除"
     },
     "batchCreate": {
@@ -157,7 +157,7 @@
       "notTested": "未测试",
       "viewAccountsAssociatedWith": "查看 {name} 的 {count} 个关联账号",
       "disable": "确定禁用“{name}”吗？",
-      "disableDescription": "关联账号的新请求将使用部署默认出口，代理配置和绑定会保留，重新启用后恢复使用",
+      "disableDescription": "保留绑定。新业务请求改用部署默认出口。使用此独立维护代理的操作将失败，不会改走默认出口。",
       "delete": "确定删除“{name}”吗？",
       "deleteMany": "确定删除所选的 {count} 个代理吗？",
       "deleteDescription": "将解除 {business} 个业务绑定，新请求改用部署默认出口。保留 {maintenance} 个独立维护绑定，相关维护将中断，需重新设置出口。",

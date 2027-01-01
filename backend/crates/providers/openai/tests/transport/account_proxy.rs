@@ -1158,12 +1158,13 @@ async fn parallel_http_wait_stays_bounded_after_last_sibling_is_cancelled() {
             ..websocket_pool_config_for_tests(None)
         }));
         let client = branch_client(&pool, &proxy, 2);
-        let first = start_branch(&client, "shared", 0);
-        let first_ws = accept_branch(&listener).await;
-        let other = start_branch(&client, "other", 1);
-        let mut other_ws = accept_branch(&listener).await;
-        let limited = branch_client(&pool, &proxy, 1);
+        // 前置握手使用真实网络，但不能提前消耗被测分支的等待预算。
         tokio::time::pause();
+        let first = start_branch(&client, "shared", 0);
+        let first_ws = complete_with_frozen_clock(accept_branch(&listener)).await;
+        let other = start_branch(&client, "other", 1);
+        let mut other_ws = complete_with_frozen_clock(accept_branch(&listener)).await;
+        let limited = branch_client(&pool, &proxy, 1);
         let start = tokio::time::Instant::now();
         let mut waiting = start_branch(&limited, "shared", 2);
         assert!(

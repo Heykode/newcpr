@@ -70,6 +70,17 @@ async fn key_statistics_preserve_local_days_missing_cost_and_key_scope_through_r
             1.25
         );
         assert_eq!((rows[1].active_days, rows[1].peak_requests), (1, 1));
+        let empty = reader
+            .client_key_statistics(
+                range,
+                &ClientApiKeyId::new("key_empty").unwrap(),
+                KeyUsageMetric::CostUsd,
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty.totals.requests, 0);
+        assert_eq!(empty.totals.cost_usd.as_deref(), Some("0"));
+        assert!(!empty.totals.has_missing_cost);
     }
     db.close().await;
 }

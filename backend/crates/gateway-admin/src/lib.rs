@@ -632,7 +632,7 @@ pub async fn initialize_with_timezone(
             registry,
             pricing_source,
         )),
-        system: Arc::new(DefaultSystemService::new(system)),
+        system: Arc::new(DefaultSystemService::new(system, store.migrations())),
         openai: openai_service,
         xai: xai_service,
         antigravity: antigravity_service,

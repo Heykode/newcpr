@@ -28,6 +28,7 @@ use gateway_admin::model::system::{
 };
 use gateway_admin::ports::system::{
     SystemOperationError, SystemOperationErrorKind, SystemOperations, SystemUpdateEventStream,
+    SystemUpdatePreflight,
 };
 use gateway_core::lifecycle::CancellationToken;
 use serde::Deserialize;
@@ -268,6 +269,7 @@ impl ProcessSystemOperations {
         &self,
         target_version: Option<String>,
         channel: Option<UpdateChannel>,
+        preflight: Arc<dyn SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, OperationError> {
         let operation_lock = self.lock_operation()?;
         if let Some(reason) = self.config.update_support_error() {
@@ -306,7 +308,7 @@ impl ProcessSystemOperations {
             let result = tokio::select! {
                 biased;
                 () = service.cancellation.cancelled() => Err(conflict("服务关闭，更新已中断")),
-                result = service.perform_update_inner(&target, selected, &operation_id) => result,
+                result = service.perform_update_inner(&target, selected, &operation_id, preflight.as_ref()) => result,
             };
             let completion = operation.complete(&result);
             if let Err(error) = &result {
@@ -344,6 +346,7 @@ impl ProcessSystemOperations {
         target: &str,
         channel: UpdateChannel,
         operation_id: &str,
+        preflight: &dyn SystemUpdatePreflight,
     ) -> Result<(), OperationError> {
         self.events.info(
             Some(operation_id),
@@ -359,7 +362,8 @@ impl ProcessSystemOperations {
             Some("prepare"),
             format!("准备更新到 v{target}"),
         );
-        self.install_release(&release, target, operation_id).await
+        self.install_release(&release, target, operation_id, preflight)
+            .await
     }
 
     async fn install_release(
@@ -367,6 +371,7 @@ impl ProcessSystemOperations {
         release: &release::GitHubRelease,
         version: &str,
         operation_id: &str,
+        preflight: &dyn SystemUpdatePreflight,
     ) -> Result<(), OperationError> {
         self.events.info(
             Some(operation_id),
@@ -426,6 +431,26 @@ impl ProcessSystemOperations {
         let extracted = extract_release(&archive_path, temp.path())?;
         self.events
             .success(Some(operation_id), Some("extract"), "更新包解压完成");
+        self.events.info(
+            Some(operation_id),
+            Some("preflight"),
+            "正在核验发行文件并只读检查数据库迁移历史和结构",
+        );
+        use sha2::Digest as _;
+        let binary = download::sha256_file(&extracted.binary_path)?;
+        let identity = hex::encode(sha2::Sha256::digest(format!("{version}:{binary}")));
+        if let Some(notice) = preflight
+            .validate_update(&identity, &extracted.migration_manifest)
+            .await?
+        {
+            self.events
+                .info(Some(operation_id), Some("preflight"), notice);
+        }
+        self.events.success(
+            Some(operation_id),
+            Some("preflight"),
+            "发行文件和数据库预检通过",
+        );
         self.events
             .info(Some(operation_id), Some("replace"), "正在替换应用文件");
         replace_release_files(
@@ -513,8 +538,9 @@ impl SystemOperations for ProcessSystemOperations {
         &self,
         target_version: Option<String>,
         channel: Option<UpdateChannel>,
+        preflight: Arc<dyn SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, OperationError> {
-        self.start_update(target_version, channel)
+        self.start_update(target_version, channel, preflight)
     }
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, OperationError> {

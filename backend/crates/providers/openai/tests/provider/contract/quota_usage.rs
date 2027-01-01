@@ -1028,6 +1028,60 @@ async fn claimed_probe_accepts_credit_confirmation_after_reset_unless_a_new_deni
 }
 
 #[tokio::test]
+async fn local_count_never_claims_the_one_inference_credit_probe() {
+    use gateway_core::operation::{RawJsonPayload, TokenCountRequest};
+
+    let store = Arc::new(MemoryAccountStore::default());
+    let server = MockServer::start().await;
+    let (provider, _) = exhausted_team(&store, &server, Utc::now().timestamp() + 18000).await;
+    let count = Operation::CountTokens(TokenCountRequest::from_raw_json(
+        RawJsonPayload::new(
+            "anthropic",
+            bytes::Bytes::from_static(
+                br#"{"model":"public-model","messages":[{"role":"user","content":"hello"}]}"#,
+            ),
+        )
+        .unwrap(),
+    ));
+    let Err(blocked) = provider
+        .execute(
+            planned_request("openai", count),
+            context("req_count_before_probe", CancellationToken::new()),
+        )
+        .await
+    else {
+        panic!("a local count cannot consume an inference probe")
+    };
+    assert_eq!(blocked.kind(), ProviderErrorKind::AccountPoolQuotaExhausted);
+    assert_eq!(blocked.send_state(), UpstreamSendState::NotSent);
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(credit_confirmation())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut stream = provider
+        .execute(
+            planned_request("openai", http_generate_operation()),
+            context("req_inference_after_count", CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    assert_eq!(
+        store
+            .account("acct_provider_contract")
+            .unwrap()
+            .quota()
+            .evidence(),
+        Some(QuotaEvidence::CreditsAvailable)
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn exhausted_subscription_probes_credits_once_and_observes_the_real_response() {
     for confirm in [true, false] {
         let store = Arc::new(MemoryAccountStore::default());

@@ -157,6 +157,7 @@ async fn unsaved_proxy_probe_shares_test_limit_and_releases_slot_on_cancellation
 #[derive(Default)]
 pub(super) struct TestProxies {
     pub records: Option<Vec<ProxyRecord>>,
+    pub delete_conflicts: std::collections::BTreeMap<String, &'static str>,
     pub events: Option<super::accounts::EventLog>,
     pub accounts: Option<Vec<ProxyAccountRef>>,
 }
@@ -281,6 +282,13 @@ impl ProxyStore for TestProxies {
         if let Some(events) = &self.events {
             events.lock().unwrap().push("proxy.delete");
         }
+        if let Some(&resource) = self.delete_conflicts.get(id) {
+            return Err(gateway_admin::ports::store::AdminStoreError::new(
+                gateway_admin::ports::store::AdminStoreErrorKind::Conflict,
+                resource,
+                "private conflict",
+            ));
+        }
         let record = self.get(id).await?;
         if record.revision != revision {
             return Err(gateway_admin::ports::store::AdminStoreError::new(
@@ -336,6 +344,51 @@ impl gateway_core::runtime::SnapshotControl for RecordingProxyPublication {
             assert_eq!(revision.get(), 4);
             self.0.lock().unwrap().push("snapshot.publish_committed");
         })
+    }
+}
+
+#[tokio::test]
+async fn batch_delete_keeps_distinct_proxy_conflicts_and_their_sources() {
+    use gateway_admin::ports::proxy::{PROXY_BINDINGS, PROXY_BUSY, PROXY_REFERENCE, PROXY_STALE};
+    let cases = [
+        (PROXY_BUSY, "账号导入"),
+        (PROXY_REFERENCE, "仍在使用"),
+        (PROXY_BINDINGS, "关联已变化"),
+        (PROXY_STALE, "已被修改或删除"),
+    ];
+    let services = super::AdminHarness::new()
+        .proxies(Arc::new(TestProxies {
+            delete_conflicts: cases
+                .iter()
+                .map(|&(name, _)| (name.to_owned(), name))
+                .collect(),
+            ..Default::default()
+        }))
+        .build()
+        .await;
+    let commands = cases.map(|(id, _)| {
+        Ok(DeleteProxy {
+            id: id.to_owned(),
+            binding_snapshot: None,
+            revision: Revision::new(1).unwrap(),
+        })
+    });
+    let results = services
+        .proxies()
+        .delete_batch(
+            commands.into(),
+            &super::accounts::context("delete-conflicts"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(results.len(), cases.len());
+    for (result, (_, hint)) in results.into_iter().zip(cases) {
+        let ProxyBatchResult::Completed(Err(error)) = result else {
+            panic!("expected a conflict")
+        };
+        assert!(error.message().contains(hint));
+        assert!(!error.message().contains("private conflict"));
+        assert!(error.error_details().is_some());
     }
 }
 

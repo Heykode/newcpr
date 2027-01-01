@@ -32,7 +32,9 @@ pub(super) async fn load_learning_usage(
           where mr.provider_account_ref = $1
             and mr.started_at >= $2 and mr.started_at < $3
             and mr.completed_at <= $3
-            and not coalesce(mr.provider_observation_json->'quotaCreditsUsed'='true'::jsonb,false) and {}",
+            and not coalesce(mr.provider_observation_json->'quotaCreditsUsed'='true'::jsonb,false)
+            and {} <> 'not_billable' and {}",
+        crate::postgres::usage_facts::usage_cost_source("mr"),
         completed_usage_fact_predicate("mr"),
     );
     let row = budget

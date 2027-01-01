@@ -51,6 +51,7 @@ function resolveStatus(input: SystemUpdatePresentationInput) {
   if (input.updateError || input.updateInfo?.warning) {
     return {
       label: '异常',
+      error: input.updateError,
       icon: XCircle,
       badge: 'bg-cp-error-container text-cp-error-on-container',
       iconClass: 'text-cp-error',

@@ -70,37 +70,34 @@ impl AttemptProtection {
         self.completed
     }
 
-    pub(super) fn complete(
-        self,
-        result: Option<Result<ProviderEvent, ProviderError>>,
-    ) -> BoxFuture<'static, Option<Result<ProviderEvent, ProviderError>>> {
-        Box::pin(async move {
-            let feedback = match &result {
-                Some(Err(error)) => {
-                    let Some(facts) = upstream_facts(self.provider.as_str(), error) else {
-                        return result;
-                    };
-                    let matched = self.policy.matching_rules(facts);
-                    if matched.is_empty() {
-                        return result;
-                    }
-                    bounded(self.store.record_protection_failure(
-                        &self.guard,
-                        self.policy.policy(),
-                        &matched,
-                    ))
-                    .await
+    pub(super) fn complete(self, error: Option<&ProviderError>) -> Option<BoxFuture<'static, ()>> {
+        let matched = match error {
+            Some(error) => {
+                let facts = upstream_facts(self.provider.as_str(), error)?;
+                let rules = self.policy.matching_rules(facts);
+                if rules.is_empty() {
+                    return None;
                 }
-                None | Some(Ok(_)) if self.completed => {
-                    bounded(self.store.record_protection_success(&self.guard)).await
-                }
-                _ => return result,
+                Some(rules)
+            }
+            None if self.completed => None,
+            None => return None,
+        };
+        Some(Box::pin(async move {
+            let feedback = if let Some(matched) = matched {
+                bounded(self.store.record_protection_failure(
+                    &self.guard,
+                    self.policy.policy(),
+                    &matched,
+                ))
+                .await
+            } else {
+                bounded(self.store.record_protection_success(&self.guard)).await
             };
             if !matches!(feedback, Ok(Ok(_))) {
                 tracing::warn!("account protection feedback was not persisted");
             }
-            result
-        })
+        }))
     }
 }
 

@@ -25,6 +25,9 @@ class ReleasePlatformsTest < Minitest::Test
   def fixture(platforms)
     Dir.mktmpdir("cpr-platform-test-") do |dir|
       FileUtils.mkdir_p(File.join(dir, "release"))
+      FileUtils.mkdir_p(File.join(dir, "dist"))
+      File.write(File.join(dir, "dist/migration-steps.json"),
+                 JSON.generate(schema_version: 1, target: 1, steps: [{ version: 1, checksum: "0" * 96, changes: { accounts: "a" * 64 } }]))
       File.write(File.join(dir, "release/platforms.yaml"), { "platforms" => platforms }.to_yaml)
       File.write(File.join(dir, "release/version.yaml"), { "version" => "1.0.0" }.to_yaml)
       File.write(File.join(dir, "release/notes.md"), "# v1.0.0\n\nSynthetic release notes.\n")
@@ -108,6 +111,11 @@ class ReleasePlatformsTest < Minitest::Test
           assert_includes listing, "codex-proxy-rs/codex-proxy-rs"
           assert_includes listing, "codex-proxy-rs/web/dist/index.html"
           assert_includes listing, "codex-proxy-rs/deploy/config.example.yaml"
+          manifest, error, status = Open3.capture3("tar", "-xOzf", archive, "codex-proxy-rs/migration-manifest.json")
+          assert status.success?, error
+          binary, error, status = Open3.capture3("tar", "-xOzf", archive, "codex-proxy-rs/codex-proxy-rs")
+          assert status.success?, error
+          assert_equal Digest::SHA256.hexdigest("1.0.0:#{Digest::SHA256.hexdigest(binary)}"), JSON.parse(manifest)["release_sha256"]
         end
         assert_equal File.read(File.join(dir, "deploy/compose.yaml"))
                          .sub("${CPR_IMAGE:-ghcr.io/heykode/newcpr:latest}", "${CPR_IMAGE:-ghcr.io/heykode/newcpr:1.0.0}"),

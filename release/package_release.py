@@ -34,6 +34,7 @@ if compose.count(default_image) != 1:
 pinned_image = "${CPR_IMAGE:-ghcr.io/heykode/newcpr:" + version.replace("+", "-") + "}"
 compose_asset.write_text(compose.replace(default_image, pinned_image))
 archives = [config_asset, compose_asset]
+migrations = json.loads(pathlib.Path("dist/migration-steps.json").read_text())
 
 for platform in platforms:
     platform_name = f"{platform['os']}-{platform['arch']}"
@@ -53,6 +54,11 @@ for platform in platforms:
     binary_dest = package_root / platform["binary"]
     shutil.copy2(binary_src, binary_dest)
     binary_dest.chmod(0o755)
+    identity = hashlib.sha256(f"{version}:{sha256(binary_dest)}".encode()).hexdigest()
+    manifest = json.dumps({**migrations, "release_sha256": identity}, separators=(",", ":")).encode()
+    if len(manifest) > 1024 * 1024:
+        raise SystemExit("Migration manifest exceeds 1 MiB")
+    (package_root / "migration-manifest.json").write_bytes(manifest)
     shutil.copytree(frontend_dir, web_dist, dirs_exist_ok=True)
     (package_root / "deploy").mkdir()
     shutil.copy2(config_asset, package_root / "deploy" / config_asset.name)

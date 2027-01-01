@@ -21,6 +21,8 @@ async fn request_status_filter_accepts_known_values_and_rejects_unknown_values()
         ("?recordStatus=success", StatusCode::OK),
         ("?recordStatus=error", StatusCode::OK),
         ("?recordStatus=all", StatusCode::OK),
+        ("?upstreamTransport=local_tokenizer", StatusCode::OK),
+        ("?clientTransport=local_tokenizer", StatusCode::BAD_REQUEST),
         ("?recordStatus=unknown", StatusCode::BAD_REQUEST),
         ("?recordStatus=error&errorOrigin=proxy", StatusCode::OK),
         ("?recordStatus=error&errorOrigin=upstream", StatusCode::OK),

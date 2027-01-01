@@ -187,8 +187,35 @@ async fn wait_for_renewal(connection: &mut ConnectionManager, active: &str, requ
 
 #[test]
 fn client_admission_rejects_zero_ttl() {
-    let request = admission_request("request-1", "key-1", Duration::ZERO);
-    assert!(request.validate().is_err());
+    for ttl in [Duration::ZERO, Duration::from_nanos(999_999)] {
+        assert!(
+            admission_request("request-1", "key-1", ttl)
+                .validate()
+                .is_err()
+        );
+    }
+    admission_request("request-1", "key-1", Duration::from_millis(1))
+        .validate()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn submillisecond_grant_cannot_consume_rpm_without_a_live_slot() {
+    let Some((repo, mut redis, namespace)) = repository().await else {
+        return;
+    };
+    let mut request = admission_request("short", "key", Duration::from_micros(999));
+    request.limits.max_concurrency = 1;
+    request.limits.requests_per_minute = 1;
+    assert!(repo.admit_client_request(&request).await.is_err());
+    assert!(namespace_keys(&mut redis, &namespace).await.is_empty());
+    request.model_request_id = "next".to_owned();
+    request.lease_ttl = Duration::from_secs(30);
+    assert_eq!(
+        repo.admit_client_request(&request).await.unwrap(),
+        ClientAdmissionDecision::Granted
+    );
+    delete_namespace_keys(&mut redis, &namespace).await;
 }
 
 #[tokio::test]

@@ -38,7 +38,7 @@
       "invalidConnectionLimit": "Connection limit must be an integer from 0 to 4,294,967,295",
       "saved": "Proxy saved",
       "proxyEnabled": "Proxy enabled",
-      "disabled": "Proxy disabled, linked accounts now use the deployment default",
+      "disabled": "Proxy disabled",
       "deleted": "Proxy deleted"
     },
     "batchCreate": {
@@ -157,7 +157,7 @@
       "notTested": "Not tested",
       "viewAccountsAssociatedWith": "View the {count} accounts associated with {name}",
       "disable": "Disable “{name}”?",
-      "disableDescription": "New requests from linked accounts will use the deployment default, proxy settings and bindings are kept and resume when reenabled",
+      "disableDescription": "Bindings are kept. New business requests use the deployment default. Maintenance explicitly bound to this proxy fails without falling back to the default.",
       "delete": "Delete “{name}”?",
       "deleteMany": "Delete the {count} selected proxies?",
       "deleteDescription": "This removes {business} request bindings. New requests will use the deployment default. The {maintenance} dedicated maintenance bindings will remain, but maintenance will stop until you change their routes.",

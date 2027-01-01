@@ -148,7 +148,12 @@ const errorFields: { key: keyof UsageFilterDraft, label: string, placeholder?: s
 ]
 const all = { label: '全部', value: '' }
 const modeOptions = [all, { label: 'Excel', value: 'excel' }, { label: '原生 Codex', value: 'codex' }, { label: '未记录', value: 'unknown' }]
-const transportOptions = [all, { label: 'HTTP', value: 'http' }, { label: 'HTTP / SSE', value: 'http_sse' }, { label: 'WebSocket', value: 'websocket' }, { label: '未记录', value: 'unknown' }]
+const clientTransportOptions = [all, { label: 'HTTP', value: 'http' }, { label: 'HTTP / SSE', value: 'http_sse' }, { label: 'WebSocket', value: 'websocket' }]
+const upstreamTransportOptions = computed(() => [
+  ...clientTransportOptions,
+  { label: t('usage.error.localTokenizer'), value: 'local_tokenizer' },
+  { label: '未记录', value: 'unknown' },
+])
 const cacheOptions = [all, { label: '缓存命中', value: 'hit' }, { label: '未命中', value: 'miss' }, { label: '未记录', value: 'unknown' }]
 const recoveryOptions = [all, { label: '尚未恢复', value: 'unrecovered' }, { label: '后续已恢复', value: 'recovered' }]
 const scopeOptions = [{ label: '全部错误事件', value: '' }, { label: '请求最终错误', value: 'requests' }, { label: '各次尝试 / 运维事件', value: 'events' }]
@@ -161,8 +166,8 @@ const conditionFields: { key: keyof UsageFilterDraft, label: string, options?: {
   { key: 'groupId', label: '请求分组' },
   { key: 'route', label: '请求接口', options: routeOptions },
   ...textFields,
-  { key: 'upstreamTransport', label: '上游传输', options: transportOptions },
-  { key: 'clientTransport', label: '客户端传输', options: transportOptions },
+  { key: 'upstreamTransport', label: '上游传输', get options() { return upstreamTransportOptions.value } },
+  { key: 'clientTransport', label: '客户端传输', options: clientTransportOptions },
   { key: 'cacheMatch', label: '缓存', options: cacheOptions },
   ...errorFields,
   { key: 'errorScope', label: '错误范围', options: scopeOptions },
@@ -253,8 +258,8 @@ function conditionText(field: typeof conditionFields[number]) {
         <span class="mb-1 block text-cp-xs text-cp-text-secondary">{{ field.label }}</span>
         <BaseInput :type="field.type || 'text'" :min="field.type === 'number' ? 0 : undefined" :model-value="model[field.key] || ''" :placeholder="field.placeholder" :aria-label="field.label" @update:model-value="set(field.key, $event)" />
       </label>
-      <label class="min-w-0"><span class="mb-1 block text-cp-xs text-cp-text-secondary">{{ t('usage.error.upstreamTransport') }}</span><BaseSelect class="w-full" :model-value="model.upstreamTransport || ''" :options="transportOptions" :aria-label="t('usage.error.upstreamTransport')" @update:model-value="set('upstreamTransport', $event)" /></label>
-      <label class="min-w-0"><span class="mb-1 block text-cp-xs text-cp-text-secondary">{{ t('usage.error.clientTransfer') }}</span><BaseSelect class="w-full" :model-value="model.clientTransport || ''" :options="transportOptions.filter(option => option.value !== 'unknown')" :aria-label="t('usage.error.clientTransfer')" @update:model-value="set('clientTransport', $event)" /></label>
+      <label class="min-w-0"><span class="mb-1 block text-cp-xs text-cp-text-secondary">{{ t('usage.error.upstreamTransport') }}</span><BaseSelect class="w-full" :model-value="model.upstreamTransport || ''" :options="upstreamTransportOptions" :aria-label="t('usage.error.upstreamTransport')" @update:model-value="set('upstreamTransport', $event)" /></label>
+      <label class="min-w-0"><span class="mb-1 block text-cp-xs text-cp-text-secondary">{{ t('usage.error.clientTransfer') }}</span><BaseSelect class="w-full" :model-value="model.clientTransport || ''" :options="clientTransportOptions" :aria-label="t('usage.error.clientTransfer')" @update:model-value="set('clientTransport', $event)" /></label>
       <label class="min-w-0"><span class="mb-1 block text-cp-xs text-cp-text-secondary">{{ t('usage.cost.cache') }}</span><BaseSelect class="w-full" :model-value="model.cacheMatch || ''" :options="cacheOptions" aria-label="缓存筛选" @update:model-value="set('cacheMatch', $event)" /></label>
       <template v-if="errors">
         <label v-for="field in errorFields" :key="field.key" class="min-w-0">

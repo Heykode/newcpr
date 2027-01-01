@@ -88,7 +88,7 @@ export function usageFilterError(draft: UsageFilterDraft) {
   const enums: Partial<Record<keyof UsageFilterDraft, string[]>> = {
     upstreamMode: ['excel', 'codex', 'unknown'],
     clientTransport: ['http', 'http_sse', 'websocket'],
-    upstreamTransport: ['http', 'http_sse', 'websocket', 'unknown'],
+    upstreamTransport: ['http', 'http_sse', 'websocket', 'local_tokenizer', 'unknown'],
     cacheMatch: ['hit', 'miss', 'unknown'],
     recovery: ['recovered', 'unrecovered'],
     errorScope: ['requests', 'events', 'all'],

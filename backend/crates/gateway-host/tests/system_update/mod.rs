@@ -24,6 +24,96 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const TARGET_VERSION: &str = "1.9.9";
+
+struct Ready;
+
+struct RejectMigration;
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::system::SystemUpdatePreflight for RejectMigration {
+    async fn validate_update(
+        &self,
+        identity: &str,
+        manifest: &[u8],
+    ) -> Result<Option<String>, gateway_admin::ports::system::SystemOperationError> {
+        let binary = hex::encode(Sha256::digest(b"new-binary"));
+        assert_eq!(
+            identity,
+            hex::encode(Sha256::digest(format!("{TARGET_VERSION}:{binary}")))
+        );
+        assert_eq!(manifest, b"fixture-manifest");
+        Err(gateway_admin::ports::system::SystemOperationError::new(
+            SystemOperationErrorKind::Conflict,
+            "migration conflict",
+        ))
+    }
+}
+
+#[tokio::test]
+async fn migration_preflight_rejects_invalid_archive_before_replacement() {
+    for (kind, reason) in [
+        (ArchiveKind::MissingManifest, "缺少数据库迁移清单"),
+        (ArchiveKind::DuplicateManifest, "迁移清单重复或大小无效"),
+        (ArchiveKind::OversizedManifest, "迁移清单重复或大小无效"),
+    ] {
+        let server = MockServer::start().await;
+        let fixture = Fixture::new();
+        fixture
+            .mount_release(&server, TARGET_VERSION, kind, ChecksumKind::Valid)
+            .await;
+        let status = complete_update(&fixture.service(&server), TARGET_VERSION).await;
+        assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+        assert!(status.operation.error.unwrap().contains(reason));
+        assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
+        assert_eq!(
+            fs::read(fixture.web().join("index.html")).unwrap(),
+            b"old-web"
+        );
+    }
+}
+
+#[tokio::test]
+async fn migration_preflight_failure_preserves_program_and_web_files() {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new();
+    fixture
+        .mount_release(
+            &server,
+            TARGET_VERSION,
+            ArchiveKind::Safe,
+            ChecksumKind::Valid,
+        )
+        .await;
+    let service = fixture.service(&server);
+    service
+        .perform_update(Some(TARGET_VERSION.into()), None, Arc::new(RejectMigration))
+        .await
+        .unwrap();
+    let status = wait_for_update(&service).await;
+    assert_eq!(status.operation.status, SystemOperationStatus::Failed);
+    assert_eq!(
+        status.operation.error.as_deref(),
+        Some("migration conflict")
+    );
+    assert_eq!(fs::read(fixture.executable()).unwrap(), b"old-binary");
+    assert_eq!(
+        fs::read(fixture.web().join("index.html")).unwrap(),
+        b"old-web"
+    );
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::system::SystemUpdatePreflight for Ready {
+    async fn validate_update(
+        &self,
+        identity: &str,
+        manifest: &[u8],
+    ) -> Result<Option<String>, gateway_admin::ports::system::SystemOperationError> {
+        assert_eq!(identity.len(), 64);
+        assert_eq!(manifest, b"fixture-manifest");
+        Ok(None)
+    }
+}
 const CROSS_MAJOR_VERSION: &str = "2.0.0";
 
 #[tokio::test]
@@ -294,7 +384,11 @@ async fn restart_should_conflict_while_another_system_operation_is_running() {
         let service = Arc::clone(&service);
         async move {
             service
-                .perform_update(Some(TARGET_VERSION.to_owned()), None)
+                .perform_update(
+                    Some(TARGET_VERSION.to_owned()),
+                    None,
+                    std::sync::Arc::new(Ready),
+                )
                 .await
         }
     });
@@ -585,7 +679,11 @@ async fn update_should_reject_cross_major_target_before_fetching_release() {
     );
 
     let error = service
-        .perform_update(Some(CROSS_MAJOR_VERSION.to_owned()), None)
+        .perform_update(
+            Some(CROSS_MAJOR_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        )
         .await
         .expect_err("cross-major target must be rejected");
     assert_eq!(error.kind(), SystemOperationErrorKind::Conflict);
@@ -603,7 +701,11 @@ async fn update_events_should_close_after_terminal_update_log() {
     let service = ProcessSystemOperations::new(CancellationToken::new(), config);
     let mut events = service.update_events();
     let _ = service
-        .perform_update(Some(TARGET_VERSION.to_owned()), None)
+        .perform_update(
+            Some(TARGET_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        )
         .await;
     let first = events.next().await.expect("terminal event");
 
@@ -619,7 +721,11 @@ async fn update_events_should_open_authenticated_sse_stream() {
     let service = ProcessSystemOperations::new(CancellationToken::new(), config);
     let mut stream = service.update_events();
     let _ = service
-        .perform_update(Some(TARGET_VERSION.to_owned()), None)
+        .perform_update(
+            Some(TARGET_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        )
         .await;
 
     assert!(stream.next().await.is_some());
@@ -654,8 +760,24 @@ async fn update_events_should_preserve_complete_release_stage_sequence() {
     assert_eq!(
         steps,
         [
-            "release", "prepare", "asset", "asset", "verify", "prepare", "download", "download",
-            "download", "checksum", "checksum", "extract", "extract", "replace", "replace", "done",
+            "release",
+            "prepare",
+            "asset",
+            "asset",
+            "verify",
+            "prepare",
+            "download",
+            "download",
+            "download",
+            "checksum",
+            "checksum",
+            "extract",
+            "extract",
+            "preflight",
+            "preflight",
+            "replace",
+            "replace",
+            "done",
         ]
     );
 }
@@ -812,7 +934,11 @@ async fn update_should_reject_untrusted_github_api_base() {
         fixture.config("https://api.github.example/repos"),
     );
     let error = service
-        .perform_update(Some(TARGET_VERSION.to_owned()), None)
+        .perform_update(
+            Some(TARGET_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        )
         .await
         .expect_err("untrusted API rejected");
 
@@ -1095,7 +1221,11 @@ async fn accepted_update_should_survive_a_lost_http_response() {
             let accepted = Arc::clone(&handler_accepted);
             async move {
                 service
-                    .perform_update(Some(TARGET_VERSION.to_owned()), None)
+                    .perform_update(
+                        Some(TARGET_VERSION.to_owned()),
+                        None,
+                        std::sync::Arc::new(Ready),
+                    )
                     .await
                     .expect("accepted");
                 accepted.notify_one();
@@ -1133,7 +1263,11 @@ async fn accepted_update_should_survive_a_lost_http_response() {
     );
     assert_eq!(
         service
-            .perform_update(Some(TARGET_VERSION.to_owned()), None)
+            .perform_update(
+                Some(TARGET_VERSION.to_owned()),
+                None,
+                std::sync::Arc::new(Ready)
+            )
             .await
             .expect_err("duplicate update")
             .kind(),
@@ -1157,7 +1291,11 @@ async fn accepted_update_should_survive_a_lost_http_response() {
     assert!(!fixture.lock().exists());
     assert_eq!(
         service
-            .perform_update(Some(TARGET_VERSION.to_owned()), None)
+            .perform_update(
+                Some(TARGET_VERSION.to_owned()),
+                None,
+                std::sync::Arc::new(Ready)
+            )
             .await
             .expect_err("restart required")
             .kind(),
@@ -1195,7 +1333,11 @@ async fn host_shutdown_should_finish_an_accepted_update_and_release_its_lock() {
     );
     // 在后台任务第一次 poll 之前触发关闭，覆盖受理后的生命周期交接。
     service
-        .perform_update(Some(TARGET_VERSION.to_owned()), None)
+        .perform_update(
+            Some(TARGET_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        )
         .await
         .expect("accepted");
     cancellation.cancel();
@@ -1218,7 +1360,11 @@ fn dropped_update_task_should_persist_failure_even_before_its_first_poll() {
         .build()
         .expect("runtime");
     runtime
-        .block_on(service.perform_update(Some(TARGET_VERSION.to_owned()), None))
+        .block_on(service.perform_update(
+            Some(TARGET_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        ))
         .expect("accepted");
     drop(runtime);
     let status: serde_json::Value =
@@ -1265,7 +1411,11 @@ async fn terminal_event_should_only_be_visible_after_status_is_persisted() {
     let service = fixture.service(&upstream);
     let mut events = service.update_events();
     let SystemOperationAccepted::Update { operation_id, .. } = service
-        .perform_update(Some(TARGET_VERSION.to_owned()), None)
+        .perform_update(
+            Some(TARGET_VERSION.to_owned()),
+            None,
+            std::sync::Arc::new(Ready),
+        )
         .await
         .expect("accepted")
     else {
@@ -1304,7 +1454,7 @@ async fn wait_for_update(service: &ProcessSystemOperations) -> SystemUpdateStatu
 
 async fn complete_update(service: &ProcessSystemOperations, target: &str) -> SystemUpdateStatus {
     let SystemOperationAccepted::Update { operation_id, .. } = service
-        .perform_update(Some(target.to_owned()), None)
+        .perform_update(Some(target.to_owned()), None, std::sync::Arc::new(Ready))
         .await
         .expect("update accepted")
     else {
@@ -1498,6 +1648,9 @@ impl Fixture {
 enum ArchiveKind {
     Safe,
     UnsafePath,
+    MissingManifest,
+    DuplicateManifest,
+    OversizedManifest,
 }
 
 #[derive(Clone, Copy)]
@@ -1511,6 +1664,25 @@ fn release_archive(kind: ArchiveKind) -> Vec<u8> {
     let encoder = GzEncoder::new(Vec::new(), Compression::default());
     let mut tar = Builder::new(encoder);
     append_file(&mut tar, "codex-proxy-rs", b"new-binary", false);
+    let manifest = "migration-manifest.json";
+    match kind {
+        ArchiveKind::MissingManifest => {}
+        ArchiveKind::OversizedManifest => {
+            append_file(&mut tar, manifest, &vec![0; 1024 * 1024 + 1], false)
+        }
+        ArchiveKind::DuplicateManifest => {
+            append_file(&mut tar, manifest, b"fixture-manifest", false);
+            append_file(
+                &mut tar,
+                "codex-proxy-rs/migration-manifest.json",
+                b"fixture-manifest",
+                false,
+            );
+        }
+        ArchiveKind::Safe | ArchiveKind::UnsafePath => {
+            append_file(&mut tar, manifest, b"fixture-manifest", false)
+        }
+    }
     append_file(&mut tar, "web/dist/index.html", b"new-web", false);
     if matches!(kind, ArchiveKind::UnsafePath) {
         append_file(&mut tar, "safe", b"escape", true);

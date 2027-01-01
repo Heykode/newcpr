@@ -38,7 +38,7 @@
       "invalidConnectionLimit": "連接上限須爲 0 到 4294967295 之間的整數",
       "saved": "代理已保存",
       "proxyEnabled": "代理已啓用",
-      "disabled": "代理已禁用，關聯賬號已使用部署預設出口",
+      "disabled": "代理已禁用",
       "deleted": "代理已刪除"
     },
     "batchCreate": {
@@ -157,7 +157,7 @@
       "notTested": "未測試",
       "viewAccountsAssociatedWith": "查看 {name} 的 {count} 個關聯賬號",
       "disable": "確定禁用“{name}”嗎？",
-      "disableDescription": "關聯賬號的新請求將使用部署預設出口，代理配置和綁定會保留，重新啓用後恢復使用",
+      "disableDescription": "保留綁定。新業務請求改用部署預設出口。使用此獨立維護代理的操作將失敗，不會改走預設出口。",
       "delete": "確定刪除“{name}”嗎？",
       "deleteMany": "確定刪除所選的 {count} 個代理嗎？",
       "deleteDescription": "將解除 {business} 個業務綁定，新請求改用部署預設出口。保留 {maintenance} 個獨立維護綁定，相關維護將中斷，需重新設定出口。",

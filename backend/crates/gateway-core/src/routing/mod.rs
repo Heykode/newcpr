@@ -332,6 +332,7 @@ pub struct ModelCapabilities {
     max_output_tokens: Option<u64>,
     upstream_validates_features: bool,
     generation_protocol: Option<&'static str>,
+    local_count_protocol: Option<&'static str>,
     translated_generation_protocols: BTreeSet<&'static str>,
     reasoning_variants: BTreeMap<String, ReasoningModelVariant>,
     account_metadata: BTreeMap<crate::account::ProviderAccountId, AccountModelMetadata>,
@@ -636,6 +637,7 @@ impl ModelCapabilities {
             max_output_tokens,
             upstream_validates_features: false,
             generation_protocol: None,
+            local_count_protocol: None,
             translated_generation_protocols: BTreeSet::new(),
             reasoning_variants: BTreeMap::new(),
             account_metadata: BTreeMap::new(),
@@ -709,6 +711,13 @@ impl ModelCapabilities {
         self
     }
 
+    /// 本地计数不声明生成能力，也不能满足强制原生协议的请求。
+    #[must_use]
+    pub const fn with_local_count_protocol(mut self, protocol: &'static str) -> Self {
+        self.local_count_protocol = Some(protocol);
+        self
+    }
+
     /// 声明 Provider 已实现的跨协议生成入口，不改变原生入口的资格
     #[must_use]
     pub fn with_translated_generation_protocols(
@@ -749,10 +758,15 @@ impl ModelCapabilities {
             return None;
         }
         if matches!(operation, crate::operation::Operation::CountTokens(_))
-            && operation.protocol() != "token-count"
-            && self
-                .generation_protocol
-                .is_some_and(|p| p != operation.protocol())
+            && match self.local_count_protocol {
+                Some(protocol) => protocol != operation.protocol(),
+                None => {
+                    operation.protocol() != "token-count"
+                        && self
+                            .generation_protocol
+                            .is_some_and(|p| p != operation.protocol())
+                }
+            }
         {
             return None;
         }

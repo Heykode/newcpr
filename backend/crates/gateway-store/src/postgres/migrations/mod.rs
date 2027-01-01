@@ -1,4 +1,4 @@
-//! 迁移执行与多节点启动校验，滚动升级只允许一个显式声明的兼容批次
+//! 迁移执行、在线预检及启动校验，单机蓝绿交接必须严格匹配已应用历史。
 
 use sha2::{Digest, Sha256};
 use sqlx::{
@@ -14,6 +14,11 @@ use crate::{
 
 use super::MIGRATOR;
 
+mod catalog;
+mod preflight;
+mod repair;
+pub use preflight::PgMigrationStore;
+
 /// Run frozen migrations without resetting saved settings on existing databases.
 pub async fn migrate_schema(
     connection: &mut PgConnection,
@@ -27,9 +32,7 @@ pub async fn migrate_schema(
         )
         .execute(&mut *connection)
         .await?;
-        // PostgreSQL advisory locks are reentrant. Keep the outer lock until
-        // fresh-install detection and the migrator's entire run have completed.
-        migrator.run(&mut *connection).await
+        apply_pending(connection, migrator).await
     }
     .await;
     let cleared = sqlx::query("select set_config('cpr.fresh_install', 'false', false)")
@@ -39,6 +42,36 @@ pub async fn migrate_schema(
         .map_err(MigrateError::from);
     let unlocked = connection.unlock().await;
     result.and(cleared).and(unlocked)
+}
+
+// 即使没有修复脚本也先验证完整前缀，不能把历史中间丢失的记录当成待执行的旧迁移。
+async fn apply_pending(
+    connection: &mut PgConnection,
+    migrator: &Migrator,
+) -> Result<(), MigrateError> {
+    connection
+        .ensure_migrations_table("_sqlx_migrations")
+        .await?;
+    let expected: Vec<_> = migrator
+        .iter()
+        .filter(|m| !m.migration_type.is_down_migration())
+        .collect();
+    let applied = checked_history(&mut *connection, &expected)
+        .await
+        .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+    let pending = expected
+        .get(applied.len()..)
+        .ok_or_else(|| sqlx::Error::Protocol("database is newer than this migrator".into()))?;
+    for migration in pending {
+        if let Some(script) = repair::registered(migration.version) {
+            repair::apply(connection, migration, script)
+                .await
+                .map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        } else {
+            connection.apply("_sqlx_migrations", migration).await?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(sqlx::FromRow)]
@@ -63,30 +96,45 @@ fn forward_migrations() -> Vec<&'static Migration> {
         .collect()
 }
 
-/// 逐条核对共有的历史，启动和迁移分别判断缺失与多余记录
-async fn checked_history(
-    executor: impl PgExecutor<'_>,
-    expected: &[&Migration],
-) -> StoreResult<Vec<Applied>> {
-    let applied: Vec<Applied> = sqlx::query_as(
+async fn history(executor: impl PgExecutor<'_>) -> StoreResult<Vec<Applied>> {
+    sqlx::query_as(
         "SELECT version, description, success, checksum FROM _sqlx_migrations ORDER BY version",
     )
     .fetch_all(executor)
     .await
     .map_err(|source| {
         postgres_unavailable("verify PostgreSQL migrations; run migrate first").with_source(source)
-    })?;
-    for (i, row) in applied.iter().enumerate() {
-        if !row.success
-            || expected
-                .get(i)
-                .is_some_and(|m| row.version != m.version || row.checksum != m.checksum.as_ref())
+    })
+}
+
+/// 对比已写入的历史前缀。集群启动可能接受额外的滚动批次，完整迁移与在线更新不接受
+fn history_conflict<'a>(
+    applied: &[Applied],
+    mut expected: impl Iterator<Item = (i64, &'a [u8])>,
+) -> Option<i64> {
+    for row in applied {
+        if let Some((version, checksum)) = expected.next()
+            && (row.version != version || row.checksum != checksum)
         {
-            return Err(invalid(format!(
-                "migration {} is incomplete or incompatible with this build",
-                row.version
-            )));
+            return Some(version.min(row.version));
         }
+        if !row.success {
+            return Some(row.version);
+        }
+    }
+    None
+}
+
+async fn checked_history(
+    executor: impl PgExecutor<'_>,
+    expected: &[&Migration],
+) -> StoreResult<Vec<Applied>> {
+    let applied = history(executor).await?;
+    let checksums = expected.iter().map(|m| (m.version, m.checksum.as_ref()));
+    if let Some(version) = history_conflict(&applied, checksums) {
+        return Err(invalid(format!(
+            "migration {version} is incomplete or incompatible with this build"
+        )));
     }
     Ok(applied)
 }

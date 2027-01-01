@@ -2,6 +2,7 @@
 
 use super::query::{collection_for, push_collection_filter, push_summary_buckets};
 use super::*;
+use admin_observability::UsageRecordStatus;
 use futures::TryStreamExt;
 
 enum ReadVersion {
@@ -22,11 +23,16 @@ fn page_collection(filter: &UsageRecordFilter) -> Option<&'static str> {
 }
 
 impl AnalyticsSnapshot<'_> {
-    pub(crate) async fn completed_request_counts(
+    pub(crate) async fn projected_usage_counts(
         &mut self,
-        range: ObservabilityRange,
-        filter: &UsageRecordFilter,
+        page: &UsageRecordQuery,
     ) -> StoreResult<Option<BTreeMap<DateTime<Utc>, u64>>> {
+        // 错误来源依赖完整错误正文，不从窄事实或汇总猜测。
+        if matches!(page.record_status, UsageRecordStatus::Error(Some(_))) {
+            return Ok(None);
+        }
+        let range = page.range;
+        let filter = &page.filter;
         let Some(collection) = page_collection(filter) else {
             return Ok(None);
         };
@@ -41,22 +47,22 @@ impl AnalyticsSnapshot<'_> {
         // 汇总和明细各自保留可用的索引条件，合并返回，空的恢复索引无需单独往返
         let mut query = QueryBuilder::<Postgres>::new("");
         if !buckets.is_empty() {
-            push_summary_counts(&mut query, collection, &buckets, filter);
+            push_summary_counts(&mut query, collection, &buckets, page);
             query.push(" union all ");
         }
         if !spans.is_empty() {
-            push_fact_counts(&mut query, &spans, filter, ReadVersion::Published);
+            push_fact_counts(&mut query, &spans, page, ReadVersion::Published);
             query.push(" union all ");
         }
         let whole = [(range.start, range.end)];
         if self.has_pending_requests().await? {
             for version in [ReadVersion::Before, ReadVersion::Current] {
-                push_fact_counts(&mut query, &whole, filter, version);
+                push_fact_counts(&mut query, &whole, page, version);
                 query.push(" union all ");
             }
         }
-        // 常规汇总排除恢复记录，明细列表仍展示其中已交付的成功请求
-        push_fact_counts(&mut query, &whole, filter, ReadVersion::Recovered);
+        // 常规汇总排除恢复记录，明细按同一状态筛选补回
+        push_fact_counts(&mut query, &whole, page, ReadVersion::Recovered);
 
         let mut counts = BTreeMap::<_, u64>::new();
         let mut additions = Vec::new();
@@ -103,9 +109,15 @@ fn push_summary_counts(
     query: &mut QueryBuilder<Postgres>,
     collection: &str,
     buckets: &[ObservabilityRange],
-    filter: &UsageRecordFilter,
+    page: &UsageRecordQuery,
 ) {
-    query.push("select bucket_start,coalesce(sum((counts->>'completed_request_count')::bigint),0)::bigint as request_count,'summary'::text as source");
+    let filter = &page.filter;
+    // NewCPR 的“全部”包含未形成交付用量的执行审计，与 push_record_status 一致。
+    let count = match page.record_status {
+        UsageRecordStatus::Success => "(counts->>'completed_request_count')::bigint",
+        UsageRecordStatus::All | UsageRecordStatus::Error(_) => "request_count",
+    };
+    query.push(format!("select bucket_start,coalesce(sum({count}),0)::bigint as request_count,'summary'::text as source"));
     query
         .push(" from request_analytics_15m a where collection=")
         .push_bind(collection)
@@ -113,6 +125,9 @@ fn push_summary_counts(
         .push_bind(SCHEMA_VERSION)
         .push(" and histogram_version=")
         .push_bind(HISTOGRAM_VERSION);
+    if matches!(page.record_status, UsageRecordStatus::Error(_)) {
+        query.push(" and outcome in ('failed','incomplete')");
+    }
     push_summary_buckets(query, buckets);
     push_collection_filter(query, collection, filter);
     let requested = if matches!(collection, "account_model" | "key_model") {
@@ -136,7 +151,7 @@ fn push_summary_counts(
 fn push_fact_counts(
     query: &mut QueryBuilder<Postgres>,
     spans: &[(DateTime<Utc>, DateTime<Utc>)],
-    filter: &UsageRecordFilter,
+    page: &UsageRecordQuery,
     version: ReadVersion,
 ) {
     let (table, source) = match version {
@@ -174,7 +189,7 @@ fn push_fact_counts(
     } else {
         push_unrecovered_request_filter(query, "mr");
     }
-    push_completed_usage_fact_filter(query, "mr");
-    push_usage_filter(query, filter, "mr");
+    push_record_status(query, page.record_status);
+    push_usage_filter(query, &page.filter, "mr");
     query.push(" group by bucket_start");
 }

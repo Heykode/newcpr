@@ -35,6 +35,15 @@ pub(crate) struct Feedback {
     stale: bool,
 }
 
+impl Feedback {
+    pub(super) fn stalled() -> Self {
+        Self {
+            stalled_feedback: true,
+            ..Self::default()
+        }
+    }
+}
+
 impl ProviderCooldownPort for Feedback {
     fn read_many<'a>(
         &'a self,
@@ -113,6 +122,9 @@ impl ProviderCooldownPort for Feedback {
     ) -> BoxFuture<'a, Result<bool, ProviderStoreError>> {
         Box::pin(async move {
             self.successes.fetch_add(1, Ordering::SeqCst);
+            if self.stalled_feedback {
+                return futures::future::pending().await;
+            }
             Ok(true)
         })
     }
@@ -349,10 +361,7 @@ fn stalled_begin_and_feedback_are_bounded_and_preserve_original_failure() {
 #[test]
 fn failed_stream_releases_lease_while_protection_feedback_is_pending() {
     futures::executor::block_on(async {
-        let store = Arc::new(Feedback {
-            stalled_feedback: true,
-            ..Feedback::default()
-        });
+        let store = Arc::new(Feedback::stalled());
         let released = Arc::new(AtomicUsize::new(0));
         let lease = Arc::new(Lease(released.clone()));
         let events = stream::unfold(Arc::clone(&lease), |lease| async move {

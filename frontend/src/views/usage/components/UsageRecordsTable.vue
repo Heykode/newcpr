@@ -13,6 +13,7 @@ import { usageDisplayOutcome } from '../utils/errors'
 import {
   usageAuthenticationKind,
   usageIsCompact,
+  usageTransportType,
   usageUserAgent,
 } from '../utils/records'
 import UsageBillingCell from './UsageBillingCell.vue'
@@ -165,7 +166,7 @@ function accountDetails(row: UsageDisplayRecord, title: string) {
     </template>
 
     <template #upstreamTransport="{ row }">
-      <IconHintPopover :label="`${t('usage.error.upstreamTransport')} · ${row.upstreamTransport || 'HTTP'}`">
+      <IconHintPopover :label="`${t('usage.error.upstreamTransport')} · ${usageTransportType(row.upstreamTransport)}`">
         <UsageTransportBadge :transport="row.upstreamTransport" />
       </IconHintPopover>
     </template>

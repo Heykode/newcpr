@@ -14,7 +14,10 @@ use crate::{
     },
     ports::{
         provider::ProviderAdminRegistry,
-        proxy::{ProbeRoute, ProxyProbe, ProxyStore},
+        proxy::{
+            PROXY_BINDINGS, PROXY_BUSY, PROXY_REFERENCE, PROXY_STALE, ProbeRoute, ProxyProbe,
+            ProxyStore,
+        },
         store::AdminStoreErrorKind,
     },
 };
@@ -483,13 +486,17 @@ impl ProxiesService for DefaultProxiesService {
                 .delete_checked(&command, context)
                 .await
                 .map_err(|error| {
-                    if error.kind() == AdminStoreErrorKind::Conflict
-                        && error.resource() == "proxy bindings"
-                    {
-                        AdminError::conflict("代理关联已变化，请重新确认删除")
-                    } else {
-                        map_store_error(error, "proxy")
+                    if error.kind() != AdminStoreErrorKind::Conflict {
+                        return map_store_error(error, "proxy");
                     }
+                    let message = match error.resource() {
+                        PROXY_BINDINGS => "代理关联已变化，请重新确认删除",
+                        PROXY_BUSY => "代理正被占用，请等待账号导入或代理操作结束后重试",
+                        PROXY_REFERENCE => "代理仍在使用，暂时无法删除",
+                        PROXY_STALE => "代理已被修改或删除，请刷新后重试",
+                        _ => return map_store_error(error, "proxy"),
+                    };
+                    AdminError::conflict(message).with_source(error)
                 })
         })
         .await;

@@ -177,7 +177,8 @@ impl PgRequestAnalyticsRepository {
         .await
         .map_err(|error| postgres_unavailable("replace analytics facts").with_source(error))?;
         let current = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{PROJECT_REQUEST} returning {columns}"
+            "{} returning {columns}",
+            project_request()
         )))
         .bind(ids)
         .bind(costs.ids)
@@ -389,7 +390,9 @@ async fn publish_generation(
     Ok(())
 }
 
-const PROJECT_REQUEST: &str = "insert into request_analytics_facts as mr (
+fn project_request() -> String {
+    let cost_source = usage_cost_source("source");
+    format!("insert into request_analytics_facts as mr (
     id, protocol, started_at, completed_at, client_api_key_ref, provider_account_ref, routing_group_refs,
     operation, provider_kind, requested_model_id, upstream_model_id, outcome, client_status_code,
     upstream_status_code, client_transport, upstream_transport, attempt_count, client_response_id,
@@ -411,7 +414,7 @@ const PROJECT_REQUEST: &str = "insert into request_analytics_facts as mr (
     source.downstream_committed_at, source.request_kind, source.image_generation_requested,
     source.image_generation_succeeded, source.error_kind, source.input_tokens, source.output_tokens,
     source.cached_tokens, source.cache_write_tokens, source.reasoning_tokens,
-    source.image_input_tokens, source.image_output_tokens, source.total_tokens, source.cost_source,
+    source.image_input_tokens, source.image_output_tokens, source.total_tokens, {cost_source},
     source.cost_currency, source.cost_amount, source.first_token_ms, source.latency_ms,
     source.admission_decision_ms, source.account_selection_wait_ms, source.upstream_response_ms,
     source.capacity_used_slots, source.capacity_total_slots, ops.failure_count, ops.rate_limited_count, ops.auth_failure_count, ops.provider_5xx_count,
@@ -425,4 +428,5 @@ cross join lateral (
            count(*) filter(where failure_kind in ('authentication','authorization','invalid_credential') or status_code in (401,403))::bigint as auth_failure_count,
            count(*) filter(where status_code between 500 and 599)::bigint as provider_5xx_count
     from ops_events where model_request_id=source.id
-) ops";
+) ops")
+}

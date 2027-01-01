@@ -7,12 +7,22 @@ use gateway_admin::{
         SystemOperationAccepted, SystemOperationState, SystemOperationStatus, SystemUpdateDetail,
         SystemUpdateStatus, SystemVersion,
     },
-    ports::system::{SystemOperationError, SystemOperations, SystemUpdateEventStream},
+    ports::{
+        store::{
+            AdminStoreError, AdminStoreErrorKind, AdminStoreResult, MigrationReadiness,
+            MigrationStore,
+        },
+        system::{
+            SystemOperationError, SystemOperationErrorKind, SystemOperations,
+            SystemUpdateEventStream, SystemUpdatePreflight,
+        },
+    },
 };
 
 #[derive(Default)]
 struct RecordingSystemOperations {
     target: Mutex<Option<Option<String>>>,
+    preflight: Mutex<Option<std::sync::Arc<dyn SystemUpdatePreflight>>>,
     failure: Option<SystemOperationError>,
 }
 
@@ -70,7 +80,9 @@ impl SystemOperations for RecordingSystemOperations {
         &self,
         target_version: Option<String>,
         _channel: Option<gateway_admin::model::system::SystemUpdateChannel>,
+        preflight: std::sync::Arc<dyn SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError> {
+        *self.preflight.lock().unwrap() = Some(preflight);
         *self.target.lock().expect("target") = Some(target_version.clone());
         Ok(SystemOperationAccepted::Update {
             operation_id: "operation-update".to_owned(),
@@ -111,6 +123,74 @@ impl SystemOperations for RecordingSystemOperations {
             operation_id: "operation-restart".to_owned(),
             message: "accepted".to_owned(),
         })
+    }
+}
+
+struct Migrations;
+
+#[async_trait]
+impl MigrationStore for Migrations {
+    async fn preflight(
+        &self,
+        identity: &str,
+        manifest: &[u8],
+    ) -> AdminStoreResult<MigrationReadiness> {
+        assert_eq!(identity, "fixture");
+        match manifest {
+            b"ready" => Ok(MigrationReadiness::Ready { repairs: vec![] }),
+            b"repairs" => Ok(MigrationReadiness::Ready {
+                repairs: vec![14, 102],
+            }),
+            b"history" => Ok(MigrationReadiness::HistoryConflict { version: 7 }),
+            b"schema" => Ok(MigrationReadiness::SchemaConflict {
+                version: 8,
+                object: "example".into(),
+            }),
+            b"invalid" => Err(AdminStoreError::new(
+                AdminStoreErrorKind::Invalid,
+                "migrations",
+                "private reason",
+            )),
+            _ => Err(super::unavailable("migrations")),
+        }
+    }
+}
+
+#[tokio::test]
+async fn system_passes_database_preflight_and_safe_notices_to_host() {
+    let operations = std::sync::Arc::new(RecordingSystemOperations::default());
+    let mut harness = super::AdminHarness::new().system(operations.clone());
+    harness.migrations = std::sync::Arc::new(Migrations);
+    let services = harness.build().await;
+    services
+        .system()
+        .perform_update(Some("1.2.3".into()), None)
+        .await
+        .unwrap();
+    let check = operations.preflight.lock().unwrap().take().unwrap();
+    assert_eq!(
+        check.validate_update("fixture", b"ready").await.unwrap(),
+        None
+    );
+    let notice = check
+        .validate_update("fixture", b"repairs")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(notice.contains("0014、0102"));
+    for (input, kind, hint) in [
+        ("invalid", SystemOperationErrorKind::Invalid, "更换发行包"),
+        ("offline", SystemOperationErrorKind::Internal, "数据库连接"),
+        ("history", SystemOperationErrorKind::Conflict, "0007"),
+        ("schema", SystemOperationErrorKind::Conflict, "example"),
+    ] {
+        let error = check
+            .validate_update("fixture", input.as_bytes())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert!(error.message().contains(hint));
+        assert!(!error.message().contains("private reason"));
     }
 }
 

@@ -67,23 +67,21 @@ impl<'a> PrepareFailure<'a> {
         let not_sent = error.send_state() == UpstreamSendState::NotSent;
 
         // 准备失败不新占路由次数，跨 Provider 仍受请求发送水位和换号预算约束
-        let retry = if error.retry_is_prohibited() {
+        let retry = if error.retry_is_prohibited()
+            || !not_sent
+            || self.request_send != UpstreamSendState::NotSent
+            || !self.delivery_allows_replay
+        {
             None
         } else if self.connection_rotation
             && !self.unreachable_proxy
             && !self.connection_exhausted
-            && not_sent
             && account_unavailable
         {
             Some(PrepareRetry::ConnectionFallback)
-        } else if !not_sent
-            || self.request_send != UpstreamSendState::NotSent
-            || !budget.can_rotate_account
-            || self.required_account
-        {
+        } else if budget.attempts_left == 0 || !budget.can_rotate_account || self.required_account {
             None
         } else if self.continuation == ContinuationAttempt::Native
-            && self.delivery_allows_replay
             && let Some(exclude) = self.session_owner
         {
             // 排队超时只尝试迁移绑定，替代账号不得接收原生增量

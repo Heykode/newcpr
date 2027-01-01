@@ -47,7 +47,10 @@ impl ClientAdmissionPort for Admissions {
     }
 }
 
-struct CaptureProvider(AtomicUsize);
+struct CaptureProvider {
+    calls: AtomicUsize,
+    reject_odd: bool,
+}
 #[async_trait]
 impl Provider for CaptureProvider {
     fn name(&self) -> &'static str {
@@ -66,7 +69,7 @@ impl Provider for CaptureProvider {
         request: ProviderRequest,
         context: AttemptContext,
     ) -> Result<ProviderStream, ProviderError> {
-        let round = self.0.fetch_add(1, Ordering::SeqCst);
+        let round = self.calls.fetch_add(1, Ordering::SeqCst);
         let trace = context.trace();
         trace.record(
             "account.selection",
@@ -76,7 +79,7 @@ impl Provider for CaptureProvider {
             "upstream.request.body",
             &serde_json::to_vec(&json!({"round":round})).unwrap(),
         );
-        if round % 2 == 1 {
+        if self.reject_odd && round % 2 == 1 {
             trace.capture(
                 "upstream.error.body",
                 br#"{"error":{"message":"fixture rejection"}}"#,
@@ -134,9 +137,10 @@ async fn app_with_admissions(
         DefaultExecutionService::new(
             RuntimeSnapshotHandle::new(snapshot("sk_capture_fixture", "openai")),
             store.clone(),
-            ProviderRegistry::new([
-                Arc::new(CaptureProvider(AtomicUsize::new(first_round))) as Arc<dyn Provider>
-            ])
+            ProviderRegistry::new([Arc::new(CaptureProvider {
+                calls: AtomicUsize::new(first_round),
+                reject_odd: true,
+            }) as Arc<dyn Provider>])
             .unwrap(),
             Arc::new(Admissions(decision)),
             store,
@@ -146,6 +150,125 @@ async fn app_with_admissions(
         .with_captures(captures),
     ))
     .await
+}
+
+#[tokio::test]
+#[ignore = "explicit native benchmark only"]
+async fn bench_native_requests() {
+    use hyper_util::rt::TokioIo;
+    use std::time::Instant;
+
+    let samples: usize = std::env::var("CPR_BENCH_SAMPLES").unwrap().parse().unwrap();
+    let store = Arc::new(SettlementPorts::default());
+    let provider = Arc::new(CaptureProvider {
+        calls: AtomicUsize::new(0),
+        reject_odd: false,
+    });
+    let router = api_router(Arc::new(DefaultExecutionService::new(
+        RuntimeSnapshotHandle::new(snapshot("sk_capture_fixture", "openai")),
+        store.clone(),
+        ProviderRegistry::new([provider.clone() as Arc<dyn Provider>]).unwrap(),
+        Arc::new(Admissions(ClientAdmissionDecision::Granted)),
+        store.clone(),
+        Arc::new(UnusedContinuation),
+        Arc::new(IgnoredClientApiKeyUsage),
+    )))
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    stream.set_nodelay(true).unwrap();
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .unwrap();
+    let client = tokio::spawn(connection);
+    let mut upgrade = format!("ws://{address}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    upgrade
+        .headers_mut()
+        .insert(AUTHORIZATION, "Bearer sk_capture_fixture".parse().unwrap());
+    let (mut socket, _) = connect_async(upgrade).await.unwrap();
+    let mut ids = std::collections::BTreeSet::new();
+    for round in 0..=samples {
+        for kind in ["http", "sse", "ws"] {
+            let started = Instant::now();
+            let (first, response) = tokio::time::timeout(Duration::from_secs(10), async {
+                let mut first = None;
+                let body = json!({"model":"model-a","input":"synthetic","stream":kind != "http"});
+                if kind == "ws" {
+                    let mut frame = body;
+                    frame["type"] = json!("response.create");
+                    socket
+                        .send(ClientMessage::Text(frame.to_string().into()))
+                        .await
+                        .unwrap();
+                    loop {
+                        let msg = socket.next().await.unwrap().unwrap();
+                        if !msg.is_text() {
+                            continue;
+                        }
+                        first.get_or_insert_with(|| started.elapsed());
+                        let value: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+                        assert_ne!(value["type"], "error");
+                        if value["type"] == "response.completed" {
+                            return (first.unwrap(), value["response"].clone());
+                        }
+                    }
+                }
+                let req = Request::post("/v1/responses")
+                    .header("host", address.to_string())
+                    .header(AUTHORIZATION, "Bearer sk_capture_fixture")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap();
+                let result = sender.send_request(req).await.unwrap();
+                assert_eq!(result.status(), StatusCode::OK);
+                let mut body = Body::new(result.into_body()).into_data_stream();
+                let mut data = Vec::new();
+                while let Some(chunk) = body.next().await {
+                    first.get_or_insert_with(|| started.elapsed());
+                    data.extend_from_slice(&chunk.unwrap());
+                }
+                let response = if kind == "sse" {
+                    std::str::from_utf8(&data)
+                        .unwrap()
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("data:"))
+                        .filter(|s| s.trim() != "[DONE]")
+                        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+                        .find(|v| v["type"] == "response.completed")
+                        .unwrap()["response"]
+                        .clone()
+                } else {
+                    serde_json::from_slice(&data).unwrap()
+                };
+                (first.unwrap(), response)
+            })
+            .await
+            .expect("request timed out");
+            let elapsed = started.elapsed();
+            assert_eq!(response["status"], "completed");
+            assert!(ids.insert(response["id"].as_str().unwrap().to_owned()));
+            if round > 0 {
+                println!(
+                    "CPR_SAMPLE {kind} {} {}",
+                    elapsed.as_nanos(),
+                    first.as_nanos()
+                );
+            }
+        }
+        let finished = std::mem::take(&mut *store.finalizations.lock().unwrap());
+        assert_eq!(finished.len(), 3);
+        assert!(finished.iter().all(|f| f.outcome
+            == gateway_core::engine::ExecutionOutcome::Succeeded
+            && f.attempt_count == 1));
+    }
+    assert_eq!(provider.calls.load(Ordering::SeqCst), (samples + 1) * 3);
+    socket.close(None).await.unwrap();
+    client.abort();
+    server.abort();
 }
 
 async fn limited_app(captures: Arc<Captures>, store: Arc<SettlementPorts>) -> axum::Router {

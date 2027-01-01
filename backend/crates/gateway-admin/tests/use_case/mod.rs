@@ -105,6 +105,7 @@ pub(super) struct AdminHarness {
     probe: Arc<dyn AccountProbe>,
     proxy_probe: Arc<dyn gateway_admin::ports::proxy::ProxyProbe>,
     system: Arc<dyn SystemOperations>,
+    migrations: Arc<dyn gateway_admin::ports::store::MigrationStore>,
     snapshot: Arc<dyn SnapshotControl>,
 }
 
@@ -133,6 +134,7 @@ impl AdminHarness {
             probe: Arc::new(UnavailableProbe),
             proxy_probe: Arc::new(proxies::TestProxies::default()),
             system: Arc::new(UnavailableSystem),
+            migrations: Arc::new(UnavailableStore),
             snapshot: Arc::new(NoopSnapshot),
         }
     }
@@ -259,6 +261,7 @@ impl AdminHarness {
             self.observability,
             self.settings,
             self.backup,
+            self.migrations,
         );
         if let Some(relogin) = self.relogin {
             stores = stores.with_relogin(relogin);
@@ -1151,6 +1154,7 @@ impl SystemOperations for UnavailableSystem {
         &self,
         _: Option<String>,
         _channel: Option<gateway_admin::model::system::SystemUpdateChannel>,
+        _: std::sync::Arc<dyn gateway_admin::ports::system::SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError> {
         Err(unavailable_system())
     }
@@ -1218,5 +1222,18 @@ impl gateway_admin::ports::store::QueueStore for UnavailableStore {
         ids: &[gateway_core::policy::ClientApiKeyId],
     ) -> Vec<gateway_admin::model::observability::QueueCounts> {
         vec![Default::default(); ids.len()]
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::store::MigrationStore for UnavailableStore {
+    async fn preflight(
+        &self,
+        _: &str,
+        _: &[u8],
+    ) -> gateway_admin::ports::store::AdminStoreResult<
+        gateway_admin::ports::store::MigrationReadiness,
+    > {
+        panic!("unexpected migration preflight")
     }
 }

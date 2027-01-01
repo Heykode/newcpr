@@ -11,6 +11,7 @@ import type {
   UsageTokenDetails,
 } from '@/api'
 
+import { t } from '@/i18n'
 import { isRecord } from '@/utils/object'
 import { formatDuration, formatPercent } from './format'
 
@@ -174,6 +175,8 @@ export type UsageDisplayRecord = UsageListRecord
 type UsageCommonRecord = UsageDisplayRecord | UsageViewModel
 
 export function usageTransportType(transport?: string | null) {
+  if (transport === 'local_tokenizer')
+    return t('usage.error.localTokenizer')
   if (transport === 'websocket')
     return 'WS'
 
@@ -428,7 +431,10 @@ export function usageBilling(record: UsageCommonRecord) {
 }
 
 export function usageBillingText(record: UsageCommonRecord) {
-  return usageBilling(record)?.totalAmountDisplay || '—'
+  const amount = usageBilling(record)?.totalAmountDisplay
+  if (amount)
+    return amount
+  return record.costCoverage?.notBillable === 1 ? t('usage.billing.notBillable') : '—'
 }
 
 export function visibleRequestText(record: UsageViewModel) {

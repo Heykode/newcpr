@@ -2,6 +2,15 @@
 
 use sqlx::{Postgres, QueryBuilder};
 
+/// 原始费用不回写；只有成功且未上报费用的内置计数是免费请求。
+pub(super) fn usage_cost_source(alias: &str) -> String {
+    format!(
+        "case when {alias}.operation='count_tokens' and {alias}.cost_source='unavailable'
+              and {alias}.outcome='succeeded' then 'not_billable'
+         else {alias}.cost_source end"
+    )
+}
+
 /// Quality execution remains auditable but is not business request traffic.
 /// Protocol/transport are assigned by Core, unlike client request-kind metadata.
 /// NULL preserves legacy requests and system events without an associated request.

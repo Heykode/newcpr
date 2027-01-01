@@ -579,8 +579,13 @@ events, then use the existing encoder and single execution finalization.
 
 - Preserve native Messages validation, authentication precedence, error envelopes and CORS.
   Responses/Messages/GenAI do not convert into one another. Chat alone supports target conversion.
-- The included Codex, xAI and AGY OAuth accounts do not execute Messages or Messages count_tokens.
-  Reject unsupported operations before upstream I/O; do not restore the retired OAuth local-BPE path.
+- Built-in OAuth accounts do not execute Messages generation. Only Codex OAuth accepts
+  Messages `count_tokens` locally. Keep account/model authorization and prompt rewriting,
+  count text and tool segments with `o200k_base`, and emit only `input_tokens`. Do not
+  dispatch upstream, satisfy native-only routes, report billable inference usage or
+  treat a successful free count as a missing price or a quota-learning sample.
+  Keep local estimation scoped to Codex OAuth Messages `count_tokens`; do not enable
+  generic counting or Messages generation. Reject unsupported operations before upstream I/O.
 - Anthropic `/v1/models` and detail call the protocol-scoped catalog with `anthropic`, sort before
   cursor pagination, and return only executable models. An empty OAuth-only menu is valid. Generic
   OpenAI discovery remains independent. Errors use the Messages envelope.

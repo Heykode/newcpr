@@ -1095,6 +1095,23 @@ impl AdminAccountStorePorts {
     }
 }
 
+/// 在线安装只读取迁移元数据，只有目标版本的迁移进程可以执行修复
+#[async_trait]
+pub trait MigrationStore: Send + Sync {
+    async fn preflight(
+        &self,
+        release_sha256: &str,
+        manifest: &[u8],
+    ) -> AdminStoreResult<MigrationReadiness>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationReadiness {
+    Ready { repairs: Vec<i64> },
+    HistoryConflict { version: i64 },
+    SchemaConflict { version: i64, object: String },
+}
+
 /// 管理用例所需能力的封闭集合。
 ///
 /// 字段保持私有，每个 getter 只交出一种明确能力。该类型不提供通用拆包入口。
@@ -1108,6 +1125,7 @@ pub struct AdminStorePorts {
     observability: Arc<dyn ObservabilityStore>,
     settings: Arc<dyn SettingsStore>,
     backup: BackupStorePorts,
+    migrations: Arc<dyn MigrationStore>,
     egress: Option<Arc<dyn ProviderEgressStore>>,
     google_profiles: Option<Arc<dyn super::google_profiles::GoogleProfilesStore>>,
     relogin: Option<Arc<dyn super::relogin::ReloginStore>>,
@@ -1118,6 +1136,10 @@ pub struct AdminStorePorts {
 }
 
 impl AdminStorePorts {
+    pub(crate) fn migrations(&self) -> Arc<dyn MigrationStore> {
+        self.migrations.clone()
+    }
+
     pub fn with_schedules(
         mut self,
         store: Arc<dyn super::account_schedules::AccountScheduleStore>,
@@ -1155,6 +1177,10 @@ impl AdminStorePorts {
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "独立注入各领域端口，更新预检不允许缺省"
+    )]
     pub fn new(
         accounts: AdminAccountStorePorts,
         auth: Arc<dyn AuthStore>,
@@ -1163,6 +1189,7 @@ impl AdminStorePorts {
         observability: Arc<dyn ObservabilityStore>,
         settings: Arc<dyn SettingsStore>,
         backup: BackupStorePorts,
+        migrations: Arc<dyn MigrationStore>,
     ) -> Self {
         Self {
             accounts,
@@ -1172,6 +1199,7 @@ impl AdminStorePorts {
             observability,
             settings,
             backup,
+            migrations,
             account_schedules: None,
             egress: None,
             google_profiles: None,

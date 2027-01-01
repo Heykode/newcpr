@@ -263,9 +263,16 @@ pub struct ProviderStream {
     account_feedback: Option<ProviderStreamAccountFeedback>,
     account_protection: Option<super::account_protection::AttemptProtection>,
     subrequests: Option<SubrequestProtection>,
-    protection_feedback: Option<BoxFuture<'static, Option<Result<ProviderEvent, ProviderError>>>>,
+    protection_feedback: Option<Box<PendingProtectionFeedback>>,
+    local_only: bool,
     validator: Result<EventSequenceValidator, crate::event::EventSequenceError>,
     strict_canonical_seen: bool,
+}
+
+// 计量已通过事件校验。保留原事件所有权，等待保护写入时被取消仍可结算。
+struct PendingProtectionFeedback {
+    write: BoxFuture<'static, ()>,
+    result: Option<Result<ProviderEvent, ProviderError>>,
 }
 
 struct ProtectionConfig {
@@ -423,6 +430,9 @@ impl ProviderStream {
         policy: Arc<crate::account::CompiledAccountErrorProtection>,
         policy_revision: u64,
     ) -> Self {
+        if self.local_only {
+            return self;
+        }
         if let Some(subrequests) = &self.subrequests {
             subrequests.0.get_or_init(|| ProtectionConfig {
                 store,
@@ -455,6 +465,17 @@ impl ProviderStream {
         stream
     }
 
+    /// 已选号但只在本地执行，结果不能证明上游账号恢复。
+    #[must_use]
+    pub fn local<S>(metadata: ProviderCallMetadata, events: S, lease: impl ResourceLease) -> Self
+    where
+        S: Stream<Item = Result<ProviderEvent, ProviderError>> + Send + 'static,
+    {
+        let mut stream = Self::new(metadata, events, lease);
+        stream.local_only = true;
+        stream
+    }
+
     /// 组装一次、且仅一次可见上游调用。
     #[must_use]
     pub fn new<S>(metadata: ProviderCallMetadata, events: S, lease: impl ResourceLease) -> Self
@@ -472,15 +493,16 @@ impl ProviderStream {
             account_protection: None,
             subrequests: None,
             protection_feedback: None,
+            local_only: false,
             validator: Ok(EventSequenceValidator::new()),
             strict_canonical_seen: false,
         }
     }
 
-    pub(super) fn abort(&mut self) {
+    pub(super) fn abort(&mut self) -> Option<ProviderEvent> {
         self.source.take();
         self.account_protection.take();
-        self.protection_feedback.take();
+        self.protection_feedback.take()?.result?.ok()
     }
 
     /// 让公共 stream 边界统一回灌账号成功率与首个有效输出延迟。
@@ -514,8 +536,9 @@ impl ProviderStream {
         event: ProviderEvent,
         terminal: bool,
     ) -> Result<Vec<ProviderEvent>, ProviderError> {
-        self.translate_event(event, terminal)
-            .inspect_err(|_| self.abort())
+        self.translate_event(event, terminal).inspect_err(|_| {
+            self.abort();
+        })
     }
 
     fn translate_event(
@@ -605,34 +628,33 @@ impl Stream for ProviderStream {
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        if let Some(feedback) = this.protection_feedback.as_mut() {
-            return match feedback.as_mut().poll(context) {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(result) => {
-                    this.protection_feedback = None;
-                    Poll::Ready(result)
-                }
-            };
+        if let Some(mut feedback) = this.protection_feedback.take() {
+            if feedback.write.as_mut().poll(context).is_pending() {
+                this.protection_feedback = Some(feedback);
+                return Poll::Pending;
+            }
+            return Poll::Ready(feedback.result);
         }
-        let result = this.poll_event(context);
-        let upstream_finished = matches!(&result, Poll::Ready(Some(Err(_)) | None));
+        let result = std::task::ready!(this.poll_event(context));
+        let upstream_finished = matches!(&result, Some(Err(_)) | None);
         if upstream_finished {
             this.source.take();
         }
         let terminal = upstream_finished
-            || (matches!(&result, Poll::Ready(Some(Ok(_))))
-                && this
-                    .account_protection
-                    .as_ref()
-                    .is_some_and(super::account_protection::AttemptProtection::is_completed));
+            || this
+                .account_protection
+                .as_ref()
+                .is_some_and(super::account_protection::AttemptProtection::is_completed);
         if terminal
             && let Some(protection) = this.account_protection.take()
-            && let Poll::Ready(result) = result
+            && let Some(mut write) =
+                protection.complete(result.as_ref().and_then(|r| r.as_ref().err()))
+            && write.as_mut().poll(context).is_pending()
         {
-            this.protection_feedback = Some(protection.complete(result));
-            return Pin::new(this).poll_next(context);
+            this.protection_feedback = Some(Box::new(PendingProtectionFeedback { write, result }));
+            return Poll::Pending;
         }
-        result
+        Poll::Ready(result)
     }
 }
 

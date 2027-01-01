@@ -10,8 +10,11 @@ use gateway_admin::{
         proxies::*,
     },
     ports::{
-        proxy::{ProxyImportGuard, ProxyImportReservation, ProxyStore},
-        store::{AdminStoreError, AdminStoreErrorKind, AdminStoreResult},
+        proxy::{
+            PROXY_BINDINGS, PROXY_BUSY, PROXY_REFERENCE, PROXY_STALE, ProxyImportGuard,
+            ProxyImportReservation, ProxyStore,
+        },
+        store::{AdminStoreError, AdminStoreResult},
     },
 };
 use gateway_core::{
@@ -130,21 +133,34 @@ impl ProxyImportGuard for PgProxyImportGuard {}
 async fn exclude_active_imports(
     transaction: &mut Transaction<'_, Postgres>,
     id: &str,
-) -> StoreResult<()> {
+) -> AdminStoreResult<()> {
     let acquired: bool =
         sqlx::query_scalar("select pg_try_advisory_xact_lock(hashtextextended($1, 739219))")
             .bind(id)
             .fetch_one(&mut **transaction)
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| store_error(unavailable()))?;
     if !acquired {
-        return Err(conflict(id));
+        return Err(admin_store_error(PROXY_BUSY, conflict(id)));
     }
     Ok(())
 }
 
 fn store_error(error: StoreError) -> AdminStoreError {
     admin_store_error(ENTITY, error)
+}
+
+async fn rollback_delete(
+    transaction: Transaction<'_, Postgres>,
+    error: AdminStoreError,
+) -> AdminStoreError {
+    match transaction.rollback().await {
+        Ok(()) => error,
+        Err(cleanup) => {
+            let source = gateway_core::error::ErrorSource::new(error.clone()).with_cleanup(cleanup);
+            error.with_source(source)
+        }
+    }
 }
 fn unavailable() -> StoreError {
     postgres_unavailable("outbound proxy operation")
@@ -832,9 +848,7 @@ impl ProxyStore for PgProxyRepository {
             .begin()
             .await
             .map_err(|_| store_error(unavailable()))?;
-        exclude_active_imports(&mut transaction, &command.id)
-            .await
-            .map_err(store_error)?;
+        exclude_active_imports(&mut transaction, &command.id).await?;
         let revision = bump_config_revision_in_transaction(&mut transaction)
             .await
             .map_err(store_error)?;
@@ -973,9 +987,7 @@ impl ProxyStore for PgProxyRepository {
             .begin()
             .await
             .map_err(|_| store_error(unavailable()))?;
-        exclude_active_imports(&mut transaction, id)
-            .await
-            .map_err(store_error)?;
+        exclude_active_imports(&mut transaction, id).await?;
         let config_revision = bump_config_revision_in_transaction(&mut transaction)
             .await
             .map_err(store_error)?;
@@ -996,24 +1008,20 @@ impl ProxyStore for PgProxyRepository {
         .await
         .map_err(|_| store_error(unavailable()))?;
         if locked.is_none() {
-            let error = store_error(conflict(id));
-            return Err(match transaction.rollback().await {
-                Ok(()) => error,
-                Err(cleanup) => {
-                    error.with_source(gateway_core::error::ErrorSource::cleanup(None, cleanup))
-                }
-            });
+            return Err(
+                rollback_delete(transaction, admin_store_error(PROXY_STALE, conflict(id))).await,
+            );
         }
         if let Some(expected) = &command.binding_snapshot {
             // 资料引用变动由 0126 在对应代理上取 KEY SHARE。等行锁后另起语句读取已提交的变动。
             let live =
                 deletion_preview(&mut transaction, std::slice::from_ref(&command.id)).await?;
             if live.snapshots.get(id) != Some(expected) {
-                return Err(AdminStoreError::new(
-                    AdminStoreErrorKind::Conflict,
-                    "proxy bindings",
-                    "proxy bindings changed",
-                ));
+                return Err(rollback_delete(
+                    transaction,
+                    admin_store_error(PROXY_BINDINGS, conflict(id)),
+                )
+                .await);
             }
         }
         let account_ids: Vec<String> = sqlx::query_scalar(
@@ -1047,19 +1055,23 @@ impl ProxyStore for PgProxyRepository {
             .bind(id)
             .bind(i64::try_from(revision.get()).map_err(|_| store_error(invalid()))?)
             .execute(&mut *transaction)
-            .await
-            .map_err(|error| {
-                // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码。
-                if error.as_database_error().is_some_and(|error| {
-                    error.is_foreign_key_violation() || error.code().as_deref() == Some("23001")
-                }) {
-                    store_error(conflict(id))
-                } else {
-                    store_error(unavailable())
-                }
-            })?;
-        if result.rows_affected() != 1 {
-            return Err(store_error(conflict(id)));
+            .await;
+        let failure = match result {
+            Ok(row) if row.rows_affected() == 1 => None,
+            Ok(_) => Some(admin_store_error(PROXY_STALE, conflict(id))),
+            // PostgreSQL 18 为 RESTRICT 返回不同于普通外键违规的错误码。
+            Err(error)
+                if error.as_database_error().is_some_and(|db| {
+                    db.is_foreign_key_violation() || db.code().as_deref() == Some("23001")
+                }) =>
+            {
+                Some(admin_store_error(PROXY_REFERENCE, conflict(id)).with_source(error))
+            }
+            Err(error) => Some(store_error(unavailable().with_source(error))),
+        };
+        if let Some(error) = failure {
+            // 先撤销解绑、审计和版本推进，再让调用者按错误提示重试。
+            return Err(rollback_delete(transaction, error).await);
         }
         audit(
             &mut transaction,
@@ -1090,9 +1102,7 @@ impl ProxyStore for PgProxyRepository {
             .begin()
             .await
             .map_err(|_| store_error(unavailable()))?;
-        exclude_active_imports(&mut transaction, id)
-            .await
-            .map_err(store_error)?;
+        exclude_active_imports(&mut transaction, id).await?;
         // Keep the same settings-before-proxy lock order as configuration edits.
         let config_revision: i64 = sqlx::query_scalar(
             "select config_revision from runtime_settings where id = 1 for update",

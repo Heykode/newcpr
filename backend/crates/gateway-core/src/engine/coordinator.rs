@@ -910,8 +910,13 @@ where
                     if let Some(observation) = event.take_observation() {
                         self.observe_response(observation);
                     }
+                    if !event.has_client_event() {
+                        continue;
+                    }
+                    // 首次写发送状态可被取消，先同步接收已验证事件的整批计量事实。
                     for fact in event.canonical_facts() {
                         self.observation.observe_identity(fact);
+                        self.observation.observe_event(fact);
                         if self.trace.captures_bodies()
                             && matches!(fact, GatewayEvent::Completed(_))
                         {
@@ -920,15 +925,7 @@ where
                                 .record("upstream.completed", json!({}));
                         }
                     }
-                    for fact in event.canonical_facts() {
-                        self.observe_event(fact).await;
-                    }
-                    if event.wire_event().is_some() && !event.has_canonical_facts() {
-                        self.observe_wire_event().await;
-                    }
-                    if !event.has_client_event() {
-                        continue;
-                    }
+                    self.mark_send_observed().await;
                     let terminal = event
                         .canonical_facts()
                         .iter()
@@ -1671,15 +1668,6 @@ where
         Err(provider_engine_error(error))
     }
 
-    async fn observe_event(&mut self, event: &GatewayEvent) {
-        self.observation.observe_event(event);
-        self.mark_send_observed().await;
-    }
-
-    async fn observe_wire_event(&mut self) {
-        self.mark_send_observed().await;
-    }
-
     fn observe_session_update(&mut self, state: &ProviderSessionState) {
         let Some(current) = self.current.as_mut() else {
             return;
@@ -1696,6 +1684,8 @@ where
             return;
         };
         if !current.send_observed {
+            current.send_observed = true;
+            self.send_state_watermark = UpstreamSendState::Sent;
             if self.request_persisted {
                 best_effort_store_write(
                     "mark_send_state",
@@ -1706,8 +1696,6 @@ where
                 )
                 .await;
             }
-            current.send_observed = true;
-            self.send_state_watermark = UpstreamSendState::Sent;
         }
     }
 
@@ -2348,9 +2336,6 @@ where
     }
 
     async fn finish_interruption(&mut self, error: &EngineError) -> Result<(), EngineError> {
-        if let Some(current) = self.current.as_mut() {
-            current.stream.abort();
-        }
         self.response_commit.finish();
         let (outcome, gateway_error) = match error {
             EngineError::ClientAccess(error) => (ExecutionOutcome::Failed, error.clone()),
@@ -2385,6 +2370,24 @@ where
         outcome: ExecutionOutcome,
         error: GatewayError,
     ) -> Result<(), EngineError> {
+        // 取消只接管已验证的计量，不提交终态、响应身份或续接状态。
+        if let Some(current) = self.current.as_mut()
+            && let Some(mut event) = current.stream.abort()
+        {
+            if let Some(checkpoint) = event.take_metering() {
+                self.observation.observe_metering(&checkpoint);
+            }
+            for fact in event.canonical_facts() {
+                if matches!(
+                    fact,
+                    GatewayEvent::Usage(_)
+                        | GatewayEvent::CalculatedCost(_)
+                        | GatewayEvent::ProviderCost(_)
+                ) {
+                    self.observation.observe_event(fact);
+                }
+            }
+        }
         let send_state = if self.attempts == 0 {
             UpstreamSendState::NotSent
         } else if self.downstream_committed_at.is_some()

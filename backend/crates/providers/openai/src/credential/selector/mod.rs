@@ -120,6 +120,7 @@ pub(crate) struct SelectCodexProviderEndpointCredential<'a> {
 pub(crate) enum ResponsesEligibility {
     FullInput,
     WebSocket,
+    LocalCount,
 }
 
 struct CredentialSelectionInput<'a> {
@@ -477,6 +478,8 @@ impl CodexCredentialSelector {
         unavailable: &BTreeSet<ProviderAccountId>,
     ) -> HashMap<ProviderAccountId, CreditProbe> {
         if !request.responses_model
+            // 只有真实推理能返回点数证据，本地估算不可领取一次性探测资格。
+            || request.eligibility == ResponsesEligibility::LocalCount
             || request.attempt.is_diagnostic_required_account()
             || request.attempt.is_quality_check()
             || request.attempt.is_native_quality_probe()

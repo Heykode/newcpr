@@ -1,6 +1,7 @@
 //! Release tar.gz 安全解包与制品归一化。
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 
 use super::{OperationError, internal, invalid};
@@ -11,6 +12,7 @@ const MAX_ARCHIVE_FILES: usize = 20_000;
 
 #[derive(Debug)]
 pub(crate) struct ExtractedRelease {
+    pub(crate) migration_manifest: Vec<u8>,
     pub(crate) binary_path: PathBuf,
     pub(crate) web_dist_dir: Option<PathBuf>,
 }
@@ -25,6 +27,7 @@ pub(crate) fn extract_release(
     let mut archive = tar::Archive::new(decoder);
     let binary_path = temp_dir.join(APP_BINARY_NAME);
     let web_dist_dir = temp_dir.join("web-dist");
+    let mut migration_manifest = None;
     let mut found_binary = false;
     let mut found_web = false;
     let mut extracted_size = 0_u64;
@@ -43,7 +46,12 @@ pub(crate) fn extract_release(
         if unsafe_archive_path(&path) {
             return Err(invalid("更新包包含不安全的文件路径，已停止更新"));
         }
+        let is_migration_manifest = path == Path::new("codex-proxy-rs/migration-manifest.json")
+            || path == Path::new("migration-manifest.json");
         if !entry.header().entry_type().is_file() {
+            if is_migration_manifest {
+                return Err(invalid("更新包中的数据库迁移清单不是普通文件"));
+            }
             continue;
         }
         file_count = file_count.saturating_add(1);
@@ -52,6 +60,18 @@ pub(crate) fn extract_release(
             return Err(invalid("更新包解压后的大小或文件数量超出限制"));
         }
 
+        if is_migration_manifest {
+            const MAX_MANIFEST_SIZE: u64 = 1024 * 1024;
+            if migration_manifest.is_some() || !(1..=MAX_MANIFEST_SIZE).contains(&entry.size()) {
+                return Err(invalid("更新包中的数据库迁移清单重复或大小无效"));
+            }
+            let mut bytes = Vec::new();
+            entry
+                .read_to_end(&mut bytes)
+                .map_err(|error| invalid("无法读取数据库迁移清单").with_source(error))?;
+            migration_manifest = Some(bytes);
+            continue;
+        }
         if path.file_name().is_some_and(|name| name == APP_BINARY_NAME) {
             if found_binary {
                 return Err(invalid("更新包包含重复的程序文件"));
@@ -87,6 +107,8 @@ pub(crate) fn extract_release(
             .map_err(|error| internal("无法设置程序执行权限").with_source(error))?;
     }
     Ok(ExtractedRelease {
+        migration_manifest: migration_manifest
+            .ok_or_else(|| invalid("更新包缺少数据库迁移清单，已停止更新"))?,
         binary_path,
         web_dist_dir: found_web.then_some(web_dist_dir),
     })

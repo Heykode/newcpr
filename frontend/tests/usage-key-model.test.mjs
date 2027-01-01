@@ -44,6 +44,17 @@ const select = vue.defineComponent({
     vue.h('option', { value: option.value }, option.label))),
 })
 const modules = new Map()
+test('usage separates non-billable counts, missing prices and explicit charges', () => {
+  const { usageBillingText, usageTransportType } = loadSource(new URL('../src/views/usage/utils/records.ts', import.meta.url))
+  const local = { upstreamTransport: 'local_tokenizer', billing: null }
+  const free = { ...local, costCoverage: { notBillable: 1, unknown: 0, known: 0, partial: 0 } }
+  assert.equal(usageTransportType(local.upstreamTransport), '本地计数')
+  assert.equal(usageBillingText(local), '—')
+  assert.equal(usageBillingText({ ...local, costCoverage: { notBillable: 0, unknown: 1 } }), '—')
+  assert.equal(usageBillingText(free), '不计费')
+  assert.equal(usageBillingText({ ...free, billing: { totalAmountDisplay: '$0.12' } }), '$0.12')
+})
+
 test('effective Excel reasoning is distinct from requested effort and old records stay unchanged', () => {
   const { usageReasoningEffort } = loadSource(new URL('../src/views/usage/utils/records.ts', import.meta.url))
   assert.equal(usageReasoningEffort({ reasoningEffort: 'max', effectiveReasoningEffort: 'xhigh' }), 'max → xhigh')

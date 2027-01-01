@@ -95,6 +95,15 @@ impl SystemOperationError {
 /// 每个订阅者独占的系统事件流。
 pub type SystemUpdateEventStream = Pin<Box<dyn Stream<Item = SystemUpdateEvent> + Send + 'static>>;
 
+#[async_trait]
+pub trait SystemUpdatePreflight: Send + Sync {
+    async fn validate_update(
+        &self,
+        release_sha256: &str,
+        manifest: &[u8],
+    ) -> Result<Option<String>, SystemOperationError>;
+}
+
 /// 版本、自更新、回滚和重启能力；实现唯一归 gateway-host。
 #[async_trait]
 pub trait SystemOperations: Send + Sync {
@@ -117,6 +126,7 @@ pub trait SystemOperations: Send + Sync {
         &self,
         target_version: Option<String>,
         channel: Option<SystemUpdateChannel>,
+        preflight: std::sync::Arc<dyn SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError>;
 
     async fn update_status(&self) -> Result<SystemUpdateStatus, SystemOperationError>;

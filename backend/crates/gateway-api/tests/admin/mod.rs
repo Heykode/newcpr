@@ -202,9 +202,10 @@ impl AdminTestFixture {
             auth.clone(),
             client_keys.clone(),
             unused.clone(),
-            unused,
+            unused.clone(),
             settings.clone(),
             gateway_admin::ports::backup::BackupStorePorts::disabled(),
+            unused,
         );
         let stores = stores.with_schedules(schedules.clone());
         let stores = match egress {
@@ -1997,6 +1998,7 @@ impl SystemOperations for UnusedSystem {
         &self,
         _: Option<String>,
         _channel: Option<gateway_admin::model::system::SystemUpdateChannel>,
+        _: std::sync::Arc<dyn gateway_admin::ports::system::SystemUpdatePreflight>,
     ) -> Result<SystemOperationAccepted, SystemOperationError> {
         Err(unavailable_system())
     }
@@ -2168,5 +2170,18 @@ impl gateway_admin::ports::store::QueueStore for UnusedStore {
         ids: &[gateway_core::policy::ClientApiKeyId],
     ) -> Vec<gateway_admin::model::observability::QueueCounts> {
         vec![Default::default(); ids.len()]
+    }
+}
+
+#[async_trait::async_trait]
+impl gateway_admin::ports::store::MigrationStore for UnusedStore {
+    async fn preflight(
+        &self,
+        _: &str,
+        _: &[u8],
+    ) -> gateway_admin::ports::store::AdminStoreResult<
+        gateway_admin::ports::store::MigrationReadiness,
+    > {
+        panic!("unexpected migration preflight")
     }
 }
